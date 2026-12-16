@@ -43,6 +43,8 @@ it('rejects unsupported source states and receipt or actor expansion', () => {
     { ...first, worker_id: 'worker_two' },
     { ...first, activity_has_more: true },
     { ...first, jobs: [{ ...first.jobs[0], status: 'running' }] },
+    { ...first, jobs: [{ ...first.jobs[0], status: 'active', blocker: 'a'.repeat(241) }] },
+    { ...first, jobs: [{ ...first.jobs[0], status: 'parked', blocker_truncated: 'yes' }] },
     { ...first, activity: [{ ...first.activity[0], kind: 'host_wake_delivered' }] },
     { ...first, activity: [{ ...first.activity[0], actor_id: 'private_fixture' }] },
   ];
@@ -60,4 +62,21 @@ it('renders literal recorded wait and focus evidence without claiming wake deliv
   expect(markup).toContain('not wake delivery or online status');
   expect(markup).toContain('/project/example/jobs/job_one');
   expect(markup).not.toContain('<script>');
+});
+
+it('accepts and shows recorded waits for active and parked jobs without inventing waits', () => {
+  const value: WorkerDeliverySnapshot = {
+    ...first,
+    jobs: [
+      first.jobs[0],
+      { id: 'job_active', title: 'Active fixture', status: 'active', blocker: 'Dependency pending', blocker_truncated: false },
+      { id: 'job_parked', title: 'Parked fixture', status: 'parked', blocker: 'Waiting on input', blocker_truncated: true },
+      { id: 'job_clear', title: 'No wait fixture', status: 'active', blocker: '', blocker_truncated: false },
+    ],
+  };
+  expect(validWorkerDeliverySnapshot(value, first.project_id, first.worker_id)).toBe(true);
+  const markup = renderToStaticMarkup(<MemoryRouter><WorkerDeliveryContent home="/project/example" value={value} /></MemoryRouter>);
+  expect(markup).toContain('Waiting: Dependency pending');
+  expect(markup).toContain('Waiting: Waiting on input…');
+  expect(markup).not.toContain('No wait reason recorded.');
 });

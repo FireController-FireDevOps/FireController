@@ -140,3 +140,60 @@ func TestWorkerDeliveryConsoleOrdersFractionalActivityBeforeFinalCutoff(t *testi
 	setFocus("2026-12-01T00:00:00Z")
 	read()
 }
+
+func TestWorkerDeliveryConsoleRetainsWaitsForAllOpenStatuses(t *testing.T) {
+	a, project, writer, worker, _, first, second := primaryFixture(t)
+	reader := a.grant(project, "worker-open-waits-reader", "read")
+	path := "/api/v1/projects/" + project + "/workers/" + worker + "/delivery"
+	create := func(key, title string) string {
+		t.Helper()
+		response := a.call(http.MethodPost, "/api/v1/projects/"+project+"/jobs", writer, key, map[string]any{
+			"title": title, "brief": "Fixture", "worker_id": worker,
+		})
+		progressOK(t, response, http.StatusCreated)
+		var created struct {
+			ID string `json:"id"`
+		}
+		decodeResponse(t, response, &created)
+		return created.ID
+	}
+	parked := create("open-waits-parked", "Parked fixture")
+	noWait := create("open-waits-empty", "No wait fixture")
+	for _, item := range []struct{ id, status, blocker string }{
+		{first, "active", "Waiting for dependency"},
+		{second, "blocked", "Review pending"},
+		{parked, "parked", strings.Repeat("a", 300)},
+	} {
+		progressOK(t, a.call(http.MethodPatch, "/api/v1/projects/"+project+"/jobs/"+item.id, writer, "open-wait-"+item.status, map[string]any{
+			"expected_revision": 1, "status": item.status, "progress": map[string]any{"blocker": item.blocker},
+		}), http.StatusOK)
+	}
+	response := a.call(http.MethodGet, path, reader, "", nil)
+	progressOK(t, response, http.StatusOK)
+	type job struct {
+		ID        string `json:"id"`
+		Blocker   string `json:"blocker"`
+		Truncated bool   `json:"blocker_truncated"`
+	}
+	var snapshot struct {
+		Jobs []job `json:"jobs"`
+	}
+	decodeResponse(t, response, &snapshot)
+	if len(snapshot.Jobs) != 4 || snapshot.Jobs[0].ID != second {
+		t.Fatalf("blocked-first complete selection changed: %s", response.Body)
+	}
+	found := make(map[string]job, len(snapshot.Jobs))
+	for _, item := range snapshot.Jobs {
+		found[item.ID] = item
+	}
+	for _, want := range []job{
+		{first, "Waiting for dependency", false},
+		{second, "Review pending", false},
+		{parked, strings.Repeat("a", 240), true},
+		{noWait, "", false},
+	} {
+		if found[want.ID] != want {
+			t.Fatalf("wrong recorded wait for %s: %+v, want %+v", want.ID, found[want.ID], want)
+		}
+	}
+}
