@@ -39,6 +39,48 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual((self.root / "safe").read_bytes(), b"reproducible")
         self.assertEqual(self.run_gc(apply=True)["files"][0]["reason"], "already_absent")
 
+    def test_apply_reports_partial_removal_and_stops(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        rows = [self.entry]
+        for name in ("later", "untouched"):
+            (self.root / name).write_bytes(b"reproducible")
+            rows.append(dict(self.entry, path=name))
+        old = self.root / "old"
+        allocated = old.stat().st_blocks * 512
+        unlink = Path.unlink
+
+        def unlink_selected(path):
+            if path.name == "later":
+                raise PermissionError("filesystem refused")
+            return unlink(path)
+
+        with patch.object(Path, "unlink", unlink_selected):
+            result = r.run(self.root, {"version": 1, "artifacts": rows},
+                           "1" * 40, "2" * 40, [], now=20, apply=True)
+        self.assertFalse(old.exists())
+        self.assertTrue((self.root / "later").exists())
+        self.assertTrue((self.root / "untouched").exists())
+        self.assertTrue(result["removal_failed"])
+        self.assertEqual(result["reclaimed_allocated_bytes"], allocated)
+        self.assertEqual([row["state"] for row in result["files"]], ["removed", "failed", "retained"])
+        self.assertEqual(result["files"][1]["reason"], "removal_failed")
+        self.assertEqual(result["files"][2]["reason"], "not_attempted_after_failure")
+
+        lease = self.root / "lease"
+        lease.touch(mode=0o600)
+        args = ["retention", "--root", str(self.root), "--manifest", str(self.root / "manifest"),
+                "--lock-file", str(lease), "--current-revision", "1" * 40,
+                "--verified-rollback-revision", "2" * 40, "--apply"]
+        output = StringIO()
+        with patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=result), \
+                redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+            r.main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(json.loads(output.getvalue()), result)
+
     def test_current_and_rollback_preserved(self):
         for revision in ("1" * 40, "2" * 40):
             self.entry["revision"] = revision
@@ -280,7 +322,7 @@ sys.stdin.buffer.read(1)
         target = "/artifacts/copy (deleted)"
         def directories(path):
             return iter([proc]) if path == Path("/proc") else iter([])
-        with patch.object(Path, "iterdir", directories), patch.object(Path, "read_text", return_value=""), \
+        with patch.object(Path, "iterdir", directories), patch.object(Path, "read_bytes", return_value=b""), \
              patch.object(r.os, "readlink", return_value=target):
             references = r.active_paths()
         self.assertTrue(r.retained_by_reference(Path(target), references))
@@ -312,6 +354,8 @@ class MountReferenceTests(unittest.TestCase):
     def test_kernel_mount_escapes_preserve_exact_reference(self):
         from unittest.mock import patch
         cases = [
+            ('/artifacts/rehearsal\u00a0copy', '/artifacts/rehearsal\u00a0copy'),
+            ('/artifacts/invalid-' + os.fsdecode(b'\xff'), '/artifacts/invalid-' + os.fsdecode(b'\xff')),
             (r'/artifacts/a\040b', '/artifacts/a b'),
             (r'/artifacts/a\011b', '/artifacts/a\tb'),
             (r'/artifacts/a\012b', '/artifacts/a\nb'),
@@ -321,7 +365,7 @@ class MountReferenceTests(unittest.TestCase):
             with self.subTest(encoded=encoded):
                 line = f'42 1 0:1 / {encoded} rw - tmpfs tmpfs rw\n'
                 with patch.object(Path, 'iterdir', return_value=iter([])), \
-                     patch.object(Path, 'read_text', return_value=line):
+                     patch.object(Path, 'read_bytes', return_value=os.fsencode(line)):
                     refs = r.active_paths()
                 self.assertEqual(refs, [decoded])
                 self.assertTrue(r.retained_by_reference(Path(decoded) / 'old', refs))

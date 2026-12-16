@@ -101,11 +101,11 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
         source, _ = operation.checked_file(args['source'], args['source_sha256'], args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))
         terminal = json.loads((work / 'terminal.json').read_text())
         output = work / 'data' / 'firecontroller.sqlite'
-        output_sha, _ = operation.digest(output)
+        output_sha, output_info = operation.checked_digest(output, args.get('max_database_bytes', 1024**3))
         if output_sha != terminal['output_sha256']:
             raise Refuse('rehearsal output changed after completion')
         if output_sha != args['source_sha256']:
-            return dict(result, retention='explicit_disposition_required', retained_database_bytes=output.stat().st_size)
+            return dict(result, retention='explicit_disposition_required', retained_database_bytes=output_info.st_size)
         # This invocation created the exact duplicate; retain the original and all proofs.
         # Reacquire its consumer lease before unlink, and never collect old work.
         with open_lease(args['lease']) as consumer:

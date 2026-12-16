@@ -19,7 +19,7 @@ import stat
 import subprocess
 import time
 
-from artifact_retention import Refuse, digest, open_lease
+from artifact_retention import Refuse, open_lease
 
 
 MAX_REPORT = 1024 * 1024
@@ -40,18 +40,49 @@ class KnownSupervisedFailure(Refuse):
         self.evidence = evidence
 
 
-def checked_file(path, expected, limit, owner_uid=None):
+def checked_digest(path, limit, owner_uid=None):
+    """Validate and hash one bounded opened file, then rebind its pathname."""
     path = Path(path)
     if not path.is_absolute() or path.resolve() != path:
         raise Refuse("input must be canonical")
-    s = path.lstat()
-    if (not stat.S_ISREG(s.st_mode) or s.st_uid != (os.geteuid() if owner_uid is None else owner_uid) or s.st_mode & 0o022
-            or s.st_size > limit):
-        raise Refuse("unsafe or oversized input")
-    actual, s = digest(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise Refuse("unable to open rehearsal file safely") from exc
+    with os.fdopen(fd, "rb") as source:
+        before = os.fstat(source.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != (os.geteuid() if owner_uid is None else owner_uid)
+                or before.st_mode & 0o022 or before.st_size > limit):
+            raise Refuse("unsafe or oversized input")
+        checksum = hashlib.sha256()
+        remaining = limit
+        while chunk := source.read(min(65536, remaining + 1)):
+            if len(chunk) > remaining:
+                raise Refuse("unsafe or oversized input")
+            remaining -= len(chunk)
+            checksum.update(chunk)
+        after = os.fstat(source.fileno())
+        def identity(info):
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+                    info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if limit - remaining != before.st_size or identity(before) != identity(after) or identity(after) != identity(path.lstat()):
+            raise Refuse("rehearsal file changed during verification")
+    return checksum.hexdigest(), after
+
+
+def checked_file(path, expected, limit, owner_uid=None):
+    actual, info = checked_digest(path, limit, owner_uid)
     if actual != expected:
         raise Refuse("input identity mismatch")
-    return path, s
+    return Path(path), info
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def new_json(path, data):
@@ -60,11 +91,7 @@ def new_json(path, data):
         json.dump(data, out, sort_keys=True)
         out.flush()
         os.fsync(out.fileno())
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    sync_directory(path.parent)
 
 
 def checked_report(path, revision):
@@ -164,6 +191,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             raise Refuse("insufficient rehearsal headroom")
         work = root / operation
         work.mkdir(mode=0o700)  # Existing, failed and crashed operations are never adopted.
+        sync_directory(root)
         lock_stat = os.fstat(lock.fileno())
         identity = {"version": 1, "kind": "replayable-rehearsal-not-enrolled",
                     "source_path": str(source), "source_sha256": source_sha256,
@@ -211,8 +239,10 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 # Do not rerun or assume client death stopped the external service.
                 # RuntimeMaxSec/KillMode remain systemd's independent responsibility.
                 raise Refuse("supervisor outcome unresolved") from None
-            finally:
+            try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refuse("supervisor outcome unresolved") from None
             current_lease = Path(lease).lstat()
             if (current_lease.st_dev, current_lease.st_ino) != (lock_stat.st_dev, lock_stat.st_ino):
                 raise Refuse("supervised lease identity changed")
@@ -259,8 +289,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     raise Refuse("foreground lease identity changed")
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
-                output_sha, output_stat = digest(copied)
-                checked_file(copied, output_sha, max_database_bytes)
+                output_sha, output_stat = checked_digest(copied, max_database_bytes)
                 work_stat = work.lstat()
                 evidence = dict(identity, state="failed_foreground_reaped",
                     exit_code=code, finished_at=time.time(),
@@ -276,8 +305,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     work, Path(lease), lock, observed_supervisor, code)
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
-                output_sha, output_stat = digest(copied)
-                checked_file(copied, output_sha, max_database_bytes)
+                output_sha, output_stat = checked_digest(copied, max_database_bytes)
                 supervised_evidence = dict(identity,
                     state="qualified_supervised_failure_evidence_only", exit_code=code,
                     supervisor=supervisor_proof, output_sha256=output_sha,
@@ -293,8 +321,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 raise Refuse("recovery source acquired a SQLite sidecar")
         if sorted(p.name for p in data.iterdir()) != ["firecontroller.sqlite"]:
             raise Refuse("unexpected rehearsal data or active SQLite sidecar")
-        output_sha, output_stat = digest(copied)
-        checked_file(copied, output_sha, max_database_bytes)
+        output_sha, output_stat = checked_digest(copied, max_database_bytes)
         if (output_stat.st_dev, output_stat.st_ino) == (source_stat.st_dev, source_stat.st_ino):
             raise Refuse("output aliases recovery source")
         report_sha, semantic_sha = checked_report(report, revision)
