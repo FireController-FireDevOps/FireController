@@ -2,6 +2,7 @@
 """Render the mandatory bounded rehearsal entrypoint for a deployment preparer."""
 import json
 import hashlib
+import re
 from pathlib import Path
 from artifact_retention import Refuse
 
@@ -49,9 +50,27 @@ def render(config, policy, package):
     enabled=config.get('failed_equivalent_cleanup',False)
     if type(enabled) is not bool:raise Refuse('explicit failed cleanup boolean required')
     args = dict(policy, **{k:config[k] for k in INPUTS}, supervised=True)
+    for name in ('source_lease_uid', 'source_owner_uid'):
+        uid = args[name]
+        if uid is not None and (type(uid) is not int or not 0 <= uid < 2**32 - 1):
+            raise Refuse(f'invalid bounded rehearsal UID: {name}')
+    for name in ('root', 'budget_lease', 'source_lease', 'lease', 'source', 'runner'):
+        value = args[name]
+        if not isinstance(value, str) or '\0' in value or not Path(value).is_absolute():
+            raise Refuse(f'invalid bounded rehearsal path: {name}')
+    for name, pattern in (('source_sha256', r'[0-9a-f]{64}'),
+                          ('runner_sha256', r'[0-9a-f]{64}'),
+                          ('revision', r'[0-9a-f]{40}'),
+                          ('operation', r'[a-zA-Z0-9_-]{1,80}')):
+        if not isinstance(args[name], str) or not re.fullmatch(pattern, args[name]):
+            raise Refuse(f'invalid bounded rehearsal value: {name}')
     if enabled:
         verify_failed_helpers(package)
         args.update(observe_supervised_failure=True,discard_failed_equivalent=True)
+    try:
+        serialized = json.dumps(args, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise Refuse('invalid bounded rehearsal JSON arguments') from exc
     return ('import sys,json\n' + 'sys.path.insert(0, ' + repr(str(package)) + ')\n'
             + 'from bounded_rehearsal import execute\n'
-            + 'print(json.dumps(execute(**' + repr(args) + '), sort_keys=True))\n')
+            + f'print(json.dumps(execute(**json.loads({serialized!r})), sort_keys=True))\n')

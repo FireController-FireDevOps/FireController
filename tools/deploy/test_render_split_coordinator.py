@@ -1,5 +1,9 @@
 import ast
 import types
+import json
+import sys
+import tempfile
+from unittest.mock import patch
 from pathlib import Path
 import unittest
 from render_split_coordinator import render
@@ -27,5 +31,45 @@ class RenderTest(unittest.TestCase):
         for invalid in [OLD_ROOT,fresh+'/../old','/tmp/operation']:
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
+
+    def test_rejects_partial_root_binding(self):
+        fresh = '/root/firecontroller-operations/release-new'
+        with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+            render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT.removesuffix('-template'))
+
+    def test_adapter_imports_the_verified_retention_module(self):
+        fresh = '/root/firecontroller-operations/release-new'
+        rendered = render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT)
+        body = rendered.split("if __name__=='__main__':", 1)[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {
+                'coordinator_split_adapter.py': (
+                    b'from artifact_retention import marker\n'
+                    b'def run(context, mode): context["received"] = (marker, mode)\n'),
+                'prepared_release.py': b'',
+                'prepared_image_content.py': b'',
+                'release/tools/deploy/artifact_retention.py': b'marker = "verified source"\n',
+                'image.py': b'', 'rollout.py': b'', 'canonical-proof.json': b'', 'release/bin/fcd': b'',
+            }
+            hashes = {}
+            for name, content in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+                hashes[name] = hashlib.sha256(content).hexdigest()
+            (root / 'execution-hashes.json').write_text(json.dumps(hashes))
+            (root / 'execution-review.json').write_text(json.dumps(
+                dict(state='independently_reviewed', source='fixture', hashes=hashes)))
+            names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
+            fake_sys = types.SimpleNamespace(argv=['script', 'fixture'], modules=sys.modules)
+            context = dict(R=root, SOURCE='fixture', sys=fake_sys, json=json, hashlib=hashlib)
+            with patch.dict(sys.modules):
+                for name in names:
+                    sys.modules.pop(name, None)
+                exec(compile('if True:' + body, '<rendered entrypoint>', 'exec'), context)
+                self.assertEqual(context['received'], ('verified source', 'fixture'))
+                self.assertEqual(Path(sys.modules['artifact_retention'].__file__),
+                                 root / 'release/tools/deploy/artifact_retention.py')
 
 if __name__=='__main__':unittest.main()

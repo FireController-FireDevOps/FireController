@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import sys
 import signal
+import stat
+from unittest.mock import patch
 import subprocess
 import time
 import tempfile
@@ -35,6 +37,17 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(result["lock_identity"], [self.lock.stat().st_dev, self.lock.stat().st_ino])
         with self.assertRaises(Refuse):
             self.execute()
+
+    def test_terminal_syncs_receipt_then_directory_before_return(self):
+        synced = []
+        fsync = os.fsync
+        def track(fd):
+            synced.append(stat.S_IFMT(os.fstat(fd).st_mode))
+            fsync(fd)
+        with patch.object(operation.os, "fsync", side_effect=track):
+            result = self.execute()
+        self.assertEqual(result["state"], "terminal")
+        self.assertEqual(synced, [stat.S_IFREG, stat.S_IFDIR])
 
     def test_failure_never_issues_receipt(self):
         with self.assertRaises(Refuse):

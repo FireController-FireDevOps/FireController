@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import fcntl
 import importlib.util
@@ -8,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+UNFILTERED_PROC_MOUNT = b"1 0 0:1 / /proc rw - proc proc rw\n"
 
 spec = importlib.util.spec_from_file_location("retention", Path(__file__).with_name("artifact_retention.py"))
 r = importlib.util.module_from_spec(spec)
@@ -181,18 +184,42 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue((self.root / "old").exists())
 
     def test_held_operator_lock_refuses_apply(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
         manifest = self.root / "manifest.json"
-        manifest.write_text(json.dumps({"version": 1, "artifacts": [self.entry]}))
         lock_path = self.root / "operator.lock"
-        with lock_path.open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = subprocess.run([sys.executable, str(Path(r.__file__)),
-                "--root", str(self.root), "--manifest", str(manifest),
+        args = ["retention", "--root", str(self.root), "--manifest", str(manifest),
                 "--lock-file", str(lock_path), "--current-revision", "1" * 40,
-                "--verified-rollback-revision", "2" * 40, "--apply"],
-                capture_output=True, text=True, timeout=5)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertTrue((self.root / "old").exists())
+                "--verified-rollback-revision", "2" * 40, "--apply"]
+        raw = json.dumps({"version": 1, "artifacts": [self.entry],
+                          "workflow_receipt": "receipt.json"}).encode()
+        manifest.write_bytes(raw)
+        with lock_path.open("w") as lock:
+            inode = os.fstat(lock.fileno())
+            (self.root / "receipt.json").write_text(json.dumps({
+                "state": "terminal", "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                "lock_identity": [inode.st_dev, inode.st_ino], "root": str(self.root.resolve()),
+                "identity_version": 1, "artifact_identities": [r.artifact_identity((self.root / "old").stat())],
+            }))
+            # Isolate only ambient process enumeration. The public CLI entry,
+            # lock, receipt, manifest and filesystem mutations are real.
+            with patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]) as inventory:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError) as busy:
+                    r.main()
+                self.assertIn(busy.exception.errno, {errno.EACCES, errno.EAGAIN})
+                inventory.assert_not_called()
+                self.assertTrue((self.root / "old").exists())
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                output = StringIO()
+                with redirect_stdout(output):
+                    r.main()
+                inventory.assert_called_once_with(self.root)
+                self.assertEqual(json.loads(output.getvalue())["files"][0]["state"], "removed")
+        self.assertFalse((self.root / "old").exists())
+        self.assertEqual((self.root / "safe").read_bytes(), b"reproducible")
 
     def test_recovery_inode_alias_refused(self):
         (self.root / "safe").unlink()
@@ -323,6 +350,13 @@ sys.stdin.buffer.read(1)
                 self.assertEqual(child.stdout.readline(), "mapped\n")
                 fds = Path(f"/proc/{child.pid}/fd")
                 self.assertNotIn(str(path), [os.readlink(p) for p in fds.iterdir()])
+                # Probe the kernel operation itself, not a wrapped exception
+                # that could also mask a failure of the retention inventory.
+                try:
+                    for link in Path(f"/proc/{child.pid}/map_files").iterdir():
+                        os.readlink(link)
+                except PermissionError as exc:
+                    self.skipTest(f"kernel denied map_files access for the fixture: {exc.errno}")
                 # Restrict discovery to this actual child to avoid unrelated host
                 # permission policy; actual map_files/fd/readlink remain in use.
                 from unittest.mock import patch
@@ -349,9 +383,11 @@ sys.stdin.buffer.read(1)
         target = "/artifacts/copy (deleted)"
         def directories(path):
             return iter([proc]) if path == Path("/proc") else iter([])
-        with patch.object(Path, "iterdir", directories), patch.object(Path, "read_bytes", return_value=b""), \
+        with patch.object(Path, "iterdir", directories), patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
              patch.object(r.os, "readlink", return_value=target):
             references = r.active_paths()
+        self.assertEqual(references.count(target), 1)
+        self.assertEqual(references.count(target.removesuffix(" (deleted)")), 1)
         self.assertTrue(r.retained_by_reference(Path(target), references))
 
     def test_inaccessible_mapping_inventory_refuses(self):
@@ -372,12 +408,42 @@ sys.stdin.buffer.read(1)
             proc = Path(directory) / "123"
             proc.mkdir()
             with self.assertRaises(r.Refuse):
-                r.mapping_links(proc)
+                list(r.mapping_links(proc))
             proc.rmdir()
             self.assertEqual(r.mapping_links(proc), [])
 
 
 class ThreadReferenceTests(unittest.TestCase):
+    def test_streams_shared_descriptors_but_keeps_distinct_thread_targets(self):
+        from unittest.mock import patch
+
+        proc = Path("/proc/123")
+        shared = Path("/artifacts/shared")
+        separate = Path("/artifacts/private")
+        read = []
+
+        def directories(path):
+            if path == Path("/proc"):
+                yield proc
+            elif path == proc / "task":
+                yield proc / "task/123"
+                yield proc / "task/124"
+            elif path == proc / "task/123/fd":
+                yield path / "0"
+                self.assertIn(path / "0", read)
+            elif path == proc / "task/124/fd":
+                yield path / "0"
+                yield path / "1"
+
+        def readlink(path):
+            read.append(path)
+            return str(separate if path.name == "1" else shared)
+
+        with patch.object(Path, "iterdir", directories), \
+                patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
+                patch.object(r.os, "readlink", side_effect=readlink):
+            self.assertEqual(r.active_paths(), [str(shared), str(separate), "/proc"])
+
     def test_thread_only_descriptor_and_disappearing_thread(self):
         from unittest.mock import patch
 
@@ -399,7 +465,7 @@ class ThreadReferenceTests(unittest.TestCase):
                     return iter([gone, busy])
                 return original(path)
 
-            with patch.object(Path, "iterdir", directories), patch.object(Path, "read_bytes", return_value=b""):
+            with patch.object(Path, "iterdir", directories), patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT):
                 self.assertIn(str(enrolled), r.active_paths())
 
             def denied(path):
@@ -412,19 +478,35 @@ class ThreadReferenceTests(unittest.TestCase):
             (busy / "fd/3").unlink()
             (busy / "fd").rmdir()
             with self.assertRaisesRegex(r.Refuse, "live thread"):
-                r.thread_fd_links(proc)
+                list(r.thread_fd_links(proc))
 
 
 class MountReferenceTests(unittest.TestCase):
+    def test_filtered_or_missing_proc_mount_refuses_before_enumeration(self):
+        from unittest.mock import patch
+        for encoded in (
+            b"",
+            b"1 0 0:1 / /proc rw,hidepid=2 - proc proc rw\n",
+            b"1 0 0:1 / /proc rw - proc proc rw,hidepid=invisible\n",
+            b"1 0 0:1 / /proc rw - proc proc rw,hidepid=ptraceable\n",
+            b"1 0 0:1 / /proc rw - proc proc rw,subset=pid\n",
+            b"1 0 0:1 /different /proc rw - proc proc rw\n",
+        ):
+            with self.subTest(encoded=encoded), patch.object(Path, "read_bytes", return_value=encoded), \
+                    patch.object(Path, "iterdir") as enumerate_processes, \
+                    self.assertRaisesRegex(r.Refuse, "unfiltered procfs"):
+                r.active_paths()
+            enumerate_processes.assert_not_called()
+
     def test_backing_mount_does_not_hide_nested_mount_or_process_reference(self):
         from unittest.mock import patch
         root = Path("/srv/artifacts")
         nested = root / "nested"
         entries = "".join(f"42 1 0:1 / {name} rw - tmpfs tmpfs rw\n"
                           for name in ("/", "/srv", str(root), str(nested))).encode()
-        with patch.object(Path, "iterdir", return_value=iter([])), patch.object(Path, "read_bytes", return_value=entries):
+        with patch.object(Path, "iterdir", return_value=iter([])), patch.object(Path, "read_bytes", return_value=entries + UNFILTERED_PROC_MOUNT):
             refs = r.active_paths(root)
-        self.assertEqual(refs, [str(nested)])
+        self.assertEqual(refs, [str(nested), "/proc"])
         self.assertFalse(r.retained_by_reference(root / "candidate", refs))
         self.assertTrue(r.retained_by_reference(nested / "candidate", refs))
         self.assertTrue(r.retained_by_reference(root / "candidate", [str(root), *refs]))
@@ -443,9 +525,9 @@ class MountReferenceTests(unittest.TestCase):
             with self.subTest(encoded=encoded):
                 line = f'42 1 0:1 / {encoded} rw - tmpfs tmpfs rw\n'
                 with patch.object(Path, 'iterdir', return_value=iter([])), \
-                     patch.object(Path, 'read_bytes', return_value=os.fsencode(line)):
+                     patch.object(Path, 'read_bytes', return_value=os.fsencode(line) + UNFILTERED_PROC_MOUNT):
                     refs = r.active_paths()
-                self.assertEqual(refs, [decoded])
+                self.assertEqual(refs, [decoded, "/proc"])
                 self.assertTrue(r.retained_by_reference(Path(decoded) / 'old', refs))
                 self.assertFalse(r.retained_by_reference(Path(decoded + '-other') / 'old', refs))
 

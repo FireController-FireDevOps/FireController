@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import signal
 import sys
 import tempfile
 import time
@@ -75,9 +76,12 @@ class UnenrolledProducerTests(unittest.TestCase):
                 child=("import os,sys; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
                        "from artifact_operation import lease_subprocess_options; "
                        "fd=int(os.environ['FC_ARTIFACT_LEASE_FD']); info=os.fstat(fd); "
-                       "assert os.environ['FC_ARTIFACT_LEASE_IDENTITY']==f'{info.st_dev}:{info.st_ino}:"+mode+"'; "
-                       "assert lease_subprocess_options(required=True)=={'pass_fds':(fd,)}")
-                operation.execute(self.root,self.lock,[sys.executable,"-c",child],
+                       "expected=f'{info.st_dev}:{info.st_ino}:"+mode+"'; "
+                       "exec(\"if os.environ['FC_ARTIFACT_LEASE_IDENTITY'] != expected: "
+                       "raise RuntimeError('wrong lease identity')\"); "
+                       "exec(\"if lease_subprocess_options(required=True) != {'pass_fds':(fd,)}: "
+                       "raise RuntimeError('wrong passed descriptors')\")")
+                operation.execute(self.root,self.lock,[sys.executable,"-O","-c",child],
                                   consumer=consumer,producer_only=not consumer)
 
     def test_failed_producer_preserves_original_archive_without_receipt(self):
@@ -89,6 +93,7 @@ class UnenrolledProducerTests(unittest.TestCase):
         self.assertEqual(len(list(self.root.iterdir())), 2)
 
     def test_nested_import_keeps_exact_lease_after_wrapper_death(self):
+        leader = self.root / 'fixture-group'
         ready, finish = self.root/'ready', self.root/'finish'
         leaf = ("import os,time,json; from pathlib import Path; "
             "fd=int(os.environ['FC_ARTIFACT_LEASE_FD']); s=os.fstat(fd); "
@@ -98,9 +103,21 @@ class UnenrolledProducerTests(unittest.TestCase):
         middle = ("import sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
             "from artifact_operation import lease_subprocess_options; "
             "subprocess.run([sys.executable,'-c',"+repr(leaf)+"],check=True,**lease_subprocess_options(required=True))")
-        wrapper = subprocess.Popen([sys.executable, str(Path(operation.__file__)), '--root', str(self.root),
+        # The real wrapper gives its child a second session; record that fresh
+        # group at the launch boundary so teardown owns both fixture groups.
+        track = (
+            "import runpy,subprocess,sys; from pathlib import Path; "
+            "source=sys.argv.pop(1); sys.path.insert(0,str(Path(source).parent)); "
+            "real=subprocess.Popen; marker=Path(sys.argv.pop(1)); "
+            "exec(\"def tracked(*a, **k):\\n p=real(*a, **k)\\n "
+            "marker.write_text(str(p.pid))\\n return p\"); "
+            "subprocess.Popen=tracked; sys.argv[0]=source; "
+            "runpy.run_path(source,run_name='__main__')"
+        )
+        wrapper = subprocess.Popen([sys.executable, '-c', track, str(Path(operation.__file__)),
+            str(leader), '--root', str(self.root),
             '--lock-file', str(self.lock), '--producer-only', '--', sys.executable, '-c', middle],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             for _ in range(200):
                 if ready.exists() or wrapper.poll() is not None:
@@ -127,8 +144,17 @@ class UnenrolledProducerTests(unittest.TestCase):
             self.assertFalse(any(p.name.endswith('.json') for p in self.root.iterdir()))
         finally:
             finish.touch(exist_ok=True)
-            if wrapper.poll() is None:
+            try:
                 wrapper.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                for group in (wrapper.pid, int(leader.read_text()) if leader.exists() else None):
+                    if group is not None:
+                        try:
+                            os.killpg(group, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                wrapper.wait(timeout=5)
+                raise
 
 
 if __name__ == '__main__':

@@ -12,6 +12,8 @@ import tarfile
 import zlib
 
 MAX_CONTENT = 512 * 1024 * 1024
+MAX_METADATA = 4 * 1024 * 1024
+MAX_OVERLAY = 64 * 1024 * 1024
 GZIP_LAYER = 'application/vnd.oci.image.layer.v1.tar+gzip'
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 REVISION = 'org.opencontainers.image.revision'
@@ -19,13 +21,17 @@ OVERLAY_PREFIXES = ('Install qualified clean develop FireController ',
                     'Install qualified FireController ')
 
 
-def checked_blob(get_blob, digest, size=None):
+def check_descriptor(digest, size, limit):
     if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
         raise ValueError('invalid content identity')
-    if size is not None and (type(size) is not int or size < 1 or size > MAX_CONTENT):
+    if size is not None and (type(size) is not int or size < 1 or size > limit):
         raise ValueError('invalid content size')
-    raw = get_blob(digest)
-    if not isinstance(raw, bytes) or len(raw) > MAX_CONTENT:
+
+
+def checked_blob(get_blob, digest, size=None, *, limit=MAX_CONTENT, read_bounded=None):
+    check_descriptor(digest, size, limit)
+    raw = get_blob(digest) if read_bounded is None else read_bounded(digest, size or limit)
+    if not isinstance(raw, bytes) or len(raw) > limit:
         raise ValueError('invalid content bytes')
     if size is not None and len(raw) != size:
         raise ValueError('content size changed')
@@ -40,8 +46,8 @@ def verify_binary_layer(layer, raw, diff_id, binary_hash):
         raise ValueError('unexpected prepared binary layer format')
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as compressed:
-            plain = compressed.read(MAX_CONTENT + 1)
-        if len(plain) > MAX_CONTENT:
+            plain = compressed.read(MAX_OVERLAY + 1)
+        if len(plain) > MAX_OVERLAY:
             raise ValueError('prepared binary layer exceeds the content limit')
         if 'sha256:' + hashlib.sha256(plain).hexdigest() != diff_id:
             raise ValueError('prepared binary layer diff identity changed')
@@ -62,7 +68,8 @@ def verify_binary_layer(layer, raw, diff_id, binary_hash):
         raise ValueError('invalid prepared binary layer') from exc
 
 
-def verify_content(report, source, binary_hash, previous_image, archive_hash, get_blob):
+def verify_content(report, source, binary_hash, previous_image, archive_hash, get_blob, *,
+                   read_bounded=None, verify_retained=None):
     if report['source'] != source or report['binary_sha256'] != binary_hash or report['previous_image'] != previous_image:
         raise ValueError('prepared source/preimage changed')
     if report['archive_sha256'] != archive_hash or report['unchanged_runtime_config'] is not True or report['source_revision_label_only'] is not True or report['added_layer_files'] != ['fcd']:
@@ -70,8 +77,8 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
     image=report['image']
     if not isinstance(image,str) or not image.startswith('localhost/firecontroller@'):
         raise ValueError('unexpected image reference')
-    cfg, layers, diffs = read_graph(image, get_blob)
-    prior_cfg, prior_layers, prior_diffs = read_graph(previous_image, get_blob)
+    cfg, layers, diffs = read_graph(image, get_blob, read_bounded=read_bounded)
+    prior_cfg, prior_layers, prior_diffs = read_graph(previous_image, get_blob, read_bounded=read_bounded)
     runtime = cfg['config']
     if runtime['Labels'][REVISION] != source:
         raise ValueError('image revision changed')
@@ -99,12 +106,21 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
             if (entry.get('empty_layer') or not isinstance(marker, str)
                     or not marker.startswith(OVERLAY_PREFIXES)):
                 raise ValueError('prepared image removed unqualified layers')
-            verify_binary_layer(layer, checked_blob(get_blob, layer['digest'], layer['size']),
+            verify_binary_layer(layer, checked_blob(get_blob, layer['digest'], layer['size'],
+                                                       limit=MAX_OVERLAY, read_bounded=read_bounded),
                                 diff, None)
     for layer in layers[:-1]:
-        checked_blob(get_blob, layer['digest'], layer['size'])
+        digest, size = layer['digest'], layer['size']
+        if size is None:
+            raise ValueError('invalid content size')
+        check_descriptor(digest, size, MAX_CONTENT)
+        if verify_retained is None:
+            checked_blob(get_blob, digest, size, read_bounded=read_bounded)
+        else:
+            verify_retained(digest, size)
     terminal = layers[-1]
-    verify_binary_layer(terminal, checked_blob(get_blob, terminal['digest'], terminal['size']),
+    verify_binary_layer(terminal, checked_blob(get_blob, terminal['digest'], terminal['size'],
+                                              limit=MAX_OVERLAY, read_bounded=read_bounded),
                         diffs[-1], binary_hash)
     return image
 
@@ -113,15 +129,17 @@ def canonical_json(value):
     return json.dumps(value, sort_keys=True, allow_nan=False)
 
 
-def read_graph(reference, get_blob):
+def read_graph(reference, get_blob, *, read_bounded=None):
     if not isinstance(reference, str) or '@' not in reference:
         raise ValueError('digest-pinned image reference required')
-    manifest = json.loads(checked_blob(get_blob, reference.rsplit('@', 1)[1]))
+    manifest = json.loads(checked_blob(get_blob, reference.rsplit('@', 1)[1],
+                                       limit=MAX_METADATA, read_bounded=read_bounded))
     layers = manifest['layers']
     if manifest['schemaVersion'] != 2 or not isinstance(layers, list) or not 1 <= len(layers) <= 128:
         raise ValueError('unbounded/invalid OCI graph')
     cfg = manifest['config']
-    config = json.loads(checked_blob(get_blob, cfg['digest'], cfg['size']))
+    config = json.loads(checked_blob(get_blob, cfg['digest'], cfg['size'],
+                                     limit=MAX_METADATA, read_bounded=read_bounded))
     diffs = config['rootfs']['diff_ids']
     if (not isinstance(diffs, list) or len(diffs) != len(layers)
             or not all(isinstance(diff, str) and DIGEST.fullmatch(diff) for diff in diffs)):

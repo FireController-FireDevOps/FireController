@@ -145,6 +145,18 @@ describe('compact review finding', () => {
     expect(html).toContain('Original source fields');
   });
 
+  it('renders indented provider examples as inert code only in full detail', () => {
+    const html = renderFinding({
+      ...finding,
+      detail: 'Example:\n\n    <img src="inert-literal">\n\nExplanation.\n\n<img src="inert-decoration">',
+    });
+    const detail = html.slice(html.indexOf('<summary>Full finding detail'), html.indexOf('<summary>Decision'));
+    expect(initial(html)).not.toContain('inert-literal');
+    expect(detail).toContain('<code>&lt;img src=&quot;inert-literal&quot;&gt;');
+    expect(detail).not.toContain('inert-decoration');
+    expect(html).not.toContain('<img');
+  });
+
   it('cleans a repeated provider headline and does not invent GitHub links for an invalid repository', () => {
     const value = {
       ...finding,
