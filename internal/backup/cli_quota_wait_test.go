@@ -13,7 +13,8 @@ import (
 
 func TestCLIQuotaWaitCanonicalExportInspectInactiveRestore(t *testing.T) {
 	f := newRestoreFixture(t)
-	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"cli", "hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection())
+	now := time.Now().UTC()
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"cli", "hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection(), reviewexec.WithExecutionClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +44,25 @@ func TestCLIQuotaWaitCanonicalExportInspectInactiveRestore(t *testing.T) {
 	if _, err := e.ScheduleCLICooldown(t.Context(), f.project, a.ID, a.Revision); err != nil {
 		t.Fatal(err)
 	}
+	var historicalDeadline, exhaustedAt string
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT w.retry_not_before,t.created_at
+		FROM review_operation_waits w JOIN review_execution_transitions t ON t.attempt_id=w.baseline_attempt_id
+		WHERE w.operation_id=? AND t.state='held' AND t.reason='allowance_exhausted'`, request.ID).Scan(&historicalDeadline, &exhaustedAt); err != nil {
+		t.Fatal("read original immutable wait and transition", err)
+	}
+	exhausted, err := time.Parse(time.RFC3339Nano, exhaustedAt)
+	if err != nil || historicalDeadline != exhausted.Add(time.Minute).Format(time.RFC3339Nano) {
+		t.Fatal("original audit deadline is not the first historical per-request timer", historicalDeadline, exhaustedAt, err)
+	}
+	// The original receipt remains unchanged even after that short timer
+	// elapsed. The current view must still expose the account-wide floor.
+	now = exhausted.Add(2 * time.Minute)
 	original, err := e.ReadOperation(t.Context(), scope, request.ID)
 	if err != nil || original.State != "queued" || original.AttemptID != "" || original.Wait == nil || original.Wait.BaselineAttemptID != a.ID || original.Wait.Paused {
 		t.Fatal("durable quota wait", original, err)
+	}
+	if got, want := original.Wait.RetryNotBefore, exhausted.Add(10*time.Minute).Format(time.RFC3339Nano); got != want {
+		t.Fatal("active account recheck differs from the effective deadline", got, want)
 	}
 	before := backupRows(t, f.store.DB())
 	bundle := restoreBundle(t, f)
@@ -71,7 +88,7 @@ func TestCLIQuotaWaitCanonicalExportInspectInactiveRestore(t *testing.T) {
 	}
 	var state, currentAttempt, head, baseline, deadline string
 	var paused bool
-	if err := db.QueryRow(`SELECT o.state,o.attempt_id,o.head_sha,w.baseline_attempt_id,w.retry_not_before,w.paused FROM review_operations o JOIN review_operation_waits w ON w.operation_id=o.id WHERE o.id=?`, request.ID).Scan(&state, &currentAttempt, &head, &baseline, &deadline, &paused); err != nil || state != "queued" || currentAttempt != "" || head != anchor.CandidateSHA || baseline != a.ID || deadline != original.Wait.RetryNotBefore || paused {
+	if err := db.QueryRow(`SELECT o.state,o.attempt_id,o.head_sha,w.baseline_attempt_id,w.retry_not_before,w.paused FROM review_operations o JOIN review_operation_waits w ON w.operation_id=o.id WHERE o.id=?`, request.ID).Scan(&state, &currentAttempt, &head, &baseline, &deadline, &paused); err != nil || state != "queued" || currentAttempt != "" || head != anchor.CandidateSHA || baseline != a.ID || deadline != historicalDeadline || paused {
 		t.Fatal("restored request lost original identity/pin/timer", state, currentAttempt, baseline, deadline, err)
 	}
 	var remaining, evidence, completed, used, dry int64
