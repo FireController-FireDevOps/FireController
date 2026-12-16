@@ -1,0 +1,77 @@
+import fcntl
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import artifact_schedule as inspector
+from artifact_retention import Refuse
+
+
+class InspectorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.config = self.root / "config.json"
+        self.lease = self.root / "lease"
+        self.lease.touch(mode=0o600)
+        self.settings = {
+            "root": str(self.root),
+            "manifest": str(self.root / "enrollment.json"),
+            "current_revision": "a" * 40,
+            "verified_rollback_revision": "b" * 40,
+            "valid_until": time.time() + 60,
+        }
+
+    def write(self, **fields):
+        self.config.write_text(json.dumps(self.settings | fields))
+        self.config.chmod(0o600)
+
+    def test_dry_run_holds_existing_custody_and_writes_nothing(self):
+        for explicit in ({}, {"apply": False}):
+            with self.subTest(explicit=explicit):
+                self.write(**explicit)
+                before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+
+                def collect(options, lock):
+                    self.assertFalse(options.apply)
+                    self.assertEqual(os.fstat(lock.fileno()).st_ino, self.lease.stat().st_ino)
+                    with self.lease.open("rb") as competing, self.assertRaises(BlockingIOError):
+                        fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return {"mode": "dry-run"}
+
+                with patch.object(inspector, "collect_locked", side_effect=collect):
+                    self.assertEqual(inspector.inspect(self.config, self.lease), {"mode": "dry-run"})
+                self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, before)
+
+    def test_apply_and_unproven_custody_never_reach_collection(self):
+        for fields in ({"apply": True}, {"apply": "false"}, {"valid_until": 0}, {"max_verify_bytes": 0},
+                       {"result_directory": str(self.root)}):
+            with self.subTest(fields=fields):
+                self.write(**fields)
+                with patch.object(inspector, "collect_locked") as collect, self.assertRaises(Refuse):
+                    inspector.inspect(self.config, self.lease)
+                collect.assert_not_called()
+
+    def test_ambiguous_duplicate_apply_flag_fails_closed(self):
+        self.write(apply=False)
+        self.config.write_text('{"apply": true, ' + self.config.read_text()[1:])
+        with patch.object(inspector, "collect_locked") as collect, self.assertRaises(Refuse):
+            inspector.inspect(self.config, self.lease)
+        collect.assert_not_called()
+
+    def test_busy_or_missing_lease_not_replaced(self):
+        self.write()
+        with self.lease.open("rb") as held, patch.object(inspector, "collect_locked") as collect:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                inspector.inspect(self.config, self.lease)
+            absent = self.root / "missing"
+            with self.assertRaises(FileNotFoundError):
+                inspector.inspect(self.config, absent)
+            self.assertFalse(absent.exists())
+            collect.assert_not_called()
