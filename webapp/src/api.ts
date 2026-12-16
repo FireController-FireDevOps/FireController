@@ -1038,6 +1038,24 @@ export class Api {
     }
     return value as Page<ProjectMapSummary>;
   }
+  async projectMapEditorial(options: PageOptions = {}, signal?: AbortSignal): Promise<Page<ProjectMapEntry>> {
+    const limit = options.limit ?? 5;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10) throw new ApiError('invalid_request', 'Choose an editorial page limit from 1 to 10.');
+    const query = coordinationQuery({ ...options, limit });
+    const value = await this.finiteGet(withQuery(this.projectRoute('map/editorial'), query), signal, undefined, maxBytes, assessmentJSON);
+    if (!coordinationPage(value, limit)) throw new ApiError('invalid_response', 'The service returned an invalid Project page.');
+    let previousPosition = -1, previousID = '';
+    const seenIDs = new Set<string>();
+    for (const item of value.items) {
+      if (!record(item) || typeof item.id !== 'string' || !validMapEntry(item, this.projectId, item.id) || item.archived) throw new ApiError('invalid_response', 'The service returned invalid Project content.');
+      if (seenIDs.has(item.id)) throw new ApiError('invalid_response', 'The service returned duplicate Project content.');
+      seenIDs.add(item.id);
+      const position = item.position ?? 0;
+      if (position < previousPosition || position === previousPosition && item.id <= previousID) throw new ApiError('invalid_response', 'The service returned unordered Project content.');
+      previousPosition = position; previousID = item.id;
+    }
+    return value as Page<ProjectMapEntry>;
+  }
   async projectMapEntry(entryId: string, signal?: AbortSignal): Promise<ProjectMapEntry> {
     if (!id(entryId)) throw new ApiError('invalid_request', 'The map entry identifier is invalid.');
     const value = await this.finiteGet(this.projectRoute(`map/entries/${encodeURIComponent(entryId)}`), signal, undefined, maxBytes, assessmentJSON);

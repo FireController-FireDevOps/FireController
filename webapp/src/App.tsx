@@ -315,7 +315,7 @@ function PrivateApp() {
     const valid = () => isCurrentProjectView(session.project.id, route.current.pathname, projectLifetime, current.current?.projectController);
     const attempt = startMetadataAttempt(api, session.presentationSnapshot, {
       lifetime: projectLifetime.signal, current: valid, retry: metadataAttempt > 0,
-      refresh: (page, signal, presentation) =>
+      refresh: (page, signal, presentation, editorialTerminal) =>
         refreshMetadataView(queryClient, () => {
           const live = current.current!;
           return {
@@ -326,7 +326,7 @@ function PrivateApp() {
               firstPage: querySignal => verifiedWorkerFirstPage(live.api, pageSize, presentation, querySignal),
             },
           };
-        }, page, signal),
+        }, page, signal, editorialTerminal),
       appearance: setAppearance, status: setMetadataStatus,
       failure: error => { if (terminal(error)) clear(errorText(error)); },
     });
