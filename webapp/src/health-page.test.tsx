@@ -122,7 +122,7 @@ describe('confirmed Health resolution cache', () => {
 
 describe('Health page', () => {
   it('shows retained backup health only on the authorized Health list', () => {
-    expect(render('')).toContain('Last completed local copy');
+    expect(render('')).toContain('Snapshot time of last successful local backup');
     expect(render('')).toContain('Last checked <time dateTime="2026-12-12T10:00:00Z">');
     expect(render('')).toContain('Last verified restore</strong> Not recorded');
     expect(render('', true, [open], 'project_other')).not.toContain('Backup health');
