@@ -95,6 +95,23 @@ def inventory(text):
     blocks = re.split(r'^  ([\w-]+):\n', body, flags=re.M)
     jobs = dict(zip(blocks[1::2], blocks[2::2]))
     comparison = jobs.pop('stack-comparison')
+    verifier_step = re.search(
+        r'(?ms)^      - name: Verify the exact current PR and synthetic merge\n'
+        r'(.*?)(?=^      - |\Z)',
+        raw_jobs['stack-comparison'],
+    )
+    assert verifier_step is not None, 'dispatch verifier step is missing'
+    assert re.search(r'(?m)^        id: comparison$', verifier_step[1])
+    script = re.search(r'(?m)^        run: \|\n((?:^          [^\n]*\n)+)', verifier_step[1])
+    assert script is not None, 'dispatch verifier must have a script'
+    assert re.search(
+        r'(?m)^          python3 tools/ci/stack-race-policy\.py --mode verify-dispatch --event "\$GITHUB_EVENT_PATH" \\\n'
+        r'            --repository "\$GITHUB_REPOSITORY" >> "\$GITHUB_OUTPUT"$',
+        script[1],
+    ), 'dispatch job must invoke the verifier and export its result'
+    assert re.search(
+        r'(?m)^    outputs:\n      merge: \$\{\{ steps\.comparison\.outputs\.merge \}\}$', comparison
+    ), 'dispatch job must export the verifier step result'
     assert re.findall(r'^    if: (.+)$', comparison, re.M) == ["github.event_name == 'workflow_dispatch'"]
     assert 'Verify the exact current PR and synthetic merge' in comparison
     assert re.findall(r'^\s+ref[ \t]*:.*$', comparison, re.M) == ['          ref: ${{ github.sha }}']
@@ -304,6 +321,13 @@ class SchedulingTests(unittest.TestCase):
                 mutated = jobs[name].replace(VERIFIER_DEPENDENT_ADMISSION, without_success)
                 with self.assertRaises(AssertionError):
                     inventory(self.text.replace(jobs[name], mutated, 1))
+    def test_dispatch_verifier_name_cannot_stand_in_for_its_command(self):
+        prefix = '          python3 tools/ci/stack-race-policy.py --mode verify-dispatch'
+        self.assertEqual(self.text.count(prefix), 1)
+        changed = self.text.replace(prefix, '          echo merge=unused', 1)
+        with self.assertRaisesRegex(AssertionError, 'must invoke the verifier'):
+            inventory(changed)
+
     def test_changes_output_must_export_the_verified_comparison(self):
         producer = '      comparison: ${{ needs.stack-comparison.outputs.merge || github.sha }}'
         self.assertEqual(self.text.count(producer), 1)
