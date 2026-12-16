@@ -143,9 +143,20 @@ def qualify_failure(work, lease, consumer, observed, code):
     group=Path('/sys/fs/cgroup')/observed['cgroup'].lstrip('/')
     current_group=before['ControlGroup']
     if current_group not in ('',observed['cgroup']):raise Refuse('supervisor cgroup changed')
-    if current_group=='' and group.exists():raise Refuse('supervisor cgroup disappearance unresolved')
-    if group.exists():
-        events=dict(line.split() for line in (group/'cgroup.events').read_text().splitlines())
+    try:
+        group.lstat()
+    except FileNotFoundError:
+        if current_group:
+            raise Refuse('reported supervisor cgroup is not visible') from None
+    except OSError:
+        raise Refuse('supervisor cgroup observation unavailable') from None
+    else:
+        if not current_group:
+            raise Refuse('supervisor cgroup disappearance unresolved')
+        try:
+            events=dict(line.split() for line in (group/'cgroup.events').read_text().splitlines())
+        except (ValueError,OSError):
+            raise Refuse('supervisor cgroup observation unavailable') from None
         if events.get('populated')!='0':raise Refuse('supervisor descendants remain')
     if properties(unit)!=before or ident(lease)!=observed['lease_identity'] or ident(work)!=observed['work_identity']:
         raise Refuse('supervisor changed during qualification')

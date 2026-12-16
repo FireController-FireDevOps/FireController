@@ -1,5 +1,6 @@
 """Opt-in producer-owned equivalent failure output, never historical adoption."""
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -109,7 +110,8 @@ def verify_disposed(work):
     validate_proof(proof,read_record(work/'started.json'))
     if (set(receipt)!={'version','state','evidence','bytes'} or type(receipt['version']) is not int or receipt['version']!=1
             or receipt['state']!='failed_equivalent_output_removed'
-            or receipt['evidence']!=proof or type(receipt['bytes']) is not int or receipt['bytes']<=0
+            or receipt['evidence']!=proof or type(receipt['bytes']) is not int or receipt['bytes']<0
+            or (receipt['bytes']==0 and proof['output_sha256']!=hashlib.sha256(b'').hexdigest())
             or type(intent.get('version')) is not int or intent!=dict(receipt,state='failed_equivalent_disposal_prepared')
             or proof.get('operation')!=work.name or proof.get('root')!=str(work.parent)
             or proof.get('state')!='failed_foreground_reaped'

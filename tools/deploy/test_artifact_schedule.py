@@ -67,6 +67,21 @@ class InspectorTests(unittest.TestCase):
                     inspector.inspect(self.config, self.lease)
                 collect.assert_not_called()
 
+    def test_malformed_config_emits_a_refusal_report(self):
+        import subprocess
+        import sys
+        cases = ({"current_revision": None}, {"verified_rollback_revision": []},
+                 {"valid_until": 10**320}, {"valid_until": float("inf")})
+        for fields in cases:
+            with self.subTest(fields=fields):
+                self.write(**fields)
+                process = subprocess.run(
+                    [sys.executable, inspector.__file__, "--config", str(self.config),
+                     "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5)
+                self.assertEqual(process.returncode, 1, process.stderr)
+                self.assertEqual(json.loads(process.stdout)["state"], "refused")
+                self.assertEqual(process.stderr, "")
+
     def test_ambiguous_duplicate_apply_flag_fails_closed(self):
         self.write(apply=False)
         self.config.write_text('{"apply": true, ' + self.config.read_text()[1:])
