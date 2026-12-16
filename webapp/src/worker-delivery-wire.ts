@@ -28,7 +28,8 @@ function bounded(value: unknown, max: number): value is string {
   return typeof value === 'string' && encoder.encode(value).length <= max;
 }
 function jobID(value: unknown): value is string {
-  return bounded(value, 128) && value !== '' && value !== '.' && value !== '..' && !/[\s\p{Cc}/\\%?#]/u.test(value);
+  // In Unicode mode Cs matches isolated surrogate code units, not valid pairs.
+  return bounded(value, 128) && value !== '' && value !== '.' && value !== '..' && !/[\s\p{Cc}\p{Cs}/\\%?#]/u.test(value);
 }
 function isKnown<T extends readonly string[]>(values: T, value: unknown): value is T[number] {
   return typeof value === 'string' && values.includes(value);
