@@ -1,0 +1,15 @@
+.worker-delivery {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+}
+
+.worker-delivery li {
+  margin-block: .5rem;
+  overflow-wrap: anywhere;
+}
+
+.worker-delivery li p,
+.worker-delivery-local-note {
+  margin-block: .25rem;
+}
