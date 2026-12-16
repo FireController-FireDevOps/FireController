@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -99,8 +100,11 @@ func workerConsoleJobs(ctx context.Context, tx *sql.Tx, out *workerConsole) erro
  SELECT * FROM blocked UNION ALL SELECT * FROM active UNION ALL SELECT * FROM parked
  ORDER BY priority,id LIMIT ?
  )
- SELECT j.id,j.title,j.status,COALESCE(p.blocker,'') FROM selected j
- LEFT JOIN job_progress p ON p.project_id=j.project_id AND p.job_id=j.id AND p.job_revision=j.revision
+ SELECT j.id,j.title,j.status,j.revision,
+ CASE WHEN typeof(p.summary)='text' AND octet_length(p.summary)<=8192*octet_length('a') THEN p.summary END,
+ CASE WHEN typeof(p.blocker)='text' AND octet_length(p.blocker)<=4096*octet_length('a') THEN p.blocker END,
+ p.job_revision FROM selected j
+ LEFT JOIN job_progress p ON p.project_id=j.project_id AND p.job_id=j.id
  ORDER BY j.priority,j.id`, out.ProjectID, out.WorkerID, workerConsoleLimit+1, out.ProjectID, out.WorkerID, workerConsoleLimit+1,
 		out.ProjectID, out.WorkerID, workerConsoleLimit+1, workerConsoleLimit+1)
 	if err != nil {
@@ -113,14 +117,23 @@ func workerConsoleJobs(ctx context.Context, tx *sql.Tx, out *workerConsole) erro
 			break
 		}
 		var job workerConsoleJob
-		if err := rows.Scan(&job.ID, &job.Title, &job.Status, &job.Blocker); err != nil {
+		var revision int64
+		var summary, blocker sql.NullString
+		var progressRevision sql.NullInt64
+		if err := rows.Scan(&job.ID, &job.Title, &job.Status, &revision, &summary, &blocker, &progressRevision); err != nil {
 			return err
 		}
 		if !validPrimaryID(job.ID) || strings.TrimSpace(job.Title) == "" || len(job.Title) > 4096 || !utf8.ValidString(job.Title) {
 			return core.Fail("storage_unavailable", "Stored worker delivery state is unavailable.", 500)
 		}
+		// A title-only edit advances the job, not its last recorded progress.
+		if !summary.Valid || !blocker.Valid || !progressRevision.Valid ||
+			progressRevision.Int64 < 1 || progressRevision.Int64 > revision ||
+			!validCheckpointText(summary.String, 8<<10, false) || !validCheckpointText(blocker.String, 4<<10, false) {
+			return progressUnavailable()
+		}
 		if job.Status == "blocked" {
-			job.Blocker, job.BlockerTruncated = deliveryPreview(job.Blocker)
+			job.Blocker, job.BlockerTruncated = deliveryPreview(blocker.String)
 		} else {
 			job.Blocker = ""
 		}
@@ -130,8 +143,8 @@ func workerConsoleJobs(ctx context.Context, tx *sql.Tx, out *workerConsole) erro
 }
 
 func workerConsoleActivityRead(ctx context.Context, tx *sql.Tx, out *workerConsole) error {
-	// Native receipt streams are separately revision ordered. Merge only
-	// their bounded suffixes; don't read actor, reasons, or payload columns.
+	// Keep the indexed recent-revision suffix of each stream. Merge those
+	// bounded samples by actual time before applying the shared display limit.
 	rows, err := tx.QueryContext(ctx, `WITH focus AS MATERIALIZED (
  SELECT CASE reason WHEN 'selected' THEN 'focus_selected' WHEN 'cleared' THEN 'focus_cleared' WHEN 'job_reassigned' THEN 'focus_reassigned' ELSE '' END AS kind,revision,created_at
  FROM worker_primary_job_history WHERE project_id=? AND worker_id=? ORDER BY revision DESC LIMIT ?
@@ -140,25 +153,43 @@ func workerConsoleActivityRead(ctx context.Context, tx *sql.Tx, out *workerConso
  FROM worker_pause_history WHERE project_id=? AND worker_id=? ORDER BY revision DESC LIMIT ?
  )
  SELECT kind,revision,created_at FROM focus
- UNION ALL SELECT kind,revision,created_at FROM pause
- ORDER BY created_at DESC,kind,revision DESC LIMIT ?`, out.ProjectID, out.WorkerID, workerConsoleLimit+1, out.ProjectID, out.WorkerID, workerConsoleLimit+1, workerConsoleLimit+1)
+ UNION ALL SELECT kind,revision,created_at FROM pause`, out.ProjectID, out.WorkerID, workerConsoleLimit+1, out.ProjectID, out.WorkerID, workerConsoleLimit+1)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	type timedActivity struct {
+		item workerConsoleActivity
+		at   time.Time
+	}
+	candidates := make([]timedActivity, 0, 2*(workerConsoleLimit+1))
 	for rows.Next() {
-		if len(out.Activity) == workerConsoleLimit {
-			out.ActivityHasMore = true
-			break
-		}
-		var activity workerConsoleActivity
-		if err := rows.Scan(&activity.Kind, &activity.Revision, &activity.RecordedAt); err != nil {
+		var item workerConsoleActivity
+		if err := rows.Scan(&item.Kind, &item.Revision, &item.RecordedAt); err != nil {
 			return err
 		}
-		if _, err := time.Parse(time.RFC3339Nano, activity.RecordedAt); err != nil || activity.Kind == "" || activity.Revision < 1 {
+		at, err := time.Parse(time.RFC3339Nano, item.RecordedAt)
+		if err != nil || item.Kind == "" || item.Revision < 1 {
 			return core.Fail("storage_unavailable", "Stored worker delivery activity is unavailable.", 500)
 		}
-		out.Activity = append(out.Activity, activity)
+		candidates = append(candidates, timedActivity{item, at})
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if !a.at.Equal(b.at) {
+			return a.at.After(b.at)
+		}
+		if a.item.Kind != b.item.Kind {
+			return a.item.Kind < b.item.Kind
+		}
+		return a.item.Revision > b.item.Revision
+	})
+	out.ActivityHasMore = len(candidates) > workerConsoleLimit
+	for _, candidate := range candidates[:min(len(candidates), workerConsoleLimit)] {
+		out.Activity = append(out.Activity, candidate.item)
+	}
+	return nil
 }

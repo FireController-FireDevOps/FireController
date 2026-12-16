@@ -612,6 +612,14 @@ try {
   need((await appearance()).brand === 'Smoke live <literal>' && metadataStreams === 3 && presentationReads === 4 && inboxStreams === 2);
 
   phase = 'disconnect';
+  checkpoint = 'readonly-settings';
+  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true}).click();
+  await page.getByRole('heading',{name:'Project settings',level:2,exact:true}).waitFor();
+  const readonlyOverview = page.getByRole('region',{name:'Project overview',exact:true});
+  await readonlyOverview.getByText('Read only',{exact:true}).waitFor();
+  await page.getByText('This connection does not permit project appearance changes.',{exact:true}).waitFor();
+  need(await page.getByRole('button',{name:'Save appearance',exact:true}).count() === 0);
+  checkpoint = 'none';
   await page.getByRole('button', {name:'Disconnect', exact:true}).click();
   await page.getByRole('button', {name:'Connect to project', exact:true}).waitFor();
   await expect.poll(async () => (await context.cookies()).some(value => value.name === cookieName), {timeout:5000}).toBe(false);
@@ -684,7 +692,8 @@ try {
   const settingsSaved = page.waitForResponse(r=>r.request().method()==='PUT' && new URL(r.url()).pathname===prefix+'/presentation');
   await page.getByRole('button',{name:'Save appearance',exact:true}).click();
   need((await settingsSaved).status()===200);
-  await page.getByRole('heading',{name:'Browser configured project',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Browser configured project',level:1,exact:true}).waitFor();
+  await page.getByRole('region',{name:'Project overview',exact:true}).getByRole('heading',{name:'Browser configured project',level:3,exact:true}).waitFor();
   await expect.poll(async () => (await appearance()).brand, {timeout:5000}).toBe('Browser configured <brand>');
   checkpoint = 'settings-extended-fields';
   const readSaved = await fetch(config.origin + prefix + '/presentation', {
@@ -703,7 +712,8 @@ try {
   need(saved.suggested_max_pr_files === extendedAppearance.suggested_max_pr_files);
   checkpoint = 'settings-reload';
   await page.reload();
-  await page.getByRole('heading',{name:'Browser configured project',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Browser configured project',level:1,exact:true}).waitFor();
+  await page.getByRole('region',{name:'Project overview',exact:true}).getByRole('heading',{name:'Browser configured project',level:3,exact:true}).waitFor();
   need(new URL(page.url()).pathname===home+'/settings');
   await page.getByLabel('Project name',{exact:true}).waitFor();
   need(await page.locator('literal').count()===0);
