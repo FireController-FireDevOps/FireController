@@ -53,11 +53,18 @@ type publicationBatch struct {
 // Markdown quotes and HTML pre/blockquote content. It does not rewrite bodies
 // or interpret arbitrary HTML as trusted marker syntax.
 func publicationVisibleLines(body string) []string {
+	return publicationScanLines(body, false)
+}
+
+// Commands can occur alongside ordinary comments, but marker and finding
+// parsing must continue to require whole, unmodified visible lines.
+func publicationScanLines(body string, commands bool) []string {
 	var lines []string
 	var fence byte
 	fenceLength := 0
 	pre, quote := 0, 0
-	hiddenComment := false
+	hiddenComment, ambiguousComment := false, false
+	var pendingSpans []string
 	updateDepth := func(text string) bool {
 		tags := publicationHTMLBlockTag.FindAllStringSubmatch(text, -1)
 		for _, tag := range tags {
@@ -85,7 +92,7 @@ func publicationVisibleLines(body string) []string {
 				for n < len(trimmed) && trimmed[n] == fence {
 					n++
 				}
-				if n >= fenceLength && strings.TrimSpace(trimmed[n:]) == "" {
+				if n >= fenceLength && publicationFenceClosingSuffix(trimmed[n:]) {
 					fence = 0
 				}
 			}
@@ -96,23 +103,43 @@ func publicationVisibleLines(body string) []string {
 		if !hiddenComment && strings.HasPrefix(trimmed, ">") {
 			continue
 		}
+		if commands && !hiddenComment && strings.Trim(line, " \t") == "" {
+			continue
+		}
 		if !hiddenComment && (indent > 3 || strings.HasPrefix(trimmed, "\t")) {
 			continue
 		}
+		if commands && !hiddenComment && pre == 0 && quote == 0 {
+			if marker, width := publicationFenceDelimiter(trimmed, indent); marker != 0 {
+				fence, fenceLength = marker, width
+				continue
+			}
+		}
 		if !hiddenComment && publicationMarker.MatchString(line) {
-			if pre == 0 && quote == 0 {
+			if !commands && pre == 0 && quote == 0 {
 				lines = append(lines, line)
 			}
 			continue
 		}
 		htmlBlock, sawComment, badMarker := pre > 0 || quote > 0, hiddenComment, false
+		var spans []string
+		ambiguous := ambiguousComment
 		for rest := line; rest != ""; {
 			if hiddenComment {
 				end := strings.Index(rest, "-->")
+				comment := rest
+				if end >= 0 {
+					comment = rest[:end]
+				}
+				if commands && strings.Contains(comment, "<!--") {
+					// Drop this ambiguous line without discarding later visible
+					// commands. Continue tracking the original comment scope.
+					ambiguous, ambiguousComment = true, true
+				}
 				if end < 0 {
 					break
 				}
-				hiddenComment = false
+				hiddenComment, ambiguousComment = false, false
 				rest = rest[end+3:]
 				continue
 			}
@@ -120,6 +147,17 @@ func publicationVisibleLines(body string) []string {
 			outside := rest
 			if start >= 0 {
 				outside = rest[:start]
+			}
+			if commands && outside != "" {
+				// Retain literal spans, never join fragments across a comment.
+				// A trailing comment must not manufacture a token boundary.
+				if start < 0 || strings.HasSuffix(outside, " ") || strings.HasSuffix(outside, "\t") {
+					spans = append(spans, outside)
+				}
+				segment := strings.TrimLeft(outside, " ")
+				if strings.HasPrefix(segment, ">") || strings.HasPrefix(segment, "```") || strings.HasPrefix(segment, "~~~") || strings.Contains(outside, "-->") || strings.HasSuffix(outside, "\\") {
+					ambiguous = true
+				}
 			}
 			if (sawComment || start >= 0) && pre == 0 && quote == 0 && !publicationHTMLBlockTag.MatchString(outside) && strings.Contains(strings.ToLower(outside), "coderabbit-review-publication") {
 				badMarker = true
@@ -142,6 +180,21 @@ func publicationVisibleLines(body string) []string {
 			badMarker = badMarker || pre == 0 && quote == 0 && strings.Contains(strings.ToLower(comment), "coderabbit-review-publication")
 			hiddenComment, sawComment = true, true
 		}
+		if commands && sawComment {
+			switch {
+			case htmlBlock || ambiguous:
+				pendingSpans = nil
+			case hiddenComment:
+				// Do not accept visible prefix text attached to an unfinished or
+				// ambiguous comment. Preserve its literal boundary until closure.
+				pendingSpans = append(pendingSpans, spans...)
+			default:
+				lines = append(lines, pendingSpans...)
+				lines = append(lines, spans...)
+				pendingSpans = nil
+			}
+			continue
+		}
 		if badMarker {
 			lines = append(lines, line)
 			continue
@@ -149,7 +202,7 @@ func publicationVisibleLines(body string) []string {
 		if htmlBlock || sawComment {
 			continue
 		}
-		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+		if !commands && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
 			n := 0
 			for n < len(trimmed) && trimmed[n] == trimmed[0] {
 				n++
@@ -230,8 +283,10 @@ func publicationIssueClockValid(c IssueComment, observedAt time.Time) bool {
 	return !c.UpdatedAt.Before(c.CreatedAt) && !c.UpdatedAt.After(observedAt)
 }
 
-func publicationHasReviewCommand(body string) bool {
-	for _, line := range publicationVisibleLines(body) {
+// HasVisibleHostedReviewCommand detects a review command outside quoted,
+// fenced, inline-code, indented, or HTML preformatted content.
+func HasVisibleHostedReviewCommand(body string) bool {
+	for _, line := range publicationScanLines(publicationMaskInlineCode(body), true) {
 		if publicationCommand.MatchString(line) {
 			return true
 		}
@@ -253,7 +308,7 @@ func validHostedSnapshot(s HostedPublicationSnapshot, archiveProvider *Author) b
 		if c.ID <= 0 || seen[c.ID] || !add(c.Body) || !publicationValidActor(c.Author) || !hostedTriggerTime(c.CreatedAt) || !hostedTriggerTime(c.UpdatedAt) {
 			return false
 		}
-		if !publicationIssueClockValid(c, s.ObservedAt) && (archiveProvider == nil || publicationActor(c.Author, *archiveProvider) || publicationHasReviewCommand(c.Body)) {
+		if !publicationIssueClockValid(c, s.ObservedAt) && (archiveProvider == nil || publicationActor(c.Author, *archiveProvider) || HasVisibleHostedReviewCommand(c.Body)) {
 			return false
 		}
 		seen[c.ID] = true
@@ -496,14 +551,7 @@ func publicationClosingTime(snapshot HostedPublicationSnapshot, trigger HostedTr
 			}
 			continue
 		}
-		command := false
-		for _, line := range publicationVisibleLines(comment.Body) {
-			if publicationCommand.MatchString(line) {
-				command = true
-				break
-			}
-		}
-		if !command {
+		if !HasVisibleHostedReviewCommand(comment.Body) {
 			continue
 		}
 		when := comment.CreatedAt

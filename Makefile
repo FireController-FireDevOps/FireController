@@ -5,6 +5,7 @@ GO_TEST_RUN ?= .
 GO_TEST_TIMEOUT ?= 20m
 RACE_BASE ?= origin/main
 GO_TEST_TMPFS ?= 0
+ADOPTION_OBLIGATIONS_BUDGET_TEST := TestAdoptionObligationsMaximumBatchUsesOrdinaryWriteBudget
 REVIEW_TRANSFER_BUDGET_TEST := TestReviewTransferMaximumBatchUsesOrdinaryWriteBudget
 REVIEW_OBSERVATION_BUDGET_TEST := TestCurrentSummaryBulkObservationReplacementUsesOrdinaryWriteBudget
 COORDINATION_IMPORT_BUDGET_TEST := TestPreparedMessagesMaximumMixedBatchUsesOrdinaryWriteBudget
@@ -14,7 +15,7 @@ ROUND_OCCUPANCY_HISTORY_TEST := TestRoundOccupancyFilterRetainedHistory
 ROUND_OCCUPANCY_PAGES_TEST := TestRoundOccupancyFilterPagesCompleteResults
 PUBLICATION_SIZE_TEST := TestPublishEvidenceOversizedDetailRollsBackInitialProjection
 HOSTED_POLLING_SCALE_TEST := TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart
-ORDINARY_BUDGET_TESTS := $(REVIEW_OBSERVATION_BUDGET_TEST)|$(COORDINATION_IMPORT_BUDGET_TEST)|$(COORDINATION_IMPORT_EXISTING_MIXED_TEST)|$(COORDINATION_IMPORT_EXISTING_SCALE_TEST)|$(ROUND_OCCUPANCY_HISTORY_TEST)|$(ROUND_OCCUPANCY_PAGES_TEST)|$(PUBLICATION_SIZE_TEST)|$(HOSTED_POLLING_SCALE_TEST)
+ORDINARY_BUDGET_TESTS := $(REVIEW_OBSERVATION_BUDGET_TEST)|$(COORDINATION_IMPORT_BUDGET_TEST)|$(COORDINATION_IMPORT_EXISTING_MIXED_TEST)|$(COORDINATION_IMPORT_EXISTING_SCALE_TEST)|$(ROUND_OCCUPANCY_HISTORY_TEST)|$(ROUND_OCCUPANCY_PAGES_TEST)|$(PUBLICATION_SIZE_TEST)|$(HOSTED_POLLING_SCALE_TEST)|$(ADOPTION_OBLIGATIONS_BUDGET_TEST)
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 .PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race test-budgets test-changed vet build docs-check browser-check browser-build smoke browser-smoke
@@ -57,6 +58,7 @@ test-budgets:
 	@packages="$$( $(GO) list $(GO_TEST_PACKAGES) )" || exit $$?; \
 	for package in $$packages; do \
 		case "$$package" in \
+			github.com/benhook1013/FireController/internal/adoptionholds) budget_tests='$(ADOPTION_OBLIGATIONS_BUDGET_TEST)' ;; \
 			github.com/benhook1013/FireController/internal/coordimport) budget_tests='$(COORDINATION_IMPORT_BUDGET_TEST) $(COORDINATION_IMPORT_EXISTING_MIXED_TEST) $(COORDINATION_IMPORT_EXISTING_SCALE_TEST)' ;; \
 			github.com/benhook1013/FireController/internal/reviews) budget_tests='$(REVIEW_TRANSFER_BUDGET_TEST) $(REVIEW_OBSERVATION_BUDGET_TEST)' ;; \
 			github.com/benhook1013/FireController/internal/reviewexec) budget_tests='$(ROUND_OCCUPANCY_HISTORY_TEST) $(ROUND_OCCUPANCY_PAGES_TEST) $(PUBLICATION_SIZE_TEST)' ;; \
@@ -95,14 +97,18 @@ browser-build:
 # Requires the actual outputs from make build; no implicit rebuild.
 smoke:
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedProjectManagementSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedTextAuthoringSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -vet=all -tags=packaged_smoke -run '^TestPackagedSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedRetainedStateRestartSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 
 # Requires built fcd and the browser installed for webapp's pinned Playwright.
 browser-smoke:
 	@test "$$($(GO) env GOOS)" = linux || { printf '%s\n' 'browser-smoke requires Linux' >&2; exit 1; }
-	$(GO) test -tags=packaged_smoke -run '^Test(PackagedBrowserSmoke|BrowserFailureDiagnosticsRetained)$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	# Keep each fixture's package deadline independent of prior browser startup and cleanup.
+	$(GO) test -tags=packaged_smoke -run '^TestPackagedBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -tags=packaged_smoke -run '^TestBrowserFailureDiagnosticsRetained$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPublicBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -tags=packaged_smoke -run '^TestPackagedEditorialBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 
 # Requires built fcd and an explicit rclone binary; uses disposable loopback S3.
 .PHONY: offsite-smoke

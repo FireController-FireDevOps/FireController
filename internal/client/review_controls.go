@@ -294,6 +294,13 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 	// remain required, independently of that bounded display label.
 	for _, finding := range capture.Findings {
 		source := finding.Source
+		if source != nil && source.Kind == "architecture" {
+			if !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || !reviews[source.ReviewID] || source.CommentID != 0 || source.Side != "" || finding.Path != "" || finding.StartLine != 0 || finding.EndLine != 0 || source.SourceKey != "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":architecture:"+source.Fingerprint {
+				return false
+			}
+			fingerprints[source.Fingerprint] = true
+			continue
+		}
 		if source == nil || !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || !reviews[source.ReviewID] || !validExecutionIdentifier(source.Kind) || !oneReviewOf(source.Side, "", "LEFT", "RIGHT") || finding.Path == "" {
 			return false
 		}

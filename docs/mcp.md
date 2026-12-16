@@ -69,6 +69,7 @@ Startup validates configuration without opening the credential or contacting the
 | `doctor` | No fields; verified instance/project/worker identity. |
 | `workers_list` | Optional limit/cursor/include_retired; one compact active or explicitly historical worker page. |
 | `worker_pause_read` | No fields; bound worker’s explicit pause, reason and independent revision. |
+| `worker_wake_location_read` | No fields; read only the [bound worker’s own Codex chat enrollment](worker-wake.md). |
 | `worker_pause_history` | Optional limit/cursor; one explicit newest-first pause-history page. |
 | `jobs_list` | Optional worker_id/status/limit/cursor; one compact job page. |
 | `jobs_assigned` | Optional status/limit/cursor; one compact page assigned to the bound worker. |
@@ -84,6 +85,7 @@ Startup validates configuration without opening the credential or contacting the
 | `map_entry_history` | Required entry_id and optional limit/cursor; compact newest-first revision summaries. |
 | `map_entry_revision_read` | Required entry_id/revision; one complete immutable editorial snapshot. |
 | `map_entry_create` | Required idempotency_key/entry; create one bounded workstream, return point or section. |
+| `map_entry_update` | Required idempotency key, entry ID, expected revision and selected changes. Omitted fields are preserved. |
 | `map_entry_replace` | Required idempotency_key/entry_id/expected_revision/entry; full guarded replacement, preserving retained phase IDs; include the current position to keep it. |
 | `job_workstream_read` | Required job_id; independent association revision and captured-at-association title. |
 | `job_workstream_replace` | Required idempotency_key/job_id/expected_revision/workstream_id; select a scoped active workstream or explicitly clear with empty text. |
@@ -111,6 +113,9 @@ Startup validates configuration without opening the credential or contacting the
 | `review_hosted_release` | Project write access, including for another worker's attempt in the same project. Pass `attempt_id`, `expected_revision` (the attempt revision), `operation_id`, `reason`, and `idempotency_key`. Stale revisions, mismatched operations, and already released holds refuse a new release with `hosted_unread_release_unavailable` (409); an incompatible attempt can also return `review_conflict` (409). An exact idempotent replay returns its original receipt. This releases capture protection, not lane admission; retained evidence records stay. |
 | `review_operation_control` | Required operation_id/expected_revision/action/idempotency_key; action pause, resume, cancel or abandon_reply_wait applies guarded [retained request controls](retained-review-quota-controls.md#reading-state), preserving original authorization and attempt history. |
 | `wait_for_ci` | Required targets (1–20), each with pull_number/head_sha and optional base_sha/after_observation_key/failure_workflow_ids (1–16 unique positive IDs); optional wait_seconds 0–900, default 300. Wait for [pinned required CI](ci-wait.md) without granting review coverage. |
+| `actions_liveness_read` | Project read access. Optional age_hours (1–720) and limit (1–20). Observe bounded repository Actions update ages; not required CI or proof of a stalled run. |
+| `actions_run_read` | Project read access. Required run_id and run_attempt; optional limit (1–20). Read bounded exact-attempt job observations. |
+| `actions_job_log_read` | Project read access. Required job_id; optional offset or scan_from (mutually exclusive). Return bounded failure windows and tail, or a line-aligned page with continuation. A whole line read over 400 bytes is shown as a shortened preview with an ellipsis. If a line spans the ranged read window, the page can instead be empty with `truncated: true`. Follow `next_offset` even on an empty page: it can point into that same long line, before the next whole line. Paging cannot recover omitted text. If the end cannot be read first, the result may include only the scanned prefix and a resume_offset. Continue with scan_from=resume_offset; absence of failure matches in a partial scan does not rule out failures elsewhere. |
 | `review_start` | Required channel/idempotency_key; optional expected_pull_number, expected_configuration_revision and wait_seconds (0–50/default 2) select at most one ordinary child. |
 | `review_selection_read` | Required selection_id; optional wait_seconds (0–50/default 0) follows the original selection and linked operation without new work. |
 | `review_request` | Required idempotency_key/expected_configuration_revision/pull_number/channel/head_sha; optional wait_seconds (0–50/default 2) returns terminal state or a compact pending receipt authorizing background provider work. |
@@ -149,6 +154,8 @@ Startup validates configuration without opening the credential or contacting the
 | `jobs_create` | Required idempotency_key/title; optional brief/worker_id/status; compact job receipt. |
 | `job_update` | Required job_id/expected_revision/idempotency_key and at least one of title, brief, worker_id, status, blocked_by or progress. Progress may include summary, next, blocker and evidence. One guarded atomic update and compact receipt. |
 | `worker_pause_replace` | Required idempotency_key/expected_revision/paused/reason; guarded bound-worker pause, with empty reason required for resume. |
+| `worker_wake_location_claim` | Required idempotency_key/kind/host/target; enroll the bound worker’s existing Codex chat using its own host and thread. An identical claim does not replay history. See [wake delivery](worker-wake.md). |
+| `worker_wake_location_clear` | Required idempotency_key; clear the bound worker’s own enrollment, invalidating later checks for its former generation. Does not recall a wake already handed off. |
 | `job_primary_replace` | Required idempotency_key/expected_revision/job_id; bound worker’s guarded focus replacement, empty job ID clears. |
 | `job_checklist_replace` | Required idempotency_key/job_id/expected_job_revision/expected_revision/items; guarded ordered replacement and compact changed/unchanged receipt. |
 | `note_create` | Required idempotency_key/body; optional worker_id/job_id/phase/kind; compact creation receipt. |
@@ -189,7 +196,7 @@ The [worker primary-job contract](worker-focus.md) owns focus semantics and proo
 
 ## Discovery page boundary
 
-The bounded current catalog fits on the first `tools/list` page (configured page size 128), including messaging, worker listing and pause tools. Cursor-aware clients still follow `nextCursor` for a larger catalog. Default discovery checks compare the complete expected tool set; a synthetic 129-tool server exercises actual 128-plus-one SDK pagination without changing production tools.
+The bounded current catalog fits on the first `tools/list` page (configured page size 160), including messaging, worker listing and pause tools. Cursor-aware clients still follow `nextCursor` for a larger catalog. Default discovery checks compare the complete expected tool set; a synthetic 161-tool server exercises actual 160-plus-one SDK pagination without changing production tools.
 
 Clean source `e65315f3141fcba180499110cb0a5ad6f4948d6c` passed the actual packaged daemon/CLI/MCP stdio workload on its first run in 0.208 seconds, including first-page critical-tool assertions. All 567 tracked source/asset hashes and three clean CGO-free executable hashes stayed unchanged. The tested `fcmcp` SHA-256 was `36f9954648d3c12cbc45fd26212d22bf3cb8a234a90e603f258971c73ad2cf75`. Focused discovery/map and documentation-inventory checks, race and vet passed separately. This establishes the supplied server and official SDK behavior; it makes no claim about a particular installed agent host's pagination.
 

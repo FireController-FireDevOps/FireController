@@ -274,21 +274,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	monitor := instancehealth.New(store, instancehealth.Config{
-		DataDir: *dataDir, OffsiteFiles: backupHealthFiles,
-		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
-		Report: func(err error) {
-			if errors.Is(err, instancehealth.ErrScheduledInbox) {
-				diagnostic(stderr, "health_inbox_failed", "The instance health monitor could not deliver due inbox notices.")
-				return
-			}
-			if errors.Is(err, instancehealth.ErrScheduledPush) {
-				diagnostic(stderr, "health_push_failed", "The instance health monitor could not deliver a scheduled notification.")
-				return
-			}
-			diagnostic(stderr, "health_monitor_failed", "The instance health monitor could not complete a scheduled check.")
-		},
-	})
 	resultWaitLifetime, cancelOperationWaits := context.WithCancel(ctx)
 	defer cancelOperationWaits()
 	execution, drivers, err := buildReviewExecution(store, *dataDir, catalog, reviewexec.WithResultWaitLifetime(resultWaitLifetime))
@@ -296,6 +281,42 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	monitor := instancehealth.New(store, instancehealth.Config{
+		DataDir: *dataDir, BranchCI: branchCIReaders(execution, drivers), OffsiteFiles: backupHealthFiles,
+		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
+		Report: func(err error) {
+			watchReadFailed := errors.Is(err, instancehealth.ErrBranchPushWatchRead)
+			if watchReadFailed {
+				diagnostic(stderr, "health_branch_push_watch_read_failed", "The instance health monitor could not read watched-branch notification eligibility.")
+			}
+			clearanceFailed := errors.Is(err, instancehealth.ErrBranchPushClearanceFallback)
+			if clearanceFailed {
+				diagnostic(stderr, "health_branch_push_clearance_fallback_failed", "The instance health monitor could not complete its branch clearance fallback.")
+			}
+			if errors.Is(err, instancehealth.ErrBranchContactDelivery) {
+				diagnostic(stderr, "health_branch_contact_failed", "The instance health monitor committed its branch check but could not deliver a branch contact notice.")
+				if !errors.Is(err, instancehealth.ErrScheduledInbox) {
+					return
+				}
+			}
+			if errors.Is(err, instancehealth.ErrScheduledInbox) {
+				diagnostic(stderr, "health_inbox_failed", "The instance health monitor could not deliver due inbox notices.")
+				return
+			}
+			receiptFailed := errors.Is(err, instancehealth.ErrBranchPushReceipt)
+			if receiptFailed {
+				diagnostic(stderr, "health_branch_push_receipt_failed", "The instance health monitor delivered a branch notification but could not record its receipt. It may retry.")
+			}
+			if errors.Is(err, instancehealth.ErrScheduledPush) {
+				diagnostic(stderr, "health_push_failed", "The instance health monitor could not deliver a scheduled notification.")
+				return
+			}
+			if receiptFailed || watchReadFailed || clearanceFailed {
+				return
+			}
+			diagnostic(stderr, "health_monitor_failed", "The instance health monitor could not complete a scheduled check.")
+		},
+	})
 	collection, err := historycollect.New(store, historyProvider, historyFingerprint, historycollect.WithWaitLifetime(resultWaitLifetime))
 	if err != nil {
 		diagnosticError(stderr, err)
@@ -502,6 +523,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	execution.Register(mux)
 	server.RegisterMessageStream(mux, store, ctx)
 	server.RegisterProjectStream(mux, store, ctx)
+	jobs.RegisterHostWakeStream(mux, store, ctx)
 	return mux
 }
 

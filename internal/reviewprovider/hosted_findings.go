@@ -46,6 +46,8 @@ var findingRange = regexp.MustCompile("^`([0-9]+)-([0-9]+)`: (.+)$")
 var findingTitle = regexp.MustCompile("^\\*\\*((?:[^*`\\r\\n]|`[^`\\r\\n]+`)+)\\*\\*$")
 var findingHTML = regexp.MustCompile(`</?(?:details|blockquote)>`)
 var findingPre = regexp.MustCompile(`(?i)</?pre(?:[ \t/>]|$)`)
+var findingTextareaOpen = regexp.MustCompile(`(?i)^<textarea(?:[ \t>]|$)`)
+var findingTextareaClose = regexp.MustCompile(`(?i)</textarea[ \t]*>`)
 var findingQuotedHTML = regexp.MustCompile(`(?i)</?blockquote(?:[ \t][^<>]*)?>`)
 var findingConfirmation = regexp.MustCompile(`^✅ Confirmed as addressed by @[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`)
 
@@ -58,10 +60,15 @@ type findingLine struct {
 // findingLines interprets quoting without changing source byte offsets. Hidden
 // examples never supply markers, titles, severity or HTML structural boundaries.
 func findingLines(body string) ([]findingLine, bool) {
+	return scanFindingLines(body, false)
+}
+
+func scanFindingLines(body string, architectureSummary bool) ([]findingLine, bool) {
 	var lines []findingLine
 	var fence byte
 	fenceLength, fenceQuote, pre := 0, 0, 0
-	comment := false
+	comment, textarea, textareaOpening := false, false, false
+	var textareaQuote byte
 	for offset := 0; offset < len(body); {
 		end := strings.IndexByte(body[offset:], '\n')
 		next := len(body)
@@ -84,7 +91,16 @@ func findingLines(body string) ([]findingLine, bool) {
 		l := findingLine{start: offset, end: end, next: next, quote: quote, text: strings.TrimSpace(text)}
 		trimmed := strings.TrimLeft(text, " ")
 		indent := len(text) - len(trimmed)
-		if quote > 1 {
+		if textareaOpening {
+			l.hidden = true
+			if end := findingTextareaTagEnd(trimmed, &textareaQuote); end >= 0 {
+				textareaOpening = false
+				textarea = !findingTextareaClose.MatchString(trimmed[end+1:])
+			}
+		} else if textarea {
+			l.hidden = true
+			textarea = !findingTextareaClose.MatchString(trimmed)
+		} else if quote > 1 {
 			l.hidden = true
 		} else if fence != 0 {
 			l.hidden = true
@@ -108,12 +124,19 @@ func findingLines(body string) ([]findingLine, bool) {
 					pre++
 				}
 			}
+		} else if !comment && findingTextareaOpen.MatchString(trimmed) {
+			l.hidden = true
+			if end := findingTextareaTagEnd(trimmed, &textareaQuote); end >= 0 {
+				textarea = !findingTextareaClose.MatchString(trimmed[end+1:])
+			} else {
+				textareaOpening = true
+			}
 		} else if comment {
 			l.hidden = true
 			if strings.Contains(trimmed, "-->") {
 				comment = false
 			}
-		} else if strings.Contains(trimmed, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) {
+		} else if strings.Contains(trimmed, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) && !(architectureSummary && (trimmed == architectureStart || trimmed == architectureEnd)) {
 			l.hidden = true
 			comment = !strings.Contains(trimmed[strings.Index(trimmed, "<!--")+4:], "-->")
 		} else if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
@@ -129,7 +152,28 @@ func findingLines(body string) ([]findingLine, bool) {
 		lines = append(lines, l)
 		offset = next
 	}
-	return lines, fence == 0 && pre == 0 && !comment
+	return lines, fence == 0 && pre == 0 && !comment && !textarea && !textareaOpening
+}
+
+// findingTextareaTagEnd returns the first unquoted opening-tag terminator.
+// Carry the quote across lines when attributes span a line boundary.
+func findingTextareaTagEnd(line string, quote *byte) int {
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if *quote != 0 {
+			if c == *quote {
+				*quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			*quote = c
+		case '>':
+			return i
+		}
+	}
+	return -1
 }
 
 type findingDecoder struct {
@@ -857,12 +901,32 @@ func (d *findingDecoder) followupOutside(body string, lines []findingLine, start
 }
 
 func (d *findingDecoder) summary(review HostedReview, selected bool) {
-	if !selected && !strings.Contains(review.Body, "cr-comment") && !strings.Contains(review.Body, "Outside diff range comments") && !strings.Contains(review.Body, "Duplicate comments") && !strings.Contains(review.Body, "Additional comments") {
+	// Eligible reviews without a batch marker can still carry findings.
+	// This is only a cheap probe; the architecture parser establishes scope.
+	hasArchitecture := strings.Contains(review.Body, "### Architecture review") ||
+		strings.Contains(review.Body, "actionable-architecture-row")
+	if !selected && !hasArchitecture && !strings.Contains(review.Body, "cr-comment") && !strings.Contains(review.Body, "Outside diff range comments") && !strings.Contains(review.Body, "Duplicate comments") && !strings.Contains(review.Body, "Additional comments") {
 		return
 	}
-	lines, sound := findingLines(review.Body)
+	lines, sound := scanFindingLines(review.Body, true)
 	if !sound {
 		d.fail("summary_format_unsupported")
+	}
+	if selected || hasArchitecture {
+		rows, header, ok := readArchitectureRows(review.Body, lines)
+		if !ok {
+			d.fail("architecture_format_unsupported")
+			return
+		}
+		if header >= 0 {
+			lines[header].hidden = true
+		}
+		for _, row := range rows {
+			d.addArchitecture(row, review.ID)
+			for i := row.start; i <= row.end; i++ {
+				lines[i].hidden = true
+			}
+		}
 	}
 	followup, followupItems := false, 0
 	currentPrompt, headingClose := false, -1
@@ -980,7 +1044,7 @@ func publicationSummaryOnly(publication HostedPublication) bool {
 		return false
 	}
 	for _, finding := range inventory.Findings {
-		if finding.Kind != "outside_diff" && finding.Kind != "additional" {
+		if finding.Kind != "outside_diff" && finding.Kind != "additional" && finding.Kind != architectureKind {
 			return false
 		}
 	}

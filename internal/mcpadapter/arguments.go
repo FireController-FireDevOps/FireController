@@ -68,6 +68,14 @@ func invalidArguments() *Diagnostic {
 const maxJobEditArguments = 6*((32<<10)+(16<<10)) + (8 << 10)
 
 func parseArguments(name string, data json.RawMessage) (arguments, error) {
+	switch name {
+	case "actions_liveness_read":
+		return actionsDiagnosticArguments(data)
+	case "actions_run_read":
+		return actionsRunDiagnosticArguments(data)
+	case "actions_job_log_read":
+		return actionsJobLogArguments(data)
+	}
 	if name == "wait_for_ci" {
 		return ciWatchArguments(data)
 	}

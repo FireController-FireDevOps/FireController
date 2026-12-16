@@ -464,3 +464,60 @@ func TestHostedPublicationEditedOwnTriggerStillCannotBeAdopted(t *testing.T) {
 		t.Fatal("own edited trigger bypassed original command validation")
 	}
 }
+
+func TestHostedPublicationOrdinaryMarkdownCodeDoesNotCloseCommandWindow(t *testing.T) {
+	for _, body := range []string{
+		"Documentation: `a review example\n@coderabbitai review\nend of example`",
+		"Documentation: ``a review example using a ` delimiter\n@coderabbitai review\nend of example``",
+	} {
+		s, intent, poster, bot, earliest := publicationFixture(t)
+		trigger := s.IssueComments[0]
+		at := trigger.CreatedAt.Add(time.Second)
+		s.IssueComments = append(s.IssueComments, IssueComment{
+			ID: trigger.ID + 1, Body: body, CreatedAt: at, UpdatedAt: at,
+			Author: Author{ID: 777, Login: "another-user", Kind: "User"},
+		})
+		got := resolvePublication(t, s, intent, poster, bot, earliest, "attributed", "")
+		if got.Trigger.CommentID != trigger.ID || len(got.EligibleReviews) != 1 {
+			t.Fatal("literal documentation changed the already-bound publication evidence")
+		}
+	}
+}
+
+func TestHostedPublicationOrdinaryCommandsRemainVisibleAfterMarkdownExamples(t *testing.T) {
+	for _, body := range []string{
+		"Documentation: `first line\nlast line`\n@coderabbitai review",
+		"Documentation with an unmatched ` delimiter\n@coderabbitai review",
+		"Documentation: `short example`\n<!-- ordinary note --> @coderabbitai review",
+	} {
+		if !HasVisibleHostedReviewCommand(body) {
+			t.Fatalf("ordinary command not recognized in %q", body)
+		}
+	}
+}
+
+func TestHostedPublicationOrdinaryFormattingPreservesVisibleCommands(t *testing.T) {
+	for _, example := range []struct {
+		name, body string
+		visible    bool
+	}{
+		{"before ordinary multiline note", "@coderabbitai review <!-- maintainer note\nabout the review -->", true},
+		{"before unfinished note", "@coderabbitai review <!-- maintainer note\nnot yet completed", false},
+		{"literal comment punctuation in code", "Documentation: `the HTML comment opens with <!--\n@coderabbitai review\nend of example`", false},
+		{"ordinary command after code", "Documentation: `the HTML comment opens with <!--\nend of example`\n@coderabbitai review", true},
+		{"heading separates examples", "Use the literal ` character here\n# Run the review\n@coderabbitai review\nAnother mention of `", true},
+		{"list item separates examples", "- Use the literal ` character here\n- Run the review: @coderabbitai review\n- Another mention of `", true},
+		{"HTML title owns its backtick", "A <span title=\"literal ` glyph\">label</span>\n@coderabbitai review\nA literal ` character", true},
+		{"URI autolink owns its backtick", "A reference <https://example.invalid/docs/`>\n@coderabbitai review\nA literal ` character", true},
+		{"email autolink owns its backtick", "A reference <docs`@example.invalid>\n@coderabbitai review\nA literal ` character", true},
+		{"HTML-looking text inside code", "Documentation: ``<span title=\"literal ` glyph\">\n@coderabbitai review\n</span>``\nEnd of example", false},
+		{"ordinary HTML block interrupts paragraph", "Use the literal ` glyph\n<div>\n@coderabbitai review\n</div>\nAnother literal ` glyph", true},
+		{"ordinary Markdown resumes after HTML block", "<div>release notes</div>\n\nExample: `note\n@coderabbitai review\nend of example`", false},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			if got := HasVisibleHostedReviewCommand(example.body); got != example.visible {
+				t.Fatalf("visible command = %v, want %v", got, example.visible)
+			}
+		})
+	}
+}

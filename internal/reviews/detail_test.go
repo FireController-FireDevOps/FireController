@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -264,5 +265,112 @@ func TestRunDetailKeepsCanonicalBudgetWithOptionalTiming(t *testing.T) {
 	display := detailHTTP(run, true)
 	if display.Code != http.StatusOK || !bytes.Equal(display.Body.Bytes(), canonical.Body.Bytes()) {
 		t.Fatalf("optional display data made canonical response unreadable or changed it: %d (%d bytes)", display.Code, display.Body.Len())
+	}
+}
+
+func TestRunDetailPagesPinSnapshotAndKeepCanonicalTotals(t *testing.T) {
+	f := newAPIFixture(t)
+	run := nativeUndecidedRun("paged-retained", 5)
+	prior := mustNativePublish(t, f, NativePublication{Pull: nativePull(1), Run: &run})
+	id := runOpaqueID(f.project, nativeSource, run.SourceRunID)
+	route := "/runs/" + id
+	var first, emptyCursor, second, last, full RunDetailResponse
+	nativeRead(t, f, route+"?page=true&limit=2", &first)
+	nativeRead(t, f, route+"?page=true&limit=2&cursor=", &emptyCursor)
+	if !reflect.DeepEqual(emptyCursor, first) {
+		t.Fatal("explicit empty cursor did not return the same first page")
+	}
+	if first.SnapshotID != prior.ID || first.Cursor == "" || len(first.Findings) != 2 || first.Run.Found != 5 || !first.Run.Complete {
+		t.Fatal(first)
+	}
+	other := nativeUndecidedRun("unrelated-retained", 1)
+	next := mustNativePublish(t, f, NativePublication{Pull: nativePull(2), Run: &other})
+	if next.ID == prior.ID {
+		t.Fatal("fixture did not advance snapshot")
+	}
+	nativeRead(t, f, route+"?page=true&limit=2&cursor="+url.QueryEscape(first.Cursor), &second)
+	nativeRead(t, f, route+"?page=true&limit=2&cursor="+url.QueryEscape(second.Cursor), &last)
+	nativeRead(t, f, route+"?snapshot="+prior.ID, &full)
+	combined := append(append(append([]FindingView{}, first.Findings...), second.Findings...), last.Findings...)
+	if !reflect.DeepEqual(first.Run, second.Run) || !reflect.DeepEqual(last.Run, full.Run) || first.SnapshotID != second.SnapshotID || first.SnapshotID != last.SnapshotID || last.Cursor != "" || !reflect.DeepEqual(combined, full.Findings) || full.Cursor != "" {
+		t.Fatalf("paged inventory does not match source: %d vs %d", len(combined), len(full.Findings))
+	}
+	for _, bad := range []string{
+		route + "?page=true&limit=3&cursor=" + url.QueryEscape(first.Cursor),
+		route + "?page=true&limit=2&snapshot=" + next.ID + "&cursor=" + url.QueryEscape(first.Cursor),
+		route + "?cursor=" + url.QueryEscape(first.Cursor),
+		route + "?cursor=",
+		route + "?page=true&limit=2&cursor=not-a-cursor",
+		route + "?page=true&limit=2&cursor=&cursor=" + url.QueryEscape(first.Cursor),
+		route + "?page=true&view=display",
+		"/runs/" + runOpaqueID(f.project, nativeSource, other.SourceRunID) + "?page=true&limit=2&cursor=" + url.QueryEscape(first.Cursor),
+	} {
+		w := f.call(http.MethodGet, "/api/v1/projects/"+f.project+"/reviews"+bad, f.readToken, "", nil)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("wrong cursor/query accepted: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestRunDetailPageReservesCursorBytes(t *testing.T) {
+	f := newAPIFixture(t)
+	scope := core.Scope{ProjectID: f.project, PrincipalID: "fixture-reader"}
+	run := nativeUndecidedRun("paged-cursor-budget", 100)
+	full := RunDetailResponse{
+		ProjectID: f.project, SnapshotID: core.NewID("review_snapshot"),
+		Run: summarizeRun(f.project, nativeSource, 1, run),
+	}
+	for _, finding := range run.Findings {
+		full.Findings = append(full.Findings, FindingView{Finding: finding})
+	}
+	size := func(response RunDetailResponse) int {
+		t.Helper()
+		n, err := encodedRunDetailSize(response)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Size an otherwise ordinary retained response to fit in the canonical
+	// encoding. The shorter final finding remains available on the next page.
+	remaining := maxRunDetailBytes - size(full)
+	for i := range full.Findings[:99] {
+		n := remaining / (99 - i)
+		full.Findings[i].Detail += strings.Repeat("<", n/6) + strings.Repeat("x", n%6)
+		remaining -= n
+	}
+
+	id := runOpaqueID(f.project, nativeSource, run.SourceRunID)
+	q := url.Values{"page": {"true"}, "limit": {"99"}}
+	page, _, _, err := selectRunDetailPage(f.store, scope, q, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := full
+	prefix.Findings = full.Findings[:99]
+	withoutCursor := size(prefix)
+	prefix.Cursor = f.store.Cursor(scope, page.filter, encodePosition(full.SnapshotID, 98))
+	if size(full) > maxRunDetailBytes || withoutCursor > maxRunDetailBytes || size(prefix) <= maxRunDetailBytes {
+		t.Fatalf("fixture did not isolate cursor overhead: full=%d, prefix=%d, with cursor=%d", size(full), withoutCursor, size(prefix))
+	}
+	first, err := page.pack(f.store, scope, full, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Findings) == 0 || len(first.Findings) >= 99 || first.Cursor == "" || size(first) > maxRunDetailBytes {
+		t.Fatalf("invalid first page: count=%d, cursor=%t, bytes=%d", len(first.Findings), first.Cursor != "", size(first))
+	}
+	q.Set("cursor", first.Cursor)
+	nextPage, snapshot, start, err := selectRunDetailPage(f.store, scope, q, id)
+	if err != nil || snapshot != full.SnapshotID || start != len(first.Findings) {
+		t.Fatalf("continuation did not preserve page boundary: snapshot=%q, start=%d, err=%v", snapshot, start, err)
+	}
+	last, err := nextPage.pack(f.store, scope, full, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined := append(append([]FindingView{}, first.Findings...), last.Findings...)
+	if last.Cursor != "" || size(last) > maxRunDetailBytes || !reflect.DeepEqual(combined, full.Findings) {
+		t.Fatalf("continuation lost findings or exceeded the byte budget: count=%d, bytes=%d", len(combined), size(last))
 	}
 }

@@ -32,6 +32,6 @@ func reviewWaitWithinBudget(requested int, remaining time.Duration) int {
 	return min(requested, int(available))
 }
 
-func toolCallBudget(name string, args arguments) time.Duration {
+func toolCallBudget(args arguments) time.Duration {
 	return max(15*time.Second, client.ReviewOperationBudget(args.reviewSourceWait)+10*time.Second)
 }

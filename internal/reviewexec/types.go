@@ -115,6 +115,11 @@ type Attempt struct {
 }
 
 type Engine struct {
+	actionsDiagnosticMu        sync.Mutex
+	actionsDiagnosticQueue     chan *actionsDiagnosticRequest
+	actionsDiagnosticActive    bool
+	actionsDiagnosticCurrent   *actionsDiagnosticRequest
+	actionsDiagnosticProject   string
 	hostedUnreadReader         HostedUnreadReader
 	restartEndsCLI             bool
 	automaticMu                sync.Mutex

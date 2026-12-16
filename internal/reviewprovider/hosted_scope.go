@@ -8,9 +8,11 @@ import (
 )
 
 var hostedComparisonLine = regexp.MustCompile("^Reviewing files that changed from the base of the PR and between ([a-f0-9]{40}|`[a-f0-9]{40}`) and ([a-f0-9]{40}|`[a-f0-9]{40}`)\\.$")
+var hostedContributorDeclaration = regexp.MustCompile(`(?i)\breviewing[ \t]+files[ \t]+that[ \t]+changed[ \t]+from[ \t]+the[ \t]+base[ \t]+of[ \t]+the[ \t]+PR[ \t]+and[ \t]+between\b`)
 var hostedComparisonTokens = regexp.MustCompile(`<!--|-->|<[^>]*>`)
 var hostedComparisonTag = regexp.MustCompile(`(?i)^</?([a-z][a-z0-9-]*)(?:[ \t/>]|$)`)
 var hostedComparisonDecoration = regexp.MustCompile(`<[^>]+>`)
+var hostedComparisonPrefix = regexp.MustCompile(`(?i)\breviewing[ \t]+files[ \t]+(?:that[ \t]+changed[ \t]+)?from\b`)
 
 func hostedComparisonLabel(summary string) string {
 	label := html.UnescapeString(hostedComparisonDecoration.ReplaceAllString(summary, ""))
@@ -29,6 +31,7 @@ type hostedComparisonFrame struct {
 // before matching their details closers would corrupt the surrounding context.
 type hostedComparisonScanner struct {
 	visibilityOnly            bool
+	contributorOnly           bool
 	frames                    []hostedComparisonFrame
 	blocked                   int
 	comment, summary          bool
@@ -50,7 +53,11 @@ func (s *hostedComparisonScanner) text(text, line string) bool {
 		s.label.WriteString(text)
 		return true
 	}
-	if s.visibilityOnly || s.blocked != 0 || !strings.Contains(strings.ToLower(text), "reviewing files") {
+	prefix := hostedComparisonPrefix
+	if s.contributorOnly {
+		prefix = hostedContributorDeclaration
+	}
+	if s.visibilityOnly || s.blocked != 0 || !prefix.MatchString(strings.TrimSpace(text)) {
 		return true
 	}
 	declaration := hostedComparisonLine.FindStringSubmatch(line)
@@ -317,4 +324,17 @@ func ResolveHostedComparison(publication HostedPublication, headSHA, parentSHA, 
 		}
 	}
 	return scanner.base, scanner.base != ""
+}
+
+// HostedContributorComparisonCompatible checks optional declarations against an
+// independently proved comparison. A markerless contributor never supplies proof.
+func HostedContributorComparisonCompatible(body, head, base string) bool {
+	if !validBody(body) || !validSHA(head) || !validSHA(base) {
+		return false
+	}
+	if !hostedContributorDeclaration.MatchString(body) {
+		return true
+	}
+	scanner := hostedComparisonScanner{contributorOnly: true, head: head, parent: base, merge: base, base: base}
+	return scanner.body(body)
 }

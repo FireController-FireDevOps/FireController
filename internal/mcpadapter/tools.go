@@ -18,9 +18,16 @@ import (
 
 // Keep model-facing waits plus establishment within 55 seconds, leaving
 // transport/serialization margin under a 60-second host tool deadline.
+func actionsReadTool(name string) bool {
+	return name == "actions_liveness_read" || name == "actions_run_read" || name == "actions_job_log_read"
+}
+
 const maxToolWaitSeconds = 50
 
 type arguments struct {
+	actionsDiagnostic          client.ActionsDiagnosticOptions
+	actionsRunDiagnostic       client.ActionsRunDiagnosticOptions
+	actionsJobLog              client.ActionsJobLogOptions
 	operationControl           client.ReviewOperationControl
 	ciWatchTargets             []client.CIWatchTarget
 	ownerManagement            *ownerManagementInvocation
@@ -54,6 +61,7 @@ type arguments struct {
 	checklist                  client.ReplaceChecklistRequest
 	primary                    client.ReplacePrimaryJobRequest
 	pause                      client.ReplaceWorkerPauseRequest
+	wakeLocation               client.WakeLocationClaim
 	reviewRoute                client.ReviewRouteRequest
 	reviewRouteDecision        client.ReviewRouteDecisionRequest
 	reviewRouteFix             client.ReviewRouteFixRequest
@@ -74,7 +82,7 @@ func boundServer(binding profile.Binding) *mcp.Server {
 }
 
 func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiProject, multiWorker bool) *mcp.Server {
-	options := &mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}, PageSize: 128}
+	options := &mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}, PageSize: 160}
 	if remote != nil {
 		options.SupportedProtocolVersions = remoteProtocolVersions
 		options.PageSize = 64
@@ -92,11 +100,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, jobProgressDefinitions()...)
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
+	definitions = append(definitions, wakeLocationDefinitions()...)
 	definitions = append(definitions, noteDefinitions()...)
 	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectMapDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
-	definitions = append(definitions, ciWatchDefinition())
+	definitions = append(definitions, ciWatchDefinition(), actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition())
 	if remote != nil {
 		definitions = append(definitions, connectorProjectsDefinition())
 	}
@@ -105,7 +114,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	for _, tool := range definitions {
 		known[tool.name] = true
 		queueChange := queueChangeTool(tool.name)
-		write := healthWrite(tool.name) || queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		write := healthWrite(tool.name) || queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || wakeLocationWrite(tool.name) || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		remoteWrite := remote != nil && write
 		selectActor := tool.name != connectorProjectsTool && (multiWorker || remoteWrite)
 		if selectActor {
@@ -114,8 +123,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		if tool.name != connectorProjectsTool && multiProject {
 			tool = multiProjectDefinition(tool)
 		}
-		openWorld := existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
-		destructive := tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
+		openWorld := actionsReadTool(tool.name) || existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		destructive := wakeLocationWrite(tool.name) || tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: tool.name != "health_test_push", DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
 			var err error
@@ -151,6 +160,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			binding := stdioBinding
 			var connector *connectorRequest
+			var heldActionsSlot chan struct{}
 			if remote != nil {
 				connector, _ = ctx.Value(connectorRequestKey{}).(*connectorRequest)
 				if connector == nil {
@@ -181,6 +191,13 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					return resultFailure(err), nil
 				}
 				binding.Context = connector.identity
+				// Register this first so it runs after the final authorization
+				// defer, even if client bootstrap fails after acquisition.
+				defer func() {
+					if heldActionsSlot != nil {
+						<-heldActionsSlot
+					}
+				}()
 				// The bearer and worker must still be authorized once a tool
 				// produces a response, including when the operation had to wait.
 				after := ctx
@@ -213,6 +230,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				args, err = healthArguments(tool.name, raw)
 			} else if workerPauseTool(tool.name) {
 				args, err = workerPauseArguments(tool.name, raw)
+			} else if wakeLocationTool(tool.name) {
+				args, err = wakeLocationArguments(tool.name, raw)
 			} else {
 				args, err = parseArguments(tool.name, raw)
 			}
@@ -227,7 +246,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			timeout := 5 * time.Second
 			if tool.name == "wait_for_ci" {
-				timeout = toolCallBudget(tool.name, args)
+				timeout = toolCallBudget(args)
 			}
 			if tool.name == "wait_for_messages" {
 				timeout = client.MessageWaitBudget(args.messageWaitSeconds)
@@ -242,8 +261,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				timeout = existingManagementBudget(args.existingManagement)
 			}
 			// Identity recovery gets up to ten seconds; operations keep their own limits.
-			timeout = max(timeout, 15*time.Second)
-			ctx, cancel := context.WithTimeout(ctx, timeout)
+			ctx, cancel, timeout := toolDispatchContext(ctx, tool.name, timeout)
 			defer cancel()
 			var service *client.Client
 			if connector == nil {
@@ -251,12 +269,16 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			} else {
 				stop := context.AfterFunc(connector.lifetime, cancel)
 				defer stop()
-				if tool.name == "wait_for_messages" || timeout > 15*time.Second || args.waitMS > 0 {
+				if slots := remote.waitPool(tool.name, timeout, args.waitMS > 0); slots != nil {
 					select {
-					case remote.waits <- struct{}{}:
-						defer func() { <-remote.waits }()
+					case slots <- struct{}{}:
+						if actionsReadTool(tool.name) {
+							heldActionsSlot = slots
+						} else {
+							defer func() { <-slots }()
+						}
 					default:
-						return resultFailure(diagnostic("overloaded", "Remote tool wait capacity is occupied.", "Retry the selected call later with its original arguments and key.")), nil
+						return resultFailure(remoteWaitOverloaded(tool.name)), nil
 					}
 				}
 				service, err = client.NewConnector(ctx, connector.identity, remote.destination, connector.token, connector.access.ExpectedIdentity(), remote.pool)
@@ -299,7 +321,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.EditReviewQueue(ctx, args.key, args.queueEdit)
 			case "review_queue_add", "review_queue_move", "review_queue_remove", "review_queue_restore", "review_queue_reorder":
 				value, err = service.ChangeReviewQueue(ctx, strings.TrimPrefix(tool.name, "review_queue_"), args.key, args.queueChange)
-			case "map_entry_create", "map_entry_replace", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
+			case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 				value, err = executeProjectMapTool(ctx, service, args.projectMap)
 			case "wait_for_messages":
 				value, err = service.WaitForMessages(ctx, args.cursor, args.limit, args.messageWaitSeconds)
@@ -319,6 +341,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.ReviewExecution(ctx)
 			case "review_operations_list":
 				value, err = service.ReviewOperations(ctx, args.reviewOperations)
+			case "actions_liveness_read":
+				value, err = service.ActionsLiveness(ctx, args.actionsDiagnostic)
+			case "actions_run_read":
+				value, err = service.ActionsRun(ctx, args.actionsRunDiagnostic)
+			case "actions_job_log_read":
+				value, err = service.ActionsJobLog(ctx, args.actionsJobLog)
 			case "wait_for_ci":
 				var watch client.CIWatchResult
 				watch, err = service.WatchCI(ctx, args.ciWatchTargets, args.reviewSourceWait)
@@ -381,6 +409,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.RecordReviewFix(ctx, args.key, args.id, args.reviewFix)
 			case "review_source_finalize":
 				value, err = service.FinalizeReviewSource(ctx, args.key, args.id, args.reviewFinalize)
+			case "worker_wake_location_read":
+				value, err = service.OwnWakeLocation(ctx)
+			case "worker_wake_location_claim":
+				value, err = service.ClaimOwnWakeLocation(ctx, args.key, args.wakeLocation)
+			case "worker_wake_location_clear":
+				value, err = service.ClearOwnWakeLocation(ctx, args.key)
 			case "worker_pause_read":
 				value, err = service.WorkerPause(ctx)
 			case "worker_pause_replace":
@@ -481,4 +515,24 @@ func resultFailure(err error) *mcp.CallToolResult {
 	return result(struct {
 		Error *Diagnostic `json:"error"`
 	}{d}, true)
+}
+
+// Actions reads have their own bounded admission from bootstrap through
+// result. Their longer dispatch budget must not consume ordinary wait slots.
+func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWait bool) chan struct{} {
+	if actionsReadTool(name) {
+		return remote.actionsReads
+	}
+	if name == "wait_for_messages" || timeout > 15*time.Second || explicitWait {
+		return remote.waits
+	}
+	return nil
+}
+
+func remoteWaitOverloaded(tool string) *Diagnostic {
+	action := "Retry the selected call later with its original arguments and key."
+	if actionsReadTool(tool) {
+		action = "Retry the selected read later with the same arguments."
+	}
+	return diagnostic("overloaded", "Remote tool wait capacity is occupied.", action)
 }

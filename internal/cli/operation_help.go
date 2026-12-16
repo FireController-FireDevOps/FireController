@@ -49,6 +49,31 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		usage = "<bound launcher> reviews operation-control OPERATION_ID --action pause|resume|cancel --expect-revision N --key KEY"
 		semantics = "Control only a queued, undispatched operation using its current revision and explicit key. Pause retains the retry deadline; resume permits the same request to recheck when due. Cancel withdraws intent, never an issued provider request. Preserve exact request and key after unknown outcome. No changes to grants, taper, findings or project pause."
 	}
+	if operation == "actions-job-log" {
+		return emit(stdout, stderr, operationHelpResponse{
+			Usage:         "<bound launcher> reviews actions-job-log --job ID [--offset BYTES | --scan-from BYTES]",
+			Required:      []string{"Positive Actions job ID"},
+			Semantics:     []string{"Read failure excerpts and tail, resume an interrupted scan, or page complete log lines. The provider read is bounded and never reruns the job."},
+			Documentation: "docs/provider-observations.md",
+		})
+	}
+	if operation == "actions-liveness" {
+		return emit(stdout, stderr, operationHelpResponse{
+			Usage:         "<bound launcher> reviews actions-liveness [--age-hours N] [--limit N]",
+			Optional:      []string{"--age-hours N (1-720, default 24)", "--limit N (1-20, default 10)"},
+			Semantics:     []string{"Explicit bounded provider read; age is not proof of a stall. Runner capacity is unknown. No cancellation, retries or required-CI verdict."},
+			Documentation: "docs/provider-observations.md",
+		})
+	}
+	if operation == "actions-run" {
+		return emit(stdout, stderr, operationHelpResponse{
+			Usage:         "<bound launcher> reviews actions-run --run N --attempt N [--limit N]",
+			Required:      []string{"Positive workflow run ID", "Positive exact current attempt"},
+			Optional:      []string{"--limit N (1-20, default 10)"},
+			Semantics:     []string{"Read bounded exact-attempt job counts and states. No logs, retries or required-CI verdict."},
+			Documentation: "docs/provider-observations.md",
+		})
+	}
 	if operation == "ci-wait" {
 		documentation = "docs/ci-wait.md"
 		usage = "<bound launcher> reviews ci-wait --target PR:HEAD[:BASE] [--after-observation PR:KEY] [--failure-workflow PR:ID] [--wait-seconds 0-900 (default 300)]"

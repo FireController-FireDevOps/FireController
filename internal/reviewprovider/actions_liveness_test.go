@@ -37,6 +37,40 @@ func TestActionsLivenessBoundedReadOnlyInventory(t *testing.T) {
 	}
 }
 
+func TestActionsLivenessAcceptsRunUpdatedDuringScan(t *testing.T) {
+	start := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	var elapsed atomic.Int64
+	clock := func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows := []map[string]any{}
+		switch status := r.URL.Query().Get("status"); status {
+		case "queued":
+			queued := livenessRun(1, status)
+			queued["created_at"] = start.Add(-time.Hour + time.Second).Format(time.RFC3339)
+			queued["updated_at"] = queued["created_at"]
+			rows = append(rows, queued)
+		case "in_progress":
+			fresh := livenessRun(2, status)
+			// Generated while serving a later status page, after the scan started.
+			elapsed.Store(int64(2 * time.Second))
+			fresh["created_at"] = start.Format(time.RFC3339)
+			fresh["updated_at"] = clock().Format(time.RFC3339Nano)
+			rows = append(rows, fresh)
+		}
+		_ = json.NewEncoder(w).Encode(headRunEnvelope(rows, len(rows)))
+	}))
+	defer server.Close()
+
+	got, err := testGitHub(server, "test").observeActionsLiveness(t.Context(), "owner/repo", 20, time.Hour, clock)
+	if err != nil || len(got.Runs) != 2 {
+		t.Fatalf("ordinary mid-scan update discarded inventory: %+v %v", got, err)
+	}
+	if got.Runs[0].ID != 1 || !got.Runs[0].Aged || got.Runs[1].ID != 2 ||
+		got.Runs[1].Aged || got.Runs[1].UpdatedAt.After(got.ObservedAt) || !got.ObservedAt.Equal(start.Add(2*time.Second)) {
+		t.Fatalf("wrong age or completion boundary: %+v", got)
+	}
+}
+
 func TestActionsLivenessRefusesPartialOrMovingInventory(t *testing.T) {
 	for _, mode := range []string{"overflow", "missing", "wrong_repo", "completed", "future", "duplicate", "provider_failure", "link_escape"} {
 		t.Run(mode, func(t *testing.T) {

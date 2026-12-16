@@ -438,6 +438,7 @@ func appendRequestSegments(u url.URL, segments []string) url.URL {
 
 func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool, bodyBudgets ...time.Duration) error {
 	operation := requestOperation(method, segments)
+	preserveWakeReadStatus := !mutation && method == http.MethodGet && isHostWakeBoundedRead(segments)
 	if err := ctx.Err(); err != nil {
 		if mutation {
 			return mutationContextError(err, operation, false)
@@ -532,8 +533,8 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		ownedClient.Timeout = total
 		// The request/client deadline still bounds the whole call. Keep the
 		// verified transport and its idle connections unless the header
-		// policy itself would stop the wait earlier.
-		if wait != nil && timeout > requestTimeout && c.transport != nil && c.transport.ResponseHeaderTimeout > 0 && timeout > c.transport.ResponseHeaderTimeout {
+		// policy itself would stop an explicitly longer request earlier.
+		if timeout > requestTimeout && c.transport != nil && c.transport.ResponseHeaderTimeout > 0 && timeout > c.transport.ResponseHeaderTimeout {
 			ownedTransport := c.transport.Clone()
 			ownedTransport.ResponseHeaderTimeout = timeout
 			defer ownedTransport.CloseIdleConnections()
@@ -584,6 +585,12 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		}
 		return fail("redirect_rejected", "The service attempted an unsupported redirect.", "Configure the final service address; credentials are not forwarded through redirects.", response.StatusCode)
 	}
+	withWakeRefusalStatus := func(failure *Error) *Error {
+		if preserveWakeReadStatus && response.StatusCode != expectedStatus {
+			failure.Status = response.StatusCode
+		}
+		return failure
+	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || response.Header.Get("Content-Encoding") != "" {
 		if response.StatusCode >= 500 && response.StatusCode < 600 {
@@ -595,7 +602,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response was invalid", response.StatusCode)
 		}
-		return invalidResponse()
+		return withWakeRefusalStatus(invalidResponse())
 	}
 	responseLimit := maxBytes
 	success := response.StatusCode == expectedStatus || wait != nil && response.StatusCode == http.StatusOK
@@ -605,27 +612,27 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
 	if bodyTimer != nil && !bodyTimer.Stop() {
 		if cause := context.Cause(ctx); cause != nil {
-			return contextError(cause)
+			return withWakeRefusalStatus(contextError(cause))
 		}
-		return contextError(context.DeadlineExceeded)
+		return withWakeRefusalStatus(contextError(context.DeadlineExceeded))
 	}
 	if err != nil {
 		if cause := requestContextError(ctx, err); cause != nil {
 			if mutation {
 				return mutationContextError(cause, operation, true)
 			}
-			return contextError(cause)
+			return withWakeRefusalStatus(contextError(cause))
 		}
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response could not be read", response.StatusCode)
 		}
-		return invalidResponse()
+		return withWakeRefusalStatus(invalidResponse())
 	}
 	if len(data) > responseLimit {
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response was oversized", response.StatusCode)
 		}
-		return invalidResponse()
+		return withWakeRefusalStatus(invalidResponse())
 	}
 	if !success {
 		// These details belong only to the exact History wait envelopes,
@@ -656,6 +663,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 			return unknownRequest("unexpected_status", operation, "returned an unexpected status", response.StatusCode)
 		}
 		failure, _ := c.serviceWaitError(data, response.StatusCode, historyRead, false)
+		if preserveWakeReadStatus {
+			failure.Status = response.StatusCode
+		}
 		return failure
 	}
 	if wait != nil {
@@ -857,7 +867,9 @@ func (c *Client) safeDetails(value any, code string) any {
 	for key, item := range object {
 		switch key {
 		case "reason":
-			if reason, ok := item.(string); ok && (code == "overloaded" && reason == "result_wait_lifetime" || (code == "overloaded" || code == "storage_unavailable") && ciWatchRefusalReason(reason)) {
+			if reason, ok := item.(string); ok && (code == "overloaded" && reason == "result_wait_lifetime" ||
+				(code == "overloaded" || code == "storage_unavailable") && ciWatchRefusalReason(reason) ||
+				code == "actions_diagnostic_unavailable" && actionsDiagnosticRefusalReason(reason)) {
 				result[key] = reason
 			}
 		case "current_revision":

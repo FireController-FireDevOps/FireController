@@ -9,17 +9,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type ActionsJob struct {
-	ID          int64     `json:"id"`
-	CheckRunID  int64     `json:"check_run_id"`
-	Name        string    `json:"name"`
-	HeadSHA     string    `json:"head_sha"`
-	Status      string    `json:"status"`
-	Conclusion  string    `json:"conclusion"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at"`
+	ID           int64     `json:"id"`
+	CheckRunID   int64     `json:"check_run_id"`
+	Name         string    `json:"name"`
+	IdentityName string    `json:"-"`
+	HeadSHA      string    `json:"head_sha"`
+	Status       string    `json:"status"`
+	Conclusion   string    `json:"conclusion"`
+	StartedAt    time.Time `json:"started_at"`
+	CompletedAt  time.Time `json:"completed_at"`
 }
 
 // ActionsAttempt proves a current attempt inventory, not successful required CI.
@@ -45,6 +48,7 @@ type ActionsAttempt struct {
 type githubActionsRun struct {
 	ID           int64   `json:"id,required"`
 	HeadSHA      string  `json:"head_sha,required"`
+	HeadBranch   *string `json:"head_branch"`
 	CheckSuiteID int64   `json:"check_suite_id,required"`
 	WorkflowID   int64   `json:"workflow_id,required"`
 	RunAttempt   int64   `json:"run_attempt,required"`
@@ -127,7 +131,8 @@ func actionsState(status string, conclusion *string) (string, bool) {
 
 func actionsTime(value string) (time.Time, bool) {
 	instant, err := time.Parse(time.RFC3339Nano, value)
-	return instant.UTC(), err == nil && !instant.IsZero()
+	instant = instant.UTC()
+	return instant, err == nil && !instant.IsZero() && instant.Year() >= 0 && instant.Year() <= 9999
 }
 
 func validActionsRun(r githubActionsRun, repository, head string, suite int64) bool {
@@ -264,12 +269,16 @@ func (g *GitHub) actionsRuns(ctx context.Context, path, repository, head string,
 }
 
 func (g *GitHub) actionsJobs(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget) ([]ActionsJob, error) {
+	return g.actionsJobsBounded(ctx, path, repository, run, budget, githubMaxPages, githubMaxItems, false)
+}
+
+func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, diagnostic bool) ([]ActionsJob, error) {
 	rows := make([]ActionsJob, 0)
 	seen, checks := map[int64]bool{}, map[int64]bool{}
 	total := int64(-1)
-	for page := int64(1); page <= githubMaxPages; page++ {
+	for page := int64(1); page <= int64(maxPages); page++ {
 		budget.pages++
-		if budget.pages > githubMaxPages {
+		if budget.pages > maxPages {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		query := url.Values{"page": {strconv.FormatInt(page, 10)}, "per_page": {strconv.Itoa(githubPageSize)}}
@@ -282,12 +291,12 @@ func (g *GitHub) actionsJobs(ctx context.Context, path, repository string, run g
 			return nil, err
 		}
 		budget.items += len(envelope.Jobs)
-		if envelope.Jobs == nil || len(envelope.Jobs) > githubPageSize || budget.items > githubMaxItems || envelope.TotalCount < 0 || envelope.TotalCount > githubMaxItems || total >= 0 && total != envelope.TotalCount {
+		if envelope.Jobs == nil || len(envelope.Jobs) > githubPageSize || budget.items > maxItems || envelope.TotalCount < 0 || envelope.TotalCount > int64(maxItems) || total >= 0 && total != envelope.TotalCount {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		total = envelope.TotalCount
 		for _, raw := range envelope.Jobs {
-			job, valid := normalizeActionsJob(raw, repository, run)
+			job, valid := normalizeActionsJob(raw, repository, run, diagnostic)
 			if !valid || seen[job.ID] || checks[job.CheckRunID] {
 				return nil, invalidResponse(false, http.StatusOK)
 			}
@@ -308,13 +317,20 @@ func (g *GitHub) actionsJobs(ctx context.Context, path, repository string, run g
 	return nil, invalidResponse(false, http.StatusOK)
 }
 
-func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun) (ActionsJob, bool) {
+func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, diagnostic bool) (ActionsJob, bool) {
 	job := ActionsJob{ID: raw.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
 	conclusion, valid := actionsState(raw.Status, raw.Conclusion)
 	if !valid || raw.ID <= 0 || raw.RunID != run.ID || raw.RunAttempt != nil && *raw.RunAttempt != run.RunAttempt || raw.HeadSHA != run.HeadSHA || !validPlainText(raw.Name, 255) || strings.TrimSpace(raw.Name) == "" {
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
+	if diagnostic {
+		job.IdentityName = job.Name
+		job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name)
+		if !valid {
+			return ActionsJob{}, false
+		}
+	}
 	prefix := githubAPIURL + "/repos/" + repository + "/check-runs/"
 	if !strings.HasPrefix(raw.CheckRunURL, prefix) {
 		return ActionsJob{}, false
@@ -335,7 +351,11 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 	if raw.CompletedAt != nil {
 		var ok bool
 		job.CompletedAt, ok = actionsTime(*raw.CompletedAt)
-		if !ok || !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
+		// The exact diagnostic reports the provider timestamps as observations,
+		// not an elapsed duration or a CI decision. Preserve the cancelled
+		// synthetic start accepted by that diagnostic's public client only.
+		diagnosticCancellation := diagnostic && raw.Status == "completed" && conclusion == "cancelled"
+		if !ok || !diagnosticCancellation && !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
 			return ActionsJob{}, false
 		}
 	}
@@ -343,4 +363,27 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		return ActionsJob{}, false
 	}
 	return job, true
+}
+
+// NormalizeActionsDiagnosticJobLabel converts line formatting to spaces for
+// diagnostic display only. Exact provider job identity remains the numeric ID.
+func NormalizeActionsDiagnosticJobLabel(name string) (string, bool) {
+	if len(name) > 255 || !utf8.ValidString(name) {
+		return "", false
+	}
+	name = actionsDiagnosticLabelSpacing.Replace(name)
+	if !ValidActionsDiagnosticJobLabel(name) {
+		return "", false
+	}
+	return name, true
+}
+
+var actionsDiagnosticLabelSpacing = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ", "\u0085", " ", "\u2028", " ", "\u2029", " ")
+
+// ValidActionsDiagnosticJobLabel enforces the single-line wire format.
+func ValidActionsDiagnosticJobLabel(name string) bool {
+	return len(name) <= 255 && utf8.ValidString(name) && strings.TrimSpace(name) != "" &&
+		strings.IndexFunc(name, func(r rune) bool {
+			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+		}) < 0
 }

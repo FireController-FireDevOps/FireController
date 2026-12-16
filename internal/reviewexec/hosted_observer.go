@@ -13,12 +13,14 @@ import (
 // HostedObserverStatus describes only this process's checks of an admitted
 // attempt. It proves neither provider activity nor review completion.
 type HostedObserverStatus struct {
-	State        string `json:"state"`
-	LastCheckAt  string `json:"last_check_at,omitempty"`
-	LastSourceAt string `json:"last_source_at,omitempty"`
-	NextCheckAt  string `json:"next_check_at,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	Error        string `json:"error,omitempty"`
+	State                   string `json:"state"`
+	LastCheckAt             string `json:"last_check_at,omitempty"`
+	LastSourceAt            string `json:"last_source_at,omitempty"`
+	NextCheckAt             string `json:"next_check_at,omitempty"`
+	Reason                  string `json:"reason,omitempty"`
+	Error                   string `json:"error,omitempty"`
+	OriginalCheckState      string `json:"original_check_state,omitempty"`
+	OriginalCheckObservedAt string `json:"original_check_observed_at,omitempty"`
 }
 
 type hostedObserverEntry struct {
@@ -26,6 +28,7 @@ type hostedObserverEntry struct {
 	status                      HostedObserverStatus
 	active                      int
 	stopped                     bool
+	originalCheckID             int64
 }
 
 // HostedObserverCheck binds one in-process pass. Its private identity prevents
@@ -131,6 +134,49 @@ func (e *Engine) StopHostedObserver(check *HostedObserverCheck, failure error) {
 	if entry.active == 0 {
 		entry.status.State = "stopped"
 	}
+}
+
+func (e *Engine) HostedObserverOriginalCheckID(check *HostedObserverCheck) int64 {
+	if e == nil || check == nil {
+		return 0
+	}
+	e.hostedObserverMu.Lock()
+	defer e.hostedObserverMu.Unlock()
+	if e.hostedObservers[check.capability] != check.entry || check.finished {
+		return 0
+	}
+	return check.entry.originalCheckID
+}
+
+// RecordHostedObserverCheckActivity records only a timestamped observation,
+// not a provider stop, fresh liveness, or evidence of review completion.
+func (e *Engine) RecordHostedObserverCheckActivity(check *HostedObserverCheck, v reviewprovider.HostedActivity) {
+	if e == nil || check == nil || v.SourceID <= 0 || v.State != "active" && v.State != "idle" {
+		return
+	}
+	observed := hostedObserverTime(v.ObservedAt)
+	if observed == "" {
+		return
+	}
+	e.hostedObserverMu.Lock()
+	defer e.hostedObserverMu.Unlock()
+	if e.hostedObservers[check.capability] != check.entry || check.finished {
+		return
+	}
+	if check.entry.originalCheckID != 0 && check.entry.originalCheckID != v.SourceID {
+		return
+	}
+	status := &check.entry.status
+	previous, _ := time.Parse(time.RFC3339Nano, status.OriginalCheckObservedAt)
+	if !v.ObservedAt.After(previous) || status.OriginalCheckState == "check_finished" && v.State != "idle" {
+		return
+	}
+	check.entry.originalCheckID = v.SourceID
+	status.OriginalCheckState = "active_when_observed"
+	if v.State == "idle" {
+		status.OriginalCheckState = "check_finished"
+	}
+	status.OriginalCheckObservedAt = observed
 }
 
 func (e *Engine) observerStatus(o Operation) *HostedObserverStatus {

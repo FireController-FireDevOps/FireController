@@ -38,6 +38,7 @@ func MessageWaitBudget(waitSeconds int) time.Duration {
 }
 
 var errMessageWaitExpired = errors.New("message wait expired")
+var errMessageWaitWireBudget = errors.New("message wait wire budget exhausted")
 
 // WaitForMessages owns one incoming-message stream until the first page with
 // message.sent or a quiet timeout. It never acknowledges messages and
@@ -257,9 +258,10 @@ type messageWaitFrame struct{ event, id, data string }
 // Each byte, including ignored comments and framing, consumes the aggregate
 // wire budget. Buffers are additionally bounded by the current frame budget.
 type messageWaitReader struct {
-	reader       *bufio.Reader
-	total, frame int
-	optionalLF   bool
+	reader                *bufio.Reader
+	total, frame          int
+	optionalLF            bool
+	reconnectAtWireBudget bool
 }
 
 func (r *messageWaitReader) byte() (byte, error) {
@@ -269,7 +271,13 @@ func (r *messageWaitReader) byte() (byte, error) {
 	}
 	r.total++
 	r.frame++
-	if r.total > maxResponseBytes || r.frame > messageWaitFrameBytes {
+	if r.frame > messageWaitFrameBytes {
+		return 0, invalidResponse()
+	}
+	if r.total > maxResponseBytes {
+		if r.reconnectAtWireBudget {
+			return 0, errMessageWaitWireBudget
+		}
 		return 0, invalidResponse()
 	}
 	return b, nil

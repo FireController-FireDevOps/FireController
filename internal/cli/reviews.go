@@ -11,6 +11,20 @@ import (
 )
 
 func parseReview(call invocation, args []string) (invocation, bool) {
+	switch call.subcommand {
+	case "actions-job-log":
+		var ok bool
+		call.actionsJobLog, ok = parseActionsJobLog(args)
+		return call, ok
+	case "actions-liveness":
+		var ok bool
+		call.actionsDiagnostic, ok = parseActionsDiagnostic(args)
+		return call, ok
+	case "actions-run":
+		var ok bool
+		call.actionsRunDiagnostic, ok = parseActionsRunDiagnostic(args)
+		return call, ok
+	}
 	if call.subcommand == "hosted-unread" {
 		if len(args) != 1 || client.ValidateHostedUnreadAttempt(args[0]) != nil {
 			return call, false
@@ -175,6 +189,12 @@ func executeReview(ctx context.Context, service *client.Client, call invocation)
 		return client.AgentCIWatch(value), err
 	}
 	switch call.subcommand {
+	case "actions-job-log":
+		return service.ActionsJobLog(ctx, *call.actionsJobLog)
+	case "actions-liveness":
+		return service.ActionsLiveness(ctx, *call.actionsDiagnostic)
+	case "actions-run":
+		return service.ActionsRun(ctx, *call.actionsRunDiagnostic)
 	case "hosted-unread":
 		return service.HostedUnreadComments(ctx, call.position[0])
 	case "hosted-release":

@@ -7,7 +7,6 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 const hostedRecoveryInterval = 15 * time.Second
@@ -65,8 +64,10 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 			candidate = nil
 		}
 		delay := hostedRecoveryInterval
+		var optionalRetryAfter int64
 		normal := candidate == nil && err == nil
 		if candidate != nil {
+			var observed RecoveredHosted
 			lastCheck = d.engine.BeginHostedObserver(d.capability.ID, candidate.ProjectID, candidate.OperationID, candidate.AttemptID)
 			reason := "observation_unavailable"
 			query, queryErr := d.engine.ReadHostedAllowanceQuery(ctx, candidate.ProjectID, candidate.AttemptID)
@@ -78,16 +79,16 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 				} else {
 					// RecoverHosted accepts a read-only interface. Original posting identity
 					// survives credential revocation, policy pauses and a changed login actor.
-					var observed RecoveredHosted
-					observed, err = RecoverHosted(ctx, d.provider, d.captures, d.engine, candidate.ProjectID, candidate.AttemptID, d.capability.ID, query.PostingActor, actor)
+					observed, err = RecoverHosted(ctx, d.provider, d.captures, d.engine, candidate.ProjectID, candidate.AttemptID, d.capability.ID, query.PostingActor, actor, d.hostedOriginalCheckSelector())
 					// Pending observations retain useful raw source but consume the
 					// finite reference journal. Keep their cadence on bounded backoff;
 					// only completion or no candidate restores the idle interval.
 					reason = hostedRecoveryObserverReason(observed.Reason, err)
+					optionalRetryAfter = observed.retryAfterSeconds
 					normal = err == nil && observed.State == "completed"
 				}
 			}
-			d.engine.FinishHostedObserver(lastCheck, time.Now().UTC(), time.Time{}, reason, hostedObserverFailure(reason, err))
+			d.engine.FinishHostedObserver(lastCheck, time.Now().UTC(), time.Time{}, reason, observed.observerFailure(reason, err))
 		}
 		if ctx.Err() != nil {
 			return nil
@@ -101,11 +102,9 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 				backoff = min(backoff*2, hostedRecoveryBackoffMaximum)
 			}
 			delay = backoff
-			var providerError *reviewprovider.Error
-			if errors.As(err, &providerError) && providerError.RetryAfterSeconds > 0 {
-				retry := time.Duration(min(providerError.RetryAfterSeconds, int64(hostedRecoveryRetryMaximum/time.Second))) * time.Second
-				delay = max(delay, retry)
-			}
+			retryAfter := max(hostedRecoveryRetryAfter(err, time.Now()), optionalRetryAfter)
+			retry := time.Duration(min(retryAfter, int64(hostedRecoveryRetryMaximum/time.Second))) * time.Second
+			delay = max(delay, retry)
 		}
 		if candidate != nil || err != nil && lastCheck != nil {
 			d.engine.ScheduleHostedObserver(lastCheck, time.Now().UTC().Add(delay))

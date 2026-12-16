@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -88,4 +89,28 @@ func TestStartupHealthStateSurvivesCanceledInboxWrite(t *testing.T) {
 			t.Fatalf("%s: state=%q severity=%q notified=%q reminders=%d err=%v", want.kind, state, severity, notified, reminders, err)
 		}
 	}
+}
+
+func TestInboxWaitReturnsContextCauseBeforeHeldPassFinishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var m Monitor
+		if err := m.acquireInbox(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		cause := errors.New("test inbox wait deadline")
+		ctx, cancel := context.WithTimeoutCause(t.Context(), time.Second, cause)
+		defer cancel()
+		err := m.deliverInboxFor(ctx, time.Now(), false, branchDelivery)
+		if !errors.Is(err, ErrScheduledInbox) || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, cause) {
+			t.Fatalf("held inbox admission: %v", err)
+		}
+		if len(m.inboxGate) != 1 {
+			t.Fatal("canceled waiter changed ownership of the held gate")
+		}
+		<-m.inboxGate
+		if err := m.acquireInbox(t.Context()); err != nil {
+			t.Fatal("subsequent pass could not acquire the gate", err)
+		}
+		<-m.inboxGate
+	})
 }

@@ -223,11 +223,12 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected := map[string]bool{"context": true, "doctor": true, "workers_list": true, "jobs_list": true, "jobs_assigned": true, "job_read": true, "job_history": true, "inbox_list": true, "inbox_snapshot": true, "inbox_events": true, "inbox_thread": true, "jobs_create": true, "job_update": true, "inbox_send": true, "inbox_seen": true, "inbox_ack": true}
 			expected["wait_for_messages"] = true
 			expected["presentation_read"] = true
-			for _, name := range []string{"map_entry_create", "map_entry_replace", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history"} {
+			for _, name := range []string{"map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history"} {
 				expected[name] = true
 			}
 			expected["note_create"], expected["note_update"], expected["note_read"], expected["note_list"], expected["note_history"], expected["note_revision_read"] = true, true, true, true, true, true
 			expected["worker_pause_read"], expected["worker_pause_replace"], expected["worker_pause_history"] = true, true, true
+			expected["worker_wake_location_read"], expected["worker_wake_location_claim"], expected["worker_wake_location_clear"] = true, true, true
 			expected["job_primary_read"], expected["job_primary_replace"], expected["job_primary_history"] = true, true, true
 			expected["job_progress_history"], expected["job_checklist_read"], expected["job_checklist_replace"], expected["job_checklist_history"] = true, true, true, true
 			expected["review_round_adoption_preview"] = true
@@ -248,6 +249,9 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["review_hosted_unread_read"], expected["review_hosted_release"] = true, true
 			expected["review_operation_control"] = true
 			expected["wait_for_ci"] = true
+			expected["actions_liveness_read"] = true
+			expected["actions_run_read"] = true
+			expected["actions_job_log_read"] = true
 			expected["review_rounds_read"], expected["review_rounds_configure"] = true, true
 			expected["review_start"], expected["review_selection_read"] = true, true
 			expected["review_queue"], expected["review_pull"], expected["review_runs"], expected["review_run"] = true, true, true, true
@@ -281,7 +285,9 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["review_operation_control"] = true
 			writes["job_primary_replace"] = true
 			writes["map_entry_create"], writes["map_entry_replace"], writes["job_workstream_replace"] = true, true, true
+			writes["map_entry_update"] = true
 			writes["worker_pause_replace"] = true
+			writes["worker_wake_location_claim"], writes["worker_wake_location_clear"] = true, true
 			writes["review_hosted_release"] = true
 			writes["history_collection_enqueue"], writes["history_collection_resume"], writes["history_collection_cancel"] = true, true, true
 			writes["note_create"], writes["note_update"] = true, true
@@ -309,13 +315,13 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				if want := tool.Name != "health_test_push"; a.IdempotentHint != want {
 					t.Errorf("%s idempotentHint: want %v, got %v", tool.Name, want, a.IdempotentHint)
 				}
-				wantDestructive := tool.Name == "review_hosted_release" || tool.Name == "history_collection_cancel" || tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
+				wantDestructive := tool.Name == "worker_wake_location_claim" || tool.Name == "worker_wake_location_clear" || tool.Name == "review_hosted_release" || tool.Name == "history_collection_cancel" || tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
 				if a.DestructiveHint == nil {
 					t.Errorf("%s destructiveHint: want %v, got nil", tool.Name, wantDestructive)
 				} else if *a.DestructiveHint != wantDestructive {
 					t.Errorf("%s destructiveHint: want %v, got %v", tool.Name, wantDestructive, *a.DestructiveHint)
 				}
-				wantOpen := tool.Name == "history_collection_enqueue" || tool.Name == "history_collection_resume" || tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
+				wantOpen := tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "history_collection_enqueue" || tool.Name == "history_collection_resume" || tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
 				if a.OpenWorldHint == nil {
 					t.Errorf("%s openWorldHint: want %v, got nil", tool.Name, wantOpen)
 				} else if *a.OpenWorldHint != wantOpen {
@@ -350,7 +356,7 @@ func TestDiscoveryCursorBeyondCurrentFirstPageInventory(t *testing.T) {
 	if err != nil || current.NextCursor != "" {
 		t.Fatal("current inventory must fit before synthetic overflow", err)
 	}
-	extra := 129 - len(current.Tools)
+	extra := 161 - len(current.Tools)
 	if extra < 1 {
 		t.Fatal("current inventory exceeds selected discovery page bound")
 	}
@@ -360,7 +366,7 @@ func TestDiscoveryCursorBeyondCurrentFirstPageInventory(t *testing.T) {
 		})
 	}
 	first, err := session.ListTools(t.Context(), nil)
-	if err != nil || len(first.Tools) != 128 || first.NextCursor == "" {
+	if err != nil || len(first.Tools) != 160 || first.NextCursor == "" {
 		t.Fatal("synthetic overflow did not produce bounded first page", err)
 	}
 	second, err := session.ListTools(t.Context(), &mcp.ListToolsParams{Cursor: first.NextCursor})
@@ -368,7 +374,7 @@ func TestDiscoveryCursorBeyondCurrentFirstPageInventory(t *testing.T) {
 		t.Fatal("synthetic discovery cursor did not return exact terminal tail", err)
 	}
 	all, err := allDiscoveredTools(t, session)
-	if err != nil || len(all.Tools) != 129 {
+	if err != nil || len(all.Tools) != 161 {
 		t.Fatal("cursor-capable discovery lost or duplicated tools", err)
 	}
 	names := map[string]bool{}

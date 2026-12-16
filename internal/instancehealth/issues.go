@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -67,6 +69,7 @@ type observation struct {
 // finding is one detector's complete result for a kind. Open issues of an
 // evaluated kind that are neither present nor kept are resolved.
 type finding struct {
+	branches *branchFindings
 	kind     string
 	ok       bool
 	problems []observation
@@ -173,11 +176,40 @@ func readOperators(ctx context.Context, tx *sql.Tx) (operators, error) {
 // notify sends one Controller notice per operator and reports whether any
 // operator received it.
 func notify(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, key, body string) (bool, error) {
+	var covered []string
+	if issue.Kind == branchCIKind && key == "open" && len(ops.workers) > 0 {
+		origin, _, _ := strings.Cut(issue.Subject, " ")
+		if origin == ops.home {
+			opening, err := readBranchOperatorOpening(ctx, tx, issue.Subject)
+			if err != nil {
+				return false, err
+			}
+			if !canRetainBranchOperatorCoverage(opening, issue, ops.home) {
+				return false, errBranchOpeningCoverage
+			}
+		}
+		receipt, err := readBranchContactOpening(ctx, tx, issue.Subject)
+		if err != nil {
+			return false, err
+		}
+		if receipt.Issue == issue.ID && receipt.Project == ops.home {
+			covered = receipt.Workers
+		}
+	}
 	sent := false
 	for _, worker := range ops.workers {
+		if slices.Contains(covered, worker) {
+			sent = true
+			continue
+		}
 		id, err := inbox.PublishControllerMessage(ctx, tx, core.Scope{ProjectID: ops.home, PrincipalID: servicePrincipal}, "health:"+issue.ID+":"+key, worker, body)
 		if err != nil {
 			return sent, err
+		}
+		if id != "" && issue.Kind == branchCIKind && key == "open" {
+			if err := recordBranchOperatorDelivery(ctx, tx, issue, ops.home, worker); err != nil {
+				return sent, err
+			}
 		}
 		sent = sent || id != ""
 	}
@@ -259,6 +291,84 @@ func reconcileFindings(ctx context.Context, tx *sql.Tx, now time.Time, findings 
 	return nil
 }
 
+// Page in subject order so a persistent red prefix cannot starve recovery.
+func recoverableBranchIssues(ctx context.Context, tx *sql.Tx, after string) ([]Issue, string, error) {
+	const pageSize = 200
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+ WHERE state='open' AND kind=? AND subject>? ORDER BY subject LIMIT ?`, branchCIKind, after, pageSize)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	out := make([]Issue, 0, pageSize)
+	for rows.Next() {
+		issue, err := scanIssue(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, issue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(out) == pageSize {
+		next = out[len(out)-1].Subject
+	}
+	return out, next, nil
+}
+
+// Match the retained health subject, including its bounded hashed spelling
+// for long branch names, rather than trying to decode it from issue text.
+func watchedBranchHealthSubjects(watches []core.ProjectBranchWatch) string {
+	subjects := make([]string, 0)
+	for _, watch := range watches {
+		for _, branch := range watch.Branches {
+			subjects = append(subjects, branchHealthSubject(branchSubject(watch.ProjectID, branch)))
+		}
+	}
+	raw, _ := json.Marshal(subjects)
+	return string(raw)
+}
+
+func resolveUnwatchedBranchIssues(ctx context.Context, tx *sql.Tx, watches []core.ProjectBranchWatch, unreadable map[string]bool, now time.Time) error {
+	// Only the detector's own open project episodes are authoritatively
+	// reconciled here. Human reports and unattributed rows are not inferred
+	// to be former watches. Keep existing contact occurrence cursors.
+	const ownedUnwatched = `state='open' AND kind='branch_ci_failed' AND report_identity=''
+ AND EXISTS(SELECT 1 FROM projects p WHERE p.id=substr(subject,1,instr(subject,' ')-1))
+ AND instr(subject,' ')<length(subject) AND instr(substr(subject,instr(subject,' ')+1),' ')=0
+ AND subject NOT IN (SELECT value FROM json_each(?))
+ AND NOT EXISTS(SELECT 1 FROM json_each(?) AS unreadable WHERE unreadable.key=substr(subject,1,instr(subject,' ')-1))`
+	subjects := watchedBranchHealthSubjects(watches)
+	held, _ := json.Marshal(unreadable)
+	_, err := tx.ExecContext(ctx, `WITH expired AS MATERIALIZED (SELECT subject FROM instance_health_issues WHERE `+ownedUnwatched+`)
+ DELETE FROM metadata WHERE key IN (SELECT ? || subject FROM expired UNION ALL SELECT ? || subject FROM expired)`,
+		subjects, string(held), branchOpeningKey(""), branchOperatorOpeningKey(""))
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,resolution_note='cleared' WHERE `+ownedUnwatched, stamp(now), subjects, string(held))
+	return err
+}
+
+func openBranchEpisode(ctx context.Context, tx *sql.Tx, subject string) (Issue, error) {
+	issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+ WHERE state='open' AND kind=? AND subject=? AND report_identity=''`, branchCIKind, subject))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Issue{}, nil
+	}
+	return issue, err
+}
+
+func resolveConfirmedGreenBranch(ctx context.Context, tx *sql.Tx, subject string, now time.Time) error {
+	issue, err := openBranchEpisode(ctx, tx, subject)
+	if err != nil || issue.ID == "" {
+		return err
+	}
+	return resolve(ctx, tx, issue, stamp(now), "cleared")
+}
+
 func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND kind=? ORDER BY subject LIMIT 200`, kind)
 	if err != nil {
@@ -336,18 +446,50 @@ func resolve(ctx context.Context, tx *sql.Tx, issue Issue, at, note string) erro
 
 // remind sends a late first notice once operators exist, then up to three
 // reminders a day apart while an issue stays open.
-func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool) error {
+type healthDelivery uint8
+
+const (
+	allDelivery healthDelivery = iota
+	nonBranchDelivery
+	branchDelivery
+)
+
+func (h healthDelivery) where() string {
+	switch h {
+	case nonBranchDelivery:
+		return " AND kind!='branch_ci_failed'"
+	case branchDelivery:
+		return " AND kind='branch_ci_failed'"
+	default:
+		return ""
+	}
+}
+
+func remindFor(ctx context.Context, tx *sql.Tx, ops operators, deliveryNow func() time.Time, startup bool, filter healthDelivery, isolated *[]error, after string, next *string) error {
 	if len(ops.workers) == 0 {
 		return nil
 	}
-	cutoff := stamp(now.Add(-reminderInterval))
-	scope := operatorIssue
+	cutoff := stamp(deliveryNow().Add(-reminderInterval))
+	scope := operatorIssue + filter.where()
 	if startup {
 		// Passive reports are age-checked and boot has already observed
 		// restart issues. Other detectors need a fresh reconciliation.
 		scope += ` AND kind IN ('unclean_restart','wake_failed','wake_stuck','controller_fault')`
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) LIMIT 50`, maxReminders, cutoff)
+	var args []any
+	if !startup && filter != nonBranchDelivery {
+		watches, _, err := core.WatchedBranchRoster(ctx, tx)
+		if err != nil {
+			return err
+		}
+		// The watch can change between reconciliation and delivery. Recheck
+		// under the writer transaction, before claiming any due notices.
+		scope += ` AND (kind!='branch_ci_failed' OR subject IN (SELECT value FROM json_each(?)))`
+		args = append(args, watchedBranchHealthSubjects(watches))
+	}
+	const pageSize = 50
+	args = append(args, maxReminders, cutoff, after, pageSize)
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) AND id>? ORDER BY id LIMIT ?`, args...)
 	if err != nil {
 		return err
 	}
@@ -367,33 +509,54 @@ func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, start
 	if err = rows.Close(); err != nil {
 		return err
 	}
-	at := stamp(now)
+	// Advance over the whole selected page even if an issue's isolated send
+	// fails. A short page wraps for retries on the next scheduled pass.
+	*next = ""
+	if len(due) == pageSize {
+		*next = due[len(due)-1].ID
+	}
 	for _, issue := range due {
-		if issue.NotifiedAt == "" {
-			sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
-			if err != nil {
-				return err
-			}
-			if sent {
-				if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, at, issue.ID); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		n := issue.Reminders + 1
-		sent, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders)))
-		if err != nil {
+		if _, err = tx.ExecContext(ctx, "SAVEPOINT health_inbox_issue"); err != nil {
 			return err
 		}
-		if !sent {
-			continue
+		if err = deliverDueIssue(ctx, tx, ops, issue, deliveryNow); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO health_inbox_issue"); rollbackErr != nil {
+				return errors.Join(err, rollbackErr)
+			}
+			// The callback can commit later notices, so BackgroundWrite does not
+			// get to classify this isolated storage error.
+			var driverErr interface{ Code() int }
+			if errors.As(err, &driverErr) || errors.Is(err, sql.ErrTxDone) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				err = core.NormalizeStorageError(err)
+			}
+			*isolated = append(*isolated, fmt.Errorf("health Inbox issue %s: %w", issue.ID, err))
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, "RELEASE health_inbox_issue"); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func deliverDueIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, deliveryNow func() time.Time) error {
+	if issue.NotifiedAt == "" {
+		sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
+		if err != nil || !sent {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, stamp(deliveryNow()), issue.ID)
+		return err
+	}
+	n := issue.Reminders + 1
+	sent, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders)))
+	if err != nil || !sent {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, stamp(deliveryNow()), issue.ID)
+	return err
 }
 
 // pruneResolved drops old resolved rows in one bounded batch.

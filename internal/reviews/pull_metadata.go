@@ -76,6 +76,13 @@ func (a *PullAutoMerge) valid(state string) bool {
 	return true
 }
 
+func (m PullDisplayMetadata) FinishedAt() string {
+	if m.MergedAt != "" {
+		return m.MergedAt
+	}
+	return m.ClosedAt
+}
+
 func (m PullDisplayMetadata) Validate(state string) error {
 	if b := m.Branches; b != nil && (b.HeadRepositoryID < 1 || !validText(b.HeadRef, 255, true) || !validText(b.DeliveryRef, 255, true) || len(mustJSON(m)) > 4096) {
 		return validationError("Pull branch identities are invalid or exceed their retained size.")
@@ -108,20 +115,14 @@ func (m PullDisplayMetadata) Validate(state string) error {
 		}
 	}
 	if m.ClosedAt != "" {
-		if state != "closed" {
-			return validationError("closed_at belongs only to a pull request closed without merging.")
-		}
-		if len(m.ClosedAt) > 64 {
-			return validationError("closed_at must be an RFC3339 instant.")
-		}
-		if _, err := time.Parse(time.RFC3339Nano, m.ClosedAt); err != nil {
-			return validationError("closed_at must be an RFC3339 instant.")
+		if at, err := time.Parse(time.RFC3339Nano, m.ClosedAt); state != "closed" || len(m.ClosedAt) > 64 || err != nil || at.IsZero() {
+			return validationError("closed_at must be an RFC3339 instant for a closed, unmerged pull request.")
 		}
 	}
 	return nil
 }
 func pullMetadata(p PullInput) PullDisplayMetadata {
-	return PullDisplayMetadata{Diff: p.Diff, IsDraft: p.IsDraft, MergedAt: p.MergedAt, MergeStateStatus: p.MergeStateStatus, Branches: p.Branches}
+	return PullDisplayMetadata{Diff: p.Diff, IsDraft: p.IsDraft, MergedAt: p.MergedAt, ClosedAt: p.closedAt, MergeStateStatus: p.MergeStateStatus, Branches: p.Branches}
 }
 
 // ReadPullMetadata rejects malformed, oversized or noncanonical retained metadata.
@@ -164,6 +165,9 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 	}
 	if p.State != "merged" {
 		m.MergedAt = ""
+	}
+	if p.closedAt != "" {
+		m.ClosedAt = p.closedAt
 	}
 	if p.State != "closed" {
 		m.ClosedAt = ""

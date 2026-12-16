@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
 import { canRecoverWorkerOrder, refreshVisibleProjectData } from './App';
@@ -15,6 +15,53 @@ async function flush() { for (let i = 0; i < 100; i++) await Promise.resolve(); 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('project metadata recovery owner', () => {
+  it.each(['stream', 'editorial', 'snapshot'] as const)('closes the owning view promptly on a terminal %s result', async terminalSource => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const key = ['fc', 'scope', 'instance_one', project.id, ''];
+    const queryKey = [...key, 'map-editorial'];
+    const viewController = new AbortController();
+    const failure = new ApiError('invalid_binding', 'The session ended.');
+    const workers = { orderKey: workerOrderKey(initial.presentation), firstPage: async () => ({ items: [], has_more: false }) };
+    const page: ProjectMetadataPage = {
+      items: [{ event_type: 'map.entry_updated', resource_id: 'entry_one', revision: 1, event_cursor: 'event_one' }],
+      event_cursor: 'event_one', has_more: false,
+    };
+    let finishRead!: (data: string) => void;
+    let failRead!: (error: unknown) => void;
+    let querySignal: AbortSignal | undefined;
+    const editorialRead = new Promise<string>((resolve, reject) => { finishRead = resolve; failRead = reject; });
+    client.setQueryData(queryKey, { pages: ['old page'], pageParams: [undefined] });
+    const unsubscribe = new InfiniteQueryObserver(client, {
+      queryKey, initialPageParam: undefined, getNextPageParam: () => undefined,
+      queryFn: ({ signal }) => { querySignal = signal; return editorialRead; },
+    }).subscribe(() => {});
+    const fail = vi.fn(() => { viewController.abort(); client.removeQueries({ queryKey: key }); });
+    const source = {
+      presentation: async () => initial,
+      watchProjectMetadata: async (_snapshot: PresentationSnapshot, callbacks: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>, signal?: AbortSignal) => {
+        if (terminalSource === 'snapshot') await callbacks.snapshot(initial);
+        else await callbacks.events(page);
+        expect(querySignal?.aborted).toBe(false);
+        if (terminalSource !== 'editorial') throw failure;
+        failRead(failure);
+        if (signal && !signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      },
+    };
+    const attempt = startMetadataAttempt(source, initial, {
+      retry: terminalSource === 'snapshot', lifetime: viewController.signal, current: () => true,
+      status: vi.fn(), appearance: vi.fn(), failure: fail,
+      refresh: (events, signal, _presentation, editorialTerminal) =>
+        refreshMetadataView(client, () => ({ key, signal: viewController.signal, workers }), events, signal, editorialTerminal),
+    });
+    try {
+      await vi.waitFor(() => expect(fail).toHaveBeenCalledExactlyOnceWith(failure));
+      expect(querySignal?.aborted).toBe(terminalSource !== 'editorial');
+      finishRead('late editorial response');
+      await attempt.done;
+      expect(client.getQueryData(queryKey)).toBeUndefined();
+    } finally { finishRead('cleanup'); attempt.cancel(); unsubscribe(); client.clear(); }
+  });
+
   it('retries a cursorless page only against a freshly verified matching order', async () => {
     const captured = { ...initial.presentation, worker_order: ['worker_one', 'worker_two'] };
     const replacement = { ...fresh, presentation: { ...fresh.presentation, worker_order: captured.worker_order } };
