@@ -13,7 +13,7 @@ class ContentTest(unittest.TestCase):
         self.binary_hash = hashlib.sha256(self.binary).hexdigest()
         self.prepare(self.binary)
 
-    def prepare(self, binary, *, diff_id=None):
+    def prepare(self, binary, *, diff_id=None, prior_diff=None, command=None, replace=False, qualified=True):
         self.blobs = {}
         def add(raw):
             digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
@@ -26,18 +26,32 @@ class ContentTest(unittest.TestCase):
             archive.addfile(member, io.BytesIO(binary))
         plain = out.getvalue()
         self.layer = {'mediaType': GZIP_LAYER, **add(gzip.compress(plain, mtime=0))}
-        cfg = add(json.dumps({
-            'config': {'Labels': {'org.opencontainers.image.revision': 'source'}},
-            'rootfs': {'diff_ids': [diff_id or 'sha256:' + hashlib.sha256(plain).hexdigest()]},
+        base = {'mediaType': 'application/vnd.oci.image.layer.v1.tar', **add(b'trusted prior base bytes')}
+        base_diff = base['digest']
+        base_layers, base_diffs = [base], [base_diff]
+        history = [{'created_by': 'base'}]
+        if replace:
+            base_layers.append(self.layer)
+            base_diffs.append('sha256:' + hashlib.sha256(plain).hexdigest())
+            history.append({'created_by': 'Install qualified FireController legacy' if qualified else 'unknown'})
+        prior_cfg = add(json.dumps({
+            'config': {'Entrypoint': ['/fcd'], 'Labels': {'org.opencontainers.image.revision': 'old'}},
+            'rootfs': {'diff_ids': base_diffs}, 'history': history,
         }).encode())
-        mf = add(json.dumps({'schemaVersion': 2, 'config': cfg, 'layers': [self.layer]}).encode())
-        self.report = {'source': 'source', 'binary_sha256': self.binary_hash, 'previous_image': 'old',
+        prior_mf = add(json.dumps({'schemaVersion': 2, 'config': prior_cfg, 'layers': base_layers}).encode())
+        self.prior = 'localhost/firecontroller@' + prior_mf['digest']
+        cfg = add(json.dumps({
+            'config': {'Entrypoint': command or ['/fcd'], 'Labels': {'org.opencontainers.image.revision': 'source'}},
+            'rootfs': {'diff_ids': [prior_diff or base_diff, diff_id or 'sha256:' + hashlib.sha256(plain).hexdigest()]},
+        }).encode())
+        mf = add(json.dumps({'schemaVersion': 2, 'config': cfg, 'layers': [base, self.layer]}).encode())
+        self.report = {'source': 'source', 'binary_sha256': self.binary_hash, 'previous_image': self.prior,
                        'archive_sha256': 'archive', 'unchanged_runtime_config': True,
                        'source_revision_label_only': True, 'added_layer_files': ['fcd'],
                        'image': 'localhost/firecontroller@' + mf['digest']}
 
     def verify(self):
-        return verify_content(self.report, 'source', self.binary_hash, 'old', 'archive',
+        return verify_content(self.report, 'source', self.binary_hash, self.prior, 'archive',
                               self.blobs.__getitem__)
 
     def test_expected_build_does_not_match_a_different_build_fixture(self):
@@ -48,6 +62,23 @@ class ContentTest(unittest.TestCase):
     def test_image_config_diff_must_match_uncompressed_layer(self):
         self.prepare(self.binary, diff_id='sha256:' + '0' * 64)
         with self.assertRaisesRegex(ValueError, 'diff identity'):
+            self.verify()
+
+    def test_runtime_config_cannot_change_with_the_same_producer_flags(self):
+        self.prepare(self.binary, command=['/different'])
+        with self.assertRaisesRegex(ValueError, 'runtime configuration changed'):
+            self.verify()
+
+    def test_earlier_diffid_must_match_the_pinned_prior_graph(self):
+        self.prepare(self.binary, prior_diff='sha256:' + '1' * 64)
+        with self.assertRaisesRegex(ValueError, 'inherited layer/diff'):
+            self.verify()
+
+    def test_only_verified_binary_overlays_can_be_replaced(self):
+        self.prepare(self.binary, replace=True)
+        self.assertEqual(self.verify(), self.report['image'])
+        self.prepare(self.binary, replace=True, qualified=False)
+        with self.assertRaisesRegex(ValueError, 'removed unqualified layers'):
             self.verify()
 
     def test_exact_graph(self):self.assertEqual(self.verify(),self.report['image'])

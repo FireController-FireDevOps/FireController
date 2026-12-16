@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import hashlib
 import json
@@ -20,28 +21,48 @@ class BoundaryTest(unittest.TestCase):
     def test_preimport_hash_refusal_does_not_execute_tampered_module(self):
         original=TEMPLATE
         main=render(original,'/root/firecontroller-operations/release-proof-new',hashlib.sha256(original).hexdigest(),OLD_ROOT).split("if __name__=='__main__':",1)[1]
-        for mode in ['good','tampered','missing_closure','missing_deploy','tampered_deploy']:
+        for mode in ['good','tampered','missing_closure','missing_deploy','tampered_deploy','missing_image',
+                     'missing_rollout','missing_proof','missing_binary','tampered_image']:
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp);marker=root/'executed'
                 deploy=root/'release/tools/deploy';deploy.mkdir(parents=True)
                 (deploy/'artifact_retention.py').write_text('# synthetic trusted dependency\n')
                 (root/'coordinator_split_adapter.py').write_text("from pathlib import Path\nimport sys\nsys.path.insert(0,"+repr(str(deploy))+")\nimport artifact_retention\ndef run(ns, mode): Path("+repr(str(marker))+").write_text('ran')\n")
-                for name in ['prepared_release.py','prepared_image_content.py']:(root/name).write_text('# synthetic closure\n')
+                for name in ['prepared_release.py','prepared_image_content.py','image.py','rollout.py',
+                             'canonical-proof.json','release/bin/fcd']:
+                    (root/name).parent.mkdir(parents=True,exist_ok=True)
+                    (root/name).write_text('# synthetic closure\n')
                 hashes={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}
                 if mode=='missing_closure':hashes.pop('prepared_release.py')
                 if mode=='missing_deploy':hashes.pop('release/tools/deploy/artifact_retention.py')
+                omitted={'missing_image':'image.py','missing_rollout':'rollout.py',
+                         'missing_proof':'canonical-proof.json','missing_binary':'release/bin/fcd'}
+                if mode in omitted:hashes.pop(omitted[mode])
                 (root/'execution-hashes.json').write_text(json.dumps(hashes))
                 (root/'execution-review.json').write_text(json.dumps({'state':'independently_reviewed','source':'source','hashes':hashes}))
                 if mode=='tampered':
                     with (root/'coordinator_split_adapter.py').open('a') as out:out.write("Path("+repr(str(marker))+").write_text('BAD')\n")
                 if mode=='tampered_deploy':
                     (deploy/'artifact_retention.py').write_text("from pathlib import Path\nPath("+repr(str(marker))+").write_text('BAD')\n")
+                if mode=='tampered_image':(root/'image.py').write_text('# changed fixture\n')
                 code="import sys,json,hashlib\nfrom pathlib import Path\nR=Path("+repr(tmp)+");SOURCE='source';sys.path.insert(0,str(R));sys.argv=['script','--prepare-reviewed-image']\nif True:"+main
                 result=subprocess.run([sys.executable,'-I','-S','-B','-c',code],capture_output=True,timeout=5)
                 self.assertEqual(result.returncode==0,mode=='good',result.stderr)
                 self.assertEqual(marker.exists(),mode=='good')
 
     def test_content_reader_timeout_kills_inherited_lock_holder(self):
+        if not hasattr(os,'pidfd_open') or not hasattr(signal,'pidfd_send_signal'):
+            self.skipTest('pidfd support required for timeout containment check')
+        try:
+            probe=os.pidfd_open(os.getpid())
+            try:
+                signal.pidfd_send_signal(probe,0)
+            finally:
+                os.close(probe)
+        except OSError as exc:
+            if exc.errno in (errno.ENOSYS,errno.ENOTSUP,errno.EPERM):
+                self.skipTest('pidfd support unavailable: '+str(exc))
+            raise
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'lease';path.touch()
             ready=Path(tmp)/'descendant-ready'

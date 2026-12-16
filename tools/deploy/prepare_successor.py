@@ -11,6 +11,9 @@ from prepare_rehearsal import render
 def prepare(base, operation_dir, replacements, rehearsal):
     base = Path(base).resolve()
     manifest = json.loads((base/'manifest.json').read_text())
+    source_revision = manifest.get('source')
+    if not isinstance(source_revision, str) or not source_revision.strip():
+        raise ValueError('explicit template source required')
     files = {name:(base/name).read_bytes() for name in manifest['sha256']}
     for name, body in files.items():
         if hashlib.sha256(body).hexdigest() != manifest['sha256'][name]:
@@ -44,7 +47,7 @@ def prepare(base, operation_dir, replacements, rehearsal):
             out.write(body)
             out.flush()
             os.fsync(out.fileno())
-    return {'state':'prepared_only', 'template_source':manifest['source'],
+    return {'state':'prepared_only', 'template_source':source_revision,
             'rehearsal_mode':rehearsal['mode'],
             'outputs':{name:hashlib.sha256(body).hexdigest() for name,body in outputs.items()}}
 
