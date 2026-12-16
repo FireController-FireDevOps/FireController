@@ -27,7 +27,7 @@ export function BackupStatusPanel({ result, loading = false }: { result?: Backup
           <section aria-label="Local backup">
             <h3>Local backup</h3>
             <p>{stateLabels[result.local.state]}</p>
-            <Evidence label="Last completed local copy" timestamp={result.local.last_success_at} />
+            <Evidence label="Snapshot time of last successful local backup" timestamp={result.local.last_success_at} />
           </section>
           <section aria-label="Offsite transfers">
             <h3>Offsite transfers</h3>
