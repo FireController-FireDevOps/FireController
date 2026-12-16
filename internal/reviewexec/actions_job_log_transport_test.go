@@ -55,8 +55,14 @@ func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string
 		}
 	} else {
 		answer.Tail = []reviewprovider.ActionsJobLogLine{{Offset: 24, Text: "ordinary last line"}}
-		if scanFrom == 0 {
+		switch scanFrom {
+		case 0:
+			answer.Tail = []reviewprovider.ActionsJobLogLine{{Offset: 0, Text: "ordinary initial output"}}
+			answer.ScannedBytes = 24
 			answer.ResumeOffset = 24
+		case 24:
+			answer.Tail = []reviewprovider.ActionsJobLogLine{{Offset: 24, Text: "next output"}}
+			answer.ScannedBytes = 12
 		}
 	}
 	return answer, nil
@@ -166,7 +172,7 @@ func TestActionsJobLogHTTPRequiresNonNullSelectors(t *testing.T) {
 		{`{"job_id":51,"offset":0,"scan_from":0}`, http.StatusBadRequest, 0, "validation_failed", -1},
 		{`{"job_id":51}`, http.StatusOK, 1, "ordinary last line", -1},
 		{`{"job_id":51,"offset":0}`, http.StatusOK, 2, "ordinary output", -1},
-		{`{"job_id":51,"scan_from":0}`, http.StatusOK, 3, "ordinary last line", 0},
+		{`{"job_id":51,"scan_from":0}`, http.StatusOK, 3, "ordinary initial output", 0},
 	} {
 		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
 		request.Header.Set("Authorization", "Bearer "+f.reader)
@@ -202,11 +208,11 @@ func TestActionsJobLogHTTPResumesFromReturnedExcerptCursor(t *testing.T) {
 		return answer
 	}
 	first := read(0)
-	if first.ResumeOffset == nil || *first.ResumeOffset != 24 {
+	if first.ResumeOffset == nil || *first.ResumeOffset != 24 || first.Tail == nil || first.Tail.Offset != 0 || first.Tail.Text != "ordinary initial output" || first.ScannedBytes != 24 {
 		t.Fatalf("missing exact fixture cursor: %+v", first)
 	}
 	resumed := read(*first.ResumeOffset)
-	if resumed.ResumeOffset != nil || resumed.Tail == nil || resumed.Tail.Offset != 24 || reader.calls.Load() != 2 {
+	if resumed.ResumeOffset != nil || resumed.Tail == nil || resumed.Tail.Offset != 24 || resumed.Tail.Text != "next output" || resumed.ScannedBytes != 12 || reader.calls.Load() != 2 {
 		t.Fatalf("unexpected resumed excerpt: %+v", resumed)
 	}
 }

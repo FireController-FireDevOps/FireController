@@ -45,6 +45,9 @@ var ErrBranchPushReceipt = errors.New("accepted branch health notification recei
 // ErrBranchPushWatchRead identifies branch opening eligibility read failures.
 var ErrBranchPushWatchRead = errors.New("branch health notification watch state could not be read")
 
+// ErrBranchPushClearanceFallback marks a failed clearance pass before delivery.
+var ErrBranchPushClearanceFallback = errors.New("branch health clearance fallback did not complete")
+
 // ErrScheduledInbox marks failure of the independent inbox notice pass.
 var ErrScheduledInbox = errors.New("scheduled health inbox notice failed")
 
@@ -69,16 +72,17 @@ type Monitor struct {
 	store  *core.Store
 	config Config
 
-	mu              sync.Mutex
-	unknownSince    map[string]time.Time
-	memoryHigh      int
-	memoryDir       string
-	lastTestPush    time.Time
-	branchNext      uint64 // rotates the first provider read across budget-limited passes
-	branchWitnesses branchAttemptWitnessCache
-	clearanceAfter  struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
-	clearOnlyAfter  [branchDelivery + 1]struct{ resolvedAt, id string }
-	normalPushAfter [branchDelivery + 1]struct {
+	mu                    sync.Mutex
+	unknownSince          map[string]time.Time
+	memoryHigh            int
+	memoryDir             string
+	lastTestPush          time.Time
+	branchNext            uint64 // rotates the first provider read across budget-limited passes
+	branchWitnesses       branchAttemptWitnessCache
+	clearanceAfter        struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
+	clearOnlyAfter        [branchDelivery + 1]struct{ resolvedAt, id string }
+	clearanceDisplacement [branchDelivery + 1]uint64
+	normalPushAfter       [branchDelivery + 1]struct {
 		lowerPriority, previouslySent bool
 		lastPushAt, id                string
 	}
@@ -213,6 +217,9 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 		if err != nil {
 			return err
 		}
+		f.recovered = slices.DeleteFunc(f.recovered, func(issue Issue) bool {
+			return unreadableBranchIssueProject(issue.Subject, f.branches.unreadable)
+		})
 		return reconcileFindings(ctx, tx, now, []finding{f})
 	})
 	if err == nil {
@@ -226,7 +233,7 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 	return true, errors.Join(isolated...)
 }
 
-func persistBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string, transition branchOperatorOpening) error {
+func persistBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string, transition branchOperatorOpening, newOccurrence bool) error {
 	issue, err := openBranchEpisode(ctx, tx, subject)
 	if err != nil {
 		return err
@@ -238,14 +245,16 @@ func persistBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject strin
 	if err != nil {
 		return err
 	}
-	if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
+	if old.Issue == issue.ID && (!newOccurrence || len(old.Delivered) > 0 || issue.NotifiedAt != "") {
 		return nil
 	}
 	// A prior contact receipt covers this opening only while its
 	// exact failure occurrence is still the one awaiting delivery.
-	// Head-only changes do not retire a receipt for the same exact cohort.
+	// A partial observation that kept the prior cohort must not retire
+	// contact coverage. A previously sent exact cohort also remains covered
+	// when a complete observation prunes older retained failures.
 	sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
-	if old.Issue == issue.ID && old.Transition != transition.Transition && !sameFailureSet {
+	if old.Issue == issue.ID && newOccurrence && old.Transition != transition.Transition && !sameFailureSet {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
 			return err
 		}
@@ -782,10 +791,24 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		due += ` AND state='resolved'`
 	}
 	// Only openings require a current watch. Clearances settle previously accepted pushes.
+	openingProjects := map[string]string{}
+	var unreadableOpeningRoster bool
 	watchScope := func(ctx context.Context, tx *sql.Tx) (string, []any, error) {
-		watches, err := core.AllWatchedBranches(ctx, tx)
+		watches, unreadable, err := core.WatchedBranchRoster(ctx, tx)
 		if err != nil {
 			return "", nil, err
+		}
+		unreadableOpeningRoster = len(unreadable) > 0
+		for _, watch := range watches {
+			for _, branch := range watch.Branches {
+				subject := branchHealthSubject(branchSubject(watch.ProjectID, branch))
+				if prior, known := openingProjects[subject]; known && prior != watch.ProjectID {
+					// A display-key collision cannot authorize either project.
+					openingProjects[subject] = ""
+				} else {
+					openingProjects[subject] = watch.ProjectID
+				}
+			}
 		}
 		return ` AND (kind!='branch_ci_failed' OR state='resolved' OR subject IN (SELECT value FROM json_each(?)))`,
 			[]any{watchedBranchHealthSubjects(watches)}, nil
@@ -795,10 +818,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	repeatCutoff := stamp(now.Add(-pushRepeatAfter))
 	var clearCutoff string
 	var pending []Issue
+	normalRank := make(map[string]int, pushPageSize)
 	var reservedClearanceID string
 	m.mu.Lock()
 	after := m.clearanceAfter
 	normalAfter := m.normalPushAfter[filter]
+	displacement := m.clearanceDisplacement[filter]
+	displaced := false
 	if clearOnly {
 		after = m.clearOnlyAfter[filter]
 	}
@@ -853,6 +879,9 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			if err != nil {
 				return err
 			}
+			if !clearOnly {
+				normalRank[issue.ID] = len(pending) + 1
+			}
 			pending = append(pending, issue)
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -885,8 +914,12 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		if replace < 0 {
 			if len(pending) < pushPageSize {
 				pending = append(pending, Issue{})
+				replace = len(pending) - 1
+			} else {
+				// Do not displace the same delivery-history group on every pass.
+				replace = len(pending) - 1 - int(displacement%uint64(len(pending)))
+				displaced = true
 			}
-			replace = len(pending) - 1
 		}
 		// Try the reserved clearance before openings can consume the budget.
 		// Keep the reservation and never exceed the page limit.
@@ -910,17 +943,29 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		return nil
 	})
 	if err != nil {
-		if !clearOnly && watchReadFailed && ctx.Err() == nil {
+		if clearOnly {
+			return errors.Join(ErrBranchPushClearanceFallback, err)
+		}
+		if watchReadFailed && ctx.Err() == nil {
 			return errors.Join(ErrBranchPushWatchRead, err, m.pushForExcept(ctx, now, filter, true, nil))
 		}
 		return err
 	}
+	if displaced {
+		m.mu.Lock()
+		m.clearanceDisplacement[filter]++
+		m.mu.Unlock()
+	}
 	var failed error
+	if unreadableOpeningRoster {
+		failed = errors.Join(ErrBranchPushWatchRead, core.UnreadableWatchedBranchesError())
+	}
 	blockedWatchProjects := map[string]bool{}
 	openingWatchFailed := false
 	var attemptedClearances []string
+	consumedRank := 0
 	for _, queued := range pending {
-		openingProject, _, _ := strings.Cut(queued.Subject, " ")
+		openingProject := openingProjects[queued.Subject]
 		if blockedWatchProjects[openingProject] && queued.Kind == branchCIKind && queued.State == "open" {
 			continue
 		}
@@ -935,38 +980,31 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			scope := due
 			args := []any{queued.ID, queued.State, repeatCutoff, itemClearCutoff}
 			if queued.Kind == branchCIKind && queued.State == "open" {
-				project, _, ordinarySubject := strings.Cut(queued.Subject, " ")
-				if ordinarySubject && project != "" {
-					var active bool
-					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=?
- AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id))`, project).Scan(&active); err != nil {
-						watchReadFailed = true
-						return core.NormalizeStorageError(err)
-					}
-					if !active {
-						return nil
-					}
-					watches, err := core.ReadWatchedBranches(ctx, tx, project)
-					if err != nil {
-						watchReadFailed = true
-						return core.NormalizeStorageError(err)
-					}
-					if !slices.ContainsFunc(watches.Branches, func(branch string) bool {
-						return branchHealthSubject(branchSubject(project, branch)) == queued.Subject
-					}) {
-						return nil
-					}
-				} else {
-					// A legacy/truncated subject without the project separator
-					// still gets the existing full, exact comparison.
-					watch, params, err := watchScope(ctx, tx)
-					if err != nil {
-						watchReadFailed = true
-						return core.NormalizeStorageError(err)
-					}
-					scope += watch
-					args = append(args, params...)
+				project := openingProject
+				if project == "" {
+					return nil
 				}
+				var active bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=?
+ AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id))`, project).Scan(&active); err != nil {
+					watchReadFailed = true
+					return core.NormalizeStorageError(err)
+				}
+				if !active {
+					return nil
+				}
+				watches, err := core.ReadWatchedBranches(ctx, tx, project)
+				if err != nil {
+					watchReadFailed = true
+					return core.NormalizeStorageError(err)
+				}
+				if !slices.ContainsFunc(watches.Branches, func(branch string) bool {
+					return branchHealthSubject(branchSubject(project, branch)) == queued.Subject
+				}) {
+					return nil
+				}
+				scope += ` AND subject=?`
+				args = append(args, queued.Subject)
 			}
 			var err error
 			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
@@ -982,6 +1020,9 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 				openingWatchFailed = true
 				blockedWatchProjects[openingProject] = true
 				continue
+			}
+			if clearOnly {
+				return errors.Join(failed, ErrBranchPushClearanceFallback, err)
 			}
 			return errors.Join(failed, err)
 		}
@@ -1005,7 +1046,10 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			cursor.resolvedAt, cursor.id = issue.ResolvedAt, issue.ID
 			m.mu.Unlock()
 		}
-		if !clearOnly && len(pending) == pushPageSize && issue.ID != reservedClearanceID && ctx.Err() == nil {
+		// Clearance-first transport order must not rewind the normal SQL
+		// seek. Reserved rows count only if originally on the normal page.
+		if rank := normalRank[issue.ID]; len(normalRank) == pushPageSize && rank > consumedRank && ctx.Err() == nil {
+			consumedRank = rank
 			m.mu.Lock()
 			cursor := &m.normalPushAfter[filter]
 			cursor.lowerPriority = queued.Kind == "wake_failed" || queued.Kind == "wake_stuck" || queued.Kind == "controller_fault"

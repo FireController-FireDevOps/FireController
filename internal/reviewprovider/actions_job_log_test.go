@@ -27,6 +27,35 @@ func jobLogFixture(lines int, failures map[int]string) string {
 	return b.String()
 }
 
+func TestScanJobLogHeadCompletePartialAndBoundedFullResponse(t *testing.T) {
+	const prefix = "one\n"
+	const suffix = "two\n"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   func() io.ReadCloser
+	}{
+		{"partial", http.StatusPartialContent, func() io.ReadCloser {
+			return &jobLogRangeBody{body: io.NopCloser(strings.NewReader(prefix)), remaining: int64(len(prefix)), framed: true}
+		}},
+		{"full", http.StatusOK, func() io.ReadCloser {
+			return io.NopCloser(strings.NewReader(prefix + suffix))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := tc.body()
+			defer body.Close()
+			got, end := scanJobLogHead(&http.Response{StatusCode: tc.status, Body: body}, int64(len(prefix)), true)
+			if end != int64(len(prefix)) || got.TotalLines != 1 || got.Truncated {
+				t.Fatalf("expected exactly the verified prefix, got %+v, end %d", got, end)
+			}
+			if rangeBody, ok := body.(*jobLogRangeBody); ok && rangeBody.terminal != io.EOF {
+				t.Fatal("partial body did not verify its EOF")
+			}
+		})
+	}
+}
+
 func TestScanActionsJobLogKeepsEarliestAndLatestFailureWindowsAndTail(t *testing.T) {
 	failures := map[int]string{}
 	for i := 0; i < 10; i++ {
@@ -197,12 +226,15 @@ func TestReadActionsJobLogReturnsTheEndAndAResumeOffsetWhenTheStartIsSlow(t *tes
 	if elapsed := time.Since(started); elapsed < jobLogReadLimit {
 		t.Fatalf("head read returned before the overall deadline: %s", elapsed)
 	}
-	if err != nil || got.Failures != 1 || len(got.Excerpts) != 1 || got.ResumeOffset != int64(strings.LastIndexByte(log[:1000], '\n')+1) || got.TotalBytes != int64(len(log)) {
+	if err != nil || got.Failures != 1 || len(got.Excerpts) != 1 || got.ResumeOffset != 0 || got.TotalBytes != int64(len(log)) {
 		t.Fatal(got.Failures, len(got.Excerpts), got.ResumeOffset, got.TotalBytes, err)
 	}
-	// Resuming scans the unscanned middle for failures from that offset.
+	// An incomplete 206 provides no verified prefix. Resume from the
+	// beginning once storage can deliver the whole requested range.
 	middle := got.ResumeOffset
-	resumed, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, middle)
+	recovered, stopRecovered := logStorage(t, log, false)
+	defer stopRecovered()
+	resumed, err := recovered.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, middle)
 	if err != nil || resumed.ResumeOffset != -1 || resumed.Failures != 1 || resumed.TotalBytes != int64(len(log)) || resumed.ScannedBytes != int64(len(log))-middle {
 		t.Fatal(resumed.ResumeOffset, resumed.Failures, resumed.ScannedBytes, err)
 	}
@@ -1211,8 +1243,8 @@ func TestIncompleteUnrangedJobLogCapOmitsUnusableCursors(t *testing.T) {
 		{"validated range may continue", false, true, jobLogStreamLimit, jobLogStreamLimit, false, jobLogStreamLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := ActionsJobLog{NextOffset: tc.cursor, ResumeOffset: tc.cursor}
-			markUnresumableJobLogCap(&out, tc.unranged, tc.incomplete, tc.end, jobLogStreamLimit)
+			out := ActionsJobLog{NextOffset: tc.cursor, ResumeOffset: tc.cursor, consumedThrough: tc.end}
+			markUnresumableJobLogCap(&out, tc.unranged, tc.incomplete, tc.end, -1, jobLogStreamLimit)
 			if out.Truncated != tc.wantTruncated || out.NextOffset != tc.wantCursor || out.ResumeOffset != tc.wantCursor {
 				t.Fatalf("wrong cap result: %+v", out)
 			}
