@@ -10,7 +10,7 @@ import time
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import rehearsal_operation as operation
 from artifact_retention import Refuse
@@ -121,6 +121,106 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
         # Original recovery and every output/receipt retained; no collector is invoked.
         self.assertEqual(self.source.read_bytes(), self.original)
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['first','fresh-recovery'])
+
+    def test_operator_cancel_reaps_only_spawned_session_without_receipt(self):
+        child=Mock(pid=123)
+        child.wait.side_effect=[KeyboardInterrupt(), -signal.SIGKILL]
+        with patch.object(operation.subprocess,'Popen',return_value=child) as launch, \
+                patch.object(operation.os,'killpg') as kill_group, \
+                patch.object(operation.os,'waitid',return_value=None):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_operation()
+        self.assertTrue(launch.call_args.kwargs['start_new_session'])
+        kill_group.assert_called_once_with(child.pid,signal.SIGKILL)
+        self.assertEqual(child.wait.call_count,2)
+        work=self.root/'first'
+        self.assertFalse((work/'terminal.json').exists())
+        self.assertFalse((work/'failure.json').exists())
+        self.assertTrue((work/'data/firecontroller.sqlite').is_file())
+
+    def test_operator_cancel_does_not_signal_reused_group(self):
+        child=Mock(pid=123)
+        child.wait.side_effect=[KeyboardInterrupt(), 0]
+        with patch.object(operation.subprocess,'Popen',return_value=child), \
+                patch.object(operation.os,'killpg') as kill_group, \
+                patch.object(operation.os,'waitid',side_effect=ChildProcessError):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_operation()
+        kill_group.assert_not_called()
+        self.assertFalse((self.root/'first/terminal.json').exists())
+
+    def test_quick_supervised_failure_bound_to_launcher_not_active_poll(self):
+        import supervised_failure as supervisor
+        work=self.root/'fast'
+        work.mkdir(mode=0o700)
+        unit=supervisor.unit_for(work)
+        invocation='c'*32
+        lease_id=supervisor.ident(self.lease)
+        command=supervisor.observed_command(work,self.lease,self.lease.stat())
+        self.assertNotIn('--pipe',command)
+        self.assertIn('--property=StandardError=null',command)
+        child=Mock()
+        child.wait.return_value=7
+        def launch(command, *, stdout, stderr, env):
+            self.assertEqual(stdout,subprocess.DEVNULL)
+            self.assertEqual(env['LC_ALL'],'C')
+            stderr.write(f'Running as unit: {unit}; invocation ID: {invocation}\n'.encode())
+            return child
+        with patch.object(supervisor,'properties',return_value={'LoadState':'not-found'}) as inspect, \
+                patch.object(supervisor.subprocess,'Popen',side_effect=launch):
+            code,observed=supervisor.run_observed(work,self.lease,lease_id,command)
+        inspect.assert_called_once_with(unit)
+        self.assertEqual(code,7)
+        self.assertEqual(observed['invocation'],invocation)
+        self.assertEqual(json.loads((work/'supervisor-observed.json').read_text()),observed)
+        failed={'LoadState':'loaded','ActiveState':'failed','SubState':'failed','InvocationID':'b'*32,
+                'MainPID':'0','ControlPID':'0','Result':'exit-code','ExecMainStatus':'7','ControlGroup':''}
+        with self.lease.open() as lock, patch.object(supervisor,'properties',return_value=failed):
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaisesRegex(Refuse,'outcome unresolved'):
+                supervisor.qualify_failure(work,self.lease,lock,observed,code)
+            failed['InvocationID']=invocation
+            with patch.object(supervisor.Path,'exists',return_value=False):
+                result=supervisor.qualify_failure(work,self.lease,lock,observed,code)
+        self.assertEqual(result['state'],'known_failed_unit')
+
+    def test_legacy_supervisor_retains_exact_active_observation(self):
+        import supervised_failure as supervisor
+        work=self.root/'legacy'
+        work.mkdir(mode=0o700)
+        unit=supervisor.unit_for(work)
+        lease_id=supervisor.ident(self.lease)
+        command=supervisor.observed_command(work,self.lease,self.lease.stat())
+        def launch(command, *, stdout, stderr, env):
+            stderr.write(f'Running as unit: {unit}\n'.encode())
+            stderr.flush()
+            child=Mock()
+            child.wait.side_effect=[subprocess.TimeoutExpired(command,.05),7]
+            return child
+        active={'LoadState':'loaded','ActiveState':'active','InvocationID':'c'*32,
+                'ControlGroup':'/system.slice/'+unit}
+        with patch.object(supervisor,'properties',side_effect=[{'LoadState':'not-found'},active]), \
+                patch.object(supervisor.subprocess,'Popen',side_effect=launch):
+            code,observed=supervisor.run_observed(work,self.lease,lease_id,command)
+        self.assertEqual(code,7)
+        self.assertEqual(observed['invocation'],'c'*32)
+
+    def test_supervisor_without_exact_launcher_receipt_stays_unresolved(self):
+        import supervised_failure as supervisor
+        for i,receipt in enumerate([b'',b'Running as unit: other.service; invocation ID: '+b'f'*32]):
+            work=self.root/('unknown'+str(i))
+            work.mkdir(mode=0o700)
+            lease_id=supervisor.ident(self.lease)
+            command=supervisor.observed_command(work,self.lease,self.lease.stat())
+            def launch(command, *, stdout, stderr, env):
+                stderr.write(receipt)
+                child=Mock()
+                child.wait.return_value=7
+                return child
+            with patch.object(supervisor,'properties',return_value={'LoadState':'not-found'}), \
+                    patch.object(supervisor.subprocess,'Popen',side_effect=launch):
+                self.assertEqual(supervisor.run_observed(work,self.lease,lease_id,command),(7,None))
+            self.assertFalse((work/'supervisor-observed.json').exists())
 
     def test_supervised_handoff_same_lease_and_original_isolation(self):
         actual_run = subprocess.run

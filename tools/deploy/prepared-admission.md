@@ -10,7 +10,7 @@ The complete execution manifest must include `coordinator_split_adapter.py`, `pr
 
 `--prepare-reviewed-image` invokes the existing image producer once under release and artifact custody. A durable start marker fences interrupted or failed preparation. Only a successful producer, unchanged preimage and verified prepared content permit a completion receipt. Unknown preparation is never automatically retried or adopted from a historical operation.
 
-`--admit-reviewed-operation` reacquires release then artifact custody, verifies the prepared identity, archive and OCI manifest/configuration/layer content, and rechecks the original live preimage and natural window. A closed window can defer admission without rebuilding. A durable admission-start marker is written before the original rollout; once present, it prohibits replay even if execution fails. The original rollout retains its own fresh custody, preimage, window and reconciliation checks.
+`--admit-reviewed-operation` reacquires release then artifact custody, verifies the prepared identity, archive and OCI manifest/configuration/layer content, including that the terminal single-file overlay actually contains the exact qualified daemon bytes, and rechecks the original live preimage and natural window. A closed window can defer admission without rebuilding. A durable admission-start marker is written before the original rollout; once present, it prohibits replay even if execution fails. The original rollout retains its own fresh custody, preimage, window and reconciliation checks.
 
 ## Cost and recovery
 

@@ -3,10 +3,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import tempfile
 import time
 from artifact_retention import Refuse
-from rehearsal_operation import new_json
+from rehearsal_operation import new_json, supervised_command
 
 FIELDS=('LoadState','ActiveState','SubState','InvocationID','ControlGroup','MainPID','ControlPID','Result','ExecMainStatus')
 
@@ -38,41 +40,84 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210):
     work=Path(work);unit=unit_for(work)
     if not work.is_absolute() or work.resolve()!=work or ident(lease)!=lease_identity:
         raise Refuse('supervisor operation identity')
-    # Exact launch identity, never external generic shell or alternate unit.
-    if (not command or command[0]!='/usr/bin/systemd-run' or '--collect' in command
-            or command.count('--unit='+unit)!=1 or '--wait' not in command
-            or any(x.startswith('--unit=') and x!='--unit='+unit for x in command)):
+    # Rebuild the exact supported command, isolating runner output from the
+    # launcher receipt; output still must not reach a log or the caller.
+    expected = observed_command(work, Path(lease), Path(lease).lstat())
+    if command != expected:
         raise Refuse('retained exact supervisor command required')
     if properties(unit)['LoadState']!='not-found':raise Refuse('supervisor unit already exists')
     binding={'version':1,'unit':unit,'work':str(work),'work_identity':ident(work),
         'lease':str(lease),'lease_identity':lease_identity,
         'command_sha256':hashlib.sha256(json.dumps(command,separators=(',',':')).encode()).hexdigest()}
     new_json(work/'supervisor-start.json',binding)
-    child=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    observed=None;deadline=time.monotonic()+timeout
-    try:
-        while child.poll() is None:
-            if time.monotonic()>=deadline:
-                raise Refuse('supervisor client deadline; service unresolved')
-            state=properties(unit)
-            if observed is None and state['LoadState']=='loaded' and state['ActiveState']=='active':
-                if state['InvocationID'] and state['ControlGroup']=='/system.slice/'+unit:
-                    observed=dict(binding,invocation=state['InvocationID'],cgroup=state['ControlGroup'])
-                    new_json(work/'supervisor-observed.json',observed)
-            time.sleep(.01)
-        return child.returncode,observed
-    except BaseException:
-        # Reap only this owned waiting client. This says nothing about whether
-        # systemd's service or descendants stopped; no qualification is returned.
-        if child.poll() is None:
-            child.terminate()
-            try:child.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=5)
-        else:
-            child.wait()
-        raise
+    cgroup='/system.slice/'+unit
+    legacy_line=b'Running as unit: '+unit.encode('ascii')
+    legacy_invocation=None
+    limit=16384
+    with tempfile.TemporaryFile(dir=work) as launcher_output:
+        child=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=launcher_output,
+            env=dict(os.environ, LC_ALL='C', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console'))
+        deadline=time.monotonic()+timeout
+        try:
+            while True:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:
+                    raise Refuse('supervisor client deadline; service unresolved')
+                try:
+                    code=child.wait(timeout=min(remaining,.05))
+                    break
+                except subprocess.TimeoutExpired:
+                    # Older launchers report just the exact unit. Preserve
+                    # their existing active observation, but never infer it
+                    # from a terminal-only snapshot on those versions.
+                    if legacy_invocation is None:
+                        current=os.pread(launcher_output.fileno(),limit+1,0)
+                        if len(current)<=limit and legacy_line+b'\n' in current.splitlines(keepends=True):
+                            state=properties(unit)
+                            if (state['LoadState']=='loaded' and state['ActiveState']=='active'
+                                    and state['ControlGroup']==cgroup):
+                                instance=state['InvocationID'].encode('ascii')
+                                if re.fullmatch(rb'[0-9a-f]{32}',instance) and instance!=b'0'*32:
+                                    legacy_invocation=instance
+        except BaseException:
+            # Reap only the waiting client. This says nothing about whether
+            # systemd's service or descendants stopped.
+            if child.poll() is None:
+                child.terminate()
+                try:child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+            else:
+                child.wait()
+            raise
+        if code<=0:
+            return code,None
+        launcher_output.seek(0)
+        receipt=launcher_output.read(limit+1)
+    prefix=legacy_line+b'; invocation ID: '
+    receipts=[line for line in receipt.splitlines() if line.startswith(b'Running as unit: ')]
+    if len(receipt)>limit or len(receipts)!=1:
+        return code,None
+    line=receipts[0]
+    invocation=(line[len(prefix):] if line.startswith(prefix) else
+                legacy_invocation if line==legacy_line else None)
+    if invocation is None or not re.fullmatch(rb'[0-9a-f]{32}',invocation) or invocation==b'0'*32:
+        return code,None
+    # The launcher binds the exact invocation independently of its runtime
+    # duration. qualify_failure still revalidates terminal state and cgroup
+    # emptiness synchronously while holding the original consumer lease.
+    observed=dict(binding,invocation=invocation.decode('ascii'),cgroup=cgroup)
+    new_json(work/'supervisor-observed.json',observed)
+    return code,observed
+
+
+def observed_command(work, lease, lock_stat):
+    command=supervised_command(work,lease,lock_stat)
+    runner=command.index('/migration-runner')
+    flags=[part for part in command[:runner] if part not in ('--pipe','--collect')]
+    flags+=['--property=StandardInput=null','--property=StandardOutput=null','--property=StandardError=null']
+    return flags+command[runner:]
 
 
 
