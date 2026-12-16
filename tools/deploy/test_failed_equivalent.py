@@ -1,13 +1,50 @@
+import unittest
 import hashlib
 import json
 from unittest.mock import patch
-from test_bounded_rehearsal import BoundedTests
+from test_bounded_rehearsal import BoundedFixture
 import bounded_rehearsal as bounded
 import rehearsal_operation as operation
 from artifact_retention import Refuse
 
 
-class FailedEquivalentTests(BoundedTests):
+class FailedEquivalentTests(BoundedFixture, unittest.TestCase):
+    def test_bounded_record_accepts_escaped_unicode_producer_paths(self):
+        from failed_equivalent import read_record
+
+        from pathlib import Path
+        record = Path(self.base / 'identity.json')
+        pathname = '/' + '/'.join(['å' * 100] * 10)
+        identity = dict(source_path=pathname, runner_path=pathname, root=pathname)
+        operation.new_json(record, identity)
+        self.assertGreater(record.stat().st_size, 16384)
+        self.assertEqual(read_record(record), identity)
+
+    def test_supervised_empty_receipt_requires_empty_digest_and_positive_runner(self):
+        import supervised_equivalent as supervised
+
+        work = self.root / 'receipt'
+        work.mkdir(mode=0o700)
+        operation.new_json(work / 'started.json', {})
+        data = work / 'data'
+        data.mkdir(mode=0o700)
+        for digest, runner_bytes, valid in ((hashlib.sha256(b'').hexdigest(), 1, True),
+                                            ('f' * 64, 1, False),
+                                            (hashlib.sha256(b'').hexdigest(), 0, False)):
+            proof = {'output_sha256': digest, 'source_sha256': digest}
+            receipt = dict(version=1, state='verified_supervised_equivalents_removed',
+                           evidence=proof, database_bytes=0, runner_bytes=runner_bytes,
+                           runner_identity=[1, 2])
+            files = {supervised.RECEIPT: receipt,
+                     supervised.INTENT: dict(receipt, state='prepared'),
+                     'supervised-failure.json': proof}
+            with self.subTest(digest=digest, runner_bytes=runner_bytes),                  patch.object(supervised.common, 'read_record', side_effect=lambda p: files[p.name]),                  patch.object(supervised, 'validate_record'):
+                if valid:
+                    supervised.verify_disposed(work)
+                else:
+                    with self.assertRaises(Refuse):
+                        supervised.verify_disposed(work)
+
     def test_failed_identical_opt_in_preserves_failure_and_source_frees_slot(self):
         self.set_runner('raise SystemExit(7)')
         for name in ('first','second'):

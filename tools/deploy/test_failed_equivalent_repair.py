@@ -5,14 +5,14 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import patch
-from test_bounded_rehearsal import BoundedTests
+from test_bounded_rehearsal import BoundedFixture
 import bounded_rehearsal as bounded
 import rehearsal_operation as operation
 import failed_equivalent_repair as repair
 from artifact_retention import Refuse
 
 
-class InterruptedFailureTests(BoundedTests):
+class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
     def run_crash(self, boundary):
         self.set_runner('raise SystemExit(7)')
         args={k:str(v) if isinstance(v,Path) else v for k,v in self.args.items()}

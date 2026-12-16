@@ -23,7 +23,9 @@ def render(original, fresh_root, expected_sha256, old_root):
  hashes=json.loads((R/'execution-hashes.json').read_text())
  if review['state']!='independently_reviewed' or review['source']!=SOURCE or review['hashes']!=hashes:
   raise SystemExit('exact independent execution review required')
- if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py','release/tools/deploy/artifact_retention.py'} <= set(hashes):
+ if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
+         'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
+         'canonical-proof.json','release/bin/fcd'} <= set(hashes):
   raise SystemExit('execution manifest is incomplete')
  for name,digest in hashes.items():
   target=R/name

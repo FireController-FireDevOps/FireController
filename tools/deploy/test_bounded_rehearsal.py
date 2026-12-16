@@ -5,13 +5,15 @@ from unittest.mock import patch
 import os
 import prepare_rehearsal
 import prepare_successor
+import contextlib
 import hashlib
-from test_rehearsal_operation import RehearsalOperationTests
+import io
+from test_rehearsal_operation import RehearsalFixture
 import bounded_rehearsal as bounded
 from artifact_retention import Refuse
 
 
-class BoundedTests(RehearsalOperationTests):
+class BoundedFixture(RehearsalFixture):
     def setUp(self):
         super().setUp()
         self.budget = self.base / 'budget'
@@ -22,6 +24,54 @@ class BoundedTests(RehearsalOperationTests):
     def bounded(self, **changes):
         return bounded.execute(budget_lease=self.budget, source_lease=self.source_lock,
                                **dict(self.args, **changes))
+
+
+class BoundedTests(BoundedFixture, unittest.TestCase):
+    def test_supervised_success_scaffolding_is_kept_and_permits_next_copy(self):
+        import shutil
+
+        def modeled_supervised(**options):
+            work = self.root / options['operation']
+            work.mkdir(mode=0o700)
+            (work / 'data').mkdir(mode=0o700)
+            (work / 'dev').mkdir(mode=0o700)
+            (work / 'tmp').mkdir(mode=0o700)
+            (work / 'artifact.lease').touch(mode=0o600)
+            shutil.copyfile(self.source, work / 'data/firecontroller.sqlite')
+            shutil.copyfile(self.runner, work / 'migration-runner')
+            bounded.operation.new_json(work / 'supervisor-start.json', {})
+            lease = self.lease.stat()
+            bounded.operation.new_json(work / 'terminal.json', {
+                'lease_identity': [lease.st_dev, lease.st_ino], 'output_sha256': self.hash(self.source),
+            })
+            return {'state': 'passed'}
+
+        with patch.object(bounded.operation, 'execute', side_effect=modeled_supervised):
+            self.assertEqual(self.bounded(supervised=True)['retention'], 'verified_equivalent_output_removed')
+            work = self.root / 'first'
+            self.assertTrue((work / 'supervisor-start.json').exists())
+            self.assertFalse((work / 'migration-runner').exists())
+            self.assertFalse((work / 'data/firecontroller.sqlite').exists())
+            bounded.admit(self.root)
+            self.bounded(supervised=True, operation='next')
+            (work / 'dev' / 'unresolved').touch()
+            with self.assertRaisesRegex(Refuse, 'unresolved rehearsal directory'):
+                bounded.admit(self.root)
+
+    def test_disposal_checks_original_leases_before_unlink(self):
+        self.set_runner(self.code.replace(" db.execute('PRAGMA user_version=7')", ' pass'))
+        identity = bounded.failed_equivalent.identity
+        for number, path in enumerate((self.lease, self.budget, self.source_lock)):
+            name = f'op{number}'
+            with self.subTest(path=path):
+                root = self.root / name
+                root.mkdir(mode=0o700)
+                with patch.object(bounded.failed_equivalent, 'identity',
+                                  side_effect=lambda candidate: [-1, -1] if candidate == path else identity(candidate)):
+                    with self.assertRaisesRegex(Refuse, 'custody lease replaced'):
+                        self.bounded(root=root, operation='first')
+                self.assertTrue((root / 'first/data/firecontroller.sqlite').exists())
+                self.assertFalse((root / 'first/equivalent-output-disposal.json').exists())
 
     def test_unique_output_bounds_next_run(self):
         result = self.bounded()
@@ -136,7 +186,29 @@ class BoundedTests(RehearsalOperationTests):
             prepare_successor.prepare(package,target,replacements,{})
         self.assertEqual(list(target.iterdir()), [])
         proof=dict(state='passed',storage_schema_unchanged=True,new_populated_rehearsal=False)
-        result=prepare_successor.prepare(package,target,replacements,dict(mode='schema-unchanged',proof=proof))
+        config = dict(mode='schema-unchanged', proof=proof)
+        for source in (None, '', 1):
+            with self.subTest(source=source):
+                bad = dict(manifest)
+                if source is None:
+                    del bad['source']
+                else:
+                    bad['source'] = source
+                (package/'manifest.json').write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, 'template source'):
+                    prepare_successor.prepare(package,target,replacements,config)
+                self.assertEqual(list(target.iterdir()), [])
+        (package/'manifest.json').write_text(json.dumps(manifest))
+        proof['measurement'] = float('inf')
+        with self.assertRaisesRegex(Refuse, 'invalid schema-unchanged JSON proof'):
+            prepare_successor.prepare(package,target,replacements,config)
+        self.assertEqual(list(target.iterdir()), [])
+        proof['measurement'] = 1.25
+        result = prepare_successor.prepare(package,target,replacements,config)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exec(compile((target/'rehearse.py').read_bytes(), 'rehearse.py', 'exec'), {})
+        self.assertEqual(json.loads(stdout.getvalue()), proof)
         self.assertEqual(result['rehearsal_mode'], 'schema-unchanged')
         self.assertEqual(set(result['outputs']), {'image.py','rollout.py','image_layers.py','rehearse.py'})
         with self.assertRaisesRegex(ValueError, 'exists'):

@@ -37,8 +37,12 @@ def render(config, policy, package):
         if proof.get('state') != 'passed' or proof.get('storage_schema_unchanged') is not True or proof.get('new_populated_rehearsal') is not False:
             raise Refuse('schema-unchanged proof does not permit skipping')
         # Preserve evidence; the deployment owner must qualify its source comparison.
+        try:
+            serialized = json.dumps(proof, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise Refuse('invalid schema-unchanged JSON proof') from exc
         return ('# Schema-unchanged deployment: no populated database copied.\n'
-                + 'import json\nprint(json.dumps(' + repr(proof) + ', sort_keys=True))\n')
+                f'print({serialized!r})\n')
     extra={'failed_equivalent_cleanup'} if 'failed_equivalent_cleanup' in config else set()
     if set(config) != INPUTS | {'mode'} | extra or config['mode'] != 'bounded':
         raise Refuse('explicit bounded inputs or schema-unchanged mode required')

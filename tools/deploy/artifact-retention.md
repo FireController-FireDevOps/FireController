@@ -54,25 +54,14 @@ Production integration is not part of this package. A later integration must qua
 
 Every producer and collector opens the same pre-existing canonical absolute lease path. Symlink leaves or ancestors, nonregular files (including FIFOs), a different effective owner, and group/world-writable leases are refused before commands or collection. The collector also revalidates the opened lease before reading enrollment. Lock identity remains bound into the terminal receipt. The root and every ancestor directory must be controlled by the trusted installation operator and unavailable for replacement by provider workers or other untrusted users. These checks do not claim protection against a hostile same-UID operator replacing directory entries or deliberately unlocking inherited descriptors. Never unlink or replace the lease during deployment; changing its inode invalidates existing receipts and breaks cooperating custody.
 
-### Qualified local rehearsal-copy boundary
+### Local custody checks and qualification boundary
 
-The source test `test_real_copy_consumer_lease_then_exact_redundant_copy_apply` exercises
-an actual foreground copy and a separate foreground consumer through the operation
-wrapper. The consumer reads and closes its input, signals readiness, then remains
-alive under the shared lease. An apply attempt must refuse before collection or
-result publication even though the input descriptor has already closed. After the
-consumer exits successfully, dry-run retains the copy and apply removes only the
-expired redundant copy. The recovery file, current revision, distinct rollback
-revision and original terminal receipt remain byte-for-byte unchanged.
-
-This is a temporary synthetic fixture, not production enrollment. Its post-consumer
-process inventory is explicitly controlled; host-wide process inspection has separate
-tests and remains a required live check. It proves the existing local wrapper custody
-boundary, not remote rehearsal, Kubernetes execution, persistent-service ownership or
-historical artifact eligibility. No node paths, timer or live cleanup configuration
-are changed by this test. Before using the workflow for a real local rehearsal, the
-operator must verify the actual foreground consumer and every descendant preserve
-the lease, and retain a separately verified recovery copy outside deletion eligibility.
+The artifact tests above separately check terminal receipts bound to manifest bytes
+and lock identity, child-held custody, dry-run retention, and removal of a verified
+redundant copy while preserving its recovery copy. The combined copy/consumer/apply
+qualification is not part of this checkout. Host-wide reference inspection, audited
+real callsites and an owner's dry-run are still required; these tests do not establish
+remote, Kubernetes or production proof.
 
 ### Migration rehearsal is not automatically an equivalent copy
 
@@ -112,7 +101,12 @@ The host coordinator stages a new operation and pinned static runner under the e
 
 The command preserves the actual deployment rehearsal's service isolation and limits: `Type=exec`, isolated `RootDirectory`, working directory `/`, CPU quota 100%, memory 512 MiB, no swap, runtime maximum 180 seconds, stop timeout five seconds, control-group kill, private network and devices, API virtual filesystems and no-new-privileges. Only the existing artifact lease is additionally bind-mounted; canonical recovery input is not mounted into the runner's root. Literal absolute paths exclude systemd specifier and path-list metacharacters. The uniquely named transient unit uses wait/collect, not a timer or persistent service. Its runtime/control-group limit is owned by systemd and survives coordinator/client death. A 210-second client wait does not authorize assuming the service stopped: unresolved outcomes retain the operation and require owner inspection.
 
-Qualification covers real exclusive lease acquisition and expected inode rejection, the unchanged Go rehearsal proofs, and a modeled systemd-dispatch handoff with a real subprocess/SQLite consumer. That model checks every service isolation/resource argument and does not claim an actual mount namespace or control-group test. Synthetic physical qualification on Linux/systemd exercised the exact supervised helper and static runner in real RootDirectory mount and network namespaces: original rehearsal and fresh recovery replay passed with unchanged source; killing the coordinator preserved the child-held same-inode lease, and the fixed 180-second control-group deadline released it after 180.204 seconds. The interrupted operation produced no terminal receipt. This establishes synthetic supervision and custody proof, not production release qualification. The deployment owner must still verify the exact release-matched runner, immutable source and runner retention, same-host lease participation and resource headroom at the live callsite before adoption. No production wrapper, timer, enrollment, release package or historical artifact has been changed by adding this source. The resulting receipts remain replay provenance only; they still do not authorize disposal under the byte-equivalent collector.
+The checked-in suite covers real local exclusive lease acquisition and inode rejection,
+plus a modeled systemd-dispatch handoff with a local subprocess/SQLite consumer.
+It checks service isolation/resource arguments but does not run a privileged systemd
+unit or establish actual mount/network namespaces, cgroup custody or the remote timeout.
+The deployment owner must qualify those properties for the exact runtime package before
+adoption. The local receipts are rehearsal provenance, not disposal authority.
 
 The typed runner's v2 logical digest streams each typed row into a SHA-256 digest and orders those fixed-size digests in a private disk-backed SQLite index. Duplicate multiplicities, ordered column names and all table names/counts remain part of comparison. Row and final proof identity rely on SHA-256 collision resistance; digest bytes are versioned and are not interchangeable with the older whole-table JSON digest. Only before/after proofs from the same runner are compared. The scratch index contains row digests/counts, not source payloads, uses a 1 MiB page-cache target and a 256 MiB scratch-file ceiling, and is removed on ordinary return/error. Memory scales with the largest decoded/encoded row plus fixed cache/driver overhead, not aggregate table payload; scratch disk scales with distinct row digests up to that ceiling, after which the proof fails closed. Cancellation, scratch I/O failure or unsupported SQLite values fail the proof rather than skip rows. The existing isolated operation owns any scratch left after forced termination. This does not enlarge the 512 MiB deployment limit or authorize artifact collection; realistic deployment qualification remains required.
 

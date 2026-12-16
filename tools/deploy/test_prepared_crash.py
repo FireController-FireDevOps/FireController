@@ -20,8 +20,8 @@ def build(fd):
  if boundary=='producer_return':os._exit(73)
 def rollout(fd):event('rollout')
 original=p.durable_new
-def durable(path,value):
- original(path,value)
+def durable(path,value,**kwargs):
+ original(path,value,**kwargs)
  if path.name==boundary:os._exit(73)
 p.durable_new=durable
 try:

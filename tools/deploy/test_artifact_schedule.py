@@ -82,6 +82,24 @@ class InspectorTests(unittest.TestCase):
                 self.assertEqual(json.loads(process.stdout)["state"], "refused")
                 self.assertEqual(process.stderr, "")
 
+    def test_malformed_enrollment_emits_a_refusal_report(self):
+        import subprocess
+        import sys
+
+        self.write()
+        manifest = self.root / "enrollment.json"
+        entry = dict(path="output", recovery_path="recovery", revision="c" * 40,
+                     sha256="d" * 64, expires_at=1, kind="build", terminal=True)
+        for fields in ({"expires_at": 10**320}, {"sha256": 123}):
+            with self.subTest(fields=fields):
+                manifest.write_text(json.dumps({"version": 1, "artifacts": [entry | fields]}))
+                process = subprocess.run(
+                    [sys.executable, inspector.__file__, "--config", str(self.config),
+                     "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5)
+                self.assertEqual(process.returncode, 1, process.stderr)
+                self.assertEqual(json.loads(process.stdout)["state"], "refused")
+                self.assertEqual(process.stderr, "")
+
     def test_refused_direct_invocation_does_not_write_bytecode(self):
         import shutil
         import subprocess

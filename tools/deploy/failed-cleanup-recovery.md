@@ -21,10 +21,16 @@ Inspect the two named duplicate paths against the durable intent:
 
 Do not reset a failed systemd unit merely to make a dashboard green. Terminal-unit retirement must be limited to the same captured invocation after fresh verification under the owning operation's custody; changed or uncertain units remain unresolved. Existing systemd observation is not a general service-cleanup tool.
 
-The isolated suite covers real child exits after intent, each unlink and completed receipt, plus injected directory-sync and receipt-write errors. It proves source preservation and conservative blocking under those failures, not arbitrary host-power-loss simulation. Production adoption still requires final exact package review, a guarded canary rehearsal and explicit enablement of this default-off option. The full filesystem/database storage job remains open.
+The local suite exercises fresh foreground failure disposition and interruption recovery,
+including child-process interruption around intent, unlink and receipt. The supervised
+handoff tests model dispatch; they are not proof of real systemd execution, RootDirectory
+mounts, service cgroup termination or complete platform cleanup. No privileged test
+suite is available in this checkout.
 
-## Reproduce the isolated sandbox qualification
+Run the checked-in helper tests from the repository root:
 
-Build `tools/deploy/fixtures/failed_rehearsal_runner.go` with the existing approved Go toolchain and `CGO_ENABLED=0`, producing a root-owned static executable outside the disposable sandbox. This fixture only verifies the bind-mounted consumer lease device/inode, acquires it, waits briefly and exits with status 7. It has no production input or network dependency.
+    python3 -m unittest discover -s tools/deploy -p 'test_*.py'
 
-The privileged tests are explicit opt-ins: set `FC_ROOTDIRECTORY_RUNNER` to that executable for `test_rootdirectory_failure.py`, `test_rootdirectory_disposal.py`, `test_supervised_disposal_interruptions.py` and `test_packaged_failed_cleanup.py`. They create random disposable local systemd units and synthetic files, and clean only those units. The ordinary test suite intentionally skips these without the variable. Do not supply a production migration runner or live database as fixture inputs.
+Before production adoption, qualify the exact immutable package with a guarded disposable
+supervised rehearsal against synthetic data and obtain explicit approval for the default-off
+option. Do not use a production runner or live database for local tests.

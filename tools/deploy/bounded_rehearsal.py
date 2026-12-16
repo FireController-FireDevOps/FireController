@@ -38,20 +38,46 @@ def admit(root):
             receipt = work / 'equivalent-output-disposal.json'
             if not receipt.exists() or (work / 'data' / 'firecontroller.sqlite').exists():
                 raise Refuse('prior rehearsal output requires explicit disposition before another copy')
-            s = receipt.lstat()
-            if not stat.S_ISREG(s.st_mode) or s.st_size > 8192 or s.st_uid != os.geteuid() or s.st_mode & 0o077:
-                raise Refuse('invalid rehearsal disposition receipt')
-            body = json.loads(receipt.read_text())
-            if body.get('state') != 'verified_equivalent_output_removed' or body.get('operation') != child.name:
+            body = failed_equivalent.read_record(receipt)
+            supervised = body.get('supervised', False)
+            if (body.get('state') != 'verified_equivalent_output_removed'
+                    or body.get('operation') != child.name or type(supervised) is not bool):
                 raise Refuse('unproven rehearsal disposition')
-            allowed = {'started.json','terminal.json','rehearsal.json','data','tmp','equivalent-output-disposal.json'}
-            if any(p.name not in allowed or p.is_symlink() for p in work.iterdir()):
-                raise Refuse('unexpected retained rehearsal artifact')
-            for name in ('data', 'tmp'):
-                directory = work / name
-                if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
-                    raise Refuse('unresolved rehearsal directory')
+            success_inventory(work, supervised=supervised, removed=True, receipt_present=True)
     return root
+
+
+def success_inventory(work, *, supervised, removed, receipt_present=False):
+    """Allow only the artifacts this mode can leave, without deleting its proof."""
+    records = {'started.json', 'terminal.json', 'rehearsal.json'}
+    if supervised:
+        records.add('supervisor-start.json')
+    if receipt_present:
+        records.add('equivalent-output-disposal.json')
+    empty_dirs = supervised_equivalent.EMPTY_DIRS if supervised else {'tmp'}
+    expected_data = set() if removed else {'firecontroller.sqlite'}
+    for p in work.iterdir():
+        info = p.lstat()
+        if info.st_uid != os.geteuid() or stat.S_ISLNK(info.st_mode):
+            raise Refuse('unexpected retained rehearsal artifact')
+        if p.name in empty_dirs or p.name == 'data':
+            contents = expected_data if p.name == 'data' else set()
+            if (not stat.S_ISDIR(info.st_mode) or p.is_mount()
+                    or {child.name for child in p.iterdir()} != contents):
+                raise Refuse('unresolved rehearsal directory')
+        elif p.name in records:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > operation.MAX_REPORT:
+                raise Refuse('unsafe retained rehearsal proof')
+        elif supervised and p.name == 'artifact.lease':
+            if not stat.S_ISREG(info.st_mode) or info.st_size != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
+                raise Refuse('unsafe lease mountpoint')
+        elif supervised and not removed and p.name == 'migration-runner':
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Refuse('unsafe staged rehearsal runner')
+        else:
+            raise Refuse('unexpected retained rehearsal artifact')
+    if not (work / 'data').is_dir():
+        raise Refuse('missing rehearsal data directory')
 
 
 def open_source_lease(path, uid):
@@ -99,7 +125,7 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
             raise
         work = root / args['operation']
         source, _ = operation.checked_file(args['source'], args['source_sha256'], args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))
-        terminal = json.loads((work / 'terminal.json').read_text())
+        terminal = failed_equivalent.read_record(work / 'terminal.json')
         output = work / 'data' / 'firecontroller.sqlite'
         output_sha, output_info = operation.checked_digest(output, args.get('max_database_bytes', 1024**3))
         if output_sha != terminal['output_sha256']:
@@ -110,6 +136,14 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
         # Reacquire its consumer lease before unlink, and never collect old work.
         with open_lease(args['lease']) as consumer:
             fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for path, held in ((budget, custody), (source_lock, source_custody), (args['lease'], consumer)):
+                opened = os.fstat(held.fileno())
+                if failed_equivalent.identity(path) != [opened.st_dev, opened.st_ino]:
+                    raise Refuse('rehearsal custody lease replaced')
+            if failed_equivalent.identity(args['lease']) != terminal.get('lease_identity'):
+                raise Refuse('rehearsal consumer lease does not match completion')
+            supervised = args.get('supervised') is True
+            success_inventory(work, supervised=supervised, removed=False)
             operation.checked_file(source, output_sha, args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))
             current, info = operation.checked_file(output, output_sha, args.get('max_database_bytes', 1024**3))
             if info.st_nlink != 1:
@@ -121,15 +155,17 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
                 if runner_info.st_nlink != 1:
                     raise Refuse('temporary runner acquired another link')
                 runner_copy.unlink()
+                supervised_equivalent.sync(work)
             current.unlink()
             fd = os.open(current.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(fd)
             finally:
                 os.close(fd)
+            success_inventory(work, supervised=supervised, removed=True)
             operation.new_json(work / 'equivalent-output-disposal.json', {
                 'state':'verified_equivalent_output_removed', 'operation':args['operation'],
-                'sha256':output_sha, 'source':str(source), 'logical_bytes_removed':info.st_size})
+                'supervised':supervised, 'sha256':output_sha, 'source':str(source), 'logical_bytes_removed':info.st_size})
         return dict(result, retention='verified_equivalent_output_removed')
 
 

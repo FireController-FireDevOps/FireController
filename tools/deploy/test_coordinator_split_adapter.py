@@ -22,6 +22,9 @@ class AdapterTest(unittest.TestCase):
             (root/'release/bin').mkdir();(root/'release/bin/fcd').write_bytes(b'synthetic binary')
             (root/'canonical-proof.json').write_text(json.dumps({'state':'passed','source':'source'}))
             names=['release/bin/fcd','release/tools/deploy/artifact_retention.py','canonical-proof.json']
+            for name in ['coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py','image.py','rollout.py']:
+                (root/name).write_text('# synthetic independently reviewed fixture\n')
+                names.append(name)
             hashes={n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in names}
             (root/'execution-hashes.json').write_text(json.dumps(hashes))
             (root/'execution-review.json').write_text(json.dumps({'state':'independently_reviewed','source':'source','hashes':hashes}))
@@ -32,15 +35,20 @@ class AdapterTest(unittest.TestCase):
                 return {'digest':digest,'size':len(raw)}
             layer,diff,packed=build_layer(data=(root/'release/bin/fcd').read_bytes())
             blobs[layer['digest']]=packed
+            base_layer={'mediaType':'application/vnd.oci.image.layer.v1.tar',**blob(b'prior fixture')}
+            prior_cfg=blob(json.dumps({'config':{'Labels':{'org.opencontainers.image.revision':'prior'}},
+                                      'rootfs':{'diff_ids':[base_layer['digest']]}}).encode())
+            prior_mf=blob(json.dumps({'schemaVersion':2,'config':prior_cfg,'layers':[base_layer]}).encode())
+            prior='localhost/firecontroller@'+prior_mf['digest']
             cfg=blob(json.dumps({'config':{'Labels':{'org.opencontainers.image.revision':'source'}},
-                                 'rootfs':{'diff_ids':[diff]}}).encode())
-            manifest=blob(json.dumps({'schemaVersion':2,'config':cfg,'layers':[layer]}).encode())
+                                 'rootfs':{'diff_ids':[base_layer['digest'],diff]}}).encode())
+            manifest=blob(json.dumps({'schemaVersion':2,'config':cfg,'layers':[base_layer,layer]}).encode())
             def call(args,**kw):
                 if args[0]=='python3':
                     self.assertEqual(kw['timeout'],180);self.assertEqual(len(kw['fds']),2)
                     events.append('image')
                     (root/'image.tar').write_bytes(b'prepared archive')
-                    report=dict(source='source',binary_sha256=hashes['release/bin/fcd'],previous_image='old',archive_sha256=hashlib.sha256(b'prepared archive').hexdigest(),unchanged_runtime_config=True,source_revision_label_only=True,added_layer_files=['fcd'],image='localhost/firecontroller@'+manifest['digest'])
+                    report=dict(source='source',binary_sha256=hashes['release/bin/fcd'],previous_image=prior,archive_sha256=hashlib.sha256(b'prepared archive').hexdigest(),unchanged_runtime_config=True,source_revision_label_only=True,added_layer_files=['fcd'],image='localhost/firecontroller@'+manifest['digest'])
                     (root/'image-manifest.json').write_text(json.dumps(report))
                     return subprocess.CompletedProcess(args,0,'ok','')
                 self.assertEqual(args,['systemctl','is-active','firecontroller-offsite-batch.timer'])
@@ -55,7 +63,7 @@ class AdapterTest(unittest.TestCase):
                 assert_artifact_held()
                 self.assertEqual(Path(path),root/'rollout.py');events.append('rollout')
                 (root/'live-proof.json').write_text(json.dumps({'source':'source','state':'verified_deployed'}))
-            ns=dict(R=root,RELEASE_LEASE=lease,SOURCE='source',IMAGE='old',call=call,window=window,
+            ns=dict(R=root,RELEASE_LEASE=lease,SOURCE='source',IMAGE=prior,call=call,window=window,
                     preimage=lambda:{'metadata':{'uid':'same','generation':generation[0],'annotations':{'deployment.kubernetes.io/revision':'334'}},'spec':{'exact':'original'}})
             def content(args,fds,timeout=30):
                 assert_artifact_held()
@@ -90,7 +98,7 @@ class AdapterTest(unittest.TestCase):
                 self.assertNotIn('rollout', events)
                 generation[0] = 1
                 adapter.run(ns,'--admit-reviewed-operation')
-                self.assertEqual(events,['image','window','window','window','rollout'])
+                self.assertEqual(events,['image','window','window','window','window','rollout'])
                 with self.assertRaises(FileExistsError):adapter.run(ns,'--admit-reviewed-operation')
                 self.assertEqual(events.count('image'),1);self.assertEqual(events.count('rollout'),1)
 

@@ -5,10 +5,9 @@ import json
 import os
 import re
 import math
-import stat
 from pathlib import Path
 import rehearsal_operation as operation
-from artifact_retention import Refuse, open_lease
+from artifact_retention import Refuse, bounded_regular_file, open_lease
 
 
 def identity(path):
@@ -17,10 +16,12 @@ def identity(path):
 
 
 def read_record(path):
-    s=path.lstat()
-    if not stat.S_ISREG(s.st_mode) or s.st_size>16384 or s.st_uid!=os.geteuid() or s.st_mode & 0o077:
-        raise Refuse('unsafe failure record')
-    return json.loads(path.read_text())
+    # JSON escaping several canonical paths can exceed their pathname byte lengths.
+    data, _ = bounded_regular_file(path, operation.MAX_REPORT, private_mask=0o077)
+    body = json.loads(data)
+    if not isinstance(body, dict):
+        raise Refuse('invalid failure record')
+    return body
 
 
 START_FIELDS={'version','kind','source_path','source_sha256','runner_path','runner_sha256','source_revision','operation','root','lease_identity'}
