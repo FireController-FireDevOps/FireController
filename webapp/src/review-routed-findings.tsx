@@ -187,7 +187,7 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
         value.route.id !== item.id ||
         value.route.project_id !== session.project.id ||
         value.route.revision < item.revision ||
-        value.route.target_pull_number !== (item.target_pull_number ?? 0) ||
+        (value.route.revision === item.revision && value.route.target_pull_number !== (item.target_pull_number ?? 0)) ||
         !item.source_pull_numbers.includes(value.route.source_pull_number) ||
         (item.source_evidence_id && value.route.source_evidence_id !== item.source_evidence_id)
       )

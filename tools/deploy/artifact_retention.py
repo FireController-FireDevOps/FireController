@@ -16,6 +16,33 @@ class Refuse(ValueError):
     pass
 
 
+MAX_MANIFEST_BYTES = 1024**2
+
+
+def bounded_regular_file(path, limit, *, private_mask=None):
+    """Read bounded content and its identity from the same regular descriptor."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+            raise Refuse("unsafe or oversized metadata file")
+        if private_mask is not None and (before.st_uid != os.geteuid() or before.st_mode & private_mask):
+            raise Refuse("metadata file must be private and operator-owned")
+        data = bytearray()
+        while len(data) <= limit:
+            block = os.read(fd, min(65536, limit + 1 - len(data)))
+            if not block:
+                break
+            data.extend(block)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if len(data) > limit or (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+            after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+        raise Refuse("oversized or changed metadata file")
+    return bytes(data), after
+
+
 def validate_lease(lease):
     s = os.fstat(lease.fileno())
     if not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or s.st_mode & 0o022:
@@ -105,7 +132,11 @@ def active_paths():
                        mapping_links(proc))
             for item in entries:
                 try:
-                    result.append(os.readlink(item).removesuffix(" (deleted)"))
+                    target = os.readlink(item)
+                    result.append(target)
+                    # Keep literal names as well as the possible kernel marker.
+                    if target.endswith(" (deleted)"):
+                        result.append(target.removesuffix(" (deleted)"))
                 except FileNotFoundError:
                     pass  # Process exited or descriptor closed.
         except FileNotFoundError:
@@ -126,18 +157,11 @@ def retained_by_reference(path, references):
     return any(r != "/" and (str(path) == r or str(path).startswith(r.rstrip("/") + "/")) for r in references)
 
 
-def run(root, manifest, current, rollback, references, *, apply=False,
-        now=None, max_verify_bytes=1024**3, min_free_bytes=0):
-    now = time.time() if now is None else now
-    root = Path(root)
-    if root.resolve() != root or not root.is_dir():
-        raise Refuse("root must be a canonical directory")
-    if not re.fullmatch(r"[0-9a-f]{40}", current) or not re.fullmatch(r"[0-9a-f]{40}", rollback):
-        raise Refuse("current and verified rollback revisions are required")
-    if current == rollback:
-        raise Refuse("current and previous rollback must be distinct")
+def validated_entries(manifest):
+    if not isinstance(manifest, dict):
+        raise Refuse("invalid enrollment manifest")
     entries = manifest.get("artifacts")
-    if manifest.get("version") != 1 or not isinstance(entries, list) or len(entries) > 1024:
+    if type(manifest.get("version")) is not int or manifest["version"] != 1 or not isinstance(entries, list) or len(entries) > 1024:
         raise Refuse("invalid or oversized enrollment manifest")
     for e in entries:
         if (not isinstance(e, dict) or not isinstance(e.get("revision"), str) or
@@ -154,6 +178,20 @@ def run(root, manifest, current, rollback, references, *, apply=False,
     recovery_paths = {e.get("recovery_path") for e in entries}
     if set(paths) & recovery_paths:
         raise Refuse("recovery copies overlap deletion candidates")
+    return entries
+
+
+def run(root, manifest, current, rollback, references, *, apply=False,
+        now=None, max_verify_bytes=1024**3, min_free_bytes=0):
+    now = time.time() if now is None else now
+    root = Path(root)
+    if root.resolve() != root or not root.is_dir():
+        raise Refuse("root must be a canonical directory")
+    if not re.fullmatch(r"[0-9a-f]{40}", current) or not re.fullmatch(r"[0-9a-f]{40}", rollback):
+        raise Refuse("current and verified rollback revisions are required")
+    if current == rollback:
+        raise Refuse("current and previous rollback must be distinct")
+    entries = validated_entries(manifest)
     source_identities = set()
     for e in entries:
         try:
@@ -244,22 +282,21 @@ def main():
 def collect_locked(a, lock):
     """Caller holds the existing exclusive artifact lease throughout this call."""
     validate_lease(lock)
-    if a.manifest.stat().st_size > 1024**2:
-        raise Refuse("enrollment manifest exceeds one MiB")
-    manifest = json.loads(a.manifest.read_text())
-    receipt_path, receipt_stat = regular(a.root, manifest.get("workflow_receipt"))
-    if receipt_stat.st_size > 16384 or receipt_stat.st_uid != os.geteuid() or receipt_stat.st_mode & 0o022:
-        raise Refuse("unsafe workflow receipt")
-    receipt = json.loads(receipt_path.read_text())
+    raw, manifest_stat = bounded_regular_file(a.manifest, MAX_MANIFEST_BYTES)
+    manifest = json.loads(raw)
+    entries = validated_entries(manifest)
+    receipt_path, _ = regular(a.root, manifest.get("workflow_receipt"))
+    receipt_data, receipt_stat = bounded_regular_file(receipt_path, 16384, private_mask=0o022)
+    receipt = json.loads(receipt_data)
     lock_stat = os.fstat(lock.fileno())
-    manifest_stat = a.manifest.stat()
     protected_metadata = {(s.st_dev, s.st_ino) for s in (receipt_stat, lock_stat, manifest_stat)}
-    expected = hashlib.sha256(a.manifest.read_bytes()).hexdigest()
-    if (receipt.get("state") != "terminal" or receipt.get("manifest_sha256") != expected or
+    expected = hashlib.sha256(raw).hexdigest()
+    if (not isinstance(receipt, dict) or receipt.get("state") != "terminal" or
+            receipt.get("manifest_sha256") != expected or
             receipt.get("root") != str(a.root.resolve()) or
             receipt.get("lock_identity") != [lock_stat.st_dev, lock_stat.st_ino]):
         raise Refuse("managed-operation terminal receipt does not match")
-    for e in manifest.get("artifacts", []):
+    for e in entries:
         try:
             _, s = regular(a.root, e["path"])
             if (s.st_dev, s.st_ino) in protected_metadata:

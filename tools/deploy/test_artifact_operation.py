@@ -56,6 +56,17 @@ class OperationTests(unittest.TestCase):
             self.execute("from pathlib import Path; Path('manifest.json').write_text('{}')")
         self.assertFalse((self.root / "terminal.json").exists())
 
+    def test_non_file_manifest_refused_before_launch(self):
+        from unittest.mock import patch
+        with patch.object(operation.subprocess, "Popen") as launch, self.assertRaises(Refuse):
+            self.execute(manifest=self.root)
+        launch.assert_not_called()
+
+    def test_non_file_manifest_at_completion_never_issues_receipt(self):
+        with self.assertRaises(Refuse):
+            self.execute("from pathlib import Path; p=Path('manifest.json'); p.unlink(); p.mkdir()")
+        self.assertFalse((self.root / "terminal.json").exists())
+
     def test_symlink_receipt_refused(self):
         (self.root / "terminal.json").symlink_to(self.root / "absent")
         with self.assertRaises(Refuse):
@@ -65,7 +76,7 @@ class OperationTests(unittest.TestCase):
         command = [sys.executable, str(Path(operation.__file__)), "--root", str(self.root),
                    "--lock-file", str(self.lock), "--manifest", str(self.manifest), "--",
                    sys.executable, "-c",
-                   "import os,time; from pathlib import Path; Path('pid').write_text(str(os.getpid())); time.sleep(20)"]
+                   "import os,time; from pathlib import Path; p=Path('pid.tmp'); p.write_text(str(os.getpid())); p.replace('pid'); time.sleep(20)"]
         wrapper = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         child = None
         try:

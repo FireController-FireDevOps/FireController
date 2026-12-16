@@ -234,9 +234,11 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
             </>
           ) : (
             <p className="review-empty">
-              {paging.number === 1
-                ? 'No open carried review work for this PR.'
-                : 'No more open carried review work on this page.'}
+              {page.next_cursor
+                ? 'No open carried items on this page. Use Next to continue.'
+                : paging.number === 1
+                  ? 'No open carried review work for this PR.'
+                  : 'No more open carried review work on this page.'}
             </p>
           )}
           {(paging.number > 1 || page.next_cursor) && (

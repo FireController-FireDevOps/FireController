@@ -1,18 +1,22 @@
 // Presentation only: retained finding text is never rewritten. Code is protected
 // before recognizing provider HTML, including code inside quoted wrappers.
 interface ProtectedCode {
-  token: string;
   source: string;
   fenced: boolean;
 }
 
 function protectCode(source: string) {
-  let prefix = '\uE000review-code-';
-  while (source.includes(prefix)) prefix += '-';
+  const tokenBase = '\uE000review-code-';
+  let longestSuffix = -1;
+  for (const collision of source.matchAll(/\uE000review-code-(-*)/gu)) {
+    longestSuffix = Math.max(longestSuffix, collision[1].length);
+  }
+  const prefix = tokenBase + '-'.repeat(longestSuffix + 1);
+  const tokenPattern = () => new RegExp(`${prefix}(\\d+)\uE001`, 'gu');
   const code: ProtectedCode[] = [];
   const protect = (value: string, fenced: boolean) => {
     const token = `${prefix}${code.length}\uE001`;
-    code.push({ token, source: value, fenced });
+    code.push({ source: value, fenced });
     return token;
   };
   const lines = source.replace(/\r\n?/gu, '\n').split('\n');
@@ -35,18 +39,26 @@ function protectCode(source: string) {
   // Backtick spans can cross lines. Match equal-length delimiters so a tag in a
   // double-backtick example cannot accidentally become presentation markup.
   const protectInline = (text: string) => {
-    const spans = /`+/gu;
+    const spans = Array.from(text.matchAll(/`+/gu));
+    // Index the next run of each length once. Unmatched runs are literal,
+    // and must not prevent later, differently sized delimiters from pairing.
+    const next = new Map<number, number>();
+    const closeAt = new Array<number>(spans.length);
+    for (let i = spans.length - 1; i >= 0; i--) {
+      const length = spans[i][0].length;
+      closeAt[i] = next.get(length) ?? -1;
+      next.set(length, i);
+    }
     let result = '',
-      from = 0,
-      opening: RegExpExecArray | null;
-    while ((opening = spans.exec(text))) {
-      let closing: RegExpExecArray | null;
-      while ((closing = spans.exec(text)) && closing[0].length !== opening[0].length) {
-        /* Find its matching delimiter. */
-      }
-      if (!closing) break;
-      result += text.slice(from, opening.index) + protect(text.slice(opening.index, spans.lastIndex), false);
-      from = spans.lastIndex;
+      from = 0;
+    for (let i = 0; i < spans.length; i++) {
+      const closing = closeAt[i];
+      if (closing < 0) continue;
+      const start = spans[i].index;
+      const end = spans[closing].index + spans[closing][0].length;
+      result += text.slice(from, start) + protect(text.slice(start, end), false);
+      from = end;
+      i = closing;
     }
     return result + text.slice(from);
   };
@@ -58,12 +70,10 @@ function protectCode(source: string) {
   return {
     text,
     withoutFences(value: string) {
-      for (const item of code) if (item.fenced) value = value.replaceAll(item.token, '\n');
-      return value;
+      return value.replace(tokenPattern(), (token, index: string) => (code[Number(index)]?.fenced ? '\n' : token));
     },
     restore(value: string) {
-      for (const item of code) value = value.replaceAll(item.token, item.source);
-      return value;
+      return value.replace(tokenPattern(), (token, index: string) => code[Number(index)]?.source ?? token);
     },
   };
 }
@@ -123,7 +133,7 @@ function unwrapProviderHTML(text: string): string {
     );
   // Attributes are consumed as quoted units, so a '>' inside an image attribute
   // cannot leave a provider URL behind. Unknown markup stays inert Markdown.
-  return text.replace(/<\/?([a-z][\w-]*)(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*\/?>/giu, (tag, name: string) => {
+  return text.replace(/<\/?([a-z][\w-]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'"<>])*>/giu, (tag, name: string) => {
     switch (name.toLowerCase()) {
       case 'picture':
       case 'source':
@@ -206,18 +216,32 @@ export interface ReviewProviderText {
   full: string;
 }
 
+// A display budget, not a retained-evidence limit. Keep this independent of
+// the provider's ingestion limits so formatting work per finding stays bounded.
+const providerDisplayLimit = 32 * 1024;
+
+function displayExcerpt(value: string): string {
+  let end = providerDisplayLimit;
+  const tail = value.charCodeAt(end - 1);
+  if (tail >= 0xd800 && tail <= 0xdbff) end--;
+  return value.slice(0, end);
+}
+
 export function reviewProviderText(detail: string, title: string): ReviewProviderText {
-  const protectedCode = protectCode(detail);
+  const truncated = detail.length > providerDisplayLimit;
+  const protectedCode = protectCode(truncated ? displayExcerpt(detail) : detail);
+  const boundedTitle = title.slice(0, providerDisplayLimit);
+  const full = protectedCode.restore(cleanedLines(protectedCode.text, boundedTitle, false, protectedCode.restore));
   return {
     rationale: protectedCode.restore(
       cleanedLines(
         protectedCode.withoutFences(omitTechnicalDetails(protectedCode.text)),
-        title,
+        boundedTitle,
         true,
         protectedCode.restore,
       ),
     ),
-    full: protectedCode.restore(cleanedLines(protectedCode.text, title, false, protectedCode.restore)),
+    full: truncated ? full + '\n\n[Display text truncated.]' : full,
   };
 }
 

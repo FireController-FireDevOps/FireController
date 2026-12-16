@@ -1168,7 +1168,13 @@ export class Api {
           record(item) &&
           typeof item.title === 'string' &&
           typeof item.reason === 'string' &&
-          reviewRunID(item.run_id) && pullNumber(item.pull_number) && (options.pullNumber === undefined || item.pull_number === options.pullNumber || item.target_pull_number === options.pullNumber),
+          reviewRunID(item.run_id) &&
+          pullNumber(item.pull_number) &&
+          nonnegative(item.finding) &&
+          typeof item.actor === 'string' &&
+          (item.decided_at === '' || assessmentTime(item.decided_at)) &&
+          (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
+          (options.pullNumber === undefined || item.pull_number === options.pullNumber || item.target_pull_number === options.pullNumber),
       )
     )
       throw new ApiError('invalid_response', 'The service returned invalid deferred findings.');

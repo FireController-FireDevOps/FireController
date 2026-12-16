@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import coordinator_split_adapter as adapter
+from test_image_layers import layer as build_layer
 
 class AdapterTest(unittest.TestCase):
     def test_existing_call_contract_prepare_defer_admit_and_content_loss(self):
@@ -28,8 +29,10 @@ class AdapterTest(unittest.TestCase):
             def blob(raw):
                 digest='sha256:'+hashlib.sha256(raw).hexdigest();blobs[digest]=raw
                 return {'digest':digest,'size':len(raw)}
-            layer=blob(b'prepared layer')
-            cfg=blob(json.dumps({'config':{'Labels':{'org.opencontainers.image.revision':'source'}}}).encode())
+            layer,diff,packed=build_layer(data=(root/'release/bin/fcd').read_bytes())
+            blobs[layer['digest']]=packed
+            cfg=blob(json.dumps({'config':{'Labels':{'org.opencontainers.image.revision':'source'}},
+                                 'rootfs':{'diff_ids':[diff]}}).encode())
             manifest=blob(json.dumps({'schemaVersion':2,'config':cfg,'layers':[layer]}).encode())
             def call(args,**kw):
                 if args[0]=='python3':

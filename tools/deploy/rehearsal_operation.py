@@ -197,8 +197,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             observed_supervisor = None
             if observe_supervised_failure:
                 import supervised_failure as supervisor
-                command = [('--unit=' + supervisor.unit_for(work) if part.startswith('--unit=') else part)
-                           for part in command if part != '--collect']
+                command = supervisor.observed_command(work, Path(lease), lock_stat)
             fcntl.flock(lock, fcntl.LOCK_UN)
             try:
                 if observe_supervised_failure:
@@ -225,9 +224,24 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 code = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+                # This child created its own session. Signal its group before
+                # reaping the leader; do not turn cancellation into a receipt.
+                try:
+                    # A signal can arrive just after waitpid reaps. Require
+                    # the original child to still hold its identity before
+                    # using the numeric process group; never signal a reused ID.
+                    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                except ChildProcessError:
+                    pass
+                else:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 process.wait()
+                if isinstance(error, KeyboardInterrupt):
+                    raise
                 raise Refuse("rehearsal deadline exceeded") from None
             try:
                 os.killpg(process.pid, 0)

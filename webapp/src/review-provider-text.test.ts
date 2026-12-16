@@ -147,3 +147,22 @@ it('omits closed modern pipe metadata with category before severity', () => {
     '**🩺 Stability & Availability** | **<picture><img src="https://example.invalid/icon"></picture> Minor** | **⚡ Quick win**\n\n**Example title**\n\nUseful issue paragraph.';
   expect(reviewProviderText(source, 'Example title').rationale).toBe('Useful issue paragraph.');
 });
+
+it('preserves later inline code after an unmatched longer delimiter', () => {
+  const source = 'An unmatched `` marker; keep `<strong>literal</strong>` and <strong>format this</strong>.';
+  const expected = 'An unmatched `` marker; keep `<strong>literal</strong>` and **format this**.';
+  const value = reviewProviderText(source, 'Title');
+  expect(value.full).toBe(expected);
+  expect(value.rationale).toBe(expected);
+});
+
+it('retains ordinary incomplete markup and clearly marks oversized display text', () => {
+  const incomplete = 'Ordinary prose with an incomplete <strong';
+  expect(reviewProviderText(incomplete, 'Title').full).toBe(incomplete);
+  const nearLimit = 'a'.repeat(32 * 1024 - 1);
+  const complete = reviewProviderText(nearLimit, 'Title');
+  expect(complete.full).toBe(nearLimit);
+  const clipped = reviewProviderText(nearLimit + '😀 followed by retained evidence', 'Title');
+  expect(clipped.rationale).toBe(nearLimit);
+  expect(clipped.full).toBe(nearLimit + '\n\n[Display text truncated.]');
+});

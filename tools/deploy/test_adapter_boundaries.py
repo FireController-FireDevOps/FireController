@@ -3,9 +3,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -41,11 +44,55 @@ class BoundaryTest(unittest.TestCase):
     def test_content_reader_timeout_kills_inherited_lock_holder(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'lease';path.touch()
-            held=path.open('r+');fcntl.flock(held,fcntl.LOCK_EX)
-            code="import subprocess,sys,time;subprocess.Popen(['/usr/bin/sleep','30'],pass_fds=(int(sys.argv[1]),));time.sleep(30)"
-            with self.assertRaises(subprocess.TimeoutExpired):
-                adapter.read_blob([sys.executable,'-c',code,str(held.fileno())],(held.fileno(),),timeout=.1)
-            held.close()
+            ready=Path(tmp)/'descendant-ready'
+            code="""import subprocess,sys,time
+child = """ + repr("""import os,sys,time
+from pathlib import Path
+os.fstat(int(sys.argv[1]))
+ready=Path(sys.argv[2])
+temp=ready.with_suffix('.tmp')
+temp.write_text(str(os.getpid()))
+temp.replace(ready)
+time.sleep(30)
+""") + """
+subprocess.Popen([sys.executable,'-c',child,*sys.argv[1:]],pass_fds=(int(sys.argv[1]),))
+time.sleep(30)
+"""
+            popen=subprocess.Popen
+            with path.open('r+') as held:
+                fcntl.flock(held,fcntl.LOCK_EX)
+                descendant_fd=None
+                def start(*args,**kwargs):
+                    nonlocal descendant_fd
+                    child=popen(*args,**kwargs)
+                    try:
+                        deadline=time.monotonic()+5
+                        while not ready.exists():
+                            if time.monotonic()>=deadline or child.poll() is not None:
+                                self.fail('descendant did not inherit the lease and become ready')
+                            time.sleep(.01)
+                        descendant_fd=os.pidfd_open(int(ready.read_text()))
+                        self.assertFalse(select.select([descendant_fd],[],[],0)[0])
+                        return child
+                    except BaseException:
+                        try:os.killpg(child.pid,signal.SIGKILL)
+                        except ProcessLookupError:pass
+                        child.communicate(timeout=5)
+                        raise
+                try:
+                    with patch.object(adapter.subprocess,'Popen',side_effect=start):
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            adapter.read_blob([sys.executable,'-c',code,str(held.fileno()),str(ready)],
+                                              (held.fileno(),),timeout=.1)
+                    self.assertIsNotNone(descendant_fd)
+                    self.assertTrue(select.select([descendant_fd],[],[],5)[0],
+                                    'the lease-holding descendant did not exit')
+                finally:
+                    if descendant_fd is not None:
+                        if not select.select([descendant_fd],[],[],0)[0]:
+                            try:signal.pidfd_send_signal(descendant_fd,signal.SIGKILL)
+                            except ProcessLookupError:pass
+                        os.close(descendant_fd)
             with path.open('r+') as probe:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
 
 if __name__=='__main__':unittest.main()
