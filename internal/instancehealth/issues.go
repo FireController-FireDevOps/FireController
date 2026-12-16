@@ -199,14 +199,28 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 		if !f.ok {
 			continue
 		}
+		var held map[string]bool
 		if f.branches != nil {
-			if err := reconcileBranchStates(ctx, tx, ops, f.branches, now); err != nil {
+			watches, unreadable, err := core.WatchedBranchRoster(ctx, tx)
+			if err != nil {
+				return err
+			}
+			var current map[string]bool
+			current, held = branchWriteFence(f.branches.watches, watches, f.branches.unreadable, unreadable)
+			if err := reconcileBranchStates(ctx, tx, ops, f.branches, current, held, now); err != nil {
 				return err
 			}
 		}
 		present := map[string]bool{}
 		for _, o := range f.problems {
-			present[o.subject] = true
+			if f.branches != nil {
+				if heldBranchSubject(o.subject, held) {
+					continue
+				}
+				present[short(o.subject, 160)] = true
+			} else {
+				present[o.subject] = true
+			}
 			if isReviewIdle(o.kind, o.subject) {
 				verifiedIdle = append(verifiedIdle, o.subject)
 			}
@@ -217,12 +231,19 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 				return err
 			}
 		}
+		if f.branches != nil {
+			keep := map[string]bool{}
+			for subject := range f.keep {
+				keep[short(subject, 160)] = true
+			}
+			f.keep = keep
+		}
 		open, err := openIssues(ctx, tx, f.kind)
 		if err != nil {
 			return err
 		}
 		for _, issue := range open {
-			if present[issue.Subject] {
+			if present[issue.Subject] || heldBranchSubject(issue.Subject, held) {
 				continue
 			}
 			if f.resolveAfter > 0 {

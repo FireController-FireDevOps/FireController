@@ -84,7 +84,12 @@ func TestClosedTargetRetiresQueuedRequests(t *testing.T) {
 		var n int
 		err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 			var err error
-			n, err = f.e.retireClosedTarget(ctx, tx, attemptProject, 2, merged)
+			state := "closed"
+			if merged {
+				state = "merged"
+			}
+			ids, _, err := f.e.retireClosedTarget(ctx, tx, attemptProject, 2, state, time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano), "")
+			n = len(ids)
 			return err
 		})
 		if err != nil {

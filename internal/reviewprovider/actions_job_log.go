@@ -241,7 +241,16 @@ func (g *GitHub) ReadActionsJobLog(ctx context.Context, repository string, repos
 	}
 	ctx, cancel := context.WithTimeout(ctx, jobLogReadLimit)
 	defer cancel()
-	_, headers, status, err := g.requestBytes(ctx, http.MethodGet, "/repos/"+repository+"/actions/jobs/"+strconv.FormatInt(jobID, 10)+"/logs", nil, nil)
+	// The log endpoint is name-based; check the durable numeric binding
+	// around it before opening the independently authenticated storage URL.
+	bound, err := g.Repository(ctx, repositoryID)
+	if err != nil {
+		return ActionsJobLog{}, err
+	}
+	if !strings.EqualFold(bound.FullName, repository) {
+		return ActionsJobLog{}, invalidResponse(false, http.StatusOK)
+	}
+	_, headers, status, err := g.requestBytes(ctx, http.MethodGet, "/repos/"+bound.FullName+"/actions/jobs/"+strconv.FormatInt(jobID, 10)+"/logs", nil, nil)
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -251,6 +260,13 @@ func (g *GitHub) ReadActionsJobLog(ctx context.Context, repository string, repos
 	location, err := url.Parse(headers.Get("Location"))
 	if err != nil || !g.jobLogStorage(location) {
 		return ActionsJobLog{}, invalidResponse(false, status)
+	}
+	confirmed, err := g.Repository(ctx, repositoryID)
+	if err != nil {
+		return ActionsJobLog{}, err
+	}
+	if !strings.EqualFold(confirmed.FullName, bound.FullName) {
+		return ActionsJobLog{}, invalidResponse(false, http.StatusOK)
 	}
 	var out ActionsJobLog
 	if offset >= 0 {

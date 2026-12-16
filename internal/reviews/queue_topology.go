@@ -328,6 +328,42 @@ func canonicalReviewSHA(value string) bool {
 	return value != "" && validSHA(value)
 }
 
+// boundedFinishedQueueNodes returns the distinct opt-in window, without
+// retaining a minimum of two old rows like the legacy recent view.
+func boundedFinishedQueueNodes(nodes []queueNode, cutoff time.Time) []queueNode {
+	finished := mergedQueueNodes(nodes)
+	recent := make([]queueNode, 0, recentFinishedLimit)
+	for _, n := range finished {
+		at, err := time.Parse(time.RFC3339Nano, n.metadata.FinishedAt())
+		if err != nil || at.IsZero() || at.Before(cutoff) {
+			break // unknown times sort last; all later rows are older
+		}
+		recent = append(recent, n)
+		if len(recent) == recentFinishedLimit {
+			break
+		}
+	}
+	return recent
+}
+
+func activeQueueWindowNodes(nodes []queueNode, repository int64, cutoff time.Time, mode string) ([]queueNode, map[int64]int64) {
+	if mode == "auto" {
+		nodes, _, _ = topologyOrders(nodes, repository)
+	}
+	ordered := boundedFinishedQueueNodes(nodes, cutoff)
+	var other []queueNode
+	for _, n := range nodes {
+		switch n.state {
+		case "merged", "closed":
+		case "open", "unknown":
+			ordered = append(ordered, n)
+		default:
+			other = append(other, n)
+		}
+	}
+	return append(ordered, other...), displayParents(nodes, repository)
+}
+
 func orderedRecentNodesMode(nodes []queueNode, repository int64, cutoff time.Time, mode string) ([]queueNode, map[int64]int64) {
 	if mode == "auto" {
 		// Keep terminal metadata available until active ordering is resolved.

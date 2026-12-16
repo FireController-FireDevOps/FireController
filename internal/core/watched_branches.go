@@ -106,32 +106,40 @@ func ReplaceWatchedBranches(ctx context.Context, tx *sql.Tx, project, actor stri
 // ProjectBranchWatch is one project's non-empty list with its repository.
 type ProjectBranchWatch struct {
 	ProjectID, ProjectName, Repository string
-	RepositoryID                       int64
+	RepositoryID, Revision             int64
 	Branches                           []string
 }
 
-// AllWatchedBranches lists every unarchived project's non-empty list, for the
-// health monitor. Read-only.
-func AllWatchedBranches(ctx context.Context, q rowsQuerier) ([]ProjectBranchWatch, error) {
-	rows, err := q.QueryContext(ctx, `SELECT w.project_id,p.name,p.repository,p.github_repository_id,w.branches_json FROM project_watched_branches w JOIN projects p ON p.id=w.project_id
- WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id LIMIT 100`)
+// WatchedBranchRoster isolates malformed known rows while preserving the existing
+// 100-project observation cap. SQL or roster completeness failures fail closed.
+func WatchedBranchRoster(ctx context.Context, q rowsQuerier) ([]ProjectBranchWatch, map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT w.project_id,p.name,p.repository,p.github_repository_id,w.revision,w.branches_json FROM project_watched_branches w JOIN projects p ON p.id=w.project_id
+ WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id LIMIT 101`)
 	if err != nil {
-		return nil, storageError(err)
+		return nil, nil, storageError(err)
 	}
 	defer rows.Close()
 	var out []ProjectBranchWatch
-	for rows.Next() {
+	unreadable := map[string]bool{}
+	for n := 0; rows.Next(); n++ {
+		if n == 100 {
+			return nil, nil, Fail("storage_unavailable", "Stored watched branch roster exceeds its observation limit.", 500)
+		}
 		var p ProjectBranchWatch
 		var raw string
-		if err = rows.Scan(&p.ProjectID, &p.ProjectName, &p.Repository, &p.RepositoryID, &raw); err != nil {
-			return nil, storageError(err)
+		if err = rows.Scan(&p.ProjectID, &p.ProjectName, &p.Repository, &p.RepositoryID, &p.Revision, &raw); err != nil {
+			return nil, nil, storageError(err)
 		}
 		if json.Unmarshal([]byte(raw), &p.Branches) != nil || !ValidWatchedBranches(p.Branches) {
-			return nil, Fail("storage_unavailable", "Stored watched branches are unavailable.", 500)
+			unreadable[p.ProjectID] = true
+			continue
 		}
 		if len(p.Branches) > 0 {
 			out = append(out, p)
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, storageError(err)
+	}
+	return out, unreadable, nil
 }

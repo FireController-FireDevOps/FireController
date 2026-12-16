@@ -2,7 +2,9 @@ package reviewruntime
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
@@ -43,9 +45,10 @@ func (d *HostedDriver) checkReplyWaits(ctx context.Context) {
 		}
 		seen, err := d.observeReply(ctx, check)
 		if err != nil {
-			// GitHub may still be degraded. Count this as a check without a
-			// reply so the wait keeps its backoff instead of retrying each minute.
-			seen = reviewexec.HostedReplyObservation{CurrentHeadSHA: check.HeadSHA, Open: true}
+			if ctx.Err() != nil {
+				return
+			}
+			seen = hostedReplyReadFailure(err)
 		}
 		if _, err := d.engine.RecordHostedReplyCheck(ctx, check, seen); err != nil && ctx.Err() == nil {
 			slog.Warn("hosted reply wait update failed", "operation_id", check.OperationID, "error", err)
@@ -77,6 +80,22 @@ func (d *HostedDriver) observeReply(ctx context.Context, check reviewexec.Hosted
 		return reviewexec.HostedReplyObservation{}, err
 	}
 	return attributeHostedReply(seen, query, comments, time.Now().UTC())
+}
+
+// An unavailable GitHub read is neither observed silence nor proof that the
+// target moved. Apply only the existing typed, proven rate-limit floor.
+func hostedReplyReadFailure(err error) reviewexec.HostedReplyObservation {
+	seen := reviewexec.HostedReplyObservation{SourceReadFailed: true}
+	var failure *reviewprovider.Error
+	if errors.As(err, &failure) && failure.Code == "provider_rate_limited" &&
+		(failure.Status == http.StatusTooManyRequests || failure.Status == http.StatusForbidden) &&
+		!failure.OutcomeUnknown && failure.RetryTiming.State == "proven" &&
+		!failure.RetryTiming.ObservedAt.IsZero() &&
+		failure.RetryTiming.NotBefore.After(failure.RetryTiming.ObservedAt) &&
+		failure.RetryTiming.NotBefore.Sub(failure.RetryTiming.ObservedAt) <= 24*time.Hour {
+		seen.SourceRetryNotBefore = failure.RetryTiming.NotBefore
+	}
+	return seen
 }
 
 func attributeHostedReply(seen reviewexec.HostedReplyObservation, query reviewexec.HostedAllowanceQuery, comments []reviewprovider.IssueComment, observedAt time.Time) (reviewexec.HostedReplyObservation, error) {

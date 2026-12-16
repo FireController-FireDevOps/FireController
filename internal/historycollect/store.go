@@ -58,6 +58,8 @@ type Engine struct {
 	waitCount    int
 	principals   map[string]int
 	waitLifetime context.Context
+	stepMu       sync.Mutex
+	activeSteps  map[stepIdentity]*activeStep
 	// Optional in-process observation of a refused worker write attempt.
 	onWriteContention func(string)
 }
@@ -214,6 +216,7 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 		ExpectedRevision int64  `json:"expected_revision"`
 		Action           string `json:"action"`
 	}{expected, action}
+	committedRunningCancel := false
 	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "history." + action, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		if err := checkBoundWorker(ctx, tx, scope); err != nil {
 			return nil, err
@@ -246,9 +249,13 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 		if err := core.AppendEvent(ctx, tx, scope, "history.collection_changed", id, expected+1, struct{}{}); err != nil {
 			return nil, err
 		}
+		committedRunningCancel = action == "cancel" && r.State == "running"
 		return Receipt{ID: id, Revision: expected + 1, State: state}, nil
 	})
 	if err == nil {
+		if committedRunningCancel {
+			e.cancelActiveStep(stepIdentity{scope.ProjectID, id, expected})
+		}
 		e.notify(id)
 		e.signal()
 	}

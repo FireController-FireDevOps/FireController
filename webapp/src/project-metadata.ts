@@ -1,4 +1,4 @@
-import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 import type { ProjectMetadataPage } from './types';
 import { refreshEventQueries, throwEventQueryFailures } from './queries';
 
@@ -18,6 +18,44 @@ export function isCurrentProjectView(
       pathname.startsWith(`${path}/`) ||
       (alias !== undefined && (pathname === alias || pathname.startsWith(`${alias}/`))))
   );
+}
+
+// An editorial cursor is live: a new first page must provide the next cursor.
+export async function prepareMetadataEditorial(client: QueryClient, key: QueryKey, signal: AbortSignal) {
+  if (signal.aborted) return;
+  const queryKey = [...key, 'map-editorial'];
+  const retained = client.getQueryData<InfiniteData<unknown>>(queryKey);
+  if (!retained || retained.pages.length < 2) return;
+  await client.cancelQueries({ queryKey, exact: true });
+  if (!signal.aborted) {
+    client.setQueryData<InfiniteData<unknown>>(queryKey, (data) => data && ({
+      pages: data.pages.slice(0, 1),
+      pageParams: data.pageParams.slice(0, 1),
+    }));
+  }
+}
+
+type MetadataView = { key: QueryKey; signal: AbortSignal };
+
+// A worker switch replaces the view owner, not the project feed. If a
+// refresh outlives that view, carry the same event into its current owner.
+export async function refreshOwnedMetadataView(
+  client: QueryClient,
+  owner: () => MetadataView | undefined,
+  page: ProjectMetadataPage | undefined,
+  lifetime: AbortSignal,
+) {
+  while (!lifetime.aborted) {
+    const view = owner();
+    if (!view || view.signal.aborted) return;
+    const signal = AbortSignal.any([lifetime, view.signal]);
+    try {
+      await refreshProjectMetadata(client, view.key, page, signal);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+    if (!view.signal.aborted || owner()?.signal === view.signal) return;
+  }
 }
 
 // Only affected stored-data views are invalidated. The shared helper cancels
@@ -185,6 +223,7 @@ export async function refreshProjectMetadata(
   for (const prefix of selected) {
     if (signal.aborted) return;
     try {
+      if (prefix.at(-1) === 'map-editorial') await prepareMetadataEditorial(client, key, signal);
       await refreshEventQueries(client, prefix, signal);
     } catch (error) {
       failures.push(error);

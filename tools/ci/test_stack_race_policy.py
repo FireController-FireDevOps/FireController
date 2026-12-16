@@ -194,6 +194,13 @@ class StackRacePolicyTests(unittest.TestCase):
         self.assertEqual(decide(event_for(protected), [protected, child],
                                        "FireController/FireController"), "full")
 
+    def test_draft_targets_protected_case_variants_with_full_checks(self):
+        for ref in ("Main", "DEVELOP", "DeVeLoP"):
+            with self.subTest(ref=ref):
+                selected = pull(13, ref, "feature", draft=True)
+                self.assertEqual(decide(event_for(selected), [selected], "FireController/FireController"),
+                                 "full")
+
     def test_fork_descendant_cannot_stand_in_for_a_same_repo_tip(self):
         selected = pull(12, "stack/parent", "stack/child")
         fork_child = pull(13, "stack/child", "stack/tip", head_repo=FORK, base_sha=sha("b"))

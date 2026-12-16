@@ -369,3 +369,27 @@ func TestCollectionWaitLifetimeReceiptNeverMasksCallerCancellation(t *testing.T)
 		t.Fatal("caller cancellation changed work")
 	}
 }
+
+func TestCollectionWaitDistinguishesTerminalFirstSeenAfterExpiry(t *testing.T) {
+	f := newCollectionStoreFixture(t)
+	project, worker := f.project(t, "selected/repository")
+	scope := f.scope(t, project, worker, f.admin)
+	e := f.engine(t)
+	receipt := f.enqueue(t, scope, "terminal-after-expiry", Selection{[]int64{47}})
+
+	value, expired, err := e.waitWithReadAdmission(t.Context(), scope, receipt.ID, 30*time.Millisecond, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
+		if deadline.IsZero() {
+			if _, err := e.Change(ctx, scope, receipt.ID, "cancel-after-expiry", "cancel", 1); err != nil {
+				return err
+			}
+		}
+		return read(ctx)
+	})
+	if err != nil || !expired || value.State != "canceled" || value.Revision != 2 {
+		t.Fatalf("fresh current read = (%+v, expired=%t, %v)", value, expired, err)
+	}
+	immediate, err := e.Wait(t.Context(), scope, receipt.ID, 0)
+	if err != nil || immediate.State != value.State || immediate.Revision != value.Revision {
+		t.Fatalf("GET current read = (%+v, %v), want %+v", immediate, err, value)
+	}
+}

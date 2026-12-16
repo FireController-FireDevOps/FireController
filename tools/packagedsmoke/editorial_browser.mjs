@@ -35,7 +35,7 @@ try {
   need(appearance.status===200&&(await appearance.json()).revision===1);
 
   server = await chromium.launchServer({headless:true, ...(config.executable ? {executablePath:config.executable} : {}), timeout:5000, proxy:{server:config.proxy, bypass:'127.0.0.1,localhost'}, args:['--disable-background-networking','--no-first-run']});
-  console.log(JSON.stringify({event:'browser_started', pid:server.process().pid}));
+  console.log(JSON.stringify({event:'browser_started'}));
   browser = await chromium.connect(server.wsEndpoint(), {timeout:5000});
   const context = await browser.newContext({viewport:{width:390,height:900}});
   const page = await context.newPage();
@@ -258,6 +258,7 @@ try {
   }
   need(publicReads===2&&publicSnapshots===1&&publicHistory===0&&publicPrivateRequests===0&&publicWrites===0&&publicErrors===0&&external===0);
   await anonymous.close();await browser.close(); browser = undefined; await server.close(); server = undefined;
+  console.log(JSON.stringify({event:'browser_shutdown_confirmed'}));
   console.log(JSON.stringify({state:'PASS',editorial_reads:editorialReads,compact_reads:compactReads,individual_reads:individualReads,external_page_requests:external,fixture_entries:writes,appearance_fixture_calls:1,session_posts:sessionPosts,session_deletes:sessionDeletes,session_renewals:sessionRenewals,domain_writes:domainWrites,errors,publication_fixture_calls:publicationCalls,public_reads:publicReads,public_snapshots:publicSnapshots,public_history:publicHistory,public_private_requests:publicPrivateRequests,public_writes:publicWrites,public_errors:publicErrors,owned_snapshot_bodies:ownedSnapshotBodies,retired_snapshot_handles:retiredSnapshotHandles,retired_snapshot_body_reads:retiredSnapshotBodyReads,viewports:[1440,390,320]}));
 } catch {
   if(config?.diagnostic_directory)await fs.writeFile(config.diagnostic_directory+'/editorial-failure.json',JSON.stringify({phase,checkpoint,failure_cause:failureCause,retired_snapshot_handles:retiredSnapshotHandles,retired_snapshot_body_reads:retiredSnapshotBodyReads,...failureCounts()}),{mode:0o600}).catch(()=>{});

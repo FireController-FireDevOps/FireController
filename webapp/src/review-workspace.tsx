@@ -6,6 +6,7 @@ import {
   reviewAttemptCause,
   reviewAttemptStatus,
 } from './review-attempt-status';
+import { SelectedHostedAttempt } from './review-hosted-attempt';
 import { HostedUnreadReview } from './review-hosted-unread';
 import { ReviewAttemptBadge, ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { useReviewPillCapacity } from './review-pill-capacity';
@@ -1527,6 +1528,7 @@ export function ReviewAttempts({
   expected: number;
   sourceRetries?: ReviewSourceRetry[];
 }) {
+  const { session } = useWorkspace();
   const archive = useReviewArchive<ReviewAttemptItem>('attempts', number, snapshot, latestExpected);
   const expected = archive.expected;
   return (
@@ -1591,6 +1593,12 @@ export function ReviewAttempts({
                     <span>{attempt.source_attempt_id}</span>
                     <span>{attempt.source_run_id || 'No run attached'}</span>
                   </div>
+                  <SelectedHostedAttempt
+                    key={JSON.stringify([session.nonce, session.project.id, snapshot, attempt.source_attempt_id, attempt.head_sha])}
+                    number={number}
+                    snapshot={snapshot}
+                    attempt={attempt}
+                  />
                   {attempt.state === 'failed' && hostedImportIncomplete(attempt) && (
                     <HostedUnreadReview attemptID={attempt.source_attempt_id} />
                   )}

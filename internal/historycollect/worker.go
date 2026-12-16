@@ -216,7 +216,55 @@ func transition(ctx context.Context, tx *sql.Tx, r retainedOperation, state, rea
 	return core.AppendEvent(ctx, tx, core.Scope{ProjectID: r.ProjectID, PrincipalID: r.actor, WorkerID: r.worker}, "history.collection_changed", r.ID, r.Revision+1, struct{}{})
 }
 
+type stepIdentity struct {
+	project, id string
+	revision    int64
+}
+
+type activeStep struct {
+	id     stepIdentity
+	cancel context.CancelFunc
+}
+
+func (e *Engine) registerActiveStep(id stepIdentity, cancel context.CancelFunc) *activeStep {
+	e.stepMu.Lock()
+	defer e.stepMu.Unlock()
+	if e.activeSteps == nil {
+		e.activeSteps = make(map[stepIdentity]*activeStep)
+	}
+	step := &activeStep{id: id, cancel: cancel}
+	e.activeSteps[id] = step
+	return step
+}
+
+func (e *Engine) clearActiveStep(step *activeStep) {
+	e.stepMu.Lock()
+	defer e.stepMu.Unlock()
+	// A rolled-back claim can be retried at the same revision before its
+	// local cleanup executes. Do not clear the succeeding registration.
+	if e.activeSteps[step.id] == step {
+		delete(e.activeSteps, step.id)
+	}
+}
+
+func (e *Engine) cancelActiveStep(id stepIdentity) {
+	e.stepMu.Lock()
+	step := e.activeSteps[id]
+	e.stepMu.Unlock()
+	if step != nil {
+		step.cancel()
+	}
+}
+
 func (e *Engine) advance(ctx context.Context) (bool, error) {
+	activeCtx, cancelActive := context.WithCancel(ctx)
+	defer cancelActive()
+	var active *activeStep
+	defer func() {
+		if active != nil {
+			e.clearActiveStep(active)
+		}
+	}()
 	var selected *retainedOperation
 	var changedID string
 	worked := false
@@ -245,6 +293,9 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 			return err
 		}
 		r.State, r.Revision = "running", r.Revision+1
+		// Record the cancel handle while the claim transaction still owns the writer.
+		// A later committed explicit cancel cannot miss this exact claim.
+		active = e.registerActiveStep(stepIdentity{r.ProjectID, r.ID, r.Revision}, cancelActive)
 		selected = &r
 		return nil
 	})
@@ -255,22 +306,26 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 		return worked, err
 	}
 	r := *selected
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := context.WithTimeout(activeCtx, 15*time.Second)
 	capture, readErr := Step(readCtx, e.provider, r.RepositoryID, r.Selection, r.Position)
+	readErr = captureAcquisitionError(readCtx, readErr)
 	cancel()
-	if ctx.Err() != nil {
+	if activeCtx.Err() != nil {
 		return true, nil
 	}
-	body, _ := json.Marshal(capture)
-	ids, identityErr := captureIdentities(capture)
+	var body []byte
+	var ids []string
 	if readErr == nil {
-		readErr = identityErr
+		body, readErr = encodeCollectionCapture(capture)
+		if readErr == nil {
+			ids, readErr = captureIdentities(capture)
+		}
 	}
 	// Retry local writer contention with the already captured response. This
 	// never repeats a provider GET merely because SQLite is temporarily busy.
 	commitRetryDelay := 25 * time.Millisecond
-	for {
-		err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	for activeCtx.Err() == nil {
+		err = e.store.BackgroundWrite(activeCtx, func(ctx context.Context, tx *sql.Tx) error {
 			current, err := readOperation(ctx, tx, r.ProjectID, r.ID)
 			if err != nil {
 				return err
@@ -296,7 +351,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 			e.notify(r.ID)
 			return true, nil
 		}
-		if ctx.Err() != nil {
+		if activeCtx.Err() != nil {
 			return true, nil
 		}
 		var failure *core.Error
@@ -306,7 +361,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 		e.observeWriteContention("commit")
 		timer := time.NewTimer(commitRetryDelay)
 		select {
-		case <-ctx.Done():
+		case <-activeCtx.Done():
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -323,6 +378,29 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 			}
 		}
 	}
+	return true, nil
+}
+
+// A successful provider return must still fit the acquisition deadline.
+func captureAcquisitionError(ctx context.Context, err error) error {
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if end, ok := ctx.Deadline(); ok && !time.Now().Before(end) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func encodeCollectionCapture(c Capture) ([]byte, error) {
+	body, err := json.Marshal(c)
+	if err != nil || len(body) > maxCaptureBytes {
+		return nil, core.Fail("collection_source_invalid", "The encoded collection capture is invalid or too large.", 502)
+	}
+	return body, nil
 }
 
 func collectionReason(err error) string {

@@ -33,28 +33,78 @@ type BranchCIReader interface {
 	ActionsRunsForHead(ctx context.Context, repository string, repositoryID int64, head string) (reviewprovider.ActionsHeadInventory, error)
 }
 
-// ownChecks keeps only the check runs of the branch's own CI: Actions runs
-// triggered by a push to it. Everything else GitHub files under the head is
-// left out by construction, whatever its kind: workflow_run callbacks of PRs
-// (filed under the default branch head), GitHub-managed dynamic runs such as
-// Automatic Dependency Submission failing on a registry 429 (FireMUD develop,
-// 12 Dec 2026), other apps' check runs and any kind GitHub adds later.
-// Commit statuses stay: a project posts them on purpose.
-func ownChecks(inv reviewprovider.CIResultInventory, runs reviewprovider.ActionsHeadInventory) reviewprovider.CIResultInventory {
-	push := map[int64]bool{}
-	for _, r := range runs.Runs {
-		if r.Event == "push" {
-			push[r.CheckSuiteID] = true
+// watchedPushChecks attributes only exact push evidence for this branch. A
+// same-suite rerun cannot be joined to the reference check feed: that feed
+// may still carry old jobs. Keep such workflows unresolved, independently of
+// exact failures from other workflows and commit-status contexts.
+func watchedPushChecks(inv reviewprovider.CIResultInventory, runs reviewprovider.ActionsHeadInventory, watch core.ProjectBranchWatch, branch, head string) (reviewprovider.CIResultInventory, bool) {
+	invChecks := inv.Checks
+	inv.Checks = nil
+	if watch.RepositoryID <= 0 || runs.RepositoryID != watch.RepositoryID ||
+		!strings.EqualFold(runs.Repository, watch.Repository) || runs.HeadSHA != head {
+		return inv, true
+	}
+	latest := map[int64]reviewprovider.ActionsHeadRun{}
+	suites := map[int64]int{}
+	anomalousWorkflow := map[int64]bool{}
+	incomplete := false
+	for _, run := range runs.Runs {
+		if run.Event != "push" {
+			continue
+		}
+		if run.RepositoryID != watch.RepositoryID || !strings.EqualFold(run.Repository, watch.Repository) || run.HeadSHA != head ||
+			run.ID <= 0 || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || run.RunAttempt <= 0 || run.HeadBranch == "" {
+			incomplete = true
+			if run.CheckSuiteID > 0 {
+				suites[run.CheckSuiteID]++
+			}
+			if run.WorkflowID > 0 && (run.HeadBranch == "" || run.HeadBranch == branch) {
+				anomalousWorkflow[run.WorkflowID] = true
+			}
+			continue
+		}
+		// A reused suite is not a unique attribution even across branches.
+		suites[run.CheckSuiteID]++
+		if run.HeadBranch != branch {
+			continue
+		}
+		old, seen := latest[run.WorkflowID]
+		if !seen || run.RunNumber > old.RunNumber || run.RunNumber == old.RunNumber && run.RunAttempt > old.RunAttempt {
+			latest[run.WorkflowID] = run
+		} else if run.RunNumber == old.RunNumber && run.RunAttempt == old.RunAttempt {
+			anomalousWorkflow[run.WorkflowID] = true
 		}
 	}
-	checks := make([]reviewprovider.CICheckRun, 0, len(inv.Checks))
-	for _, c := range inv.Checks {
-		if push[c.SuiteID] {
-			checks = append(checks, c)
+	selected := map[int64]bool{}
+	for wf, run := range latest {
+		if anomalousWorkflow[wf] || suites[run.CheckSuiteID] != 1 || run.RunAttempt != 1 ||
+			run.Status != "completed" || run.Conclusion == "cancelled" || run.Conclusion == "stale" {
+			incomplete = true
+			continue
+		}
+		if run.Conclusion == "skipped" || run.Conclusion == "neutral" {
+			continue
+		}
+		// A failed workflow can fail before any jobs report. We do not
+		// manufacture a job label, but its successful siblings alone cannot
+		// establish green. Exact failed job rows still report normally.
+		incomplete = incomplete || run.Conclusion != "success"
+		selected[run.CheckSuiteID] = false
+	}
+	for _, check := range invChecks {
+		if _, ok := selected[check.SuiteID]; ok {
+			if check.HeadSHA != head {
+				incomplete = true
+				continue
+			}
+			selected[check.SuiteID] = true
+			inv.Checks = append(inv.Checks, check)
 		}
 	}
-	inv.Checks = checks
-	return inv
+	for _, found := range selected {
+		incomplete = incomplete || !found
+	}
+	return inv, incomplete
 }
 
 // branchVerdict is one head's CI: red names the failed checks; pending means
@@ -63,6 +113,7 @@ type branchVerdict struct {
 	failed  []string
 	pending bool
 	checks  int
+	passed  bool
 }
 
 // verdictOf judges the newest run of each check and the newest state of each
@@ -70,10 +121,12 @@ type branchVerdict struct {
 // a superseded push cancels its runs.
 func verdictOf(inv reviewprovider.CIResultInventory) branchVerdict {
 	type run struct {
-		at   time.Time
-		id   int64
-		fail bool
-		done bool
+		at    time.Time
+		id    int64
+		fail  bool
+		label string
+		done  bool
+		pass  bool
 	}
 	newest := map[string]run{}
 	keep := func(key string, r run) {
@@ -88,26 +141,28 @@ func verdictOf(inv reviewprovider.CIResultInventory) branchVerdict {
 		}
 		switch c.Conclusion {
 		case "failure", "timed_out", "startup_failure":
-			keep("check:"+c.Name, run{at, c.ID, true, c.Status == "completed"})
+			keep(fmt.Sprintf("check:%d:%d:%s", c.SuiteID, c.AppID, c.Name), run{at, c.ID, true, c.Name, c.Status == "completed", false})
 		default:
-			keep("check:"+c.Name, run{at, c.ID, false, c.Status == "completed"})
+			keep(fmt.Sprintf("check:%d:%d:%s", c.SuiteID, c.AppID, c.Name), run{at, c.ID, false, c.Name, c.Status == "completed", c.Conclusion == "success"})
 		}
 	}
 	for _, s := range inv.Statuses {
-		keep("status:"+s.Context, run{s.UpdatedAt, s.ID, s.State == "failure" || s.State == "error", s.State != "pending"})
+		keep("status:"+s.Context, run{s.UpdatedAt, s.ID, s.State == "failure" || s.State == "error", s.Context, s.State != "pending", s.State == "success"})
 	}
 	var v branchVerdict
-	for key, r := range newest {
+	for _, r := range newest {
 		v.checks++
 		if !r.done {
 			v.pending = true
 			continue
 		}
+		v.passed = v.passed || r.pass
 		if r.fail {
-			v.failed = append(v.failed, key[strings.IndexByte(key, ':')+1:])
+			v.failed = append(v.failed, r.label)
 		}
 	}
 	sort.Strings(v.failed)
+	v.failed = slices.Compact(v.failed)
 	return v
 }
 
@@ -131,11 +186,12 @@ type branchState struct {
 func (m *Monitor) branchCI(ctx context.Context) finding {
 	f := finding{kind: branchCIKind, keep: map[string]bool{}}
 	var watches []core.ProjectBranchWatch
+	var unreadable map[string]bool
 	states, stored := map[string]branchState{}, map[string]string{}
 	redHeads := map[string]string{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		if watches, err = core.AllWatchedBranches(ctx, tx); err != nil {
+		if watches, unreadable, err = core.WatchedBranchRoster(ctx, tx); err != nil {
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT key,value FROM metadata WHERE key LIKE 'instance\_health:branch\_ci:%' ESCAPE '\'`)
@@ -160,6 +216,9 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 		m.config.Report(err)
 		return f
 	}
+	if len(unreadable) != 0 {
+		m.config.Report(core.Fail("storage_unavailable", "Stored watched branches are unavailable for some projects.", 500))
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	for _, w := range watches {
@@ -176,19 +235,21 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				continue
 			}
 			inv, err := reader.CIResults(ctx, w.Repository, head)
-			if err != nil {
+			if err != nil || !strings.EqualFold(inv.Repository, w.Repository) || inv.HeadSHA != head {
 				f.keep[subject] = true
 				continue
 			}
 			v := verdictOf(inv)
-			if len(v.failed) > 0 || v.pending {
-				// Only an unfinished or red head pays for the Actions read.
+			if len(inv.Checks) > 0 {
+				// A check run only counts after exact push attribution, including
+				// a candidate-green head. Use the existing bounded inventory once.
 				runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
 				if err != nil {
-					f.keep[subject] = true
-					continue
+					runs = reviewprovider.ActionsHeadInventory{}
 				}
-				v = verdictOf(ownChecks(inv, runs))
+				filtered, incomplete := watchedPushChecks(inv, runs, w, branch, head)
+				v = verdictOf(filtered)
+				v.pending = v.pending || incomplete
 			}
 			state := states[subject]
 			switch {
@@ -199,7 +260,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				state.Failed = v.failed
 				redHeads[subject] = head
 				f.problems = append(f.problems, observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.failed)})
-			case v.pending || v.checks == 0:
+			case v.pending || !v.passed:
 				f.keep[subject] = true
 			default:
 				state = branchState{Green: head}
@@ -207,7 +268,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			states[subject] = state
 		}
 	}
-	f.branches = &branchFindings{watches, states, stored, redHeads}
+	f.branches = &branchFindings{watches, states, stored, redHeads, unreadable}
 	f.ok = true
 	return f
 }
@@ -216,11 +277,12 @@ type branchFindings struct {
 	watches          []core.ProjectBranchWatch
 	states           map[string]branchState
 	stored, redHeads map[string]string
+	unreadable       map[string]bool
 }
 
 // reconcileBranchStates commits the failure-set transition, the contact
 // notice and the operator alert under the same health reconciliation.
-func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, observed *branchFindings, now time.Time) error {
+func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, observed *branchFindings, current map[string]bool, held map[string]bool, now time.Time) error {
 	watches, states, stored, redHeads := observed.watches, observed.states, observed.stored, observed.redHeads
 	watched := map[string]bool{}
 	for _, w := range watches {
@@ -242,26 +304,16 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, obser
 		}
 	}
 	for subject := range stored {
-		if !watched[subject] {
+		if !watched[subject] && !heldBranchSubject(subject, held) {
 			drop = append(drop, subject)
 		}
 	}
 	if len(upsert) == 0 && len(drop) == 0 {
 		return nil
 	}
-	watches, err := core.AllWatchedBranches(ctx, tx)
-	if err != nil {
-		return err
-	}
-	current := map[string]bool{}
-	for _, watch := range watches {
-		for _, branch := range watch.Branches {
-			current[branchSubject(watch.ProjectID, branch)] = true
-		}
-	}
 	for subject, value := range upsert {
 		project, branch, _ := strings.Cut(subject, " ")
-		if !current[subject] {
+		if !current[subject] || heldBranchSubject(subject, held) {
 			continue
 		}
 		result, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value)

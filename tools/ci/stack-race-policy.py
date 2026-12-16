@@ -188,7 +188,8 @@ def decide(event, pulls, expected_repository, contains_upstream):
     if selected_base[0] != event_repo_id:
         raise InvalidInput("selected pull request targets another repository")
     selected_draft = required_bool(selected.get("draft"), "selected draft state")
-    if selected_base[1] in ("main", "develop"):
+    # Match protected Actions policy without changing exact Git ref comparisons.
+    if selected_base[1].lower() in ("main", "develop"):
         return "full"
     if selected_head[0] != event_repo_id:
         return "full"
@@ -358,7 +359,7 @@ def newly_deepest_ready(event, current, pulls, repo):
         if parent["draft"]:
             child = parent
             continue
-        if pull_base_node(parent)[1] in ("main", "develop"):
+        if pull_base_node(parent)[1].lower() in ("main", "develop"):
             return None  # This PR already owns full qualification.
         parent_event = {"repository": event["repository"], "pull_request": parent}
         # Compare topology here. The full dispatch validates its own exact merge.
@@ -401,7 +402,7 @@ def verify_stack_target(pull, repo_id):
     if (pull_state(pull) != "open" or pull.get("draft") is not False
             or pull_head_node(pull)[0] != repo_id
             or pull_base_node(pull)[0] != repo_id
-            or pull_base_node(pull)[1] in ("main", "develop")):
+            or pull_base_node(pull)[1].lower() in ("main", "develop")):
         raise InvalidInput("the requested PR is not a ready same-repository stack comparison")
 
 

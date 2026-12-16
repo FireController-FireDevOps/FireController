@@ -1,8 +1,8 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api } from './api';
 import { startMetadataAttempt } from './metadata-recovery';
-import { refreshProjectMetadata } from './project-metadata';
+import { refreshOwnedMetadataView, refreshProjectMetadata } from './project-metadata';
 import type { EventWatchCallbacks } from './events';
 import type { LiveStatus, PresentationSnapshot, ProjectMetadataPage } from './types';
 
@@ -414,5 +414,63 @@ describe('project metadata recovery owner', () => {
     expect(status).not.toHaveBeenCalledWith('closed');
     lifetime.abort();
     await attempt.done;
+  });
+});
+
+describe('owned metadata refresh boundaries', () => {
+  const page: ProjectMetadataPage = {
+    items: [{ event_type: 'map.entry_updated', resource_id: 'entry_one', revision: 1, event_cursor: 'new_cursor' }],
+    event_cursor: 'new_cursor',
+    has_more: false,
+  };
+
+  it('reopens only the editorial first page rather than replay a retained continuation', async () => {
+    const client = new QueryClient();
+    const key = ['fc', 'owner', 'instance_one', project.id, 'worker_one'];
+    const queryKey = [...key, 'map-editorial'];
+    client.setQueryData(queryKey, { pages: [{ cursor: 'old' }, { cursor: 'old_later' }], pageParams: [undefined, 'old'] });
+    const reads = vi.fn(async (_page: string | undefined) => ({ cursor: 'new' }));
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey,
+      queryFn: ({ pageParam }) => reads(pageParam),
+      initialPageParam: undefined as string | undefined,
+      getNextPageParam: (current) => current.cursor,
+      staleTime: Infinity,
+    });
+    const stop = observer.subscribe(() => {});
+    try {
+      await refreshProjectMetadata(client, key, page, new AbortController().signal);
+      expect(reads.mock.calls).toEqual([[undefined]]);
+      expect(client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'new' }], pageParams: [undefined] });
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
+
+  it('applies a coalesced event to the new worker view when the old owner is cancelled', async () => {
+    const client = new QueryClient();
+    const before = new AbortController();
+    const after = new AbortController();
+    const oldKey = ['fc', 'old', 'instance_one', project.id, 'worker_one'];
+    const newKey = ['fc', 'new', 'instance_one', project.id, 'worker_two'];
+    let view = { key: oldKey, signal: before.signal };
+    const filter = vi.spyOn(client, 'cancelQueries').mockImplementationOnce(async () => {
+      before.abort();
+      view = { key: newKey, signal: after.signal };
+    });
+    try {
+      await refreshOwnedMetadataView(client, () => view, page, new AbortController().signal);
+      expect(filter.mock.calls.map(([value]) => value?.queryKey)).toEqual([
+        [...oldKey, 'map-editorial'],
+        [...newKey, 'map-editorial'],
+        [...newKey, 'map'],
+        [...newKey, 'map-entry', 'entry_one'],
+        [...newKey, 'map-history', 'entry_one'],
+        [...newKey, 'job-workstream'],
+      ]);
+    } finally {
+      client.clear();
+    }
   });
 });

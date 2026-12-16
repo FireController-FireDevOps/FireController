@@ -106,6 +106,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/publications/{publication_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{number}` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{number}/attempts` | client | read | |
+| `GET /api/v1/projects/{project_id}/reviews/pulls/{number}/hosted-attempt/{attempt_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{number}/runs` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling` | client | read | |

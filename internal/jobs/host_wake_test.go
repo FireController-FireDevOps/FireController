@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -318,4 +319,70 @@ func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
 		t.Fatalf("stream did not bind the exact ready job: %+v", got)
 	}
 
+}
+
+func TestHostWakeFiltersObsoleteJobsBeforePaging(t *testing.T) {
+	a, project, writer, scout, dispatch, _, _ := primaryFixture(t)
+	ctx := t.Context()
+	if err := inbox.EnsureSchema(ctx, a.store); err != nil {
+		t.Fatal(err)
+	}
+	inbox.Register(a.mux, a.store)
+	base := "/api/v1/projects/" + project
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+scout+"/wake-location", writer, scout, "wake-active-test-claim",
+		map[string]any{"kind": "codex", "host": "FixtureHost", "target": "fixture-chat"}), 200)
+	feed := func(cursor string) client.HostWakeAttentionPage {
+		t.Helper()
+		r := a.call("GET", base+"/wake/attention?host=FixtureHost&limit=1&cursor="+url.QueryEscape(cursor), a.admin, "", nil)
+		progressOK(t, r, 200)
+		var page client.HostWakeAttentionPage
+		decodeResponse(t, r, &page)
+		if page.NextCursor == "" {
+			t.Fatal("host feed omitted cursor")
+		}
+		return page
+	}
+	initial := feed("")
+	if len(initial.Items) != 0 || initial.HasMore {
+		t.Fatalf("initial feed replayed old entries: %+v", initial)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := a.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// A history of earlier legitimate readiness now belongs to completed
+		// jobs or jobs transferred to another worker. It exceeds a full page.
+		for i := 0; i < 128; i++ {
+			id := fmt.Sprintf("job_%032x", i)
+			owner, state := scout, "completed"
+			if i%2 == 0 {
+				owner, state = dispatch, "active"
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at)
+ VALUES(?,?,'Fixture work','',?,?,2,?,?)`, project, id, owner, state, now, now); err != nil {
+				return err
+			}
+			if err := core.AppendEvent(ctx, tx, core.Scope{ProjectID: project, PrincipalID: "service-test"}, "job.ready", id, 1,
+				map[string]string{"recipient_worker_id": scout}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	progressOK(t, a.callWorker("POST", base+"/messages", writer, dispatch, "wake-active-test-message",
+		map[string]any{"recipient_worker_id": scout, "body": "Ordinary live message"}), 201)
+	progressOK(t, a.callWorker("POST", base+"/jobs", writer, dispatch, "wake-active-test-job",
+		map[string]any{"worker_id": scout, "title": "Ordinary live job"}), 201)
+	page1 := feed(initial.NextCursor)
+	if len(page1.Items) != 1 || !page1.HasMore || page1.Items[0].EventType != "message.sent" || page1.Items[0].WorkerID != scout {
+		t.Fatalf("obsolete jobs delayed the first page or hid live inbox coverage: %+v", page1)
+	}
+	page2 := feed(page1.NextCursor)
+	if len(page2.Items) != 1 || page2.HasMore || page2.Items[0].EventType != "job.ready" || page2.Items[0].WorkerID != scout ||
+		page2.Items[0].Sequence <= page1.Items[0].Sequence || page2.Items[0].JobID != "" {
+		t.Fatalf("live job order or legacy response changed: %+v", page2)
+	}
+	if page := feed(page2.NextCursor); len(page.Items) != 0 || page.HasMore {
+		t.Fatalf("legacy cursor replayed entries: %+v", page)
+	}
 }

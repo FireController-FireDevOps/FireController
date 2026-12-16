@@ -153,7 +153,7 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
           <h3>{entry.title}</h3>
           {entry.state && <span className="editorial-entry-state">{entry.state}</span>}
         </header>
-        {entry.description && <EditorialMarkdown>{entry.description}</EditorialMarkdown>}
+        {entry.description && <EditorialMarkdown headingBase={4}>{entry.description}</EditorialMarkdown>}
         {entry.kind === 'workstream' && (
           <>
             {(entry.where || entry.next) && (
@@ -161,13 +161,13 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
                 {entry.where && (
                   <section>
                     <h4>Where it stands</h4>
-                    <EditorialMarkdown>{entry.where}</EditorialMarkdown>
+                    <EditorialMarkdown headingBase={5}>{entry.where}</EditorialMarkdown>
                   </section>
                 )}
                 {entry.next && (
                   <section>
                     <h4>Next</h4>
-                    <EditorialMarkdown>{entry.next}</EditorialMarkdown>
+                    <EditorialMarkdown headingBase={5}>{entry.next}</EditorialMarkdown>
                   </section>
                 )}
               </div>
@@ -194,7 +194,7 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
           <section className="editorial-entry-detail">
             <div>
               <h4>Reconsider when</h4>
-              <EditorialMarkdown>{entry.trigger}</EditorialMarkdown>
+              <EditorialMarkdown headingBase={5}>{entry.trigger}</EditorialMarkdown>
             </div>
           </section>
         )}
@@ -278,19 +278,19 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
       <h2 className="map-entry-title">{entry.title}</h2>
       <p className="item-meta">Revision {entry.revision}</p>
       {entry.state && <p className="editorial-entry-state">{entry.state}</p>}
-      {entry.description && <EditorialMarkdown>{entry.description}</EditorialMarkdown>}
+      {entry.description && <EditorialMarkdown headingBase={3}>{entry.description}</EditorialMarkdown>}
       {entry.kind === 'workstream' && (
         <>
           {entry.where && (
             <section className="editorial-detail">
               <h3>Where it stands</h3>
-              <EditorialMarkdown>{entry.where}</EditorialMarkdown>
+              <EditorialMarkdown headingBase={4}>{entry.where}</EditorialMarkdown>
             </section>
           )}
           {entry.next && (
             <section className="editorial-detail">
               <h3>Next</h3>
-              <EditorialMarkdown>{entry.next}</EditorialMarkdown>
+              <EditorialMarkdown headingBase={4}>{entry.next}</EditorialMarkdown>
             </section>
           )}
           {entry.phases.length > 0 && (
@@ -303,7 +303,7 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
                       <strong>{phase.name}</strong>
                       {phase.archived && <span className="badge neutral">Archived</span>}
                     </div>
-                    {phase.state && <EditorialMarkdown>{phase.state}</EditorialMarkdown>}
+                    {phase.state && <EditorialMarkdown headingBase={4}>{phase.state}</EditorialMarkdown>}
                   </li>
                 ))}
               </ol>
@@ -314,7 +314,7 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
       {entry.kind === 'return_point' && entry.trigger && (
         <section className="editorial-detail">
           <h3>Reconsider when</h3>
-          <EditorialMarkdown>{entry.trigger}</EditorialMarkdown>
+          <EditorialMarkdown headingBase={4}>{entry.trigger}</EditorialMarkdown>
         </section>
       )}
       {entry.links.length > 0 && (

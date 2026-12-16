@@ -59,7 +59,7 @@ import {
 import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
 import { applyPresentationRoot } from './presentation';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
-import { isCurrentProjectView, refreshProjectMetadata } from './project-metadata';
+import { isCurrentProjectView, prepareMetadataEditorial, refreshOwnedMetadataView } from './project-metadata';
 import { startMetadataAttempt } from './metadata-recovery';
 import {
   ReviewFragmentNavigation,
@@ -762,15 +762,16 @@ function PrivateApp() {
         current.current?.projectController,
         session.project.handle,
       );
-    const queryKey = () => {
-      const live = current.current!;
-      return ['fc', live.nonce, live.instanceId, live.project.id, live.worker?.id ?? ''];
+    const view = () => {
+      const live = current.current;
+      if (!live || !valid()) return;
+      return { key: ['fc', live.nonce, live.instanceId, live.project.id, live.worker?.id ?? ''], signal: live.controller.signal };
     };
     const attempt = startMetadataAttempt(api, session.presentationSnapshot, {
       lifetime: projectLifetime.signal,
       current: valid,
       retry: metadataAttempt > 0,
-      refresh: (page, signal) => refreshProjectMetadata(queryClient, queryKey(), page, signal),
+      refresh: (page, signal) => refreshOwnedMetadataView(queryClient, view, page, signal),
       appearance: acceptAppearance,
       status: setMetadataStatus,
       failure: (error) => {
@@ -798,7 +799,10 @@ function PrivateApp() {
     try {
       const failures = await refreshProjectView(
         () => live.api.presentation(live.controller.signal),
-        () => refreshEventQueries(queryClient, key, live.controller.signal),
+        async () => {
+          await prepareMetadataEditorial(queryClient, key, live.controller.signal);
+          await refreshEventQueries(queryClient, key, live.controller.signal);
+        },
         active,
         (value) => acceptAppearance?.(value),
       );

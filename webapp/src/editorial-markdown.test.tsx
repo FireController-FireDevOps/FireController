@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { EditorialMarkdown } from './editorial-markdown';
-import { ProjectEditorialEntry } from './project-map';
+import { MapEntryContent, ProjectEditorialEntry } from './project-map';
 import type { ProjectMapEntry } from './types';
 
 const base: ProjectMapEntry = {
@@ -127,6 +127,43 @@ Paragraph with **emphasis**, \`inline code\`, and https://example.com.
     expect(workstream).toContain('Prove release');
     expect(workstream).toContain('Waiting on the test build');
     expect(workstream).not.toContain('No state supplied');
+  });
+
+  it('ranks editorial prose below the actual project-map section heading', () => {
+    const ranked = '## Plan\n\n### Verify\n\n#### Follow-up\n\n##### Safeguards';
+    const entry: ProjectMapEntry = {
+      ...base,
+      kind: 'workstream',
+      description: ranked,
+      where: '## Recent evidence\n\n### Stable signals',
+      phases: [{ id: 'proof', name: 'Verification', state: '## Evidence\n\n### Runs', archived: false }],
+    };
+    const story = renderToStaticMarkup(<ProjectEditorialEntry entry={entry} />);
+    expect(story).toContain('<h4>Plan</h4>');
+    expect(story).toContain('<h5>Verify</h5>');
+    expect(story).toContain('<h6>Follow-up</h6>');
+    expect(story).toContain('<h6>Safeguards</h6>');
+    expect(story).toContain('<h4>Where it stands</h4>');
+    expect(story).toContain('<h5>Recent evidence</h5>');
+    expect(story).toContain('<h6>Stable signals</h6>');
+
+    const detail = renderToStaticMarkup(<MapEntryContent entry={entry} />);
+    expect(detail).toContain('<h3>Plan</h3>');
+    expect(detail).toContain('<h4>Verify</h4>');
+    expect(detail).toContain('<h4>Recent evidence</h4>');
+    expect(detail).toContain('<h4>Evidence</h4>');
+    expect(detail).not.toMatch(/<h[07]/u);
+  });
+
+  it('preserves CommonMark starts for numbered and nested lists', () => {
+    const list = 'class="editorial-list editorial-list-ordered"';
+    const body = '1. Default start\n\nSection break.\n\n7. Continue at seven\n\n   0. Nested from zero\n   1. Nested next\n8. Continue at eight';
+    const html = renderToStaticMarkup(<EditorialMarkdown headingBase={4}>{body}</EditorialMarkdown>);
+    expect(html).toContain(`<ol ${list}>`);
+    expect(html).toContain(`<ol ${list} start="7">`);
+    expect(html).toContain(`<ol ${list} start="0">`);
+    expect(html).toContain('Nested next');
+    expect(html).toContain('Continue at eight');
   });
 
   it('renders return-point prose only when present', () => {

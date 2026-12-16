@@ -526,3 +526,17 @@ func TestActionsRunsForHeadQueryIsExactlyHeadOnly(t *testing.T) {
 		t.Fatal("head-only empty query failed", got, err)
 	}
 }
+
+func TestActionsRunsForHeadBranchAttributionMemoryOnly(t *testing.T) {
+	withBranch, omitted := headRunFixture(1), headRunFixture(2)
+	withBranch["head_branch"] = "release/Exact"
+	g, calls := headRunServer(t, headRunJSON(headRunEnvelope([]map[string]any{withBranch, omitted}, 2)))
+	got, err := g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
+	if err != nil || calls.Load() != 1 || len(got.Runs) != 2 || got.Runs[0].HeadBranch != "release/Exact" || got.Runs[1].HeadBranch != "" {
+		t.Fatalf("wrong bounded branch attribution: %v", err)
+	}
+	wire := headRunJSON(got)
+	if strings.Contains(wire, "release/Exact") || strings.Contains(wire, "HeadBranch") {
+		t.Fatal("in-memory branch attribution changed the serialized provider contract")
+	}
+}

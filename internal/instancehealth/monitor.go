@@ -77,6 +77,8 @@ type Monitor struct {
 	unknownSince         map[string]time.Time
 	memoryHigh           int
 	lastTestPush         time.Time
+	branchClearanceAfter struct{ at, id string }
+	normalPushAfter      string // process-local progress past held normal notices
 	reviewIdleCursor     reviewIdleCursor
 	reviewIdleOpenOffset int
 }
@@ -553,56 +555,176 @@ func blockedReviews(ctx context.Context, tx *sql.Tx, now time.Time) (finding, er
 	return f, nil
 }
 
-// push sends due critical pushes and clear notices. A failed push leaves
-// last_push_at unchanged so the next tick retries.
+// ErrBranchPushReceipt identifies an accepted branch push with no durable receipt.
+var ErrBranchPushReceipt = errors.New("accepted branch health notification receipt could not be recorded")
+
+const duePush = operatorIssue + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
+ OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
+
+// push sends due critical pushes and clear notices, reserving a bounded slot
+// for one previously delivered branch issue's clearance before openings.
 func (m *Monitor) push(ctx context.Context, now time.Time) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
-	type due struct {
-		issue Issue
-		clear bool
-	}
-	var pending []due
-	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+`,clear_pushed_at FROM instance_health_issues
- WHERE `+operatorIssue+` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
- OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?) LIMIT 20`, stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-7*24*time.Hour)))
+	const pageLimit = 20
+	const clearWindow = 7 * 24 * time.Hour
+	repeatCutoff := stamp(now.Add(-pushRepeatAfter))
+	var pending []Issue
+	var reserved Issue
+	m.mu.Lock()
+	after := m.branchClearanceAfter
+	normalAfter := m.normalPushAfter
+	m.mu.Unlock()
+	err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		clearCutoff := stamp(m.config.Now().Add(-clearWindow))
+		const clearance = `SELECT ` + issueColumns + ` FROM instance_health_issues WHERE ` + operatorIssue + `
+ AND kind='branch_ci_failed' AND state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?
+ ORDER BY (resolved_at,id)<=(?,?),resolved_at,id LIMIT 1`
+		var err error
+		reserved, err = scanIssue(tx.QueryRowContext(ctx, clearance, clearCutoff, after.at, after.id))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if reserved.ID != "" {
+			pending = append(pending, reserved)
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+duePush+
+			` AND id<>? AND id>? ORDER BY id LIMIT ?`, repeatCutoff, clearCutoff, reserved.ID, normalAfter, pageLimit-len(pending))
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var i Issue
-			var cleared string
-			if err = rows.Scan(&i.ID, &i.Kind, &i.Subject, &i.Severity, &i.State, &i.FirstSeenAt, &i.LastSeenAt, &i.Occurrences, &i.Detail, &i.ResolvedAt, &i.ResolutionNote, &i.NotifiedAt, &i.Reminders, &i.LastReminderAt, &i.LastPushAt, &i.ProjectID, &i.Recipient, &i.EscalatedAt, &i.excludedWorker, &cleared); err != nil {
+			i, err := scanIssue(rows)
+			if err != nil {
 				return err
 			}
-			pending = append(pending, due{i, i.State == "resolved"})
+			pending = append(pending, i)
 		}
-		return rows.Err()
+		return errors.Join(rows.Err(), rows.Close())
 	})
-	if err != nil || len(pending) == 0 {
+	if err != nil {
 		return err
 	}
-	var failed error
-	for _, item := range pending {
-		title, priority, body := "FireController critical: "+item.issue.Name(), "urgent", item.issue.Detail+" Issue "+item.issue.ID+" opened "+item.issue.FirstSeenAt+"."
-		column := "last_push_at"
-		if item.clear {
-			title, priority, body, column = "FireController cleared: "+item.issue.Name(), "default", "Resolved "+item.issue.ResolvedAt+" ("+item.issue.ResolutionNote+"). Issue "+item.issue.ID+".", "clear_pushed_at"
+	// Advance only after we've considered this normal candidate. Starting from
+	// the ordinary lowest ID is unchanged until an opening is held. An active
+	// cursor continues across bounded pages and wraps at a short/empty page.
+	advance := func(next string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.normalPushAfter == normalAfter {
+			m.normalPushAfter = next
 		}
-		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
-			failed = err
+		normalAfter = next
+	}
+	consider := func(queued Issue, held bool) {
+		if queued.ID != reserved.ID && (held || normalAfter != "") {
+			advance(queued.ID)
+		}
+	}
+	var failed error
+	for _, queued := range pending {
+		var issue Issue
+		var unreadableWatch bool
+		err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND state=? AND `+duePush,
+				queued.ID, queued.State, repeatCutoff, stamp(m.config.Now().Add(-clearWindow))))
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil || issue.Kind != branchCIKind || issue.State != "open" {
+				return err
+			}
+			project, _, exact := strings.Cut(issue.Subject, " ")
+			if !exact || project == "" {
+				issue = Issue{}
+				return nil
+			}
+			var active bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=?
+ AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id))`, project).Scan(&active)
+			if err != nil {
+				return err
+			}
+			if !active {
+				issue = Issue{}
+				return nil
+			}
+			watch, err := core.ReadWatchedBranches(ctx, tx, project)
+			if err != nil {
+				unreadableWatch = true
+				return err
+			}
+			matches := 0
+			for _, branch := range watch.Branches {
+				if short(branchSubject(project, branch), 160) == issue.Subject {
+					matches++
+				}
+			}
+			if matches != 1 {
+				issue = Issue{}
+			}
+			return nil
+		})
+		if err != nil {
+			failed = errors.Join(failed, err)
+			if unreadableWatch && ctx.Err() == nil {
+				consider(queued, true)
+				continue
+			}
+			return failed
+		}
+		consider(queued, issue.ID == "" && queued.Kind == branchCIKind && queued.State == "open")
+		if issue.ID == "" {
 			continue
 		}
-		at := stamp(m.config.Now())
-		if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, item.issue.ID)
-			return err
-		}); err != nil {
-			return err
+		title, priority, body := "FireController critical: "+issue.Name(), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
+		column := "last_push_at"
+		if issue.State == "resolved" {
+			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+" ("+issue.ResolutionNote+"). Issue "+issue.ID+".", "clear_pushed_at"
 		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failed, err)
+		}
+		if issue.ID == reserved.ID {
+			m.mu.Lock()
+			m.branchClearanceAfter.at, m.branchClearanceAfter.id = issue.ResolvedAt, issue.ID
+			m.mu.Unlock()
+		}
+		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		// Finish the receipt for a known accepted notification even if the
+		// detector tick ends. Do not suppress failed storage or commit errors.
+		finalize, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushTimeout)
+		at := stamp(m.config.Now())
+		var receiptConstraint bool
+		err = m.store.BackgroundWrite(finalize, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, issue.ID)
+			var sqlite interface{ Code() int }
+			receiptConstraint = errors.As(err, &sqlite) && sqlite.Code()&0xff == 19 // SQLITE_CONSTRAINT
+			return err
+		})
+		finalizeErr := finalize.Err()
+		cancel()
+		if err != nil {
+			failed = errors.Join(failed, err)
+			if issue.Kind == branchCIKind {
+				failed = errors.Join(failed, ErrBranchPushReceipt)
+			}
+			// No retry inside this pass: a later pass may redeliver if the
+			// accepted transport could not be recorded.
+			if receiptConstraint && finalizeErr == nil && ctx.Err() == nil {
+				continue
+			}
+			return failed
+		}
+	}
+	if len(pending) < pageLimit && normalAfter != "" {
+		advance("")
 	}
 	return failed
 }

@@ -74,7 +74,7 @@ function Cards({ title, cards, anchor }: { title: string; cards: PublicCard[]; e
               </div>
             )}
             <h3>{card.title}</h3>
-            {card.description && <EditorialMarkdown>{card.description}</EditorialMarkdown>}
+            {card.description && <EditorialMarkdown passiveLinks headingBase={4}>{card.description}</EditorialMarkdown>}
             <PublicLinks links={card.links} />
           </article>
         ))}
@@ -177,7 +177,7 @@ export function PublicSnapshotView({
         {content.description && (
           <section className="public-section">
             <h2>About {presentation.name}</h2>
-            <EditorialMarkdown>{content.description}</EditorialMarkdown>
+            <EditorialMarkdown passiveLinks headingBase={3}>{content.description}</EditorialMarkdown>
           </section>
         )}
         <Cards

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -42,14 +43,23 @@ func (p *batchPreparation) packBudget(dir string, maxBytes int64) (int64, error)
 // downloads and hashes its own bytes. Equal bytes need not repeat extraction
 // and database inspection that already succeeded in this same batch.
 func (p *batchPreparation) validateArchive(ctx context.Context, archive, stage string, r Receipt, c Config) error {
-	need, err := archiveExpansionBudget(ctx, archive, r, c)
+	f, err := openReceiptArchive(ctx, archive, r, c)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return p.validateVerifiedArchive(ctx, f, stage, r, c)
+}
+
+func (p *batchPreparation) validateVerifiedArchive(ctx context.Context, f *os.File, stage string, r Receipt, c Config) error {
+	need, err := archiveExpansionBudget(ctx, f, r, c)
 	if err != nil {
 		return err
 	}
 	if err = p.admit(filepath.Dir(stage), need); err != nil {
 		return err
 	}
-	if _, err = unpack(ctx, archive, stage, r, c); err != nil {
+	if _, err = unpackVerifiedArchive(ctx, f, stage, r, c); err != nil {
 		return err
 	}
 	if p.verified == nil {
@@ -64,16 +74,8 @@ func (p *batchPreparation) validateArchive(ctx context.Context, archive, stage s
 // separately; the bounded gzip stream remains subject to MaxBundleBytes.
 // This is not a universal filesystem quota: the configured reserve also covers
 // filesystem metadata and unrelated writers, as for every prospective check.
-func archiveExpansionBudget(ctx context.Context, archive string, r Receipt, c Config) (int64, error) {
-	f, h, n, err := openHashedArchive(ctx, archive, r.ArchiveBytes)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	if h != r.ArchiveSHA256 || n != r.ArchiveBytes {
-		return 0, failure("offsite_archive_invalid")
-	}
-	if _, err = f.Seek(0, io.SeekStart); err != nil {
+func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config) (int64, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return 0, failure("offsite_storage_unavailable")
 	}
 	gz, err := gzip.NewReader(f)

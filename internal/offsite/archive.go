@@ -178,18 +178,37 @@ func receiptTransferSize(ctx context.Context, r Receipt, c Config) error {
 	return nil
 }
 
+// Keep the same private, receipt-bound descriptor across allocation analysis
+// and extraction. The caller closes it after the final verification read.
+func openReceiptArchive(ctx context.Context, archive string, r Receipt, c Config) (*os.File, error) {
+	if err := receiptTransferSize(ctx, r, c); err != nil {
+		return nil, err
+	}
+	f, h, n, err := openHashedArchive(ctx, archive, r.ArchiveBytes)
+	if err != nil {
+		return nil, err
+	}
+	if h != r.ArchiveSHA256 || n != r.ArchiveBytes {
+		f.Close()
+		return nil, failure("offsite_archive_invalid")
+	}
+	return f, nil
+}
+
 func unpack(ctx context.Context, archive, destination string, r Receipt, c Config) (backup.Summary, error) {
 	if err := receiptTransferSize(ctx, r, c); err != nil {
 		return backup.Summary{}, err
 	}
-	f, h, n, err := openHashedArchive(ctx, archive, c.MaxBundleBytes)
+	f, err := openReceiptArchive(ctx, archive, r, c)
 	if err != nil {
 		return backup.Summary{}, cancelOrFailure(ctx, "offsite_archive_invalid")
 	}
 	defer f.Close()
-	if h != r.ArchiveSHA256 || n != r.ArchiveBytes {
-		return backup.Summary{}, failure("offsite_archive_invalid")
-	}
+	return unpackVerifiedArchive(ctx, f, destination, r, c)
+}
+
+// The caller must hold a descriptor already verified by openReceiptArchive.
+func unpackVerifiedArchive(ctx context.Context, f *os.File, destination string, r Receipt, c Config) (backup.Summary, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return backup.Summary{}, failure("offsite_archive_invalid")
 	}

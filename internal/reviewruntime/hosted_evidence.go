@@ -35,7 +35,7 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	if err != nil || result.Reason != "capture_retained" {
 		return result, err
 	}
-	return deriveHostedEvidence(ctx, captures, engine, attempt, retained, result, func(input reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error) {
+	return deriveHostedEvidenceWithOptionalArchitecture(ctx, captures, engine, attempt, retained, result, true, func(input reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error) {
 		return engine.RecordReviewEvidence(ctx, attempt.ProjectID, attempt.ID, input)
 	})
 }
@@ -43,6 +43,10 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 // deriveHostedEvidence shares the full decoder and original baseline checks.
 // The terminal-repair path supplies an in-memory sink, never a journal write.
 func deriveHostedEvidence(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, retained HostedCaptureRecord, result CapturedHosted, recordEvidence func(reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error)) (CapturedHosted, error) {
+	return deriveHostedEvidenceWithOptionalArchitecture(ctx, captures, engine, attempt, retained, result, false, recordEvidence)
+}
+
+func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, retained HostedCaptureRecord, result CapturedHosted, optionalArchitecture bool, recordEvidence func(reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error)) (CapturedHosted, error) {
 	anchor := *attempt.Anchor
 	ref := result.Capture
 	inventory, err := reviewprovider.ExtractHostedFindings(retained.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
@@ -154,7 +158,18 @@ func deriveHostedEvidence(ctx context.Context, captures *HostedCaptureStore, eng
 	for _, batch := range publication.Batches {
 		metadata.ReviewIDs = append(metadata.ReviewIDs, batch.ID)
 	}
-	for _, finding := range inventory.Findings {
+	finishedAt := publication.FinishedAt
+	findings := inventory.Findings
+	if optionalArchitecture && attempt.State == "active" {
+		extra := reviewprovider.SameComparisonHostedArchitecture(inventory, anchor.CandidateSHA, base)
+		if len(extra.Findings) > 0 {
+			findings = append(append([]reviewprovider.HostedFinding{}, findings...), extra.Findings...)
+			metadata.ReviewIDs = append(metadata.ReviewIDs, extra.ReviewIDs...)
+			review.ReportedFindings = int64(len(findings))
+			finishedAt = extra.FinishedAt
+		}
+	}
+	for _, finding := range findings {
 		plain := reviewprovider.ParsedFinding{Title: finding.Title, Detail: finding.Detail, Severity: finding.Severity, Path: finding.Path}
 		if finding.StartLine != nil {
 			plain.StartLine = *finding.StartLine
@@ -165,7 +180,7 @@ func deriveHostedEvidence(ctx context.Context, captures *HostedCaptureStore, eng
 		review.Findings = append(review.Findings, plain)
 		metadata.Sources = append(metadata.Sources, reviewexec.HostedFindingSource{SourceKey: finding.SourceKey, Fingerprint: finding.Fingerprint, Kind: finding.Kind, Side: finding.Side, ReviewID: finding.ReviewID, CommentID: finding.CommentID})
 	}
-	input := reviewexec.ReviewEvidenceInput{CaptureID: ref.ID, CaptureSHA256: ref.SHA256, CaptureBytes: ref.Bytes, StartedAt: publication.Trigger.CreatedAt.Format(time.RFC3339Nano), FinishedAt: publication.FinishedAt.Format(time.RFC3339Nano), ExpectedAnchor: anchor, Review: review, Hosted: metadata}
+	input := reviewexec.ReviewEvidenceInput{CaptureID: ref.ID, CaptureSHA256: ref.SHA256, CaptureBytes: ref.Bytes, StartedAt: publication.Trigger.CreatedAt.Format(time.RFC3339Nano), FinishedAt: finishedAt.Format(time.RFC3339Nano), ExpectedAnchor: anchor, Review: review, Hosted: metadata}
 	canonical, err := json.Marshal(input)
 	if err != nil {
 		result.Reason = "evidence_unavailable"
@@ -174,6 +189,20 @@ func deriveHostedEvidence(ctx context.Context, captures *HostedCaptureStore, eng
 	// Source-level finding bounds do not bound canonical JSON: HTML characters
 	// expand when encoded. Keep the raw journaled observation inspectable while
 	// leaving the unique final-evidence slot free if the ledger cannot hold it.
+	if len(findings) > len(inventory.Findings) && (len(canonical) > reviewexec.MaxEvidenceInputBytes || reviewexec.ValidateRetainedReviewCapture(input) != nil) {
+		// Supplementary rows must not make a previously valid primary
+		// result violate its canonical size or immutable ledger contract.
+		input.Review.Findings = input.Review.Findings[:len(inventory.Findings)]
+		input.Review.ReportedFindings = int64(len(inventory.Findings))
+		input.Hosted.Sources = input.Hosted.Sources[:len(inventory.Findings)]
+		input.Hosted.ReviewIDs = input.Hosted.ReviewIDs[:len(publication.Batches)]
+		input.FinishedAt = publication.FinishedAt.Format(time.RFC3339Nano)
+		canonical, err = json.Marshal(input)
+		if err != nil {
+			result.Reason = "evidence_unavailable"
+			return result, core.Fail("validation_failed", "The parsed review capture could not be encoded.", 400)
+		}
+	}
 	if len(canonical) > reviewexec.MaxEvidenceInputBytes {
 		result.Reason = "finding_inventory_limit"
 		return result, nil

@@ -1,3 +1,4 @@
+import type { HostedAttemptDiagnostic } from './review-hosted-attempt';
 import { validReviewSize } from './review-size';
 import { conforms } from './shape';
 import type { ReviewSourceReadiness } from './review-source-readiness';
@@ -3208,6 +3209,20 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned an invalid review run page.');
     return value as unknown as ReviewRuns;
+  }
+  async hostedAttemptDiagnostic(number: number, attempt: string, head: string, signal?: AbortSignal): Promise<HostedAttemptDiagnostic> {
+    if (!pullNumber(number) || !/^review_attempt_[a-f0-9]{32}$/u.test(attempt) || !/^[a-f0-9]{40}$/u.test(head))
+      throw new ApiError('invalid_request', 'The Hosted attempt identity is invalid.');
+    const path = this.projectRoute(`reviews/pulls/${number}/hosted-attempt/${attempt}`);
+    const value = await this.finiteGet(path, signal, undefined, 4096, assessmentJSON);
+    if (
+      !record(value) ||
+      !Object.keys(value).every((key) => ['attempt_id', 'pull_number', 'head_sha', 'state', 'observed_at'].includes(key)) ||
+      value.attempt_id !== attempt || value.pull_number !== number || value.head_sha !== head ||
+      !['not_observed', 'check_observed', 'check_evidence_unavailable', 'result_unavailable', 'abandoned_locally', 'closed_by_administrator'].some((state) => state === value.state) ||
+      (value.state === 'check_observed' ? !timestamp(value.observed_at) : Object.hasOwn(value, 'observed_at'))
+    ) throw new ApiError('invalid_response', 'The service returned invalid Hosted attempt diagnostics.');
+    return value as HostedAttemptDiagnostic;
   }
   async reviewAttempts(
     number: number,

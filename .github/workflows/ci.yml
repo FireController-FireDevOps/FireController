@@ -99,6 +99,7 @@ jobs:
           SOURCE_REF: ${{ github.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
           if ! [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
@@ -122,7 +123,7 @@ jobs:
             # The latest successful push run on the same branch.
             base="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=${SOURCE_REF#refs/heads/}&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
             if [ "$SOURCE_REF" = refs/heads/develop ]; then website=--website; fi
-          elif [ "$EVENT_NAME" = pull_request ]; then
+          elif [ "$EVENT_NAME" = pull_request ] && [ "$SAME_REPOSITORY" = true ]; then
             # The PR merge commit against its base tip, only when a push run
             # already succeeded for exactly that base commit.
             found="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&status=success&head_sha=$PR_BASE_SHA&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
@@ -313,7 +314,8 @@ jobs:
         timeout-minutes: 5
         run: npx --no-install playwright install chromium
       - name: Smoke embedded browser lifecycle
-        timeout-minutes: 2
+        # Four independently bounded Go invocations, plus compile/startup headroom.
+        timeout-minutes: 6
         run: make browser-smoke
       - name: Check standalone Windows and macOS builds
         run: |

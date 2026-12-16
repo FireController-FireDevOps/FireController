@@ -32,6 +32,7 @@
 .editorial-markdown pre {
   margin: 0 0 1.05em;
 }
+.editorial-markdown h3,
 .editorial-markdown h4,
 .editorial-markdown h5,
 .editorial-markdown h6 {
@@ -40,6 +41,7 @@
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
+.editorial-markdown h3,
 .editorial-markdown h4 {
   font-size: 1.25rem;
 }

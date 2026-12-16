@@ -18,6 +18,7 @@ type lifecyclePrepared struct {
 	pull                   reviewprovider.Pull
 	repo                   reviewprovider.Repository
 	observedAt             string
+	readStarted            string
 	err                    error
 	unavailableMergeAction string
 	// gen is the synced-pull generation captured before the read.

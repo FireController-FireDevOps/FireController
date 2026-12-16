@@ -40,8 +40,12 @@ func (e *Engine) waitContext(ctx context.Context) (context.Context, func()) {
 }
 
 func waitCanceled(ctx context.Context) error {
+	return waitCancellation(context.Cause(ctx))
+}
+
+func waitCancellation(cause error) error {
 	failure := &core.Error{Code: "overloaded", Message: "The collection wait was canceled; its operation is unchanged.", Status: 503}
-	if errors.Is(context.Cause(ctx), errWaitLifetime) {
+	if errors.Is(cause, errWaitLifetime) {
 		failure.Details = map[string]string{"reason": "collection_wait_lifetime"}
 	}
 	return failure
@@ -67,42 +71,96 @@ func (e *Engine) acceptedWaitDetached(ctx context.Context, scope core.Scope, id 
 	return true, nil
 }
 
+func observableTerminalCollectionState(state string) bool {
+	return state == "completed" || state == "paused" || state == "canceled"
+}
+
 // Wait subscribes before reading, so completion between admission and the first
 // read cannot be missed. Cancellation detaches only this waiter. The operation
 // remains durable and reads recheck current project write and worker binding.
 func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration time.Duration) (Operation, error) {
+	value, _, err := e.waitWithReadAdmission(ctx, scope, id, duration, core.RetryReadAdmission)
+	return value, err
+}
+
+// The default uses Go's monotonic clock. Tests can expire the observation
+// independently of the caller and service lifetime after a read joins the pool.
+type waitObservationClock struct {
+	now          func() time.Time
+	withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)
+}
+
+func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id string, duration time.Duration, retryRead func(context.Context, time.Time, func(context.Context) error) error, clocks ...waitObservationClock) (Operation, bool, error) {
 	if ctx == nil || !operationPattern.MatchString(id) || scope.PrincipalID == "" || duration < 0 || duration > 900*time.Second {
-		return Operation{}, invalid()
+		return Operation{}, false, invalid()
 	}
-	deadline := time.Now().Add(duration)
+	clock := waitObservationClock{now: time.Now, withDeadline: context.WithDeadline}
+	if len(clocks) != 0 {
+		clock = clocks[0]
+	}
+	deadline := clock.now().Add(duration)
 	waitCtx, cleanup := e.waitContext(ctx)
 	defer cleanup()
-	read := func(retryUntil time.Time) (Operation, error) {
+	stopped := func() error {
+		if ctx.Err() != nil {
+			return waitCanceled(ctx)
+		}
 		if waitCtx.Err() != nil {
-			return Operation{}, waitCanceled(waitCtx)
+			return waitCanceled(waitCtx)
+		}
+		// The service AfterFunc may not yet have propagated to waitCtx.
+		if e.waitLifetime != nil && e.waitLifetime.Err() != nil {
+			return waitCancellation(errWaitLifetime)
+		}
+		return nil
+	}
+	read := func(attemptCtx context.Context, retryUntil time.Time) (Operation, time.Time, error) {
+		if err := stopped(); err != nil {
+			return Operation{}, time.Time{}, err
 		}
 		var value Operation
-		err := core.RetryReadAdmission(waitCtx, retryUntil, func(readCtx context.Context) error {
+		var finished time.Time
+		var readSucceeded bool
+		err := retryRead(attemptCtx, retryUntil, func(readCtx context.Context) error {
 			var readErr error
 			value, readErr = e.Read(readCtx, scope, id)
+			finished = clock.now()
+			readSucceeded = readErr == nil
 			return readErr
 		})
-		if waitCtx.Err() != nil {
-			return Operation{}, waitCanceled(waitCtx)
+		if err := stopped(); err != nil {
+			return Operation{}, time.Time{}, err
 		}
-		return value, err
+		// The generic retry helper returns the context error even when its
+		// last read succeeded. Only an observer-only deadline may mask an
+		// independently authorized terminal result that finished in budget.
+		if errors.Is(err, context.DeadlineExceeded) && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) &&
+			readSucceeded && !retryUntil.IsZero() && finished.Before(retryUntil) && observableTerminalCollectionState(value.State) {
+			return value, finished, nil
+		}
+		if err != nil || finished.IsZero() {
+			finished = clock.now()
+		}
+		return value, finished, err
+	}
+	// A current read after observation expiry is still required for
+	// authorization, but it cannot supply an in-budget terminal result.
+	readAfterExpiry := func() (Operation, bool, error) {
+		value, _, err := read(waitCtx, time.Time{})
+		return value, true, err
 	}
 	if duration == 0 {
-		return read(time.Time{})
+		value, _, err := read(waitCtx, time.Time{})
+		return value, false, err
 	}
-	if waitCtx.Err() != nil {
-		return Operation{}, waitCanceled(waitCtx)
+	if err := stopped(); err != nil {
+		return Operation{}, false, err
 	}
 	w := &waiter{principal: scope.PrincipalID, changed: make(chan struct{}, 1)}
 	e.waitMu.Lock()
 	if e.waitCount >= 256 || e.principals[w.principal] >= 8 {
 		e.waitMu.Unlock()
-		return Operation{}, &core.Error{Code: "overloaded", Message: "Too many collection waits are open; read the retained operation.", Status: 503, Details: map[string]string{"reason": "collection_wait_capacity"}}
+		return Operation{}, false, &core.Error{Code: "overloaded", Message: "Too many collection waits are open; read the retained operation.", Status: 503, Details: map[string]string{"reason": "collection_wait_capacity"}}
 	}
 	if e.waiters[id] == nil {
 		e.waiters[id] = make(map[*waiter]struct{})
@@ -124,27 +182,35 @@ func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration
 			delete(e.principals, w.principal)
 		}
 	}()
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
+	// The selected wait bounds each pending read as well as retry starts.
+	// On observation expiry only, a single fresh read uses the ordinary
+	// response headroom, still under caller and service lifetime authority.
+	observationCtx, cancelObservation := clock.withDeadline(waitCtx, deadline)
+	defer cancelObservation()
 	for {
-		value, err := read(deadline)
-		if err != nil {
-			if core.IsReadAdmissionOverload(err) && !time.Now().Before(deadline) {
-				return read(time.Time{})
-			}
-			return Operation{}, err
+		value, finished, err := read(observationCtx, deadline)
+		if err := stopped(); err != nil {
+			return Operation{}, false, err
 		}
-		if value.State == "completed" || value.State == "paused" || value.State == "canceled" {
-			return value, nil
+		inBudget := finished.Before(deadline)
+		terminal := observableTerminalCollectionState(value.State)
+		if err == nil && inBudget && terminal {
+			return value, false, nil
+		}
+		if observationCtx.Err() != nil || !inBudget && (err == nil || core.IsReadAdmissionOverload(err)) {
+			return readAfterExpiry()
+		}
+		if err != nil {
+			return Operation{}, false, err
 		}
 		e.waitMu.Lock()
 		w.observed = true
 		e.waitMu.Unlock()
 		select {
 		case <-waitCtx.Done():
-			return Operation{}, waitCanceled(waitCtx)
-		case <-timer.C:
-			return read(time.Time{})
+			return Operation{}, false, waitCanceled(waitCtx)
+		case <-observationCtx.Done():
+			return readAfterExpiry()
 		case <-w.changed:
 		}
 	}

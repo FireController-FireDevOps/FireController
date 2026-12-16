@@ -84,17 +84,20 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 	var pull reviewprovider.Pull
 	var repo reviewprovider.Repository
 	observedAt := ""
+	readStarted := ""
 	unavailableAction := ""
 	var gen uint64
 	if target.prepared != nil {
 		pull, repo, err = target.prepared.pull, target.prepared.repo, target.prepared.err
 		observedAt, gen = target.prepared.observedAt, target.prepared.gen
+		readStarted = target.prepared.readStarted
 		unavailableAction = target.prepared.unavailableMergeAction
 	} else {
 		gen = e.syncedPulls.generation(target.repository, target.number)
 		// This PR response may serve the CI candidate's first read below.
 		ctx = reviewprovider.WithSharedPullRead(ctx)
 		readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		readStarted = stamp()
 		pull, repo, err = readLifecyclePull(readCtx, target)
 		cancel()
 		observedAt = stamp()
@@ -139,8 +142,11 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 	target.due.baseSHA, target.due.baseRef = pull.BaseSHA, pull.BaseRef
 	if target.lane == lifecycleMetadata {
 		movedHeadRetired := false
+		var terminalRetired []string
+		var terminalAfter string
 		err = retrySourceRefreshLocal(ctx, func() error {
 			movedHeadRetired = false
+			terminalRetired, terminalAfter = nil, ""
 			published = false
 			return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 				bound, err := e.lifecycleBinding(ctx, tx, target)
@@ -157,7 +163,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 				if err != nil {
 					return err
 				}
-				_, err = reviews.PublishSourceStatus(ctx, tx, core.Scope{ProjectID: target.project, PrincipalID: "service-lifecycle-sync"}, target.repository, pins, []reviews.SourceStatus{{
+				publication, err := reviews.PublishSourceStatus(ctx, tx, core.Scope{ProjectID: target.project, PrincipalID: "service-lifecycle-sync"}, target.repository, pins, []reviews.SourceStatus{{
 					Pull: display, Mergeability: mergeability, MergeStateStatus: mergeState,
 					AutoMerge: sourceAutoMerge(pull), AutoMergeObserved: true, UnavailableMergeAction: unavailableAction,
 				}})
@@ -169,10 +175,15 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 					if err = retireErr; retired > 0 {
 						movedHeadRetired = true
 					}
-				} else if err == nil {
-					retired, retireErr := e.retireClosedTarget(ctx, tx, target.project, target.number, pull.Merged)
-					if err = retireErr; retired > 0 {
-						movedHeadRetired = true
+				} else if err == nil && len(publication.InvalidPulls) == 0 && readStarted != "" {
+					retained, readErr := readLifecycleComparison(ctx, tx, target.project, target.number)
+					err = readErr
+					if err == nil && retained == (lifecycleComparison{pull.HeadSHA, pull.BaseSHA, pull.BaseRef, display.State}) {
+						after := ""
+						if current == retained {
+							after = target.due.terminalRetireAfter
+						}
+						terminalRetired, terminalAfter, err = e.retireClosedTarget(ctx, tx, target.project, target.number, display.State, readStarted, after)
 					}
 				}
 				published = err == nil
@@ -181,7 +192,11 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 		})
 		if err == nil && published {
 			target.due.successAt = s.options.Now()
-			if movedHeadRetired {
+			target.due.terminalRetireAfter = terminalAfter
+			for _, id := range terminalRetired {
+				e.notifyOperation(id)
+			}
+			if movedHeadRetired || len(terminalRetired) > 0 {
 				select {
 				case e.wake <- struct{}{}:
 				default:

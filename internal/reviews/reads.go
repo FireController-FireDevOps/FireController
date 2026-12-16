@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -71,8 +73,8 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 		}
 		if _, selected := query["view"]; selected {
 			view := query.Get("view")
-			if view != "recent" && view != "merged" {
-				core.WriteError(w, validationError("Use recent or merged for the queue view."))
+			if view != "recent" && view != "merged" && view != "active" && view != "finished" {
+				core.WriteError(w, validationError("Use recent, merged, active or finished for the queue view."))
 				return
 			}
 			response, err := readQueueWindow(displayTimingContext(r.Context(), r), store, scope, view, query.Get("cursor"), limit, displayTiming(r), r.Header.Get("X-FC-Queue-Topology") == "v1", query.Get("include_merge_status") == "true")
@@ -499,6 +501,7 @@ func runDetail(store *core.Store) http.HandlerFunc {
 			return
 		}
 		response := RunDetailResponse{ProjectID: scope.ProjectID, Findings: []FindingView{}}
+		var optionalRun *RunSummary
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			meta, found, err := selectSnapshot(ctx, tx, scope.ProjectID, requested)
 			if err != nil {
@@ -512,7 +515,17 @@ func runDetail(store *core.Store) http.HandlerFunc {
 				return err
 			}
 			runs := []RunSummary{response.Run}
-			if err := attachRunDisplay(displayTimingContext(ctx, r), tx, scope.ProjectID, meta.SnapshotID, runs); err != nil {
+			enrich := func(ctx context.Context) error {
+				return attachRunDisplay(displayTimingContext(ctx, r), tx, scope.ProjectID, meta.SnapshotID, runs)
+			}
+			if !paged {
+				observed, err := optionalRunDetailLookup(ctx, enrich)
+				if observed {
+					optionalRun = &runs[0]
+				}
+				return err
+			}
+			if err := enrich(ctx); err != nil {
 				return err
 			}
 			response.Run = runs[0]
@@ -522,13 +535,14 @@ func runDetail(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		if view == "display" {
-			addFindingDisplaySeverity(&response)
-		}
-		// External Hosted pages need room for both the source finding and its
-		// settlement proof. Optional HTML escapes only inflate this JSON response.
-		escapeHTML := !paged || response.Run.Source != externalHostedSource
+		var body []byte
 		if paged {
+			if view == "display" {
+				addFindingDisplaySeverity(&response)
+			}
+			// External Hosted pages need room for the source finding and its
+			// settlement proof; optional HTML escapes inflate those pages.
+			escapeHTML := response.Run.Source != externalHostedSource
 			if start > 0 && start >= len(response.Findings) {
 				core.WriteError(w, validationError("The cursor position is unavailable in this review run."))
 				return
@@ -541,8 +555,10 @@ func runDetail(store *core.Store) http.HandlerFunc {
 				core.WriteError(w, err)
 				return
 			}
+			body, err = encodeRunDetailJSON(response, escapeHTML)
+		} else {
+			body, err = encodeUnpagedRunDetail(response, optionalRun, view == "display")
 		}
-		body, err := encodeRunDetailJSON(response, escapeHTML)
 		if err != nil || len(body) > maxRunDetailBytes {
 			core.WriteError(w, runDetailTooLarge())
 			return
@@ -556,6 +572,57 @@ func runDetail(store *core.Store) http.HandlerFunc {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
 	}
+}
+
+// An unpaged read already has the immutable run and complete finding inventory.
+// Optional timing must not consume the remaining canonical read budget.
+func optionalRunDetailLookup(ctx context.Context, lookup func(context.Context) error) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	budget := 100 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/2)
+		if budget <= 0 {
+			return false, ctx.Err()
+		}
+	}
+	optional, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	err := lookup(optional)
+	if parentErr := ctx.Err(); parentErr != nil {
+		return false, parentErr
+	}
+	if errors.Is(optional.Err(), context.DeadlineExceeded) &&
+		(err == nil || errors.Is(err, context.DeadlineExceeded)) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Fit optional display fields without changing the admitted canonical record
+// or touching the escaped finding content that the caller actually requested.
+func encodeUnpagedRunDetail(canonical RunDetailResponse, optionalRun *RunSummary, display bool) ([]byte, error) {
+	encode := func(detail RunDetailResponse) ([]byte, error) {
+		if display && detail.Run.Channel == "hosted" {
+			detail.Findings = slices.Clone(detail.Findings)
+			addFindingDisplaySeverity(&detail)
+			if body, err := encodeRunDetailJSON(detail, true); err != nil || len(body) <= maxRunDetailBytes {
+				return body, err
+			}
+		}
+		// Keep the original finding fields, even when timing by itself fits.
+		detail.Findings = canonical.Findings
+		return encodeRunDetailJSON(detail, true)
+	}
+	if optionalRun != nil {
+		enriched := canonical
+		enriched.Run = *optionalRun
+		if body, err := encode(enriched); err != nil || len(body) <= maxRunDetailBytes {
+			return body, err
+		}
+	}
+	return encode(canonical)
 }
 
 func selectSnapshot(ctx context.Context, tx *sql.Tx, projectID, requested string) (snapshotMeta, bool, error) {

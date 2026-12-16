@@ -623,6 +623,26 @@ describe('read-only browser cookie session transport', () => {
 });
 
 describe('Api stored review workspace', () => {
+  it('binds selected Hosted diagnostics to the exact pull, attempt and stored head', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const attempt = 'review_attempt_' + 'a'.repeat(32);
+    const head = 'b'.repeat(40);
+    const value = { attempt_id: attempt, pull_number: 2, head_sha: head, state: 'check_evidence_unavailable' };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(value))
+      .mockResolvedValueOnce(json({ ...value, head_sha: 'c'.repeat(40) }))
+      .mockResolvedValueOnce(json({ ...value, observed_at: '2026-12-16T10:00:00Z' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(client.hostedAttemptDiagnostic(2, attempt, head)).resolves.toEqual(value);
+    await expect(client.hostedAttemptDiagnostic(2, attempt, head)).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client.hostedAttemptDiagnostic(2, attempt, head)).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/reviews/pulls/2/hosted-attempt/' + attempt);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    client.close();
+  });
+
   it('preserves optional PR display facts, including known zero and false, in queue and pinned detail', async () => {
     setupLocation();
     const client = api();

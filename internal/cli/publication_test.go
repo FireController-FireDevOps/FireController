@@ -19,6 +19,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/privateartifact"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
@@ -39,11 +40,16 @@ func publicationCLIService(t *testing.T) *serviceFixture {
 
 func publicationCLIFile(t *testing.T, body string) string {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "approved-publication.json")
-	if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+	file, err := privateartifact.Create(t.TempDir(), "approved-publication-")
+	if err != nil {
 		t.Fatal(err)
 	}
-	return file
+	_, err = io.WriteString(file, body)
+	closeErr := file.Close()
+	if err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	return file.Name()
 }
 
 func TestPublicationCLIActualProfilePreviewApplyRetryAndUnpublish(t *testing.T) {

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 
@@ -146,7 +147,7 @@ def find_proof(env, read):
     base, head = pull["base"], pull["head"]
     if (not identifier(repository_id) or not identifier(number) or pull["number"] != number
             or env["GITHUB_REF"] != f"refs/pull/{number}/merge"
-            or base["ref"] in ("main", "develop") or not base["ref"] or not head["ref"]
+            or not base["ref"] or base["ref"].lower() in ("main", "develop") or not head["ref"]
             or not sha(base["sha"]) or not sha(head["sha"])
             or event["repository"]["full_name"].lower() != repository.lower()
             or any(side["repo"]["id"] != repository_id or side["repo"]["full_name"].lower() != repository.lower()
@@ -185,7 +186,9 @@ def find_proof(env, read):
 def main():
     try:
         heavy, macos = find_proof(os.environ, github_reader())
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+        # Exception text can contain provider output or PR metadata.
+        print(f"Exact CI proof lookup failed: {type(error).__name__}; running normal checks.", file=sys.stderr)
         heavy, macos = NO_PROOF
     print(f"heavy={str(heavy).lower()}")
     print(f"macos={str(macos).lower()}")

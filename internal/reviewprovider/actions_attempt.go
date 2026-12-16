@@ -46,6 +46,7 @@ type ActionsAttempt struct {
 type githubActionsRun struct {
 	ID           int64   `json:"id,required"`
 	HeadSHA      string  `json:"head_sha,required"`
+	HeadBranch   *string `json:"head_branch"`
 	CheckSuiteID int64   `json:"check_suite_id,required"`
 	WorkflowID   int64   `json:"workflow_id,required"`
 	RunAttempt   int64   `json:"run_attempt,required"`

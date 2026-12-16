@@ -394,11 +394,14 @@ func (s *session) verifyRemote(ctx context.Context, r Receipt) error {
 		return err
 	}
 	defer os.Remove(download)
+	var verifiedArchive *os.File
 	if s.batch != nil {
-		h, n, e := fileHash(ctx, download, r.ArchiveBytes)
-		if e != nil || h != r.ArchiveSHA256 || n != r.ArchiveBytes {
+		var err error
+		verifiedArchive, err = openReceiptArchive(ctx, download, r, s.c)
+		if err != nil {
 			return cancelOrFailure(ctx, "offsite_archive_invalid")
 		}
+		defer verifiedArchive.Close()
 		if s.batch.verified[r] {
 			return nil
 		}
@@ -409,7 +412,7 @@ func (s *session) verifyRemote(ctx context.Context, r Receipt) error {
 	}
 	defer os.RemoveAll(stage)
 	if s.batch != nil {
-		return s.batch.validateArchive(ctx, download, stage, r, s.c)
+		return s.batch.validateVerifiedArchive(ctx, verifiedArchive, stage, r, s.c)
 	}
 	_, err = unpack(ctx, download, stage, r, s.c)
 	return err

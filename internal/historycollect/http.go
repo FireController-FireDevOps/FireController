@@ -125,7 +125,7 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if seconds > 0 {
-		operation, err := e.Wait(r.Context(), scope, accepted.ID, time.Duration(seconds)*time.Second)
+		operation, expired, err := e.waitWithReadAdmission(r.Context(), scope, accepted.ID, time.Duration(seconds)*time.Second, core.RetryReadAdmission)
 		if err != nil {
 			if detached, detachErr := e.acceptedWaitDetached(r.Context(), scope, accepted.ID, err); detached {
 				core.WriteJSON(w, http.StatusAccepted, receipt)
@@ -137,14 +137,16 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "overloaded" {
 			if details, ok := failure.Details.(map[string]string); ok && details["reason"] == "collection_wait_capacity" {
-				operation, err = e.Read(r.Context(), scope, accepted.ID)
+				// Capacity fallback can recheck current authority, not qualify a terminal result.
+				_, err = e.Read(r.Context(), scope, accepted.ID)
+				expired = true
 			}
 		}
 		if err != nil {
 			acceptedWaitError(w, accepted.ID, err)
 			return
 		}
-		if operation.State == "completed" || operation.State == "paused" || operation.State == "canceled" {
+		if !expired && observableTerminalCollectionState(operation.State) {
 			core.WriteJSON(w, http.StatusOK, operation)
 			return
 		}

@@ -128,7 +128,8 @@ type lifecycleDue struct {
 	enrichmentHead, enrichmentBaseSHA, enrichmentBaseRef string
 	enrichmentError                                      string
 	// merged records the last successful metadata read found the PR merged.
-	merged bool
+	merged              bool
+	terminalRetireAfter string // local cursor in one confirmed terminal comparison
 }
 type lifecycleAccount struct {
 	lastErrorCode string
@@ -638,10 +639,16 @@ func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, c
 		}
 		if published {
 			due.successAt = target.due.successAt
+			due.terminalRetireAfter = target.due.terminalRetireAfter
 			due.head, due.baseSHA, due.baseRef = head, target.due.baseSHA, target.due.baseRef
 			if due.ciHead != head || due.ciBaseSHA != due.baseSHA || due.ciBaseRef != due.baseRef {
 				due.ciCommit = ""
 			}
+		}
+		if due.terminalRetireAfter != "" {
+			// Continue only after a new authoritative observation and normal
+			// closed cadence; never override the existing account backoff.
+			due.next = now.Add(max(min(interval, s.options.ClosedInterval), delay))
 		}
 	} else {
 		if !target.ciOnly {

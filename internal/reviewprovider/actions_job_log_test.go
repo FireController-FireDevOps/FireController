@@ -76,6 +76,8 @@ func TestReadActionsJobLogFollowsOneRedirectWithoutCredential(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/repositories/20":
+			_, _ = fmt.Fprint(w, `{"id":20,"full_name":"owner/repo","default_branch":"main"}`)
 		case "/repos/owner/repo/actions/jobs/77/logs":
 			if r.Header.Get("Authorization") != "Bearer synthetic-secret" {
 				t.Error("API read without credential")
@@ -117,6 +119,8 @@ func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/repositories/20":
+			_, _ = fmt.Fprint(w, `{"id":20,"full_name":"owner/repo","default_branch":"main"}`)
 		case "/repos/owner/repo/actions/jobs/77/logs":
 			http.Redirect(w, r, server.URL+"/storage/job-logs.txt", http.StatusFound)
 		case "/storage/job-logs.txt":
@@ -195,5 +199,39 @@ func TestReadActionsJobLogPagesWithARangeFromAnyOffset(t *testing.T) {
 	end, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, int64(len(log)), -1)
 	if err != nil || len(end.Page) != 0 || end.NextOffset != -1 {
 		t.Fatal("reading past the end should be an empty last page", end.NextOffset, err)
+	}
+}
+
+func TestReadActionsJobLogRequiresExactRepositoryBeforeSignedStorage(t *testing.T) {
+	for _, movedAt := range []int{1, 2} {
+		t.Run(fmt.Sprint(movedAt), func(t *testing.T) {
+			var server *httptest.Server
+			var metadata, redirect, storage int
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repositories/20":
+					metadata++
+					if metadata >= movedAt {
+						_, _ = fmt.Fprint(w, `{"id":20,"full_name":"owner/renamed","default_branch":"main"}`)
+					} else {
+						_, _ = fmt.Fprint(w, `{"id":20,"full_name":"owner/repo","default_branch":"main"}`)
+					}
+				case "/repos/owner/repo/actions/jobs/77/logs":
+					redirect++
+					http.Redirect(w, r, server.URL+"/storage/job-logs.txt", http.StatusFound)
+				case "/storage/job-logs.txt":
+					storage++
+					_, _ = fmt.Fprint(w, "ordinary job log")
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			got, err := testGitHub(server, "fixture").ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, -1)
+			server.Close()
+			if err == nil || got.JobID != 0 || metadata != movedAt || redirect != movedAt-1 || storage != 0 {
+				t.Fatalf("moved binding was trusted: job=%d err=%v reads=%d/%d/%d", got.JobID, err, metadata, redirect, storage)
+			}
+		})
 	}
 }

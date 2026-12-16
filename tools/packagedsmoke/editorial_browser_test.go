@@ -10,11 +10,9 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -78,40 +76,21 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		t.Fatal("private editorial browser configuration unavailable")
 	}
 	script, _ := filepath.Abs("editorial_browser.mjs")
-	command := exec.Command(node, script, configFile)
-	command.Env, command.SysProcAttr, command.WaitDelay = env, &syscall.SysProcAttr{Setpgid: true}, time.Second
-	output, stderr := &browserOutput{}, &boundedOutput{}
-	command.Stdout, command.Stderr = output, stderr
-	if command.Start() != nil {
-		t.Fatal("editorial browser driver could not start")
+	// The owned driver can detach Chromium; a process-group join alone is
+	// not proof that all of its descendants are gone.
+	command, finish, err := editorialDriverCommand(ctx, env, node, script, configFile)
+	if err != nil {
+		t.Fatal("editorial browser supervisor unavailable")
 	}
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
-	joined := false
-	defer func() {
-		if pid := output.browserPID(); pid > 1 {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-		}
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		if !joined {
-			select {
-			case <-done:
-			case <-time.After(stepTimeout):
-				t.Error("owned editorial browser driver did not join")
-			}
-		}
-	}()
-	select {
-	case err = <-done:
-		joined = true
-	case <-ctx.Done():
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGTERM)
-		select {
-		case <-done:
-			joined = true
-		case <-time.After(stepTimeout):
-		}
-		t.Fatal("packaged editorial browser workload exceeded 45 seconds")
+	defer finish()
+	output, stderr := &boundedOutput{}, &boundedOutput{}
+	command.Stdout, command.Stderr = output, stderr
+	err = command.Run()
+	if command.ProcessState != nil && command.ProcessState.ExitCode() == editorialTimeoutExit {
+		t.Fatal("packaged editorial browser workload exceeded 45 seconds; owned processes joined")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("packaged editorial browser workload exceeded 45 seconds without verified supervisor cleanup")
 	}
 	if err != nil || stderr.len() != 0 || output.len() > 64<<10 {
 		for _, line := range bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n")) {
@@ -149,7 +128,7 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		RetiredSnapshotHandles   int    `json:"retired_snapshot_handles"`
 		RetiredSnapshotBodyReads int    `json:"retired_snapshot_body_reads"`
 	}
-	if len(lines) != 2 || json.Unmarshal(lines[1], &result) != nil || result.State != "PASS" || result.EditorialReads < 2 || result.CompactReads != 1 || result.IndividualReads != 1 || result.External != 0 || result.FixtureEntries != 3 || result.SessionPosts != 1 || result.SessionDeletes != 1 || result.DomainWrites != 0 || result.Errors != 0 || result.AppearanceCalls != 1 || result.PublicationCalls != 5 || result.PublicReads != 2 || result.PublicSnapshots != 1 || result.PublicHistory != 0 || result.PublicPrivateRequests != 0 || result.PublicWrites != 0 || result.PublicErrors != 0 {
+	if len(lines) != 3 || !editorialShutdownConfirmed(lines[1]) || json.Unmarshal(lines[2], &result) != nil || result.State != "PASS" || result.EditorialReads < 2 || result.CompactReads != 1 || result.IndividualReads != 1 || result.External != 0 || result.FixtureEntries != 3 || result.SessionPosts != 1 || result.SessionDeletes != 1 || result.DomainWrites != 0 || result.Errors != 0 || result.AppearanceCalls != 1 || result.PublicationCalls != 5 || result.PublicReads != 2 || result.PublicSnapshots != 1 || result.PublicHistory != 0 || result.PublicPrivateRequests != 0 || result.PublicWrites != 0 || result.PublicErrors != 0 {
 		t.Fatalf("invalid editorial browser result: editorial=%d compact=%d individual=%d external=%d entries=%d", result.EditorialReads, result.CompactReads, result.IndividualReads, result.External, result.FixtureEntries)
 	}
 	if result.OwnedSnapshotBodies != 1 || result.RetiredSnapshotHandles != 1 || result.RetiredSnapshotBodyReads != 0 || publicWireReads.Load() != 3 || publicWirePrivate.Load() != 0 {
@@ -163,4 +142,18 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		t.Fatal("editorial browser smoke changed fcd")
 	}
 	t.Logf("packaged editorial browser passed: elapsed=%s editorial_reads=%d compact_reads=%d individual_reads=%d external_http=0 browser_domain_writes=0 browser_errors=0 session_posts=1 session_deletes=1 fixture_entries=%d appearance_fixture_calls=1 publication_fixture_calls=5 public_reads=2 public_snapshots=1 public_history=0 public_private_requests=0 public_writes=0 public_errors=0 owned_snapshot_bodies=1 retired_cdp_handles=1 retired_body_reads=0 wire_public_gets=3 wire_private_headers=0 viewports=1440,390,320", time.Since(started).Round(time.Millisecond), result.EditorialReads, result.CompactReads, result.IndividualReads, result.FixtureEntries)
+}
+
+// Marker verifies successful explicit browser/server closure, not a PID or
+// permission to signal anything. The supervisor separately verifies reaping.
+func editorialShutdownConfirmed(line []byte) bool {
+	return bytes.Equal(line, []byte(`{"event":"browser_shutdown_confirmed"}`))
+}
+
+func TestEditorialShutdownMarkerAcceptsOnlyExactRecord(t *testing.T) {
+	if !editorialShutdownConfirmed([]byte(`{"event":"browser_shutdown_confirmed"}`)) ||
+		editorialShutdownConfirmed([]byte(`{"event":"browser_shutdown_confirmed","extra":true}`)) ||
+		editorialShutdownConfirmed([]byte(`{"event":"browser_started"}`)) {
+		t.Fatal("editorial browser shutdown proof changed")
+	}
 }

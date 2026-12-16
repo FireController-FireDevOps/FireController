@@ -12,6 +12,11 @@ import (
 )
 
 func parseReview(call invocation, args []string) (invocation, bool) {
+	if call.subcommand == "actions-job-log" {
+		var ok bool
+		call.actionsJobLog, ok = parseActionsJobLog(args)
+		return call, ok
+	}
 	if call.subcommand == "actions-run" {
 		var ok bool
 		call.actionsRunDiagnostic, ok = parseActionsRunDiagnostic(args)
@@ -209,6 +214,8 @@ func reviewID(value, prefix string) bool {
 
 func executeReview(ctx context.Context, service *client.Client, call invocation) (any, error) {
 	switch call.subcommand {
+	case "actions-job-log":
+		return service.ActionsJobLog(ctx, *call.actionsJobLog)
 	case "actions-run":
 		return service.ActionsRun(ctx, *call.actionsRunDiagnostic)
 	case "actions-liveness":

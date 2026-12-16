@@ -17,24 +17,49 @@ import (
 )
 
 type fakeBranches struct {
-	heads   map[string]string
-	results map[string]reviewprovider.CIResultInventory
-	runs    map[string]reviewprovider.ActionsHeadInventory
+	heads        map[string]string
+	results      map[string]reviewprovider.CIResultInventory
+	runs         map[string]reviewprovider.ActionsHeadInventory
+	lastBranch   string
+	actionsCalls map[string]int
 }
 
-func (f *fakeBranches) ActionsRunsForHead(_ context.Context, _ string, _ int64, head string) (reviewprovider.ActionsHeadInventory, error) {
-	return f.runs[head], nil
+func (f *fakeBranches) ActionsRunsForHead(_ context.Context, repo string, repoID int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	if f.actionsCalls == nil {
+		f.actionsCalls = map[string]int{}
+	}
+	f.actionsCalls[head]++
+	row, found := f.runs[head]
+	if !found {
+		return row, errors.New("unavailable fixture")
+	}
+	row.Repository, row.RepositoryID, row.HeadSHA = repo, repoID, head
+	row.Runs = append([]reviewprovider.ActionsHeadRun(nil), row.Runs...)
+	for i := range row.Runs {
+		run := &row.Runs[i]
+		run.Repository, run.RepositoryID, run.HeadSHA, run.HeadBranch = repo, repoID, head, f.lastBranch
+		run.ID, run.WorkflowID, run.RunNumber, run.RunAttempt = run.CheckSuiteID, run.CheckSuiteID, 1, 1
+		run.Status, run.Conclusion = "completed", "success"
+	}
+	return row, nil
 }
 
 func (f *fakeBranches) BranchHead(_ context.Context, _, branch string) (string, error) {
+	f.lastBranch = branch
 	if head, ok := f.heads[branch]; ok {
 		return head, nil
 	}
 	return "", errors.New("unreadable")
 }
 
-func (f *fakeBranches) CIResults(_ context.Context, _, head string) (reviewprovider.CIResultInventory, error) {
-	return f.results[head], nil
+func (f *fakeBranches) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	row := f.results[head]
+	row.Repository, row.HeadSHA = repo, head
+	row.Checks = append([]reviewprovider.CICheckRun(nil), row.Checks...)
+	for i := range row.Checks {
+		row.Checks[i].HeadSHA = head
+	}
+	return row, nil
 }
 
 func checkRun(id int64, name, status, conclusion string, at time.Time) reviewprovider.CICheckRun {
@@ -52,6 +77,9 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 		t.Fatal("settings", w.Code, w.Body.String())
 	}
 	game := f.create("/api/v1/projects", map[string]any{"name": "Game", "repository": "example/game", "watched_branches": []string{"main", "develop"}})
+	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", game); err != nil {
+		t.Fatal(err)
+	}
 	opvars.Register(f.mux, f.store)
 	setContact := func(project, worker, mode string) {
 		t.Helper()
@@ -99,7 +127,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 		redder: {Checks: []reviewprovider.CICheckRun{checkRun(7, "Validation", "in_progress", "", t0), checkRun(8, "Compile", "completed", "failure", t0)}},
 	}, runs: map[string]reviewprovider.ActionsHeadInventory{}}
 	// Suite 1 is the branch's own push CI.
-	for _, head := range []string{red, redder} {
+	for _, head := range []string{green, red, redder} {
 		reader.runs[head] = reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{{CheckSuiteID: 1, Event: "push"}}}
 	}
 	now := time.Now().UTC()
@@ -130,6 +158,9 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	_ = m.Check(t.Context())
 	if got := branchIssues(); len(got) != 0 {
 		t.Fatal("green branches alerted", got)
+	}
+	if reader.actionsCalls[green] != 2 { // two watched branches on the same exact head
+		t.Fatalf("want one bounded read per candidate-green branch, got %d", reader.actionsCalls[green])
 	}
 	assertContact(0, 0, "")
 	before := len(pending(t, f.store, f.operator))

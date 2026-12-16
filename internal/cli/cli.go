@@ -49,6 +49,7 @@ type options struct {
 type invocation struct {
 	actionsDiagnostic    *client.ActionsDiagnosticOptions
 	actionsRunDiagnostic *client.ActionsRunDiagnosticOptions
+	actionsJobLog        *client.ActionsJobLogOptions
 	reviewFollowing      *reviewFollowingInvocation
 	ownerManagement      *ownerManagementInvocation
 	lifecycle            *lifecycleInvocation
@@ -278,7 +279,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	// Bootstrap may recover one transient read; ordinary HTTP operations keep
 	// their five-second limit and successful connections add no waiting.
-	if call.actionsDiagnostic != nil || call.actionsRunDiagnostic != nil {
+	if call.actionsDiagnostic != nil || call.actionsRunDiagnostic != nil || call.actionsJobLog != nil {
 		timeout = client.ActionsDiagnosticBudget + 2*serviceTimeout
 	}
 	if call.lifecycle != nil && call.lifecycle.operation == "projects delete" {

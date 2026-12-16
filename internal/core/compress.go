@@ -22,8 +22,8 @@ func CompressJSON(next http.Handler) http.Handler {
 		writer := &jsonGzipWriter{ResponseWriter: w, head: r.Method == http.MethodHead, wantsGzip: AcceptsGzip(r.Header.Values("Accept-Encoding"))}
 		defer writer.close()
 		next.ServeHTTP(writer, r)
-		if writer.head && !writer.decided {
-			writer.WriteHeader(http.StatusOK)
+		if !writer.decided {
+			writer.decide(http.StatusOK)
 		}
 	})
 }
@@ -43,15 +43,21 @@ func (w *jsonGzipWriter) decide(status int) {
 	}
 	w.decided = true
 	header := w.Header()
-	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
-	if media != "application/json" || header.Get("Content-Encoding") != "" || status < 200 || status == http.StatusNoContent || status == http.StatusResetContent {
+	contentType := header.Get("Content-Type")
+	media, _, _ := mime.ParseMediaType(contentType)
+	// A 304 or an If-Range 206 may omit Content-Type even when the full
+	// response negotiates JSON. Preserve its variant key without encoding it.
+	untypedConditional := contentType == "" && (status == http.StatusNotModified || status == http.StatusPartialContent)
+	if (media != "application/json" && !untypedConditional) || header.Get("Content-Encoding") != "" || status < 200 || status == http.StatusNoContent || status == http.StatusResetContent {
 		return
 	}
-	if status == http.StatusPartialContent || header.Get("Content-Range") != "" || strings.HasPrefix(strings.TrimSpace(header.Get("ETag")), `"`) {
+	if strings.HasPrefix(strings.TrimSpace(header.Get("ETag")), `"`) || (status != http.StatusPartialContent && header.Get("Content-Range") != "") {
 		return
 	}
+	// An eligible JSON 206 keeps the cache key of its full representation,
+	// but its byte offsets and identity body must never be transformed.
 	header.Add("Vary", "Accept-Encoding")
-	if status == http.StatusNotModified || !w.wantsGzip {
+	if status == http.StatusPartialContent || status == http.StatusNotModified || !w.wantsGzip {
 		return
 	}
 	header.Set("Content-Encoding", "gzip")
@@ -73,7 +79,12 @@ func (w *jsonGzipWriter) WriteHeader(status int) {
 
 func (w *jsonGzipWriter) Write(data []byte) (int, error) {
 	if !w.decided {
-		w.WriteHeader(http.StatusOK)
+		w.decide(http.StatusOK)
+		if w.headGzip {
+			// The discarded body will not cause the underlying writer to
+			// commit the implicit status for us.
+			w.ResponseWriter.WriteHeader(http.StatusOK)
+		}
 	}
 	// Let the real server sniff and measure identity responses. It
 	// suppresses HEAD bodies itself, including when content is untyped.

@@ -109,6 +109,7 @@ export function startMetadataAttempt(
   })().catch((error) => {
     if (!current()) return;
     owner.status('closed');
+    controller.abort();
     owner.failure(error);
   });
   return { cancel: () => controller.abort(), done, idle: () => refreshes.idle() };
