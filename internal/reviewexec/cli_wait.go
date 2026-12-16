@@ -129,9 +129,9 @@ const cliExhaustionRecheckInterval = 10 * time.Minute
 
 func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Capability, now time.Time) (time.Time, error) {
 	// First validate the projected future winner as before. Then separately
-	// inspect the latest live retained exhaustion for this exact login, even
-	// if an old short per-operation projection has elapsed. This newest
-	// exhaustion supersedes any prior account estimate.
+	// inspect the latest retained exhaustion for this exact login within the
+	// longest supported window. A complete cohort may outlast the fallback.
+	// The newest exhaustion supersedes any earlier account estimate.
 	var project, id string
 	err := q.QueryRowContext(ctx, `SELECT o.project_id,o.id FROM review_operation_waits w INDEXED BY review_waits_live_retry
 		CROSS JOIN review_operations o ON o.id=w.operation_id
@@ -150,57 +150,54 @@ func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Ca
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, err
 	}
-	var attemptID string
-	err = q.QueryRowContext(ctx, `SELECT o.project_id,o.id,a.id FROM review_execution_transitions t INDEXED BY review_transitions_exhaustion_time
+	var attemptID, recordedAt string
+	err = q.QueryRowContext(ctx, `SELECT o.project_id,o.id,a.id,t.created_at FROM review_execution_transitions t INDEXED BY review_transitions_exhaustion_time
 		CROSS JOIN review_execution_attempts a ON a.id=t.attempt_id AND a.revision=t.revision
 		CROSS JOIN review_operations o ON o.id=a.operation_id
 		CROSS JOIN review_operation_waits w ON w.operation_id=o.id
 		WHERE o.channel='cli' AND a.provider=? AND a.account=? AND a.id<>o.attempt_id
 		AND t.state='held' AND t.reason='allowance_exhausted'
 		AND rtrim(t.created_at,'Z')>rtrim(?,'Z')
-		ORDER BY rtrim(t.created_at,'Z') DESC,a.id DESC LIMIT 1`, capability.Provider, capability.Account, now.Add(-cliExhaustionRecheckInterval).UTC().Format(time.RFC3339Nano)).Scan(&project, &id, &attemptID)
+		ORDER BY rtrim(t.created_at,'Z') DESC,a.id DESC LIMIT 1`, capability.Provider, capability.Account, now.Add(-maxCLIRollingWindow).UTC().Format(time.RFC3339Nano)).Scan(&project, &id, &attemptID, &recordedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, nil
 	}
 	if err != nil {
 		return time.Time{}, err
 	}
-	o, err := readOperationBase(ctx, q, project, id)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if o.Wait == nil || o.Wait.RetryNotBefore == "" {
+	ended, ok := attemptRecordedTime(recordedAt)
+	if !ok {
 		return time.Time{}, waitUnavailable()
 	}
-	a, err := readAttempt(ctx, q, project, attemptID)
+	fallback := ended.Add(cliExhaustionRecheckInterval)
+	record, err := readCLIAccountExhaustion(ctx, q, project, id, attemptID)
 	if err != nil {
+		// Corrupt older evidence cannot extend the fallback. A direct read
+		// still validates the saved record, and storage errors still surface.
+		if !now.Before(fallback) && isWaitUnavailable(err) {
+			return time.Time{}, nil
+		}
 		return time.Time{}, err
 	}
-	original, err := historicalCooldownOperation(ctx, q, o, a)
-	if err != nil {
-		return time.Time{}, waitDependencyError(err)
+	due := fallback
+	if !now.Before(ended) {
+		if estimate := retainedCLIQuotaEstimate(ctx, q, record, ended); !estimate.IsZero() {
+			due = estimate
+		}
 	}
-	record, err := readCLIAllowanceRecord(ctx, q, original, a)
-	if err != nil {
-		return time.Time{}, waitDependencyError(err)
-	}
-	if record.Observation.Remaining != 0 {
-		return time.Time{}, waitUnavailable()
-	}
-	ended, err := cliExhaustionRecordedAt(ctx, q, a)
-	if err != nil {
-		return time.Time{}, err
+	if !now.Before(due) {
+		return time.Time{}, nil
 	}
 	// A newer positive observation from an already-started preparation
-	// can supersede the fallback, but only while it is fresh and unspent.
+	// can supersede the scheduled recheck, but only while it is fresh and unspent.
 	// This is local retained evidence, never another provider query.
-	remaining, positiveAt, err := latestCLICapacityAllowance(ctx, q, a.Provider, a.Account)
+	remaining, positiveAt, err := latestCLICapacityAllowance(ctx, q, record.Provider, record.Account)
 	if err != nil {
 		return time.Time{}, err
 	}
 	exhaustedAt := mustWaitTime(record.Observation.ObservedAt)
 	if remaining > 0 && positiveAt.After(exhaustedAt) && freshAllowanceObservation(positiveAt.Format(time.RFC3339Nano), now) {
-		admitted, err := cliAdmittedSince(ctx, q, a.Provider, a.Account, "", positiveAt)
+		admitted, err := cliAdmittedSince(ctx, q, record.Provider, record.Account, "", positiveAt)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -208,17 +205,38 @@ func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Ca
 		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM review_execution_reservations r
 			JOIN review_execution_attempts a ON a.id=r.attempt_id
 			WHERE r.provider=? AND r.account=? AND r.action_class='cli'
-			AND r.execution_ended_at='' AND a.state='preparing'`, a.Provider, a.Account).Scan(&preparing); err != nil {
+			AND r.execution_ended_at='' AND a.state='preparing'`, record.Provider, record.Account).Scan(&preparing); err != nil {
 			return time.Time{}, err
 		}
 		if remaining > admitted+preparing {
 			return time.Time{}, nil
 		}
 	}
-	if !now.Before(ended) {
-		if estimate := retainedCLIQuotaEstimate(ctx, q, record, ended); !estimate.IsZero() {
-			return estimate, nil
-		}
+	return due, nil
+}
+
+func readCLIAccountExhaustion(ctx context.Context, q EvidenceQuery, project, operationID, attemptID string) (cliAllowanceRecord, error) {
+	o, err := readOperationBase(ctx, q, project, operationID)
+	if err != nil {
+		return cliAllowanceRecord{}, waitDependencyError(err)
 	}
-	return ended.Add(cliExhaustionRecheckInterval), nil
+	if o.Wait == nil || o.Wait.RetryNotBefore == "" {
+		return cliAllowanceRecord{}, waitUnavailable()
+	}
+	a, err := readAttempt(ctx, q, project, attemptID)
+	if err != nil {
+		return cliAllowanceRecord{}, waitDependencyError(err)
+	}
+	original, err := historicalCooldownOperation(ctx, q, o, a)
+	if err != nil {
+		return cliAllowanceRecord{}, waitDependencyError(err)
+	}
+	record, err := readCLIAllowanceRecord(ctx, q, original, a)
+	if err != nil {
+		return cliAllowanceRecord{}, waitDependencyError(err)
+	}
+	if record.Observation.Remaining != 0 {
+		return cliAllowanceRecord{}, waitUnavailable()
+	}
+	return record, nil
 }

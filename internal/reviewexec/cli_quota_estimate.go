@@ -24,7 +24,7 @@ type cliQuotaRun struct {
 }
 
 func cliQuotaEstimate(ended, observed time.Time, window time.Duration, limit int64, cohort []cliQuotaRun) time.Time {
-	if limit < 1 || limit > cliEstimateMaxCohort || int64(len(cohort)) != limit || window <= 0 || window > 24*time.Hour || observed.IsZero() || ended.Before(observed) || ended.Sub(observed) > time.Minute {
+	if limit < 1 || limit > cliEstimateMaxCohort || int64(len(cohort)) != limit || window <= 0 || window > maxCLIRollingWindow || observed.IsZero() || ended.Before(observed) || ended.Sub(observed) > time.Minute {
 		return time.Time{}
 	}
 	slices.SortFunc(cohort, func(a, b cliQuotaRun) int { return a.started.Compare(b.started) })
@@ -35,18 +35,11 @@ func cliQuotaEstimate(ended, observed time.Time, window time.Duration, limit int
 		}
 		previous = run.finished
 	}
-	// Provider debit time is unknown within the positively completed review.
-	// Waiting through its finish plus the window is more conservative than using
-	// an OS spawn timestamp as though it were the provider's accounting clock.
-	next := cohort[0].finished.Add(window)
-	return maxCLIEstimateMinimum(next, ended)
-}
-
-func maxCLIEstimateMinimum(next, ended time.Time) time.Time {
-	if floor := ended.Add(time.Minute); next.Before(floor) {
-		next = floor
-	}
-	if !next.Before(ended.Add(cliExhaustionRecheckInterval)) {
+	// Only a complete cohort with verified process starts can estimate the
+	// next slot. If the estimated slot had already freed up at exhaustion, the
+	// negative provider observation takes precedence and we use the fallback.
+	next := cohort[0].started.Add(window)
+	if !next.After(ended) {
 		return time.Time{}
 	}
 	return next

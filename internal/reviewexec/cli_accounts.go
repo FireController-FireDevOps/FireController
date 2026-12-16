@@ -159,7 +159,7 @@ func (e *Engine) operationWaitView(ctx context.Context, q EvidenceQuery, o Opera
 			return &OperationWait{Paused: wait.Paused, SourceRetry: wait.SourceRetry}, nil
 		}
 		view := *wait
-		if retryAt.After(mustWaitTime(view.RetryNotBefore)) {
+		if !retryAt.IsZero() {
 			view.RetryNotBefore = retryAt.Format(time.RFC3339Nano)
 		}
 		return &view, nil

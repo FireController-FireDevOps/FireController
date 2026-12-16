@@ -42,13 +42,15 @@ func validCLIAllowance(input CLIAllowanceObservation) bool {
 	return validCLIAllowanceObservation(input) && input.Remaining > 0
 }
 
+const maxCLIRollingWindow = 24 * time.Hour
+
 func validCLIAllowanceObservation(input CLIAllowanceObservation) bool {
 	if len(input.ObservedAt) > 64 || len(input.Anchor.ObservedAt) > 64 {
 		return false
 	}
 	observed, err := time.Parse(time.RFC3339Nano, input.ObservedAt)
 	return err == nil && !observed.IsZero() && observed.Year() >= 1 && observed.Year() <= 9999 && input.ObservedAt == observed.UTC().Format(time.RFC3339Nano) && validEvidenceAnchor(input.Anchor) &&
-		input.Remaining >= 0 && input.Limit >= 1 && input.Limit <= 10000 && input.Remaining <= input.Limit && input.FullCapacityInMS >= 0 && input.FullCapacityInMS <= 86400000 && input.RollingWindowMS >= 1 && input.RollingWindowMS <= 86400000 && input.ChangedFiles >= 1 && input.ChangedFiles <= 100000
+		input.Remaining >= 0 && input.Limit >= 1 && input.Limit <= 10000 && input.Remaining <= input.Limit && input.FullCapacityInMS >= 0 && input.FullCapacityInMS <= 86400000 && input.RollingWindowMS >= 1 && input.RollingWindowMS <= maxCLIRollingWindow.Milliseconds() && input.ChangedFiles >= 1 && input.ChangedFiles <= 100000
 }
 
 func freshAllowanceObservation(value string, now time.Time) bool {
