@@ -38,14 +38,20 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 		}
 	}
 	header, run, charged := 0, 0, 0
+	rich, architecture := false, false
 	for _, line := range publicationVisibleLines(review.Body) {
 		switch {
 		case hostedFailedPreMergeHeader.MatchString(line):
 			header++
+		case strings.HasPrefix(line, "<summary><strong>Pre-merge checks:"):
+			header++
+			rich = true
 		case standingRunID.MatchString(line):
 			run++
 		case standingAvailability.MatchString(line):
 			charged++
+		case strings.Contains(strings.ToLower(line), "architecture findings"):
+			architecture = true
 		case strings.Contains(strings.ToLower(line), "outside diff") ||
 			strings.Contains(strings.ToLower(line), "outside-diff") ||
 			strings.Contains(strings.ToLower(line), "additional comment") ||
@@ -53,7 +59,14 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 			return false
 		}
 	}
-	return header == 1 && run == 1 && charged == 1
+	if header != 1 || run != 1 || charged != 1 {
+		return false
+	}
+	if !rich {
+		return true
+	}
+	_, count, selected, scoped := parseSubmittedReviewLoose(review.Body, review.HeadSHA)
+	return !architecture && scoped && count == -1 && len(selected) != 0 && len(richPreMergeCheckNames(review.Body)) != 0
 }
 
 // HostedCheckOnlyFinished validates the immutable admitted comparison before a
@@ -91,6 +104,12 @@ var hostedPreMergeItem = regexp.MustCompile("^- `?([A-Za-z0-9][A-Za-z0-9 ._/()-]
 // checks of any other review they are not findings; each is shown on the
 // review as a note with CodeRabbit's fix text.
 func (d *findingDecoder) preMergeChecks(review HostedReview) {
+	if checks := richPreMergeCheckNames(review.Body); len(checks) != 0 {
+		for _, check := range checks {
+			d.addCoverageLimit("CodeRabbit reported a pre-merge check warning: " + check + ".")
+		}
+		return
+	}
 	lines, ok := findingLines(review.Body)
 	if !ok {
 		d.fail("finding_format_unsupported")
