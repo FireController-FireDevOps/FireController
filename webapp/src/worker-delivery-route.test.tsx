@@ -8,6 +8,7 @@ const fixture = vi.hoisted(() => ({
   worker: { id: 'worker_one', project_id: 'project_one', name: 'Exact Worker', retired: false },
   stale: false,
   placeholder: false,
+  unauthorized: false,
   consoleRead: vi.fn(),
   enrolled: vi.fn(),
 }));
@@ -15,7 +16,9 @@ vi.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey: string[]; enabled?: boolean; queryFn(input: { signal: AbortSignal }): Promise<unknown> }) => {
     const family = options.queryKey.at(-2);
     const idle = { isPending: false, error: null, isFetching: false, isSuccess: true };
-    if (family === 'worker') return { ...idle, data: fixture.worker, isStale: fixture.stale, isPlaceholderData: fixture.placeholder };
+    if (family === 'worker') return fixture.unauthorized
+      ? { ...idle, isSuccess: false, error: new Error('Unauthorized') }
+      : { ...idle, data: fixture.worker, isStale: fixture.stale, isPlaceholderData: fixture.placeholder };
     if (family === 'worker-delivery-console') {
       fixture.enrolled(options.enabled);
       if (!options.enabled) throw new Error('A withheld worker should not mount a delivery query');
@@ -36,17 +39,21 @@ beforeEach(() => {
   fixture.worker = { id: 'worker_one', project_id: 'project_one', name: 'Exact Worker', retired: false };
   fixture.stale = false;
   fixture.placeholder = false;
+  fixture.unauthorized = false;
   fixture.consoleRead.mockReset().mockResolvedValue(firstResult);
   fixture.enrolled.mockClear();
 });
-function screen(project = 'project_one', worker = 'worker_one', ready = true, ended = false) {
+function screen(project = 'project_one', worker = 'worker_one', ready = false, ended: 'session' | 'project' | undefined = undefined) {
   const projectController = new AbortController();
-  if (ended) projectController.abort();
+  const controller = new AbortController();
+  if (ended === 'project') projectController.abort();
+  if (ended === 'session') controller.abort();
   const workspace = {
     session: {
       api: { workerDeliveryConsole: fixture.consoleRead },
       project: { id: 'project_one' },
-      controller: new AbortController(),
+      controller,
+      worker: null,
       projectController,
     },
     key: ['instance_one', 'project_one', 'current_session'],
@@ -63,7 +70,7 @@ function screen(project = 'project_one', worker = 'worker_one', ready = true, en
   );
 }
 
-it('mounts the authorized exact-worker console in Worker details and issues only its bound read', () => {
+it('mounts the authorized exact-worker console before any inbox is selected or ready', () => {
   const html = screen();
   expect(html).toContain('Worker details');
   expect(html).toContain('Delivery console');
@@ -82,8 +89,11 @@ it('does not request or display the console for foreign, stale, retired or super
   };
   withheld(screen('project_two'));
   withheld(screen('project_one', 'worker_two'));
-  withheld(screen('project_one', 'worker_one', false));
-  withheld(screen('project_one', 'worker_one', true, true));
+  withheld(screen('project_one', 'worker_one', false, 'project'));
+  withheld(screen('project_one', 'worker_one', false, 'session'));
+  fixture.unauthorized = true;
+  withheld(screen());
+  fixture.unauthorized = false;
   fixture.worker.project_id = 'project_two';
   withheld(screen());
   fixture.worker.project_id = 'project_one';
@@ -93,6 +103,7 @@ it('does not request or display the console for foreign, stale, retired or super
   fixture.placeholder = true;
   withheld(screen());
   fixture.placeholder = false;
+  fixture.unauthorized = false;
   fixture.worker.retired = true;
   withheld(screen());
 });

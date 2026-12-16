@@ -31,13 +31,14 @@ export function WorkerCoordinationView() {
   return <WorkerDetails key={workerId} projectId={projectId} workerId={workerId} />;
 }
 function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: string }) {
-  const { session, key, home, ready } = useWorkspace();
+  const { session, key, home } = useWorkspace();
   const [pauseHistory, setPauseHistory] = useState(false);
   const [primaryHistory, setPrimaryHistory] = useState(false);
   const worker = useQuery({ queryKey: [...key, 'worker', workerId], queryFn: ({ signal }) => session.api.worker(workerId, signalFor(session, signal)), staleTime: Infinity });
   const pause = useQuery({ queryKey: [...key, 'worker-pause', workerId], queryFn: ({ signal }) => session.api.workerPause(workerId, signalFor(session, signal)), staleTime: Infinity });
   const primary = useQuery({ queryKey: [...key, 'worker-primary', workerId], queryFn: ({ signal }) => session.api.workerPrimary(workerId, signalFor(session, signal)), staleTime: Infinity });
-  const exactWorker = ready && projectId === session.project.id && !session.controller.signal.aborted && !session.projectController.signal.aborted &&
+  // Delivery is a scoped worker read, independent of the selected inbox feed.
+  const exactWorker = projectId === session.project.id && !session.controller.signal.aborted && !session.projectController.signal.aborted &&
     worker.isSuccess && !worker.isStale && !worker.isPlaceholderData && worker.data.id === workerId && worker.data.project_id === projectId && !worker.data.retired
     ? worker.data : undefined;
   return <div className="coordination"><section className="panel"><ReadState error={worker.error} loading={worker.isPending} empty={false}>{worker.data && <><p className="eyebrow">Worker details</p><h2>{worker.data.name}</h2><p className="item-meta">{worker.data.id}</p><Link to={notesPath(home, { worker_id: workerId })}>Notes for this worker</Link></>}</ReadState></section>
