@@ -37,7 +37,7 @@ class CrashTest(unittest.TestCase):
                               cwd=Path(__file__).parent,timeout=5).returncode
 
     def test_reconstructs_only_complete_preparation_and_never_replays_started_action(self):
-        for boundary in ['preparation-started.json','producer_return','prepared-image.json','admission-started.json']:
+        for boundary in ['preparation-started.json','producer_return','prepared-image.json','preparation-complete.json','admission-started.json']:
             with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp);(root/'release.lock').touch(mode=0o600)
                 if boundary=='admission-started.json':
@@ -48,7 +48,7 @@ class CrashTest(unittest.TestCase):
                 before={p.name:p.read_bytes() for p in root.iterdir()}
                 self.assertEqual(self.run_child(root,'prepare'),19)
                 self.assertEqual({p.name:p.read_bytes() for p in root.iterdir()},before)
-                if boundary=='prepared-image.json':
+                if boundary=='preparation-complete.json':
                     self.assertEqual(self.run_child(root,'admit'),0)
                     self.assertEqual((root/'events').read_text().splitlines(),['build','rollout'])
                 else:

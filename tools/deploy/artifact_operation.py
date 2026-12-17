@@ -32,7 +32,13 @@ def lease_subprocess_options(*, required=False, expected_mode=None):
         raise Refuse(f"inherited artifact lease must be {expected_mode}")
     fd = int(raw)
     try:
-        with os.fdopen(os.dup(fd), "r+") as lease:
+        duplicate = os.dup(fd)
+        try:
+            lease = os.fdopen(duplicate, "r+")
+        except BaseException:
+            os.close(duplicate)
+            raise
+        with lease:
             validate_lease(lease)
             st = os.fstat(lease.fileno())
             if (st.st_dev, st.st_ino) != (int(expected[1]), int(expected[2])):
@@ -56,6 +62,21 @@ def lease_subprocess_options(*, required=False, expected_mode=None):
     return {"pass_fds": (fd,)}
 
 
+def enrolled_source_identities(root, entries, lock_stat, manifest_stat):
+    protected = {(s.st_dev, s.st_ino) for s in (lock_stat, manifest_stat)}
+    identities = []
+    for entry in entries:
+        try:
+            _, info = regular(root, entry["path"])
+        except FileNotFoundError:
+            identities.append(None)
+        else:
+            if (info.st_dev, info.st_ino) in protected:
+                raise Refuse("workflow metadata cannot be a cleanup artifact")
+            identities.append(artifact_identity(info))
+    return identities
+
+
 def execute(root, lock_path, command, manifest_path=None, consumer=False, producer_only=False):
     if consumer and producer_only:
         raise Refuse("consumer and unenrolled producer modes are exclusive")
@@ -71,7 +92,7 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
         else:
             if manifest_path is None:
                 raise Refuse("bounded enrollment manifest required")
-            data, _ = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
+            data, manifest_stat = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
             manifest = bounded_json(data)
             entries = validated_entries(manifest)
             relative = canonical_relative(manifest.get("workflow_receipt"))
@@ -86,6 +107,7 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             if (receipt_path.exists() or receipt_path.is_symlink()
                     or witness_path.exists() or witness_path.is_symlink()):
                 raise Refuse("terminal receipt already exists")
+            enrolled_source_identities(root, entries, lock_stat, manifest_stat)
         env = dict(os.environ, **lease_environment(lock, exclusive=not consumer))
         process = subprocess.Popen(command, cwd=root, start_new_session=True,
                                    stdout=2, pass_fds=(lock.fileno(),), env=env)
@@ -100,17 +122,10 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             raise Refuse("operation failed; no terminal receipt issued")
         if consumer or producer_only:
             return {"state": "consumer_finished" if consumer else "producer_finished_unenrolled"}
-        final_data, _ = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
+        final_data, final_manifest_stat = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
         if final_data != data:
             raise Refuse("enrollment changed during operation")
-        identities = []
-        for entry in entries:
-            try:
-                _, info = regular(root, entry["path"])
-            except FileNotFoundError:
-                identities.append(None)
-            else:
-                identities.append(artifact_identity(info))
+        identities = enrolled_source_identities(root, entries, lock_stat, final_manifest_stat)
         result = {"state": "terminal", "finished_at": time.time(), "root": str(root),
                   "manifest_sha256": hashlib.sha256(data).hexdigest(),
                   "lock_identity": [lock_stat.st_dev, lock_stat.st_ino],

@@ -56,6 +56,7 @@ def publish_new_json(path, data):
         except OSError as exc:
             raise Refuse("anonymous receipt staging unavailable on the operation filesystem") from exc
         with os.fdopen(fd, "w", encoding="utf-8") as out:
+            os.fchmod(fd, 0o600)
             json.dump(data, out, sort_keys=True)
             out.flush()
             os.fsync(fd)
@@ -164,6 +165,10 @@ def canonical_relative(relative):
             Path(relative).as_posix() != relative or "\\" in relative or
             Path(relative).is_absolute() or any(p in (".", "..") for p in relative.split("/"))):
         raise Refuse("non-canonical relative artifact path")
+    try:
+        os.fsencode(relative)
+    except UnicodeEncodeError as exc:
+        raise Refuse("artifact path cannot be encoded by the filesystem") from exc
     return relative
 
 

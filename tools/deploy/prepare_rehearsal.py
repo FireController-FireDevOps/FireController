@@ -5,6 +5,7 @@ import hashlib
 import re
 from pathlib import Path
 from artifact_retention import Refuse
+from bounded_rehearsal import validate_custody_paths
 from rehearsal_operation import validate_supervised_paths
 from rehearsal_storage_contract import validate_policy
 
@@ -68,6 +69,8 @@ def render(config, policy, package):
                           ('operation', r'[a-zA-Z0-9_-]{1,80}')):
         if not isinstance(args[name], str) or not re.fullmatch(pattern, args[name]):
             raise Refuse(f'invalid bounded rehearsal value: {name}')
+    validate_custody_paths(args['root'], budget_lease=args['budget_lease'],
+                           source_lease=args['source_lease'], lease=args['lease'])
     validate_supervised_paths(Path(args['root']) / args['operation'], Path(args['lease']))
     validate_policy(args.get("storage_policy"), args["runner_sha256"])
     verify_failed_helpers(package, SCOPED_HELPERS | FAILED_HELPERS)

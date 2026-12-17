@@ -32,7 +32,17 @@ class BoundedFixture(RehearsalFixture):
 
 class BoundedTests(BoundedFixture, unittest.TestCase):
     def test_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self):
-        from rehearsal_storage_contract import prepare_report_handoff, resume_report_handoff
+        self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(False)
+
+    def test_scoped_supervisor_report_recovers_durable_handoff_without_relaunch(self):
+        self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(True)
+
+    def test_scoped_report_retires_original_launcher_before_first_link(self):
+        self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(True, before_launcher=True)
+
+    def assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self, supervised, before_launcher=False):
+        from rehearsal_storage_contract import prepare_report_handoff, report_mount_identity, resume_report_handoff
+        import supervised_failure as supervisor
         op = bounded.operation
         work = self.root / 'first'
         work.mkdir(mode=0o700)
@@ -54,15 +64,35 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 source_sha256=self.hash(self.source), runner_path=str(self.runner), runner_sha256=self.hash(self.runner),
                 source_revision=self.args['revision'])
             op.new_json(work / 'started.json', started)
-            _, _, pins = prepare_report_handoff(work, self.args['revision'], started, dict(mode='foreground',
+            result = {}
+            if supervised:
+                command = supervisor.scoped_report_command(work, self.lease, self.lease.lstat())
+                unit = supervisor.unit_for(work)
+                invocation = "a" * 32
+                launcher = (f"Running as unit: {unit}; invocation ID: {invocation}\n"
+                            "Finished with result: success\n"
+                            "Main processes terminated with: code=exited/status=0\n").encode()
+                witness = supervisor.checked_scoped_report_supervisor_witness(
+                    work, invocation, supervisor.scoped_report_command_sha256(command), ":1.42",
+                    "/system.slice/" + unit, [42, 24], [42, 24], 0, launcher)
+                result = dict(supervisor_witness=witness, mount_identity=report_mount_identity(self.root))
+            if before_launcher:
+                wrapper = work / "write-scope"
+                wrapper.write_bytes(b"original synthetic launcher")
+                info = wrapper.stat()
+                result.update(launcher_sha256=self.hash(wrapper), launcher_identity=[info.st_dev, info.st_ino])
+            _, _, pins = prepare_report_handoff(work, self.args['revision'], started, dict(mode='supervised' if supervised else 'foreground',
                 exit_code=0, finished_at=time.time(), bounded_custody=bounded.report_custody(self.root, held),
                 data_identity=bounded.failed_equivalent.identity(data),
-                output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database)), lambda: None)
-            with patch.object(op, 'sync_directory', side_effect=OSError('interrupted publication')):
-                with self.assertRaisesRegex(Refuse, 'handoff remains incomplete'):
-                    resume_report_handoff(work, self.args['revision'], **pins, require_current=lambda: None)
+                output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database), **result), lambda: None)
+            if not before_launcher:
+                with patch.object(op, 'sync_directory', side_effect=OSError('interrupted publication')):
+                    with self.assertRaisesRegex(Refuse, 'handoff remains incomplete'):
+                        resume_report_handoff(work, self.args['revision'], **pins, require_current=lambda: None)
         canonical = work / 'rehearsal.json'
-        self.assertEqual(canonical.stat().st_ino, staged.stat().st_ino)
+        original_inode = staged.stat().st_ino
+        if not before_launcher:
+            self.assertEqual(canonical.stat().st_ino, original_inode)
         cli = ['bounded_rehearsal.py', '--settle-scoped-report', '--operation', 'first', '--root', str(self.root),
                '--source-lease', str(self.source_lock), '--budget-lease', str(self.budget), '--lease', str(self.lease)]
         with patch.object(sys, 'argv', cli), patch.object(op, 'execute') as rerun:
@@ -73,10 +103,21 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     bounded.main()
             self.assertTrue(staged.exists())
             self.assertFalse((work / 'terminal.json').exists())
+            if supervised:
+                with patch("rehearsal_storage_contract.report_mount_identity", return_value=result["mount_identity"] + 1):
+                    with self.assertRaisesRegex(Refuse, "scoped supervisor report mount changed"):
+                        bounded.main()
+                with patch.object(supervisor, "scoped_report_command_sha256", return_value="0" * 64):
+                    with self.assertRaisesRegex(Refuse, "original scoped supervisor report witness changed"):
+                        bounded.main()
+                self.assertTrue(staged.exists())
+                self.assertFalse((work / 'terminal.json').exists())
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 bounded.main()
             self.assertEqual(json.loads(printed.getvalue())['state'], 'passed')
             self.assertFalse(staged.exists())
+            self.assertEqual(canonical.stat().st_ino, original_inode)
+            self.assertFalse((work / 'write-scope').exists())
             self.assertTrue(database.exists())
             receipt = (work / 'terminal.json').read_bytes()
             with self.assertRaises(FileNotFoundError):
@@ -85,7 +126,14 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             rerun.assert_not_called()
 
     def test_scoped_failure_command_only_resumes_exact_owned_scaffold(self):
+        self.assert_scoped_failure_command(supervised=False)
+
+    def test_supervised_failure_command_refuses_lost_witness_and_resumes_exact_one(self):
+        self.assert_scoped_failure_command(supervised=True)
+
+    def assert_scoped_failure_command(self, *, supervised):
         from pathlib import Path
+        import supervised_failure as supervisor
         from rehearsal_storage_contract import bounded_failure_provenance, publish_scoped_launch_failure
 
         op = bounded.operation
@@ -114,6 +162,9 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             finally:
                 os.close(fd)
 
+        unit = supervisor.unit_for(work)
+        manager = dict(LoadState="loaded", ActiveState="failed", SubState="failed", InvocationID="b"*32,
+                       ControlGroup="", MainPID="0", ControlPID="0", Result="exit-code", ExecMainStatus="42")
         with bounded.bounded_custody(
             self.root, budget_lease=self.budget, source_lease=self.source_lock,
             source_lease_uid=None, lease=self.lease, readonly_consumer=True,
@@ -127,14 +178,30 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             evidence = dict(started, state="failed_foreground_reaped", exit_code=42,
                 finished_at=time.time(), work_identity=bounded.failed_equivalent.identity(work),
                 output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database))
+            current = None
+            if supervised:
+                binding = dict(version=1, unit=unit, work=str(work), work_identity=supervisor.ident(work),
+                               lease=str(self.lease), lease_identity=supervisor.ident(self.lease), command_sha256="c"*64)
+                observed = dict(binding, invocation=manager["InvocationID"], cgroup="/system.slice/"+unit)
+                op.new_json(work / "supervisor-start.json", binding)
+                op.new_json(work / "supervisor-observed.json", observed)
+                with patch.object(supervisor, "properties", return_value=manager):
+                    witness = supervisor.qualify_failure(work, self.lease, held[-1][1], observed, 42)
+                evidence = dict(started, state="qualified_supervised_failure_evidence_only", exit_code=42,
+                                supervisor=witness, output_identity=bounded.failed_equivalent.identity(database),
+                                output_sha256=self.hash(database))
+
+                def current():
+                    supervisor.revalidate_qualified_failure(work, self.lease, held[-1][1], witness, 42)
+
             proof = bounded_failure_provenance(self.root, data, fd, bounded.report_custody(self.root, held), held[-1][1])
             unlink = Path.unlink
             def interrupted(target, *args, **kwargs):
                 if target == launcher:
                     raise OSError("fixture interrupted before launcher removal")
                 return unlink(target, *args, **kwargs)
-            with patch.object(Path, "unlink", interrupted), self.assertRaises(Refuse):
-                publish_scoped_launch_failure(work, sha, evidence, recovery=proof)
+            with patch.object(Path, "unlink", interrupted), patch.object(supervisor, "properties", return_value=manager), self.assertRaises(Refuse):
+                publish_scoped_launch_failure(work, sha, evidence, recovery=proof, require_current=current)
         self.assertFalse((work / "output").exists())
         cli = ["bounded_rehearsal.py", "--settle-scoped-failure", "--operation", "first",
                "--root", str(self.root), "--source-lease", str(self.source_lock),
@@ -143,17 +210,26 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
         wrong = self.base / "wrong-lock"
         wrong.touch(mode=0o600)
         mismatched = [str(wrong) if token == str(self.budget) else token for token in cli]
+        completion = work / ("supervised-failure.json" if supervised else "failure.json")
         with patch("rehearsal_storage.inspect_candidate", synthetic_mount), patch.object(op, "execute") as rerun:
+            if supervised:
+                for later in (dict(manager, LoadState="not-found"), dict(manager, InvocationID="d"*32)):
+                    with (patch.object(sys, "argv", cli),
+                          patch.object(supervisor, "properties", side_effect=(manager, manager, later)),
+                          self.assertRaises(Refuse)):
+                        bounded.main()
+                    self.assertTrue(launcher.exists())
+                    self.assertFalse(completion.exists())
             with patch.object(sys, "argv", mismatched), self.assertRaisesRegex(Refuse, "custody changed"):
                 bounded.main()
             self.assertTrue(launcher.exists())
-            self.assertFalse((work / "failure.json").exists())
-            with patch.object(sys, "argv", cli), contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertFalse(completion.exists())
+            with patch.object(sys, "argv", cli), patch.object(supervisor, "properties", return_value=manager), contextlib.redirect_stdout(io.StringIO()) as printed:
                 bounded.main()
-            self.assertEqual(json.loads(printed.getvalue())["state"], "failed_foreground_reaped")
+            self.assertEqual(json.loads(printed.getvalue())["state"], evidence["state"])
             rerun.assert_not_called()
         self.assertFalse(launcher.exists())
-        self.assertEqual(json.loads((work / "failure.json").read_bytes()), evidence)
+        self.assertEqual(json.loads(completion.read_bytes()), evidence)
         self.assertFalse((work / "scoped-failure-intent.json").exists())
         self.assertEqual(database.read_bytes(), retained_database)
 

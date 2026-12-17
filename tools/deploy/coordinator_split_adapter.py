@@ -94,7 +94,7 @@ def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=N
     return bytes(out)
 
 
-def run(namespace, mode):
+def run(namespace, mode, manifest_bytes):
     if mode not in ('--prepare-reviewed-image', '--admit-reviewed-operation'):
         raise ValueError('explicit split operation mode required')
     root, source = namespace['R'], namespace['SOURCE']
@@ -106,7 +106,6 @@ def run(namespace, mode):
 
     reject_original_coordinator()
     manifest_path = root/'execution-hashes.json'
-    manifest_bytes = manifest_path.read_bytes()
     hashes=json.loads(manifest_bytes)
     if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
          'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
@@ -212,8 +211,8 @@ def run(namespace, mode):
         if proof['source']!=source or proof['state']!='verified_deployed':
             raise ValueError('live proof missing')
         if call(['systemctl','is-active','firecontroller-offsite-batch.timer']).stdout.strip()!='active':
-            raise ValueError('timer changed')
-        prepared_release.durable_new(root/'coordinator-result.json',{'source':source,'state':'verified_timer_unchanged'})
+            raise ValueError('timer is not active')
+        prepared_release.durable_new(root/'coordinator-result.json',{'source':source,'state':'verified_timer_active'})
         return proof
 
     # Both modes take artifact custody inside the release custody callback,

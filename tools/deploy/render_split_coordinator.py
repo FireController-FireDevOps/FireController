@@ -27,7 +27,8 @@ def render(original, fresh_root, expected_sha256, old_root):
  if len(sys.argv)!=2:
   raise SystemExit('explicit split operation mode required')
  review=json.loads((R/'execution-review.json').read_text())
- hashes=json.loads((R/'execution-hashes.json').read_text())
+ manifest_bytes=(R/'execution-hashes.json').read_bytes()
+ hashes=json.loads(manifest_bytes)
  if review['state']!='independently_reviewed' or review['source']!=SOURCE or review['hashes']!=hashes:
   raise SystemExit('exact independent execution review required')
  if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
@@ -58,7 +59,7 @@ def render(original, fresh_root, expected_sha256, old_root):
   module.__file__=str(R/filename)
   sys.modules[name]=module
   exec(compile(verified_sources[filename],module.__file__,'exec',dont_inherit=True),module.__dict__)
- sys.modules['coordinator_split_adapter'].run(globals(),sys.argv[1])
+ sys.modules['coordinator_split_adapter'].run(globals(),sys.argv[1],manifest_bytes)
 '''
 
 if __name__=='__main__':

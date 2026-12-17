@@ -33,6 +33,14 @@ sudo chown "$(id -u):$(id -g)" "$mount_path"
 chmod 700 "$mount_path"
 [[ "$(findmnt -n -o FSTYPE --mountpoint "$mount_path")" == ext4 ]]
 [[ "$(stat -c %d "$mount_path")" != "$(stat -c %d "$parent")" ]]
+# mkfs.ext4 seeds a root-owned recovery directory, not a rehearsal workspace.
+# At this exact fresh mount only, rmdir refuses any unexpected payload.
+lost_found="$mount_path/lost+found"
+[[ "$mount_path" == "$parent/volume" && ! -L "$mount_path" ]]
+[[ "$(findmnt -n -o TARGET --mountpoint "$mount_path")" == "$mount_path" ]]
+[[ -d "$lost_found" && ! -L "$lost_found" ]]
+[[ "$(stat -c %u:%d "$lost_found")" == "0:$(stat -c %d "$mount_path")" ]]
+sudo rmdir -- "$lost_found"
 for kind in wal temp; do
     for check in under_limit sqlite_full; do
         operation="$mount_path/$kind-$check"
@@ -69,3 +77,18 @@ timeout --foreground --signal=TERM --kill-after=5s 75s \
     python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
     "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --trace-foreground
 printf 'Independent foreground SQLite WAL/temp write proof passed at %s\n' "$EXPECTED_SHA"
+
+if [[ ${QUALIFY_SCOPED_SUPERVISED_FAILURE:-0} == 1 ]]; then
+    timeout --foreground --signal=TERM --kill-after=5s 45s \
+        python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+        "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --settle-supervised-failure
+    printf 'Original supervised failure handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
+fi
+
+# Requested diagnostic only until the hosted fixture qualifies original
+# cgroup-events retention. Do not broaden the ordinary required lane.
+if [[ ${QUALIFY_SCOPED_SUPERVISED_SUCCESS_WITNESS:-0} == 1 ]]; then
+    timeout --foreground --signal=TERM --kill-after=5s 45s \
+        python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+        "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-supervised-success
+fi

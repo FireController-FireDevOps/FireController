@@ -10,6 +10,33 @@ import qualify_scoped_launches as fixture
 
 
 class ScopeMatrixTests(unittest.TestCase):
+    def test_pressure_preserves_nonempty_scaffold_and_requires_reaped_exit_45(self):
+        import hashlib
+        import rehearsal_storage_contract as storage
+        from artifact_retention import Refuse
+
+        with TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            output = work / "output"
+            output.mkdir(mode=0o700)
+            marker = output / "full-observed"
+            marker.write_bytes(b"fixture pressure proof")
+            (work / "tmp").mkdir(mode=0o700)
+            (work / "write-scope").write_bytes(b"original fixture launcher")
+            launcher_sha = hashlib.sha256(b"original fixture launcher").hexdigest()
+            evidence = {"state": "failed_foreground_reaped", "exit_code": 45}
+            with self.assertRaisesRegex(Refuse, "scoped failure output remains unresolved") as raised:
+                fixture.operation.publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, None)
+            self.assertIs(type(raised.exception), Refuse)
+            self.assertTrue(fixture.known_foreground_pressure(raised.exception))
+            self.assertEqual(marker.read_bytes(), b"fixture pressure proof")
+            for name in ("scoped-failure-intent.json", "failure.json"):
+                self.assertFalse((work / name).exists())
+            self.assertFalse(fixture.known_foreground_pressure(Refuse("rehearsal left descendants")))
+            for code in (0, 46, -15):
+                self.assertFalse(fixture.known_foreground_pressure(fixture.operation.KnownForegroundFailure(
+                    dict(evidence, exit_code=code))))
+
     def test_each_pressure_case_is_followed_by_a_fresh_positive(self):
         with patch.object(fixture, "launch") as launch:
             fixture.run_matrix("root", "protected", "wrapper", "runner")

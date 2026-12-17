@@ -79,7 +79,7 @@ def inspect(config, lock_path):
     # Translate resolution exceptions from the shared lease boundary without
     # catching failures from later inspection work.
     try:
-        lease = open_lease(lock_path)
+        lease = open_lease(lock_path, readonly=True)
     except RuntimeError as exc:
         raise Refuse("lease must have a canonical absolute path") from exc
     with lease as lock:

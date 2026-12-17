@@ -256,6 +256,15 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
     return process.returncode
 
 
+def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery):
+    try:
+        storage.publish_scoped_launch_failure(work, launcher_sha, evidence, recovery=recovery)
+    except Refuse as exc:
+        # Preserve refusal as the outcome (especially nonempty output), while
+        # retaining independently established, invocation-local reaping facts.
+        raise exc from KnownForegroundFailure(evidence)
+
+
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
@@ -326,6 +335,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             raise Refuse("insufficient rehearsal headroom")
         work = root / operation
         lock_stat = os.fstat(lock.fileno())
+        observe_scoped_report = bool(supervised and scope and _bounded_report_custody is not None and not observe_supervised_failure)
+        report_supervisor_witness = None
         if supervised:
             if observe_supervised_failure:
                 import supervised_failure as supervisor
@@ -336,6 +347,9 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 command = supervised_command(work, Path(lease), lock_stat)
                 if scope:
                     command = scoped_launcher.supervised(command, runner_uid=os.geteuid())
+                if observe_scoped_report:
+                    import supervised_failure as supervisor
+                    supervisor.require_invocation_launcher(command[0])
         if scope:
             scoped_storage.require_pinned_root(root, storage[0])
         work.mkdir(mode=0o700)  # Existing, failed and crashed operations are never adopted.
@@ -387,6 +401,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     code, observed_supervisor = supervisor.run_observed(
                         work, Path(lease), [lock_stat.st_dev, lock_stat.st_ino], command, **(
                             {"scoped_uid": os.geteuid()} if scope else {}))
+                elif observe_scoped_report:
+                    code, report_supervisor_witness = supervisor.run_scoped_report(work, Path(lease), lock_stat, command)
                 else:
                     code = run_supervised(work, command)
             except subprocess.TimeoutExpired:
@@ -425,6 +441,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             finally:
                 if main_thread:
                     signal.signal(signal.SIGTERM, previous)
+            if cancelled:
+                raise ForegroundCancelled("foreground rehearsal cancelled")
             try:
                 os.killpg(process.pid, 0)
             except ProcessLookupError:
@@ -452,8 +470,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     if _bounded_report_custody is not None:
                         recovery = scoped_storage.bounded_failure_provenance(
                             root, data, storage[0], _bounded_report_custody, lock)
-                    scoped_storage.publish_scoped_launch_failure(
-                        work, storage_policy["launcher_sha256"], evidence, recovery=recovery)
+                    publish_reaped_scoped_failure(
+                        scoped_storage, work, storage_policy["launcher_sha256"], evidence, recovery)
                 else:
                     new_json(work / "failure.json", evidence)
                 raise KnownForegroundFailure(evidence)
@@ -470,7 +488,21 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     supervisor=supervisor_proof, output_sha256=output_sha,
                     output_identity=[output_stat.st_dev, output_stat.st_ino])
                 if scope:
-                    scoped_storage.publish_scoped_launch_failure(work, storage_policy["launcher_sha256"], supervised_evidence)
+                    recovery = None
+                    check = None
+                    if _bounded_report_custody is not None:
+                        recovery = scoped_storage.bounded_failure_provenance(
+                            root, data, storage[0], _bounded_report_custody, lock)
+
+                        def check():
+                            if scoped_storage.bounded_failure_provenance(
+                                    root, data, storage[0], _bounded_report_custody, lock) != recovery:
+                                raise Refuse("supervised failure custody changed")
+                            supervisor.revalidate_qualified_failure(work, Path(lease), lock, supervisor_proof, code)
+
+                    scoped_storage.publish_scoped_launch_failure(
+                        work, storage_policy["launcher_sha256"], supervised_evidence,
+                        recovery=recovery, require_current=check)
                 else:
                     new_json(work / "supervised-failure.json", supervised_evidence)
                 raise KnownSupervisedFailure(supervised_evidence)
@@ -489,13 +521,23 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         mode = "supervised" if supervised else "foreground"
         finished_at = time.time()
         if scope:
+            report_mount = scoped_storage.report_mount_identity(root, storage[0]) if report_supervisor_witness is not None else None
             def require_report_custody():
                 scoped_storage.require_pinned_root(root, storage[0])
+                if report_mount is not None and report_mount != scoped_storage.report_mount_identity(root):
+                    raise Refuse("scoped supervisor report mount changed")
                 require_current_lease(lease, lock_stat, mode)
             require_report_custody()
             _, wrapper_stat = checked_file(wrapper, storage_policy["launcher_sha256"], 32 * 1024**2)
             if any((work / "tmp").iterdir()):
                 raise Refuse("scoped runner retained temporary files")
+            report_supervisor = {}
+            if report_supervisor_witness is not None:
+                supervisor.checked_retained_scoped_supervisor_witness(work, Path(lease), lock_stat, report_supervisor_witness)
+                report_supervisor = {
+                    "supervisor_witness": report_supervisor_witness,
+                    "mount_identity": report_mount,
+                }
             pending_report, pending_stat, pins = scoped_storage.prepare_report_handoff(
                 work, revision, identity, {
                     "mode": mode, "exit_code": code, "finished_at": finished_at,
@@ -505,6 +547,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     "output_identity": [output_stat.st_dev, output_stat.st_ino],
                     "launcher_sha256": storage_policy["launcher_sha256"],
                     "launcher_identity": [wrapper_stat.st_dev, wrapper_stat.st_ino],
+                    **report_supervisor,
                 }, require_report_custody)
             require_report_custody()
             if file_identity(wrapper.lstat()) != file_identity(wrapper_stat):
