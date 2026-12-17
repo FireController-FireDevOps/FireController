@@ -5,6 +5,7 @@ import hashlib
 import re
 from pathlib import Path
 from artifact_retention import Refuse
+from rehearsal_operation import validate_supervised_paths
 
 FIELDS = {'root', 'budget_lease', 'source_lease', 'source_lease_uid', 'source_owner_uid', 'lease'}
 INPUTS = {'source', 'source_sha256', 'runner', 'runner_sha256', 'revision', 'operation'}
@@ -64,6 +65,7 @@ def render(config, policy, package):
                           ('operation', r'[a-zA-Z0-9_-]{1,80}')):
         if not isinstance(args[name], str) or not re.fullmatch(pattern, args[name]):
             raise Refuse(f'invalid bounded rehearsal value: {name}')
+    validate_supervised_paths(Path(args['root']) / args['operation'], Path(args['lease']))
     if enabled:
         verify_failed_helpers(package)
         args.update(observe_supervised_failure=True,discard_failed_equivalent=True)

@@ -19,9 +19,9 @@ from artifact_retention import Refuse
 
 class RehearsalFixture:
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(dir=Path("/tmp").resolve())
         self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        self.base = Path(self.tmp.name).resolve()
         self.root = self.base / "operations"
         self.root.mkdir(mode=0o700)
         self.lease = self.base / "lease"
@@ -194,6 +194,26 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                 'MainPID':'0','ControlPID':'0','Result':'exit-code','ExecMainStatus':'7','ControlGroup':''}
         with self.lease.open() as lock, patch.object(supervisor,'properties',return_value=failed):
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            for record in ('supervisor-start.json', 'supervisor-observed.json'):
+                path = work / record
+                saved = path.with_suffix('.saved')
+                for defect in ('fifo', 'symlink', 'oversized'):
+                    with self.subTest(record=record, defect=defect):
+                        path.rename(saved)
+                        try:
+                            if defect == 'fifo':
+                                os.mkfifo(path)
+                            elif defect == 'symlink':
+                                path.symlink_to(saved)
+                            else:
+                                path.write_bytes(b'x' * (16 * 1024 + 1))
+                            with (patch.object(supervisor, 'properties') as lookup,
+                                  self.assertRaises(Refuse)):
+                                supervisor.qualify_failure(work,self.lease,lock,observed,code)
+                            lookup.assert_not_called()
+                        finally:
+                            path.unlink()
+                            saved.rename(path)
             with self.assertRaisesRegex(Refuse,'outcome unresolved'):
                 supervisor.qualify_failure(work,self.lease,lock,observed,code)
             failed['InvocationID']=invocation

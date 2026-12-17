@@ -107,6 +107,7 @@ class InspectorTests(unittest.TestCase):
                                    ({"sha256": 123}, "valid SHA-256 enrollment digest")):
             with self.subTest(fields=fields):
                 receipt_path.unlink(missing_ok=True)
+                operation.receipt_witness_path(receipt_path).unlink(missing_ok=True)
                 enrollment({})
                 receipt = operation.execute(self.root, self.lease, [sys.executable, "-c", "pass"], manifest)
                 # Keep real receipt, custody and validator checks; ambient hosts

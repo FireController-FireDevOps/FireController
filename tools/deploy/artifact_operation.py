@@ -11,9 +11,9 @@ import subprocess
 import time
 
 from artifact_retention import (
-    MAX_MANIFEST_BYTES, Refuse, artifact_identity, bounded_json, bounded_regular_file,
+    MAX_MANIFEST_BYTES, MAX_TERMINAL_RECEIPT_BYTES, Refuse, artifact_identity, bounded_json, bounded_regular_file,
     canonical_relative, lease_environment, open_lease, publish_new_json, regular, validate_lease,
-    validated_entries,
+    receipt_witness, receipt_witness_path, validated_entries,
 )
 
 
@@ -79,7 +79,12 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             if "/" in relative:
                 raise Refuse("receipt must be a new top-level file")
             receipt_path = root / relative
-            if receipt_path.exists() or receipt_path.is_symlink():
+            witness_path = receipt_witness_path(receipt_path)
+            if any(entry[key] in (receipt_path.name, witness_path.name)
+                   for entry in entries for key in ("path", "recovery_path")):
+                raise Refuse("receipt metadata overlaps enrollment")
+            if (receipt_path.exists() or receipt_path.is_symlink()
+                    or witness_path.exists() or witness_path.is_symlink()):
                 raise Refuse("terminal receipt already exists")
         env = dict(os.environ, **lease_environment(lock, exclusive=not consumer))
         process = subprocess.Popen(command, cwd=root, start_new_session=True,
@@ -111,6 +116,13 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
                   "lock_identity": [lock_stat.st_dev, lock_stat.st_ino],
                   "identity_version": 1, "artifact_identities": identities}
         publish_new_json(receipt_path, result)
+        # No witness may be created unless the preceding publication returned
+        # successfully. A leftover receipt alone is inspectable, not authority.
+        receipt_data, receipt_stat = bounded_regular_file(
+            receipt_path, MAX_TERMINAL_RECEIPT_BYTES, private_mask=0o022)
+        if bounded_json(receipt_data) != result:
+            raise Refuse("terminal receipt changed before publication witness")
+        publish_new_json(witness_path, receipt_witness(receipt_data, receipt_stat))
         return result
 
 

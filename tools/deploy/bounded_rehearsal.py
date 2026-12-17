@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Bound schema-rehearsal disk output; never silently discard migrated state."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import argparse
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
 
 import rehearsal_operation as operation
@@ -20,14 +21,36 @@ SUCCESS_RECEIPT = 'equivalent-output-disposal.json'
 
 
 
-def admit(root, *, reserve_new=False, _recover=None):
-    """Small receipts may remain; one unresolved workspace blocks another copy."""
+def root_identity(root):
     root = Path(root)
     if not root.is_absolute() or root.resolve() != root:
         raise Refuse('canonical bounded rehearsal root required')
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise Refuse('private bounded rehearsal root required')
+    return info
+
+
+@contextmanager
+def workspace_custody(root):
+    """Serialize all bounded producers using this private directory inode."""
+    before = root_identity(root)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode)
+                != (before.st_dev, before.st_ino, before.st_uid, before.st_mode)):
+            raise Refuse('bounded rehearsal root changed during open')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def admit(root, *, reserve_new=False):
+    """Small receipts may remain; one unresolved workspace blocks another copy."""
+    root = Path(root)
+    root_identity(root)
     with os.scandir(root) as children:
         for index, child in enumerate(children):
             if index >= MAX_RECEIPTS - int(reserve_new):
@@ -45,30 +68,20 @@ def admit(root, *, reserve_new=False, _recover=None):
                 continue
             receipt = work / SUCCESS_RECEIPT
             intent = work / SUCCESS_INTENT
-            if intent.exists() or intent.is_symlink():
-                if receipt.exists():
-                    record = failed_equivalent.read_record(intent)
-                    body = failed_equivalent.read_record(receipt)
-                    if body != success_receipt(record) or body['operation'] != child.name:
-                        raise Refuse('unproven rehearsal disposition')
-                    success_inventory(work, supervised=record['supervised'], removed=True,
-                                      receipt_present=True, intent_present=True)
-                    if success_records(work) != record.get('records'):
-                        raise Refuse('retained rehearsal proof changed')
-                    operation.sync_directory(work)
-                    continue
-                if _recover is None:
-                    raise Refuse('interrupted successful disposition needs original custody')
-                _recover(work, failed_equivalent.read_record(intent))
-                continue
-            if not receipt.exists() or (work / 'data' / 'firecontroller.sqlite').exists():
+            if not intent.exists() and not intent.is_symlink():
+                if receipt.exists() or receipt.is_symlink():
+                    raise Refuse('missing intent for successful disposition receipt')
                 raise Refuse('prior rehearsal output requires explicit disposition before another copy')
+            if not receipt.exists() and not receipt.is_symlink():
+                raise Refuse('interrupted successful disposition needs explicit recovery under original custody')
+            record = failed_equivalent.read_record(intent)
             body = failed_equivalent.read_record(receipt)
-            supervised = body.get('supervised', False)
-            if (body.get('state') != 'verified_equivalent_output_removed'
-                    or body.get('operation') != child.name or type(supervised) is not bool):
+            if body != success_receipt(record) or body['operation'] != child.name:
                 raise Refuse('unproven rehearsal disposition')
-            success_inventory(work, supervised=supervised, removed=True, receipt_present=True)
+            success_inventory(work, supervised=record['supervised'], removed=True,
+                              receipt_present=True, intent_present=True)
+            if success_records(work) != record.get('records'):
+                raise Refuse('retained rehearsal proof changed')
             operation.sync_directory(work)
     return root
 
@@ -209,36 +222,65 @@ def settle_success(work, intent, args, held):
     operation.new_json(work / SUCCESS_RECEIPT, receipt)
 
 
+@contextmanager
+def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease):
+    budget = Path(budget_lease)
+    if budget == Path(lease) or budget == root or root in budget.parents:
+        raise Refuse('separate external budget lease required')
+    source_lock = Path(source_lease)
+    if source_lock in (budget, Path(lease), root) or root in source_lock.parents:
+        raise Refuse('separate external source lease required')
+    with workspace_custody(root), ExitStack() as locks:
+        custody = locks.enter_context(open_lease(budget))
+        fcntl.flock(custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        source_custody = locks.enter_context(open_source_lease(source_lock, os.geteuid() if source_lease_uid is None else source_lease_uid))
+        fcntl.flock(source_custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        consumer = locks.enter_context(open_lease(lease))
+        fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield [(budget, custody), (source_lock, source_custody), (lease, consumer)]
+
+
+def recover_successful_disposition(*, root, budget_lease, source_lease, lease, operation_name,
+                                   source_lease_uid=None, source_owner_uid=None,
+                                   max_database_bytes=1024**3):
+    """Explicitly finish an already-authorized duplicate removal for one named operation."""
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', operation_name):
+        raise Refuse('invalid recovery operation identity')
+    root = Path(root)
+    with bounded_custody(root, budget_lease=budget_lease, source_lease=source_lease,
+                         source_lease_uid=source_lease_uid, lease=lease) as held:
+        work = root / operation_name
+        info = work.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise Refuse('private recovery workspace required')
+        receipt = work / SUCCESS_RECEIPT
+        if receipt.exists() or receipt.is_symlink():
+            raise Refuse('successful disposition receipt already exists')
+        intent = failed_equivalent.read_record(work / SUCCESS_INTENT)
+        settle_success(work, intent, {'source_owner_uid': source_owner_uid,
+                                      'max_database_bytes': max_database_bytes}, held)
+        return success_receipt(intent)
+
+
 def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed_equivalent=False, **args):
     if type(discard_failed_equivalent) is not bool:
         raise Refuse("explicit failure disposal mode required")
     if args.get('discard_passed_output'):
         raise Refuse('bounded producer forbids unverified automatic disposal')
     root = Path(args['root'])
-    budget = Path(budget_lease)
-    if budget == Path(args['lease']) or budget == root or root in budget.parents:
-        raise Refuse('separate external budget lease required')
-    source_lock = Path(source_lease)
-    if source_lock in (budget, Path(args['lease']), root) or root in source_lock.parents:
-        raise Refuse('separate external source lease required')
-    with ExitStack() as locks:
-        custody = locks.enter_context(open_lease(budget))
-        fcntl.flock(custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        source_custody = locks.enter_context(open_source_lease(source_lock, os.geteuid() if source_lease_uid is None else source_lease_uid))
-        fcntl.flock(source_custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        consumer = locks.enter_context(open_lease(args['lease']))
-        fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        held = [(budget, custody), (source_lock, source_custody), (args['lease'], consumer)]
-        admit(root, reserve_new=True, _recover=lambda work, intent: settle_success(work, intent, args, held))
+    with bounded_custody(root, budget_lease=budget_lease, source_lease=source_lease,
+                         source_lease_uid=source_lease_uid, lease=args['lease']) as held:
+        consumer = held[-1][1]
+        admit(root, reserve_new=True)
         try:
             result = operation.execute(**args, _consumer=consumer)
         except operation.KnownForegroundFailure as failure:
             if discard_failed_equivalent:
-                failed_equivalent.dispose(args, failure, [(budget,custody),(source_lock,source_custody)], _consumer=consumer)
+                failed_equivalent.dispose(args, failure, held[:-1], _consumer=consumer)
             raise  # Removing a redundant copy never turns a failed rehearsal into success.
         except operation.KnownSupervisedFailure as failure:
             if discard_failed_equivalent:
-                supervised_equivalent.dispose(args,failure,[(budget,custody),(source_lock,source_custody)], _consumer=consumer)
+                supervised_equivalent.dispose(args,failure,held[:-1], _consumer=consumer)
             raise
         work = root / args['operation']
         source, _ = operation.checked_file(args['source'], args['source_sha256'], args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))
@@ -288,12 +330,30 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ('budget-lease','source-lease','root','lease','source','source-sha256','runner','runner-sha256','revision','operation'):
+    for name in ('budget-lease','source-lease','root','lease','operation'):
         p.add_argument('--'+name, required=True)
+    launch_inputs = ('source', 'source-sha256', 'runner', 'runner-sha256', 'revision')
+    for name in launch_inputs:
+        p.add_argument('--'+name)
     p.add_argument('--source-owner-uid', type=int)
     p.add_argument('--source-lease-uid', type=int)
     p.add_argument('--supervised', action='store_true')
-    print(json.dumps(execute(**vars(p.parse_args())), sort_keys=True))
+    p.add_argument('--settle-success', action='store_true', help='finish only the named prior successful disposition')
+    options = vars(p.parse_args())
+    launch_keys = [name.replace('-', '_') for name in launch_inputs]
+    if options.pop('settle_success'):
+        if options.pop('supervised') or any(options[key] is not None for key in launch_keys):
+            p.error('--settle-success uses the original intent, not new runner inputs')
+        for key in launch_keys:
+            del options[key]
+        options['operation_name'] = options.pop('operation')
+        result = recover_successful_disposition(**options)
+    else:
+        for flag, key in zip(launch_inputs, launch_keys):
+            if options[key] is None:
+                p.error(f'--{flag} is required when starting a rehearsal')
+        result = execute(**options)
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == '__main__':

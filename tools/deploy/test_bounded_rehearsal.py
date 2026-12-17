@@ -172,10 +172,56 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             result=execute(**args)
             (self.root/'first/data/firecontroller.sqlite').write_bytes(b'x'*(limit+1))
             return result
-        with patch.object(bounded.operation,'execute',side_effect=completed):
+        sha256 = bounded.operation.hashlib.sha256
+        class RejectOversizedOutputHash:
+            def __init__(self):
+                self.digest = sha256()
+
+            def update(self, data):
+                if data.startswith(b'x' * 1024):
+                    raise AssertionError('oversized output reached hashing')
+                self.digest.update(data)
+
+            def __getattr__(self, name):
+                return getattr(self.digest, name)
+
+        with (patch.object(bounded.operation,'execute',side_effect=completed),
+              patch.object(bounded.operation.hashlib,'sha256',
+                           side_effect=lambda *a, **kw: sha256(*a, **kw) if a or kw
+                           else RejectOversizedOutputHash())):
             with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
                 self.bounded(max_database_bytes=limit)
         self.assertFalse((self.root/'first/equivalent-output-disposal.json').exists())
+
+    def test_same_workspace_serializes_distinct_lease_sets_through_disposition(self):
+        self.set_runner(self.code.replace(" db.execute('PRAGMA user_version=7')", ' pass'))
+        alternative = [self.base / name for name in ('other-budget', 'other-source', 'other-consumer')]
+        for lease in alternative:
+            lease.touch(mode=0o600)
+        competing = dict(self.args, budget_lease=alternative[0], source_lease=alternative[1],
+                         lease=alternative[2], operation='second')
+        actual_admit = bounded.admit
+        settle = bounded.settle_success
+
+        def check_root_lock():
+            with self.assertRaises(BlockingIOError):
+                bounded.execute(**competing)
+            self.assertFalse((self.root / 'second').exists())
+
+        def admit(root, **kwargs):
+            check_root_lock()
+            return actual_admit(root, **kwargs)
+
+        def finish(*args, **kwargs):
+            check_root_lock()
+            return settle(*args, **kwargs)
+
+        with (patch.object(bounded, 'admit', side_effect=admit) as admission,
+              patch.object(bounded, 'settle_success', side_effect=finish) as disposition):
+            self.assertEqual(self.bounded()['retention'], 'verified_equivalent_output_removed')
+        admission.assert_called_once()
+        disposition.assert_called_once()
+        self.assertEqual(bounded.execute(**competing)['retention'], 'verified_equivalent_output_removed')
 
     def test_busy_locks_do_not_allocate(self):
         for path in (self.budget, self.source_lock, self.lease):
