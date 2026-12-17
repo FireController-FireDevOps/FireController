@@ -55,7 +55,10 @@ func standingZeroClaim(line string) bool {
 	return line == "No actionable comments were generated in the recent review. 🎉" || line == "No actionable comments were generated in the recent review."
 }
 
+var standingRootRiskLabel = regexp.MustCompile("^\\*\\*Merge Risk:\\*\\* \\*\\*(?:🔵 Low|⚪ Minimal|🟡 Moderate)\\*\\* · up to `([a-f0-9]{5})`$")
+
 type standingRiskParser struct {
+	root             bool
 	phase            int
 	prefix, coverage string
 	complete         bool
@@ -63,7 +66,14 @@ type standingRiskParser struct {
 	assessedOnly     bool
 }
 
-// line recognizes only the observed root Merge Risk details/dl/dd envelope.
+func (p *standingRiskParser) owner() string {
+	if p.root {
+		return ""
+	}
+	return "details/dl/dd"
+}
+
+// line tracks the details envelope and the root Markdown variant.
 // Returning handled skips tokenizing an authorized protocol comment, while
 // arbitrary comments, nested markup and code retain the scanner's visibility.
 func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool) {
@@ -73,7 +83,7 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 	ancestry := strings.Join(stack, "/")
 	if strings.HasPrefix(line, "<!-- final_review_risk_coverage:") {
 		proof := standingCoverage.FindStringSubmatch(line)
-		if p.phase != 5 || ancestry != "details/dl/dd" || proof == nil || !strings.HasPrefix(proof[1], p.prefix) || proof[1] != proof[2] || (proof[3] != "") != p.assessedOnly {
+		if p.phase != 5 || ancestry != p.owner() || proof == nil || !strings.HasPrefix(proof[1], p.prefix) || proof[1] != proof[2] || (proof[3] != "") != p.assessedOnly {
 			return false, false
 		}
 		p.coverage, p.phase = line, 6
@@ -87,8 +97,12 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 		return true, true
 	}
 	if line == "<!-- final_review_risk_end -->" {
-		if p.phase != 6 || ancestry != "details/dl/dd" {
+		if p.phase != 6 || ancestry != p.owner() {
 			return false, false
+		}
+		if p.root {
+			p.root, p.complete, p.phase = false, true, 0
+			return true, true
 		}
 		p.phase = 7
 		return true, true
@@ -123,7 +137,7 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 		}
 		p.phase = 0
 	case 5, 6:
-		if ancestry == "" {
+		if p.root != (ancestry == "") {
 			return false, false
 		}
 	case 7:
@@ -142,7 +156,7 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 		}
 		p.phase, p.complete = 0, true
 	}
-	if ancestry == "" && line == "<details>" {
+	if !p.root && ancestry == "" && line == "<details>" {
 		p.phase, p.prefix, p.bodyBreak, p.assessedOnly = 1, "", false, false
 	}
 	return false, true
@@ -302,8 +316,9 @@ func standingSections(body string, historical *standingHistoricalParser) (recent
 	inStatus, statusSeen, statusClaim := false, false, false
 	starts, ends := 0, 0
 	risk := standingRiskParser{}
-	for index, raw := range strings.Split(body, "\n") {
-		line := strings.TrimSuffix(raw, "\r")
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	for index := 0; index < len(lines); index++ {
+		line := lines[index]
 		trimmed := strings.TrimLeft(line, " ")
 		indent := len(line) - len(trimmed)
 		// A separately published status is proof only at its exact visible root
@@ -354,8 +369,23 @@ func standingSections(body string, historical *standingHistoricalParser) (recent
 		}
 		if !comment && len(stack) == 0 {
 			switch {
+			case line == "<!-- final_review_risk_start -->":
+				// The root format puts its label in a three-line comment.
+				// Require the coverage record immediately after that label.
+				if inRecent || risk.complete || risk.phase != 0 || index+4 >= len(lines) ||
+					lines[index+1] != "<!-- final_review_risk_label" || lines[index+3] != "-->" ||
+					!standingCoverage.MatchString(lines[index+4]) {
+					return nil, "", false, false
+				}
+				label := standingRootRiskLabel.FindStringSubmatch(lines[index+2])
+				if label == nil {
+					return nil, "", false, false
+				}
+				risk = standingRiskParser{root: true, phase: 5, prefix: label[1]}
+				index += 3
+				continue
 			case line == standingStatusStart:
-				if inRecent || statusSeen {
+				if risk.root || inRecent || statusSeen {
 					return nil, "", false, false
 				}
 				inStatus, statusSeen = true, true
@@ -364,7 +394,7 @@ func standingSections(body string, historical *standingHistoricalParser) (recent
 				return nil, "", false, false
 			case line == standingRecentStart:
 				starts++
-				if inRecent || starts != 1 {
+				if risk.root || inRecent || starts != 1 {
 					return nil, "", false, false
 				}
 				inRecent = true

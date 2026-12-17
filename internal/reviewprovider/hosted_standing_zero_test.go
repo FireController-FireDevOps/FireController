@@ -1117,3 +1117,28 @@ func TestHostedStandingZeroWithoutCommandReplyNeedsSettledSummary(t *testing.T) 
 		})
 	}
 }
+
+func TestHostedStandingRootRiskCoverage(t *testing.T) {
+	head := strings.Repeat("c", 40)
+	legacy := standingTestBody(head, strings.Repeat("b", 40))
+	before, _, _ := strings.Cut(legacy, "<details>\n<summary><strong>Merge Risk:")
+	root := "<!-- final_review_risk_start -->\n<!-- final_review_risk_label\n**Merge Risk:** **⚪ Minimal** · up to `ccccc`\n-->\n" +
+		`<!-- final_review_risk_coverage:{"sourceCommitId":"` + head + `","coveredCommitId":"` + head + `","kind":"reviewed"} -->` +
+		"\nAssessment text.\n<!-- final_review_risk_end -->"
+	if got, ok := parseStandingZero(before + root); !ok || got.HeadSHA != head || got.ProviderRunID != standingTestRun {
+		t.Fatal("missing root coverage")
+	}
+	for name, body := range map[string]string{
+		"wrong label":          before + strings.Replace(root, "ccccc", "ddddd", 1),
+		"wrong covered commit": before + strings.Replace(root, "coveredCommitId\":\"c", "coveredCommitId\":\"d", 1),
+		"nested":               before + "<details>\n" + root + "\n</details>",
+		"example":              before + "```\n" + root + "\n```",
+		"duplicate":            legacy + "\n" + root,
+		"missing end":          before + strings.Replace(root, "<!-- final_review_risk_end -->", "", 1),
+		"unknown label":        before + strings.Replace(root, "Minimal", "Unknown", 1),
+	} {
+		if _, ok := parseStandingZero(body); ok {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
