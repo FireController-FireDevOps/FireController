@@ -66,3 +66,5 @@
 .health-resolve { margin: .75rem 0; max-width: 34rem; }
 
 .review-queue-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}.review-queue>li:focus{outline:2px solid var(--fc-accent_background,#a51f27);outline-offset:-2px;scroll-margin-top:16px}
+
+.job-worker-filter{min-width:0;overflow-wrap:anywhere;font-size:.77rem}

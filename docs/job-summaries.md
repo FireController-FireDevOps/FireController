@@ -23,7 +23,7 @@ fc jobs summary JOB_ID
 fc jobs summary-set JOB_ID --expect-revision JOB_REVISION --expect-summary-revision SUMMARY_REVISION --title 'Shareable title' --body-file /private/summary.md --key RETAINED_KEY
 ```
 
-`--body` is the alternative to `--body-file`; supply exactly one. These calls neither publish content nor perform provider work. Keep the exact request and key for uncertain recovery, as with other guarded mutations.
+`--body` is the alternative to `--body-file`; supply exactly one. Body files follow the [note input rules](notes.md#agent-interfaces), including owner-only permissions on POSIX (for example, mode `0600`). These calls neither publish content nor perform provider work. Keep the exact request and key for uncertain recovery, as with other guarded mutations.
 
 ## Publication and derived facts
 

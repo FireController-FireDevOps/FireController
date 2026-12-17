@@ -437,6 +437,10 @@ func parseInvocation(args []string) (invocation, bool) {
 	remaining := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		argument := args[i]
+		if argument == "--" {
+			remaining = append(remaining, args[i:]...)
+			break
+		}
 		flag, value, assigned := strings.Cut(argument, "=")
 		if flag != "--profile" && flag != "--profiles-file" {
 			remaining = append(remaining, argument)
