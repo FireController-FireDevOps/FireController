@@ -71,7 +71,12 @@ export class ReviewArchive<T> {
       const identifiers = new Set(this.state.items.map(this.identity));
       if (
         metadata.some((key) => page[key] !== first[key]) ||
-        page.items.some((item) => identifiers.has(this.identity(item))) ||
+        page.items.some((item) => {
+          const id = this.identity(item);
+          if (identifiers.has(id)) return true;
+          identifiers.add(id);
+          return false;
+        }) ||
         (page.has_more && (!page.cursor || this.seenCursors.has(page.cursor)))
       )
         throw new ApiError('invalid_response', 'The retained review archive returned an inconsistent continuation.');

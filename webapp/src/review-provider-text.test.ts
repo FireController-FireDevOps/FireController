@@ -317,3 +317,28 @@ it('preserves the raw source when a maximum-sized finding has unmatched brackets
   const text = '<'.repeat(16_384);
   expect(reviewProviderText(text, 'Title').full).toBe(text);
 });
+
+it('preserves escaped Markdown markup and still removes unescaped provider decoration', () => {
+  const literal = String.raw`Literal \<img src="example"> and \<!-- a comment -->.`;
+  const technical = String.raw`\<details>\<summary>Suggested fix\</summary> literal \</details>`;
+  const source = [
+    literal,
+    technical,
+    '<picture><img src="provider"></picture>',
+    '<!-- internal -->',
+    '<details><summary>Suggested fix</summary>Private technical example.</details>',
+    String.raw`Even \\<img src="remove-even"> stays cleaned.`,
+  ].join('\n\n');
+  const result = reviewProviderText(source, 'Unrelated title');
+  for (const text of [result.full, result.rationale]) {
+    expect(text).toContain(literal);
+    expect(text).toContain(technical);
+    expect(text).not.toContain('remove-even');
+    expect(text).not.toContain('src="provider"');
+    expect(text).not.toContain('internal');
+  }
+  expect(result.full).toContain('Private technical example.');
+  expect(result.rationale).not.toContain('Private technical example.');
+  expect(reviewProviderText(String.raw`Literal \<img src="example">`, 'Literal').full)
+    .toBe(String.raw`Literal \<img src="example">`);
+});

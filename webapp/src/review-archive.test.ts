@@ -51,6 +51,21 @@ describe('explicit bounded review archive continuation', () => {
     expect(archive.snapshot().items.at(-1)?.id).toBe('item_136');
   });
 
+  it('rejects repeated identities within a page without advancing its retry cursor', async () => {
+    const malformed = page(20, 2);
+    malformed.items[1] = { ...malformed.items[0] };
+    const read = vi.fn(async (_cursor: string) => page(20, 2)).mockResolvedValueOnce(malformed);
+    const archive = new ReviewArchive(read, identity);
+    archive.reset(page(0));
+    await archive.more();
+    expect(archive.snapshot().items).toHaveLength(20);
+    expect(archive.snapshot().error).toMatchObject({ code: 'invalid_response' });
+    await archive.more();
+    expect(read.mock.calls.map((call) => call[0])).toEqual(['after_20', 'after_20']);
+    expect(archive.snapshot().items).toHaveLength(22);
+    expect(archive.snapshot().error).toBeUndefined();
+  });
+
   it('keeps producer-qualified identity when two original producers use the same local attempt identifier', async () => {
     const second = page(20, 1, 21);
     second.items = [{ source: 'producer_b', id: 'shared' }];
