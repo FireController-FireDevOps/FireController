@@ -167,6 +167,8 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
             pending.write((ready.nonce + "\n").encode("ascii"))
             pending.flush()
             os.fsync(pending.fileno())
+            if time.monotonic() >= deadline:
+                raise ScopeRefused("fixture observation expired before trace arming")
             os.link(pending.name, output / "trace-armed", follow_symlinks=False)
 
         def pin(fd):

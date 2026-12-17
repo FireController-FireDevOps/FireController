@@ -186,7 +186,10 @@ def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
             continue
         dev, ino = pin_descriptor(fd)
         check_identity()
+        observed_ns = time.monotonic_ns()
+        if observed_ns >= deadline * 1_000_000_000:
+            raise ScopeRefused(f"fixture syscall observation budget exhausted ({progress()})")
         return WriteObservation(
-            tid, birth, time.monotonic_ns(), dev, ino, _WRITES[syscall], -1, -first
+            tid, birth, observed_ns, dev, ino, _WRITES[syscall], -1, -first
         )
     raise ScopeRefused(f"fixture syscall observation budget exhausted ({progress()})")

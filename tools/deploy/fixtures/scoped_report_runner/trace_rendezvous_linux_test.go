@@ -62,7 +62,9 @@ func TestSyntheticTraceRendezvousNeverReplacesPriorReady(t *testing.T) {
 	if err := os.WriteFile(ready, []byte("previous"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForFixtureTrace(context.Background(), dir); !errors.Is(err, os.ErrExist) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := waitForFixtureTrace(ctx, dir); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("expected collision refusal, got %v", err)
 	}
 	data, err := os.ReadFile(ready)

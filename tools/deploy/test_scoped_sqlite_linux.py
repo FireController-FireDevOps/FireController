@@ -2,6 +2,7 @@ import errno
 import signal
 import time
 import unittest
+from unittest.mock import patch
 
 from scoped_sqlite_linux import ScopeRefused, observe_capacity_stop
 
@@ -39,6 +40,29 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         with self.assertRaisesRegex(ScopeRefused, "unpaired"):
             observe_capacity_stop(FakeOS(("exit", -errno.ENOSPC, 1)), **opts)
 
+
+    def test_deadline_covers_final_descriptor_and_identity_validation(self):
+        clock_ns = 3_999_999_999
+
+        def pin(_fd):
+            return 3, 4
+
+        checks = 0
+        def check_identity():
+            nonlocal checks, clock_ns
+            checks += 1
+            if checks == 5:
+                clock_ns = 4_000_000_000
+
+        fake = FakeOS(("entry", 18, 9), ("exit", -errno.ENOSPC, 1))
+        with (patch("scoped_sqlite_linux.time.monotonic", side_effect=lambda: clock_ns / 1e9),
+              patch("scoped_sqlite_linux.time.monotonic_ns", side_effect=lambda: clock_ns)):
+            with self.assertRaisesRegex(ScopeRefused, "observation budget exhausted"):
+                observe_capacity_stop(
+                    fake, tid=42, birth=7, check_identity=check_identity,
+                    pin_descriptor=pin, deadline=4,
+                )
+        self.assertEqual(checks, 5)
 
     def test_preemption_delivery_is_preserved_without_using_it_as_evidence(self):
         syscall_stop = (signal.SIGTRAP | 0x80, 0)

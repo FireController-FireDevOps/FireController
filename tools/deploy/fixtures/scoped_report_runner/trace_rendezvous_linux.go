@@ -73,6 +73,12 @@ func waitForFixtureTrace(ctx context.Context, dir string) error {
 			if err != nil || string(value) != ready.Nonce+"\n" {
 				return errors.New("synthetic trace nonce differs")
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+				return context.DeadlineExceeded
+			}
 			return nil
 		}
 	}
