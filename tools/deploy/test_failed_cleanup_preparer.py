@@ -1,4 +1,6 @@
 import json
+import subprocess
+from textwrap import dedent
 from pathlib import Path
 import tempfile
 import sys
@@ -34,6 +36,40 @@ class PreparerCleanupTests(unittest.TestCase):
             options = self.execute_generated(prepare.render(c,p,root))
             self.assertFalse(options.get("observe_supervised_failure", False))
             self.assertIs(options.get("discard_failed_equivalent", False), False)
+
+    def test_disabled_cleanup_imports_only_the_complete_hashed_helper_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            config, policy, hashes = self.fixture(root)
+            expected = prepare.SCOPED_HELPERS | prepare.FAILED_HELPERS
+            self.assertEqual(set(hashes), expected)
+            probe = dedent("""
+                import ast, importlib, json, sys
+                from pathlib import Path
+                root = Path(sys.argv[1])
+                tree = ast.parse(sys.stdin.read(), filename="generated_rehearsal.py")
+                # Execute the generated import prefix, not the final rehearsal invocation.
+                assert isinstance(tree.body[-1], ast.Expr)
+                assert isinstance(tree.body[-1].value, ast.Call)
+                assert isinstance(tree.body[-1].value.func, ast.Name)
+                assert tree.body[-1].value.func.id == "print"
+                tree.body.pop()
+                namespace = {}
+                exec(compile(tree, "generated_rehearsal.py", "exec"), namespace)
+                assert namespace["execute"] is sys.modules["bounded_rehearsal"].execute
+                for filename in json.loads(sys.argv[2]):
+                    module = importlib.import_module(Path(filename).stem)
+                    assert Path(module.__file__).resolve() == root / filename
+            """)
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", probe, str(root), json.dumps(sorted(expected))],
+                input=prepare.render(config, policy, root), text=True, cwd=root,
+                capture_output=True, timeout=10, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (root / "supervised_failure.py").unlink()
+            with self.assertRaisesRegex(Refuse, "unsafe failed-cleanup helper"):
+                prepare.render(config, policy, root)
 
     def test_explicit_true_with_complete_hashed_package_enables_both(self):
         with tempfile.TemporaryDirectory() as tmp:

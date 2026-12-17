@@ -58,13 +58,16 @@ class LinuxFixtureTraceOS:
     def interrupt(self):
         self._ptrace(_PTRACE_INTERRUPT)
 
-    def resume(self):
-        self._ptrace(_PTRACE_SYSCALL)
+    def resume(self, deliver=0):
+        self._ptrace(_PTRACE_SYSCALL, data=deliver)
 
     def detach(self):
         self._ptrace(_PTRACE_DETACH)
 
     def wait(self, deadline):
+        return self.wait_stop(deadline)[0]
+
+    def wait_stop(self, deadline):
         while time.monotonic() < deadline:
             try:
                 tid, status = os.waitpid(self.tid, os.WNOHANG | _WAIT_ALL_THREADS)
@@ -73,7 +76,7 @@ class LinuxFixtureTraceOS:
             if tid:
                 if not os.WIFSTOPPED(status):
                     raise ScopeRefused("fixture task exited during observation")
-                return os.WSTOPSIG(status)
+                return os.WSTOPSIG(status), status >> 16
             time.sleep(0.001)
         raise ScopeRefused("fixture syscall observation deadline expired")
 
@@ -102,13 +105,24 @@ def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
     entered before the observation window; its lone exit cannot prove anything.
     """
     pending = None
+    deliver = 0
     for _ in range(max_stops):
         check_identity()
         if time.monotonic() >= deadline:
             raise ScopeRefused("fixture syscall observation deadline expired")
-        ops.resume()
-        if ops.wait(deadline) != signal.SIGTRAP | 0x80:
-            raise ScopeRefused("unexpected signal during fixture observation")
+        ops.resume(deliver)
+        deliver = 0
+        stopsig, event = ops.wait_stop(deadline)
+        if event == 0 and stopsig == signal.SIGURG and pending is None:
+            # Go uses SIGURG for asynchronous preemption. This non-stopping
+            # signal with no ptrace event is a delivery stop, not a syscall.
+            # Re-deliver it unchanged on the next checked, bounded resume.
+            deliver = stopsig
+            continue
+        if event != 0 or stopsig != (signal.SIGTRAP | 0x80):
+            raise ScopeRefused(
+                f"unexpected signal during fixture observation (signal={stopsig}, event={event})"
+            )
         check_identity()
         stage, first, second = ops.info()
         if stage == "entry":

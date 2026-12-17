@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 
 import rehearsal_operation as operation
 import failed_equivalent
@@ -240,6 +241,95 @@ def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease
         yield [(budget, custody), (source_lock, source_custody), (lease, consumer)]
 
 
+def report_custody(root, held):
+    return {
+        'root_identity': failed_equivalent.identity(root),
+        'leases': [[str(path), *failed_equivalent.identity(path)] for path, _ in held],
+    }
+
+
+def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_name,
+                          source_lease_uid=None, source_owner_uid=None, max_database_bytes=1024**3):
+    """Finish only a bounded foreground report already qualified by its original owner."""
+    from rehearsal_storage_contract import finish_report_handoff, resume_report_handoff
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', operation_name):
+        raise Refuse('invalid recovery operation identity')
+    root = Path(root)
+    with bounded_custody(root, budget_lease=budget_lease, source_lease=source_lease,
+                         source_lease_uid=source_lease_uid, lease=lease, readonly_consumer=True) as held:
+        work = root / operation_name
+        info = work.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or work.is_mount():
+            raise Refuse('private recovery workspace required')
+        pending = work / 'report-handoff-intent.json'
+        pending_info = pending.lstat()
+        intent = failed_equivalent.read_record(pending)
+        started = failed_equivalent.read_record(work / 'started.json')
+        result, report = intent.get('result'), intent.get('report')
+        if (intent.get('state') != 'scoped_report_handoff_pending'
+                or intent.get('operation') != started or set(started) != failed_equivalent.START_FIELDS
+                or started['root'] != str(root) or started['operation'] != operation_name
+                or intent.get('revision') != started['source_revision']
+                or not isinstance(result, dict) or not isinstance(report, dict)
+                or result.get('mode') != 'foreground' or result.get('exit_code') != 0
+                or type(result.get('finished_at')) not in (int, float)
+                or not 0 < result['finished_at'] <= time.time()
+                or set(report) != {'work_identity', 'output_identity', 'report_identity', 'report_hashes'}):
+            raise Refuse('no exact qualified foreground report intent')
+        data = work / 'data'
+        source = Path(started['source_path'])
+        runner = Path(started['runner_path'])
+        if any(path == root or root in path.parents for path in (source, runner)):
+            raise Refuse('report inputs are not independent of workspace')
+        expected = result.get('bounded_custody')
+        if not isinstance(expected, dict):
+            raise Refuse('report intent predates bounded recovery custody')
+        def current():
+            if report_custody(root, held) != expected or started['lease_identity'] != expected['leases'][-1][1:]:
+                raise Refuse('report custody changed')
+            for path, lock in held:
+                opened = os.fstat(lock.fileno())
+                if failed_equivalent.identity(path) != [opened.st_dev, opened.st_ino]:
+                    raise Refuse('report lease descriptor changed')
+            if (operation.file_identity(pending.lstat()) != operation.file_identity(pending_info)
+                    or failed_equivalent.read_record(pending) != intent
+                    or failed_equivalent.read_record(work / 'started.json') != started
+                    or work.resolve() != work or work.is_mount() or failed_equivalent.identity(work) != report['work_identity']
+                    or data.resolve() != data or data.is_mount() or failed_equivalent.identity(data) != result.get('data_identity')):
+                raise Refuse('report workspace custody changed')
+        current()
+        _, source_info = operation.checked_file(source, started['source_sha256'], max_database_bytes, source_owner_uid)
+        operation.checked_file(runner, started['runner_sha256'], 128*1024**2)
+        if any(Path(str(source)+suffix).exists() for suffix in ('-wal', '-shm', '-journal')):
+            raise Refuse('report source has SQLite sidecar')
+        if {entry.name for entry in data.iterdir()} != {'firecontroller.sqlite'}:
+            raise Refuse('unexpected report database inventory')
+        out_sha, out_info = operation.checked_digest(data / 'firecontroller.sqlite', max_database_bytes, durable=True)
+        if (out_sha != result.get('output_sha256') or out_info.st_nlink != 1
+                or [out_info.st_dev, out_info.st_ino] != result.get('output_identity')
+                or (out_info.st_dev, out_info.st_ino) == (source_info.st_dev, source_info.st_ino)):
+            raise Refuse('report database identity changed')
+        wrapper = work / 'write-scope'
+        if wrapper.exists() or wrapper.is_symlink():
+            raise Refuse('report recovery requires original wrapper retirement')
+        report_sha, semantic_sha = resume_report_handoff(
+            work, started['source_revision'], **{key: tuple(value) for key, value in report.items()}, require_current=current)
+        terminal = dict(started, state='passed', finished_at=result['finished_at'], output_sha256=out_sha,
+                        report_sha256=report_sha, logical_tables_sha256=semantic_sha, byte_equivalent_recovery=False)
+        terminal_path = work / 'terminal.json'
+        current()
+        operation.sync_directory(data)
+        operation.sync_directory(work)
+        if terminal_path.exists() or terminal_path.is_symlink():
+            if failed_equivalent.read_record(terminal_path) != terminal:
+                raise Refuse('report terminal receipt differs from original proof')
+        else:
+            operation.new_json(terminal_path, terminal)
+        current()
+        finish_report_handoff(pending, pending_info)
+        return dict(state='passed', operation=operation_name, enrolled=False, retention='explicit_disposition_required')
+
+
 def recover_successful_disposition(*, root, budget_lease, source_lease, lease, operation_name,
                                    source_lease_uid=None, source_owner_uid=None,
                                    max_database_bytes=1024**3):
@@ -278,7 +368,8 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
         consumer = held[-1][1]
         admit(root, reserve_new=True)
         try:
-            result = operation.execute(**args, _consumer=consumer)
+            result = operation.execute(**args, _consumer=consumer,
+                                       _bounded_report_custody=report_custody(root, held))
         except (operation.KnownForegroundFailure, operation.KnownSupervisedFailure) as failure:
             if discard_failed_equivalent:
                 disposer = (failed_equivalent.dispose if isinstance(failure, operation.KnownForegroundFailure)
@@ -346,18 +437,21 @@ def main():
     p.add_argument('--source-owner-uid', type=int)
     p.add_argument('--source-lease-uid', type=int)
     p.add_argument('--supervised', action='store_true')
-    p.add_argument('--settle-success', action='store_true', help='finish only the named prior successful disposition')
+    recovery = p.add_mutually_exclusive_group()
+    recovery.add_argument('--settle-success', action='store_true', help='finish only the named prior successful disposition')
+    recovery.add_argument('--settle-scoped-report', action='store_true', help='finish only the original qualified foreground report handoff')
     p.add_argument('--storage-policy-file')
     options = vars(p.parse_args())
     policy_file = options.pop('storage_policy_file')
     launch_keys = [name.replace('-', '_') for name in launch_inputs]
-    if options.pop('settle_success'):
+    settle_report = options.pop('settle_scoped_report')
+    if options.pop('settle_success') or settle_report:
         if policy_file is not None or options.pop('supervised') or any(options[key] is not None for key in launch_keys):
-            p.error('--settle-success uses the original intent, not new runner inputs')
+            p.error('recovery uses the original intent, not new runner inputs')
         for key in launch_keys:
             del options[key]
         options['operation_name'] = options.pop('operation')
-        result = recover_successful_disposition(**options)
+        result = (recover_scoped_report if settle_report else recover_successful_disposition)(**options)
     else:
         if policy_file is None:
             p.error('--storage-policy-file is required when starting a rehearsal')

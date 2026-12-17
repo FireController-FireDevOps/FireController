@@ -7,14 +7,16 @@ from scoped_sqlite_linux import ScopeRefused, observe_capacity_stop
 
 
 class FakeOS:
-    def __init__(self, *events):
+    def __init__(self, *events, stops=()):
         self.events = iter(events)
+        self.stops = iter(stops)
+        self.delivered = []
 
-    def resume(self):
-        pass
+    def resume(self, deliver=0):
+        self.delivered.append(deliver)
 
-    def wait(self, _deadline):
-        return signal.SIGTRAP | 0x80
+    def wait_stop(self, _deadline):
+        return next(self.stops, (signal.SIGTRAP | 0x80, 0))
 
     def info(self):
         return next(self.events)
@@ -36,3 +38,27 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         self.assertEqual(fds, [9])
         with self.assertRaisesRegex(ScopeRefused, "unpaired"):
             observe_capacity_stop(FakeOS(("exit", -errno.ENOSPC, 1)), **opts)
+
+
+    def test_preemption_delivery_is_preserved_without_using_it_as_evidence(self):
+        syscall_stop = (signal.SIGTRAP | 0x80, 0)
+        checks = []
+        pinned = []
+        opts = dict(tid=42, birth=7, check_identity=lambda: checks.append(True),
+                    pin_descriptor=lambda fd: (pinned.append(fd) or 3, 4),
+                    deadline=time.monotonic()+3)
+        fake = FakeOS(("entry", 18, 9), ("exit", -errno.ENOSPC, 1),
+                      stops=((signal.SIGURG, 0), syscall_stop, syscall_stop))
+        event = observe_capacity_stop(fake, **opts)
+        self.assertEqual((event.error, pinned, fake.delivered), (errno.ENOSPC, [9], [0, signal.SIGURG, 0]))
+        self.assertEqual(len(checks), 6)
+        for stops in (((signal.SIGSTOP, 0),), ((signal.SIGURG, 128),),
+                      (syscall_stop, (signal.SIGURG, 0))):
+            fake = FakeOS(("entry", 18, 9), stops=stops)
+            with self.assertRaisesRegex(ScopeRefused, r"unexpected signal.*signal=\d+, event=\d+"):
+                observe_capacity_stop(fake, **opts)
+            self.assertNotIn(signal.SIGURG, fake.delivered)
+        fake = FakeOS(stops=((signal.SIGURG, 0),))
+        with self.assertRaisesRegex(ScopeRefused, "budget exhausted"):
+            observe_capacity_stop(fake, max_stops=1, **opts)
+        self.assertEqual(pinned, [9])

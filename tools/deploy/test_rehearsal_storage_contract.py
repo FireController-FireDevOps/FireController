@@ -97,11 +97,21 @@ class ReportTests(unittest.TestCase):
         with patch.object(Path, "unlink", refuse_launcher), self.assertRaises(Refuse):
             publish_scoped_launch_failure(self.root, sha, evidence)
         retained = json.loads((self.root / "scoped-failure-intent.json").read_bytes())
-        self.assertEqual(retained, {"state": "scoped_failure_cleanup_pending",
-                                   "launcher_sha256": sha, "evidence": evidence})
+        self.assertEqual(retained["state"], "scoped_failure_cleanup_pending")
+        self.assertEqual(retained["launcher_sha256"], sha)
+        self.assertEqual(retained["evidence"], evidence)
+        self.assertEqual(set(retained["scaffold"]["entries"]), {"output", "tmp", "write-scope"})
         self.assertTrue(launcher.exists())
         self.assertFalse((self.root / "failure.json").exists())
         self.assertFalse((self.root / "supervised-failure.json").exists())
+        self.assertFalse((self.root / "output").exists())
+        with self.assertRaisesRegex(Refuse, "identity differs"):
+            publish_scoped_launch_failure(self.root, sha, dict(evidence, exit_code=43))
+        self.assertTrue(launcher.exists())
+        publish_scoped_launch_failure(self.root, sha, evidence)
+        self.assertFalse(launcher.exists())
+        self.assertFalse((self.root / "scoped-failure-intent.json").exists())
+        self.assertEqual(json.loads((self.root / "failure.json").read_bytes()), evidence)
 
     def test_scoped_failure_publishes_only_its_qualified_disposition(self):
         (self.root / "tmp").mkdir()
