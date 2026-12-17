@@ -153,8 +153,8 @@ def known_foreground_pressure(refusal):
 
 
 def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False, trace_observer=None):
-    if trace_observer is not None and (supervised or not pressure):
-        raise ValueError('tracing requires the disposable foreground pressure case')
+    if trace_observer is not None and (supervised or not pressure or fresh):
+        raise ValueError('tracing requires the disposable foreground pressure case before reclamation')
     name = f"{'unit' if supervised else 'fg'}-{kind}-{'full' if pressure else 'ok'}"
     if fresh:
         name += "-after-reclaim"
@@ -389,6 +389,8 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("fixture qualification requires Python assertions enabled")
     trace_foreground = len(sys.argv) == 6 and sys.argv[5] == "--trace-foreground"
     recover_supervised = len(sys.argv) == 6 and sys.argv[5] == "--settle-supervised-failure"
     witness_supervised = len(sys.argv) == 6 and sys.argv[5] == "--witness-supervised-success"

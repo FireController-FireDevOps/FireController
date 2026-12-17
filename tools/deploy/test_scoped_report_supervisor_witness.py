@@ -66,3 +66,50 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                  patch.object(supervisor, "observe_manager", return_value=nullcontext((self.manager, lambda: self.manager))), \
                  patch.object(supervisor.subprocess, "Popen", side_effect=launch):
                 self.assertEqual(supervisor.run_scoped_report(work, work / "lease", None, command), (0, None))
+
+    def test_valid_live_result_survives_final_manager_lookup_failure(self):
+        self.exercise_scoped_client(final_lookup_fails=True)
+
+    def test_interrupt_stops_only_owned_client_and_reraises(self):
+        self.exercise_scoped_client(final_lookup_fails=False)
+
+    def exercise_scoped_client(self, *, final_lookup_fails):
+        from contextlib import nullcontext
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        import supervised_failure as supervisor
+
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            command = ["fixture-launch"]
+            unit = supervisor.unit_for(work)
+            process = Mock()
+            process.poll.return_value = None
+            process.wait.return_value = 0
+            owner_lookup = Mock(side_effect=[self.manager, OSError("manager unavailable")])
+            live = dict(LoadState="loaded", ActiveState="active", ControlGroup="/system.slice/" + unit,
+                        InvocationID=self.invocation)
+
+            def launch(*args, **kwargs):
+                kwargs["stderr"].write(self.receipt)
+                return process
+
+            with patch.object(supervisor, "scoped_report_command", return_value=command), \
+                 patch.object(supervisor, "properties", side_effect=[{"LoadState": "not-found"}, live, live]), \
+                 patch.object(supervisor, "observe_manager", return_value=nullcontext((self.manager, owner_lookup))), \
+                 patch.object(supervisor, "pin_scoped_report_cgroup", return_value=nullcontext((1, 2, [32, 109]))), \
+                 patch.object(supervisor, "pinned_populated", return_value=1), \
+                 patch.object(supervisor, "wait_scoped_cgroup_empty") as observe, \
+                 patch.object(supervisor.subprocess, "Popen", side_effect=launch):
+                if final_lookup_fails:
+                    observe.return_value = (self.invocation, [32, 109], [32, 109], 0)
+                    self.assertEqual(supervisor.run_scoped_report(work, work / "lease", None, command), (0, None))
+                    self.assertEqual(owner_lookup.call_count, 2)
+                    process.terminate.assert_not_called()
+                else:
+                    observe.side_effect = KeyboardInterrupt
+                    with self.assertRaises(KeyboardInterrupt):
+                        supervisor.run_scoped_report(work, work / "lease", None, command)
+                    process.terminate.assert_called_once_with()
+                    process.wait.assert_called_once_with(timeout=5)
+                    process.kill.assert_not_called()

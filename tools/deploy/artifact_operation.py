@@ -95,6 +95,9 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             data, manifest_stat = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
             manifest = bounded_json(data)
             entries = validated_entries(manifest)
+            if any(entry.get("kind") not in ("build", "rehearsal-copy")
+                   or entry.get("terminal") is not True for entry in entries):
+                raise Refuse("terminal build or rehearsal-copy enrollment required")
             relative = canonical_relative(manifest.get("workflow_receipt"))
             # Receipt is top-level and new, never an alias to an earlier operation.
             if "/" in relative:

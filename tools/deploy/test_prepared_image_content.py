@@ -93,6 +93,14 @@ class ContentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'removed unqualified layers'):
             self.verify()
 
+    def test_metadata_only_history_after_verified_overlay_does_not_hide_it(self):
+        self.prepare(self.binary, replace=True)
+        def append_metadata(manifest, config, store):
+            config['history'].append({'created_by': 'image metadata', 'empty_layer': True})
+            manifest['config'].update(store(config))
+        self.replace_graph_metadata(True, append_metadata)
+        self.assertEqual(self.verify(), self.report['image'])
+
     def replace_graph_metadata(self, prior, edit):
         def store(doc):
             raw = json.dumps(doc).encode()

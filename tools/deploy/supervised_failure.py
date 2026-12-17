@@ -196,18 +196,22 @@ def pin_scoped_report_cgroup(group):
         os.close(groupfd)
 
 
+def _stop_scoped_report_client(process):
+    # Process is the waiting client we started, not the service it observes.
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def _reap_scoped_report_client(process, deadline):
     try:
         return process.wait(timeout=max(.01, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
-        # Only the owned waiting client, never a unit or another process.
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+        _stop_scoped_report_client(process)
         raise Refuse("supervisor client deadline; service unresolved") from None
 
 
@@ -257,14 +261,29 @@ def run_scoped_report(work, lease, lease_stat, command):
                 time.sleep(.025)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             observation_error = exc
-        finally:
+        except KeyboardInterrupt:
+            _stop_scoped_report_client(process)
+            raise
+        except BaseException:
+            _reap_scoped_report_client(process, deadline)
+            raise
+        try:
             code = _reap_scoped_report_client(process, deadline)
+        except KeyboardInterrupt:
+            _stop_scoped_report_client(process)
+            raise
         if code != 0:
             return code, None
         receipt.seek(0)
         body = receipt.read(16385)
         require_normal_exit(body, 16384)
-        if observation_error is not None or sample is None or current_manager() != owner:
+        supervisor_unchanged = False
+        if observation_error is None and sample is not None:
+            try:
+                supervisor_unchanged = current_manager() == owner
+            except OSError:
+                pass
+        if not supervisor_unchanged:
             # The existing checked launcher receipt can finish this live run.
             # It cannot authorize recovery after an interruption.
             return code, None

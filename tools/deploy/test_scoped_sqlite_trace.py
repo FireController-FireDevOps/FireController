@@ -39,7 +39,10 @@ class ScopedSqliteTraceTest(unittest.TestCase):
         def capture(current):
             self.assertEqual(current, pin)
             calls.append("capture")
-            return iter([event])
+            def events():
+                calls.append("read")
+                yield event
+            return events()
 
         self.assertEqual(
             qualify_scoped_capture(
@@ -47,7 +50,7 @@ class ScopedSqliteTraceTest(unittest.TestCase):
             ),
             errno.ENOSPC,
         )
-        self.assertEqual(calls, ["verify", "capture", "verify"])
+        self.assertEqual(calls, ["verify", "capture", "read", "verify"])
         with self.assertRaises(ValueError):
             qualify_scoped_capture(
                 replace(pin, mount_device=99),
@@ -55,4 +58,4 @@ class ScopedSqliteTraceTest(unittest.TestCase):
                 read_events=capture,
                 require_current_pin=require_pin,
             )
-        self.assertEqual(calls, ["verify", "capture", "verify"])
+        self.assertEqual(calls, ["verify", "capture", "read", "verify"])

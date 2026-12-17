@@ -64,11 +64,15 @@ class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
 
     def test_repair_normalized_source_path_cannot_bypass_sidecar_guard(self):
         self.run_crash('unlinked')
-        self.args['source'] = str(self.source) + '/.'
-        Path(str(self.source) + '-wal').write_bytes(b'wal')
+        self.args['source'] = f"{self.source.parent}/./{self.source.name}"
+        wal = Path(str(self.source) + '-wal')
+        wal.write_bytes(b'wal')
         with self.assertRaisesRegex(Refuse, 'repair source sidecar'):
             self.settle()
         self.assertFalse((self.root / 'first/failed-equivalent-disposal.json').exists())
+        wal.unlink()
+        self.assertTrue(self.settle()['failure_preserved'])
+        self.assertEqual(self.source.read_bytes(), self.original)
 
     def test_settled_failure_with_nonempty_tmp_still_blocks_admission(self):
         self.run_crash('unlinked')
