@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded, opt-in retention of redundant operator files. Dry-run by default."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -153,16 +154,34 @@ def regular(root, relative):
     return current, s
 
 
-def digest(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as stream:
-        before = os.fstat(stream.fileno())
-        h = hashlib.sha256()
-        for block in iter(lambda: stream.read(65536), b""):
-            h.update(block)
-        after = os.fstat(stream.fileno())
-    if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
-        raise Refuse("artifact changed during verification")
+def file_version(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def digest(path, *, durable=False):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with ExitStack() as opened:
+        directory = None
+        if durable:
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            opened.callback(os.close, directory)
+        fd = os.open(path.name if durable else path, flags, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise Refuse("artifact must be a regular file")
+            h = hashlib.sha256()
+            for block in iter(lambda: stream.read(65536), b""):
+                h.update(block)
+            if durable:
+                os.fsync(fd)
+                os.fsync(directory)
+                if (file_version(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != file_version(before)
+                        or not os.path.samestat(os.fstat(directory), path.parent.lstat())):
+                    raise Refuse("recovery copy changed during durability proof")
+            after = os.fstat(fd)
+        if file_version(before) != file_version(after):
+            raise Refuse("artifact changed during verification")
     return h.hexdigest(), after
 
 
@@ -358,7 +377,15 @@ def run(root, manifest, current, rollback, references, *, apply=False,
             continue
         result["verified_bytes"] += cost
         source_hash, verified_stat = digest(path)
-        recovery_hash, _ = digest(recovery)
+        try:
+            recovery_hash, verified_recovery_stat = digest(recovery, durable=apply)
+        except OSError as exc:
+            if not apply:
+                raise
+            raise Refuse("cannot verify durable recovery copy") from exc
+        if (file_version(verified_recovery_stat) != file_version(recovery_stat)
+                or (verified_recovery_stat.st_dev, verified_recovery_stat.st_ino) in source_identities):
+            raise Refuse("recovery copy changed since enrollment selection")
         if source_hash != e["sha256"] or recovery_hash != source_hash:
             raise Refuse("equivalent-copy hash verification failed")
         if (verified_stat.st_dev, verified_stat.st_ino, verified_stat.st_size, verified_stat.st_mtime_ns) != (

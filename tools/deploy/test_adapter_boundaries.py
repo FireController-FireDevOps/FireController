@@ -27,9 +27,13 @@ class BoundaryTest(unittest.TestCase):
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp);marker=root/'executed'
                 deploy=root/'release/tools/deploy';deploy.mkdir(parents=True)
-                (deploy/'artifact_retention.py').write_text('# synthetic trusted dependency\n')
+                def load_marker(module):
+                    return ("from pathlib import Path\n"
+                            f"Path({str(root / f'loaded-{module}')!r}).touch()\n")
+                (deploy/'artifact_retention.py').write_text(load_marker('retention'))
                 (root/'coordinator_split_adapter.py').write_text(
-                    "from pathlib import Path\nimport prepared_release\nimport prepared_image_content\n"
+                    load_marker('adapter') +
+                    "import prepared_release\nimport prepared_image_content\n"
                     "def run(ns, mode):\n"
                     " assert prepared_release.QUALIFIED == prepared_image_content.QUALIFIED == 'fixture'\n"
                     " assert Path(__file__).parent == ns['R']\n"
@@ -40,7 +44,7 @@ class BoundaryTest(unittest.TestCase):
                     (root/name).parent.mkdir(parents=True,exist_ok=True)
                     (root/name).write_text('# synthetic closure\n')
                 for name in ('prepared_release.py','prepared_image_content.py'):
-                    (root/name).write_text("QUALIFIED = 'fixture'\n")
+                    (root/name).write_text(load_marker(name) + "QUALIFIED = 'fixture'\n")
                 hashes={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}
                 if mode=='missing_closure':hashes.pop('prepared_release.py')
                 if mode=='missing_deploy':hashes.pop('release/tools/deploy/artifact_retention.py')
@@ -62,6 +66,9 @@ class BoundaryTest(unittest.TestCase):
                                       capture_output=True,timeout=5)
                 self.assertEqual(result.returncode==0,mode=='good',result.stderr)
                 self.assertEqual(marker.exists(),mode=='good')
+                expected = {'loaded-adapter', 'loaded-retention', 'loaded-prepared_release.py',
+                            'loaded-prepared_image_content.py'} if mode == 'good' else set()
+                self.assertEqual({path.name for path in root.glob('loaded-*')}, expected)
 
     def test_content_reader_bounds_stdout_and_stderr_separately(self):
         for stream, limit in [(1, 16), (2, adapter.MAX_CONTENT_STDERR)]:

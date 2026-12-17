@@ -75,7 +75,7 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
     if report['archive_sha256'] != archive_hash or report['unchanged_runtime_config'] is not True or report['source_revision_label_only'] is not True or report['added_layer_files'] != ['fcd']:
         raise ValueError('unqualified image producer result')
     image=report['image']
-    if not isinstance(image,str) or not image.startswith('localhost/firecontroller@'):
+    if not isinstance(image, str) or not re.fullmatch(r'localhost/firecontroller@sha256:[0-9a-f]{64}', image):
         raise ValueError('unexpected image reference')
     cfg, layers, diffs = read_graph(image, get_blob, read_bounded=read_bounded)
     prior_cfg, prior_layers, prior_diffs = read_graph(previous_image, get_blob, read_bounded=read_bounded)

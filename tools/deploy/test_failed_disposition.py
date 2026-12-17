@@ -23,6 +23,8 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), self.original)
         self.assertFalse((work / 'terminal.json').exists())
         self.assertFalse((work / 'disposal.json').exists())
+        self.assertFalse((work / 'failed-equivalent-disposal.json').exists())
+        self.assertFalse((work / 'failed-disposal-intent.json').exists())
 
     def test_timeout_has_no_known_failure_receipt(self):
         self.set_runner("import time; time.sleep(10)")

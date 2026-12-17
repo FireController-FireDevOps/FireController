@@ -17,15 +17,19 @@ from artifact_retention import (
 )
 
 
-def lease_subprocess_options(*, required=False):
+def lease_subprocess_options(*, required=False, expected_mode=None):
     """Preserve managed custody through a foreground local subprocess boundary."""
+    if expected_mode not in (None, "READ", "WRITE"):
+        raise Refuse("invalid expected artifact lease mode")
     raw = os.environ.get("FC_ARTIFACT_LEASE_FD")
     identity = os.environ.get("FC_ARTIFACT_LEASE_IDENTITY")
-    if raw is None and identity is None and not required:
+    if raw is None and identity is None and not required and expected_mode is None:
         return {}
     expected = re.fullmatch(r"([0-9]{1,20}):([0-9]{1,20}):(READ|WRITE)", identity or "")
     if raw is None or not re.fullmatch(r"[0-9]{1,10}", raw) or int(raw) < 3 or expected is None:
         raise Refuse("valid inherited artifact lease required")
+    if expected_mode is not None and expected[3] != expected_mode:
+        raise Refuse(f"inherited artifact lease must be {expected_mode}")
     fd = int(raw)
     try:
         with os.fdopen(os.dup(fd), "r+") as lease:

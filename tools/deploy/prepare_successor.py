@@ -1,23 +1,45 @@
 #!/usr/bin/env python3
 """Render a qualified successor, with an explicit bounded-rehearsal decision."""
 import argparse
+import ast
 from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
 import os
-import re
+import posixpath
+import shlex
 from pathlib import Path
 from prepare_rehearsal import render
 
 
 def references_root(text, root):
-    # Templates can embed paths in Python literals or command arguments.
-    # A slash after the root denotes one of its children; letters, dashes,
-    # and other filename characters denote a different directory name.
-    boundary = r"""(?=$|[/\s"'`),;:\]}])"""
-    return re.search(r'(?<![\w./-])' + re.escape(root) + boundary, text) is not None
-
+    # Inspect decoded Python literals rather than treating punctuation in
+    # filenames (e.g. "/srv/slot:next") as a path separator.
+    root = Path(root)
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        value = node.value
+        if value.startswith('/'):
+            candidates = [value]
+        else:
+            # Some literals are complete shell command arguments.
+            try:
+                lexer = shlex.shlex(value, posix=True, punctuation_chars=True)
+                lexer.whitespace_split = True
+                lexer.commenters = ""
+                candidates = list(lexer)
+            except ValueError:
+                continue
+        for candidate in candidates:
+            if candidate.startswith('-') and '=' in candidate:
+                _, candidate = candidate.split('=', 1)
+            if candidate.startswith('/'):
+                path = Path(posixpath.normpath(candidate))
+                if path == root or root in path.parents:
+                    return True
+    return False
 
 def prepare(base, operation_dir, replacements, rehearsal):
     base = Path(base).resolve()
