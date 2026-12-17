@@ -226,11 +226,12 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
         while True:
             if cancelled():
                 raise ForegroundCancelled("foreground rehearsal cancelled")
-            if os.waitid(os.P_PID, process.pid, observe) is not None:
-                break
+            observed = os.waitid(os.P_PID, process.pid, observe)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(process.args, timeout)
+            if observed is not None:
+                break
             time.sleep(min(remaining, .01))
         if cancelled():
             raise ForegroundCancelled("foreground rehearsal cancelled")
@@ -437,8 +438,6 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             # qualifies. Timeouts and uncertain descendants remain unclassified.
             if not supervised:
                 require_current_lease(lease, lock_stat, "foreground")
-                if scope:
-                    scoped_storage.retire_failed_launch_scaffold(work, storage_policy["launcher_sha256"])
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
                 output_sha, output_stat = checked_digest(copied, max_database_bytes)
@@ -448,15 +447,16 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     work_identity=[work_stat.st_dev, work_stat.st_ino],
                     output_identity=[output_stat.st_dev, output_stat.st_ino],
                     output_sha256=output_sha)
-                new_json(work / "failure.json", evidence)
+                if scope:
+                    scoped_storage.publish_scoped_launch_failure(work, storage_policy["launcher_sha256"], evidence)
+                else:
+                    new_json(work / "failure.json", evidence)
                 raise KnownForegroundFailure(evidence)
             if observe_supervised_failure:
                 # Distinct evidence only. Foreground disposal must not consume
                 # supervised proofs until sandbox disposition is qualified.
                 supervisor_proof = supervisor.qualify_failure(
                     work, Path(lease), lock, observed_supervisor, code)
-                if scope:
-                    scoped_storage.retire_failed_launch_scaffold(work, storage_policy["launcher_sha256"])
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
                 output_sha, output_stat = checked_digest(copied, max_database_bytes)
@@ -464,7 +464,10 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     state="qualified_supervised_failure_evidence_only", exit_code=code,
                     supervisor=supervisor_proof, output_sha256=output_sha,
                     output_identity=[output_stat.st_dev, output_stat.st_ino])
-                new_json(work / "supervised-failure.json", supervised_evidence)
+                if scope:
+                    scoped_storage.publish_scoped_launch_failure(work, storage_policy["launcher_sha256"], supervised_evidence)
+                else:
+                    new_json(work / "supervised-failure.json", supervised_evidence)
                 raise KnownSupervisedFailure(supervised_evidence)
             raise Refuse("rehearsal failed")
         # A successful consumer may change DB bytes; only replay provenance is claimed.
@@ -478,13 +481,28 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         output_sha, output_stat = checked_digest(copied, max_database_bytes, durable=True)
         if (output_stat.st_dev, output_stat.st_ino) == (source_stat.st_dev, source_stat.st_ino):
             raise Refuse("output aliases recovery source")
+        mode = "supervised" if supervised else "foreground"
         if scope:
-            scoped_storage.require_pinned_root(root, storage[0])
-            checked_file(wrapper, storage_policy["launcher_sha256"], 32 * 1024**2)
+            def require_report_custody():
+                scoped_storage.require_pinned_root(root, storage[0])
+                require_current_lease(lease, lock_stat, mode)
+            require_report_custody()
+            _, wrapper_stat = checked_file(wrapper, storage_policy["launcher_sha256"], 32 * 1024**2)
             if any((work / "tmp").iterdir()):
                 raise Refuse("scoped runner retained temporary files")
+            pending_report, pending_stat, pins = scoped_storage.prepare_report_handoff(
+                work, revision, identity, {
+                    "mode": mode, "exit_code": code, "output_sha256": output_sha,
+                    "output_identity": [output_stat.st_dev, output_stat.st_ino],
+                    "launcher_sha256": storage_policy["launcher_sha256"],
+                    "launcher_identity": [wrapper_stat.st_dev, wrapper_stat.st_ino],
+                }, require_report_custody)
+            require_report_custody()
+            if file_identity(wrapper.lstat()) != file_identity(wrapper_stat):
+                raise Refuse("scoped report launcher changed")
             wrapper.unlink()
-            report_sha, semantic_sha = scoped_storage.publish_report(work, revision)
+            report_sha, semantic_sha = scoped_storage.resume_report_handoff(
+                work, revision, **pins, require_current=require_report_custody)
         else:
             report_sha, semantic_sha = checked_report(report, revision)
         terminal = dict(identity, state="passed", finished_at=time.time(),
@@ -493,9 +511,11 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         # Make both output directory entries durable before publishing success.
         sync_directory(data)
         sync_directory(work)
-        mode = "supervised" if supervised else "foreground"
         require_current_lease(lease, lock_stat, mode)
         new_json(work / "terminal.json", terminal)
+        if scope:
+            require_report_custody()
+            scoped_storage.finish_report_handoff(pending_report, pending_stat)
         if discard_passed_output:
             # Only the freshly created output is eligible. Historical, failed or
             # uncertain operations are never adopted or recursively collected.

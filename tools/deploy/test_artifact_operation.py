@@ -55,6 +55,8 @@ class OperationTests(unittest.TestCase):
         with patch.object(operation.os, "fsync", side_effect=track):
             result = self.execute()
         self.assertEqual(result["state"], "terminal")
+        attestation = result.pop("publication_attestation")
+        self.assertRegex(attestation, r"^[0-9a-f]{64}$")
         verified = receipt.stat()
         self.assertEqual(events[:2], [
             ("file", (verified.st_dev, verified.st_ino), False),
@@ -73,13 +75,18 @@ class OperationTests(unittest.TestCase):
                    sha256="a"*64, kind="build", terminal=True, expires_at=0)
         for field, value in (("path", "terminal.json"), ("path", "artifact\0hidden"),
                              ("recovery_path", "backup\0hidden"),
-                             ("recovery_path", "terminal.json.committed")):
+                             ("recovery_path", "terminal.json.committed"),
+                             ("path", "terminal.json/nested/output"),
+                             ("path", "terminal.json.committed/nested/output"),
+                             ("recovery_path", "terminal.json/nested/output"),
+                             ("recovery_path", "terminal.json.committed/nested/output")):
             with self.subTest(field=field, value=value):
                 self.manifest.write_text(json.dumps({"version": 1, "workflow_receipt":
                     "terminal.json", "artifacts": [dict(row, **{field: value})]}))
                 with patch.object(operation.subprocess, "Popen") as launch, self.assertRaises(Refuse):
                     self.execute()
                 launch.assert_not_called()
+        row.update(path="other/terminal.json/output", recovery_path="other/terminal.json.committed/output")
         self.manifest.write_text(json.dumps({"version": 1, "workflow_receipt":
             "terminal.json", "artifacts": [row]}))
         self.assertEqual(self.execute()["artifact_identities"], [None])

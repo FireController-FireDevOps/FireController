@@ -1,0 +1,102 @@
+"""Collector acceptance requires a separately observed successful producer handoff."""
+import errno
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import artifact_operation as operation
+import artifact_retention as retention
+
+
+class PublicationHandoffTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.lease = self.root / "lease"
+        self.lease.touch(mode=0o600)
+        self.manifest = self.root / "manifest.json"
+        self.receipt = self.root / "terminal.json"
+        self.witness = retention.receipt_witness_path(self.receipt)
+        self.source, self.recovery = self.root / "source", self.root / "recovery"
+        for path in (self.source, self.recovery):
+            path.write_bytes(b"fixture")
+        entry = dict(path=self.source.name, recovery_path=self.recovery.name, revision="3" * 40,
+                     sha256=hashlib.sha256(b"fixture").hexdigest(), kind="build", terminal=True, expires_at=0)
+        self.manifest.write_text(json.dumps({"version": 1, "workflow_receipt": self.receipt.name,
+                                             "artifacts": [entry]}))
+        self.args = SimpleNamespace(root=self.root, manifest=self.manifest, max_verify_bytes=1024,
+                                    current_revision="1" * 40, verified_rollback_revision="2" * 40,
+                                    min_free_bytes=0)
+
+    def collect(self, *, apply, attestation=None):
+        self.args.apply = apply
+        self.args.publication_attestation = attestation
+        with retention.open_lease(self.lease) as held, patch.object(retention, "active_paths", return_value=[]):
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return retention.collect_locked(self.args, held)
+
+    def test_witness_sync_and_unlink_failure_leaves_inspectable_but_no_success_handoff(self):
+        sync, unlink = os.fsync, os.unlink
+
+        def fail_witness_parent_sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode) and self.witness.exists():
+                raise OSError(errno.EIO, "fixture witness sync failure")
+            return sync(fd)
+
+        def fail_witness_unlink(path, *args, **kwargs):
+            if os.fspath(path) == self.witness.name:
+                raise OSError(errno.EIO, "fixture witness rollback failure")
+            return unlink(path, *args, **kwargs)
+
+        argv = [operation.__file__, "--root", str(self.root), "--lock-file", str(self.lease),
+                "--manifest", str(self.manifest), "--", sys.executable, "-c", "pass"]
+        from contextlib import redirect_stdout
+        from io import StringIO
+        stdout = StringIO()
+        with patch.object(sys, "argv", argv), patch.object(os, "fsync", side_effect=fail_witness_parent_sync), \
+                patch.object(os, "unlink", side_effect=fail_witness_unlink), redirect_stdout(stdout), \
+                self.assertRaisesRegex(OSError, "witness rollback failure"):
+            operation.main()
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(json.loads(self.witness.read_bytes()),
+                         retention.receipt_witness(self.receipt.read_bytes(), self.receipt.stat()))
+        self.assertEqual(self.collect(apply=False)["files"][0]["state"], "eligible")
+        # The faults have cleared, and both visible files still match exactly.
+        # Neither a matching residual pair nor an arbitrary token upgrades it.
+        for value in (None, "a" * 64):
+            with self.assertRaisesRegex(retention.Refuse, "producer success attestation"):
+                self.collect(apply=True, attestation=value)
+        for path in (self.source, self.recovery):
+            self.assertEqual(path.read_bytes(), b"fixture")
+        self.assertTrue(self.receipt.exists())
+        self.assertTrue(self.witness.exists())
+
+    def test_observed_success_is_bound_to_witness_instance(self):
+        result = subprocess.run(
+            [sys.executable, operation.__file__, "--root", str(self.root), "--lock-file", str(self.lease),
+             "--manifest", str(self.manifest), "--", sys.executable, "-c", "pass"],
+            capture_output=True, timeout=5, check=True)
+        observed = json.loads(result.stdout)
+        token = observed.pop("publication_attestation")
+        self.assertEqual(observed, json.loads(self.receipt.read_bytes()))
+        self.assertNotIn(token, self.receipt.read_text())
+        self.assertNotIn(token, self.witness.read_text())
+        self.assertEqual(self.collect(apply=True, attestation=token)["files"][0]["state"], "removed")
+        self.assertEqual(self.recovery.read_bytes(), b"fixture")
+        old = self.witness
+        renamed = old.with_name("displaced")
+        old.rename(renamed)
+        old.write_bytes(renamed.read_bytes())
+        old.chmod(0o600)
+        with self.assertRaisesRegex(retention.Refuse, "producer success attestation"):
+            self.collect(apply=True, attestation=token)

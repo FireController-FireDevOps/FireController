@@ -131,12 +131,15 @@ class EnrollmentTests(unittest.TestCase):
                 "kind": "build", "terminal": True, "expires_at": 1}]}))
 
     def run_operation(self, body):
-        return artifact_operation.execute(self.root, self.lease, [sys.executable, "-c", body], self.manifest)
+        result = artifact_operation.execute(self.root, self.lease, [sys.executable, "-c", body], self.manifest)
+        self.attestation = result.pop("publication_attestation")
+        return result
 
     def collect(self, *, apply=True):
         args = SimpleNamespace(root=self.root, manifest=self.manifest, current_revision="1" * 40,
                                verified_rollback_revision="2" * 40, apply=apply,
-                               max_verify_bytes=1024, min_free_bytes=0)
+                               max_verify_bytes=1024, min_free_bytes=0,
+                               publication_attestation=getattr(self, "attestation", None))
         with retention.open_lease(self.lease) as lease, patch.object(retention, "active_paths", return_value=[]):
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return retention.collect_locked(args, lease)["files"][0]

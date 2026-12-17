@@ -11,7 +11,7 @@ def supply_scoped_policy(package, policy, runner_sha256, *, failure=False):
         aggregate_bytes=32 * 1024**2, protected_root="/synthetic/protected",
         launcher="/synthetic/launcher", launcher_sha256="d"*64,
         qualified_runner_sha256=runner_sha256)
-    names = prepare.SCOPED_HELPERS | (prepare.FAILED_HELPERS if failure else set())
+    names = prepare.SCOPED_HELPERS | prepare.FAILED_HELPERS
     hashes = {}
     for name in names:
         body = (Path(prepare.__file__).parent / name).read_bytes()

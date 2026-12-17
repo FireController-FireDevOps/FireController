@@ -37,8 +37,8 @@ def parse_mounts(lines):
     for line in lines:
         try:
             before, after = line.rstrip('\n').split(' - ', 1)
-            mid, parent, dev, root, target, options, *propagation = before.split()
-            fs, source, super_options = after.split()
+            mid, _parent, dev, root, target, options, *propagation = before.split(' ')
+            fs, _source, super_options = after.split(' ')
             major, minor = map(int, dev.split(':'))
             mounts.append(Mount(int(mid), (major, minor), unescape(root), Path(unescape(target)),
                                 tuple(options.split(',')), tuple(propagation), fs,

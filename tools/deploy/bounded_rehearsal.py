@@ -248,7 +248,7 @@ def recover_successful_disposition(*, root, budget_lease, source_lease, lease, o
         raise Refuse('invalid recovery operation identity')
     root = Path(root)
     with bounded_custody(root, budget_lease=budget_lease, source_lease=source_lease,
-                         source_lease_uid=source_lease_uid, lease=lease) as held:
+                         source_lease_uid=source_lease_uid, lease=lease, readonly_consumer=True) as held:
         work = root / operation_name
         info = work.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:

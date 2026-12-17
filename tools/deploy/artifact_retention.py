@@ -90,6 +90,26 @@ def receipt_witness(data, info):
             "receipt_identity": [info.st_dev, info.st_ino]}
 
 
+def publication_attestation(receipt_path, receipt_data, receipt_stat, witness_data, witness_stat,
+                            manifest_sha256, lock_stat):
+    """Bind the success handoff, not a self-authenticating on-disk marker.
+
+    The operator must carry this value from a separately observed exit-zero
+    producer invocation. Never reconstruct the handoff from residual files.
+    """
+    payload = {
+        "receipt_path": str(receipt_path),
+        "receipt_sha256": hashlib.sha256(receipt_data).hexdigest(),
+        "receipt_identity": artifact_identity(receipt_stat),
+        "witness_sha256": hashlib.sha256(witness_data).hexdigest(),
+        "witness_identity": artifact_identity(witness_stat),
+        "manifest_sha256": manifest_sha256,
+        "lock_identity": [lock_stat.st_dev, lock_stat.st_ino],
+    }
+    wire = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(b"firecontroller-artifact-publication-v1\0" + wire).hexdigest()
+
+
 def artifact_identity(info):
     """Bind a terminal observation to a file instance, not just its pathname."""
     return [info.st_dev, info.st_ino, info.st_ctime_ns]
@@ -167,7 +187,7 @@ def file_version(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def digest(path, *, durable_root=None):
+def digest(path, expected, *, durable_root=None):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with ExitStack() as opened:
         directories = []
@@ -183,13 +203,22 @@ def digest(path, *, durable_root=None):
                 directories.append((component, child))
         directory = directories[-1][1] if directories else None
         fd = os.open(path.name if directories else path, flags, dir_fd=directory)
-        with os.fdopen(fd, "rb") as stream:
+        with os.fdopen(fd, "rb"):
             before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
                 raise Refuse("artifact must be a regular file")
+            if file_version(before) != file_version(expected):
+                raise Refuse("artifact changed since enrollment selection")
             h = hashlib.sha256()
-            for block in iter(lambda: stream.read(65536), b""):
+            remaining = expected.st_size
+            while remaining:
+                block = os.read(fd, min(65536, remaining))
+                if not block:
+                    raise Refuse("artifact shortened during verification")
+                remaining -= len(block)
                 h.update(block)
+            if file_version(os.fstat(fd)) != file_version(expected):
+                raise Refuse("artifact changed during verification")
             if directories:
                 os.fsync(fd)
                 # Persist every path component, starting at the file's
@@ -267,6 +296,35 @@ def mount_inventory():
     return mounts
 
 
+class ActivePaths(list):
+    """Path references plus regular-file identities observed through procfs."""
+    def __init__(self, paths, file_ids):
+        super().__init__(paths)
+        self.file_ids = frozenset(file_ids)
+
+
+def mapping_file_ids(proc):
+    """Fall back to kernel device/inode fields when map_files cannot be stat'ed."""
+    try:
+        with (proc / "maps").open("rb") as maps:
+            identities = set()
+            for line in maps:
+                try:
+                    _, _, _, device, inode, *_ = line.split(maxsplit=5)
+                    major, minor = device.split(b":")
+                    inode = int(inode)
+                    dev = os.makedev(int(major, 16), int(minor, 16))
+                except (ValueError, OverflowError) as exc:
+                    raise Refuse("cannot establish complete mapped file identity inventory") from exc
+                if inode > 0:
+                    identities.add((dev, inode))
+            return identities
+    except FileNotFoundError:
+        if proc.exists():
+            raise Refuse("mapping identity inventory unavailable for a live process") from None
+        return set()
+
+
 def active_paths(root=None):
     """Retain open/mapped files, process directories and mount trees."""
     try:
@@ -274,6 +332,7 @@ def active_paths(root=None):
     except OSError as exc:
         raise Refuse("cannot establish complete mount inventory") from exc
     result = {}
+    file_ids = set()
 
     def process_entries(proc):
         yield proc / "cwd"
@@ -287,14 +346,28 @@ def active_paths(root=None):
         try:
             # A file-backed mmap outlives its descriptor. map_files links retain
             # exact pathnames, unlike the ambiguous textual /proc/PID/maps column.
+            fallback_maps = False
             for item in process_entries(proc):
                 try:
                     target = os.readlink(item)
                     result[target] = None
                     if target.endswith(" (deleted)"):
                         result[target.removesuffix(" (deleted)")] = None
+                    if item.name == "cwd":
+                        continue
+                    try:
+                        info = item.stat()
+                    except PermissionError:
+                        if item.parent != proc / "map_files":
+                            raise
+                        fallback_maps = True
+                    else:
+                        if stat.S_ISREG(info.st_mode):
+                            file_ids.add((info.st_dev, info.st_ino))
                 except FileNotFoundError:
                     pass  # Thread exited, descriptor closed, or no kernel link.
+            if fallback_maps:
+                file_ids.update(mapping_file_ids(proc))
         except FileNotFoundError:
             pass
         except PermissionError as exc:
@@ -308,10 +381,13 @@ def active_paths(root=None):
         # The backing mount and its ancestors hold storage, not an active consumer.
         if root is None or not Path(root).is_relative_to(mount):
             result[mount] = None
-    return list(result)
+    return ActivePaths(result, file_ids)
 
 
-def retained_by_reference(path, references):
+def retained_by_reference(path, references, source_stat=None):
+    if (source_stat is not None
+            and (source_stat.st_dev, source_stat.st_ino) in getattr(references, "file_ids", ())):
+        return True
     # A cwd/mount that contains the artifact may have a future dependency on it.
     # Ignore filesystem root; it would protect every file unconditionally.
     return any(r != "/" and (str(path) == r or str(path).startswith(r.rstrip("/") + "/")) for r in references)
@@ -395,7 +471,7 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         recovery, recovery_stat = regular(root, e["recovery_path"])
         if (recovery_stat.st_dev, recovery_stat.st_ino) in source_identities:
             raise Refuse("recovery copy aliases a deletion candidate")
-        if retained_by_reference(path, references):
+        if retained_by_reference(path, references, source_stat):
             item["reason"] = "active_reference"
             continue
         cost = source_stat.st_size + recovery_stat.st_size
@@ -406,9 +482,9 @@ def run(root, manifest, current, rollback, references, *, apply=False,
             item["reason"] = "verification_budget"
             continue
         result["verified_bytes"] += cost
-        source_hash, verified_stat = digest(path)
+        source_hash, verified_stat = digest(path, source_stat)
         try:
-            recovery_hash, verified_recovery_stat = digest(recovery, durable_root=root if apply else None)
+            recovery_hash, verified_recovery_stat = digest(recovery, recovery_stat, durable_root=root if apply else None)
         except OSError as exc:
             if not apply:
                 raise
@@ -476,6 +552,8 @@ def main():
     p.add_argument("--max-verify-bytes", type=int, default=1024**3)
     p.add_argument("--min-free-bytes", type=int, default=0)
     p.add_argument("--apply", action="store_true")
+    p.add_argument("--publication-attestation",
+                   help="exact attestation from independently observed successful producer stdout; required for apply")
     a = p.parse_args()
     if a.max_verify_bytes <= 0 or a.min_free_bytes < 0:
         p.error("invalid byte budget")
@@ -528,6 +606,11 @@ def collect_locked(a, lock):
             raise Refuse("terminal receipt publication unconfirmed; inspect original operation") from exc
         if bounded_json(witness_data) != receipt_witness(receipt_data, receipt_stat):
             raise Refuse("terminal receipt publication witness does not match")
+        supplied = getattr(a, "publication_attestation", None)
+        if (not isinstance(supplied, str) or not re.fullmatch(r"[0-9a-f]{64}", supplied)
+                or supplied != publication_attestation(receipt_path, receipt_data, receipt_stat,
+                                                      witness_data, witness_stat, expected, lock_stat)):
+            raise Refuse("producer success attestation missing or mismatched; inspect original operation")
         protected_metadata.add((witness_stat.st_dev, witness_stat.st_ino))
     for e in entries:
         try:

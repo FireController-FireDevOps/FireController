@@ -4,6 +4,8 @@ on:
     paths:
       - '.github/workflows/rehearsal-storage-proof.yml'
       - 'tools/deploy/**'
+      - 'go.mod'
+      - 'go.sum'
 permissions:
   contents: read
 jobs:

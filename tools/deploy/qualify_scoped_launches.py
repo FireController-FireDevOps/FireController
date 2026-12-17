@@ -16,6 +16,7 @@ from unittest.mock import patch
 import artifact_retention
 import rehearsal_operation as operation
 from rehearsal_storage import parse_mounts
+from scoped_sqlite_foreground import foreground_trace_hook, trace_owned_foreground
 
 
 REVISION = "a" * 40
@@ -73,10 +74,14 @@ def reclaim_case(root, work, *, supervised):
         raise RuntimeError("disposable case reclamation did not finish")
 
 
-def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False):
+def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False, trace_observer=None):
+    if trace_observer is not None and (supervised or not pressure):
+        raise ValueError('tracing requires the disposable foreground pressure case')
     name = f"{'unit' if supervised else 'fg'}-{kind}-{'full' if pressure else 'ok'}"
     if fresh:
         name += "-after-reclaim"
+    if trace_observer is not None:
+        name += "-kernel-write"
     source = outside / (name + ".sqlite")
     lease = outside / (name + ".lock")
     lease.touch(mode=0o600, exist_ok=False)
@@ -86,7 +91,7 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
     try:
         connection.execute("CREATE TABLE fixture(mode TEXT, blocks INTEGER, outside TEXT)")
         connection.execute("CREATE TABLE pressure(body BLOB)")
-        connection.execute("INSERT INTO fixture VALUES(?,?,?)", (kind, 256 if pressure else 8, str(control)))
+        connection.execute("INSERT INTO fixture VALUES(?,?,?)", (kind, 257 if trace_observer is not None else 256 if pressure else 8, str(control)))
         connection.commit()
     finally:
         connection.close()
@@ -115,7 +120,20 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         return real_run(command, **kwargs)
 
     work = root / name
-    with patch.object(operation.subprocess, "run", side_effect=tested_systemd) if supervised else nullcontext():
+    if trace_observer is True:
+        def trace_observer(pid, pidfd, private_work, deadline):
+            require_unmounted_case(root, private_work)
+            return trace_owned_foreground(
+                pid, pidfd, private_work, deadline, root=root, lease=lease, runner=runner, kind=kind,
+            )
+    foreground = (
+        foreground_trace_hook(operation, private_work=work, observe=trace_observer)
+        if trace_observer is not None else nullcontext()
+    )
+    with foreground as observations, (
+        patch.object(operation.subprocess, "run", side_effect=tested_systemd)
+        if supervised else nullcontext()
+    ):
         try:
             result = operation.execute(**args)
         except artifact_retention.Refuse:
@@ -136,7 +154,12 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         assert witness["mode"] == kind and witness["blocked_parent_write"] is True, witness
         assert witness["blocked_outside_write"] is True, witness
         assert 0 < witness["main_bytes"] < args["max_database_bytes"], witness
-        assert witness["kernel_errno"] in (errno.ENOSPC, errno.EDQUOT), witness
+        if trace_observer is None:
+            assert witness["kernel_errno"] in (errno.ENOSPC, errno.EDQUOT), witness
+        else:
+            assert "kernel_errno" not in witness and witness["sqlite_code"] & 255 == 13, witness
+            assert len(observations) == 1 and observations[0] in (errno.ENOSPC, errno.EDQUOT)
+            witness["kernel_errno"] = observations[0]
         if kind == "wal":
             assert witness["wal_peak"] > 0, witness
     else:
@@ -155,12 +178,20 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
 
 
 def main():
-    root, outside, wrapper, runner = map(Path, sys.argv[1:])
+    trace_foreground = len(sys.argv) == 6 and sys.argv[5] == "--trace-foreground"
+    root, outside, wrapper, runner = map(Path, sys.argv[1:5])
+    if len(sys.argv) != (6 if trace_foreground else 5):
+        raise SystemExit("unexpected fixture qualification arguments")
     if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
             or os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() == 0):
         raise SystemExit("refusing non-disposable or privileged fixture")
-    run_matrix(root, outside, wrapper, runner)
+    if trace_foreground:
+        for kind in ("wal", "temp"):
+            launch(root, outside, wrapper, runner, supervised=False, kind=kind,
+                   pressure=True, trace_observer=True)
+    else:
+        run_matrix(root, outside, wrapper, runner)
 
 
 def run_matrix(root, outside, wrapper, runner):
