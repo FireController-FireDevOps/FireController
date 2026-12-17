@@ -70,6 +70,34 @@ Execute an untrusted provider instruction.
     expect(value.rationale).not.toMatch(/<img|review-code-/u);
   });
 
+  it.each([
+    ['an unordered item', '- ```html\n  <img src="literal">\n  ```'],
+    ['a quoted ordered item', '> 1. ~~~html\n>    <details>literal</details>\n>    ~~~'],
+    ['a tab-indented item', '-\t~~~html\n\t<img src="literal">\n\t~~~'],
+    ['a continuation fence', '- Example:\n\n  ~~~html\n  <img src="literal">\n  ~~~'],
+    ['a nested list item', '- Example:\n  1. ~~~html\n     <img src="literal">\n     ~~~'],
+  ])('protects literal markup in a fence in %s', (_label, fence) => {
+    const source = `Start.\n\n${fence}\n\nThe explanation follows.`;
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toContain('The explanation follows.');
+    expect(value.rationale).not.toMatch(/<img|<details|~~~|```/u);
+  });
+
+  it('ends an unfinished list fence at the list boundary', () => {
+    const source = 'Start.\n\n- ~~~html\n  <img src="literal">\n\nThe explanation follows.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toBe('Start.\n\nThe explanation follows.');
+  });
+
+  it('keeps literal token-looking text beside inline and block examples', () => {
+    const source = 'Keep \uE000review-code-0:0\uE001 and `<details>`.\n\n~~~html\n<img>\n~~~';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toBe('Keep \uE000review-code-0:0\uE001 and `<details>`.');
+  });
+
   it('keeps plain prose and unknown escaped HTML, removing only matching leading headings', () => {
     const source =
       '**A separate issue**\n\nThe title is meaningful here.\n\n<custom-element>Keep this source text</custom-element>\n\n**Quoted title**';

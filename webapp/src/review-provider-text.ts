@@ -7,11 +7,12 @@ interface ProtectedCode {
 
 function protectCode(source: string) {
   const tokenBase = '\uE000review-code-';
-  let longestSuffix = -1;
-  for (const collision of source.matchAll(/\uE000review-code-(-*)/gu)) {
-    longestSuffix = Math.max(longestSuffix, collision[1].length);
-  }
-  const prefix = tokenBase + '-'.repeat(longestSuffix + 1);
+  // Pick a namespace absent from the bounded input. Its numeric identifier
+  // grows with the number of distinct prefixes, not the length of any one run.
+  const namespaces = new Set(Array.from(source.matchAll(/\uE000review-code-(\d+):/gu), (match) => match[1]));
+  let namespace = 0;
+  while (namespaces.has(String(namespace))) namespace++;
+  const prefix = `${tokenBase}${namespace}:`;
   const tokenPattern = () => new RegExp(`${prefix}(\\d+)\uE001`, 'gu');
   const code: ProtectedCode[] = [];
   const protect = (value: string, block: boolean) => {
@@ -21,20 +22,59 @@ function protectCode(source: string) {
   };
   const lines = source.replace(/\r\n?/gu, '\n').split('\n');
   const blocks: string[] = [];
-  const quoteLine = (line: string) => {
-    const prefix = line.match(/^(?: {0,3}>[ \t]?)+/u)?.[0] ?? '';
-    return { depth: prefix.split('>').length - 1, body: line.slice(prefix.length) };
+  const quoteMarker = /^ {0,3}>[ \t]?/u;
+  const quoteLine = (line: string, limit = Infinity) => {
+    let depth = 0;
+    while (depth < limit) {
+      const marker = line.match(quoteMarker);
+      if (!marker) break;
+      line = line.slice(marker[0].length);
+      depth++;
+    }
+    return { depth, body: line };
   };
+  const indented = (line: string, columns: number) => {
+    let width = 0, offset = 0;
+    while (width < columns && (line[offset] === ' ' || line[offset] === '\t')) {
+      width += line[offset++] === '\t' ? 4 - (width % 4) : 1;
+    }
+    return width >= columns ? ' '.repeat(width - columns) + line.slice(offset) : undefined;
+  };
+  const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+)(?=\S)/u;
   const codeIndent = /^(?: {4}| {0,3}\t)/u;
+  const lists: number[] = [];
   let boundary = true, previousDepth = 0;
   for (let i = 0; i < lines.length; i++) {
-    const { depth, body } = quoteLine(lines[i]);
+    const quoted = quoteLine(lines[i], lists.length ? previousDepth : Infinity);
+    let { depth, body } = quoted;
+    if (depth !== previousDepth) lists.length = 0;
+    if (body.trim()) {
+      while (lists.length && indented(body, lists[lists.length - 1]) === undefined) lists.pop();
+    }
+    let listIndent = lists[lists.length - 1] ?? 0;
+    if (listIndent) body = indented(body, listIndent) ?? body;
+    else if (lists.length === 0) {
+      const extra = quoteLine(body);
+      depth += extra.depth;
+      body = extra.body;
+    }
+    let item: RegExpMatchArray | null;
+    while ((item = body.match(listMarker))) {
+      let padding = 0;
+      for (const char of item[2]) {
+        padding += char === '\t' ? 4 - ((listIndent + item[1].length + padding) % 4) : 1;
+      }
+      if (padding > 4) break;
+      listIndent += item[1].length + padding;
+      lists.push(listIndent);
+      body = body.slice(item[0].length);
+    }
     const opening = body.match(/^ {0,3}(`{3,}|~{3,})/u);
     // CommonMark forbids backticks in a backtick fence's info string.
     // Leave such a line for inline-code protection instead of consuming
     // the remaining paragraphs as part of an unfinished fence.
     if (!opening || (opening[1][0] === '`' && body.slice(opening[0].length).includes('`'))) {
-      if ((boundary || depth !== previousDepth) && body.trim() && codeIndent.test(body)) {
+      if (!listIndent && (boundary || depth !== previousDepth) && body.trim() && codeIndent.test(body)) {
         // Indented code starts at a block boundary, not in a running paragraph.
         // Keep intervening blanks only when the same block resumes.
         let end = i;
@@ -59,9 +99,11 @@ function protectCode(source: string) {
     const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
     let end = i + 1;
     for (; end < lines.length; end++) {
-      const next = quoteLine(lines[end]);
+      const next = quoteLine(lines[end], depth);
       if (next.depth < depth) break;
-      if (next.depth === depth && closing.test(next.body)) {
+      const continuation = indented(next.body, listIndent);
+      if (continuation === undefined && next.body.trim()) break;
+      if (continuation !== undefined && closing.test(continuation)) {
         end++;
         break;
       }
