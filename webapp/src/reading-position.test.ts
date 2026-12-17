@@ -55,14 +55,19 @@ describe('reading position across layout changes', () => {
     expect(captureReadingPoint(nested, 80, 800, 1000)?.anchor).toBe('visible-channel');
   });
 
-  it('lets explicit section navigation supersede a pending resize correction', () => {
+  it.each([
+    { view: 'other landmarks', queue: false, native: false, corrects: true },
+    { view: 'the queue with native anchoring', queue: true, native: true, corrects: false },
+    { view: 'the queue without native anchoring', queue: true, native: false, corrects: true },
+  ])('lets navigation supersede a pending resize on $view', ({ queue, native, corrects }) => {
     const events = new EventTarget(),
       frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0,
       top = -50,
       resize = () => {};
     const scrollBy = vi.fn();
-    vi.stubGlobal('window', Object.assign(events, { innerHeight: 800, scrollY: 1000, scrollBy }));
+    const browser = Object.assign(events, { innerHeight: 800, scrollY: 1000, scrollBy });
+    vi.stubGlobal('window', browser);
     vi.stubGlobal('history', { scrollRestoration: 'auto' });
     vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: vi.fn() });
     vi.stubGlobal('document', {
@@ -102,7 +107,7 @@ describe('reading position across layout changes', () => {
       frames.clear();
       pending.forEach((callback) => callback(1000));
     };
-    useReadingPosition({ current: root }, 'project-section-regression', false);
+    useReadingPosition({ current: root }, 'project-section-regression', false, queue);
     const cleanup = hooks.effect!();
     try {
       flush(); // Capture the ordinary review reading point.
@@ -113,18 +118,39 @@ describe('reading position across layout changes', () => {
       );
       const saved = JSON.parse(vi.mocked(sessionStorage.setItem).mock.calls.at(-1)![1]);
       expect(saved[0].point).toMatchObject({ anchor: 'review-reading', offset: -50, y: 1000 });
-      top += 300;
+      if (native)
+        browser.scrollY += 300; // Native anchoring already kept the row in place.
+      else top += 300;
       resize();
       flush();
-      expect(scrollBy).toHaveBeenCalledWith({ top: 300, left: 0, behavior: 'instant' });
+      expect(document.documentElement.style.overflowAnchor).toBe(queue ? '' : 'none');
+      if (corrects) expect(scrollBy).toHaveBeenCalledWith({ top: 300, left: 0, behavior: 'instant' });
+      else {
+        expect(scrollBy).not.toHaveBeenCalled();
+        top += 100; // Native anchoring kept a different row this time.
+        resize();
+        expect(scrollBy).toHaveBeenCalledWith({ top: 100, left: 0, behavior: 'instant' });
+      }
       scrollBy.mockClear();
       top += 200;
-      resize();
-      expect(frames.size).toBe(1);
+      if (!queue) {
+        resize();
+        expect(frames.size).toBe(1);
+      }
       notifyReadingNavigation(); // The Project section click precedes its native fragment jump.
       top = 1200; // Native navigation has moved away from the old review landmark.
+      if (queue) resize();
       flush();
       expect(scrollBy).not.toHaveBeenCalled();
+      if (queue && !native) {
+        top = -50;
+        events.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [{}] }));
+        vi.spyOn(performance, 'now').mockReturnValue(2000);
+        top += 300;
+        resize();
+        flush();
+        expect(scrollBy).not.toHaveBeenCalled();
+      }
     } finally {
       if (typeof cleanup === 'function') cleanup();
     }

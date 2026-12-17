@@ -63,6 +63,11 @@
 #review-queue {
   scroll-margin-top: var(--review-anchor-clearance, 100px);
 }
+/* Keep native scroll anchoring on the PR row when its pills and badges change. */
+#review-queue-list .review-queue-row > * {
+  overflow-anchor: none;
+}
+
 .review-queue > li.review-queue-row {
   color: var(--fc-surface_text, #242832);
   scroll-margin-top: var(--review-anchor-clearance, 130px);

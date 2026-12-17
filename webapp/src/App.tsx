@@ -1456,6 +1456,7 @@ export function Workspace({
       location.key,
     ]),
     navigationType === 'POP' && !(followReviewFragment && queueFragment),
+    openedQueue,
   );
   const reviewsSelected = legacyQueueLink || openedQueue || pathname.startsWith(`${reviewsPath}/`);
   const publicPreview = pathname === `${home}/project` && new URLSearchParams(location.search).get('view') === 'public';

@@ -9,6 +9,7 @@ export function saveReadingPosition(): void {
 }
 const navigationEvent = 'firecontroller:reading-navigation';
 const selector = '[data-reading-anchor]';
+const queueRows = '#review-queue-list .review-queue-row[id]';
 
 export const RestoringReadingPosition = createContext(false);
 
@@ -109,7 +110,12 @@ export function scrollToReadingTarget(element: HTMLElement): void {
 
 // Follow stable document landmarks, not total page height. A tab-local position
 // contains only opaque UI identities and offsets, never copied project content.
-export function useReadingPosition(root: RefObject<HTMLElement | null>, scope: string, restore: boolean): boolean {
+export function useReadingPosition(
+  root: RefObject<HTMLElement | null>,
+  scope: string,
+  restore: boolean,
+  anchorQueue = false,
+): boolean {
   const initial = useMemo(
     () => (restore ? savedPoints().find((value) => value.scope === scope)?.point : undefined),
     [scope, restore],
@@ -119,30 +125,55 @@ export function useReadingPosition(root: RefObject<HTMLElement | null>, scope: s
     if (!element) return;
     let point = initial,
       pendingRestore = !!initial,
+      movingToTarget = false,
+      touching = false,
       frame = 0,
       readerUntil = 0;
+    let queuePoint: ReadingPoint | undefined;
     let ownScrollY: number | undefined;
     const documentRoot = document.documentElement;
     const previousAnchoring = documentRoot.style.overflowAnchor;
     if (initial || element.querySelector(selector)) {
-      documentRoot.style.overflowAnchor = 'none';
+      if (initial || !anchorQueue) documentRoot.style.overflowAnchor = 'none';
       history.scrollRestoration = 'manual';
     }
     const header = document.querySelector('.mast');
     const edge = () => Math.max(0, header?.getBoundingClientRect().bottom ?? 0) + 12;
-    const landmarks = (): ReadingLandmark[] =>
-      [...element.querySelectorAll<HTMLElement>(selector)].flatMap((node) => {
+    const landmarks = (query = selector): ReadingLandmark[] =>
+      [...element.querySelectorAll<HTMLElement>(query)].flatMap((node) => {
         const box = node.getBoundingClientRect();
         return box.height > 0 ? [{ id: node.dataset.readingAnchor!, top: box.top, bottom: box.bottom }] : [];
       });
-    const capture = () => captureReadingPoint(landmarks(), edge(), window.innerHeight, window.scrollY);
+    const capture = (items = landmarks()) => captureReadingPoint(items, edge(), window.innerHeight, window.scrollY);
+    const moveBy = (delta: number) => {
+      if (Math.abs(delta) <= 0.5) return;
+      const before = window.scrollY;
+      window.scrollBy({ top: delta, left: 0, behavior: 'instant' });
+      if (window.scrollY !== before) ownScrollY = window.scrollY;
+    };
     const reconcile = () => {
       frame = 0;
       const items = landmarks();
-      documentRoot.style.overflowAnchor = items.length || pendingRestore ? 'none' : previousAnchoring;
+      documentRoot.style.overflowAnchor =
+        pendingRestore || movingToTarget || (!anchorQueue && items.length) ? 'none' : previousAnchoring;
       history.scrollRestoration = items.length || pendingRestore ? 'manual' : 'auto';
-      if (performance.now() < readerUntil) {
+      const reading = touching || performance.now() < readerUntil;
+      if (anchorQueue && !pendingRestore && !movingToTarget) {
+        const rows = landmarks(queueRows);
+        const current = rows.find((row) => row.id === queuePoint?.anchor);
+        if (queuePoint && current && !reading) {
+          const offset = current.top - queuePoint.offset;
+          const documentDelta = offset + window.scrollY - queuePoint.y;
+          // Correct only layout above this row. If native anchoring already
+          // kept it in place, its remaining viewport offset is zero.
+          if (Math.abs(documentDelta) > 0.5) moveBy(offset);
+        }
+        queuePoint = capture(landmarks(queueRows));
         point = capture();
+        return;
+      }
+      if (reading) {
+        point = capture(items);
         return;
       }
       if (point) {
@@ -153,20 +184,22 @@ export function useReadingPosition(root: RefObject<HTMLElement | null>, scope: s
         )
           return;
         const delta = readingCorrection(point, items, edge());
-        if (delta === undefined && pendingRestore) {
+        if (delta === undefined && (pendingRestore || movingToTarget)) {
           // A completed window can legitimately lose every retained landmark
           // (expired cursor, removed jobs, changed membership). Release the
           // restore rather than suppressing reader scroll forever.
           pendingRestore = false;
+          movingToTarget = false;
           point = undefined;
-        }
-        if (delta !== undefined) {
-          if (Math.abs(delta) > 0.5) {
-            const before = window.scrollY;
-            window.scrollBy({ top: delta, left: 0, behavior: 'instant' });
-            if (window.scrollY !== before) ownScrollY = window.scrollY;
+        } else if (delta !== undefined) {
+          moveBy(delta);
+          if (movingToTarget && Math.abs(readingCorrection(point, landmarks(), edge()) ?? Infinity) <= 0.5) {
+            movingToTarget = false;
           }
           pendingRestore = false;
+        }
+        if (anchorQueue && !pendingRestore && !movingToTarget) {
+          documentRoot.style.overflowAnchor = previousAnchoring;
         }
       }
       const retainedIndex = point ? items.findIndex((item) => item.id === point!.anchor) : -1;
@@ -196,16 +229,24 @@ export function useReadingPosition(root: RefObject<HTMLElement | null>, scope: s
       // Browser reload restoration can emit scroll while only the loading
       // shell exists. Explicit wheel/touch/key input already cancels restore.
       if (pendingRestore) return;
-      if (frame) return;
+      if (frame && !anchorQueue) return;
       pendingRestore = false;
       point = capture();
+      if (anchorQueue) queuePoint = capture(landmarks(queueRows));
       readerUntil = performance.now() + 100;
     };
     const reader = () => {
       ownScrollY = undefined;
       pendingRestore = false;
+      movingToTarget = false;
       readerUntil = performance.now() + 150;
       point = capture();
+      if (anchorQueue) queuePoint = capture(landmarks(queueRows));
+      if (anchorQueue) schedule();
+    };
+    const touch = (event: TouchEvent) => {
+      touching = event.touches.length > 0;
+      reader();
     };
     const key = (event: KeyboardEvent) => {
       if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab'].includes(event.key)) reader();
@@ -222,18 +263,33 @@ export function useReadingPosition(root: RefObject<HTMLElement | null>, scope: s
         // Keep it through layout changes instead of saving the clamped scroll.
         readerUntil = 0;
         ownScrollY = window.scrollY;
+        movingToTarget = anchorQueue;
       }
       schedule();
     };
     const save = () => savePoint(scope, point);
-    const changes = new MutationObserver(schedule);
+    const layoutChanged = () => {
+      if (anchorQueue && !pendingRestore && !movingToTarget) {
+        // Layout notifications arrive before paint. Correct the row in that frame.
+        cancelAnimationFrame(frame);
+        reconcile();
+      } else {
+        schedule();
+      }
+    };
+    const changes = new MutationObserver(layoutChanged);
     changes.observe(element, { childList: true, subtree: true, characterData: true, attributes: true });
-    const sizes = new ResizeObserver(schedule);
+    const sizes = new ResizeObserver(layoutChanged);
     sizes.observe(element);
     if (header) sizes.observe(header);
     window.addEventListener('scroll', scroll, { passive: true });
     window.addEventListener('wheel', reader, { passive: true });
     window.addEventListener('touchmove', reader, { passive: true });
+    if (anchorQueue) {
+      window.addEventListener('touchstart', touch, { passive: true });
+      window.addEventListener('touchend', touch, { passive: true });
+      window.addEventListener('touchcancel', touch, { passive: true });
+    }
     window.addEventListener('pointerdown', scrollbar, { passive: true });
     window.addEventListener('keydown', key);
     window.addEventListener('pagehide', save);
@@ -250,12 +306,17 @@ export function useReadingPosition(root: RefObject<HTMLElement | null>, scope: s
       window.removeEventListener('scroll', scroll);
       window.removeEventListener('wheel', reader);
       window.removeEventListener('touchmove', reader);
+      if (anchorQueue) {
+        window.removeEventListener('touchstart', touch);
+        window.removeEventListener('touchend', touch);
+        window.removeEventListener('touchcancel', touch);
+      }
       window.removeEventListener('pointerdown', scrollbar);
       window.removeEventListener('keydown', key);
       window.removeEventListener('pagehide', save);
       window.removeEventListener(saveEvent, save);
       window.removeEventListener(navigationEvent, navigate);
     };
-  }, [root, scope, initial]);
+  }, [root, scope, initial, anchorQueue]);
   return !!initial;
 }
