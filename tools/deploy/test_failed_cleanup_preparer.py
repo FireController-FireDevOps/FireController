@@ -19,7 +19,9 @@ class PreparerCleanupTests(unittest.TestCase):
                       source_sha256='a'*64, runner_sha256='b'*64,
                       revision='c'*40, operation='rehearsal')
         hashes={}
-        for name in prepare.FAILED_HELPERS:
+        # This is the deploy contract, not a copy of the implementation at runtime.
+        for name in ('artifact_retention.py', 'rehearsal_operation.py', 'bounded_rehearsal.py',
+                     'failed_equivalent.py', 'supervised_failure.py', 'supervised_equivalent.py'):
             body=(Path(prepare.__file__).parent/name).read_bytes();(root/name).write_bytes(body);hashes[name]=hashlib.sha256(body).hexdigest()
         (root/'manifest.json').write_text(json.dumps({'sha256':hashes}))
         return config,policy,hashes
@@ -52,6 +54,19 @@ class PreparerCleanupTests(unittest.TestCase):
                 if change=='missing':del h['supervised_equivalent.py'];(root/'manifest.json').write_text(json.dumps({'sha256':h}))
                 else:(root/'supervised_equivalent.py').write_text('# changed')
                 with self.assertRaises(Refuse):prepare.render(c,p,root)
+    def test_observation_requires_supervisor_hash_even_if_helper_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config, policy, hashes = self.fixture(root)
+            config['failed_equivalent_cleanup'] = True
+            self.assertIs(self.execute_generated(prepare.render(config, policy, root))[
+                'observe_supervised_failure'], True)
+            del hashes['supervised_failure.py']
+            (root/'manifest.json').write_text(json.dumps({'sha256': hashes}))
+            self.assertTrue((root/'supervised_failure.py').is_file())
+            with self.assertRaisesRegex(Refuse, 'incomplete failed-cleanup helper manifest'):
+                prepare.render(config, policy, root)
+
     def test_truthy_nonboolean_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);c,p,_=self.fixture(root);c['failed_equivalent_cleanup']=1

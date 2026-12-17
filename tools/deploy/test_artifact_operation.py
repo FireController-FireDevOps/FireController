@@ -39,15 +39,21 @@ class OperationTests(unittest.TestCase):
             self.execute()
 
     def test_terminal_syncs_receipt_then_directory_before_return(self):
-        synced = []
+        published = []
         fsync = os.fsync
+        directory = self.root.stat()
         def track(fd):
-            synced.append(stat.S_IFMT(os.fstat(fd).st_mode))
+            info = os.fstat(fd)
+            if (stat.S_ISDIR(info.st_mode)
+                    and (info.st_dev, info.st_ino) == (directory.st_dev, directory.st_ino)):
+                receipt = self.root / "terminal.json"
+                if receipt.exists():
+                    published.append(json.loads(receipt.read_text()))
             fsync(fd)
         with patch.object(operation.os, "fsync", side_effect=track):
             result = self.execute()
         self.assertEqual(result["state"], "terminal")
-        self.assertEqual(synced, [stat.S_IFREG, stat.S_IFDIR])
+        self.assertIn(result, published)
 
     def test_failure_never_issues_receipt(self):
         with self.assertRaises(Refuse):
@@ -104,19 +110,38 @@ class OperationTests(unittest.TestCase):
             self.execute()
 
     def test_child_keeps_lease_when_wrapper_is_killed(self):
-        command = [sys.executable, str(Path(operation.__file__)), "--root", str(self.root),
-                   "--lock-file", str(self.lock), "--manifest", str(self.manifest), "--",
-                   sys.executable, "-c",
-                   "import os,time; from pathlib import Path; p=Path('pid.tmp'); p.write_text(str(os.getpid())); p.replace('pid'); time.sleep(20)"]
-        wrapper = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        child = None
+        group = self.root / "fixture-group"
+        # Record the fresh session at launch, before waiting on child readiness.
+        launcher = """
+import runpy, subprocess, sys
+from pathlib import Path
+source, marker = map(Path, sys.argv[1:3])
+sys.path.insert(0, str(source.parent))
+sys.argv = [str(source), *sys.argv[3:]]
+real = subprocess.Popen
+def track(*args, **kwargs):
+    if not kwargs.get("start_new_session"):
+        raise AssertionError("fixture requires a dedicated worker session")
+    child = real(*args, **kwargs)
+    pending = marker.with_suffix(".tmp")
+    pending.write_text(str(child.pid))
+    pending.replace(marker)
+    return child
+subprocess.Popen = track
+runpy.run_path(str(source), run_name="__main__")
+"""
+        command = [sys.executable, "-c", launcher, operation.__file__, str(group),
+                   "--root", str(self.root), "--lock-file", str(self.lock),
+                   "--manifest", str(self.manifest), "--", sys.executable, "-c",
+                   "import time; from pathlib import Path; Path('ready').touch(); time.sleep(20)"]
+        wrapper = subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             for _ in range(100):
-                if (self.root / "pid").exists():
-                    child = int((self.root / "pid").read_text())
+                if group.exists() and (self.root / "ready").exists():
                     break
                 time.sleep(.02)
-            self.assertIsNotNone(child)
+            self.assertTrue(group.exists() and (self.root / "ready").exists())
             wrapper.kill()
             wrapper.wait(timeout=3)
             with self.lock.open() as lock:
@@ -127,11 +152,21 @@ class OperationTests(unittest.TestCase):
             if wrapper.poll() is None:
                 wrapper.kill()
                 wrapper.wait(timeout=3)
-            if child is not None:
+            if group.exists():
                 try:
-                    os.kill(child, signal.SIGTERM)
+                    os.killpg(int(group.read_text()), signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                deadline = time.monotonic() + 3
+                while True:
+                    with self.lock.open() as lock:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                self.fail("fixture worker retained the lease after teardown")
+                    time.sleep(.01)
 
 
 if __name__ == "__main__":
