@@ -483,43 +483,83 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         self.assertFalse((work/'disposal.json').exists())
 
     def test_wrapper_crash_keeps_child_lease_and_no_terminal(self):
-        self.set_runner(self.code + "\nfrom pathlib import Path;import time;"
-                        "ready=Path(a.data_dir).parent.joinpath('runner.pid');tmp=ready.with_suffix('.tmp');"
-                        "tmp.write_text(str(os.getpid()));tmp.replace(ready);time.sleep(20)\n")
-        # Exercise the real wrapper process with the fixture budget, not the
-        # operator CLI's intentionally larger default headroom requirement.
+        self.set_runner(self.code + """
+from pathlib import Path
+import select
+ready = Path(a.data_dir).parent / 'runner-ready'
+ready.touch(exist_ok=False)
+control = int(os.environ['FIXTURE_EXIT_FD'])
+try:
+    # The test owner, not the wrapper, releases the runner. If that owner
+    # disappears or the readiness wait fails, EOF still allows normal exit.
+    if select.select([control], [], [], 20)[0]:
+        os.read(control, 1)
+finally:
+    os.close(control)
+""")
         params = {key: str(value) if isinstance(value, Path) else value
                   for key, value in self.args.items()}
-        command = [sys.executable, '-c',
-                   'import json, sys; import rehearsal_operation; rehearsal_operation.execute(**json.loads(sys.argv[1]))',
-                   json.dumps(params)]
-        stderr = tempfile.TemporaryFile()
-        self.addCleanup(stderr.close)
-        wrapper = subprocess.Popen(command, cwd=Path(operation.__file__).parent,
-                                   stdout=subprocess.DEVNULL, stderr=stderr)
-        child = None
+        wrapper_code = """
+import json
+from pathlib import Path
+import sys
+import rehearsal_operation
+settings = json.loads(sys.argv[1])
+control = int(sys.argv[2])
+runner = Path(settings['root']) / settings['operation'] / 'migration-runner'
+launch = rehearsal_operation.subprocess.Popen
+def launch_fixture(command, *args, **kwargs):
+    if Path(command[0]) == runner:
+        kwargs['pass_fds'] = (*kwargs['pass_fds'], control)
+        kwargs['env'] = dict(kwargs['env'], FIXTURE_EXIT_FD=str(control))
+    return launch(command, *args, **kwargs)
+rehearsal_operation.subprocess.Popen = launch_fixture
+rehearsal_operation.execute(**settings)
+"""
+        read_fd, write_fd = os.pipe()
+        wrapper = None
         try:
-            ready = self.root/'first/runner.pid'
-            deadline = time.monotonic()+5
-            while not ready.exists() and wrapper.poll() is None and time.monotonic()<deadline:
-                time.sleep(.01)
-            if not ready.exists():
-                stderr.seek(0)
-                self.fail(f'wrapper did not start the fixture runner (exit={wrapper.poll()}): '
-                          f'{stderr.read(8192).decode(errors="replace")}')
-            child = int(ready.read_text())
-            wrapper.kill();wrapper.wait(timeout=3)
-            with self.lease.open() as held:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            self.assertFalse((self.root/'first/terminal.json').exists())
-            self.assertEqual(self.source.read_bytes(),self.original)
+            with tempfile.TemporaryFile() as stderr:
+                wrapper = subprocess.Popen(
+                    [sys.executable, '-c', wrapper_code, json.dumps(params), str(read_fd)],
+                    cwd=Path(operation.__file__).parent, pass_fds=(read_fd,),
+                    stdout=subprocess.DEVNULL, stderr=stderr)
+                ready = self.root / 'first/runner-ready'
+                deadline = time.monotonic() + 5
+                while not ready.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.01)
+                if not ready.exists():
+                    stderr.seek(0)
+                    self.fail(f'wrapper did not start the fixture runner (exit={wrapper.poll()}): '
+                              f'{stderr.read(8192).decode(errors="replace")}')
+                wrapper.kill()
+                wrapper.wait(timeout=3)
+                with self.lease.open() as held:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertFalse((self.root / 'first/terminal.json').exists())
+                self.assertEqual(self.source.read_bytes(), self.original)
         finally:
-            if wrapper.poll() is None:
-                wrapper.kill();wrapper.wait(timeout=3)
-            if child is not None:
-                try:os.killpg(child,signal.SIGKILL)
-                except ProcessLookupError:pass
+            try:
+                if wrapper is not None and wrapper.poll() is None:
+                    wrapper.kill()
+                    wrapper.wait(timeout=3)
+            finally:
+                os.close(write_fd)
+                os.close(read_fd)
+
+        # Ordinary lease acquisition confirms the controlled runner released
+        # custody after EOF, without looking up or signaling a numeric PID.
+        with self.lease.open() as held:
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.01)
 
     def test_foreground_exit_with_descendant_never_terminal(self):
         self.set_runner(self.code + "\nimport subprocess;from pathlib import Path;"
