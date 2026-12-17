@@ -377,3 +377,25 @@ it('does not pair an unmatched ATX heading delimiter with a later paragraph', ()
     expect(value.full).not.toContain('<strong>');
   }
 });
+
+it('retains quoted indented code after consuming only one tab column', () => {
+  for (const indent of ['\t  ', '     ']) {
+    const source = '>' + indent + '<img src="literal">\n\nPublic rationale.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toBe('Public rationale.');
+  }
+});
+
+it('ignores fence-like HTML comment lines while keeping comments inside real code literal', () => {
+  for (const fence of ['~~~', '```']) {
+    const source = '<!-- provider note\n' + fence + '\n-->\n\nPublic rationale.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe('Public rationale.');
+    expect(value.rationale).toBe('Public rationale.');
+  }
+  const code = '```html\n<!-- literal comment -->\n```';
+  const value = reviewProviderText(code + '\n\nPublic rationale.', 'Title');
+  expect(value.full).toContain(code);
+  expect(value.rationale).toBe('Public rationale.');
+});
