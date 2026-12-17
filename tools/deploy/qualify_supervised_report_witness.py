@@ -152,11 +152,17 @@ def qualify(root, outside, wrapper, runner):
                         still = os.fstat(groupfd)
                         if final["LoadState"] != "loaded" or (still.st_dev, still.st_ino) != tuple(identity):
                             raise RuntimeError("original manager or cgroup pin unavailable")
+                        try:
+                            populated = pinned_populated(events)
+                        except (OSError, ValueError, RuntimeError) as exc:
+                            raise RuntimeError("original held cgroup events unavailable after supervisor exit") from exc
+                        if supervisor.properties(unit) != final or current_manager() != owner:
+                            raise RuntimeError("original manager or unit changed during terminal cgroup qualification")
                         terminal = dict(manager=owner, unit=unit, invocation=final["InvocationID"],
                                         state=final["ActiveState"], job_pending=False, result=final["Result"],
                                         wait_code="exited", wait_status=int(final["ExecMainStatus"]),
                                         main_pid=int(final["MainPID"]), control_pid=int(final["ControlPID"]),
-                                        cgroup=expected_group, cgroup_identity=identity, populated=pinned_populated(events))
+                                        cgroup=expected_group, cgroup_identity=identity, populated=populated)
                         witness = supervisor.checked_scoped_report_supervisor_witness(
                             work, invocation, hashlib.sha256(json.dumps(command, separators=(",", ":")).encode()).hexdigest(),
                             owner, identity, terminal)
