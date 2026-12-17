@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import sqlite3
 import subprocess
 import time
@@ -18,9 +19,8 @@ import supervised_failure as supervisor
 
 
 @contextmanager
-def hold_original_unit(unit):
-    # Keep this reference on one brokered libsystemd connection. A standalone
-    # busctl RefUnit call drops its reference on exit.
+def observe_manager():
+    # Read the broker owner only; the native launcher owns the unit reference.
     sd = ctypes.CDLL("libsystemd.so.0")
     ptr = ctypes.c_void_p
     sd.sd_bus_open_system.argtypes = [ctypes.POINTER(ptr)]
@@ -58,8 +58,6 @@ def hold_original_unit(unit):
         check(sd.sd_bus_open_system(ctypes.byref(bus)))
         check(sd.sd_bus_set_method_call_timeout(bus, 2_000_000))
         owner = manager()
-        call(owner.encode(), b"/org/freedesktop/systemd1", b"org.freedesktop.systemd1.Manager",
-             b"RefUnit", unit.encode())
         yield owner, manager
     finally:
         sd.sd_bus_unref(bus)
@@ -122,7 +120,7 @@ def qualify(root, outside, wrapper, runner):
                 if process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("original producer never reached fixture rendezvous")
                 time.sleep(0.025)
-            owner, current_manager = held_manager.enter_context(hold_original_unit(unit))
+            owner, current_manager = held_manager.enter_context(observe_manager())
             if current_manager() == owner:
                 live = supervisor.properties(unit)
                 invocation = live["InvocationID"]
@@ -138,34 +136,31 @@ def qualify(root, outside, wrapper, runner):
                             raise RuntimeError("original unit changed before release")
                         with release.open("xb") as handle:
                             handle.write(b"release")
-                        if process.wait(timeout=timeout) != 0:
+                        poller = select.poll()
+                        poller.register(events, select.POLLPRI | select.POLLERR | select.POLLHUP)
+                        deadline = time.monotonic() + timeout
+                        populated = None
+                        try:
+                            while time.monotonic() < deadline:
+                                populated = pinned_populated(events)
+                                if populated == 0 or process.poll() is not None:
+                                    break
+                                poller.poll(25)
+                        except (OSError, ValueError, RuntimeError) as exc:
+                            raise RuntimeError("original held cgroup events became unavailable before positive empty proof") from exc
+                        if populated != 0:
+                            raise RuntimeError("original held cgroup never positively reported empty")
+                        if process.wait(timeout=max(0.01, deadline - time.monotonic())) != 0:
                             raise RuntimeError("original supervisor did not complete successfully")
-                        final = supervisor.properties(unit)
                         receipt = kwargs["stderr"]
                         receipt.seek(0)
                         content = receipt.read(16385)
-                        supervisor.require_normal_exit(content, 16384)
-                        prefix = ("Running as unit: " + unit + "; invocation ID: ").encode()
-                        launch = [line for line in content.splitlines() if line.startswith(b"Running as unit: ")]
-                        if launch != [prefix + invocation.encode()] or current_manager() != owner:
-                            raise RuntimeError("successful terminal read lacks original launch identity")
+                        if current_manager() != owner:
+                            raise RuntimeError("original manager changed during terminal cgroup qualification")
                         still = os.fstat(groupfd)
-                        if final["LoadState"] != "loaded" or (still.st_dev, still.st_ino) != tuple(identity):
-                            raise RuntimeError("original manager or cgroup pin unavailable")
-                        try:
-                            populated = pinned_populated(events)
-                        except (OSError, ValueError, RuntimeError) as exc:
-                            raise RuntimeError("original held cgroup events unavailable after supervisor exit") from exc
-                        if supervisor.properties(unit) != final or current_manager() != owner:
-                            raise RuntimeError("original manager or unit changed during terminal cgroup qualification")
-                        terminal = dict(manager=owner, unit=unit, invocation=final["InvocationID"],
-                                        state=final["ActiveState"], job_pending=False, result=final["Result"],
-                                        wait_code="exited", wait_status=int(final["ExecMainStatus"]),
-                                        main_pid=int(final["MainPID"]), control_pid=int(final["ControlPID"]),
-                                        cgroup=expected_group, cgroup_identity=identity, populated=populated)
                         witness = supervisor.checked_scoped_report_supervisor_witness(
                             work, invocation, hashlib.sha256(json.dumps(command, separators=(",", ":")).encode()).hexdigest(),
-                            owner, identity, terminal)
+                            owner, expected_group, identity, [still.st_dev, still.st_ino], populated, content)
                     finally:
                         os.close(events)
                 finally:
