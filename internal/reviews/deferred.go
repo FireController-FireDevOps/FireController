@@ -60,14 +60,19 @@ SELECT * FROM found WHERE (?2=0 OR pull_number=?2 OR target=?2)`
 // Strip the fraction before converting to epoch seconds: SQLite's date
 // functions round sub-millisecond values. Preserve all nine fraction digits
 // in a separate sort key, without changing the retained timestamp on the wire.
-const deferredTimeZoneLengthSQL = `(CASE WHEN upper(substr(decided_at,-1))='Z' THEN 1 ELSE 6 END)`
-const deferredEpochSQL = `coalesce(unixepoch(substr(decided_at,1,19)||'Z') -
- CASE substr(decided_at,-6,1) WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END *
- (3600*cast(substr(decided_at,-5,2) AS INTEGER)+60*cast(substr(decided_at,-2) AS INTEGER)), -9223372036854775808)`
-const deferredFractionSQL = `cast(substr(substr(decided_at,21,max(0,length(decided_at)-20-` + deferredTimeZoneLengthSQL + `))||'000000000',1,9) AS INTEGER)`
+// Go's RFC3339 parser accepts a one-digit hour. Pad it only in the
+// SQL comparison key so keyset pagination agrees with time.Parse.
+const deferredTimeZoneLengthSQL = `(CASE WHEN upper(substr(sort_at,-1))='Z' THEN 1 ELSE 6 END)`
+const deferredEpochSQL = `coalesce(unixepoch(substr(sort_at,1,19)||'Z') -
+ CASE substr(sort_at,-6,1) WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END *
+ (3600*cast(substr(sort_at,-5,2) AS INTEGER)+60*cast(substr(sort_at,-2) AS INTEGER)), -9223372036854775808)`
+const deferredFractionSQL = `cast(substr(substr(sort_at,21,max(0,length(sort_at)-20-` + deferredTimeZoneLengthSQL + `))||'000000000',1,9) AS INTEGER)`
 
 func deferredPageSQL(source string) string {
-	return `WITH normalized AS (SELECT decisions.*, ` + deferredEpochSQL + ` AS epoch, ` + deferredFractionSQL + ` AS fraction FROM (` + source + `) decisions)
+	return `WITH padded AS (
+ SELECT decisions.*, CASE WHEN substr(decided_at,13,1)=':' THEN substr(decided_at,1,11)||'0'||substr(decided_at,12) ELSE decided_at END AS sort_at
+ FROM (` + source + `) decisions
+), normalized AS (SELECT padded.*, ` + deferredEpochSQL + ` AS epoch, ` + deferredFractionSQL + ` AS fraction FROM padded)
 SELECT pull_number,run_id,source,source_run_id,channel,position,source_finding_id,title,severity,reason,actor,decided_at,route_id,target
 FROM normalized WHERE NOT ?3 OR (epoch,fraction)<(?4,?5) OR (epoch,fraction)=(?4,?5) AND (run_id,position)>(?6,?7)
 ORDER BY epoch DESC,fraction DESC,run_id,position LIMIT ?8`
