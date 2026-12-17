@@ -57,8 +57,12 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
                 os.close(pidfd)
         except BaseException as exc:
             failure = exc
-            print("Disposable foreground observer refused before reap: "
-                  + _safe_observer_refusal(exc), file=sys.stderr, flush=True)
+            try:
+                print("Disposable foreground observer refused before reap: "
+                      + _safe_observer_refusal(exc), file=sys.stderr, flush=True)
+            except Exception:
+                # A broken diagnostic sink must not prevent the owner from reaping.
+                pass
         try:
             code = original(
                 process, max(0, end - time.monotonic()),
@@ -163,6 +167,8 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
             pending.write((ready.nonce + "\n").encode("ascii"))
             pending.flush()
             os.fsync(pending.fileno())
+            if time.monotonic() >= deadline:
+                raise ScopeRefused("fixture observation expired before trace arming")
             os.link(pending.name, output / "trace-armed", follow_symlinks=False)
 
         def pin(fd):

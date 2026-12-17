@@ -45,6 +45,18 @@ class PublicationHandoffTests(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return retention.collect_locked(self.args, held)
 
+    def test_unqualified_terminal_enrollment_never_starts_a_producer(self):
+        manifest = json.loads(self.manifest.read_bytes())
+        valid = manifest["artifacts"][0]
+        for entry in (dict(valid, kind="unfinished"), {k: v for k, v in valid.items() if k != "terminal"}):
+            with self.subTest(entry=entry):
+                self.manifest.write_text(json.dumps(dict(manifest, artifacts=[entry])))
+                with patch.object(operation.subprocess, "Popen") as spawn, self.assertRaisesRegex(
+                        retention.Refuse, "terminal build or rehearsal-copy"):
+                    operation.execute(self.root, self.lease, ["ordinary-producer"], self.manifest)
+                spawn.assert_not_called()
+                self.assertFalse(self.receipt.exists())
+
     def test_witness_sync_and_unlink_failure_leaves_inspectable_but_no_success_handoff(self):
         sync, unlink = os.fsync, os.unlink
 
@@ -72,7 +84,7 @@ class PublicationHandoffTests(unittest.TestCase):
                          retention.receipt_witness(self.receipt.read_bytes(), self.receipt.stat()))
         self.assertEqual(self.collect(apply=False)["files"][0]["state"], "eligible")
         # The faults have cleared, and both visible files still match exactly.
-        # Neither a matching residual pair nor an arbitrary token upgrades it.
+        # Without the separately observed producer handoff, refuse apply.
         for value in (None, "a" * 64):
             with self.assertRaisesRegex(retention.Refuse, "producer success attestation"):
                 self.collect(apply=True, attestation=value)

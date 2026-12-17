@@ -23,6 +23,18 @@ class SuccessorPathTests(unittest.TestCase):
         shell = "subprocess.run('/srv/old/tool --arg', shell=True)"
         self.assertTrue(prepare_successor.references_root(shell, '/srv/old'))
 
+    def test_oversized_plain_template_is_refused_before_render(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            names = ('image_layers.py', 'image-next-template.py', 'rollout-next-template.py')
+            (package/'manifest.json').write_text(json.dumps({
+                'source': 'a' * 40, 'sha256': dict.fromkeys(names, 'x'),
+            }))
+            with (package/names[0]).open('wb') as file:
+                file.truncate(1024 * 1024 + 1)
+            with self.assertRaisesRegex(ValueError, 'unsafe or oversized metadata'):
+                prepare_successor.prepare(package, package, {}, {})
+
     def check_paths(self, base):
         package = base/'package'
         package.mkdir()
