@@ -123,17 +123,29 @@ def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
     """
     pending = None
     deliver = 0
+    start = time.monotonic()
+    stops_seen = writes_seen = urg_seen = 0
+
+    def progress():
+        return (f"elapsed={time.monotonic() - start:.3f}s, stops={stops_seen}, "
+                f"paired writes={writes_seen}, SIGURG={urg_seen}")
+
     for _ in range(max_stops):
         check_identity()
         if time.monotonic() >= deadline:
-            raise ScopeRefused("fixture syscall observation deadline expired")
+            raise ScopeRefused(f"fixture syscall observation deadline expired ({progress()})")
         ops.resume(deliver)
         deliver = 0
-        stopsig, event = ops.wait_stop(deadline)
+        try:
+            stopsig, event = ops.wait_stop(deadline)
+        except ScopeRefused as exc:
+            raise ScopeRefused(f"fixture syscall wait refused ({progress()})") from exc
+        stops_seen += 1
         if event == 0 and stopsig == signal.SIGURG and pending is None:
             # Go uses SIGURG for asynchronous preemption. This non-stopping
             # signal with no ptrace event is a delivery stop, not a syscall.
             # Re-deliver it unchanged on the next checked, bounded resume.
+            urg_seen += 1
             deliver = stopsig
             continue
         if event != 0 or stopsig != (signal.SIGTRAP | 0x80):
@@ -155,11 +167,14 @@ def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
             raise ScopeRefused("unpaired fixture syscall return")
         syscall, fd = pending
         pending = None
-        if syscall not in _WRITES or not second or first not in (-errno.ENOSPC, -errno.EDQUOT):
+        if syscall not in _WRITES:
+            continue
+        writes_seen += 1
+        if not second or first not in (-errno.ENOSPC, -errno.EDQUOT):
             continue
         dev, ino = pin_descriptor(fd)
         check_identity()
         return WriteObservation(
             tid, birth, time.monotonic_ns(), dev, ino, _WRITES[syscall], -1, -first
         )
-    raise ScopeRefused("fixture syscall observation budget exhausted")
+    raise ScopeRefused(f"fixture syscall observation budget exhausted ({progress()})")

@@ -34,7 +34,7 @@ def foreground_trace_hook(operation, *, private_work, observe):
             pidfd = os.pidfd_open(process.pid)
             try:
                 # Reserve time for the unchanged owner to retire and reap the process.
-                observer_deadline = min(end - 1, time.monotonic() + 9)
+                observer_deadline = min(end - 1, time.monotonic() + 28)
                 if observer_deadline <= time.monotonic():
                     raise RuntimeError("no bounded foreground observation window")
                 results.append(observe(process.pid, pidfd, private_work, observer_deadline))

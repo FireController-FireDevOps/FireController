@@ -92,3 +92,13 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         self.assertEqual(wrong_stop.calls, [(0x4207, 0, 0), ("wait", 123)])
         with self.assertRaisesRegex(ScopeRefused, "observed stop"):
             FakeTrace(None).detach()
+
+
+    def test_successful_writes_cannot_qualify_and_refusal_reports_only_counts(self):
+        fake = FakeOS(("entry", 18, 99), ("exit", 4096, 0))
+        with self.assertRaisesRegex(ScopeRefused, r"budget exhausted .*stops=2, paired writes=1, SIGURG=0"):
+            observe_capacity_stop(
+                fake, tid=42, birth=7, check_identity=lambda: None,
+                pin_descriptor=lambda fd: self.fail("Successful write cannot prove exhaustion"),
+                deadline=time.monotonic() + 3, max_stops=2,
+            )
