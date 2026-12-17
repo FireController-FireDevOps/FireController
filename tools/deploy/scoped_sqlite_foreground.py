@@ -157,7 +157,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
     counts = TraceStopCounts()
     try:
         ops.interrupt()
-        ops.require_interrupt_stop(deadline)
+        ops.require_interrupt_stop(deadline, check_identity)
         check_identity()
         before_arm()
         check_identity()
