@@ -316,7 +316,7 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
     interrupted = []
 
     def launch_client(command, *pos, **kwargs):
-        if command[0] != "/usr/bin/systemd-run":
+        if command[0] != "/usr/bin/systemd-run" or command == ["/usr/bin/systemd-run", "--version"]:
             return real_popen(command, *pos, **kwargs)
         expected = supervised_failure.observed_command(work, lease, lease.lstat(), scoped_uid=os.geteuid())
         if command != expected or "--wait" not in command or "--collect" in command:
