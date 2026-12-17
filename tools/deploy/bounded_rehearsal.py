@@ -193,8 +193,10 @@ def settle_success(work, intent, args, held):
         raise Refuse('retained rehearsal proof changed')
     output = work / 'data' / 'firecontroller.sqlite'
     has_output = output.exists() or output.is_symlink()
+    receipt_path = work / SUCCESS_RECEIPT
+    receipt_present = receipt_path.exists() or receipt_path.is_symlink()
     success_inventory(work, supervised=intent['supervised'], removed=not has_output,
-                      intent_present=True)
+                      receipt_present=receipt_present, intent_present=True)
     runner_copy = work / 'migration-runner'
     if intent['runner_identity'] is not None:
         _, runner_source = operation.checked_file(intent['runner'], intent['runner_sha256'], 1024**3)
@@ -206,6 +208,23 @@ def settle_success(work, intent, args, held):
             raise Refuse('temporary runner identity changed')
     else:
         current = None
+    if receipt_present:
+        if has_output or current is not None:
+            raise Refuse('disposition receipt conflicts with retained output')
+        receipt_info = receipt_path.lstat()
+        if failed_equivalent.read_record(receipt_path) != receipt:
+            raise Refuse('conflicting successful disposition receipt')
+        current_custody()
+        operation.sync_directory(work)
+        current_custody()
+        success_inventory(work, supervised=intent['supervised'], removed=True,
+                          receipt_present=True, intent_present=True)
+        if (operation.file_identity(receipt_path.lstat()) != operation.file_identity(receipt_info)
+                or failed_equivalent.read_record(receipt_path) != receipt
+                or failed_equivalent.read_record(work / SUCCESS_INTENT) != intent
+                or success_records(work) != intent['records']):
+            raise Refuse('successful disposition evidence changed during settlement')
+        return
     if has_output:
         database, info = operation.checked_file(output, digest, limit)
         if ([info.st_dev, info.st_ino] != intent['output_identity']
@@ -220,7 +239,7 @@ def settle_success(work, intent, args, held):
         database.unlink()
     operation.sync_directory(output.parent)
     success_inventory(work, supervised=intent['supervised'], removed=True, intent_present=True)
-    operation.new_json(work / SUCCESS_RECEIPT, receipt)
+    operation.new_json(receipt_path, receipt)
 
 
 def validate_custody_paths(root, *, budget_lease, source_lease, lease):
@@ -469,9 +488,6 @@ def recover_successful_disposition(*, root, budget_lease, source_lease, lease, o
         info = work.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise Refuse('private recovery workspace required')
-        receipt = work / SUCCESS_RECEIPT
-        if receipt.exists() or receipt.is_symlink():
-            raise Refuse('successful disposition receipt already exists')
         intent = failed_equivalent.read_record(work / SUCCESS_INTENT)
         settle_success(work, intent, {'source_owner_uid': source_owner_uid,
                                       'max_database_bytes': max_database_bytes}, held)

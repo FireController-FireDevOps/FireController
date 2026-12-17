@@ -26,3 +26,29 @@ class BackendTraceTest(unittest.TestCase):
         self.assertFalse(has_expected_write([temp, full.replace("etilqs_Ag123", "etilqs_Other1")], self.operation, "temp", full=True))
         self.assertTrue(has_expected_write([temp, full], self.operation, "temp", full=True))
         self.assertFalse(has_expected_write([temp, full], self.operation, "wal", full=True))
+
+
+    def test_temp_accepts_only_deleted_anonymous_inode_in_exact_fixture_tmp(self):
+        named = '17 pwrite64(4</fixture/volume/wal-full/tmp/etilqs_Ag123>(deleted), "x", 1, 0) = 1'
+        anonymous = named.replace("etilqs_Ag123", "#1154834")
+        self.assertTrue(has_expected_write([named], self.operation, "temp", full=False))
+        self.assertTrue(has_expected_write([anonymous], self.operation, "temp", full=False))
+        self.assertFalse(has_expected_write([anonymous.replace("(deleted)", "")], self.operation, "temp", full=False))
+        self.assertFalse(has_expected_write([anonymous.replace("/tmp/", "/data/")], self.operation, "temp", full=False))
+        self.assertFalse(has_expected_write([anonymous.replace("#1154834", "#arbitrary")], self.operation, "temp", full=False))
+        self.assertFalse(has_expected_write([anonymous], self.operation, "wal", full=False))
+
+        exhausted = (
+            '17 fsync(4</fixture/volume/wal-full/tmp/#1154834>(deleted)) = -1 ENOSPC (full)'
+        )
+        self.assertTrue(has_expected_write([anonymous, exhausted], self.operation, "temp", full=True))
+        self.assertFalse(has_expected_write([exhausted], self.operation, "temp", full=True))
+        for unrelated in (
+            exhausted.replace("17 fsync", "18 fsync"),
+            exhausted.replace("fsync(4", "fsync(5"),
+            exhausted.replace("#1154834", "#1154835"),
+            exhausted.replace("ENOSPC", "EIO"),
+            exhausted.replace("(deleted)", ""),
+        ):
+            with self.subTest(unrelated=unrelated):
+                self.assertFalse(has_expected_write([anonymous, unrelated], self.operation, "temp", full=True))
