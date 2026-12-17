@@ -2,7 +2,10 @@ package backup
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -416,5 +419,86 @@ func TestJobsInventoryPreservesOpaqueSummaryWorker(t *testing.T) {
 	var got string
 	if err := db.QueryRowContext(t.Context(), query, job).Scan(&got); err != nil || got != workerID {
 		t.Fatal("restore changed worker attribution", got, err)
+	}
+}
+
+func TestTypedWaitAuditCatalogCreateInspectInactiveRestore(t *testing.T) {
+	ctx := t.Context()
+	f, j := jobsInventoryFixture(t)
+	if err := ValidateSource(ctx, f.dir); err != nil {
+		t.Fatal("predecessor without audit domain should remain admissible", err)
+	}
+	for range 2 {
+		if err := jobs.EnsureTypedWaitAuditSchema(ctx, f.store); err != nil {
+			t.Fatal("private owner install and reopen must succeed", err)
+		}
+	}
+	reason := []byte(strings.Repeat("\u5b57&", 1024))
+	digest := sha256.Sum256(reason)
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	seq, err := core.AppendEventSequence(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: f.worker},
+		"job.blocker_cleared", j, 2, map[string]string{
+			"blocker_id": "blocker_fixture", "reason_storage": "v1", "reason_sha256": hex.EncodeToString(digest[:]),
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO job_typed_wait_audit_v1 VALUES(?,?)`, seq, reason); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := CreateFromDirectory(ctx, f.dir, filepath.Join(t.TempDir(), "bundles"))
+	if err != nil {
+		t.Fatal("create", err)
+	}
+	if _, err = Inspect(ctx, bundle.Path); err != nil {
+		t.Fatal("inspect", err)
+	}
+	dest := filepath.Join(t.TempDir(), "inactive")
+	if got, err := Restore(ctx, bundle.Path, dest); err != nil || got.State != "inactive" {
+		t.Fatal("inactive restore", got, err)
+	}
+	db, err := openSnapshot(ctx, filepath.Join(dest, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var got []byte
+	var gotSequence int64
+	if err = db.QueryRowContext(ctx, "SELECT event_sequence,reason FROM job_typed_wait_audit_v1").Scan(&gotSequence, &got); err != nil ||
+		gotSequence != seq || !reflect.DeepEqual(got, reason) {
+		t.Fatal("inactive restore changed sequence or reason bytes", err)
+	}
+
+	// Neither installed and incomplete nor an unstamped side schema can be
+	// treated as a legacy clean snapshot. No path may activate or repair it.
+	requireInvalid := func() {
+		t.Helper()
+		var failure *core.Error
+		bundle, err := CreateFromDirectory(ctx, f.dir, filepath.Join(t.TempDir(), "invalid-bundles"))
+		if !errors.As(err, &failure) || failure.Code != "backup_invalid" || bundle.State == "complete" {
+			t.Fatal("invalid audit source must never publish a verified bundle", bundle.State, err)
+		}
+	}
+	if _, err = f.store.DB().ExecContext(ctx, "DELETE FROM job_typed_wait_audit_v1 WHERE event_sequence=?", seq); err != nil {
+		t.Fatal(err)
+	}
+	requireInvalid()
+	if _, err = f.store.DB().ExecContext(ctx, "DROP TABLE job_typed_wait_audit_v1; DELETE FROM metadata WHERE key=?", "schema:"+jobs.TypedWaitAuditDomain); err != nil {
+		t.Fatal(err)
+	}
+	requireInvalid()
+	if err := jobs.EnsureTypedWaitAuditSchema(ctx, f.store); err == nil {
+		t.Fatal("migration must not adopt preexisting unattached audit marker")
+	}
+	var occupied int
+	if err := f.store.DB().QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name=?", jobs.TypedWaitAuditTable).Scan(&occupied); err != nil || occupied != 0 {
+		t.Fatal("failed install left a table", occupied, err)
 	}
 }

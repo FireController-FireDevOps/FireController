@@ -192,8 +192,9 @@ func validateJobsOwnedSchema(ctx context.Context, db sqlReader, versions map[str
 	version := versions["jobs"]
 	retention := versions[jobs.ProgressRetentionDomain]
 	assignment := versions[jobs.AssignmentProvenanceDomain]
+	audit := versions[jobs.TypedWaitAuditDomain]
 	if version != 0 && (version != jobs.SchemaVersion || retention != 1 || assignment != 1) ||
-		version == 0 && (retention != 0 || assignment != 0) {
+		version == 0 && (retention != 0 || assignment != 0 || audit != 0) {
 		return invalid()
 	}
 	if version == 0 {
@@ -216,6 +217,10 @@ func validateJobsOwnedSchema(ctx context.Context, db sqlReader, versions map[str
 			return err
 		}
 	} else if err := validateDomainPhysicalSchemaMode(ctx, db, false, jobs.AssignmentProvenanceSchemaSQL(), false, jobsInventoryReadError, "job_assignment_cutover", "job_assignment_provenance"); err != nil {
+		return err
+	}
+	if err := validateDomainPhysicalSchemaMode(ctx, db, audit > 0, jobs.TypedWaitAuditSchemaSQL(), false,
+		jobsInventoryReadError, jobs.TypedWaitAuditTable); err != nil {
 		return err
 	}
 	return validateJobsWorkerStatusIndex(ctx, db, version)
@@ -268,6 +273,9 @@ func validateJobsOwnedRows(ctx context.Context, tx *sql.Tx, versions map[string]
 		if err != nil {
 			return jobsInventoryReadError(ctx, err)
 		}
+	}
+	if err := jobs.ValidateTypedWaitAuditSnapshot(ctx, tx, versions[jobs.TypedWaitAuditDomain] > 0); err != nil {
+		return jobsInventoryReadError(ctx, err)
 	}
 	return nil
 }
