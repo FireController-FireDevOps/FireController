@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestSyntheticTraceRendezvous(t *testing.T) {
@@ -30,6 +32,13 @@ func TestSyntheticTraceRendezvous(t *testing.T) {
 	}
 	if ready.PID != os.Getpid() || ready.TID <= 0 || len(ready.Nonce) != 32 {
 		t.Fatalf("bad identity %+v", ready)
+	}
+	var monotonic unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &monotonic); err != nil {
+		t.Fatal(err)
+	}
+	if remaining := ready.DeadlineNS - monotonic.Nano(); remaining <= 0 || remaining > int64(time.Second) {
+		t.Fatalf("invalid monotonic readiness budget %v", time.Duration(remaining))
 	}
 	select {
 	case <-done:
@@ -70,5 +79,17 @@ func TestSyntheticTraceRendezvousNeverReplacesPriorReady(t *testing.T) {
 	data, err := os.ReadFile(ready)
 	if err != nil || string(data) != "previous" {
 		t.Fatalf("prior ready changed: %q, %v", data, err)
+	}
+}
+
+func TestSyntheticTraceRendezvousExpiredBeforePublication(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := waitForFixtureTrace(ctx, dir); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected expired readiness refusal, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "trace-ready")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired fixture published trace-ready: %v", err)
 	}
 }
