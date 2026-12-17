@@ -1,4 +1,5 @@
 import fcntl
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -170,15 +171,35 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         self.assertFalse((work/'failure.json').exists())
         self.assertTrue((work/'data/firecontroller.sqlite').is_file())
 
-    def test_sigterm_during_launch_cancels_owned_child_without_receipt(self):
+    def test_scoped_admission_refusal_does_not_open_consumer(self):
+        import rehearsal_storage_contract as storage
+
+        @contextmanager
+        def refuse_on_enter():
+            raise Refuse("fixture storage refused")
+            yield
+
+        with (patch.object(storage, "validate_policy"),
+              patch.object(storage, "admit", return_value=refuse_on_enter()),
+              patch.object(operation, "open_lease") as consumer):
+            with self.assertRaisesRegex(Refuse, "fixture storage refused"):
+                self.run_operation(storage_policy={})
+        consumer.assert_not_called()
+
+    def test_sigterm_and_sigint_during_launch_cancel_owned_child_without_receipt(self):
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signum=signum), tempfile.TemporaryDirectory(dir=self.root) as scope:
+                self.assert_launch_cancellation(signum, Path(scope).name)
+
+    def assert_launch_cancellation(self, signum, operation_name):
         child = Mock(pid=123, args=['fixture'])
-        previous = signal.getsignal(signal.SIGTERM)
+        previous = signal.getsignal(signum)
 
         def launch(argv, **kwargs):
             self.assertTrue(kwargs['start_new_session'])
             self.assertEqual(Path(argv[0]).read_bytes(), self.runner.read_bytes())
             self.assertNotEqual(Path(argv[0]), self.runner)
-            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            signal.getsignal(signum)(signum, None)
             return child
 
         with patch.object(operation.subprocess, 'Popen', side_effect=launch), \
@@ -186,11 +207,11 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                 patch.object(operation.os, 'waitid', return_value=None), \
                 patch.object(operation.os, 'waitpid', return_value=(child.pid, signal.SIGKILL)) as reap:
             with self.assertRaisesRegex(Refuse, 'foreground rehearsal cancelled'):
-                self.run_operation()
+                self.run_operation(operation=operation_name + "-case")
         kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
         reap.assert_called_once_with(child.pid, 0)
-        self.assertEqual(signal.getsignal(signal.SIGTERM), previous)
-        work = self.root / 'first'
+        self.assertEqual(signal.getsignal(signum), previous)
+        work = self.root / (operation_name + '-case')
         self.assertFalse((work / 'terminal.json').exists())
         self.assertFalse((work / 'failure.json').exists())
         self.assertTrue((work / 'data/firecontroller.sqlite').is_file())

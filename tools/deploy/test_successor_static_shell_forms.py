@@ -1,0 +1,25 @@
+"""Static parse assertions only: no fixture command is executed."""
+import unittest
+
+from prepare_successor import references_root
+
+
+class SuccessorStaticShellFormsTests(unittest.TestCase):
+    def test_literal_shell_wrappers_preserve_nested_quoted_path(self):
+        source = r"""subprocess.run("sh -c 'printf %s \"/srv/work area/summary\"'", shell=True)"""
+        self.assertTrue(references_root(source, '/srv/work area'))
+        self.assertFalse(references_root(source, '/srv/work'))
+
+    def test_plain_argv_preserves_executable_spaces_and_direct_args(self):
+        direct = "subprocess.run(['/srv/tool area/tool', '/srv/report/summary'], shell=False)"
+        self.assertTrue(references_root(direct, '/srv/tool area'))
+        self.assertTrue(references_root(direct, '/srv/report'))
+        self.assertFalse(references_root(direct, '/srv/tool'))
+
+    def test_dynamically_formatted_display_command_is_not_static_shell_text(self):
+        for source in (
+            "subprocess.run(f'printf %s {label}', shell=True)",
+            "subprocess.run(['sh', '-c', f'printf %s {label}'])",
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'dynamically formatted'):
+                references_root(source, '/srv/report')

@@ -12,6 +12,14 @@ import unittest
 import artifact_operation as operation
 
 
+def snapshot(root):
+    state = {}
+    for path in root.iterdir():
+        info = path.lstat()
+        state[path.name] = (info.st_dev, info.st_ino, path.read_bytes())
+    return state
+
+
 class ReadOnlyEntrypointTests(unittest.TestCase):
     def test_apply_and_retained_result_flags_cannot_modify_any_fixture(self):
         entry = Path(__file__).with_name("artifact_schedule.py")
@@ -44,20 +52,21 @@ class ReadOnlyEntrypointTests(unittest.TestCase):
                         "import artifact_schedule; artifact_schedule.main()")
             opts = ["--config", str(config), "--lock-file", str(lease)]
             isolated = [sys.executable, "-B", "-c", launcher] + opts
-            before_dry = {path.name: path.read_bytes() for path in root.iterdir()}
+            before_dry = snapshot(root)
             dry = subprocess.run(isolated, capture_output=True, text=True, timeout=5)
             self.assertEqual(dry.returncode, 0, dry.stderr)
             self.assertEqual(json.loads(dry.stdout)["dispositions"], {"eligible": 1})
-            self.assertEqual({path.name: path.read_bytes() for path in root.iterdir()}, before_dry)
+            self.assertEqual(snapshot(root), before_dry)
             config.write_text(json.dumps(settings | {"apply": True}))
-            before = {path.name: path.read_bytes() for path in root.iterdir()}
+            before = snapshot(root)
             args = [sys.executable, "-B", str(entry), "--config", str(config), "--lock-file", str(lease)]
             outcome = subprocess.run(args, capture_output=True, text=True, timeout=5)
             self.assertEqual(outcome.returncode, 1)
             self.assertEqual(json.loads(outcome.stdout)["state"], "refused")
             self.assertNotIn(os.fspath(root), outcome.stdout + outcome.stderr)
+            self.assertEqual(snapshot(root), before)
             for flag in ("--results", "--apply"):
                 extra = [flag, str(root / "should-not-exist")] if flag == "--results" else [flag]
                 rejected = subprocess.run(args + extra, capture_output=True, text=True, timeout=5)
                 self.assertEqual(rejected.returncode, 2)
-            self.assertEqual({path.name: path.read_bytes() for path in root.iterdir()}, before)
+                self.assertEqual(snapshot(root), before)

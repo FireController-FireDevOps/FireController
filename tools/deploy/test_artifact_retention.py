@@ -607,7 +607,7 @@ class MappedReferenceTests(unittest.TestCase):
     def test_closed_descriptor_mapping_remains_a_retention_reference(self):
         # libc mmap, unlike Python mmap, does not keep a duplicate file FD.
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "mapped file\nwith newline"
+            path = Path(directory).resolve(strict=True) / "mapped file\nwith newline"
             path.write_bytes(b"retained")
             child = subprocess.Popen([sys.executable, "-c", """
 import ctypes, os, sys

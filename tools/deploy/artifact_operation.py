@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 from artifact_retention import (
@@ -65,15 +66,27 @@ def lease_subprocess_options(*, required=False, expected_mode=None):
 def enrolled_source_identities(root, entries, lock_stat, manifest_stat):
     protected = {(s.st_dev, s.st_ino) for s in (lock_stat, manifest_stat)}
     identities = []
+    sources = set()
     for entry in entries:
         try:
             _, info = regular(root, entry["path"])
         except FileNotFoundError:
             identities.append(None)
         else:
-            if (info.st_dev, info.st_ino) in protected:
+            identity = (info.st_dev, info.st_ino)
+            if identity in protected:
                 raise Refuse("workflow metadata cannot be a cleanup artifact")
+            if identity in sources:
+                raise Refuse("enrolled sources alias the same file")
+            sources.add(identity)
             identities.append(artifact_identity(info))
+    for entry in entries:
+        try:
+            _, info = regular(root, entry["recovery_path"])
+        except FileNotFoundError:
+            continue
+        if (info.st_dev, info.st_ino) in sources:
+            raise Refuse("recovery copy aliases a deletion candidate")
     return identities
 
 
@@ -165,7 +178,16 @@ def main():
     p.add_argument("command", nargs=argparse.REMAINDER)
     a = p.parse_args()
     command = a.command[1:] if a.command[:1] == ["--"] else a.command
-    print(json.dumps(execute(a.root, a.lock_file, command, a.manifest, a.consumer, a.producer_only)))
+    if not a.consumer and not a.producer_only:
+        try:
+            if sys.stdout is None or not sys.stdout.writable():
+                raise OSError("stdout unavailable")
+            flags = fcntl.fcntl(sys.stdout.fileno(), fcntl.F_GETFL)
+            if flags & os.O_ACCMODE == os.O_RDONLY:
+                raise OSError("stdout descriptor is read-only")
+        except (OSError, ValueError) as exc:
+            raise Refuse("writable stdout required for enrollment handoff") from exc
+    print(json.dumps(execute(a.root, a.lock_file, command, a.manifest, a.consumer, a.producer_only)), flush=True)
 
 
 if __name__ == "__main__":

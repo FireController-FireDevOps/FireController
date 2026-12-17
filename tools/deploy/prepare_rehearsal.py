@@ -59,10 +59,19 @@ def render(config, policy, package):
         uid = args[name]
         if uid is not None and (type(uid) is not int or not 0 <= uid < 2**32 - 1):
             raise Refuse(f'invalid bounded rehearsal UID: {name}')
-    for name in ('root', 'budget_lease', 'source_lease', 'lease', 'source', 'runner'):
-        value = args[name]
-        if not isinstance(value, str) or '\0' in value or not Path(value).is_absolute():
+    def canonical_path(value, name):
+        if not isinstance(value, str) or '\0' in value:
             raise Refuse(f'invalid bounded rehearsal path: {name}')
+        path = Path(value)
+        try:
+            if path.is_absolute() and path.resolve() == path:
+                return
+        except (OSError, RuntimeError) as exc:
+            raise Refuse(f'unresolvable bounded rehearsal path: {name}') from exc
+        raise Refuse(f'canonical bounded rehearsal path required: {name}')
+
+    for name in ('root', 'budget_lease', 'source_lease', 'lease', 'source', 'runner'):
+        canonical_path(args[name], name)
     for name, pattern in (('source_sha256', r'[0-9a-f]{64}'),
                           ('runner_sha256', r'[0-9a-f]{64}'),
                           ('revision', r'[0-9a-f]{40}'),
@@ -72,7 +81,9 @@ def render(config, policy, package):
     validate_custody_paths(args['root'], budget_lease=args['budget_lease'],
                            source_lease=args['source_lease'], lease=args['lease'])
     validate_supervised_paths(Path(args['root']) / args['operation'], Path(args['lease']))
-    validate_policy(args.get("storage_policy"), args["runner_sha256"])
+    storage = validate_policy(args.get("storage_policy"), args["runner_sha256"])
+    for name in ("launcher", "protected_root"):
+        canonical_path(storage[name], f"storage_policy.{name}")
     verify_failed_helpers(package, SCOPED_HELPERS | FAILED_HELPERS)
     if enabled:
         args.update(observe_supervised_failure=True,discard_failed_equivalent=True)
