@@ -256,6 +256,15 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
     return process.returncode
 
 
+def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery):
+    try:
+        storage.publish_scoped_launch_failure(work, launcher_sha, evidence, recovery=recovery)
+    except Refuse as exc:
+        # Preserve refusal as the outcome (especially nonempty output), while
+        # retaining independently established, invocation-local reaping facts.
+        raise exc from KnownForegroundFailure(evidence)
+
+
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
@@ -461,8 +470,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     if _bounded_report_custody is not None:
                         recovery = scoped_storage.bounded_failure_provenance(
                             root, data, storage[0], _bounded_report_custody, lock)
-                    scoped_storage.publish_scoped_launch_failure(
-                        work, storage_policy["launcher_sha256"], evidence, recovery=recovery)
+                    publish_reaped_scoped_failure(
+                        scoped_storage, work, storage_policy["launcher_sha256"], evidence, recovery)
                 else:
                     new_json(work / "failure.json", evidence)
                 raise KnownForegroundFailure(evidence)

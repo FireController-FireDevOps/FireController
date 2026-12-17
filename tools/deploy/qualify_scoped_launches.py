@@ -145,6 +145,13 @@ def reclaim_case(root, work, *, supervised):
         raise RuntimeError("disposable case reclamation did not finish")
 
 
+def known_foreground_pressure(refusal):
+    owner = refusal if isinstance(refusal, operation.KnownForegroundFailure) else refusal.__cause__
+    return (isinstance(owner, operation.KnownForegroundFailure)
+            and owner.evidence.get("state") == "failed_foreground_reaped"
+            and owner.evidence.get("exit_code") == 45)
+
+
 def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False, trace_observer=None):
     if trace_observer is not None and (supervised or not pressure):
         raise ValueError('tracing requires the disposable foreground pressure case')
@@ -231,8 +238,7 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         except artifact_retention.Refuse as exc:
             if not pressure or (trace_observer is not None and not observations):
                 raise
-            if not supervised and (not isinstance(exc, operation.KnownForegroundFailure)
-                                   or exc.evidence.get("exit_code") != 45):
+            if not supervised and not known_foreground_pressure(exc):
                 raise
             pressure_refusal = exc
         else:
