@@ -1,6 +1,7 @@
 """GitHub-hosted disposable VM qualification, not the installed runner proof."""
 from contextlib import nullcontext
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -84,6 +85,50 @@ def known_foreground_pressure(refusal):
             and owner.evidence.get("exit_code") == 45)
 
 
+class SupervisedPressureCustody:
+    """Fixture-only witness for the original exit-45 consumer."""
+    def __init__(self, work, lease, consumer):
+        self.work, self.lease, self.consumer = work, lease, consumer
+        self.lease_stat = os.fstat(consumer.fileno())
+        self.launches = 0
+        self.proof = None
+        self.popen = subprocess.Popen
+        self.qualify = supervised_failure.qualify_failure
+
+    def launch_client(self, command, *pos, **kw):
+        if command[0] != "/usr/bin/systemd-run" or command == ["/usr/bin/systemd-run", "--version"]:
+            return self.popen(command, *pos, **kw)
+        expected = supervised_failure.observed_command(
+            self.work, self.lease, self.lease_stat, scoped_uid=os.geteuid())
+        if command != expected or self.launches:
+            raise RuntimeError("fixture changed original observed pressure launch")
+        self.launches += 1
+        # Same dedicated hosted fixture broker as the clean failure case.
+        # Keep this failed unit observable rather than use --collect.
+        return self.popen(["/usr/bin/sudo", "-n", "--", *command], *pos, **kw)
+
+    def qualify_failure(self, work, lease, consumer, observed, code):
+        if (work != self.work or lease != self.lease or consumer is not self.consumer
+                or self.launches != 1 or self.proof is not None or code != 45):
+            raise artifact_retention.Refuse("original supervised pressure custody unresolved")
+        # Publish nothing: the native qualified proof is retained only in this
+        # still-running fixture, under its original consumer lease.
+        proof = self.qualify(work, lease, consumer, observed, code)
+        self.proof = proof
+        return proof
+
+    def verify(self, refusal):
+        # Nonempty output is intentional. Any earlier refusal or any other
+        # later refusal does not create a qualified disposable pressure case.
+        if (self.launches != 1 or self.proof is None or refusal is None
+                or str(refusal) != "scoped failure output remains unresolved"):
+            raise RuntimeError("supervised pressure custody not qualified") from refusal
+        operation.require_current_lease(self.lease, self.lease_stat, "fixture pressure")
+        fcntl.flock(self.consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        supervised_failure.revalidate_qualified_failure(
+            self.work, self.lease, self.consumer, self.proof, 45)
+
+
 def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False):
     name = f"{'unit' if supervised else 'fg'}-{kind}-{'full' if pressure else 'ok'}"
     if fresh:
@@ -126,55 +171,69 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         return real_run(command, **kwargs)
 
     work = root / name
-    pressure_refusal = None
-    with (
-        patch.object(operation.subprocess, "run", side_effect=tested_systemd)
-        if supervised else nullcontext()
-    ):
-        try:
-            result = operation.execute(**args)
-        except artifact_retention.Refuse as exc:
-            if not pressure:
+    supervised_pressure = supervised and pressure
+    with operation.open_lease(lease, readonly=True) if supervised_pressure else nullcontext() as consumer:
+        custody = None
+        if supervised_pressure:
+            custody = SupervisedPressureCustody(work, lease, consumer)
+            args.update(observe_supervised_failure=True, _consumer=consumer)
+        pressure_refusal = None
+        with (
+            patch.object(operation.subprocess, "run", side_effect=tested_systemd)
+            if supervised and not custody else nullcontext()
+        ), (
+            patch.object(subprocess, "Popen", side_effect=custody.launch_client)
+            if custody else nullcontext()
+        ), (
+            patch.object(supervised_failure, "qualify_failure", side_effect=custody.qualify_failure)
+            if custody else nullcontext()
+        ):
+            try:
+                result = operation.execute(**args)
+            except artifact_retention.Refuse as exc:
+                if not pressure:
+                    raise
+                if not supervised and not known_foreground_pressure(exc):
+                    raise
+                pressure_refusal = exc
+            else:
+                assert not pressure, result
+                assert result["state"] == "passed" and result["enrolled"] is False
+        if supervised and not custody and returns != [0]:
+            raise RuntimeError(f"unexpected supervised invocation result: {returns!r}")
+        if pressure:
+            assert not (work / "terminal.json").exists()
+            assert not (work / "rehearsal.json").exists()
+            assert not (work / "prepared-successor.json").exists()
+            try:
+                raw = (work / "output" / "full-observed").read_bytes().split(b"\n", 1)[0]
+                witness = json.loads(raw)
+            except (OSError, ValueError):
+                if pressure_refusal is not None:
+                    raise RuntimeError("packaged pressure witness missing or invalid") from pressure_refusal
                 raise
-            if not supervised and not known_foreground_pressure(exc):
-                raise
-            pressure_refusal = exc
+            assert witness["state"] == "sqlite_full", witness
+            assert witness["mode"] == kind and witness["blocked_parent_write"] is True, witness
+            assert witness["blocked_outside_write"] is True, witness
+            assert 0 < witness["main_bytes"] < args["max_database_bytes"], witness
+            assert witness["kernel_errno"] in (errno.ENOSPC, errno.EDQUOT), witness
+            if kind == "wal":
+                assert witness["wal_peak"] > 0, witness
         else:
-            assert not pressure, result
-            assert result["state"] == "passed" and result["enrolled"] is False
-    if supervised and returns != [45 if pressure else 0]:
-        raise RuntimeError(f"unexpected supervised invocation result: {returns!r}")
-    if pressure:
-        assert not (work / "terminal.json").exists()
-        assert not (work / "rehearsal.json").exists()
-        assert not (work / "prepared-successor.json").exists()
-        try:
-            raw = (work / "output" / "full-observed").read_bytes().split(b"\n", 1)[0]
-            witness = json.loads(raw)
-        except (OSError, ValueError):
-            if pressure_refusal is not None:
-                raise RuntimeError("packaged pressure witness missing or invalid") from pressure_refusal
-            raise
-        assert witness["state"] == "sqlite_full", witness
-        assert witness["mode"] == kind and witness["blocked_parent_write"] is True, witness
-        assert witness["blocked_outside_write"] is True, witness
-        assert 0 < witness["main_bytes"] < args["max_database_bytes"], witness
-        assert witness["kernel_errno"] in (errno.ENOSPC, errno.EDQUOT), witness
-        if kind == "wal":
-            assert witness["wal_peak"] > 0, witness
-    else:
-        terminal = json.loads((work / "terminal.json").read_text())
-        report = work / "rehearsal.json"
-        assert terminal["report_sha256"] == digest(report) and report.stat().st_nlink == 1
-        assert not (work / "output").exists() and not (work / "write-scope").exists()
-        witness = {"state": terminal["state"], "report_sha256": terminal["report_sha256"]}
-    assert digest(source) == args["source_sha256"] and lease.stat().st_size == 0
-    assert json.loads((work / "started.json").read_text())["operation"] == name
-    assert control.read_bytes() == name.encode()
-    control.write_bytes(b"outside remains writable")
-    assert control.read_bytes() == b"outside remains writable"
-    reclaim_case(root, work, supervised=supervised)
-    print(json.dumps(dict(case=name, proof=witness, reclaimed=True), sort_keys=True), flush=True)
+            terminal = json.loads((work / "terminal.json").read_text())
+            report = work / "rehearsal.json"
+            assert terminal["report_sha256"] == digest(report) and report.stat().st_nlink == 1
+            assert not (work / "output").exists() and not (work / "write-scope").exists()
+            witness = {"state": terminal["state"], "report_sha256": terminal["report_sha256"]}
+        assert digest(source) == args["source_sha256"] and lease.stat().st_size == 0
+        assert json.loads((work / "started.json").read_text())["operation"] == name
+        assert control.read_bytes() == name.encode()
+        control.write_bytes(b"outside remains writable")
+        assert control.read_bytes() == b"outside remains writable"
+        if custody:
+            custody.verify(pressure_refusal)
+        reclaim_case(root, work, supervised=supervised)
+        print(json.dumps(dict(case=name, proof=witness, reclaimed=True), sort_keys=True), flush=True)
 
 
 def qualify_supervised_failure_recovery(root, outside, wrapper, runner):

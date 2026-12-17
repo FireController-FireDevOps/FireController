@@ -48,6 +48,55 @@ class ScopeMatrixTests(unittest.TestCase):
                 self.assertFalse(fixture.known_foreground_pressure(fixture.operation.KnownForegroundFailure(
                     dict(evidence, exit_code=code))))
 
+    def test_supervised_pressure_refuses_unresolved_custody_despite_marker(self):
+        with TemporaryDirectory() as scratch:
+            work = Path(scratch).resolve()
+            lease = work / "original.lock"
+            lease.touch(mode=0o600)
+            output = work / "output"
+            output.mkdir()
+            marker = output / "full-observed"
+            marker.write_bytes(b"unchanged pressure witness")
+            with fixture.operation.open_lease(lease, readonly=True) as consumer:
+                custody = fixture.SupervisedPressureCustody(work, lease, consumer)
+                custody.launches = 1
+                with patch.object(fixture.supervised_failure, "revalidate_qualified_failure") as revalidate:
+                    for refusal in ("scoped failure output remains unresolved", "supervisor outcome unresolved"):
+                        with self.assertRaisesRegex(RuntimeError, "custody not qualified"):
+                            custody.verify(fixture.artifact_retention.Refuse(refusal))
+                    revalidate.assert_not_called()
+                self.assertEqual(marker.read_bytes(), b"unchanged pressure witness")
+
+    def test_supervised_pressure_revalidates_original_lease_and_unit_before_reclaim(self):
+        with TemporaryDirectory() as scratch:
+            work = Path(scratch).resolve()
+            lease = work / "original.lock"
+            lease.touch(mode=0o600)
+            refusal = fixture.artifact_retention.Refuse("scoped failure output remains unresolved")
+            with fixture.operation.open_lease(lease, readonly=True) as consumer:
+                with patch.object(fixture.supervised_failure, "qualify_failure") as native_observer:
+                    custody = fixture.SupervisedPressureCustody(work, lease, consumer)
+                    custody.launches = 1
+                    original = {"invocation": "a" * 32}
+                    proof = {"exit_code": 45, "supervisor": original}
+                    native_observer.return_value = proof
+                    self.assertIs(custody.qualify_failure(work, lease, consumer, original, 45), proof)
+                    native_observer.assert_called_once_with(work, lease, consumer, original, 45)
+                    with patch.object(fixture.supervised_failure, "revalidate_qualified_failure") as revalidate:
+                        with fixture.operation.open_lease(lease, readonly=True) as rival:
+                            fixture.fcntl.flock(rival, fixture.fcntl.LOCK_EX | fixture.fcntl.LOCK_NB)
+                            with self.assertRaises(BlockingIOError):
+                                custody.verify(refusal)
+                            revalidate.assert_not_called()
+                        custody.verify(refusal)
+                        revalidate.assert_called_once_with(work, lease, consumer, proof, 45)
+                        with fixture.operation.open_lease(lease, readonly=True) as rival:
+                            with self.assertRaises(BlockingIOError):
+                                fixture.fcntl.flock(rival, fixture.fcntl.LOCK_EX | fixture.fcntl.LOCK_NB)
+                        revalidate.side_effect = fixture.artifact_retention.Refuse("original unit changed")
+                        with self.assertRaisesRegex(fixture.artifact_retention.Refuse, "original unit changed"):
+                            custody.verify(refusal)
+
     def test_each_pressure_case_is_followed_by_a_fresh_positive(self):
         with patch.object(fixture, "launch") as launch:
             fixture.run_matrix("root", "protected", "wrapper", "runner")
