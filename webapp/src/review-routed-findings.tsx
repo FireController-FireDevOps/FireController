@@ -245,9 +245,7 @@ export function ReviewRoutedFindingDetails({
         )}
       </div>
     );
-  return query.data.kind === 'native' ? (
-    <NativeRoutedFindingContent value={query.data.value} />
-  ) : (
+  return (
     <>
       <p className="item-meta">This assignment reflects the last loaded snapshot.</p>
       {refresh && (
@@ -255,7 +253,11 @@ export function ReviewRoutedFindingDetails({
           Refresh routed findings
         </button>
       )}
-      <CarriedObligationContent value={query.data.value} receiverSnapshot />
+      {query.data.kind === 'native' ? (
+        <NativeRoutedFindingContent value={query.data.value} />
+      ) : (
+        <CarriedObligationContent value={query.data.value} receiverSnapshot />
+      )}
     </>
   );
 }
@@ -332,7 +334,7 @@ function RoutedFindingRow({
               : 'PR unknown'}
           </span>
           <span>
-            Receiving:{' '}
+            {item.kind === 'native' ? 'Receiving in this snapshot:' : 'Receiving:'}{' '}
             {item.target_pull_number ? (
               <Link to={`${home}/reviews/pulls/${item.target_pull_number}`}>PR #{item.target_pull_number}</Link>
             ) : item.target_state === 'unassigned' ? (

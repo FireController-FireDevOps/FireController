@@ -147,6 +147,39 @@ describe('routed findings API boundary', () => {
     }
   });
 
+  it('loads a maximum-size retained detail with Go JSON escaping and its envelope', async () => {
+    const api = await connected();
+    const value = detail();
+    const fragment = '<tag>&\n';
+    const detailLimit = 1 << 20;
+    value.source_finding.detail = fragment.repeat(Math.floor(detailLimit / fragment.length)) +
+      'x'.repeat(detailLimit % fragment.length);
+    // Go encoding/json escapes HTML-sensitive characters by default.
+    const body = JSON.stringify(value)
+      .replaceAll('<', '\\u003c')
+      .replaceAll('>', '\\u003e')
+      .replaceAll('&', '\\u0026') + '\n';
+    expect(new TextEncoder().encode(body).byteLength).toBeGreaterThan(3 << 20);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, {
+      headers: { 'content-type': 'application/json' },
+    })));
+    expect(await api.reviewRoute(routeID)).toEqual(value);
+  });
+
+  it('keeps a finite route body limit without widening routed lists', async () => {
+    const api = await connected();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('null', {
+      headers: { 'content-type': 'application/json', 'content-length': String((16 << 20) + 1) },
+    })));
+    await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'response_too_large' });
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('null', {
+      headers: { 'content-type': 'application/json', 'content-length': String((1 << 20) + 1) },
+    })));
+    await expect(api.reviewRoutedFindings({ pullNumber: 27 })).rejects.toMatchObject({
+      code: 'response_too_large',
+    });
+  });
   it('refuses wrong project and selected route without retrying', async () => {
     const api = await connected();
     const changes: Array<(value: ReviewRoutedFindingDetail) => void> = [
