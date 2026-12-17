@@ -1581,7 +1581,7 @@ function validObligationDetail(value: unknown, project: string, selected: string
     ['id', 'project_id', 'source', 'source_revision', 'original', 'affected_pull_numbers', 'status', 'revision', 'actor_id', 'worker_id', 'created_at', 'resolution'], ['retarget']) ||
     value.id !== selected || value.project_id !== project || !positive(value.revision) || !positive(value.source_revision) ||
     !timestamp(value.created_at) || !numbers(value.affected_pull_numbers) || !record(value.source) ||
-    !checkpointText(value.source.namespace, 128, true) || !positive(value.source.repository_id) ||
+    !checkpointText(value.source.namespace, 200, true) || !positive(value.source.repository_id) ||
     typeof value.source.snapshot_sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.source.snapshot_sha256) ||
     !record(value.original) || !['finding', 'route', 'result'].includes(String(value.original.kind)) ||
     !['pending', 'open'].includes(String(value.original.original_status)) ||
@@ -1589,9 +1589,9 @@ function validObligationDetail(value: unknown, project: string, selected: string
     !Array.isArray(value.original.evidence) || !value.original.evidence.every(item => checkpointText(item, 4096, false))) return false;
   if (value.retarget !== undefined && (!record(value.retarget) || value.original.kind !== 'route' ||
     !(value.retarget.target_pull_number === 0 || pullNumber(value.retarget.target_pull_number)) ||
-    !checkpointText(value.retarget.reason, 2048, true) || !timestamp(value.retarget.changed_at))) return false;
+    !checkpointText(value.retarget.reason, 4096, true) || !timestamp(value.retarget.changed_at))) return false;
   if (value.status === 'open') return value.resolution === null;
   return value.status === 'resolved' && record(value.resolution) && timestamp(value.resolution.resolved_at) &&
-    checkpointText(value.resolution.reason, 2048, true) && Array.isArray(value.resolution.evidence) &&
+    checkpointText(value.resolution.reason, 4096, true) && Array.isArray(value.resolution.evidence) &&
     value.resolution.evidence.every(item => checkpointText(item, 4096, false));
 }

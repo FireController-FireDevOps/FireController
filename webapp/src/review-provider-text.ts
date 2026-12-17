@@ -56,7 +56,7 @@ function protectCode(source: string) {
     boundary = true;
     previousDepth = depth;
     const fence = opening[1];
-    const closing = new RegExp(`^[ \\t]{0,3}(?:>[ \\t]?)*${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
+    const closing = new RegExp(`^[ \\t]{0,3}(?:>[ \\t]?){${depth}}${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
     const start = i;
     while (++i < lines.length && !closing.test(lines[i])) {
       /* Preserve an unfinished fence too. */
