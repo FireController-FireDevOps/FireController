@@ -3,6 +3,9 @@ import json
 import unittest
 from unittest.mock import patch
 import os
+import shutil
+import sys
+import time
 import prepare_rehearsal
 from rehearsal_storage_test_fixture import supply_scoped_policy
 import prepare_successor
@@ -28,6 +31,59 @@ class BoundedFixture(RehearsalFixture):
 
 
 class BoundedTests(BoundedFixture, unittest.TestCase):
+    def test_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self):
+        from rehearsal_storage_contract import prepare_report_handoff, resume_report_handoff
+        op = bounded.operation
+        work = self.root / 'first'
+        work.mkdir(mode=0o700)
+        data, scoped_output = (work / name for name in ('data', 'output'))
+        data.mkdir(mode=0o700)
+        scoped_output.mkdir(mode=0o700)
+        database = data / 'firecontroller.sqlite'
+        shutil.copyfile(self.source, database)
+        staged = scoped_output / 'rehearsal.json'
+        op.new_json(staged, dict(state='passed', source_revision=self.args['revision'],
+            harness='candidate-specific-schema-init-v1', existing_table_counts_unchanged=True,
+            existing_table_logical_digests_unchanged=True, provider_workers_constructed=False,
+            tables={'ordinary': {'rows': 2, 'sha256': 'd'*64}}))
+        with bounded.bounded_custody(self.root, budget_lease=self.budget, source_lease=self.source_lock,
+                                    source_lease_uid=None, lease=self.lease, readonly_consumer=True) as held:
+            lease_id = bounded.failed_equivalent.identity(self.lease)
+            started = dict(version=1, kind='replayable-rehearsal-not-enrolled', operation='first',
+                root=str(self.root), lease_identity=lease_id, source_path=str(self.source),
+                source_sha256=self.hash(self.source), runner_path=str(self.runner), runner_sha256=self.hash(self.runner),
+                source_revision=self.args['revision'])
+            op.new_json(work / 'started.json', started)
+            _, _, pins = prepare_report_handoff(work, self.args['revision'], started, dict(mode='foreground',
+                exit_code=0, finished_at=time.time(), bounded_custody=bounded.report_custody(self.root, held),
+                data_identity=bounded.failed_equivalent.identity(data),
+                output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database)), lambda: None)
+            with patch.object(op, 'sync_directory', side_effect=OSError('interrupted publication')):
+                with self.assertRaisesRegex(Refuse, 'handoff remains incomplete'):
+                    resume_report_handoff(work, self.args['revision'], **pins, require_current=lambda: None)
+        canonical = work / 'rehearsal.json'
+        self.assertEqual(canonical.stat().st_ino, staged.stat().st_ino)
+        cli = ['bounded_rehearsal.py', '--settle-scoped-report', '--operation', 'first', '--root', str(self.root),
+               '--source-lease', str(self.source_lock), '--budget-lease', str(self.budget), '--lease', str(self.lease)]
+        with patch.object(sys, 'argv', cli), patch.object(op, 'execute') as rerun:
+            wrong_lock = self.base / 'wrong-lock'
+            wrong_lock.touch(mode=0o600)
+            with patch.object(sys, 'argv', cli[:cli.index('--budget-lease')+1] + [str(wrong_lock)] + cli[-2:]):
+                with self.assertRaisesRegex(Refuse, 'custody changed'):
+                    bounded.main()
+            self.assertTrue(staged.exists())
+            self.assertFalse((work / 'terminal.json').exists())
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                bounded.main()
+            self.assertEqual(json.loads(printed.getvalue())['state'], 'passed')
+            self.assertFalse(staged.exists())
+            self.assertTrue(database.exists())
+            receipt = (work / 'terminal.json').read_bytes()
+            with self.assertRaises(FileNotFoundError):
+                bounded.main()
+            self.assertEqual((work / 'terminal.json').read_bytes(), receipt)
+            rerun.assert_not_called()
+
     def test_supervised_success_scaffolding_is_kept_and_permits_next_copy(self):
         import shutil
 

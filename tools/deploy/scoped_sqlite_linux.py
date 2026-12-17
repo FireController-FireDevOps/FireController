@@ -16,6 +16,7 @@ _PTRACE_INTERRUPT = 0x4207
 _PTRACE_SYSCALL = 24
 _PTRACE_GET_SYSCALL_INFO = 0x420E
 _PTRACE_DETACH = 17
+_INTERRUPT_STOP = (signal.SIGTRAP, 128)
 _WAIT_ALL_THREADS = 0x40000000
 _AUDIT_ARCH_X86_64 = 0xC000003E
 _WRITES = {1: "write", 18: "pwrite64", 20: "writev", 296: "pwritev", 328: "pwritev2"}
@@ -40,6 +41,7 @@ class LinuxFixtureTraceOS:
         if os.uname().machine != "x86_64":
             raise ScopeRefused("fixture syscall ABI is unavailable")
         self.tid = tid
+        self.stopped = None
         self.libc = ctypes.CDLL(None, use_errno=True)
         self.libc.ptrace.restype = ctypes.c_long
         self.libc.ptrace.argtypes = [
@@ -58,13 +60,30 @@ class LinuxFixtureTraceOS:
     def interrupt(self):
         self._ptrace(_PTRACE_INTERRUPT)
 
-    def resume(self):
-        self._ptrace(_PTRACE_SYSCALL)
+    def resume(self, deliver=0):
+        self._ptrace(_PTRACE_SYSCALL, data=deliver)
+        self.stopped = None
 
-    def detach(self):
-        self._ptrace(_PTRACE_DETACH)
+    def detach(self, *, deliver=0):
+        if self.stopped is None:
+            raise ScopeRefused("fixture detach requires an observed stop")
+        self._ptrace(_PTRACE_DETACH, data=deliver)
+        self.stopped = None
 
-    def wait(self, deadline):
+    def require_interrupt_stop(self, deadline):
+        if self.wait_stop(deadline) != _INTERRUPT_STOP:
+            raise ScopeRefused("disposable trace could not establish its interrupt stop")
+
+    def detach_after_refusal(self, deadline):
+        if self.stopped is None:
+            self.interrupt()
+            self.require_interrupt_stop(deadline)
+        # Preserve a pending preemption delivery even if observation ends
+        # before its next bounded syscall resume.
+        deliver = signal.SIGURG if self.stopped == (signal.SIGURG, 0) else 0
+        self.detach(deliver=deliver)
+
+    def wait_stop(self, deadline):
         while time.monotonic() < deadline:
             try:
                 tid, status = os.waitpid(self.tid, os.WNOHANG | _WAIT_ALL_THREADS)
@@ -73,7 +92,8 @@ class LinuxFixtureTraceOS:
             if tid:
                 if not os.WIFSTOPPED(status):
                     raise ScopeRefused("fixture task exited during observation")
-                return os.WSTOPSIG(status)
+                self.stopped = os.WSTOPSIG(status), status >> 16
+                return self.stopped
             time.sleep(0.001)
         raise ScopeRefused("fixture syscall observation deadline expired")
 
@@ -102,13 +122,24 @@ def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
     entered before the observation window; its lone exit cannot prove anything.
     """
     pending = None
+    deliver = 0
     for _ in range(max_stops):
         check_identity()
         if time.monotonic() >= deadline:
             raise ScopeRefused("fixture syscall observation deadline expired")
-        ops.resume()
-        if ops.wait(deadline) != signal.SIGTRAP | 0x80:
-            raise ScopeRefused("unexpected signal during fixture observation")
+        ops.resume(deliver)
+        deliver = 0
+        stopsig, event = ops.wait_stop(deadline)
+        if event == 0 and stopsig == signal.SIGURG and pending is None:
+            # Go uses SIGURG for asynchronous preemption. This non-stopping
+            # signal with no ptrace event is a delivery stop, not a syscall.
+            # Re-deliver it unchanged on the next checked, bounded resume.
+            deliver = stopsig
+            continue
+        if event != 0 or stopsig != (signal.SIGTRAP | 0x80):
+            raise ScopeRefused(
+                f"unexpected signal during fixture observation (signal={stopsig}, event={event})"
+            )
         check_identity()
         stage, first, second = ops.info()
         if stage == "entry":

@@ -257,7 +257,7 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
 
 
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
-            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None):
+            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
         raise Refuse("explicit supervised observation mode required")
     if type(discard_passed_output) is not bool:
@@ -482,6 +482,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         if (output_stat.st_dev, output_stat.st_ino) == (source_stat.st_dev, source_stat.st_ino):
             raise Refuse("output aliases recovery source")
         mode = "supervised" if supervised else "foreground"
+        finished_at = time.time()
         if scope:
             def require_report_custody():
                 scoped_storage.require_pinned_root(root, storage[0])
@@ -492,7 +493,10 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 raise Refuse("scoped runner retained temporary files")
             pending_report, pending_stat, pins = scoped_storage.prepare_report_handoff(
                 work, revision, identity, {
-                    "mode": mode, "exit_code": code, "output_sha256": output_sha,
+                    "mode": mode, "exit_code": code, "finished_at": finished_at,
+                    "bounded_custody": _bounded_report_custody,
+                    "data_identity": [data.lstat().st_dev, data.lstat().st_ino],
+                    "output_sha256": output_sha,
                     "output_identity": [output_stat.st_dev, output_stat.st_ino],
                     "launcher_sha256": storage_policy["launcher_sha256"],
                     "launcher_identity": [wrapper_stat.st_dev, wrapper_stat.st_ino],
@@ -505,7 +509,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 work, revision, **pins, require_current=require_report_custody)
         else:
             report_sha, semantic_sha = checked_report(report, revision)
-        terminal = dict(identity, state="passed", finished_at=time.time(),
+        terminal = dict(identity, state="passed", finished_at=finished_at,
                         output_sha256=output_sha, report_sha256=report_sha,
                         logical_tables_sha256=semantic_sha, byte_equivalent_recovery=False)
         # Make both output directory entries durable before publishing success.

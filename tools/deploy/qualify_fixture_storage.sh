@@ -6,7 +6,7 @@ set -euo pipefail
 [[ ${EXPECTED_SHA:-} =~ ^[a-f0-9]{40}$ ]]
 [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
 [[ ${RUNNER_TEMP:-} == /* && $RUNNER_TEMP != / ]]
-for executable in strace fallocate mkfs.ext4 findmnt; do command -v "$executable"; done
+for executable in strace fallocate mkfs.ext4 findmnt timeout; do command -v "$executable"; done
 parent="$(mktemp -d "$RUNNER_TEMP/fc-storage-proof.XXXXXX")"
 mount_path="$parent/volume"
 image="$parent/private.ext4"
@@ -62,6 +62,10 @@ mkdir -m 700 "$parent/protected"
 python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
     "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner"
 printf 'Packaged launch and cleanup matrix passed at %s; oversized probe is not SQLite write proof\n' "$EXPECTED_SHA"
-python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+# Fail closed if the observer or the separate fixture's reap stalls. A timeout
+# is not a witness or evidence that the child is gone; the mount cleanup still
+# refuses any unmount failure and retains its directory.
+timeout --foreground --signal=TERM --kill-after=5s 45s \
+    python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
     "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --trace-foreground
 printf 'Independent foreground SQLite WAL/temp write proof passed at %s\n' "$EXPECTED_SHA"

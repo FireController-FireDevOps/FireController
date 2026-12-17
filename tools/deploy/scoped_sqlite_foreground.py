@@ -63,7 +63,6 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
     """Actual Linux observer for the explicitly selected disposable case only."""
     import hashlib
     import select
-    import signal
     import stat
     import tempfile
 
@@ -132,8 +131,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
     ops.attach()
     try:
         ops.interrupt()
-        if ops.wait(deadline) != signal.SIGTRAP:
-            raise ScopeRefused("disposable trace could not establish initial stop")
+        ops.require_interrupt_stop(deadline)
         check_identity()
         if _read_ready(output) != ready:
             raise ScopeRefused("disposable ready nonce changed")
@@ -159,13 +157,13 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
             ops, tid=ready.tid, birth=birth, check_identity=check_identity,
             pin_descriptor=pin, deadline=deadline, max_stops=65536, entry_pending=True,
         )
-    except BaseException:
-        # If an earlier refusal left the task running, preserve its cause.
-        # The original launch owner independently cancels and reaps the group.
+    except BaseException as refused:
+        # The hook reserves one second for handoff; consume at most a quarter
+        # of a second recovering a stopped task before returning to its owner.
         try:
-            ops.detach()
-        except ScopeRefused:
-            pass
+            ops.detach_after_refusal(time.monotonic() + 0.25)
+        except ScopeRefused as detach_failure:
+            refused.add_note(f"disposable trace detach unconfirmed: {detach_failure}")
         raise
     else:
         # Evidence cannot qualify unless detach succeeds from a verified stop.
