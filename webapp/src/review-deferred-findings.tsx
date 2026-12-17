@@ -116,7 +116,9 @@ function DeferredList({ number }: { number?: number }) {
     <details
       className="panel review-routed-findings review-deferred-findings"
       open={open}
-      onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}
+      onToggle={(event) => {
+        if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+      }}
     >
       <summary className="review-routed-heading">
         <h3>Deferred Findings</h3>
