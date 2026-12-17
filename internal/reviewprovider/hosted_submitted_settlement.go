@@ -41,7 +41,7 @@ func extractHostedSettledSubmission(snapshot, baseline HostedPublicationSnapshot
 		return original
 	}
 	closing := publicationClosingTime(snapshot, p.Trigger, posting, provider)
-	settled, ok := resolveSubmittedReviewBound(snapshot, p, intent, provider, closing, &baseline)
+	settled, ok := resolveSubmittedReviewBound(snapshot, p, intent, provider, closing, &baseline, nil)
 	if !ok {
 		return original
 	}

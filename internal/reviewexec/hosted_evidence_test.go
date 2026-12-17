@@ -248,7 +248,13 @@ func TestHostedSubmittedReviewMetadataIsDistinctAndPositive(t *testing.T) {
 	if err = json.Unmarshal(raw, &decoded); err != nil || !reflect.DeepEqual(h, &decoded) {
 		t.Fatal("submitted identities lost on retained read", err)
 	}
+	checked, _, _ := fixture()
+	checked.SubmittedReview.AcknowledgementCommentID, checked.SubmittedReview.CheckRunID = 0, 9
+	if err := validateHostedEvidenceMetadata(checked, a, r); err != nil {
+		t.Fatal("check-proven submitted review rejected", err)
+	}
 	cases := map[string]func(*HostedEvidenceMetadata, *reviewprovider.ParsedReview){
+		"ack and check": func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) { h.SubmittedReview.CheckRunID = 9 },
 		"invented publication": func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) {
 			h.PublicationID = "11111111-1111-1111-1111-111111111111"
 		},

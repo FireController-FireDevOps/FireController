@@ -1154,6 +1154,25 @@ func ExtractHostedFindings(snapshot HostedPublicationSnapshot, intent HostedTrig
 	return decodeHostedFindings(publication), nil
 }
 
+// ExtractHostedFindingsWithCheck proves a markerless submitted review finished
+// from CodeRabbit's own finished check run on the exact head, which replaces
+// the "Full review finished" reply CodeRabbit no longer posts. Every other
+// attribution, run, coverage and root check of the submitted-review path stays.
+// Use it only after the strict decoders reported publication_not_proven.
+func ExtractHostedFindingsWithCheck(snapshot HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time, check HostedProviderCheck) (HostedFindingInventory, error) {
+	publication, err := ResolveHostedPublication(snapshot, intent, postingActor, providerActor, earliestPosting)
+	if err != nil {
+		return HostedFindingInventory{Publication: publication, Findings: []HostedFinding{}, Reason: "publication_unavailable"}, err
+	}
+	if publication.State == "active" && publication.Reason == "publication_not_proven" && publication.Trigger.State == "adopted" {
+		closing := publicationClosingTime(snapshot, publication.Trigger, postingActor, providerActor)
+		if submitted, proven := resolveSubmittedReviewBound(snapshot, publication, intent, providerActor, closing, nil, &check); proven {
+			publication = submitted
+		}
+	}
+	return decodeHostedFindings(publication), nil
+}
+
 // ExtractHostedFindingsLenient keeps every attribution check and the strict
 // clean-review proof, but imports the findings it can read when CodeRabbit's
 // counts, lists or item layout disagree, naming each gap as a coverage limit.

@@ -13,7 +13,19 @@ import (
 type HostedSubmittedReview struct {
 	ProviderRunID   string
 	Acknowledgement IssueComment
+	// CheckRunID is set instead of Acknowledgement when CodeRabbit's own
+	// finished check run on the exact head proved the review finished.
+	CheckRunID      int64
 	repeatedOutside map[string]bool
+}
+
+// HostedProviderCheck is CodeRabbit's own check run on the exact head, as
+// already observed and retained for the attempt: started after the trigger and
+// finished without a stop conclusion.
+type HostedProviderCheck struct {
+	ID         int64
+	StartedAt  time.Time
+	FinishedAt time.Time
 }
 
 var submittedIgnored = regexp.MustCompile(`^<summary>(?:⛔|` + standingPicture + `) Files ignored due to path filters: (0|[1-9][0-9]{0,4})</summary>$`)
@@ -424,14 +436,19 @@ func submittedRunReused(body, run string) bool {
 }
 
 func resolveSubmittedReview(snapshot HostedPublicationSnapshot, result HostedPublication, intent HostedTriggerIntent, provider Author, closing time.Time) (HostedPublication, bool) {
-	return resolveSubmittedReviewBound(snapshot, result, intent, provider, closing, nil)
+	return resolveSubmittedReviewBound(snapshot, result, intent, provider, closing, nil, nil)
 }
 
 // A non-nil baseline permits only independently proven terminal publication
 // settlement; ordinary extraction retains its submission-time edit boundary.
-func resolveSubmittedReviewBound(snapshot HostedPublicationSnapshot, result HostedPublication, intent HostedTriggerIntent, provider Author, closing time.Time, baseline *HostedPublicationSnapshot) (HostedPublication, bool) {
+//
+// A non-nil check replaces the finished-command reply CodeRabbit stopped
+// posting: its own check run on the exact head must have started after the
+// trigger and finished after every submitted review. It applies to ordinary
+// extraction only, never with a baseline.
+func resolveSubmittedReviewBound(snapshot HostedPublicationSnapshot, result HostedPublication, intent HostedTriggerIntent, provider Author, closing time.Time, baseline *HostedPublicationSnapshot, check *HostedProviderCheck) (HostedPublication, bool) {
 	reviews := result.EligibleReviews
-	if len(reviews) != 1 && len(reviews) != 2 {
+	if len(reviews) != 1 && len(reviews) != 2 || check != nil && baseline != nil {
 		return result, false
 	}
 	var run string
@@ -502,7 +519,13 @@ func resolveSubmittedReviewBound(snapshot HostedPublicationSnapshot, result Host
 			return result, false
 		}
 	}
-	if ack == nil {
+	if check != nil {
+		// Either proof alone suffices; never combine a reply with a check.
+		if ack != nil || check.ID <= 0 || !check.StartedAt.After(result.Trigger.CreatedAt) || check.FinishedAt.Before(latest.SubmittedAt) ||
+			review.SubmittedAt.Before(check.StartedAt) || check.FinishedAt.After(snapshot.ObservedAt) || !closing.IsZero() && !check.FinishedAt.Before(closing) {
+			return result, false
+		}
+	} else if ack == nil {
 		return result, false
 	}
 	if baseline != nil && !submittedSettlementBaseline(*baseline, result, reviews, *ack, provider, run) {
@@ -554,8 +577,13 @@ func resolveSubmittedReviewBound(snapshot HostedPublicationSnapshot, result Host
 	}
 	sort.Slice(roots, func(i, j int) bool { return roots[i].ID < roots[j].ID })
 	result.State, result.Reason = "attributed", "submitted_review_inventory_attributed"
-	result.SubmittedReview = &HostedSubmittedReview{ProviderRunID: run, Acknowledgement: *ack, repeatedOutside: repeatedOutside}
 	result.EligibleReviews = reviews
+	if check != nil {
+		result.SubmittedReview = &HostedSubmittedReview{ProviderRunID: run, CheckRunID: check.ID, repeatedOutside: repeatedOutside}
+		result.Batches, result.Roots, result.FinishedAt = reviews, roots, check.FinishedAt
+		return result, true
+	}
+	result.SubmittedReview = &HostedSubmittedReview{ProviderRunID: run, Acknowledgement: *ack, repeatedOutside: repeatedOutside}
 	result.Batches, result.Roots, result.FinishedAt = reviews, roots, ack.UpdatedAt
 	return result, true
 }

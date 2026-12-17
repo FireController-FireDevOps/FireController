@@ -19,7 +19,25 @@ var hostedAddressedFooter = regexp.MustCompile(`^\n\n✅ Addressed in commit ([a
 // pre-POST capture and reject reused provider run UUIDs. Structural/timestamp
 // checks here alone establish neither that journal ownership nor coverage.
 func ExtractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time) (HostedFindingInventory, error) {
-	original, err := ExtractHostedFindings(snapshot, intent, postingActor, providerActor, earliestPosting)
+	return extractHostedFindingsWithBaseline(snapshot, baseline, intent, postingActor, providerActor, earliestPosting, nil)
+}
+
+// ExtractHostedFindingsWithBaselineAndCheck is ExtractHostedFindingsWithBaseline
+// with CodeRabbit's finished check run as the submitted review's finish proof
+// (see ExtractHostedFindingsWithCheck). Old-root annotations still need the
+// same baseline proof.
+func ExtractHostedFindingsWithBaselineAndCheck(snapshot, baseline HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time, check HostedProviderCheck) (HostedFindingInventory, error) {
+	return extractHostedFindingsWithBaseline(snapshot, baseline, intent, postingActor, providerActor, earliestPosting, &check)
+}
+
+func extractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time, check *HostedProviderCheck) (HostedFindingInventory, error) {
+	extract := func(snapshot HostedPublicationSnapshot) (HostedFindingInventory, error) {
+		if check != nil {
+			return ExtractHostedFindingsWithCheck(snapshot, intent, postingActor, providerActor, earliestPosting, *check)
+		}
+		return ExtractHostedFindings(snapshot, intent, postingActor, providerActor, earliestPosting)
+	}
+	original, err := extract(snapshot)
 	if err != nil || original.Complete {
 		return original, err
 	}
@@ -73,7 +91,7 @@ func ExtractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 	if lastOmitted.IsZero() {
 		return original, nil
 	}
-	fallback, fallbackErr := ExtractHostedFindings(projected, intent, postingActor, providerActor, earliestPosting)
+	fallback, fallbackErr := extract(projected)
 	// A timestamped head-change refusal proves termination without findings.
 	// Ignore baseline-proven old annotations only through the refusal time.
 	if fallbackErr == nil && fallback.Publication.State == "failed" && fallback.Reason == "hosted_review_skipped" &&
@@ -115,10 +133,15 @@ func sameAnnotatedRoot(current, baseline ReviewComment, head string) bool {
 	if !ok || !latestUpdate && (footer == nil || !strings.HasPrefix(head, footer[1])) {
 		return false
 	}
-	// GitHub may remap commit_id when later fixes move a historical comment.
-	// original_commit_id and all original source/position fields stay exact.
+	// GitHub may remap commit_id when later fixes move a historical comment,
+	// and with a new commit_id the current line and start line too (FireMUD
+	// #3565). original_commit_id and all original source/position fields stay
+	// exact; a line move on the same commit_id is still a change.
 	if !validSHA(current.HeadSHA) || !validSHA(baseline.HeadSHA) {
 		return false
+	}
+	if current.HeadSHA != baseline.HeadSHA {
+		current.Line, current.StartLine = baseline.Line, baseline.StartLine
 	}
 	current.Body, current.UpdatedAt, current.HeadSHA = baseline.Body, baseline.UpdatedAt, baseline.HeadSHA
 	return reflect.DeepEqual(current, baseline)

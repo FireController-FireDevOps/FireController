@@ -93,6 +93,16 @@ func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures 
 				return result, err
 			}
 			fallback, err := reviewprovider.ExtractHostedFindingsWithBaseline(projected, baseline.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
+			if err == nil && !fallback.Complete && fallback.Reason == "publication_not_proven" {
+				// CodeRabbit no longer replies "Full review finished" and may
+				// omit its publication marker: its retained finished check run
+				// on the exact head then proves the submitted review finished.
+				if check, ok := hostedFinishedCheck(ctx, engine, attempt); ok {
+					if checked, checkErr := reviewprovider.ExtractHostedFindingsWithBaselineAndCheck(projected, baseline.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting, check); checkErr == nil && checked.Complete {
+						fallback = checked
+					}
+				}
+			}
 			if err == nil && (fallback.Complete || fallback.Reason == "hosted_finished_inventory_unproven" || fallback.Publication.State == "rate_limited" || fallback.Publication.State == "failed" || fallback.Publication.State == "ambiguous" || fallback.Publication.State == "active" && (fallback.Reason == "publication_not_proven" || fallback.Reason == "missing_publication_batches")) {
 				inventory = fallback
 			}
@@ -103,6 +113,16 @@ func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures 
 	if !inventory.Complete && inventory.Publication.Trigger.State == "adopted" {
 		if lenient, err := reviewprovider.ExtractHostedFindingsLenient(retained.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting); err == nil && lenient.Complete && lenient.Publication.State == "attributed" && lenient.Publication.StandingZero == nil && len(lenient.Findings) > 0 {
 			inventory = lenient
+		}
+	}
+	// CodeRabbit no longer replies "Full review finished" and sometimes omits
+	// its publication marker. Its own finished check run on the exact head,
+	// retained for this attempt, then proves the submitted review finished.
+	if !inventory.Complete && inventory.Reason == "publication_not_proven" && inventory.Publication.Trigger.State == "adopted" {
+		if check, ok := hostedFinishedCheck(ctx, engine, attempt); ok {
+			if checked, err := reviewprovider.ExtractHostedFindingsWithCheck(retained.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting, check); err == nil && checked.Complete && checked.Publication.State == "attributed" {
+				inventory = checked
+			}
 		}
 	}
 	if !inventory.Complete || inventory.Publication.State != "attributed" {
@@ -153,7 +173,7 @@ func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures 
 		metadata.StandingSummary = &reviewexec.HostedStandingSummaryMetadata{CommentID: standing.Summary.ID, ProviderRunID: standing.ProviderRunID, UpdatedAt: standing.Summary.UpdatedAt.Format(time.RFC3339Nano)}
 	}
 	if submitted := publication.SubmittedReview; submitted != nil {
-		metadata.SubmittedReview = &reviewexec.HostedSubmittedReviewMetadata{ProviderRunID: submitted.ProviderRunID, AcknowledgementCommentID: submitted.Acknowledgement.ID}
+		metadata.SubmittedReview = &reviewexec.HostedSubmittedReviewMetadata{ProviderRunID: submitted.ProviderRunID, AcknowledgementCommentID: submitted.Acknowledgement.ID, CheckRunID: submitted.CheckRunID}
 	}
 	for _, batch := range publication.Batches {
 		metadata.ReviewIDs = append(metadata.ReviewIDs, batch.ID)
@@ -354,4 +374,22 @@ func hostedProcessingCandidate(snapshot reviewprovider.HostedPublicationSnapshot
 		}
 	}
 	return false
+}
+
+// hostedFinishedCheck returns CodeRabbit's finished, unstopped check run that
+// the observer already retained for this attempt's trigger and exact head.
+func hostedFinishedCheck(ctx context.Context, engine *reviewexec.Engine, attempt reviewexec.Attempt) (reviewprovider.HostedProviderCheck, bool) {
+	activity, err := engine.ReadHostedAttemptActivity(ctx, attempt.ProjectID, attempt)
+	if err != nil || activity == nil || activity.Kind != "hosted_check_observed" || activity.CheckRunID <= 0 || activity.CheckStopped || activity.CheckFinishedAt == "" {
+		return reviewprovider.HostedProviderCheck{}, false
+	}
+	started, err := time.Parse(time.RFC3339Nano, activity.CheckStartedAt)
+	if err != nil {
+		return reviewprovider.HostedProviderCheck{}, false
+	}
+	finished, err := time.Parse(time.RFC3339Nano, activity.CheckFinishedAt)
+	if err != nil || finished.Before(started) {
+		return reviewprovider.HostedProviderCheck{}, false
+	}
+	return reviewprovider.HostedProviderCheck{ID: activity.CheckRunID, StartedAt: started, FinishedAt: finished}, true
 }

@@ -43,6 +43,9 @@ type ReviewHostedPublication struct {
 type ReviewHostedSubmittedReview struct {
 	ProviderRunID            string `json:"provider_run_id"`
 	AcknowledgementCommentID int64  `json:"acknowledgement_comment_id"`
+	// CheckRunID replaces the reply when CodeRabbit's own finished check run
+	// on the exact head proved the review finished; exactly one is set.
+	CheckRunID int64 `json:"check_run_id,omitempty"`
 }
 type ReviewHostedStandingSummary struct {
 	CommentID     int64  `json:"comment_id"`
@@ -338,7 +341,7 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 		return updated.After(started) && !updated.After(finished)
 	}
 	if submitted := hosted.SubmittedReview; submitted != nil {
-		if hosted.PublicationID != "" || hosted.ProviderAttemptID != "" || len(hosted.ReviewIDs) < 1 || len(hosted.ReviewIDs) > 2 || len(capture.Findings) == 0 || !controlUUID(submitted.ProviderRunID) || submitted.AcknowledgementCommentID <= 0 || submitted.AcknowledgementCommentID == hosted.TriggerCommentID {
+		if hosted.PublicationID != "" || hosted.ProviderAttemptID != "" || len(hosted.ReviewIDs) < 1 || len(hosted.ReviewIDs) > 2 || len(capture.Findings) == 0 || !controlUUID(submitted.ProviderRunID) || (submitted.AcknowledgementCommentID > 0) == (submitted.CheckRunID > 0) || submitted.AcknowledgementCommentID < 0 || submitted.CheckRunID < 0 || submitted.AcknowledgementCommentID == hosted.TriggerCommentID {
 			return false
 		}
 	} else {
