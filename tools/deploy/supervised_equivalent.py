@@ -104,6 +104,7 @@ def dispose(args, failure, held_locks, *, _consumer=None):
         if [db.st_dev,db.st_ino]!=proof['output_identity'] or db.st_nlink!=1 or runner.st_nlink!=1:
             raise Refuse('supervised duplicate identity changed')
         if common.identity(args['source'])==[db.st_dev,db.st_ino] or common.identity(args['runner'])==[runner.st_dev,runner.st_ino]:raise Refuse('protected input aliases duplicate')
+        if runner.st_size<=0:raise Refuse("supervised runner is empty")
         intent={'version':1,'state':'prepared','evidence':proof,'database_bytes':db.st_size,'runner_bytes':runner.st_size,'runner_identity':[runner.st_dev,runner.st_ino]}
         operation.new_json(work/INTENT,intent)
         custody();inventory(work,removed=False)

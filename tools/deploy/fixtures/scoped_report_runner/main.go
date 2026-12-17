@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	sqlite "modernc.org/sqlite"
 )
@@ -116,7 +118,7 @@ func main() {
 		!(*lease != "" && errors.Is(outsideErr, syscall.ENOENT)) {
 		panic(outsideErr)
 	}
-	if (mode != "wal" && mode != "temp") || (count != 8 && count != 256) {
+	if (mode != "wal" && mode != "temp") || (count != 8 && count != 256 && count != 257) {
 		panic("invalid pressure request")
 	}
 	var journal string
@@ -136,67 +138,89 @@ func main() {
 	before, e := os.Stat(database)
 	require(e)
 	var marker, probe *os.File
-	if count == 256 {
+	if count == 256 || count == 257 {
 		marker, e = os.OpenFile(filepath.Join(filepath.Dir(*report), "full-observed"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		require(e)
 		_, e = marker.Write(make([]byte, 4096))
 		require(e)
 		require(marker.Sync())
 		defer marker.Close()
-		probe, e = os.OpenFile(filepath.Join(filepath.Dir(*report), "full-probe"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if count == 256 {
+			probe, e = os.OpenFile(filepath.Join(filepath.Dir(*report), "full-probe"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+			require(e)
+			defer probe.Close()
+		}
+	}
+	pressure := func() {
+		if count == 257 {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := waitForFixtureTrace(ctx, filepath.Dir(*report))
+			cancel()
+			require(err)
+		}
+		tx, e := db.Begin()
 		require(e)
-		defer probe.Close()
-	}
-	tx, e := db.Begin()
-	require(e)
-	query := "INSERT INTO main.pressure VALUES(randomblob(?))"
-	if mode == "temp" {
-		query = "INSERT INTO temp.pressure VALUES(randomblob(?))"
-	}
-	var peak int64
-	for i := 0; i < count; i++ {
-		_, insertErr := tx.Exec(query, block)
-		st, statErr := os.Stat(database)
-		require(statErr)
-		if st.Size() != before.Size() || st.Size() >= 8*1024*1024 {
-			panic("main database grew instead of WAL/temp")
+		query := "INSERT INTO main.pressure VALUES(randomblob(?))"
+		if mode == "temp" {
+			query = "INSERT INTO temp.pressure VALUES(randomblob(?))"
 		}
-		if wal, statErr := os.Stat(database + "-wal"); statErr == nil && wal.Size() > peak {
-			peak = wal.Size()
-		}
-		if insertErr != nil {
-			var sqliteErr *sqlite.Error
-			if marker == nil || !errors.As(insertErr, &sqliteErr) || sqliteErr.Code()&255 != 13 {
-				panic(insertErr)
+		var peak int64
+		for i := 0; i < count; i++ {
+			_, insertErr := tx.Exec(query, block)
+			st, statErr := os.Stat(database)
+			require(statErr)
+			if st.Size() != before.Size() || st.Size() >= 8*1024*1024 {
+				panic("main database grew instead of WAL/temp")
 			}
-			// SQLite can release space on rollback. Independently witness
-			// the kernel limit on this same volume without trusting SQLite's
-			// error translation or risking any writes outside the volume.
-			var fs syscall.Statfs_t
-			require(syscall.Statfs(*data, &fs))
-			hardErr := syscall.Fallocate(int(probe.Fd()), 0, 0, 48*1024*1024)
-			if hardErr != syscall.ENOSPC && hardErr != syscall.EDQUOT {
-				panic(fmt.Sprintf("kernel limit not witnessed: %v", hardErr))
+			if wal, statErr := os.Stat(database + "-wal"); statErr == nil && wal.Size() > peak {
+				peak = wal.Size()
 			}
-			sum(map[string]any{"state": "sqlite_full", "main_bytes": st.Size(),
-				"wal_peak": peak, "blocked_parent_write": true, "blocked_outside_write": true, "mode": mode,
-				"blocks_inserted": i, "volume_available": fs.Bavail, "kernel_errno": int(hardErr.(syscall.Errno))}, marker)
-			os.Exit(45)
+			if insertErr != nil {
+				var sqliteErr *sqlite.Error
+				if marker == nil || !errors.As(insertErr, &sqliteErr) || sqliteErr.Code()&255 != 13 {
+					panic(insertErr)
+				}
+				// SQLite can release space on rollback. Independently witness
+				// the kernel limit on this same volume without trusting SQLite's
+				// error translation or risking any writes outside the volume.
+				if count == 257 {
+					// Only the independent tracer can establish a write errno.
+					sum(map[string]any{"state": "sqlite_full", "mode": mode,
+						"sqlite_code": sqliteErr.Code(), "main_bytes": st.Size(), "wal_peak": peak,
+						"blocked_parent_write": true, "blocked_outside_write": true}, marker)
+					os.Exit(45)
+				}
+				var fs syscall.Statfs_t
+				require(syscall.Statfs(*data, &fs))
+				hardErr := syscall.Fallocate(int(probe.Fd()), 0, 0, 48*1024*1024)
+				if hardErr != syscall.ENOSPC && hardErr != syscall.EDQUOT {
+					panic(fmt.Sprintf("kernel limit not witnessed: %v", hardErr))
+				}
+				sum(map[string]any{"state": "sqlite_full", "main_bytes": st.Size(),
+					"wal_peak": peak, "blocked_parent_write": true, "blocked_outside_write": true, "mode": mode,
+					"blocks_inserted": i, "volume_available": fs.Bavail, "kernel_errno": int(hardErr.(syscall.Errno))}, marker)
+				os.Exit(45)
+			}
 		}
+		if marker != nil {
+			panic("pressure did not reach real capacity")
+		}
+		if mode == "wal" && peak <= 0 {
+			panic("WAL never grew under limit")
+		}
+		require(tx.Rollback())
+		require(db.Close())
+		raw, e := json.Marshal(map[string]any{"state": "passed", "source_revision": revision,
+			"harness": "candidate-specific-schema-init-v1", "existing_table_counts_unchanged": true,
+			"existing_table_logical_digests_unchanged": true, "provider_workers_constructed": false,
+			"tables": map[string]any{"fixture": map[string]any{"rows": 1, "sha256": strings.Repeat("a", 64)}}})
+		require(e)
+		require(os.WriteFile(*report, raw, 0600))
+		fmt.Fprint(os.Stderr, "scoped fixture completed")
 	}
-	if marker != nil {
-		panic("pressure did not reach real capacity")
+	if count == 257 {
+		runOnFixtureTraceThread(pressure)
+		return
 	}
-	if mode == "wal" && peak <= 0 {
-		panic("WAL never grew under limit")
-	}
-	require(tx.Rollback())
-	require(db.Close())
-	raw, e := json.Marshal(map[string]any{"state": "passed", "source_revision": revision,
-		"harness": "candidate-specific-schema-init-v1", "existing_table_counts_unchanged": true,
-		"existing_table_logical_digests_unchanged": true, "provider_workers_constructed": false,
-		"tables": map[string]any{"fixture": map[string]any{"rows": 1, "sha256": strings.Repeat("a", 64)}}})
-	require(e)
-	require(os.WriteFile(*report, raw, 0600))
-	fmt.Fprint(os.Stderr, "scoped fixture completed")
+	pressure()
 }

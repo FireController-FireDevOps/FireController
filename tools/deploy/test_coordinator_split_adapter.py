@@ -150,6 +150,12 @@ class AdapterTest(unittest.TestCase):
                         adapter.run(ns,'--prepare-reviewed-image')
                 self.assertEqual(events, [])
                 marker.unlink()
+                with (root/'image-artifact.lock').open('rb') as reader:
+                    fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    with self.assertRaises(BlockingIOError):
+                        adapter.run(ns,'--prepare-reviewed-image')
+                    self.assertFalse((root/'preparation-started.json').exists())
+                    self.assertEqual(events, [])
                 adapter.run(ns,'--prepare-reviewed-image')
                 self.assertEqual(events,['image'])
                 with patch.object(adapter.prepared_release, 'custody', historical_marker_during_acquisition):

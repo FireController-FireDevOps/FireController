@@ -6,8 +6,9 @@ import unittest
 from unittest.mock import patch
 
 import rehearsal_operation as op
-from rehearsal_storage_contract import (publish_report, validate_policy,
-                                        retire_failed_launch_scaffold)
+from rehearsal_storage_contract import (publish_report, publish_scoped_launch_failure, validate_policy,
+                                        retire_failed_launch_scaffold, resume_report_handoff,
+                                        prepare_report_handoff, finish_report_handoff)
 from artifact_retention import Refuse
 
 
@@ -80,6 +81,104 @@ class ReportTests(unittest.TestCase):
         self.assertFalse((self.root / "output").exists())
         self.assertTrue((self.root / "tmp").exists())
         self.assertFalse(self.target.exists())
+
+    def test_scoped_failure_records_evidence_before_cleanup_failure(self):
+        (self.root / "tmp").mkdir()
+        self.staged.unlink()
+        launcher = self.root / "write-scope"
+        launcher.write_bytes(b"fixture scoped launcher")
+        sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
+        evidence = {"state": "failed_foreground_reaped", "exit_code": 42}
+        unlink = Path.unlink
+        def refuse_launcher(path, *args, **kwargs):
+            if path == launcher:
+                raise OSError("simulated cleanup failure")
+            return unlink(path, *args, **kwargs)
+        with patch.object(Path, "unlink", refuse_launcher), self.assertRaises(Refuse):
+            publish_scoped_launch_failure(self.root, sha, evidence)
+        retained = json.loads((self.root / "scoped-failure-intent.json").read_bytes())
+        self.assertEqual(retained, {"state": "scoped_failure_cleanup_pending",
+                                   "launcher_sha256": sha, "evidence": evidence})
+        self.assertTrue(launcher.exists())
+        self.assertFalse((self.root / "failure.json").exists())
+        self.assertFalse((self.root / "supervised-failure.json").exists())
+
+    def test_scoped_failure_publishes_only_its_qualified_disposition(self):
+        (self.root / "tmp").mkdir()
+        self.staged.unlink()
+        launcher = self.root / "write-scope"
+        launcher.write_bytes(b"fixture scoped launcher")
+        sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
+        evidence = {"state": "qualified_supervised_failure_evidence_only", "exit_code": 42}
+        publish_scoped_launch_failure(self.root, sha, evidence)
+        self.assertEqual(json.loads((self.root / "supervised-failure.json").read_bytes()), evidence)
+        self.assertFalse((self.root / "scoped-failure-intent.json").exists())
+        self.assertFalse((self.root / "failure.json").exists())
+
+    def test_prepare_retains_nonterminal_exact_owner_pins(self):
+        require_current = lambda: None
+        owner = {"operation": "fixture", "lease_identity": [1, 2]}
+        result = {"mode": "foreground", "exit_code": 0}
+        pending, pending_info, pins = prepare_report_handoff(
+            self.root, self.revision, owner, result, require_current)
+        saved = json.loads(pending.read_bytes())
+        self.assertEqual(saved["operation"], owner)
+        self.assertEqual(saved["result"], result)
+        self.assertEqual(saved["report"], {key: list(value) for key, value in pins.items()})
+        self.assertTrue(self.staged.exists())
+        self.assertFalse(self.target.exists())
+        self.assertFalse((self.root / "terminal.json").exists())
+        hashes = resume_report_handoff(self.root, self.revision, **pins, require_current=require_current)
+        self.assertEqual(hashes, pins["report_hashes"])
+        self.assertTrue(pending.exists())
+        self.assertFalse((self.root / "terminal.json").exists())
+        op.new_json(self.root / "terminal.json", {"state": "passed", "report_sha256": hashes[0]})
+        finish_report_handoff(pending, pending_info)
+        self.assertFalse(pending.exists())
+
+    def _assert_report_handoff_recovers(self, cut):
+        output = self.staged.parent
+        def inode(path):
+            info = path.stat()
+            return info.st_dev, info.st_ino
+        authority = dict(work_identity=inode(self.root), output_identity=inode(output),
+                         report_identity=inode(self.staged),
+                         report_hashes=op.checked_report(self.staged, self.revision))
+        sync = op.sync_directory
+        def interrupt(directory):
+            linked = directory == self.root and self.staged.exists() and self.target.exists()
+            unlinked = directory == output and output.exists() and not self.staged.exists() and self.target.exists()
+            removed = directory == self.root and not output.exists() and self.target.exists()
+            if {"linked": linked, "unlinked": unlinked, "removed": removed}[cut]:
+                raise OSError("fixture interrupted sync")
+            sync(directory)
+        with patch.object(op, "sync_directory", side_effect=interrupt), self.assertRaises(Refuse):
+            resume_report_handoff(self.root, self.revision, **authority, require_current=lambda: None)
+        expected = {"linked": (True, True, 2), "unlinked": (True, False, 1),
+                    "removed": (False, False, 1)}[cut]
+        def observed():
+            return output.exists(), self.staged.exists(), self.target.stat().st_nlink
+        self.assertEqual(observed(), expected)
+        def no_current_authority():
+            raise Refuse("no current owner")
+        with self.assertRaisesRegex(Refuse, "no current owner"):
+            resume_report_handoff(self.root, self.revision, **authority, require_current=no_current_authority)
+        self.assertEqual(observed(), expected)
+        for _ in range(2):
+            self.assertEqual(resume_report_handoff(self.root, self.revision, **authority,
+                                                  require_current=lambda: None), authority["report_hashes"])
+        self.assertEqual(observed(), (False, False, 1))
+        self.assertEqual(inode(self.target), authority["report_identity"])
+        self.assertEqual(op.checked_report(self.target, self.revision), authority["report_hashes"])
+
+    def test_resume_report_after_link_before_work_sync(self):
+        self._assert_report_handoff_recovers("linked")
+
+    def test_resume_report_after_unlink_before_output_sync(self):
+        self._assert_report_handoff_recovers("unlinked")
+
+    def test_resume_report_after_rmdir_before_work_sync(self):
+        self._assert_report_handoff_recovers("removed")
 
     def test_late_report_name_replacement_cannot_confirm_success(self):
         conflicting = b"distinct external contents"

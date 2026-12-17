@@ -13,6 +13,11 @@ class SuccessorPathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             self.check_paths(Path(temp).resolve())
 
+    def test_equivalent_linux_leading_slashes_keep_complete_paths(self):
+        self.assertTrue(prepare_successor.references_root("p='//srv/old slot/item'", "/srv/old slot"))
+        self.assertTrue(prepare_successor.references_root("p='/srv/old slot/item'", "//srv/old slot"))
+        self.assertFalse(prepare_successor.references_root("p='//srv/old slot-next'", "/srv/old slot"))
+
     def check_paths(self, base):
         package = base/'package'
         package.mkdir()

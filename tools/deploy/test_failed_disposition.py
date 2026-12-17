@@ -1,8 +1,13 @@
 """Failure evidence only: no historical enrollment or deletion authority."""
+import fcntl
 import json
+import os
+import select
+import signal
+import sys
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from test_rehearsal_operation import RehearsalFixture
 import rehearsal_operation as operation
 from artifact_retention import Refuse
@@ -32,6 +37,50 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
             self.run_operation(timeout=.05)
         self.assertFalse((self.root / 'first/failure.json').exists())
         self.assertTrue((self.root / 'first/data/firecontroller.sqlite').exists())
+
+    def test_exit_observed_after_deadline_is_not_accepted(self):
+        runner = Mock(pid=123, args=['inert'])
+        with patch.object(operation.time, 'monotonic', side_effect=(0, .06)), \
+                patch.object(operation.os, 'waitid', return_value=object()), \
+                patch.object(operation.os, 'waitpid', return_value=(123, 0)), \
+                patch.object(operation.os, 'killpg') as stop:
+            with self.assertRaisesRegex(Refuse, 'deadline'):
+                operation.wait_foreground(runner, .05)
+        stop.assert_called_once_with(123, signal.SIGKILL)
+
+    @unittest.skipUnless(hasattr(os, 'pidfd_open'), 'Linux pidfd required')
+    def test_timeout_stops_real_descendant_and_releases_lease(self):
+        script = (
+            "import subprocess, sys, time; "
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+            "pass_fds=(int(sys.argv[1]),)); print(child.pid, flush=True); time.sleep(60)"
+        )
+        child_fd = None
+        with self.lease.open('r+') as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            runner = subprocess.Popen(
+                [sys.executable, '-c', script, str(lease.fileno())],
+                pass_fds=(lease.fileno(),), start_new_session=True, stdout=subprocess.PIPE, text=True,
+            )
+            try:
+                ready = select.poll()
+                ready.register(runner.stdout, select.POLLIN)
+                self.assertTrue(ready.poll(3000))
+                child_fd = os.pidfd_open(int(runner.stdout.readline()))
+                with self.assertRaisesRegex(Refuse, 'deadline'):
+                    operation.wait_foreground(runner, .05)
+                ended = select.poll()
+                ended.register(child_fd, select.POLLIN)
+                self.assertTrue(ended.poll(3000), 'descendant did not exit after deadline')
+            finally:
+                if runner.returncode is None and runner.poll() is None:
+                    os.killpg(runner.pid, signal.SIGKILL)
+                    runner.wait(timeout=3)
+                if child_fd is not None:
+                    os.close(child_fd)
+                runner.stdout.close()
+        with self.lease.open('r+') as released:
+            fcntl.flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_replaced_lease_has_no_known_failure_receipt(self):
         self.set_runner("from pathlib import Path; p=Path(" + repr(str(self.lease)) + "); p.unlink(); p.touch(mode=0o600); raise SystemExit(1)")

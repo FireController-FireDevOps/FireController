@@ -12,10 +12,14 @@ mount_path="$parent/volume"
 image="$parent/private.ext4"
 mounted=false
 cleanup() {
-    if $mounted; then
-        sudo umount -- "$mount_path" || return
+    local status=$?
+    if $mounted && ! sudo umount -- "$mount_path"; then
+        printf '%s\n' 'Fixture volume did not unmount; leaving its directory in place' >&2
+        if (( status == 0 )); then status=1; fi
+        exit "$status"
     fi
-    rm -rf -- "$parent"
+    if ! rm -rf -- "$parent" && (( status == 0 )); then status=1; fi
+    exit "$status"
 }
 trap cleanup EXIT
 mkdir -m 700 "$mount_path"
@@ -48,7 +52,16 @@ for kind in wal temp; do
 done
 printf 'BACKEND ONLY: exact revision %s, WAL/temp ENOSPC and outside control passed\n' "$EXPECTED_SHA"
 
+CGO_ENABLED=0 go test ./tools/deploy/fixtures/scoped_report_runner \
+    -run '^TestScopedFixtureLogicalFullLeavesFreeSpace$' -count=1
+(
+    cd tools/deploy
+    python3 -B -m unittest test_scoped_sqlite_strace.ScopedSqliteStraceTest.test_real_logical_sqlite_full_does_not_qualify
+)
 mkdir -m 700 "$parent/protected"
 python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
     "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner"
-printf 'Packaged launch modes qualified using a fixture only at %s\\n' "$EXPECTED_SHA"
+printf 'Packaged launch and cleanup matrix passed at %s; oversized probe is not SQLite write proof\n' "$EXPECTED_SHA"
+python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+    "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --trace-foreground
+printf 'Independent foreground SQLite WAL/temp write proof passed at %s\n' "$EXPECTED_SHA"

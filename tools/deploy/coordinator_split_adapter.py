@@ -170,22 +170,21 @@ def run(namespace, mode):
                               read_bounded=get_blob,verify_retained=verify_retained)
 
     def build(fd):
-        with open_lease(root/'image-artifact.lock') as artifact:
-            fcntl.flock(artifact,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            artifact_held[0]=artifact
-            inherited=lease_environment(artifact,exclusive=True)
-            previous={key:os.environ.get(key) for key in inherited}
-            os.environ.update(inherited)
-            try:
-                result=call(['python3','-I',str(root/'image.py')],timeout=180,check=False,fds=(fd,artifact.fileno()))
-            finally:
-                for key,value in previous.items():
-                    if value is None:os.environ.pop(key,None)
-                    else:os.environ[key]=value
-            (root/'image.stdout').write_text(result.stdout)
-            (root/'image.stderr').write_text(result.stderr)
-            if result.returncode!=0:raise ValueError('producer failed; never replay')
-            image_content(fd)
+        artifact=artifact_held[0]
+        validate_lease(artifact)
+        inherited=lease_environment(artifact,exclusive=True)
+        previous={key:os.environ.get(key) for key in inherited}
+        os.environ.update(inherited)
+        try:
+            result=call(['python3','-I',str(root/'image.py')],timeout=180,check=False,fds=(fd,artifact.fileno()))
+        finally:
+            for key,value in previous.items():
+                if value is None:os.environ.pop(key,None)
+                else:os.environ[key]=value
+        (root/'image.stdout').write_text(result.stdout)
+        (root/'image.stderr').write_text(result.stderr)
+        if result.returncode!=0:raise ValueError('producer failed; never replay')
+        image_content(fd)
 
     def observed_admission_preimage(fd):
         validate_lease(artifact_held[0])
@@ -217,19 +216,25 @@ def run(namespace, mode):
         prepared_release.durable_new(root/'coordinator-result.json',{'source':source,'state':'verified_timer_unchanged'})
         return proof
 
-    if mode=='--prepare-reviewed-image':
-        return prepared_release.prepare(root,release_lease,identity,inputs,build)
-    # Acquire artifact only after release custody, matching preparation order.
-    # prepared_release.admit owns that release acquisition; first verify takes
-    # the artifact nonblockingly and keeps it until the entire call returns.
-    def held_inputs(fd):
+    # Both modes take artifact custody inside the release custody callback,
+    # before either irreversible start marker, and retain it through return.
+    def acquire_artifact():
         if artifact_held[0] is None:
             artifact=open_lease(root/'image-artifact.lock')
             try:fcntl.flock(artifact,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BaseException:artifact.close();raise
             artifact_held[0]=artifact
+
+    def held_prepare_inputs(fd):
+        acquire_artifact()
+        return inputs(fd)
+
+    def held_inputs(fd):
+        acquire_artifact()
         return admission_inputs(fd)
     try:
+        if mode=='--prepare-reviewed-image':
+            return prepared_release.prepare(root,release_lease,identity,held_prepare_inputs,build)
         return prepared_release.admit(root,release_lease,identity,held_inputs,window,rollout,
                                       observe_preimage=observed_admission_preimage)
     finally:
