@@ -8,9 +8,17 @@ import (
 	"github.com/benhook1013/FireController/internal/client"
 )
 
+func jobSummaryOption(option string) bool {
+	switch option {
+	case "--key", "--expect-revision", "--expect-summary-revision", "--title", "--body", "--body-file":
+		return true
+	default:
+		return false
+	}
+}
+
 func parseJobSummary(args []string) (*mutationInvocation, bool) {
 	call := &mutationInvocation{operation: "jobs summary-set"}
-	allowed := map[string]bool{"--key": true, "--expect-revision": true, "--expect-summary-revision": true, "--title": true, "--body": true, "--body-file": true}
 	values := map[string]string{}
 	var positions []string
 	for i := 0; i < len(args); i++ {
@@ -19,7 +27,7 @@ func parseJobSummary(args []string) (*mutationInvocation, bool) {
 			continue
 		}
 		flag, value, assigned := strings.Cut(args[i], "=")
-		if !allowed[flag] {
+		if !jobSummaryOption(flag) {
 			return nil, false
 		}
 		if _, duplicate := values[flag]; duplicate {

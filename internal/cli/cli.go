@@ -450,6 +450,13 @@ func parseInvocation(args []string) (invocation, bool) {
 				continue
 			}
 		}
+		// Preserve values consumed by summary-set before extracting global flags.
+		if len(remaining) >= 2 && remaining[0] == "jobs" && remaining[1] == "summary-set" &&
+			jobSummaryOption(argument) && i+1 < len(args) {
+			remaining = append(remaining, argument, args[i+1])
+			i++
+			continue
+		}
 		flag, value, assigned := strings.Cut(argument, "=")
 		if flag != "--profile" && flag != "--profiles-file" {
 			remaining = append(remaining, argument)
