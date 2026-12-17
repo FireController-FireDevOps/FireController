@@ -7,14 +7,14 @@ Checked against `origin/develop` at `6d9ba6c80` (18 Dec 2026) and the live insta
 - **TESTED** An instance `off` or `hold` beats a project `on` for the same key. [TestAutoRestackSettingScopesValidationAndReplay](../../../internal/opvars/settings_test.go), [TestDispatchSettingsCatalogResetAndHistory](../../../internal/opvars/settings_test.go)
 - **TESTED** A dispatch hold stops new review work at selection, reservation and admission, while running work settles. [TestDispatchHoldBlocksSelectionReservationAndAdmission](../../../internal/reviewexec/attempts_test.go)
 - **TESTED** Typed settings never use up the 32 opaque variables of a scope. [TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity](../../../internal/opvars/snapshot_test.go)
-- **VIOLATION** All live operator settings live in one store. Today 27 live settings use the [settings registry](../../../internal/settingsmodel/model.go) and 12 more keep their own stores and tools, for example [project review policy](../../../internal/reviewexec/policy.go). The move is tracked in FireController job `job_65dde6dc`.
+- **UNTESTED** Each live control has exactly one write path. A plain value goes in the [settings registry](../../../internal/settingsmodel/model.go). A control that running review work pins by revision, that carries a worker's authorization, or that belongs to one PR, worker or role keeps its own revisioned store, for example [project review policy](../../../internal/reviewexec/policy.go).
 
 ## How many there are
 
 | Where it lives | Count | How to change it |
 | --- | --- | --- |
 | [Settings registry](#settings-registry) | 27 | Settings page, `fc settings`, MCP `setting_*`. Live. |
-| [Other live controls](#other-live-controls) | 12 | Each has its own page, CLI command and MCP tool. Live. |
+| [Other live controls](#other-live-controls) | 12 | Each has its own page, CLI command and MCP tool. Live. Kept out of the registry; see why below. |
 | [Startup and host](#startup-and-host) | 18 | `fcd` flags, private config files, `deploy.py` options, host units. Restart or redeploy. |
 | [Fixed in code](#fixed-in-code) | 25 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27; F33 was removed. |
 | **Total** | **82** | 8 proposed rows split into 20 registry keys. 10 marked NEW. |
@@ -55,7 +55,12 @@ Checked against `origin/develop` at `6d9ba6c80` (18 Dec 2026) and the live insta
 
 ## Other live controls
 
-These are live but each has its own store. All are candidates for the registry move.
+These are live but each has its own store. They stay out of the registry on purpose (decided 18 Dec):
+
+- L1 to L5 and L7 are written as one revisioned record that running review operations pin (`configuration_revision`, `policy_revision`, `scheduling_revision`). Splitting them into separate keys would let a running review see half of a change.
+- L2 also records which worker and credential authorized automatic requests. A plain setting has no authorizer, so moving it would remove that check.
+- L6, L10, L11 and L12 belong to one PR, worker or role, not to a project or instance.
+- L8 and L9 are lists picked at setup. They change rarely and already have one write path each.
 
 | # | Setting | Where today | Proposal | Why |
 | --- | --- | --- | --- | --- |
