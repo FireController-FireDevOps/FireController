@@ -7,14 +7,16 @@ from scoped_sqlite_linux import ScopeRefused, observe_capacity_stop
 
 
 class FakeOS:
-    def __init__(self, *events):
+    def __init__(self, *events, stops=()):
         self.events = iter(events)
+        self.stops = iter(stops)
+        self.delivered = []
 
-    def resume(self):
-        pass
+    def resume(self, deliver=0):
+        self.delivered.append(deliver)
 
-    def wait(self, _deadline):
-        return signal.SIGTRAP | 0x80
+    def wait_stop(self, _deadline):
+        return next(self.stops, (signal.SIGTRAP | 0x80, 0))
 
     def info(self):
         return next(self.events)
@@ -36,3 +38,57 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         self.assertEqual(fds, [9])
         with self.assertRaisesRegex(ScopeRefused, "unpaired"):
             observe_capacity_stop(FakeOS(("exit", -errno.ENOSPC, 1)), **opts)
+
+
+    def test_preemption_delivery_is_preserved_without_using_it_as_evidence(self):
+        syscall_stop = (signal.SIGTRAP | 0x80, 0)
+        checks = []
+        pinned = []
+        opts = dict(tid=42, birth=7, check_identity=lambda: checks.append(True),
+                    pin_descriptor=lambda fd: (pinned.append(fd) or 3, 4),
+                    deadline=time.monotonic()+3)
+        fake = FakeOS(("entry", 18, 9), ("exit", -errno.ENOSPC, 1),
+                      stops=((signal.SIGURG, 0), syscall_stop, syscall_stop))
+        event = observe_capacity_stop(fake, **opts)
+        self.assertEqual((event.error, pinned, fake.delivered), (errno.ENOSPC, [9], [0, signal.SIGURG, 0]))
+        self.assertEqual(len(checks), 6)
+        for stops in (((signal.SIGSTOP, 0),), ((signal.SIGURG, 128),),
+                      (syscall_stop, (signal.SIGURG, 0))):
+            fake = FakeOS(("entry", 18, 9), stops=stops)
+            with self.assertRaisesRegex(ScopeRefused, r"unexpected signal.*signal=\d+, event=\d+"):
+                observe_capacity_stop(fake, **opts)
+            self.assertNotIn(signal.SIGURG, fake.delivered)
+        fake = FakeOS(stops=((signal.SIGURG, 0),))
+        with self.assertRaisesRegex(ScopeRefused, "budget exhausted"):
+            observe_capacity_stop(fake, max_stops=1, **opts)
+        self.assertEqual(pinned, [9])
+
+    def test_refusal_cleanup_detaches_only_from_owned_stop(self):
+        from scoped_sqlite_linux import LinuxFixtureTraceOS
+
+        class FakeTrace(LinuxFixtureTraceOS):
+            def __init__(self, observed, upcoming=None):
+                self.stopped = observed
+                self.upcoming = upcoming
+                self.calls = []
+
+            def _ptrace(self, code, addr=0, data=0):
+                self.calls.append((code, addr, data))
+
+            def wait_stop(self, deadline):
+                self.calls.append(("wait", deadline))
+                self.stopped = self.upcoming
+                return self.stopped
+
+        stopped = FakeTrace((signal.SIGURG, 0))
+        stopped.detach_after_refusal(123)
+        self.assertEqual(stopped.calls, [(17, 0, signal.SIGURG)])
+        running = FakeTrace(None, (signal.SIGTRAP, 128))
+        running.detach_after_refusal(123)
+        self.assertEqual(running.calls, [(0x4207, 0, 0), ("wait", 123), (17, 0, 0)])
+        wrong_stop = FakeTrace(None, (signal.SIGTRAP, 0))
+        with self.assertRaisesRegex(ScopeRefused, "interrupt stop"):
+            wrong_stop.detach_after_refusal(123)
+        self.assertEqual(wrong_stop.calls, [(0x4207, 0, 0), ("wait", 123)])
+        with self.assertRaisesRegex(ScopeRefused, "observed stop"):
+            FakeTrace(None).detach()

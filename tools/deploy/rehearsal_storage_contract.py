@@ -229,32 +229,81 @@ def read_installer_policy(path):
         raise Refuse("cannot load installer storage policy") from exc
 
 
-def retire_failed_launch_scaffold(work, launcher_sha256):
-    """On a proven terminal failure, remove only exact/empty scope scaffolding.
-
-    Any payload (report/temp residue or changed wrapper) keeps the workspace
-    unresolved. Existing duplicate disposal still must qualify all remaining
-    inventory, source equivalence and durable receipts.
-    """
+def _failed_scaffold_identity(path, *, directory):
     operation = __import__("rehearsal_operation")
-    work = Path(work)
-    wrapper = work / "write-scope"
-    _, info = operation.checked_file(wrapper, launcher_sha256, 32 * 1024**2)
-    if info.st_nlink != 1:
-        raise Refuse("scoped failure launcher has another link")
-    for name in ("output", "tmp"):
-        child = work / name
-        if child.is_symlink() or not child.is_dir() or child.is_mount() or any(child.iterdir()):
+    info = path.lstat()
+    if directory:
+        if (not stat.S_ISDIR(info.st_mode) or path.is_mount() or any(path.iterdir())
+                or info.st_uid != os.geteuid() or info.st_mode & 0o022):
             raise Refuse("scoped failure output remains unresolved")
-    try:
-        (work / "output").rmdir()
-        current = wrapper.lstat()
-        if operation.file_identity(info) != operation.file_identity(current):
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise Refuse("scoped failure launcher has another link or is unavailable")
+    return list(operation.file_identity(info))
+
+
+def _failed_scaffold_inventory(work, launcher_sha256):
+    operation = __import__("rehearsal_operation")
+    wrapper = work / "write-scope"
+    _, verified = operation.checked_file(wrapper, launcher_sha256, 32 * 1024**2)
+    identities = {name: _failed_scaffold_identity(work / name, directory=name != "write-scope")
+                  for name in ("output", "tmp", "write-scope")}
+    if identities["write-scope"] != list(operation.file_identity(verified)):
+        raise Refuse("scoped failure launcher changed")
+    info = work.lstat()
+    if (work.resolve() != work or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid() or info.st_mode & 0o022
+            or any(entry[0] != info.st_dev for entry in identities.values())):
+        raise Refuse("scoped failure workspace identity differs")
+    return {"work": [info.st_dev, info.st_ino], "entries": identities}
+
+
+def _resume_failed_scaffold(work, inventory, launcher_sha256):
+    """Apply only the next exact scaffold remove under current owner custody."""
+    operation = __import__("rehearsal_operation")
+    info = work.lstat()
+    if (work.resolve() != work or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid() or info.st_mode & 0o022
+            or inventory.get("work") != [info.st_dev, info.st_ino]):
+        raise Refuse("scoped failure intent belongs to another workspace")
+    entries = inventory.get("entries")
+    if (not isinstance(entries, dict) or set(entries) != {"output", "tmp", "write-scope"}
+            or any(not isinstance(entry, list) or len(entry) != 8 or entry[0] != info.st_dev
+                   for entry in entries.values())):
+        raise Refuse("scoped failure intent has incomplete identities")
+    present = {}
+    for name in ("tmp", "output", "write-scope"):
+        try:
+            actual = _failed_scaffold_identity(work / name, directory=name != "write-scope")
+        except FileNotFoundError:
+            actual = None
+        if actual is not None and actual != entries[name]:
+            raise Refuse("scoped failure scaffold changed")
+        present[name] = actual is not None
+    if not present["tmp"] or (present["output"] and not present["write-scope"]):
+        raise Refuse("scoped failure scaffold removal order differs")
+    if present["write-scope"]:
+        _, verified = operation.checked_file(work / "write-scope", launcher_sha256, 32 * 1024**2)
+        if list(operation.file_identity(verified)) != entries["write-scope"]:
             raise Refuse("scoped failure launcher changed")
-        wrapper.unlink()
+    try:
+        if present["output"]:
+            if _failed_scaffold_identity(work / "output", directory=True) != entries["output"]:
+                raise Refuse("scoped failure output changed")
+            (work / "output").rmdir()
+            operation.sync_directory(work)
+        if present["write-scope"]:
+            if _failed_scaffold_identity(work / "write-scope", directory=False) != entries["write-scope"]:
+                raise Refuse("scoped failure launcher changed")
+            (work / "write-scope").unlink()
         operation.sync_directory(work)
     except OSError as exc:
         raise Refuse("scoped failure cleanup remains unresolved") from exc
+
+
+def retire_failed_launch_scaffold(work, launcher_sha256):
+    """Retire exact empty scaffold while the qualified caller owns custody."""
+    work = Path(work)
+    _resume_failed_scaffold(work, _failed_scaffold_inventory(work, launcher_sha256), launcher_sha256)
 
 
 def publish_scoped_launch_failure(work, launcher_sha256, evidence):
@@ -272,13 +321,28 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence):
     if completion is None:
         raise Refuse("unqualified scoped failure disposition")
     pending = work / "scoped-failure-intent.json"
-    operation.new_json(pending, {
-        "state": "scoped_failure_cleanup_pending",
-        "launcher_sha256": launcher_sha256,
-        "evidence": evidence,
-    })
-    pending_info = pending.lstat()
-    retire_failed_launch_scaffold(work, launcher_sha256)
+    if not pending.exists() and not pending.is_symlink():
+        operation.new_json(pending, {
+            "state": "scoped_failure_cleanup_pending",
+            "launcher_sha256": launcher_sha256,
+            "evidence": evidence,
+            "scaffold": _failed_scaffold_inventory(work, launcher_sha256),
+        })
+    try:
+        _, pending_info, raw = operation.verified_file(
+            pending, 64 * 1024, retain_bytes=True, durable=True)
+        intent = json.loads(raw)
+        if (pending_info.st_nlink != 1 or not isinstance(intent, dict)
+                or set(intent) != {"state", "launcher_sha256", "evidence", "scaffold"}
+                or intent["state"] != "scoped_failure_cleanup_pending"
+                or intent["launcher_sha256"] != launcher_sha256 or intent["evidence"] != evidence
+                or not isinstance(intent["scaffold"], dict)):
+            raise Refuse("scoped failure cleanup identity differs")
+        _resume_failed_scaffold(work, intent["scaffold"], launcher_sha256)
+    except Refuse:
+        raise
+    except (OSError, ValueError) as exc:
+        raise Refuse("scoped failure cleanup remains unresolved") from exc
     operation.new_json(work / completion, evidence)
     if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
         raise Refuse("scoped failure intent changed")

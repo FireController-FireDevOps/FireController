@@ -125,9 +125,17 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
     if trace_observer is True:
         def trace_observer(pid, pidfd, private_work, deadline):
             require_unmounted_case(root, private_work)
-            return trace_owned_foreground(
-                pid, pidfd, private_work, deadline, root=root, lease=lease, runner=runner, kind=kind,
-            )
+            print(f"{name}: starting bounded observation of the verified fixture", flush=True)
+            try:
+                observed_errno = trace_owned_foreground(
+                    pid, pidfd, private_work, deadline, root=root, lease=lease, runner=runner, kind=kind,
+                )
+            except Exception as exc:
+                print(f"{name}: observer refused ({type(exc).__name__}); reaping remains required",
+                      flush=True)
+                raise
+            print(f"{name}: matched write and detached; awaiting fixture exit and cleanup", flush=True)
+            return observed_errno
     foreground = (
         foreground_trace_hook(operation, private_work=work, observe=trace_observer)
         if trace_observer is not None else nullcontext()
