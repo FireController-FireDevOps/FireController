@@ -42,6 +42,62 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual((self.root / "safe").read_bytes(), b"reproducible")
         self.assertEqual(self.run_gc(apply=True)["files"][0]["reason"], "already_absent")
 
+    def test_apply_syncs_verified_recovery_and_directory_before_deletion(self):
+        from unittest.mock import patch
+        recovery = self.root / "recovery"
+        recovery.mkdir()
+        safe = recovery / "safe"
+        (self.root / "safe").rename(safe)
+        self.entry["recovery_path"] = "recovery/safe"
+        source = self.root / "old"
+        events = []
+        fsync, unlink = os.fsync, Path.unlink
+
+        def remember_sync(fd):
+            fsync(fd)
+            info = os.fstat(fd)
+            events.append(("sync", info.st_dev, info.st_ino))
+
+        def remember_unlink(path):
+            events.append(("unlink", path))
+            unlink(path)
+
+        with patch.object(r.os, "fsync", side_effect=remember_sync), \
+                patch.object(Path, "unlink", remember_unlink):
+            self.assertEqual(self.run_gc()["files"][0]["state"], "eligible")
+            self.assertEqual(events, [])
+            self.assertEqual(self.run_gc(apply=True)["files"][0]["state"], "removed")
+        self.assertEqual(events, [
+            ("sync", safe.stat().st_dev, safe.stat().st_ino),
+            ("sync", recovery.stat().st_dev, recovery.stat().st_ino),
+            ("unlink", source),
+        ])
+        self.assertEqual(safe.read_bytes(), b"reproducible")
+
+    def test_recovery_sync_failure_for_later_pair_removes_nothing(self):
+        from unittest.mock import patch
+        later = self.root / "later"
+        later.write_bytes(b"reproducible")
+        recovery = self.root / "separate"
+        recovery.mkdir()
+        safe = recovery / "recovery"
+        safe.write_bytes(b"reproducible")
+        rows = [self.entry, dict(self.entry, path="later", recovery_path="separate/recovery")]
+        fsync = os.fsync
+        for failing in (safe, recovery):
+            with self.subTest(failing=failing):
+                target = failing.stat()
+                def fail_sync(fd):
+                    if os.path.samestat(os.fstat(fd), target):
+                        raise OSError("fixture sync failure")
+                    fsync(fd)
+                with patch.object(r.os, "fsync", side_effect=fail_sync), \
+                        self.assertRaisesRegex(r.Refuse, "cannot verify durable recovery copy"):
+                    r.run(self.root, {"version": 1, "artifacts": rows},
+                          "1" * 40, "2" * 40, [], now=20, apply=True)
+                for name in ("old", "safe", "later", "separate/recovery"):
+                    self.assertEqual((self.root / name).read_bytes(), b"reproducible")
+
     def test_apply_reports_partial_removal_and_stops(self):
         from contextlib import redirect_stdout
         from io import StringIO
@@ -480,15 +536,23 @@ sys.stdin.buffer.read(1)
 
     def test_inaccessible_mapping_inventory_refuses(self):
         from unittest.mock import patch
-        original = Path.iterdir
-        def directories(p):
-            if p == Path("/proc"):
-                return iter([Path(f"/proc/{os.getpid()}")])
-            if p.name == "map_files":
-                raise PermissionError("mapping inventory denied")
-            return original(p)
-        with patch.object(Path, "iterdir", directories), self.assertRaises(r.Refuse):
+        proc = Path("/proc/123")
+        denied = []
+
+        def directories(path):
+            if path == Path("/proc"):
+                return iter([proc])
+            if path == proc / "map_files":
+                denied.append(path)
+                raise PermissionError("fixture mapping inventory denied")
+            return iter([])
+
+        with patch.object(Path, "iterdir", directories), \
+                patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
+                patch.object(r.os, "readlink", side_effect=FileNotFoundError()), \
+                self.assertRaisesRegex(r.Refuse, "active-process inventory"):
             r.active_paths()
+        self.assertEqual(denied, [proc / "map_files"])
 
     def test_missing_mapping_directory_is_not_process_exit(self):
         from unittest.mock import patch
@@ -607,13 +671,18 @@ class ThreadReferenceTests(unittest.TestCase):
             with patch.object(Path, "iterdir", directories), patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT):
                 self.assertIn(str(enrolled), r.active_paths())
 
+            denied_lookups = []
             def denied(path):
                 if path == busy / "fd":
+                    denied_lookups.append(path)
                     raise PermissionError("fixture access denied")
                 return directories(path)
 
-            with patch.object(Path, "iterdir", denied), self.assertRaisesRegex(r.Refuse, "active-process inventory"):
+            with patch.object(Path, "iterdir", denied), \
+                    patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
+                    self.assertRaisesRegex(r.Refuse, "active-process inventory"):
                 r.active_paths()
+            self.assertEqual(denied_lookups, [busy / "fd"])
             (busy / "fd/3").unlink()
             (busy / "fd").rmdir()
             with self.assertRaisesRegex(r.Refuse, "live thread"):

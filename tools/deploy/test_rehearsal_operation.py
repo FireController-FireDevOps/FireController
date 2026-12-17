@@ -473,7 +473,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
 
     def test_actual_runner_holds_exclusive_lease(self):
         self.set_runner("import fcntl;f=open(" + repr(str(self.lease)) + ", 'r+')\n"
-                        "try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+                        "try:fcntl.flock(f,fcntl.LOCK_SH|fcntl.LOCK_NB)\n"
                         "except BlockingIOError:pass\nelse:raise AssertionError('lease absent')\n" + self.code)
         self.run_operation()
 

@@ -39,21 +39,27 @@ class OperationTests(unittest.TestCase):
             self.execute()
 
     def test_terminal_syncs_receipt_then_directory_before_return(self):
-        published = []
+        events = []
         fsync = os.fsync
         directory = self.root.stat()
+        receipt = self.root / "terminal.json"
+
         def track(fd):
             info = os.fstat(fd)
-            if (stat.S_ISDIR(info.st_mode)
-                    and (info.st_dev, info.st_ino) == (directory.st_dev, directory.st_ino)):
-                receipt = self.root / "terminal.json"
-                if receipt.exists():
-                    published.append(json.loads(receipt.read_text()))
             fsync(fd)
+            if stat.S_ISREG(info.st_mode):
+                events.append(("file", (info.st_dev, info.st_ino), receipt.exists()))
+            elif os.path.samestat(info, directory) and receipt.exists():
+                events.append(("directory", (info.st_dev, info.st_ino), json.loads(receipt.read_text())))
+
         with patch.object(operation.os, "fsync", side_effect=track):
             result = self.execute()
         self.assertEqual(result["state"], "terminal")
-        self.assertIn(result, published)
+        verified = receipt.stat()
+        self.assertEqual(events, [
+            ("file", (verified.st_dev, verified.st_ino), False),
+            ("directory", (directory.st_dev, directory.st_ino), result),
+        ])
 
     def test_failure_never_issues_receipt(self):
         with self.assertRaises(Refuse):
