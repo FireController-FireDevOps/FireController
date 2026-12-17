@@ -173,7 +173,7 @@ class ForegroundHookTest(unittest.TestCase):
             self.assertEqual(calls, [42])
             close.assert_called_once_with(7)
 
-    def test_safe_refusal_is_flushed_before_reaping(self):
+    def test_refusal_preserves_diagnostics_without_writing_to_a_stalled_pipe(self):
         from unittest.mock import patch
         from scoped_sqlite_linux import ScopeRefused
 
@@ -184,15 +184,10 @@ class ForegroundHookTest(unittest.TestCase):
         ):
             with tempfile.TemporaryDirectory() as temp:
                 seen = []
-                def log(message, *, file, flush):
-                    self.assertIs(file, sys.stderr)
-                    self.assertTrue(flush)
-                    self.assertIn(expected, message)
-                    self.assertNotIn("private unexpected details", message)
-                    seen.append("flushed")
                 def reap(_child, _timeout, cancelled):
-                    self.assertEqual(seen, ["flushed"])
+                    self.assertFalse(hasattr(failure, "__notes__"))
                     self.assertTrue(cancelled())
+                    seen.append("reap")
                     return 0
                 def observe(*_args):
                     raise failure
@@ -200,9 +195,79 @@ class ForegroundHookTest(unittest.TestCase):
                 with (patch("scoped_sqlite_foreground.os.getpgid", return_value=7),
                       patch("scoped_sqlite_foreground.os.pidfd_open", return_value=9),
                       patch("scoped_sqlite_foreground.os.close"),
-                      patch("builtins.print", side_effect=log),
+                      patch("builtins.print", side_effect=AssertionError("diagnostic pipe must not be written")) as sink,
                       foreground_trace_hook(harness, private_work=Path(temp), observe=observe) as results):
                     with self.assertRaises(RuntimeError) as caught:
                         harness.wait_foreground(SimpleNamespace(pid=7), 5, lambda: False)
                     self.assertIs(caught.exception.__cause__, failure)
+                    self.assertEqual(seen, ["reap"])
+                    sink.assert_not_called()
+                    self.assertIn(expected, failure.__notes__[0])
+                    self.assertNotIn("private unexpected details", failure.__notes__[0])
                     self.assertEqual(results, [])
+
+    def test_identity_checks_can_exhaust_deadline_before_attach_or_ballast(self):
+        for expire_at_birth in (2, 4):
+            with self.subTest(expire_at_birth=expire_at_birth):
+                self.assert_setup_deadline(expire_at_birth)
+
+    def assert_setup_deadline(self, expire_at_birth):
+        from unittest.mock import patch
+        from scoped_sqlite_foreground import trace_owned_foreground
+        from scoped_sqlite_linux import ScopeRefused
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            work = root / "work"
+            work.mkdir()
+            runner = root / "runner"
+            runner.write_bytes(b"disposable fixture")
+            staged = work / "migration-runner"
+            staged.write_bytes(runner.read_bytes())
+            staged_stat = staged.stat()
+            lease = root / "lease"
+            lease.write_bytes(b"")
+            external = SimpleNamespace(st_dev=root.stat().st_dev + 1, st_ino=21)
+            task = Path("/proc/7/task/8")
+            original_stat, original_iterdir = Path.stat, Path.iterdir
+
+            def stat(path, *args, **kwargs):
+                if path == lease:
+                    return external
+                if path == task / "exe":
+                    return staged_stat
+                return original_stat(path, *args, **kwargs)
+
+            def iterdir(path):
+                if path == task / "fd":
+                    return iter((lease,))
+                return original_iterdir(path)
+
+            births, clock = 0, 0
+
+            def birth(_task):
+                nonlocal births, clock
+                births += 1
+                if births == expire_at_birth:
+                    clock = 2
+                return (8, 42)
+
+            ready = SimpleNamespace(pid=7, tid=8, nonce="test-only")
+            with (patch.object(Path, "stat", stat), patch.object(Path, "iterdir", iterdir),
+                  patch("scoped_sqlite_observer._read_ready", return_value=ready),
+                  patch("scoped_sqlite_proc._birth", side_effect=birth),
+                  patch("select.poll") as poll,
+                  patch("scoped_sqlite_linux.LinuxFixtureTraceOS") as tracer,
+                  patch("scoped_sqlite_foreground.time.monotonic", side_effect=lambda: clock)):
+                poll.return_value.poll.return_value = []
+                with self.assertRaisesRegex(ScopeRefused, "setup deadline expired"):
+                    trace_owned_foreground(
+                        7, 9, work, 1, lambda: False,
+                        root=root, lease=lease, runner=runner, kind="wal",
+                        before_arm=lambda: self.fail("expired observer started ballast"),
+                    )
+                if expire_at_birth == 2:
+                    tracer.assert_not_called()
+                else:
+                    tracer.return_value.require_interrupt_stop.assert_called_once()
+                    tracer.return_value.detach_after_refusal.assert_called_once()

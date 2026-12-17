@@ -66,8 +66,7 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
         self.assertEqual(list(other.iterdir()), [marker])
         self.assertFalse((self.root / 'second').exists())
         self.assertEqual(self.source.read_bytes(), self.original)
-        with self.assertRaisesRegex(Refuse, 'receipt already exists'):
-            self.recover()
+        self.assertEqual(self.recover()['operation'], 'first')
         marker.unlink()
         other.rmdir()
         bounded.admit(self.root)
@@ -86,6 +85,46 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
         self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
         self.recover()
         self.assertTrue((work / bounded.SUCCESS_RECEIPT).is_file())
+
+    def test_exact_linked_receipt_can_be_synced_without_republication(self):
+        self.start()
+        work = self.intercept(bounded.SUCCESS_RECEIPT)
+        receipt = work / bounded.SUCCESS_RECEIPT
+        # Model the already-visible link after an abrupt publisher exit.
+        bounded.operation.new_json(receipt, bounded.success_receipt(
+            bounded.failed_equivalent.read_record(work / bounded.SUCCESS_INTENT)))
+        original = (receipt.stat().st_ino, receipt.read_bytes())
+        with (patch.object(bounded.operation, 'new_json') as publish,
+              patch.object(bounded.operation, 'sync_directory', wraps=bounded.operation.sync_directory) as sync):
+            self.assertEqual(self.recover()['operation'], 'first')
+            publish.assert_not_called()
+            sync.assert_called_once_with(work)
+        self.assertEqual((receipt.stat().st_ino, receipt.read_bytes()), original)
+
+    def test_invalid_receipt_never_authorizes_output_removal_or_resync(self):
+        self.start()
+        work = self.intercept(bounded.SUCCESS_INTENT)
+        receipt = work / bounded.SUCCESS_RECEIPT
+        body = bounded.success_receipt(bounded.failed_equivalent.read_record(work / bounded.SUCCESS_INTENT))
+        bounded.operation.new_json(receipt, body)
+        with patch.object(bounded.operation, 'sync_directory') as sync:
+            with self.assertRaisesRegex(Refuse, 'conflicts with retained output'):
+                self.recover()
+            sync.assert_not_called()
+        self.assertTrue((work / 'data/firecontroller.sqlite').exists())
+
+    def test_conflicting_receipt_does_not_gain_original_custody(self):
+        self.start()
+        work = self.intercept(bounded.SUCCESS_RECEIPT)
+        receipt = work / bounded.SUCCESS_RECEIPT
+        body = bounded.success_receipt(bounded.failed_equivalent.read_record(work / bounded.SUCCESS_INTENT))
+        bounded.operation.new_json(receipt, dict(body, operation='other'))
+        original = receipt.read_bytes()
+        with patch.object(bounded.operation, 'sync_directory') as sync:
+            with self.assertRaisesRegex(Refuse, 'conflicting successful disposition receipt'):
+                self.recover()
+            sync.assert_not_called()
+        self.assertEqual(receipt.read_bytes(), original)
 
     def test_missing_intent_with_absent_database_is_not_success(self):
         self.start()

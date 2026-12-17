@@ -1,7 +1,6 @@
 """Qualification-only adapter around the unchanged foreground owner/reaper."""
 from contextlib import contextmanager
 import os
-import sys
 from pathlib import Path
 import time
 from unittest.mock import patch
@@ -17,6 +16,14 @@ def _safe_observer_refusal(failure):
     counters = getattr(failure, "stop_counts", "")
     cleanup = getattr(failure, "detach_refusal", "")
     return f"{failure}{inner}{counters}{cleanup}"
+
+
+def _retain_observer_diagnostic(failure: BaseException) -> None:
+    # The owner has already been called; exception notes need no pipe I/O.
+    try:
+        failure.add_note("Disposable foreground observer refused: " + _safe_observer_refusal(failure))
+    except Exception:
+        pass
 
 
 @contextmanager
@@ -57,24 +64,21 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
                 os.close(pidfd)
         except BaseException as exc:
             failure = exc
-            try:
-                print("Disposable foreground observer refused before reap: "
-                      + _safe_observer_refusal(exc), file=sys.stderr, flush=True)
-            except Exception:
-                # A broken diagnostic sink must not prevent the owner from reaping.
-                pass
         try:
             code = original(
                 process, max(0, end - time.monotonic()),
                 lambda: cancelled() or failure is not None,
             )
         except Exception as reap_failure:
+            if failure is not None:
+                _retain_observer_diagnostic(failure)
             if failure is not None and not isinstance(failure, Exception):
                 raise failure from reap_failure
             if failure is not None:
                 raise reap_failure from failure
             raise
         if failure is not None:
+            _retain_observer_diagnostic(failure)
             if not isinstance(failure, Exception):
                 raise failure
             raise RuntimeError("disposable foreground trace refused") from failure
@@ -157,15 +161,18 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
 
     if not any(matches_lease(fd) for fd in (task / "fd").iterdir()):
         raise ScopeRefused("owned fixture did not inherit the retained lease")
-    def check_before_resume():
+    def check_before_resume() -> None:
         check_identity()
         require_uncancelled()
+        if time.monotonic() >= deadline:
+            raise ScopeRefused("disposable trace setup deadline expired")
 
     check_before_resume()
     ops = LinuxFixtureTraceOS(ready.tid)
     ops.attach()
     counts = TraceStopCounts()
     try:
+        check_before_resume()
         ops.interrupt()
         ops.require_interrupt_stop(deadline, check_before_resume)
         check_before_resume()
