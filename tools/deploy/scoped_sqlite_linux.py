@@ -14,10 +14,13 @@ from scoped_sqlite_trace import WriteObservation
 
 _PTRACE_SEIZE = 0x4206
 _PTRACE_INTERRUPT = 0x4207
+_PTRACE_CONT = 7
 _PTRACE_SYSCALL = 24
 _PTRACE_GET_SYSCALL_INFO = 0x420E
 _PTRACE_DETACH = 17
 _INTERRUPT_STOP = (signal.SIGTRAP, 128)
+_SYSCALL_STOP = (signal.SIGTRAP | 0x80, 0)
+_REFUSAL_DELIVERY_SIGNALS = {signal.SIGURG, signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT}
 _WAIT_ALL_THREADS = 0x40000000
 _AUDIT_ARCH_X86_64 = 0xC000003E
 _WRITES = {1: "write", 18: "pwrite64", 20: "writev", 296: "pwritev", 328: "pwritev2"}
@@ -71,19 +74,32 @@ class LinuxFixtureTraceOS:
         self._ptrace(_PTRACE_DETACH, data=deliver)
         self.stopped = None
 
-    def require_interrupt_stop(self, deadline):
-        if self.wait_stop(deadline) != _INTERRUPT_STOP:
-            raise ScopeRefused("disposable trace could not establish its interrupt stop")
+    def require_interrupt_stop(self, deadline, check_identity=lambda: None):
+        while True:
+            stop = self.wait_stop(deadline)
+            if stop == _INTERRUPT_STOP:
+                return
+            if stop != (signal.SIGURG, 0):
+                raise ScopeRefused("disposable trace could not establish its interrupt stop")
+            check_identity()
+            if time.monotonic() >= deadline:
+                raise ScopeRefused("fixture syscall observation deadline expired")
+            # Preserve Go's delivery without introducing syscall stops before arming.
+            self._ptrace(_PTRACE_CONT, data=signal.SIGURG)
+            self.stopped = None
+            self.interrupt()
 
     def detach_after_refusal(self, deadline):
         if self.stopped is None:
             self.interrupt()
-            stop = self.wait_stop(deadline)
-            if stop not in (_INTERRUPT_STOP, (signal.SIGTRAP | 0x80, 0), (signal.SIGURG, 0)):
-                raise ScopeRefused("disposable trace could not establish its interrupt stop or a verified recovery stop")
-        # Preserve a pending preemption delivery even if observation ends
-        # before its next bounded syscall resume.
-        deliver = signal.SIGURG if self.stopped == (signal.SIGURG, 0) else 0
+            self.wait_stop(deadline)
+        if self.stopped in (_INTERRUPT_STOP, _SYSCALL_STOP):
+            deliver = 0
+        elif self.stopped is not None and self.stopped[1] == 0 and self.stopped[0] in _REFUSAL_DELIVERY_SIGNALS:
+            # SEIZE reports group stops as events, not event-zero deliveries.
+            deliver = self.stopped[0]
+        else:
+            raise ScopeRefused("disposable trace could not establish its interrupt stop or a verified recovery stop")
         self.detach(deliver=deliver)
 
     def wait_stop(self, deadline):
