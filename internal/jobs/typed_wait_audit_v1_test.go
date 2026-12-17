@@ -33,12 +33,12 @@ func TestTypedWaitAuditV1RetainsExactOverflowAcrossSQLiteSnapshot(t *testing.T) 
 	}
 	const project, jobID, actor, blocker = "project_audit", "job_audit", "worker_audit", "blocker_audit"
 	exec(`INSERT INTO projects VALUES(?,?,991,'synthetic/wait-audit')`, project, "Audit")
-	exec(`INSERT INTO jobs VALUES(?,?, 'Title','Brief',NULL,'blocked',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, jobID, project)
+	exec(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,?, 'Title','Brief',NULL,'blocked',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, project, jobID)
 	exec(`INSERT INTO job_typed_blockers(project_id,job_id,id,kind,detail) VALUES(?,?,?,'text','Fixture wait')`, project, jobID, blocker)
 	exec(typedWaitAuditV1Schema)
 	scope := core.Scope{ProjectID: project, PrincipalID: actor}
 	item := job{ProjectID: project, ID: jobID, Revision: 2}
-	reason := strings.Repeat("å­—&", 1024)
+	reason := strings.Repeat("\u5b57&", 1024)
 	if len(reason) != 4096 {
 		t.Fatal("invalid byte-boundary setup")
 	}
