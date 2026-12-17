@@ -118,6 +118,35 @@ class LinuxFixtureObserverTest(unittest.TestCase):
                 self.assertEqual(recovering.calls, [
                     (0x4207, 0, 0), ("wait", 123), (17, 0, delivered),
                 ])
+        for observed in (None, (signal.SIGTERM, 0)):
+            recovering = FakeTrace(observed, (signal.SIGTERM, 0))
+            recovering.detach_after_refusal(123)
+            expected = [(17, 0, signal.SIGTERM)]
+            if observed is None:
+                expected[:0] = [(0x4207, 0, 0), ("wait", 123)]
+            self.assertEqual(recovering.calls, expected)
+
+        deadline = time.monotonic() + 3
+        preempted = FakeTrace(None)
+        stops = iter(((signal.SIGURG, 0), (signal.SIGTRAP, 128)))
+
+        def next_stop(limit):
+            preempted.calls.append(("wait", limit))
+            preempted.stopped = next(stops)
+            return preempted.stopped
+
+        preempted.wait_stop = next_stop
+        preempted.require_interrupt_stop(deadline, lambda: preempted.calls.append(("identity",)))
+        self.assertEqual(preempted.calls, [
+            ("wait", deadline), ("identity",), (7, 0, signal.SIGURG),
+            (0x4207, 0, 0), ("wait", deadline),
+        ])
+        self.assertEqual(preempted.stopped, (signal.SIGTRAP, 128))
+        expired = FakeTrace(None, (signal.SIGURG, 0))
+        with self.assertRaisesRegex(ScopeRefused, "deadline expired"):
+            expired.require_interrupt_stop(time.monotonic() - 1)
+        self.assertEqual(len(expired.calls), 1)  # wait only, no resume or arming
+
         with self.assertRaisesRegex(ScopeRefused, "interrupt stop"):
             FakeTrace(None, (signal.SIGTRAP | 0x80, 0)).require_interrupt_stop(123)
         wrong_stop = FakeTrace(None, (signal.SIGTRAP, 0))
