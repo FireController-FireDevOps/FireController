@@ -21,7 +21,7 @@ class RetentionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         (self.root / "old").write_bytes(b"reproducible")
         (self.root / "safe").write_bytes(b"reproducible")
         self.entry = dict(path="old", recovery_path="safe", revision="3" * 40,
@@ -403,7 +403,7 @@ class LeaseSafetyTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root=Path(self.tmp.name)
+        self.root=Path(self.tmp.name).resolve()
         self.lock=self.root/"lease"
         self.lock.touch(mode=0o600)
 
@@ -599,7 +599,7 @@ class ThreadReferenceTests(unittest.TestCase):
 
         def readlink(path):
             read.append(path)
-            return str(separate if path.name == "1" else shared)
+            return str(separate if path == proc / "task/124/fd/0" else shared)
 
         with patch.object(Path, "iterdir", directories), \
                 patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \

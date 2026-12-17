@@ -70,7 +70,7 @@ class RenderTest(unittest.TestCase):
             names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
             fake_sys = types.SimpleNamespace(argv=['script', 'fixture'], modules=sys.modules)
             code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
-            for tampered in (False, True):
+            for tampered in (False, 'file', 'manifest'):
                 with self.subTest(tampered=tampered), patch.dict(sys.modules):
                     for name in names:
                         sys.modules.pop(name, None)
@@ -79,7 +79,13 @@ class RenderTest(unittest.TestCase):
                     context = dict(R=root, SOURCE='fixture', sys=fake_sys, json=json, hashlib=hashlib)
                     if tampered:
                         (root / 'rollout.py').write_text('# changed inert fixture\n')
-                        with self.assertRaisesRegex(SystemExit, r'operation input changed: rollout\.py'):
+                        expected = r'operation input changed: rollout[.]py'
+                        if tampered == 'manifest':
+                            current = dict(hashes, **{'rollout.py': hashlib.sha256(
+                                (root / 'rollout.py').read_bytes()).hexdigest()})
+                            (root / 'execution-hashes.json').write_text(json.dumps(current))
+                            expected = 'exact independent execution review required'
+                        with self.assertRaisesRegex(SystemExit, expected):
                             exec(code, context)
                         self.assertNotIn('received', context)
                         self.assertFalse(any(marker.exists() for marker in load_markers.values()))

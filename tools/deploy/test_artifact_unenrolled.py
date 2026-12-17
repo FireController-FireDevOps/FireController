@@ -18,7 +18,7 @@ class UnenrolledProducerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.lock = self.root / 'artifact.lease'
         self.lock.touch(mode=0o600)
 
@@ -41,10 +41,17 @@ class UnenrolledProducerTests(unittest.TestCase):
             self.assertEqual(operation.lease_subprocess_options(), {})
             with self.assertRaises(Refuse):
                 operation.lease_subprocess_options(required=True)
-        for raw in ('1', '-1', 'garbage', '9999999999'):
-            with self.subTest(raw=raw), patch.dict(os.environ, {'FC_ARTIFACT_LEASE_FD': raw}):
-                with self.assertRaises(Refuse):
-                    operation.lease_subprocess_options(required=True)
+        with open_lease(self.lock) as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            hints = lease_environment(lease, exclusive=True)
+            with patch.dict(os.environ, hints, clear=True):
+                self.assertEqual(operation.lease_subprocess_options(required=True),
+                                 {"pass_fds": (lease.fileno(),)})
+            for raw in ('1', '-1', 'garbage', '9999999999'):
+                with self.subTest(raw=raw), patch.dict(os.environ,
+                        dict(hints, FC_ARTIFACT_LEASE_FD=raw), clear=True):
+                    with self.assertRaises(Refuse):
+                        operation.lease_subprocess_options(required=True)
 
     def test_required_handoff_rejects_closed_descriptor_with_same_metadata(self):
         with open_lease(self.lock) as lease:

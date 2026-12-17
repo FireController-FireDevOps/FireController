@@ -274,14 +274,17 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
         admit(root, reserve_new=True)
         try:
             result = operation.execute(**args, _consumer=consumer)
-        except operation.KnownForegroundFailure as failure:
+        except (operation.KnownForegroundFailure, operation.KnownSupervisedFailure) as failure:
             if discard_failed_equivalent:
-                failed_equivalent.dispose(args, failure, held[:-1], _consumer=consumer)
+                disposer = (failed_equivalent.dispose if isinstance(failure, operation.KnownForegroundFailure)
+                            else supervised_equivalent.dispose)
+                try:
+                    disposer(args, failure, held[:-1], _consumer=consumer)
+                except Exception as disposal_error:
+                    # Report the cleanup error without replacing the invocation's
+                    # failure classification or retrying the retained intent.
+                    raise failure from disposal_error
             raise  # Removing a redundant copy never turns a failed rehearsal into success.
-        except operation.KnownSupervisedFailure as failure:
-            if discard_failed_equivalent:
-                supervised_equivalent.dispose(args,failure,held[:-1], _consumer=consumer)
-            raise
         work = root / args['operation']
         source, _ = operation.checked_file(args['source'], args['source_sha256'], args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))
         terminal = failed_equivalent.read_record(work / 'terminal.json')

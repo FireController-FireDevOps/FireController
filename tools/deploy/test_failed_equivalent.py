@@ -16,7 +16,9 @@ class FailedEquivalentTests(BoundedFixture, unittest.TestCase):
         record = Path(self.base / 'identity.json')
         pathname = '/' + '/'.join(['å' * 100] * 10)
         identity = dict(source_path=pathname, runner_path=pathname, root=pathname)
-        operation.new_json(record, identity)
+        with record.open('x', encoding='ascii') as fixture:
+            record.chmod(0o600)
+            json.dump(identity, fixture, ensure_ascii=True)
         self.assertGreater(record.stat().st_size, 16384)
         self.assertEqual(read_record(record), identity)
 
@@ -95,8 +97,10 @@ class FailedEquivalentTests(BoundedFixture, unittest.TestCase):
             try:return original(**args)
             finally:self.budget.unlink();self.budget.touch(mode=0o600)
         with patch.object(bounded.operation,'execute',side_effect=run):
-            with self.assertRaisesRegex(Refuse,'lease replaced'):
+            with self.assertRaises(operation.KnownForegroundFailure) as failure:
                 self.bounded(discard_failed_equivalent=True)
+            self.assertIsInstance(failure.exception.__cause__, Refuse)
+            self.assertRegex(str(failure.exception.__cause__), 'lease replaced')
         self.assertTrue((self.root/'first/data/firecontroller.sqlite').exists())
         self.assertFalse((self.root/'first/failed-disposal-intent.json').exists())
 
@@ -107,8 +111,10 @@ class FailedEquivalentTests(BoundedFixture, unittest.TestCase):
             try:return original(**args)
             finally:self.source.write_bytes(b'changed')
         with patch.object(bounded.operation,'execute',side_effect=run):
-            with self.assertRaisesRegex(Refuse,'identity mismatch'):
+            with self.assertRaises(operation.KnownForegroundFailure) as failure:
                 self.bounded(discard_failed_equivalent=True)
+            self.assertIsInstance(failure.exception.__cause__, Refuse)
+            self.assertRegex(str(failure.exception.__cause__), 'identity mismatch')
         self.assertEqual((self.root/'first/data/firecontroller.sqlite').read_bytes(),self.original)
         self.assertFalse((self.root/'first/failed-disposal-intent.json').exists())
 
@@ -119,8 +125,10 @@ class FailedEquivalentTests(BoundedFixture, unittest.TestCase):
             try:return original(**args)
             finally:(self.root/'first/started.json').write_text('{}')
         with patch.object(bounded.operation,'execute',side_effect=run):
-            with self.assertRaisesRegex(Refuse,'complete failure'):
+            with self.assertRaises(operation.KnownForegroundFailure) as failure:
                 self.bounded(discard_failed_equivalent=True)
+            self.assertIsInstance(failure.exception.__cause__, Refuse)
+            self.assertRegex(str(failure.exception.__cause__), 'complete failure')
         self.assertEqual((self.root/'first/data/firecontroller.sqlite').read_bytes(),self.original)
         self.assertFalse((self.root/'first/failed-disposal-intent.json').exists())
 

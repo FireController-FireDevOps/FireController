@@ -144,7 +144,7 @@ class PreparedReleaseTest(unittest.TestCase):
         steps.clear()
         change_on_last_window = False
         p.admit(*args, observe_preimage=observe)
-        self.assertEqual(steps, expected + ['rollout'])
+        self.assertEqual(steps, expected + ['window', 'rollout'])
 
     def test_changed_preimage_output_or_identity_refuses(self):
         for change in ['preimage','output','identity','during_window']:

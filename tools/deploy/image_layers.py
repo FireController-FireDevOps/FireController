@@ -11,6 +11,8 @@ import tarfile
 
 PREFIX = 'Install qualified clean develop FireController '
 LEGACY_PREFIX = 'Install qualified FireController '
+# Match the stored and expanded limits of prepared_image_content.MAX_OVERLAY.
+MAX_OVERLAY = 64 * 1024 * 1024
 
 
 def overlay_history(source_revision):
@@ -37,15 +39,20 @@ def replacement_base(manifest, config, get_blob):
         layer = layers[-1]
         if layer.get('mediaType') != 'application/vnd.oci.image.layer.v1.tar+gzip':
             raise ValueError('unexpected daemon overlay format')
+        if type(layer.get('size')) is not int or not 1 <= layer['size'] <= MAX_OVERLAY:
+            raise ValueError('daemon overlay stored size exceeds bounds')
         compressed = get_blob(layer['digest'])
         if len(compressed) != layer['size'] or 'sha256:' + hashlib.sha256(compressed).hexdigest() != layer['digest']:
             raise ValueError('daemon overlay content identity mismatch')
-        plain = gzip.decompress(compressed)
+        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
+            plain = stream.read(MAX_OVERLAY + 1)
+        if len(plain) > MAX_OVERLAY:
+            raise ValueError('daemon overlay expanded size exceeds bounds')
         if 'sha256:' + hashlib.sha256(plain).hexdigest() != diffs[-1]:
             raise ValueError('daemon overlay diff identity mismatch')
         with tarfile.open(fileobj=io.BytesIO(plain), mode='r:') as archive:
             entries = archive.getmembers()
-            if len(entries) != 1 or entries[0].name != 'fcd' or not entries[0].isreg() or entries[0].mode != 0o555:
+            if len(entries) != 1 or entries[0].name != 'fcd' or not entries[0].isreg() or entries[0].mode != 0o555 or not 1 <= entries[0].size <= MAX_OVERLAY:
                 raise ValueError('daemon overlay is not exclusively the replaced binary')
         layers.pop()
         diffs.pop()

@@ -53,7 +53,9 @@ def references_root(text, root):
             except ValueError:
                 continue
         for candidate in candidates:
-            if candidate.startswith('-') and '=' in candidate:
+            if ('=' in candidate and (candidate.startswith('-') or
+                    (not value.startswith('/') or node in command_literals)
+                    and candidate.split('=', 1)[0].isidentifier())):
                 _, candidate = candidate.split('=', 1)
             if candidate.startswith('/'):
                 path = Path(posixpath.normpath(candidate))
