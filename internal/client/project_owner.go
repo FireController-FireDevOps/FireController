@@ -3,8 +3,10 @@ package client
 import (
 	"context"
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewtiers"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -25,6 +27,7 @@ type ReviewPolicyRecord struct {
 	Policy     ReviewPolicy `json:"policy"`
 }
 type ConfigureReviewPolicyRequest struct {
+	RoundSizeTiers                 *reviewtiers.Table   `json:"round_size_tiers,omitempty"`
 	ExpectedRevision               int64                `json:"expected_revision"`
 	RequiredChannels               []string             `json:"required_channels"`
 	MaxReviewFiles                 int64                `json:"max_review_files"`
@@ -137,7 +140,7 @@ func ownerText(s string, max int, multiline bool) bool {
 	return true
 }
 func ValidateConfigureReviewPolicy(r ConfigureReviewPolicyRequest) error {
-	if r.ExpectedRevision < 0 || r.ExpectedRevision == math.MaxInt64 || !ownerChannels(r.RequiredChannels) || r.MaxReviewFiles < 0 || r.MaxReviewFiles > 100000 || !validReviewRoundDefaults(r.RoundDefaults) {
+	if r.ExpectedRevision < 0 || r.ExpectedRevision == math.MaxInt64 || !ownerChannels(r.RequiredChannels) || r.MaxReviewFiles < 0 || r.MaxReviewFiles > 100000 || !validReviewRoundDefaults(r.RoundDefaults) || !reviewtiers.Valid(r.RoundSizeTiers) || r.RoundSizeTiers != nil && r.RoundDefaults != nil {
 		return mutationValidation()
 	}
 	return nil
@@ -213,6 +216,50 @@ func (c *Client) ReviewPolicy(ctx context.Context) (ReviewPolicyRecord, error) {
 	}
 	return v, nil
 }
+
+type EffectiveReviewPolicyRecord struct {
+	ProjectID              string             `json:"project_id"`
+	Revision               int64              `json:"revision"`
+	ActorID                string             `json:"actor_id"`
+	RecordedAt             string             `json:"recorded_at"`
+	Policy                 ReviewPolicy       `json:"policy"`
+	RoundSizeTiers         *reviewtiers.Table `json:"round_size_tiers,omitempty"`
+	EffectiveRoundDefaults struct {
+		Mode     string              `json:"mode"`
+		Tiers    *reviewtiers.Table  `json:"tiers,omitempty"`
+		Fallback ReviewRoundDefaults `json:"fallback"`
+	} `json:"effective_round_defaults"`
+}
+
+func (c *Client) ReadEffectiveReviewPolicy(ctx context.Context) (EffectiveReviewPolicyRecord, error) {
+	var v EffectiveReviewPolicyRecord
+	err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "policy"), url.Values{"view": {"effective_round_defaults"}}, true, "", nil, http.StatusOK, false, &v, 8<<10, decodeResponse)
+	if err != nil {
+		return v, err
+	}
+	p := v.EffectiveRoundDefaults
+	if v.ProjectID != c.identity.ProjectID || v.Revision < 1 || !validID(v.ActorID) || !validJobProgressTime(v.RecordedAt) || !ownerChannels(v.Policy.RequiredChannels) || v.Policy.MaxReviewFiles < 0 || v.Policy.MaxReviewFiles > 100000 || !validReviewRoundDefaults(v.Policy.RoundDefaults) || !validReviewRoundDefaults(&p.Fallback) || !reviewtiers.Valid(p.Tiers) {
+		return EffectiveReviewPolicyRecord{}, invalidResponse()
+	}
+	switch p.Mode {
+	case "fixed":
+		if p.Tiers != nil || v.RoundSizeTiers != nil || v.Policy.RoundDefaults == nil || *v.Policy.RoundDefaults != p.Fallback {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+	case "product_tiers":
+		if p.Tiers == nil || v.RoundSizeTiers != nil || v.Policy.RoundDefaults != nil {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+	case "project_tiers":
+		if p.Tiers == nil || v.RoundSizeTiers == nil || v.Policy.RoundDefaults != nil || *p.Tiers != *v.RoundSizeTiers {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+	default:
+		return EffectiveReviewPolicyRecord{}, invalidResponse()
+	}
+	return v, nil
+}
+
 func (c *Client) ConfigureReviewPolicy(ctx context.Context, key string, r ConfigureReviewPolicyRequest) (ReviewRequestReceipt, error) {
 	var v ReviewRequestReceipt
 	if !validMutationKey(key) || ValidateConfigureReviewPolicy(r) != nil {

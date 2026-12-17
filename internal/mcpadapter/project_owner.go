@@ -12,23 +12,24 @@ import (
 )
 
 type ownerManagementInvocation struct {
-	name, key, id string
-	project       string
-	archived      bool
-	confirm       string
-	create        client.CreateProjectRequest
-	add           client.AddProjectCredentialRequest
-	policy        client.ConfigureReviewPolicyRequest
-	execution     client.ConfigureReviewExecutionRequest
-	settlement    client.SettleReviewAttemptRequest
-	recovery      client.RecoverHostedReviewRequest
-	unreadRelease client.ReleaseUnreadHostedRequest
-	worker        client.CreateWorkerRequest
-	spawn         workerspawn.Request
-	grant         client.GrantProjectCredentialRequest
-	update        client.UpdateProjectCredentialRequest
-	control       client.ReviewOperationControl
-	watched       client.ReplaceWatchedBranchesRequest
+	name, key, id         string
+	project               string
+	archived              bool
+	effectiveReviewPolicy bool
+	confirm               string
+	create                client.CreateProjectRequest
+	add                   client.AddProjectCredentialRequest
+	policy                client.ConfigureReviewPolicyRequest
+	execution             client.ConfigureReviewExecutionRequest
+	settlement            client.SettleReviewAttemptRequest
+	recovery              client.RecoverHostedReviewRequest
+	unreadRelease         client.ReleaseUnreadHostedRequest
+	worker                client.CreateWorkerRequest
+	spawn                 workerspawn.Request
+	grant                 client.GrantProjectCredentialRequest
+	update                client.UpdateProjectCredentialRequest
+	control               client.ReviewOperationControl
+	watched               client.ReplaceWatchedBranchesRequest
 }
 
 func ownerManagementTool(name string) bool {
@@ -99,9 +100,13 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		return args, nil
 	}
 	if name == "review_policy_read" {
-		if !ownerDecode(raw, &struct{}{}) {
+		var input struct {
+			IncludeEffective bool `json:"include_effective_round_defaults"`
+		}
+		if !ownerDecode(raw, &input) {
 			return args, invalidArguments()
 		}
+		in.effectiveReviewPolicy = input.IncludeEffective
 		args.ownerManagement = in
 		return args, nil
 	}
@@ -269,6 +274,9 @@ func executeOwnerManagement(ctx context.Context, c *client.Client, in *ownerMana
 	case "review_operation_control":
 		return c.ControlReviewOperation(ctx, in.key, in.id, in.control)
 	case "review_policy_read":
+		if in.effectiveReviewPolicy {
+			return c.ReadEffectiveReviewPolicy(ctx)
+		}
 		return c.ReviewPolicy(ctx)
 	case "review_policy_configure":
 		return c.ConfigureReviewPolicy(ctx, in.key, in.policy)
@@ -323,10 +331,12 @@ func ownerManagementDefinitions() []definition {
 	operationID := text(49)
 	operationID["pattern"] = "^review_operation_[a-f0-9]{32}$"
 	add("review_operation_control", "Project writer: abandon_reply_wait ends the automatic CodeRabbit reply recheck of a held hosted_allowance_reply_pending operation so one fresh request can post a new query; the operation and its revision stay unchanged. Otherwise pause, resume or cancel only a queued undispatched operation using its current revision and an explicit key. Pause preserves the retry deadline; resume retries this same operation when due. Cancel withdraws intent, never an issued provider request. Posting/active/uncertain work refuses. No changes to grants, taper, findings or project pause. Pause/resume cannot edit head or out-of-order intent. For an authorized comparison/order change, cancel while still queued with current guards; after success, use a fresh current-head/config request/key. Respect any known cooldown because a replacement does not inherit the canceled timer. allow_out_of_order bypasses predecessor dependencies only, not earlier queued Hosted priority. Held target_changed needs a qualified current open comparison and fresh authorized request/key, respecting known cooldowns.", map[string]any{"operation_id": operationID, "expected_revision": integer(1, math.MaxInt64-1), "action": strEnum("pause", "resume", "cancel", "abandon_reply_wait"), "idempotency_key": key}, "operation_id", "expected_revision", "action", "idempotency_key")
-	add("review_policy_read", "Read project review policy: required channels, file ceiling, default Hosted/CLI round ranges and policy revision. Fixed defaults override product sizing for newly initialized PR controls; existing PR/channel controls use review_rounds_read. No source refresh or provider action.", map[string]any{})
+	add("review_policy_read", "Read project review policy: required channels, file ceiling, default Hosted/CLI round ranges and policy revision. Set include_effective_round_defaults=true to read current effective tiers, fallback or fixed defaults. Existing PR/channel controls use review_rounds_read. No source refresh or provider action.", map[string]any{"include_effective_round_defaults": map[string]any{"type": "boolean"}})
 	roundBounds := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"minimum": integer(0, 1000), "maximum": integer(1, 1000)}, "required": []string{"minimum", "maximum"}}
 	roundDefaults := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"hosted": roundBounds, "cli": roundBounds}, "required": []string{"hosted", "cli"}}
-	add("review_policy_configure", "Project writer: replace project review policy with exact expected_revision and explicit key. Read existing settings with review_policy_read first. max_review_files zero means no project ceiling; provider limits remain separate. Optional block_reviews_on_incoming_findings defaults to false and controls review starts, independently of merge readiness. Optional round_defaults sets hosted/cli minimum and maximum for newly initialized PR controls only; omission uses product defaults. Existing controls and taper are unchanged; no review request. See docs/review-round-controls.md.", map[string]any{"idempotency_key": key, "expected_revision": revision, "required_channels": channels, "max_review_files": integer(0, 100000), "round_defaults": roundDefaults, "block_reviews_on_incoming_findings": map[string]any{"type": "boolean"}}, "idempotency_key", "expected_revision", "required_channels", "max_review_files")
+	tierFields := map[string]any{"max_files": integer(1, 100000), "cli_minimum": integer(0, 1000), "cli_maximum": integer(1, 1000), "hosted_minimum": integer(0, 1000), "hosted_maximum": integer(1, 1000)}
+	tierTable := map[string]any{"type": "array", "minItems": 3, "maxItems": 3, "items": map[string]any{"type": "object", "additionalProperties": false, "properties": tierFields, "required": []string{"max_files", "cli_minimum", "cli_maximum", "hosted_minimum", "hosted_maximum"}}}
+	add("review_policy_configure", "Project writer: replace project review policy with exact expected_revision and explicit key. Read existing settings with review_policy_read first. max_review_files zero means no project ceiling; provider limits remain separate. Optional block_reviews_on_incoming_findings defaults to false and controls review starts, independently of merge readiness. For newly initialized PR controls choose fixed round_defaults or three increasing round_size_tiers, never both. Omit both to use product sizing. Existing controls and taper are unchanged; no review request. See docs/review-round-controls.md.", map[string]any{"idempotency_key": key, "expected_revision": revision, "required_channels": channels, "max_review_files": integer(0, 100000), "round_defaults": roundDefaults, "round_size_tiers": tierTable, "block_reviews_on_incoming_findings": map[string]any{"type": "boolean"}}, "idempotency_key", "expected_revision", "required_channels", "max_review_files")
 	add("review_execution_configure", "Project writer: full guarded replacement of existing capability selection, mode, ordered scheduling queue, channels and pause. Read current configuration and preserve fields outside the intended change. Preserve the current capability_id; capability installation and initial binding are instance-owned. Existing controls/history remain; this requests no review.", map[string]any{"idempotency_key": key, "expected_revision": revision, "capability_id": text(128), "mode": strEnum("independent", "stacked"), "queue": map[string]any{"type": "array", "uniqueItems": true, "items": integer(1, 2147483647)}, "channels": channels, "paused": map[string]any{"type": "boolean"}}, "idempotency_key", "expected_revision", "capability_id", "mode", "queue", "channels", "paused")
 	add("review_attempt_settle", "Project writer: settle eligible attempts with a verified external stop (external_action_stopped:true), or explicitly abandon a confirmed issued pending Hosted request without claiming it stopped (false). The server checks eligibility. Read review_operation_read with its default compact view for attempt_id and settlement_target; use attempt_revision as expected_revision. These guard facts prove neither eligibility nor termination. Preserve exact guards and explicit reason/evidence. Local settlement does not stop a provider, invent evidence, automatically retry, award completion credit or request another review. Preserve original history and trigger identity for late-result pickup.", map[string]any{"idempotency_key": key, "attempt_id": text(128), "expected_revision": integer(1, math.MaxInt64-1), "expected_repository_id": integer(1, math.MaxInt64), "expected_head_sha": sha, "expected_external_id": text(128), "external_action_stopped": map[string]any{"type": "boolean", "description": "Required explicit choice: true asserts an independently verified external stop; false requests operator abandonment only for a confirmed issued pending Hosted request and makes no stop claim."}, "reason": text(1024), "evidence_reference": text(1024)}, "idempotency_key", "attempt_id", "expected_revision", "expected_repository_id", "expected_head_sha", "expected_external_id", "external_action_stopped", "reason", "evidence_reference")
 	digest := text(64)

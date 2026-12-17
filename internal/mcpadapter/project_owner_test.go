@@ -93,6 +93,11 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 	if current.Revision != policy.Revision || current.Policy.MaxReviewFiles != 100 || !current.Policy.BlockReviewsOnIncomingFindings || current.Policy.RoundDefaults == nil || current.Policy.RoundDefaults.Hosted.Maximum != 5 || current.Policy.RoundDefaults.CLI.Maximum != 8 {
 		t.Fatal(current)
 	}
+	var effective client.EffectiveReviewPolicyRecord
+	decodeResult(t, call(t, session, "review_policy_read", map[string]any{"include_effective_round_defaults": true}), &effective)
+	if effective.Revision != current.Revision || effective.EffectiveRoundDefaults.Mode != "fixed" || effective.EffectiveRoundDefaults.Tiers != nil || effective.EffectiveRoundDefaults.Fallback.CLI.Maximum != 8 {
+		t.Fatal(effective)
+	}
 	var configured client.ReviewRequestReceipt
 	decodeResult(t, call(t, session, "review_execution_configure", map[string]any{"expected_revision": 1, "capability_id": "sdk-capability", "mode": "independent", "queue": []int{2, 4}, "channels": []string{"cli", "hosted"}, "paused": false, "idempotency_key": "execution"}), &configured)
 	if configured.Revision != 2 {
@@ -173,6 +178,22 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 	decodeResult(t, call(t, session, "project_credential_revoke", map[string]any{"credential_id": grant.ID, "idempotency_key": "revoke"}), &revoke)
 	if revoke.Outcome != "revoked" {
 		t.Fatal(revoke)
+	}
+	tier := func(cap, cli, hosted int) map[string]int {
+		return map[string]int{"max_files": cap, "cli_minimum": 0, "cli_maximum": cli, "hosted_minimum": 0, "hosted_maximum": hosted}
+	}
+	custom := map[string]any{"expected_revision": current.Revision, "required_channels": []string{"cli", "hosted"}, "max_review_files": 100, "block_reviews_on_incoming_findings": true, "round_size_tiers": []map[string]int{tier(9, 1, 1), tier(35, 2, 2), tier(70, 5, 4)}, "idempotency_key": "custom-tier-policy"}
+	var customReceipt client.ReviewRequestReceipt
+	decodeResult(t, call(t, session, "review_policy_configure", custom), &customReceipt)
+	var gotCustom client.EffectiveReviewPolicyRecord
+	decodeResult(t, call(t, session, "review_policy_read", map[string]any{"include_effective_round_defaults": true}), &gotCustom)
+	if gotCustom.Revision != customReceipt.Revision || gotCustom.EffectiveRoundDefaults.Mode != "project_tiers" || gotCustom.RoundSizeTiers == nil || gotCustom.RoundSizeTiers[2].MaxFiles != 70 || gotCustom.RoundSizeTiers[2].CLIMax != 5 || gotCustom.EffectiveRoundDefaults.Fallback.CLI.Maximum != 6 {
+		t.Fatal(gotCustom)
+	}
+	var oldRead client.ReviewPolicyRecord
+	decodeResult(t, call(t, session, "review_policy_read", nil), &oldRead)
+	if oldRead.Revision != customReceipt.Revision || oldRead.Policy.RoundDefaults != nil {
+		t.Fatal(oldRead)
 	}
 }
 

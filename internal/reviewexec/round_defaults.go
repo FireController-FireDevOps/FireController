@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewtiers"
 	"strconv"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -54,39 +55,40 @@ func validRoundDefaults(value *RoundDefaults) bool {
 	return true
 }
 
-func enrollmentRoundDefaults(ctx context.Context, tx *sql.Tx, project string) (RoundDefaults, bool, error) {
-	defaults := RoundDefaults{Hosted: RoundBounds{Minimum: 2, Maximum: 3}, CLI: RoundBounds{Minimum: 2, Maximum: 6}}
+func legacyEnrollmentDefaults() RoundDefaults {
+	return RoundDefaults{Hosted: RoundBounds{Minimum: 2, Maximum: 3}, CLI: RoundBounds{Minimum: 2, Maximum: 6}}
+}
+
+func enrollmentRoundDefaults(ctx context.Context, tx *sql.Tx, project string) (EffectiveRoundDefaults, error) {
 	policy, err := readPolicy(ctx, tx, project)
 	if err != nil {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "reviews_policy_unconfigured" {
-			return defaults, true, nil
+			return effectiveRoundDefaults(nil, nil), nil
 		}
-		return RoundDefaults{}, false, err
+		return EffectiveRoundDefaults{}, err
 	}
-	if policy.Policy.RoundDefaults != nil {
-		return *policy.Policy.RoundDefaults, false, nil
+	tiers, err := readRevisionTiers(ctx, tx, policy)
+	if err != nil {
+		return EffectiveRoundDefaults{}, err
 	}
-	return defaults, true, nil
+	return effectiveRoundDefaults(policy.Policy.RoundDefaults, tiers), nil
 }
 
-// sizedEnrollmentDefaults applies only to a positive size inside the built-in
-// table. A zero, unsupported size, or missing provenance uses the legacy plan.
-func sizedEnrollmentDefaults(defaults RoundDefaults, files int64) RoundDefaults {
-	var cli, hosted int64
-	switch {
-	case files >= 1 && files <= 10:
-		cli, hosted = 1, 1
-	case files >= 11 && files <= 40:
-		cli, hosted = 2, 1
-	case files >= 41 && files <= 100:
-		cli, hosted = 3, 2
-	default:
-		return defaults
+func applyEnrollmentTiers(defaults RoundDefaults, table *reviewtiers.Table, files int64) RoundDefaults {
+	if table != nil && files > 0 {
+		for _, row := range table {
+			if files <= row.MaxFiles {
+				return RoundDefaults{CLI: RoundBounds{row.CLIMin, row.CLIMax}, Hosted: RoundBounds{row.HostedMin, row.HostedMax}}
+			}
+		}
 	}
-	defaults.CLI = RoundBounds{Minimum: min(defaults.CLI.Minimum, cli), Maximum: cli}
-	defaults.Hosted = RoundBounds{Minimum: min(defaults.Hosted.Minimum, hosted), Maximum: hosted}
 	return defaults
+}
+
+func sizedEnrollmentDefaults(defaults RoundDefaults, files int64) RoundDefaults {
+	table := reviewtiers.BuiltIn()
+	return applyEnrollmentTiers(defaults, &table, files)
 }
 
 // enrollmentFileCount takes no provider action. Existing unbound display

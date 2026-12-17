@@ -9,7 +9,7 @@ Use the supplied worker-bound connection and the project's existing authorizatio
 
 For stalled, failed or held work, read [operational recovery](references/recovery.md) before declaring the task blocked. It distinguishes original-operation collection, release-matched recovery of a released Hosted result, a fresh authorized request and the narrow order/file overrides. When asked to recover the original result, verify its immutable evidence and supported same-attempt route before spending another round; a fresh review is not that repair.
 
-For new-PR Hosted/CLI review defaults, use `review_policy_read`. Use `review_rounds_read` for an existing PR/channel, not project defaults. See [project review defaults](references/operations.md#project-review-defaults).
+For new-PR Hosted/CLI review defaults, use `review_policy_read` with `include_effective_round_defaults: true`. Use `review_rounds_read` for an existing PR/channel, not project defaults. See [project review defaults](references/operations.md#project-review-defaults).
 
 For project-wide hourly Hosted/CLI activity, use `reviews activity` / `review_activity_read`; no per-PR aggregation is needed. See [activity coverage](../../docs/review-activity.md) when interpreting totals or undated history.
 
