@@ -40,11 +40,11 @@ class AdapterTest(unittest.TestCase):
             blobs[layer['digest']]=packed
             base_layer={'mediaType':'application/vnd.oci.image.layer.v1.tar',**blob(b'prior fixture')}
             prior_cfg=blob(json.dumps({'config':{'Labels':{'org.opencontainers.image.revision':'prior'}},
-                                      'rootfs':{'diff_ids':[base_layer['digest']]}}).encode())
+                                      'rootfs':{'type':'layers','diff_ids':[base_layer['digest']]}}).encode())
             prior_mf=blob(json.dumps({'schemaVersion':2,'config':prior_cfg,'layers':[base_layer]}).encode())
             prior='localhost/firecontroller@'+prior_mf['digest']
             cfg=blob(json.dumps({'config':{'Labels':{'org.opencontainers.image.revision':'source'}},
-                                 'rootfs':{'diff_ids':[base_layer['digest'],diff]}}).encode())
+                                 'rootfs':{'type':'layers','diff_ids':[base_layer['digest'],diff]}}).encode())
             manifest=blob(json.dumps({'schemaVersion':2,'config':cfg,'layers':[base_layer,layer]}).encode())
             def call(args,**kw):
                 if args[0]=='python3':

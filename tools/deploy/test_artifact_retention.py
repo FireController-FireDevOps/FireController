@@ -44,11 +44,12 @@ class RetentionTests(unittest.TestCase):
 
     def test_apply_syncs_verified_recovery_and_directory_before_deletion(self):
         from unittest.mock import patch
-        recovery = self.root / "recovery"
-        recovery.mkdir()
+        outer = self.root / "backups"
+        recovery = outer / "recovery"
+        recovery.mkdir(parents=True)
         safe = recovery / "safe"
         (self.root / "safe").rename(safe)
-        self.entry["recovery_path"] = "recovery/safe"
+        self.entry["recovery_path"] = "backups/recovery/safe"
         source = self.root / "old"
         events = []
         fsync, unlink = os.fsync, Path.unlink
@@ -70,6 +71,8 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(events, [
             ("sync", safe.stat().st_dev, safe.stat().st_ino),
             ("sync", recovery.stat().st_dev, recovery.stat().st_ino),
+            ("sync", outer.stat().st_dev, outer.stat().st_ino),
+            ("sync", self.root.stat().st_dev, self.root.stat().st_ino),
             ("unlink", source),
         ])
         self.assertEqual(safe.read_bytes(), b"reproducible")
@@ -78,13 +81,14 @@ class RetentionTests(unittest.TestCase):
         from unittest.mock import patch
         later = self.root / "later"
         later.write_bytes(b"reproducible")
-        recovery = self.root / "separate"
-        recovery.mkdir()
+        outer = self.root / "new"
+        recovery = outer / "separate"
+        recovery.mkdir(parents=True)
         safe = recovery / "recovery"
         safe.write_bytes(b"reproducible")
-        rows = [self.entry, dict(self.entry, path="later", recovery_path="separate/recovery")]
+        rows = [self.entry, dict(self.entry, path="later", recovery_path="new/separate/recovery")]
         fsync = os.fsync
-        for failing in (safe, recovery):
+        for failing in (safe, recovery, outer):
             with self.subTest(failing=failing):
                 target = failing.stat()
                 def fail_sync(fd):
@@ -95,7 +99,7 @@ class RetentionTests(unittest.TestCase):
                         self.assertRaisesRegex(r.Refuse, "cannot verify durable recovery copy"):
                     r.run(self.root, {"version": 1, "artifacts": rows},
                           "1" * 40, "2" * 40, [], now=20, apply=True)
-                for name in ("old", "safe", "later", "separate/recovery"):
+                for name in ("old", "safe", "later", "new/separate/recovery"):
                     self.assertEqual((self.root / name).read_bytes(), b"reproducible")
 
     def test_apply_reports_partial_removal_and_stops(self):
@@ -340,7 +344,8 @@ class RetentionTests(unittest.TestCase):
         raw = json.dumps({"version": 1, "artifacts": [self.entry],
                           "workflow_receipt": "receipt.json"}).encode()
         manifest.write_bytes(raw)
-        with lock_path.open("w") as lock:
+        lock_path.touch(mode=0o600)
+        with lock_path.open("r+") as lock:
             inode = os.fstat(lock.fileno())
             (self.root / "receipt.json").write_text(json.dumps({
                 "state": "terminal", "manifest_sha256": hashlib.sha256(raw).hexdigest(),
@@ -509,7 +514,8 @@ sys.stdin.buffer.read(1)
                     if p == Path("/proc"):
                         return iter([Path(f"/proc/{child.pid}")])
                     return original(p)
-                with patch.object(Path, "iterdir", directories):
+                with patch.object(Path, "iterdir", directories), patch.object(
+                        Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT):
                     refs = r.active_paths()
                 self.assertIn(str(path), refs)
                 self.assertTrue(r.retained_by_reference(path, refs))

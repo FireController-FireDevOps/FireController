@@ -158,14 +158,22 @@ def file_version(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def digest(path, *, durable=False):
+def digest(path, *, durable_root=None):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with ExitStack() as opened:
-        directory = None
-        if durable:
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            opened.callback(os.close, directory)
-        fd = os.open(path.name if durable else path, flags, dir_fd=directory)
+        directories = []
+        if durable_root is not None:
+            relative = path.parent.relative_to(durable_root)
+            dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            root_fd = os.open(durable_root, dir_flags)
+            opened.callback(os.close, root_fd)
+            directories.append((None, root_fd))
+            for component in relative.parts:
+                child = os.open(component, dir_flags, dir_fd=directories[-1][1])
+                opened.callback(os.close, child)
+                directories.append((component, child))
+        directory = directories[-1][1] if directories else None
+        fd = os.open(path.name if directories else path, flags, dir_fd=directory)
         with os.fdopen(fd, "rb") as stream:
             before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
@@ -173,11 +181,18 @@ def digest(path, *, durable=False):
             h = hashlib.sha256()
             for block in iter(lambda: stream.read(65536), b""):
                 h.update(block)
-            if durable:
+            if directories:
                 os.fsync(fd)
-                os.fsync(directory)
+                # Persist every path component, starting at the file's
+                # containing directory and ending at the enrollment root.
+                for _, ancestor_fd in reversed(directories):
+                    os.fsync(ancestor_fd)
                 if (file_version(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != file_version(before)
-                        or not os.path.samestat(os.fstat(directory), path.parent.lstat())):
+                        or not os.path.samestat(os.fstat(root_fd), durable_root.lstat())
+                        or any(not os.path.samestat(os.fstat(child_fd),
+                                  os.stat(component, dir_fd=parent_fd, follow_symlinks=False))
+                               for (_, parent_fd), (component, child_fd)
+                               in zip(directories, directories[1:]))):
                     raise Refuse("recovery copy changed during durability proof")
             after = os.fstat(fd)
         if file_version(before) != file_version(after):
@@ -378,7 +393,7 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         result["verified_bytes"] += cost
         source_hash, verified_stat = digest(path)
         try:
-            recovery_hash, verified_recovery_stat = digest(recovery, durable=apply)
+            recovery_hash, verified_recovery_stat = digest(recovery, durable_root=root if apply else None)
         except OSError as exc:
             if not apply:
                 raise

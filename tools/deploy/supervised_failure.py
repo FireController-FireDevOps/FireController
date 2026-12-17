@@ -50,7 +50,7 @@ def require_invocation_launcher(launcher):
 def require_normal_exit(body, limit):
     # Type=exec may report a signal as a clean unit result. Require the
     # manager-reported child wait code and status as well as launcher success.
-    lines = body.splitlines()
+    lines = [line.lstrip(b" \t") for line in body.splitlines()]
     normal_status = (  # Exact upstream v252/v255 and v256+ forms; other forms refuse.
         [b'Main processes terminated with: code=exited/status=0'],
         [b'Main processes terminated with: code=exited, status=0/SUCCESS'],

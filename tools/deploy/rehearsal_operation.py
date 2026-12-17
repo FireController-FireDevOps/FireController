@@ -42,6 +42,35 @@ class KnownSupervisedFailure(Refuse):
         self.evidence = evidence
 
 
+def file_identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def copy_verified_source(path, expected, output, limit):
+    """Copy exactly the verified regular inode, never exceeding its bound."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise Refuse("unable to open verified source safely for copy") from exc
+    with os.fdopen(fd, "rb") as original:
+        before = os.fstat(original.fileno())
+        if (not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= limit
+                or file_identity(before) != file_identity(expected)
+                or file_identity(path.lstat()) != file_identity(before)):
+            raise Refuse("verified source changed before copy")
+        remaining = before.st_size
+        while remaining:
+            chunk = original.read(min(65536, remaining))
+            if not chunk:
+                raise Refuse("verified source shortened during copy")
+            output.write(chunk)
+            remaining -= len(chunk)
+        if (original.read(1) or file_identity(os.fstat(original.fileno())) != file_identity(before)
+                or file_identity(path.lstat()) != file_identity(before)):
+            raise Refuse("verified source changed during copy")
+
+
 def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=False):
     """Hash, optionally capture/sync, and rebind one bounded opened file."""
     path = Path(path)
@@ -69,10 +98,8 @@ def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=Fa
         if durable:
             os.fsync(source.fileno())
         after = os.fstat(source.fileno())
-        def identity(info):
-            return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
-                    info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        if limit - remaining != before.st_size or identity(before) != identity(after) or identity(after) != identity(path.lstat()):
+        if (limit - remaining != before.st_size or file_identity(before) != file_identity(after)
+                or file_identity(after) != file_identity(path.lstat())):
             raise Refuse("rehearsal file changed during verification")
     return checksum.hexdigest(), after, bytes(body) if body is not None else None
 
@@ -288,8 +315,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         data.mkdir(mode=0o700)
         copied = data / "firecontroller.sqlite"
         fd = os.open(copied, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as output, source.open("rb") as original:
-            shutil.copyfileobj(original, output, 65536)
+        with os.fdopen(fd, "wb") as output:
+            copy_verified_source(source, source_stat, output, max_database_bytes)
             output.flush()
             os.fsync(output.fileno())
         checked_file(copied, source_sha256, max_database_bytes)
