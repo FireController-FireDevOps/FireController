@@ -102,17 +102,22 @@ def run(namespace, mode):
     release_lease = Path(namespace['RELEASE_LEASE'])
     if (root/'coordinator-started.json').exists():
         raise ValueError('historical operation cannot be adopted')
-    hashes=json.loads((root/'execution-hashes.json').read_text())
+    manifest_path = root/'execution-hashes.json'
+    manifest_bytes = manifest_path.read_bytes()
+    hashes=json.loads(manifest_bytes)
     if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
          'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
          'canonical-proof.json','release/bin/fcd'} <= set(hashes):
         raise ValueError('execution manifest is incomplete')
-    identity={'source':source,'inputs_sha256':hashlib.sha256((root/'execution-hashes.json').read_bytes()).hexdigest()}
+    identity={'source':source,'inputs_sha256':hashlib.sha256(manifest_bytes).hexdigest()}
     sys.path.insert(0,str(root/'release/tools/deploy'))
     from artifact_retention import lease_environment, open_lease, validate_lease
     artifact_held=[None]
 
     def reviewed_inputs(fd):
+        prepared_release.validate_custody(fd,release_lease)
+        if manifest_path.read_bytes() != manifest_bytes:
+            raise ValueError('execution manifest changed under custody')
         review=json.loads((root/'execution-review.json').read_text())
         if review['state']!='independently_reviewed' or review['source']!=source or review['hashes']!=hashes:
             raise ValueError('unreviewed operation')

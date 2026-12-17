@@ -38,13 +38,13 @@ class ContentTest(unittest.TestCase):
             'config': {'Entrypoint': ['/fcd'], 'Labels': {'org.opencontainers.image.revision': 'old'}},
             'rootfs': {'type': 'layers', 'diff_ids': base_diffs}, 'history': history,
         }).encode())
-        prior_mf = add(json.dumps({'schemaVersion': 2, 'config': prior_cfg, 'layers': base_layers}).encode())
+        prior_mf = add(json.dumps({'schemaVersion': 2, 'config':dict(prior_cfg, mediaType='application/vnd.oci.image.config.v1+json'), 'layers': base_layers}).encode())
         self.prior = 'localhost/firecontroller@' + prior_mf['digest']
         cfg = add(json.dumps({
             'config': {'Entrypoint': command or ['/fcd'], 'Labels': {'org.opencontainers.image.revision': 'source'}},
             'rootfs': {'type': 'layers', 'diff_ids': [prior_diff or base_diff, diff_id or 'sha256:' + hashlib.sha256(plain).hexdigest()]},
         }).encode())
-        mf = add(json.dumps({'schemaVersion': 2, 'config': cfg, 'layers': [base, self.layer]}).encode())
+        mf = add(json.dumps({'schemaVersion': 2, 'config':dict(cfg, mediaType='application/vnd.oci.image.config.v1+json'), 'layers': [base, self.layer]}).encode())
         self.report = {'source': 'source', 'binary_sha256': self.binary_hash, 'previous_image': self.prior,
                        'archive_sha256': 'archive', 'unchanged_runtime_config': True,
                        'source_revision_label_only': True, 'added_layer_files': ['fcd'],
@@ -104,7 +104,7 @@ class ContentTest(unittest.TestCase):
                             config['rootfs'].pop('type')
                         else:
                             config['rootfs']['type'] = kind
-                        manifest['config'] = store(config)
+                        manifest['config'] = dict(manifest['config'], **store(config))
                     self.replace_graph_metadata(prior, edit)
                     with self.assertRaisesRegex(ValueError, 'rootfs type'):
                         self.verify()
@@ -124,6 +124,21 @@ class ContentTest(unittest.TestCase):
                         self.replace_graph_metadata(prior, edit)
                         with self.assertRaisesRegex(ValueError, 'invalid content size'):
                             self.verify()
+
+    def test_config_media_type_is_checked_in_both_graphs(self):
+        for prior in (False, True):
+            for media_type in (None, 'application/octet-stream',
+                               'application/vnd.docker.container.image.v1+json'):
+                with self.subTest(prior=prior, media_type=media_type):
+                    self.prepare(self.binary)
+                    def edit(manifest, config, store):
+                        manifest['config']['mediaType'] = media_type
+                    self.replace_graph_metadata(prior, edit)
+                    if media_type is None or media_type == 'application/octet-stream':
+                        with self.assertRaisesRegex(ValueError, 'config media type'):
+                            self.verify()
+                    else:
+                        self.assertEqual(self.verify(), self.report['image'])
 
     def test_exact_graph(self):self.assertEqual(self.verify(),self.report['image'])
     def test_same_report_missing_or_changed_layer_refuses(self):

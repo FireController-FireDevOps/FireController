@@ -149,8 +149,10 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 source.touch()
                 self.set_runner("from pathlib import Path; p=Path('rehearsal.json'); source=Path("
                                 + repr(str(source)) + "); " + command + "; raise SystemExit(7)")
-                with self.assertRaisesRegex(Refuse, 'unsafe retained failure report'):
+                with self.assertRaises(bounded.operation.KnownForegroundFailure) as failure:
                     self.bounded(root=work, discard_failed_equivalent=True)
+                self.assertIsInstance(failure.exception.__cause__, Refuse)
+                self.assertRegex(str(failure.exception.__cause__), 'unsafe retained failure report')
                 self.assertTrue((work / 'first/data/firecontroller.sqlite').is_file())
                 self.assertFalse((work / 'first/failed-disposal-intent.json').exists())
 
@@ -254,15 +256,38 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             self.bounded(operation='second')
 
     def test_source_phase_held_for_whole_runner(self):
-        actual = bounded.operation.execute
-        def run(**kwargs):
-            for path in (self.source_lock, self.budget):
-                with path.open() as fd:
-                    with self.assertRaises(BlockingIOError):
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return actual(**kwargs)
-        with patch.object(bounded.operation, 'execute', side_effect=run):
-            self.bounded()
+        probe = f"""
+import fcntl
+from pathlib import Path
+for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
+    with open(lease, 'rb') as competing:
+        try:
+            fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise RuntimeError('runner acquired independent custody unexpectedly')
+"""
+        # A real fixture runner exercises both competing opens while staged
+        # under the public operation, rather than in the parent before launch.
+        self.set_runner(probe + self.code)
+        self.assertEqual(self.bounded()['state'], 'passed')
+        self.assertTrue((self.root / 'first' / 'terminal.json').is_file())
+        for path in (self.source_lock, self.budget):
+            with path.open() as fd:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_supervised_disposal_error_preserves_original_failure_and_is_not_retried(self):
+        original = bounded.operation.KnownSupervisedFailure({'exit_code': 7})
+        disposal_error = OSError('simulated disposal error')
+        with (patch.object(bounded.operation, 'execute', side_effect=original) as launch,
+              patch.object(bounded.supervised_equivalent, 'dispose', side_effect=disposal_error) as dispose,
+              self.assertRaises(bounded.operation.KnownSupervisedFailure) as failure):
+            self.bounded(supervised=True, discard_failed_equivalent=True)
+        self.assertIs(failure.exception, original)
+        self.assertIs(failure.exception.__cause__, disposal_error)
+        launch.assert_called_once()
+        dispose.assert_called_once()
 
     def test_foreign_source_owner_must_be_explicit(self):
         with self.assertRaisesRegex(Refuse, 'ownership'):

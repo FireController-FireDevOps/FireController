@@ -18,7 +18,7 @@ class InspectorTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.config = self.root / "config.json"
         self.lease = self.root / "lease"
         self.lease.touch(mode=0o600)

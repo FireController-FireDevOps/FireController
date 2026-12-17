@@ -127,9 +127,20 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
 
     def test_operator_cancel_reaps_only_spawned_session_without_receipt(self):
         child=Mock(pid=123)
+        probes = []
+
+        def probe(idtype, pid, flags):
+            self.assertEqual((idtype, pid), (os.P_PID, child.pid))
+            self.assertEqual(flags, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            probes.append(pid)
+            if len(probes) == 1:
+                raise KeyboardInterrupt()
+            self.assertEqual(len(probes), 2)
+            return None
+
         with patch.object(operation.subprocess,'Popen',return_value=child) as launch, \
                 patch.object(operation.os,'killpg') as kill_group, \
-                patch.object(operation.os,'waitid',side_effect=[KeyboardInterrupt(), None]) as observe, \
+                patch.object(operation.os,'waitid',side_effect=probe) as observe, \
                 patch.object(operation.os,'waitpid') as reap:
             def reap_owned(pid, options):
                 kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
@@ -138,7 +149,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_operation()
         self.assertTrue(launch.call_args.kwargs['start_new_session'])
-        self.assertTrue(all(call.args[2] & os.WNOWAIT for call in observe.call_args_list))
+        self.assertEqual(observe.call_count, 2)
         reap.assert_called_once_with(child.pid, 0)
         child.wait.assert_not_called()
         work=self.root/'first'
@@ -174,11 +185,12 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         def launch(command, *, stdout, stderr, env):
             self.assertEqual(stdout,subprocess.DEVNULL)
             self.assertEqual(env['LC_ALL'],'C')
+            self.assertEqual(env['SYSTEMD_COLORS'], 'off')
             if env.get('SYSTEMD_LOG_LEVEL') == 'info' and all(
                     env.get('SYSTEMD_LOG_' + key) == '0' for key in ('LOCATION', 'TIME', 'TID')):
                 stderr.write(f'Running as unit: {unit}; invocation ID: {invocation}\n'.encode())
             return child
-        with patch.dict(os.environ, {'SYSTEMD_LOG_LEVEL': 'err', 'SYSTEMD_LOG_LOCATION': '1',
+        with patch.dict(os.environ, {'SYSTEMD_COLORS': '1', 'SYSTEMD_LOG_LEVEL': 'err', 'SYSTEMD_LOG_LOCATION': '1',
                                      'SYSTEMD_LOG_TIME': '1', 'SYSTEMD_LOG_TID': '1'}), \
                 patch.object(supervisor,'properties',return_value={'LoadState':'not-found'}) as inspect, \
                 patch.object(supervisor.subprocess,'Popen',side_effect=launch):
@@ -310,6 +322,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                          'PrivateNetwork=yes','PrivateDevices=yes','MountAPIVFS=yes','NoNewPrivileges=yes'):
                 self.assertIn('--property='+prop, command)
             work=self.root/'first'
+            self.assertEqual(options['env']['SYSTEMD_COLORS'], 'off')
             self.assertIn('--property=RootDirectory='+str(work),command)
             self.assertIn('--property=BindPaths='+str(self.lease)+':/artifact.lease',command)
             self.assertEqual(command[command.index('--lease-device')+1],str(self.lease.stat().st_dev))
@@ -330,7 +343,8 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             options['stderr'].write(b'Finished with result: success\n'
                                     b'Main processes terminated with: code=exited, status=0/SUCCESS\n')
             return result
-        with patch.object(operation.subprocess,'run',side_effect=service):
+        with (patch.dict(os.environ, {'SYSTEMD_COLORS': '1'}),
+              patch.object(operation.subprocess,'run',side_effect=service)):
             self.run_operation(supervised=True)
         self.assertTrue((self.root/'first/terminal.json').exists())
         self.assertEqual(self.source.read_bytes(),self.original)

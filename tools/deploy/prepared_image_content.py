@@ -137,6 +137,9 @@ def read_graph(reference, get_blob, *, read_bounded=None):
     for layer in layers:
         check_descriptor(layer['digest'], layer.get('size'), MAX_CONTENT)
     cfg = manifest['config']
+    if cfg.get('mediaType') not in ('application/vnd.oci.image.config.v1+json',
+                                    'application/vnd.docker.container.image.v1+json'):
+        raise ValueError('unsupported OCI config media type')
     check_descriptor(cfg['digest'], cfg.get('size'), MAX_METADATA)
     config = json.loads(checked_blob(get_blob, cfg['digest'], cfg['size'],
                                      limit=MAX_METADATA, read_bounded=read_bounded))
