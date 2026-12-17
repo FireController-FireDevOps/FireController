@@ -70,14 +70,23 @@ class RenderTest(unittest.TestCase):
             names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
             fake_sys = types.SimpleNamespace(argv=['script', 'fixture'], modules=sys.modules)
             code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
-            for tampered in (False, 'file', 'manifest'):
+            for tampered in (False, 'file', 'manifest', 'incomplete'):
                 with self.subTest(tampered=tampered), patch.dict(sys.modules):
                     for name in names:
                         sys.modules.pop(name, None)
                     for marker in load_markers.values():
                         marker.unlink(missing_ok=True)
                     context = dict(R=root, SOURCE='fixture', sys=fake_sys, json=json, hashlib=hashlib)
-                    if tampered:
+                    if tampered == 'incomplete':
+                        current = {k:v for k,v in hashes.items() if k != 'rollout.py'}
+                        (root / 'rollout.py').write_bytes(files['rollout.py'])
+                        (root / 'execution-hashes.json').write_text(json.dumps(current))
+                        (root / 'execution-review.json').write_text(json.dumps(
+                            dict(state='independently_reviewed', source='fixture', hashes=current)))
+                        with self.assertRaisesRegex(SystemExit, 'execution manifest is incomplete'):
+                            exec(code, context)
+                        self.assertFalse(any(marker.exists() for marker in load_markers.values()))
+                    elif tampered:
                         (root / 'rollout.py').write_text('# changed inert fixture\n')
                         expected = r'operation input changed: rollout[.]py'
                         if tampered == 'manifest':

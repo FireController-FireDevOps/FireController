@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import posixpath
+import re
 import shlex
 from pathlib import Path
 from prepare_rehearsal import render
@@ -34,7 +35,8 @@ def references_root(text, root):
                         and isinstance(arg.elts[0].value, str)
                         and posixpath.basename(arg.elts[0].value) in {'sh', 'bash', 'dash', 'ksh', 'zsh'}):
                     for flag, script in zip(arg.elts, arg.elts[1:]):
-                        if (isinstance(flag, ast.Constant) and flag.value in ('-c', '-lc')
+                        if (isinstance(flag, ast.Constant) and isinstance(flag.value, str)
+                                and re.fullmatch(r'-[a-zA-Z]*c[a-zA-Z]*', flag.value)
                                 and isinstance(script, ast.Constant)):
                             command_literals.add(script)
     for node in ast.walk(tree):

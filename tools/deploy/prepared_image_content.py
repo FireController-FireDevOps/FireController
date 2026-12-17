@@ -80,10 +80,16 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
     cfg, layers, diffs = read_graph(image, get_blob, read_bounded=read_bounded)
     prior_cfg, prior_layers, prior_diffs = read_graph(previous_image, get_blob, read_bounded=read_bounded)
     runtime = cfg['config']
-    if runtime['Labels'][REVISION] != source:
+    labels = runtime.get('Labels')
+    if not isinstance(labels, dict) or labels.get(REVISION) != source:
         raise ValueError('image revision changed')
     expected_runtime = prior_cfg['config']
-    expected_runtime.setdefault('Labels', {})[REVISION] = source
+    prior_labels = expected_runtime.get('Labels')
+    if prior_labels is None:
+        prior_labels = {}
+    if not isinstance(prior_labels, dict):
+        raise ValueError('invalid prior image labels')
+    expected_runtime = dict(expected_runtime, Labels=dict(prior_labels, **{REVISION: source}))
     if canonical_json(runtime) != canonical_json(expected_runtime):
         raise ValueError('prepared runtime configuration changed')
     if any(canonical_json(cfg.get(key)) != canonical_json(prior_cfg.get(key))

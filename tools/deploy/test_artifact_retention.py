@@ -438,12 +438,19 @@ class LeaseSafetyTests(unittest.TestCase):
         options = SimpleNamespace(manifest=manifest, root=self.root)
         entry = {"revision": "a" * 40, "expires_at": 1, "sha256": "b" * 64,
                  "path": "output", "recovery_path": "recovery"}
-        for document in ([], {"version": 1, "artifacts": [entry] * 1025},
-                         {"version": 1, "artifacts": [entry | {"path": None}]}):
-            with self.subTest(kind=type(document)):
+        documents = (
+            ([], "invalid enrollment manifest"),
+            ({"version": 1, "workflow_receipt": "receipt.json",
+              "artifacts": [entry | {"path": f"output-{n}"} for n in range(1025)]},
+             "invalid or oversized enrollment manifest"),
+            ({"version": 1, "workflow_receipt": "receipt.json",
+              "artifacts": [entry | {"path": None}]}, "non-canonical relative artifact path"),
+        )
+        for document, reason in documents:
+            with self.subTest(reason=reason):
                 manifest.write_text(json.dumps(document))
                 with self.lock.open("r+") as lease, patch.object(r, "regular") as regular:
-                    with self.assertRaises(r.Refuse):
+                    with self.assertRaisesRegex(r.Refuse, reason):
                         r.collect_locked(options, lease)
                 regular.assert_not_called()
 
@@ -564,6 +571,21 @@ sys.stdin.buffer.read(1)
             r.active_paths()
         self.assertEqual(denied, [proc / "map_files"])
 
+    def test_empty_leader_map_with_surviving_thread_refuses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory) / "123"
+            maps = proc / "map_files"
+            maps.mkdir(parents=True)
+            leader = proc / "task" / "123"
+            leader.mkdir(parents=True)
+            self.assertEqual(r.mapping_links(proc), [])
+            (proc / "task" / "124").mkdir()
+            with self.assertRaisesRegex(r.Refuse, "surviving threads"):
+                r.mapping_links(proc)
+            link = maps / "1-2"
+            link.symlink_to("/inert")
+            self.assertEqual(r.mapping_links(proc), [link])
+
     def test_missing_mapping_directory_is_not_process_exit(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as directory:
@@ -590,6 +612,8 @@ class ThreadReferenceTests(unittest.TestCase):
             elif path == proc / "task":
                 yield proc / "task/123"
                 yield proc / "task/124"
+            elif path == proc / "map_files":
+                yield path / "1-2"
             elif path == proc / "task/123/fd":
                 yield path / "0"
                 self.assertIn(path / "0", read)
@@ -628,6 +652,8 @@ class ThreadReferenceTests(unittest.TestCase):
                     return iter([proc])
                 if path == proc / "task":
                     return iter([task])
+                if path == proc / "map_files":
+                    return iter([path / "1-2"])
                 return iter([])
 
             def read_link(path):
@@ -666,6 +692,7 @@ class ThreadReferenceTests(unittest.TestCase):
             gone = proc / "task/125"
             (busy / "fd").mkdir(parents=True)
             (proc / "map_files").mkdir()
+            (proc / "map_files/1-2").symlink_to("/unrelated")
             enrolled = Path(tmp) / "artifact"
             enrolled.write_text("kept")
             (busy / "fd/3").symlink_to(enrolled)
@@ -711,10 +738,10 @@ class MountReferenceTests(unittest.TestCase):
             b"1 0 0:1 /different /proc rw - proc proc rw\n",
         ):
             with self.subTest(encoded=encoded), patch.object(Path, "read_bytes", return_value=encoded), \
-                    patch.object(Path, "iterdir") as enumerate_processes, \
-                    self.assertRaisesRegex(r.Refuse, "unfiltered procfs"):
-                r.active_paths()
-            enumerate_processes.assert_not_called()
+                    patch.object(Path, "iterdir") as enumerate_processes:
+                with self.assertRaisesRegex(r.Refuse, "unfiltered procfs"):
+                    r.active_paths()
+                enumerate_processes.assert_not_called()
 
     def test_backing_mount_does_not_hide_nested_mount_or_process_reference(self):
         from unittest.mock import patch

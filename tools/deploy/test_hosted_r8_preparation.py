@@ -31,7 +31,7 @@ class HostedPreparationTests(unittest.TestCase):
     def test_absolute_command_operands_and_standalone_literals(self):
         for code, expected in [
             ("subprocess.run('/usr/bin/cp /srv/old/data /srv/new/data', shell=True)", True),
-            ("subprocess.run(['/usr/bin/bash', '-c', '/usr/bin/cp /srv/old/data /srv/new/data'])", True),
+            ("subprocess.run(['/usr/bin/bash', '-ec', '/usr/bin/cp /srv/old/data /srv/new/data'])", True),
             ("""subprocess.run(args='/usr/bin/cp "/srv/old/data space" /srv/new/data', shell=True)""", True),
             ("path = '/srv/old sibling/data'", False),
             ("path = '/srv/old:sibling/data'", False),

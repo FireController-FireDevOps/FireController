@@ -44,9 +44,11 @@ class ReadOnlyEntrypointTests(unittest.TestCase):
                         "import artifact_schedule; artifact_schedule.main()")
             opts = ["--config", str(config), "--lock-file", str(lease)]
             isolated = [sys.executable, "-B", "-c", launcher] + opts
+            before_dry = {path.name: path.read_bytes() for path in root.iterdir()}
             dry = subprocess.run(isolated, capture_output=True, text=True, timeout=5)
             self.assertEqual(dry.returncode, 0, dry.stderr)
             self.assertEqual(json.loads(dry.stdout)["dispositions"], {"eligible": 1})
+            self.assertEqual({path.name: path.read_bytes() for path in root.iterdir()}, before_dry)
             config.write_text(json.dumps(settings | {"apply": True}))
             before = {path.name: path.read_bytes() for path in root.iterdir()}
             args = [sys.executable, "-B", str(entry), "--config", str(config), "--lock-file", str(lease)]

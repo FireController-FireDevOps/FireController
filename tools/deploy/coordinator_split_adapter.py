@@ -100,8 +100,11 @@ def run(namespace, mode):
     root, source = namespace['R'], namespace['SOURCE']
     call, preimage, window = namespace['call'], namespace['preimage'], namespace['window']
     release_lease = Path(namespace['RELEASE_LEASE'])
-    if (root/'coordinator-started.json').exists():
-        raise ValueError('historical operation cannot be adopted')
+    def reject_original_coordinator():
+        if os.path.lexists(root/'coordinator-started.json'):
+            raise ValueError('historical operation cannot be adopted')
+
+    reject_original_coordinator()
     manifest_path = root/'execution-hashes.json'
     manifest_bytes = manifest_path.read_bytes()
     hashes=json.loads(manifest_bytes)
@@ -116,6 +119,7 @@ def run(namespace, mode):
 
     def reviewed_inputs(fd):
         prepared_release.validate_custody(fd,release_lease)
+        reject_original_coordinator()
         if manifest_path.read_bytes() != manifest_bytes:
             raise ValueError('execution manifest changed under custody')
         review=json.loads((root/'execution-review.json').read_text())
@@ -187,6 +191,7 @@ def run(namespace, mode):
         validate_lease(artifact_held[0])
         prepared_release.validate_custody(fd,release_lease)
         observed = current_preimage()
+        reject_original_coordinator()
         validate_lease(artifact_held[0])
         return observed
 
@@ -198,6 +203,7 @@ def run(namespace, mode):
         return observed_admission_preimage(fd)
 
     def rollout(fd):
+        reject_original_coordinator()
         validate_lease(artifact_held[0])
         # No outer timeout may bypass original reaping/reconciliation.
         try:runpy.run_path(str(root/'rollout.py'),run_name='__main__')

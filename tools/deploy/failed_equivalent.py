@@ -51,6 +51,21 @@ def validate_proof(proof, started):
         if not isinstance(value,list) or len(value)!=2 or any(type(n) is not int or n<0 for n in value):raise Refuse('invalid failure inode')
 
 
+def require_failure_artifacts(work, allowed, message):
+    for path in work.iterdir():
+        if path.is_symlink() or path.name not in allowed | {'tmp'}:
+            raise Refuse(message)
+        if path.name == 'tmp' and (not path.is_dir() or any(path.iterdir())):
+            raise Refuse(message)
+
+
+def require_no_source_sidecars(source, message):
+    source = Path(source)
+    for suffix in ('-wal', '-shm', '-journal'):
+        if os.path.lexists(str(source) + suffix):
+            raise Refuse(message)
+
+
 def require_bounded_report(work):
     try:
         info = (work / 'rehearsal.json').lstat()
@@ -98,12 +113,11 @@ def dispose(args, failure, held_locks, *, _consumer=None):
             started=read_record(work/'started.json')
             validate_proof(proof,started)
             allowed={'started.json','failure.json','rehearsal.json','data','failed-disposal-intent.json'}
-            if any(p.name not in allowed or p.is_symlink() for p in work.iterdir()):raise Refuse('unexpected failure artifact')
+            require_failure_artifacts(work, allowed, 'unexpected failure artifact')
             require_bounded_report(work)
             if sorted(p.name for p in (work/'data').iterdir())!=['firecontroller.sqlite']:
                 raise Refuse('unexpected data or sidecar')
-            for suffix in ('-wal','-shm','-journal'):
-                if Path(str(args['source'])+suffix).exists():raise Refuse('source sidecar')
+            require_no_source_sidecars(args['source'], 'source sidecar')
             operation.checked_file(args['source'],args['source_sha256'],limit,args.get('source_owner_uid'))
             operation.checked_file(args['runner'],args['runner_sha256'],128*1024**2)
             _,s=operation.checked_file(output,args['source_sha256'],limit)
@@ -138,6 +152,6 @@ def verify_disposed(work):
             or proof.get('output_sha256')!=proof.get('source_sha256')):
         raise Refuse('unproven failed disposition')
     allowed={'started.json','failure.json','rehearsal.json','data','failed-disposal-intent.json','failed-equivalent-disposal.json'}
-    if any(p.name not in allowed or p.is_symlink() for p in work.iterdir()):raise Refuse('unexpected retained failure artifact')
+    require_failure_artifacts(work, allowed, 'unexpected retained failure artifact')
     require_bounded_report(work)
     if not (work/'data').is_dir() or any((work/'data').iterdir()):raise Refuse('unresolved failed data')

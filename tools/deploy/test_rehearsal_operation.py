@@ -157,6 +157,31 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         self.assertFalse((work/'failure.json').exists())
         self.assertTrue((work/'data/firecontroller.sqlite').is_file())
 
+    def test_sigterm_during_launch_cancels_owned_child_without_receipt(self):
+        child = Mock(pid=123, args=['fixture'])
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def launch(argv, **kwargs):
+            self.assertTrue(kwargs['start_new_session'])
+            self.assertEqual(Path(argv[0]).read_bytes(), self.runner.read_bytes())
+            self.assertNotEqual(Path(argv[0]), self.runner)
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            return child
+
+        with patch.object(operation.subprocess, 'Popen', side_effect=launch), \
+                patch.object(operation.os, 'killpg') as kill_group, \
+                patch.object(operation.os, 'waitid', return_value=None), \
+                patch.object(operation.os, 'waitpid', return_value=(child.pid, signal.SIGKILL)) as reap:
+            with self.assertRaisesRegex(Refuse, 'foreground rehearsal cancelled'):
+                self.run_operation()
+        kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
+        reap.assert_called_once_with(child.pid, 0)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), previous)
+        work = self.root / 'first'
+        self.assertFalse((work / 'terminal.json').exists())
+        self.assertFalse((work / 'failure.json').exists())
+        self.assertTrue((work / 'data/firecontroller.sqlite').is_file())
+
     def test_operator_cancel_does_not_signal_reused_group(self):
         child=Mock(pid=123)
         with patch.object(operation.subprocess,'Popen',return_value=child), \
@@ -476,7 +501,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                     fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
         finally:
             group=self.root/'first/group'
-            if group.exists():
+            if group.exists() and int(group.read_text()) != os.getpgrp():
                 try:os.killpg(int(group.read_text()),signal.SIGKILL)
                 except ProcessLookupError:pass
 

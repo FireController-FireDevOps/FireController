@@ -68,23 +68,31 @@ def durable_new(path, value, *, completion=False):
         os.close(parent)
 
 
+def read_regular_metadata(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= limit:
+            raise ValueError('invalid metadata file')
+        raw = bytearray()
+        while len(raw) <= limit:
+            block = os.read(fd, limit + 1 - len(raw))
+            if not block:
+                break
+            raw.extend(block)
+    finally:
+        os.close(fd)
+    if not raw or len(raw) > limit:
+        raise ValueError('invalid metadata size')
+    return raw
+
+
 def manifest_hash(root):
-    path = root / 'image-manifest.json'
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, 'rb') as src:
-        raw = src.read(65537)
-    if not raw or len(raw) > 65536:
-        raise ValueError('invalid image manifest size')
-    return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(read_regular_metadata(root / 'image-manifest.json', RECEIPT_LIMIT)).hexdigest()
 
 
 def read_receipt(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, 'rb') as src:
-        raw = src.read(RECEIPT_LIMIT + 1)
-    if len(raw) > RECEIPT_LIMIT:
-        raise ValueError('receipt too large')
-    return json.loads(raw)
+    return json.loads(read_regular_metadata(path, RECEIPT_LIMIT))
 
 
 def prepare(root, release_lease, identity, verify, build):
@@ -142,6 +150,9 @@ def admit(root, release_lease, identity, verify, window, rollout, *, observe_pre
         if observe_preimage(fd) != receipt['preimage']:
             raise ValueError('admission observation changed')
         window()
+        validate_custody(fd, release_lease)
+        if observe_preimage(fd) != receipt['preimage']:
+            raise ValueError('admission observation changed')
         validate_custody(fd, release_lease)
         durable_new(root / 'admission-started.json', {'identity': identity})
         validate_custody(fd, release_lease)
