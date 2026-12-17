@@ -93,10 +93,9 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
     import hashlib
     import select
     import stat
-    import tempfile
 
     from scoped_sqlite_linux import LinuxFixtureTraceOS, ScopeRefused, TraceStopCounts, observe_capacity_stop
-    from scoped_sqlite_observer import _read_ready
+    from scoped_sqlite_observer import _publish_ack, _read_ready, _require_ready_budget
     from scoped_sqlite_proc import _birth, observe_stopped_descriptor
 
     def require_uncancelled():
@@ -131,6 +130,10 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
         raise ScopeRefused("trace readiness is not from the owned nonleader task")
     task = proc / "task" / str(ready.tid)
     birth = _birth(task)[1]
+    if not os.path.samestat(Path("/proc/self/ns/time").stat(), (task / "ns/time").stat()):
+        raise ScopeRefused("fixture and observer monotonic clocks use different namespaces")
+    _require_ready_budget(ready)
+    setup_deadline = min(deadline, ready.deadline_ns / 1_000_000_000)
     staged = work / "migration-runner"
     staged_stat = staged.lstat()
     executable = (staged_stat.st_dev, staged_stat.st_ino)
@@ -167,28 +170,30 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
         if time.monotonic() >= deadline:
             raise ScopeRefused("disposable trace setup deadline expired")
 
-    check_before_resume()
+    def check_setup():
+        check_before_resume()
+        if time.monotonic() >= setup_deadline:
+            raise ScopeRefused("disposable trace readiness deadline expired")
+
+    check_setup()
     ops = LinuxFixtureTraceOS(ready.tid)
     ops.attach()
     counts = TraceStopCounts()
     try:
-        check_before_resume()
+        check_setup()
         ops.interrupt()
-        ops.require_interrupt_stop(deadline, check_before_resume)
-        check_before_resume()
+        ops.require_interrupt_stop(setup_deadline, check_setup)
+        check_setup()
         before_arm()
-        require_uncancelled()
-        check_identity()
-        if _read_ready(output) != ready:
-            raise ScopeRefused("disposable ready nonce changed")
-        with tempfile.NamedTemporaryFile(dir=output) as pending:
-            pending.write((ready.nonce + "\n").encode("ascii"))
-            pending.flush()
-            os.fsync(pending.fileno())
-            if time.monotonic() >= deadline:
-                raise ScopeRefused("fixture observation expired before trace arming")
-            require_uncancelled()
-            os.link(pending.name, output / "trace-armed", follow_symlinks=False)
+
+        def verify_ready():
+            if _read_ready(output) != ready:
+                raise ScopeRefused("disposable ready nonce or deadline changed")
+            check_setup()
+
+        # Arming uses the short fixture budget; observing the resumed SQL
+        # pressure retains the independently bounded host capture window.
+        _publish_ack(output, ready, verify_ready)
 
         def pin(fd):
             descriptor = observe_stopped_descriptor(

@@ -211,7 +211,10 @@ class ForegroundHookTest(unittest.TestCase):
             with self.subTest(expire_at_birth=expire_at_birth):
                 self.assert_setup_deadline(expire_at_birth)
 
-    def assert_setup_deadline(self, expire_at_birth):
+    def test_fixture_deadline_controls_ack_even_with_capture_time_remaining(self):
+        self.assert_setup_deadline(None, fixture_expiry=True)
+
+    def assert_setup_deadline(self, expire_at_birth, *, fixture_expiry=False):
         from unittest.mock import patch
         from scoped_sqlite_foreground import trace_owned_foreground
         from scoped_sqlite_linux import ScopeRefused
@@ -234,6 +237,8 @@ class ForegroundHookTest(unittest.TestCase):
             def stat(path, *args, **kwargs):
                 if path == lease:
                     return external
+                if path == task / "ns/time":
+                    return original_stat(Path("/proc/self/ns/time"))
                 if path == task / "exe":
                     return staged_stat
                 return original_stat(path, *args, **kwargs)
@@ -252,20 +257,29 @@ class ForegroundHookTest(unittest.TestCase):
                     clock = 2
                 return (8, 42)
 
-            ready = SimpleNamespace(pid=7, tid=8, nonce="test-only")
+            ready = SimpleNamespace(pid=7, tid=8, nonce="test-only", deadline_ns=1_000_000_000)
+            (work / "output").mkdir()
+
+            def before_arm():
+                nonlocal clock
+                if not fixture_expiry:
+                    self.fail("expired observer started ballast")
+                clock = 2
             with (patch.object(Path, "stat", stat), patch.object(Path, "iterdir", iterdir),
                   patch("scoped_sqlite_observer._read_ready", return_value=ready),
+                  patch("scoped_sqlite_observer.time.monotonic_ns", side_effect=lambda: clock*10**9),
                   patch("scoped_sqlite_proc._birth", side_effect=birth),
                   patch("select.poll") as poll,
                   patch("scoped_sqlite_linux.LinuxFixtureTraceOS") as tracer,
                   patch("scoped_sqlite_foreground.time.monotonic", side_effect=lambda: clock)):
                 poll.return_value.poll.return_value = []
-                with self.assertRaisesRegex(ScopeRefused, "setup deadline expired"):
+                expected = "readiness deadline expired" if fixture_expiry else "setup deadline expired"
+                with self.assertRaisesRegex(ScopeRefused, expected):
                     trace_owned_foreground(
-                        7, 9, work, 1, lambda: False,
-                        root=root, lease=lease, runner=runner, kind="wal",
-                        before_arm=lambda: self.fail("expired observer started ballast"),
+                        7, 9, work, 10 if fixture_expiry else 1, lambda: False,
+                        root=root, lease=lease, runner=runner, kind="wal", before_arm=before_arm,
                     )
+                self.assertFalse((work / "output" / "trace-armed").exists())
                 if expire_at_birth == 2:
                     tracer.assert_not_called()
                 else:
