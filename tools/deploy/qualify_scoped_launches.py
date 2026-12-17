@@ -30,7 +30,7 @@ def digest(path):
 
 
 CASE_NAME = re.compile(
-    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|fg-(?:wal|temp)-full-kernel-write|unit-scoped-failure-recovery"
+    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|fg-(?:wal|temp)-full-kernel-write|unit-scoped-failure-recovery|unit-scoped-success-witness"
 )
 
 
@@ -382,14 +382,18 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
 def main():
     trace_foreground = len(sys.argv) == 6 and sys.argv[5] == "--trace-foreground"
     recover_supervised = len(sys.argv) == 6 and sys.argv[5] == "--settle-supervised-failure"
+    witness_supervised = len(sys.argv) == 6 and sys.argv[5] == "--witness-supervised-success"
     root, outside, wrapper, runner = map(Path, sys.argv[1:5])
-    if len(sys.argv) != (6 if trace_foreground or recover_supervised else 5):
+    if len(sys.argv) != (6 if trace_foreground or recover_supervised or witness_supervised else 5):
         raise SystemExit("unexpected fixture qualification arguments")
     if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
             or os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() == 0):
         raise SystemExit("refusing non-disposable or privileged fixture")
-    if recover_supervised:
+    if witness_supervised:
+        from qualify_supervised_report_witness import qualify
+        qualify(root, outside, wrapper, runner)
+    elif recover_supervised:
         qualify_supervised_failure_recovery(root, outside, wrapper, runner)
     elif trace_foreground:
         for kind in ("wal", "temp"):

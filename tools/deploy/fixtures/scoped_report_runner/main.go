@@ -124,6 +124,27 @@ func main() {
 		require(db.Close())
 		os.Exit(46)
 	}
+	// Fixture-only readiness barrier for the independent native observer.
+	if mode == "supervised-success-witness" && count == 0 && *lease != "" {
+		require(db.Close())
+		ready := filepath.Join(filepath.Dir(*report), "witness-ready")
+		release := filepath.Join(filepath.Dir(*report), "witness-release")
+		require(os.WriteFile(ready, []byte("ready"), 0600))
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			v, err := os.ReadFile(release)
+			if err == nil && string(v) == "release" {
+				require(os.Remove(ready))
+				require(os.Remove(release))
+				writeReport(*report)
+				return
+			}
+			if !errors.Is(err, os.ErrNotExist) && err != nil || time.Now().After(deadline) {
+				panic("fixture observer did not release the original invocation")
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
 	if (mode != "wal" && mode != "temp") || (count != 8 && count != 256 && count != 257) {
 		panic("invalid pressure request")
 	}
@@ -216,12 +237,7 @@ func main() {
 		}
 		require(tx.Rollback())
 		require(db.Close())
-		raw, e := json.Marshal(map[string]any{"state": "passed", "source_revision": revision,
-			"harness": "candidate-specific-schema-init-v1", "existing_table_counts_unchanged": true,
-			"existing_table_logical_digests_unchanged": true, "provider_workers_constructed": false,
-			"tables": map[string]any{"fixture": map[string]any{"rows": 1, "sha256": strings.Repeat("a", 64)}}})
-		require(e)
-		require(os.WriteFile(*report, raw, 0600))
+		writeReport(*report)
 		fmt.Fprint(os.Stderr, "scoped fixture completed")
 	}
 	if count == 257 {
@@ -229,4 +245,13 @@ func main() {
 		return
 	}
 	pressure()
+}
+
+func writeReport(report string) {
+	raw, e := json.Marshal(map[string]any{"state": "passed", "source_revision": revision,
+		"harness": "candidate-specific-schema-init-v1", "existing_table_counts_unchanged": true,
+		"existing_table_logical_digests_unchanged": true, "provider_workers_constructed": false,
+		"tables": map[string]any{"fixture": map[string]any{"rows": 1, "sha256": strings.Repeat("a", 64)}}})
+	require(e)
+	require(os.WriteFile(report, raw, 0600))
 }
