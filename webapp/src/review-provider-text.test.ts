@@ -241,3 +241,35 @@ it('still removes real backtick and tilde fence blocks from the rationale', () =
   const detail = lead + '\n\n```text\nvalue\n```\n\n~~~ example`name\nother\n~~~';
   expect(reviewProviderText(detail, 'Title')).toMatchObject({ full: detail, rationale: lead });
 });
+
+it('treats a tab-indented fence marker as indented code, not a fence opener', () => {
+  expect(reviewProviderText('\t~~~\n\nActual rationale.', 'Title').rationale).toBe('Actual rationale.');
+});
+
+it('does not close a fence on a tab-indented line, but accepts trailing tabs', () => {
+  const fence = '~~~html\n\t~~~\n<img src="example">\n~~~\t';
+  const value = reviewProviderText(fence + '\n\nActual rationale.', 'Title');
+  expect(value.full).toContain('<img src="example">');
+  expect(value.rationale).toBe('Actual rationale.');
+});
+
+it.each(['> ~~~\n> code', '> > ~~~\n> > code\n> Outside inner quote.'])(
+  'ends an unfinished quoted fence at the containing quote boundary (%s)',
+  (prefix) => {
+    const value = reviewProviderText(prefix + '\n\nActual rationale.', 'Title');
+    expect(value.rationale).toContain('Actual rationale.');
+    if (prefix.includes('Outside inner quote.')) expect(value.rationale).toContain('Outside inner quote.');
+  },
+);
+
+it('still preserves an unfinished top-level fence through EOF', () => {
+  const text = '~~~html\n<img src="example">\n\nStill code.';
+  const value = reviewProviderText(text, 'Title');
+  expect(value.rationale).toBe('');
+  expect(value.full).toContain(text);
+});
+
+it('preserves the raw source when a maximum-sized finding has unmatched brackets', () => {
+  const text = '<'.repeat(16_384);
+  expect(reviewProviderText(text, 'Title').full).toBe(text);
+});

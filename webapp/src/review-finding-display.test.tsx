@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { FindingView } from './App';
 import { CompactReviewFinding } from './review-finding-display';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
@@ -169,5 +170,30 @@ describe('compact review finding', () => {
     expect(initial(html).match(/Preserve `json.RawMessage`/g)).toHaveLength(1);
     expect(html).not.toContain('href="https://github.com/');
     expect(html).toContain('a'.repeat(40));
+  });
+});
+
+
+describe('retained run finding receiver', () => {
+  it.each([0, 37])('renders receiver %d without inventing a target', target => {
+    const session = { project: { repository: 'example/project' } } as Session;
+    const value: ReviewFinding = { ...finding, disposition: 'routed', route: {
+      id: 'route', target_pull_number: target, revision: 1, state: 'active',
+      disposition: 'unadjudicated', reason: 'Keep this obligation', actor: '',
+      decided_at: '', fix_sha: '', proof_note: '', fixed_at: '',
+    }};
+    const html = renderToStaticMarkup(
+      <WorkspaceContext.Provider value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}>
+        <FindingView finding={value} />
+      </WorkspaceContext.Provider>,
+    );
+    expect(html).toContain('Keep this obligation');
+    expect(html).toContain('Receiving obligation remains pending.');
+    expect(html).not.toContain('/pull/0');
+    if (target === 0) expect(html).toContain('Unassigned receiver');
+    else {
+      expect(html).toContain('href="https://github.com/example/project/pull/37"');
+      expect(html).toContain('PR #37');
+    }
   });
 });

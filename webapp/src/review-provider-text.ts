@@ -29,11 +29,11 @@ function protectCode(source: string) {
   let boundary = true, previousDepth = 0;
   for (let i = 0; i < lines.length; i++) {
     const { depth, body } = quoteLine(lines[i]);
-    const opening = lines[i].match(/^[ \t]{0,3}(?:>[ \t]?)*(`{3,}|~{3,})/u);
+    const opening = body.match(/^ {0,3}(`{3,}|~{3,})/u);
     // CommonMark forbids backticks in a backtick fence's info string.
     // Leave such a line for inline-code protection instead of consuming
     // the remaining paragraphs as part of an unfinished fence.
-    if (!opening || (opening[1][0] === '`' && lines[i].slice(opening[0].length).includes('`'))) {
+    if (!opening || (opening[1][0] === '`' && body.slice(opening[0].length).includes('`'))) {
       if ((boundary || depth !== previousDepth) && body.trim() && codeIndent.test(body)) {
         // Indented code starts at a block boundary, not in a running paragraph.
         // Keep intervening blanks only when the same block resumes.
@@ -56,12 +56,18 @@ function protectCode(source: string) {
     boundary = true;
     previousDepth = depth;
     const fence = opening[1];
-    const closing = new RegExp(`^[ \\t]{0,3}(?:>[ \\t]?){${depth}}${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
-    const start = i;
-    while (++i < lines.length && !closing.test(lines[i])) {
-      /* Preserve an unfinished fence too. */
+    const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
+    let end = i + 1;
+    for (; end < lines.length; end++) {
+      const next = quoteLine(lines[end]);
+      if (next.depth < depth) break;
+      if (next.depth === depth && closing.test(next.body)) {
+        end++;
+        break;
+      }
     }
-    blocks.push(protect(lines.slice(start, Math.min(i + 1, lines.length)).join('\n'), true));
+    blocks.push(protect(lines.slice(i, end).join('\n'), true));
+    i = end - 1;
   }
   const blocked = blocks.join('\n');
   // Backtick spans can cross lines within one paragraph. Match equal-length
@@ -117,12 +123,28 @@ function protectCode(source: string) {
   };
 }
 
+// Match the same angle-delimited spans as /<[^>]*>/gu, but do not
+// retry the search for a closing bracket after reaching the end.
+function stripAngleSpans(value: string): string {
+  const parts: string[] = [];
+  let start = 0;
+  while (start < value.length) {
+    const open = value.indexOf('<', start);
+    if (open < 0) break;
+    const close = value.indexOf('>', open + 1);
+    if (close < 0) break;
+    parts.push(value.slice(start, open));
+    start = close + 1;
+  }
+  parts.push(value.slice(start));
+  return parts.join('');
+}
+
 function headingText(value: string): string {
-  return value
+  return stripAngleSpans(value
     .trim()
     .replace(/^(?:>[ \t]*)+/u, '')
-    .replace(/^#{1,6}\s+/u, '')
-    .replace(/<[^>]*>/gu, '')
+    .replace(/^#{1,6}\s+/u, ''))
     .replace(/[*_`]/gu, '')
     .replace(/^[^\p{L}\p{N}]+/u, '')
     .replace(/[\s:.]+$/u, '')
