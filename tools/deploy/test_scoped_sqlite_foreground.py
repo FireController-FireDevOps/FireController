@@ -73,3 +73,37 @@ class ForegroundHookTest(unittest.TestCase):
                         operation.wait_foreground(child, 5, lambda: False)
                 self.assertIs(caught.exception.__cause__, cause)
                 self.assertIsNotNone(child.returncode)
+
+    def test_safe_refusal_is_flushed_before_reaping(self):
+        from unittest.mock import patch
+        from scoped_sqlite_linux import ScopeRefused
+
+        for failure, expected in (
+            (ScopeRefused("fixture syscall observation deadline expired (stops=12, paired writes=3)"),
+             "deadline expired (stops=12, paired writes=3)"),
+            (ValueError("private unexpected details"), "ValueError"),
+        ):
+            with tempfile.TemporaryDirectory() as temp:
+                seen = []
+                def log(message, *, file, flush):
+                    self.assertIs(file, sys.stderr)
+                    self.assertTrue(flush)
+                    self.assertIn(expected, message)
+                    self.assertNotIn("private unexpected details", message)
+                    seen.append("flushed")
+                def reap(_child, _timeout, cancelled):
+                    self.assertEqual(seen, ["flushed"])
+                    self.assertTrue(cancelled())
+                    return 0
+                def observe(*_args):
+                    raise failure
+                harness = SimpleNamespace(wait_foreground=reap)
+                with (patch("scoped_sqlite_foreground.os.getpgid", return_value=7),
+                      patch("scoped_sqlite_foreground.os.pidfd_open", return_value=9),
+                      patch("scoped_sqlite_foreground.os.close"),
+                      patch("builtins.print", side_effect=log),
+                      foreground_trace_hook(harness, private_work=Path(temp), observe=observe) as results):
+                    with self.assertRaises(RuntimeError) as caught:
+                        harness.wait_foreground(SimpleNamespace(pid=7), 5, lambda: False)
+                    self.assertIs(caught.exception.__cause__, failure)
+                    self.assertEqual(results, [])

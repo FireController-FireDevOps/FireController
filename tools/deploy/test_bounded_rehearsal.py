@@ -84,6 +84,79 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             self.assertEqual((work / 'terminal.json').read_bytes(), receipt)
             rerun.assert_not_called()
 
+    def test_scoped_failure_command_only_resumes_exact_owned_scaffold(self):
+        from pathlib import Path
+        from rehearsal_storage_contract import bounded_failure_provenance, publish_scoped_launch_failure
+
+        op = bounded.operation
+        work = self.root / "first"
+        work.mkdir(mode=0o700)
+        for name in ("data", "output", "tmp"):
+            (work / name).mkdir(mode=0o700)
+        data = work / "data"
+        database = data / "firecontroller.sqlite"
+        shutil.copyfile(self.source, database)
+        retained_database = database.read_bytes()
+        launcher = work / "write-scope"
+        launcher.write_bytes(b"synthetic scaffold")
+        sha = self.hash(launcher)
+        policy = dict(abi="fc-rehearsal-storage-v1", aggregate_bytes=48 * 1024**2,
+                      protected_root=str(self.base), launcher=str(self.runner),
+                      launcher_sha256=sha, qualified_runner_sha256=self.hash(self.runner))
+        path = self.base / "storage-policy.json"
+        op.new_json(path, policy)
+
+        @contextlib.contextmanager
+        def synthetic_mount(root, **kwargs):
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+
+        with bounded.bounded_custody(
+            self.root, budget_lease=self.budget, source_lease=self.source_lock,
+            source_lease_uid=None, lease=self.lease, readonly_consumer=True,
+        ) as held, synthetic_mount(self.root) as fd:
+            started = dict(version=1, kind="replayable-rehearsal-not-enrolled", operation="first",
+                root=str(self.root), lease_identity=bounded.failed_equivalent.identity(self.lease),
+                source_path=str(self.source), source_sha256=self.hash(self.source),
+                runner_path=str(self.runner), runner_sha256=self.hash(self.runner),
+                source_revision=self.args["revision"])
+            op.new_json(work / "started.json", started)
+            evidence = dict(started, state="failed_foreground_reaped", exit_code=42,
+                finished_at=time.time(), work_identity=bounded.failed_equivalent.identity(work),
+                output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database))
+            proof = bounded_failure_provenance(self.root, data, fd, bounded.report_custody(self.root, held), held[-1][1])
+            unlink = Path.unlink
+            def interrupted(target, *args, **kwargs):
+                if target == launcher:
+                    raise OSError("fixture interrupted before launcher removal")
+                return unlink(target, *args, **kwargs)
+            with patch.object(Path, "unlink", interrupted), self.assertRaises(Refuse):
+                publish_scoped_launch_failure(work, sha, evidence, recovery=proof)
+        self.assertFalse((work / "output").exists())
+        cli = ["bounded_rehearsal.py", "--settle-scoped-failure", "--operation", "first",
+               "--root", str(self.root), "--source-lease", str(self.source_lock),
+               "--budget-lease", str(self.budget), "--lease", str(self.lease),
+               "--storage-policy-file", str(path)]
+        wrong = self.base / "wrong-lock"
+        wrong.touch(mode=0o600)
+        mismatched = [str(wrong) if token == str(self.budget) else token for token in cli]
+        with patch("rehearsal_storage.inspect_candidate", synthetic_mount), patch.object(op, "execute") as rerun:
+            with patch.object(sys, "argv", mismatched), self.assertRaisesRegex(Refuse, "custody changed"):
+                bounded.main()
+            self.assertTrue(launcher.exists())
+            self.assertFalse((work / "failure.json").exists())
+            with patch.object(sys, "argv", cli), contextlib.redirect_stdout(io.StringIO()) as printed:
+                bounded.main()
+            self.assertEqual(json.loads(printed.getvalue())["state"], "failed_foreground_reaped")
+            rerun.assert_not_called()
+        self.assertFalse(launcher.exists())
+        self.assertEqual(json.loads((work / "failure.json").read_bytes()), evidence)
+        self.assertFalse((work / "scoped-failure-intent.json").exists())
+        self.assertEqual(database.read_bytes(), retained_database)
+
     def test_supervised_success_scaffolding_is_kept_and_permits_next_copy(self):
         import shutil
 

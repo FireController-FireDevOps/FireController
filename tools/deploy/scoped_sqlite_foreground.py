@@ -1,18 +1,31 @@
 """Qualification-only adapter around the unchanged foreground owner/reaper."""
 from contextlib import contextmanager
 import os
+import sys
 from pathlib import Path
 import time
 from unittest.mock import patch
 
 
+def _safe_observer_refusal(failure):
+    from scoped_sqlite_linux import ScopeRefused
+
+    if not isinstance(failure, ScopeRefused):
+        return type(failure).__name__
+    cause = failure.__cause__
+    inner = f"; cause={cause}" if isinstance(cause, ScopeRefused) else ""
+    counters = getattr(failure, "stop_counts", "")
+    cleanup = getattr(failure, "detach_refusal", "")
+    return f"{failure}{inner}{counters}{cleanup}"
+
+
 @contextmanager
-def foreground_trace_hook(operation, *, private_work, observe):
+def foreground_trace_hook(operation, *, private_work, observe, record_owner=None):
     """Observe only the launched owner's exact Popen; always delegate reaping.
 
-    The observer must use a bounded separate trace task and finish/detach
-    before returning. It receives a live pidfd and an absolute deadline;
-    no tracer is installed in the general rehearsal operation.
+    The observer receives a live pidfd and an absolute deadline. A
+    successful observation must detach before returning; no tracer is
+    installed in the general rehearsal operation.
     """
     private_work = Path(private_work)
     if not private_work.is_absolute() or private_work.resolve() != private_work:
@@ -31,6 +44,8 @@ def foreground_trace_hook(operation, *, private_work, observe):
             invoked = True
             if process.pid <= 0 or os.getpgid(process.pid) != process.pid:
                 raise RuntimeError("unexpected disposable foreground session owner")
+            if record_owner is not None:
+                record_owner(process)
             pidfd = os.pidfd_open(process.pid)
             try:
                 # Reserve time for the unchanged owner to retire and reap the process.
@@ -42,6 +57,8 @@ def foreground_trace_hook(operation, *, private_work, observe):
                 os.close(pidfd)
         except Exception as exc:
             failure = exc
+            print("Disposable foreground observer refused before reap: "
+                  + _safe_observer_refusal(exc), file=sys.stderr, flush=True)
         try:
             code = original(
                 process, max(0, end - time.monotonic()),
@@ -59,14 +76,14 @@ def foreground_trace_hook(operation, *, private_work, observe):
         yield results
 
 
-def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, kind):
+def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, kind, before_arm):
     """Actual Linux observer for the explicitly selected disposable case only."""
     import hashlib
     import select
     import stat
     import tempfile
 
-    from scoped_sqlite_linux import LinuxFixtureTraceOS, ScopeRefused, observe_capacity_stop
+    from scoped_sqlite_linux import LinuxFixtureTraceOS, ScopeRefused, TraceStopCounts, observe_capacity_stop
     from scoped_sqlite_observer import _read_ready
     from scoped_sqlite_proc import _birth, observe_stopped_descriptor
 
@@ -129,9 +146,12 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
     check_identity()
     ops = LinuxFixtureTraceOS(ready.tid)
     ops.attach()
+    counts = TraceStopCounts()
     try:
         ops.interrupt()
         ops.require_interrupt_stop(deadline)
+        check_identity()
+        before_arm()
         check_identity()
         if _read_ready(output) != ready:
             raise ScopeRefused("disposable ready nonce changed")
@@ -155,7 +175,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
 
         event = observe_capacity_stop(
             ops, tid=ready.tid, birth=birth, check_identity=check_identity,
-            pin_descriptor=pin, deadline=deadline, max_stops=65536, entry_pending=True,
+            pin_descriptor=pin, deadline=deadline, max_stops=65536, entry_pending=True, counts=counts,
         )
     except BaseException as refused:
         # The hook reserves one second for handoff; consume at most a quarter
@@ -164,8 +184,20 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
             ops.detach_after_refusal(time.monotonic() + 0.25)
         except ScopeRefused as detach_failure:
             refused.add_note(f"disposable trace detach unconfirmed: {detach_failure}")
+            if isinstance(refused, ScopeRefused):
+                refused.detach_refusal = f"; detach unconfirmed: {detach_failure}"
+        if isinstance(refused, ScopeRefused):
+            refused.stop_counts = f"; final counters: {counts.summary()}"
+        elif isinstance(refused, Exception):
+            safe = ScopeRefused(f"unexpected observer failure ({type(refused).__name__})")
+            safe.stop_counts = f"; final counters: {counts.summary()}"
+            raise safe from refused
         raise
     else:
         # Evidence cannot qualify unless detach succeeds from a verified stop.
-        ops.detach()
+        try:
+            ops.detach()
+        except ScopeRefused as refused:
+            refused.stop_counts = f"; final counters: {counts.summary()}"
+            raise
         return event.error
