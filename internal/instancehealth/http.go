@@ -311,7 +311,20 @@ func listIssues(store *core.Store) http.HandlerFunc {
 				}
 				result.Issues = append(result.Issues, issue)
 			}
-			return rows.Err()
+			if err = rows.Err(); err != nil {
+				return err
+			}
+			if withStuck {
+				if err = rows.Close(); err != nil {
+					return err
+				}
+				reviews, err := readStuckReviewOperations(ctx, tx, result.Issues)
+				if err != nil {
+					return err
+				}
+				result.StuckWork = append(result.StuckWork, reviews...)
+			}
+			return nil
 		})
 		respond(w, result, err)
 	}

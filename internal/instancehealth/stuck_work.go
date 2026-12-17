@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -25,6 +26,11 @@ type StuckWork struct {
 	Since       string `json:"since"`
 	Reminders   int    `json:"reminders"`
 	Unowned     bool   `json:"unowned,omitempty"`
+
+	Channel         string   `json:"channel,omitempty"`
+	OperationID     string   `json:"operation_id,omitempty"`
+	IssueID         string   `json:"issue_id,omitempty"`
+	RelatedIssueIDs []string `json:"related_issue_ids,omitempty"`
 }
 
 // stuckWorkReminders is "ignored several reminders": the open notice plus
@@ -99,6 +105,56 @@ func readStuckWork(ctx context.Context, tx *sql.Tx) ([]StuckWork, error) {
 		}
 	}
 	return appendStuckJobs(ctx, tx, out)
+}
+
+// readStuckReviewOperations projects open detector findings with retained typed
+// review identity. Keep the underlying issues unchanged for triage and history.
+func readStuckReviewOperations(ctx context.Context, tx *sql.Tx, issues []Issue) ([]StuckWork, error) {
+	type faultReference struct{ project, reference string }
+	faults := map[faultReference][]string{}
+	for _, issue := range issues {
+		if issue.Kind != "controller_fault" || issue.State != "open" {
+			continue
+		}
+		parts := strings.Split(issue.Subject, "/")
+		if len(parts) != 3 || !entityIDPattern.MatchString(parts[0]) ||
+			!strings.HasPrefix(parts[0], "project_") ||
+			!entityIDPattern.MatchString(parts[1]) || !strings.HasPrefix(parts[1], "worker_") ||
+			!referencePattern.MatchString(parts[2]) {
+			continue // Automatic, unscoped, or malformed reports stay independent.
+		}
+		key := faultReference{parts[0], parts[2]}
+		faults[key] = append(faults[key], issue.ID)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT i.id,i.detail,i.first_seen_at,i.reminders,
+  p.id,p.name,o.pull_number,o.channel,o.id,COALESCE(a.id,'')
+ FROM instance_health_issues i
+ JOIN review_operations o ON o.id=i.subject
+ JOIN projects p ON p.id=o.project_id
+ LEFT JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.project_id=o.project_id AND a.operation_id=o.id
+ WHERE i.kind='stuck_review_operation' AND i.state='open' AND i.recipient=''
+   AND o.pull_number>0 AND o.channel IN ('cli','hosted')
+   AND NOT EXISTS(SELECT 1 FROM project_archives archived WHERE archived.project_id=p.id)
+ ORDER BY i.first_seen_at,i.id LIMIT 50`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StuckWork{}
+	for rows.Next() {
+		w := StuckWork{Kind: "stuck_review_operation"}
+		var attemptID string
+		if err = rows.Scan(&w.IssueID, &w.Detail, &w.Since, &w.Reminders, &w.ProjectID,
+			&w.ProjectName, &w.PullNumber, &w.Channel, &w.OperationID, &attemptID); err != nil {
+			return nil, err
+		}
+		w.RelatedIssueIDs = append(w.RelatedIssueIDs, faults[faultReference{w.ProjectID, w.OperationID}]...)
+		if attemptID != "" {
+			w.RelatedIssueIDs = append(w.RelatedIssueIDs, faults[faultReference{w.ProjectID, attemptID}]...)
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 func appendStuckJobs(ctx context.Context, tx *sql.Tx, out []StuckWork) ([]StuckWork, error) {
