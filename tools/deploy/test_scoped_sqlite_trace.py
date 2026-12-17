@@ -10,12 +10,20 @@ class ScopedSqliteTraceTest(unittest.TestCase):
         event = WriteObservation(41, 2, 35, 3, 4, "pwrite64", -1, errno.ENOSPC)
         options = dict(process=(41, 2), target=(3, 4), window=(30, 40), sqlite_code=13)
         self.assertEqual(require_capacity_write([event], **options), errno.ENOSPC)
+        self.assertEqual(require_capacity_write([replace(event, event_ns=30)], **options), errno.ENOSPC)
+        self.assertEqual(
+            require_capacity_write([replace(event, error=errno.EIO), event], **options),
+            errno.ENOSPC,
+        )
         # A logical SQLite size limit is not proof of a kernel write failure.
         for observation in [
             [],
             [replace(event, pid=42)],
             [replace(event, process_start=1)],
             [replace(event, descriptor_inode=5)],
+            [replace(event, descriptor_device=5)],
+            [replace(event, returned=1)],
+            [replace(event, error=errno.EIO)],
             [replace(event, event_ns=29)],
             [replace(event, event_ns=40)],
             [replace(event, returned=4096, error=0)],

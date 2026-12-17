@@ -29,6 +29,20 @@ class ScopedSqliteStraceTest(unittest.TestCase):
 
         event = decode(line)
         self.assertEqual(event.error, errno.ENOSPC)
+        def mismatched_descriptor(pid, fd, time, path):
+            self.assertEqual((pid, fd, time, path), (41, 9, 35, "/fixture/test-wal"))
+            return 2, 3, 99
+
+        mismatched = decode_capacity_write(
+            line, trace_to_monotonic=lambda n: n - 10**10,
+            observe_descriptor=mismatched_descriptor,
+        )
+        self.assertEqual(mismatched.descriptor_inode, 99)
+        with self.assertRaises(ValueError):
+            require_capacity_write(
+                [mismatched], process=(41, 2), target=(3, 4), window=(30, 40), sqlite_code=13,
+            )
+        self.assertIsNone(decode(line.replace("ENOSPC (No space left on device)", "EIO (I/O error)")))
         self.assertIsNone(decode(line.replace("41 ", "42 ", 1)))
         self.assertIsNone(decode(line.replace("test-wal", "other-wal")))
         self.assertIsNone(decode(line.replace("pwrite64", "fallocate")))

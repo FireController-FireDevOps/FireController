@@ -24,7 +24,12 @@ class ScopedTraceBallastTest(unittest.TestCase):
                         # Mock successful allocation without filling the filesystem.
                         os.ftruncate(fd, size)
 
-                    with (patch("qualify_scoped_launches._ballast_space", side_effect=[(before, total), (_BALLAST_FLOOR, total)]),
+                    def space(fd):
+                        self.assertEqual(fd, root_fd)
+                        allocated = (root / "ballast").stat().st_size if (root / "ballast").exists() else 0
+                        return before - allocated, total
+
+                    with (patch("qualify_scoped_launches._ballast_space", side_effect=space),
                           patch("qualify_scoped_launches.os.posix_fallocate", side_effect=allocate),
                           self.assertRaisesRegex(RuntimeError, "reap unconfirmed") if not reaped else nullcontext()):
                         with _owned_trace_ballast(root_fd, root.stat().st_dev, "ballast", may_release=lambda: reaped):
