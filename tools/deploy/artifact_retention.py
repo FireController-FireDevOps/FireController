@@ -81,6 +81,15 @@ def publish_new_json(path, data):
         os.close(directory)
 
 
+def receipt_witness_path(receipt):
+    return receipt.with_name(receipt.name + ".committed")
+
+
+def receipt_witness(data, info):
+    return {"receipt_sha256": hashlib.sha256(data).hexdigest(),
+            "receipt_identity": [info.st_dev, info.st_ino]}
+
+
 def artifact_identity(info):
     """Bind a terminal observation to a file instance, not just its pathname."""
     return [info.st_dev, info.st_ino, info.st_ctime_ns]
@@ -131,7 +140,7 @@ def open_lease(path):
 
 
 def canonical_relative(relative):
-    if (not isinstance(relative, str) or not relative or
+    if (not isinstance(relative, str) or not relative or "\0" in relative or
             Path(relative).as_posix() != relative or "\\" in relative or
             Path(relative).is_absolute() or any(p in (".", "..") for p in relative.split("/"))):
         raise Refuse("non-canonical relative artifact path")
@@ -504,6 +513,16 @@ def collect_locked(a, lock):
                     or any(type(field) is not int or not 0 <= field < 2**64 for field in value))
                     for value in identities)):
             raise Refuse("invalid terminal artifact identities")
+    if a.apply:
+        witness_path = receipt_witness_path(receipt_path)
+        try:
+            witness_data, witness_stat = bounded_regular_file(
+                witness_path, MAX_TERMINAL_RECEIPT_BYTES, private_mask=0o022)
+        except OSError as exc:
+            raise Refuse("terminal receipt publication unconfirmed; inspect original operation") from exc
+        if bounded_json(witness_data) != receipt_witness(receipt_data, receipt_stat):
+            raise Refuse("terminal receipt publication witness does not match")
+        protected_metadata.add((witness_stat.st_dev, witness_stat.st_ino))
     for e in entries:
         try:
             _, s = regular(a.root, e["path"])
@@ -512,8 +531,8 @@ def collect_locked(a, lock):
         except FileNotFoundError:
             pass
     if a.apply:
-        # A prior publisher might have died after the complete link but before
-        # syncing its directory. Settle directory durability before any unlink.
+        # The witness follows successful receipt publication. Settle the
+        # witness directory before any artifact unlink.
         directory = os.open(receipt_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(directory)

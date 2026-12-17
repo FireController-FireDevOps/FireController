@@ -40,6 +40,9 @@ The owner-private JSON configuration takes canonical absolute `root` and `manife
 
 ### Concrete enrollment sequence
 
+Apply additionally requires the adjacent `<receipt>.committed` witness, bound to the exact receipt bytes and inode. The wrapper creates this witness only after receipt publication and directory sync have succeeded; apply also syncs the witness directory before unlinking. A receipt without a matching witness, including an older receipt or a receipt left by failed publication, can be inspected but cannot authorize cleanup. Inspect and reconcile the original operation rather than minting a witness from the residual file or rerunning the producer automatically. The receipt and witness are not an atomic pair.
+
+
 1. Select a bounded reproducible **local copy operation**, for example copying an already hash-verified build artifact to a temporary rehearsal input. Retain the independent verified recovery file. Exclude original/unique archives, canonical backups and any file serving a persistent or remote consumer.
 2. Under the existing exclusive lease, prepare a new immutable enrollment manifest before starting the operation. Bind the exact planned relative source/recovery paths, expected recovery SHA-256, full source revision, expiry, supported kind and a new unique top-level `workflow_receipt`. The producer must reproduce the planned bytes. Do not invent terminal receipts for old or failed operations.
 3. Execute that actual foreground copy operation through `artifact_operation.py --manifest ...` under the same lease. Its successful termination creates the bound terminal receipt. A failure or surviving process-group child produces no receipt. Every subsequent local consumer uses `--consumer` and preserves the inherited descriptor through all descendants. Commands that escape this contract cannot be enrolled.

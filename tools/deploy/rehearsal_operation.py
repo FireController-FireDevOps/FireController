@@ -14,7 +14,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import stat
 import subprocess
@@ -47,28 +46,28 @@ def file_identity(info):
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def copy_verified_source(path, expected, output, limit):
+def copy_verified_input(path, expected, output, limit):
     """Copy exactly the verified regular inode, never exceeding its bound."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
-        raise Refuse("unable to open verified source safely for copy") from exc
+        raise Refuse("unable to open verified input safely for copy") from exc
     with os.fdopen(fd, "rb") as original:
         before = os.fstat(original.fileno())
         if (not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= limit
                 or file_identity(before) != file_identity(expected)
                 or file_identity(path.lstat()) != file_identity(before)):
-            raise Refuse("verified source changed before copy")
+            raise Refuse("verified input changed before copy")
         remaining = before.st_size
         while remaining:
             chunk = original.read(min(65536, remaining))
             if not chunk:
-                raise Refuse("verified source shortened during copy")
+                raise Refuse("verified input shortened during copy")
             output.write(chunk)
             remaining -= len(chunk)
         if (original.read(1) or file_identity(os.fstat(original.fileno())) != file_identity(before)
                 or file_identity(path.lstat()) != file_identity(before)):
-            raise Refuse("verified source changed during copy")
+            raise Refuse("verified input changed during copy")
 
 
 def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=False):
@@ -157,11 +156,15 @@ def checked_report(path, revision):
     return digest, semantic
 
 
-def supervised_command(work, lease, lock_stat, *, observe_failure=False):
-    # Exact existing deployment isolation; no host-root fallback and no timer.
+def validate_supervised_paths(work, lease):
     for path in (work, lease):
         if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(path)):
             raise Refuse("supervised paths require literal systemd-safe characters")
+
+
+def supervised_command(work, lease, lock_stat, *, observe_failure=False):
+    # Exact existing deployment isolation; no host-root fallback and no timer.
+    validate_supervised_paths(work, lease)
     unit = "fc-rehearsal-" + hashlib.sha256(str(work).encode()).hexdigest()[:24]
     flags = [] if observe_failure else ["--property=StandardInput=null",
                                        "--property=StandardOutput=null",
@@ -316,7 +319,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         copied = data / "firecontroller.sqlite"
         fd = os.open(copied, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as output:
-            copy_verified_source(source, source_stat, output, max_database_bytes)
+            copy_verified_input(source, source_stat, output, max_database_bytes)
             output.flush()
             os.fsync(output.fileno())
         checked_file(copied, source_sha256, max_database_bytes)
@@ -326,8 +329,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             # acquires the same bind-mounted inode inside the service's RootDirectory.
             # There is no terminal receipt (and no enrollment) across either handoff.
             staged_runner = work / "migration-runner"
-            with staged_runner.open("xb") as output, runner.open("rb") as original:
-                shutil.copyfileobj(original, output, 65536)
+            with staged_runner.open("xb") as output:
+                copy_verified_input(runner, runner_stat, output, 128 * 1024**2)
                 output.flush()
                 os.fsync(output.fileno())
             staged_runner.chmod(0o500)

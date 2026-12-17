@@ -11,7 +11,7 @@ import prepare_successor
 class SuccessorPathTests(unittest.TestCase):
     def test_successor_checks_complete_old_and_new_root_references(self):
         with tempfile.TemporaryDirectory() as temp:
-            self.check_paths(Path(temp))
+            self.check_paths(Path(temp).resolve())
 
     def check_paths(self, base):
         package = base/'package'

@@ -168,6 +168,8 @@ class RetentionTests(unittest.TestCase):
             "identity_version": 1,
             "artifact_identities": [r.artifact_identity((self.root / row["path"]).stat()) for row in rows],
         }))
+        r.receipt_witness_path(receipt).write_text(json.dumps(
+            r.receipt_witness(receipt.read_bytes(), receipt.stat())))
         args = ["retention", "--root", str(self.root), "--manifest", str(manifest),
                 "--lock-file", str(lease), "--current-revision", "1" * 40,
                 "--verified-rollback-revision", "2" * 40, "--apply"]
@@ -352,6 +354,8 @@ class RetentionTests(unittest.TestCase):
                 "lock_identity": [inode.st_dev, inode.st_ino], "root": str(self.root.resolve()),
                 "identity_version": 1, "artifact_identities": [r.artifact_identity((self.root / "old").stat())],
             }))
+            r.receipt_witness_path((self.root / "receipt.json")).write_text(json.dumps(
+                r.receipt_witness((self.root / "receipt.json").read_bytes(), (self.root / "receipt.json").stat())))
             # Isolate only ambient process enumeration. The public CLI entry,
             # lock, receipt, manifest and filesystem mutations are real.
             with patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]) as inventory:

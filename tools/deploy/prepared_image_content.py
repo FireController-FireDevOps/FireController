@@ -54,7 +54,7 @@ def verify_binary_layer(layer, raw, diff_id, binary_hash):
         with tarfile.open(fileobj=io.BytesIO(plain), mode='r:') as archive:
             member = archive.next()
             if (member is None or member.name != 'fcd' or not member.isreg()
-                    or member.mode != 0o555 or member.size < 1):
+                    or member.mode != 0o555 or not 1 <= member.size <= MAX_OVERLAY):
                 raise ValueError('prepared layer must contain only the qualified fcd')
             payload = archive.extractfile(member)
             actual = hashlib.sha256()

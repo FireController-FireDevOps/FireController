@@ -14,6 +14,24 @@ below before adopting this mode.
 
 The option does not make a failed rehearsal pass. A completed disposition retains its original failure, canonical source, original runner, start/supervisor/failure proof, durable disposition intent and receipt. Only the two freshly created, byte-identical database and runner copies can be removed. Unknown service outcomes, changed custody, unique output, sidecars or unexpected sandbox artifacts are retained. Historical failed operations are never enrolled.
 
+## Interrupted successful duplicate disposition
+
+A new bounded rehearsal never finishes a previous operation's interrupted cleanup.
+A valid successful-disposition receipt must have its original intent and matching
+retained proof. A receipt without its intent, or a pending intent without its
+receipt, blocks ordinary admission. Inspect the original workspace before recovery.
+
+To finish only the original, verified duplicate removal, invoke
+`bounded_rehearsal.py --settle-success --operation ORIGINAL` with that operation's
+original `--root`, `--budget-lease`, `--source-lease`, and `--lease` paths (and
+applicable original UID options). Do not pass new runner or source inputs. Recovery
+uses the retained intent and rechecks the lease identities, original source and
+runner, retained proof, and any remaining duplicate identities. It does not run a
+rehearsal, adopt a different workspace, or authorize disposal of unique artifacts.
+Bounded admission and explicit recovery both take the workspace directory lock
+before their receipt checks and hold it until they finish; the three separate
+leases still govern their original custody domains.
+
 ## Interrupted operation
 
 An intent without the final `supervised-equivalent-disposal.json` receipt remains blocked. This is intentional: do not delete the intent, bypass admission, rerun the old operation or recursively remove its directory. Reacquire the exact operation's budget, immutable-source and consumer leases before investigation. Verify all protected source hashes and current service invocation/cgroup identity; a missing unit or idle lease alone is not termination proof.

@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -27,17 +29,49 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
                 self.bounded()
         return self.root / 'first'
 
-    def test_restart_before_unlink_resumes_verified_copy_disposal(self):
+    def recover(self, operation='first', budget=None):
+        return bounded.recover_successful_disposition(root=self.root, budget_lease=budget or self.budget,
+            source_lease=self.source_lock, lease=self.lease, operation_name=operation)
+
+    def test_new_run_does_not_finish_interrupted_disposition(self):
         self.start()
         work = self.intercept(bounded.SUCCESS_INTENT)
         self.assertTrue((work / 'data/firecontroller.sqlite').exists())
         self.assertTrue((work / bounded.SUCCESS_INTENT).exists())
         self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
-        self.bounded(operation='second')
+        before = (work / 'data/firecontroller.sqlite').read_bytes()
+        with patch.object(bounded.operation, 'execute') as launch:
+            with self.assertRaisesRegex(Refuse, 'explicit recovery under original custody'):
+                self.bounded(operation='second')
+            launch.assert_not_called()
+        self.assertEqual((work / 'data/firecontroller.sqlite').read_bytes(), before)
+        self.assertFalse((self.root / 'second').exists())
+        self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
+
+        # Exercise explicit recovery through the public entrypoint. It cannot
+        # launch a new rehearsal or silently settle a different workspace.
+        other = self.root / 'unrelated'
+        other.mkdir(mode=0o700)
+        marker = other / 'unrelated-proof.json'
+        marker.write_text('unchanged')
+        result = subprocess.run([sys.executable, bounded.__file__, '--settle-success',
+                                 '--root', str(self.root), '--budget-lease', str(self.budget),
+                                 '--source-lease', str(self.source_lock), '--lease', str(self.lease),
+                                 '--operation', 'first'], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['operation'], 'first')
         self.assertFalse((work / 'data/firecontroller.sqlite').exists())
         self.assertTrue((work / bounded.SUCCESS_RECEIPT).is_file())
+        self.assertEqual(marker.read_text(), 'unchanged')
+        self.assertEqual(list(other.iterdir()), [marker])
+        self.assertFalse((self.root / 'second').exists())
         self.assertEqual(self.source.read_bytes(), self.original)
+        with self.assertRaisesRegex(Refuse, 'receipt already exists'):
+            self.recover()
+        marker.unlink()
+        other.rmdir()
         bounded.admit(self.root)
+        self.assertEqual(self.bounded(operation='second')['retention'], 'verified_equivalent_output_removed')
 
     def test_restart_after_unlink_requires_exact_held_custody(self):
         self.start()
@@ -48,10 +82,9 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
         other = self.base / 'other-budget'
         other.touch(mode=0o600)
         with self.assertRaisesRegex(Refuse, 'intent custody mismatch'):
-            bounded.execute(budget_lease=other, source_lease=self.source_lock,
-                            **dict(self.args, operation='second'))
+            self.recover(budget=other)
         self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
-        self.bounded(operation='second')
+        self.recover()
         self.assertTrue((work / bounded.SUCCESS_RECEIPT).is_file())
 
     def test_missing_intent_with_absent_database_is_not_success(self):
@@ -62,6 +95,22 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
             self.bounded(operation='second')
         self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
 
+    def test_success_receipt_cannot_replace_intent_even_with_parseable_proof(self):
+        self.start()
+        self.bounded()
+        work = self.root / 'first'
+        bounded.admit(self.root)
+        terminal = work / 'terminal.json'
+        body = json.loads(terminal.read_bytes())
+        terminal.write_text(json.dumps(dict(body, altered=True)))
+        with self.assertRaisesRegex(Refuse, 'retained rehearsal proof changed'):
+            bounded.admit(self.root)
+        (work / bounded.SUCCESS_INTENT).unlink()
+        with self.assertRaisesRegex(Refuse, 'missing intent for successful disposition receipt'):
+            self.bounded(operation='second')
+        self.assertFalse((self.root / 'second').exists())
+        self.assertTrue((work / bounded.SUCCESS_RECEIPT).is_file())
+
     def test_changed_terminal_prevents_recovery_even_after_unlink(self):
         self.start()
         work = self.intercept(bounded.SUCCESS_RECEIPT)
@@ -69,7 +118,7 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
         body = json.loads(terminal.read_bytes())
         terminal.write_text(json.dumps(dict(body, altered=True)))
         with self.assertRaisesRegex(Refuse, 'retained rehearsal proof changed'):
-            self.bounded(operation='second')
+            self.recover()
         self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
 
     def test_changed_original_source_retains_existing_duplicate(self):
@@ -78,7 +127,7 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
         self.source.write_bytes(b'original source changed')
         output = work / 'data/firecontroller.sqlite'
         with self.assertRaises(Refuse):
-            self.bounded(operation='second')
+            self.recover()
         self.assertEqual(output.read_bytes(), self.original)
         self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
 

@@ -17,15 +17,32 @@ class SourceCopyTest(unittest.TestCase):
             source.write_bytes(b'evil')
             output = io.BytesIO()
             with self.assertRaisesRegex(operation.Refuse, 'changed before copy'):
-                operation.copy_verified_source(source, expected, output, 4)
+                operation.copy_verified_input(source, expected, output, 4)
             self.assertEqual(output.getvalue(), b'')
+
+    def test_growth_during_copy_never_writes_more_than_budgeted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory) / 'runner'
+            runner.write_bytes(b'good')
+            expected = runner.stat()
+
+            class GrowingOutput(io.BytesIO):
+                def write(self, chunk):
+                    with runner.open('ab') as original:
+                        original.write(b'x' * 8192)
+                    return super().write(chunk)
+
+            output = GrowingOutput()
+            with self.assertRaisesRegex(operation.Refuse, 'verified input changed during copy'):
+                operation.copy_verified_input(runner, expected, output, 16384)
+            self.assertEqual(output.getvalue(), b'good')
 
     def test_exact_source_is_copied(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'source'
             source.write_bytes(b'good')
             output = io.BytesIO()
-            operation.copy_verified_source(source, source.stat(), output, 4)
+            operation.copy_verified_input(source, source.stat(), output, 4)
             self.assertEqual(output.getvalue(), b'good')
 
 
