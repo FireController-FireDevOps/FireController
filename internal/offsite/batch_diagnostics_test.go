@@ -90,3 +90,48 @@ func TestBatchDiagnosticsReportDestinationCancellationWithParentStillLive(t *tes
 		}
 	}
 }
+
+// One failed read-back leaves a pending archive that already passed full
+// validation. Recovering it in a later batch must not extract and inspect it
+// again: that took a whole destination timeout live (17 Dec 2026), so every
+// later run spent its budget on the old copy and never reached a new backup.
+func TestBatchPendingRecoveryReusesPriorValidation(t *testing.T) {
+	_, b, cs, ts := batchFixture(t)
+	ts[1].(*memoryTransport).corruptDownload = true
+	if _, err := pushBatch(t.Context(), b, cs, ts); err == nil {
+		t.Fatal("fixture read-back did not fail")
+	}
+	if s := state(t, cs[1]); s.Pending == nil {
+		t.Fatal("fixture left no pending transfer")
+	}
+	ts[1].(*memoryTransport).corruptDownload = false
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	got, err := pushBatch(t.Context(), b, cs, ts)
+	if err != nil || len(got.Destinations) != 3 || got.Destinations[1].Reason != "" || got.Destinations[1].Result.State != "complete" {
+		t.Fatal("pending recovery did not complete", got, err)
+	}
+	if s := state(t, cs[1]); s.Pending != nil || s.LastSuccess == nil {
+		t.Fatal("pending recovery left no verified success", s)
+	}
+	// Source inspection validates the live bundle; only the recovering
+	// destination's own phase must stay free of archive validation.
+	recovering, validations := false, 0
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var row map[string]any
+		if json.Unmarshal([]byte(line), &row) != nil {
+			t.Fatal(line)
+		}
+		if row["phase"] == "destination" {
+			recovering = row["msg"] == "Offsite batch phase started" && row["destination"] == float64(1)
+		}
+		if recovering && row["msg"] == "Backup validation phase started" {
+			validations++
+		}
+	}
+	if validations != 0 {
+		t.Fatal("pending recovery repeated archive validation", validations)
+	}
+}

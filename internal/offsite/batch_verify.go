@@ -39,9 +39,10 @@ func (p *batchPreparation) packBudget(dir string, maxBytes int64) (int64, error)
 	return int64(min(uint64(maxBytes), available-reserve)), nil
 }
 
-// Trust is process-local and exact-receipt only. Every destination still
-// downloads and hashes its own bytes. Equal bytes need not repeat extraction
-// and database inspection that already succeeded in this same batch.
+// Trust is exact-receipt only. Every destination still downloads and hashes
+// its own bytes. Equal bytes need not repeat extraction and database
+// inspection that already succeeded in this same batch, or that succeeded
+// before a persisted pending archive with those bytes was recorded.
 func (p *batchPreparation) validateArchive(ctx context.Context, archive, stage string, r Receipt, c Config) error {
 	f, err := openReceiptArchive(ctx, archive, r, c)
 	if err != nil {
@@ -62,11 +63,15 @@ func (p *batchPreparation) validateVerifiedArchive(ctx context.Context, f *os.Fi
 	if _, err = unpackVerifiedArchive(ctx, f, stage, r, c); err != nil {
 		return err
 	}
+	p.markVerified(r)
+	return nil
+}
+
+func (p *batchPreparation) markVerified(r Receipt) {
 	if p.verified == nil {
 		p.verified = make(map[Receipt]bool)
 	}
 	p.verified[r] = true
-	return nil
 }
 
 // Measure the hash-bound archive before creating its expanded files. Budget

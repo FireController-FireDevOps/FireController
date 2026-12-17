@@ -772,6 +772,15 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	if e != nil || h != r.ArchiveSHA256 || n != r.ArchiveBytes {
 		return result, cancelOrFailure(ctx, "offsite_pending_invalid")
 	}
+	// Pending is persisted only after these exact bytes passed full
+	// validation, and they still hash to the receipt. A recovery run in a
+	// later batch must not repeat that extraction: it costs about as long as
+	// the destination timeout, so one failed read-back would make every later
+	// run spend its whole budget re-checking the old copy and never reach the
+	// new backup. The remote copy is still downloaded and hashed.
+	if s.batch != nil {
+		s.batch.markVerified(r)
+	}
 	remote, e := s.remoteReceipt(ctx, r)
 	if e != nil && !errors.Is(e, notFound) {
 		return result, e
