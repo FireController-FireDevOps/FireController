@@ -369,3 +369,11 @@ it.each(['-    ', '1.    '])('still cleans normal list-item provider markup afte
   expect(value.full).not.toContain('decoration');
   expect(value.rationale).not.toContain('decoration');
 });
+
+it('does not pair an unmatched ATX heading delimiter with a later paragraph', () => {
+  for (const quote of ['', '> ']) {
+    const value = reviewProviderText(quote + '## Section `heading\n' + quote + 'Paragraph <strong>outside</strong>` done.', 'Title');
+    expect(value.full).toContain('Paragraph **outside**` done.');
+    expect(value.full).not.toContain('<strong>');
+  }
+});

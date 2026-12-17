@@ -43,6 +43,8 @@ function protectCode(source: string) {
   const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+)(?=\S)/u;
   const codeIndent = /^(?: {4}| {0,3}\t)/u;
   const lists: number[] = [];
+  const heading = /^ {0,3}#{1,6}(?:[ \t]|$)/u;
+  const inlineBoundaries = new Set<number>();
   let boundary = true, previousDepth = 0;
   for (let i = 0; i < lines.length; i++) {
     const quoted = quoteLine(lines[i], lists.length ? previousDepth : Infinity);
@@ -100,8 +102,9 @@ function protectCode(source: string) {
         i = end;
         boundary = true;
       } else {
+        if (heading.test(body)) inlineBoundaries.add(blocks.length);
         blocks.push(lines[i]);
-        boundary = body.trim() === '';
+        boundary = body.trim() === '' || heading.test(body);
       }
       previousDepth = depth;
       continue;
@@ -124,7 +127,6 @@ function protectCode(source: string) {
     blocks.push(protect(lines.slice(i, end).join('\n'), true));
     i = end - 1;
   }
-  const blocked = blocks.join('\n');
   // Backtick spans can cross lines within one paragraph. Match equal-length
   // delimiters so a tag inside an inline example stays literal.
   const protectInline = (text: string) => {
@@ -162,17 +164,29 @@ function protectCode(source: string) {
   };
   // Neither a code block nor an empty line (including inside a quote)
   // permits an inline span to cross into the next paragraph.
-  const text = blocked
-    .split(new RegExp(`(${prefix}\\d+\uE001)`, 'gu'))
-    .map((part) =>
-      part.startsWith(prefix)
-        ? part
-        : part
-            .split(/(\n[ \t]*(?:>[ \t]*)*\n)/u)
-            .map((segment, index) => (index % 2 ? segment : protectInline(segment)))
-            .join(''),
-    )
-    .join('');
+  const protectInlineBlocks = (value: string) =>
+    value
+      .split(new RegExp(`(${prefix}\\d+\uE001)`, 'gu'))
+      .map((part) =>
+        part.startsWith(prefix)
+          ? part
+          : part
+              .split(/(\n[ \t]*(?:>[ \t]*)*\n)/u)
+              .map((segment, index) => (index % 2 ? segment : protectInline(segment)))
+              .join(''),
+      )
+      .join('');
+  // An ATX heading is its own inline block even without adjacent blank
+  // lines. Use the container-aware scan above, not independent raw lines.
+  const chunks: string[] = [];
+  let from = 0;
+  for (const i of inlineBoundaries) {
+    if (i > from) chunks.push(protectInlineBlocks(blocks.slice(from, i).join('\n')));
+    chunks.push(protectInline(blocks[i]));
+    from = i + 1;
+  }
+  if (from < blocks.length) chunks.push(protectInlineBlocks(blocks.slice(from).join('\n')));
+  const text = chunks.join('\n');
   // Outside code, an odd run of backslashes escapes the angle opener.
   // Shield it before disclosure, comment and provider decoration parsing.
   const literalText = text.replace(/\\+<?/gu, (run) =>

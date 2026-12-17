@@ -248,7 +248,15 @@ export function ReviewRoutedFindingDetails({
   return query.data.kind === 'native' ? (
     <NativeRoutedFindingContent value={query.data.value} />
   ) : (
-    <CarriedObligationContent value={query.data.value} />
+    <>
+      <p className="item-meta">This assignment reflects the last loaded snapshot.</p>
+      {refresh && (
+        <button type="button" disabled={refreshing} onClick={refresh}>
+          Refresh routed findings
+        </button>
+      )}
+      <CarriedObligationContent value={query.data.value} receiverSnapshot />
+    </>
   );
 }
 

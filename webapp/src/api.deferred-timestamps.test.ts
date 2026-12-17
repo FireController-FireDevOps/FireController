@@ -12,6 +12,8 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     '2026-11-01T01:00:00,1Z',
     '2026-11-01T1:00:00.123456789Z',
     '2026-11-01T1:00:00,123456789-01:00',
+    '2026-11-02T01:00:00+24:00',
+    '2026-10-31T1:00:00,1-24:00',
   ];
   const items = timestamps.map((decided_at, finding) => ({
     pull_number: 27, run_id: `review_run_${'a'.repeat(32)}`, source_run_id: 'run-one',
@@ -29,7 +31,7 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     await api.connect();
     vi.stubGlobal('fetch', vi.fn(async () => json(body)));
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(body);
-    for (const decided_at of ['2026-02-30T1:00:00,1Z', '2026-11-01T24:00:00,1Z', '2026-11-01T1:00:00,1']) {
+    for (const decided_at of ['2026-02-30T1:00:00,1Z', '2026-11-01T24:00:00,1Z', '2026-11-01T1:00:00,1', '2026-02-30T01:00:00+24:00', '2026-11-01T01:00:00+25:00']) {
       vi.stubGlobal('fetch', vi.fn(async () => json({ ...body, total: 1, items: [{ ...items[0], decided_at }] })));
       await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
     }
@@ -40,6 +42,8 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
 
 it('renders retained spellings as relative ages, including a numeric offset', () => {
   const now = Date.parse('2026-11-01T02:03:00.123Z');
+  expect(relativeAge('2026-11-02T01:00:00+24:00', now)).toBe('1h 3m ago');
+  expect(relativeAge('2026-10-31T1:00:00,1-24:00', now)).toBe('1h 3m ago');
   expect(relativeAge('2026-11-01T01:00:00,1Z', now)).toBe('1h 3m ago');
   expect(relativeAge('2026-11-01T1:00:00.123456789Z', now)).toBe('1h 3m ago');
   expect(relativeAge('2026-11-01T1:00:00,123456789-01:00', now)).toBe('3m ago');

@@ -1,4 +1,4 @@
-import { retainedTimestampForParse } from './retained-timestamp';
+import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
 import type { ReviewRoutedFindingsOptions, ReviewRoutedFindingsPage, ReviewRoutedFindingDetail } from './review-routed-findings';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { AdoptionObligationPage, AdoptionObligationDetail } from './review-obligations';
@@ -514,6 +514,10 @@ function validCalendarTimestamp(value: unknown): value is string {
   const calendar = new Date(0);
   calendar.setUTCFullYear(date[0], date[1] - 1, date[2]);
   return calendar.getUTCFullYear() === date[0] && calendar.getUTCMonth() === date[1] - 1 && calendar.getUTCDate() === date[2] && Number(value.slice(11, 13)) <= 23 && Number(value.slice(14, 16)) <= 59 && Number(value.slice(17, 19)) <= 59;
+}
+function validRetainedDecisionTimestamp(value: string): boolean {
+  const parsed = retainedTimestampForParse(value);
+  return validCalendarTimestamp(retainedWideOffset(parsed)?.local ?? parsed);
 }
 function assessmentTime(value: unknown): value is string {
   return validCalendarTimestamp(value) && (Date.parse(value) !== -62135596800000 || /\.\d*[1-9]\d*(?:Z|[+-])/u.test(value));
@@ -1186,7 +1190,7 @@ export class Api {
           pullNumber(item.pull_number) &&
           nonnegative(item.finding) &&
           typeof item.actor === 'string' &&
-          (item.decided_at === '' || (typeof item.decided_at === 'string' && validCalendarTimestamp(retainedTimestampForParse(item.decided_at)))) &&
+          (item.decided_at === '' || (typeof item.decided_at === 'string' && validRetainedDecisionTimestamp(item.decided_at))) &&
           (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
           (options.pullNumber === undefined || item.pull_number === options.pullNumber || item.target_pull_number === options.pullNumber),
       )

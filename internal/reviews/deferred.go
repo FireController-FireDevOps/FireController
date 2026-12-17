@@ -54,7 +54,7 @@ const deferredFindingsSQL = `WITH found AS (
  JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision AND v.pull_number=m.pull_number
  JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision AND f.pull_number=m.pull_number
  JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision
- WHERE c.project_id=?1 AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.disposition')='deferred'))
+ WHERE c.project_id=?1 AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.state')='active' AND json_extract(f.route_json,'$.disposition')='deferred'))
 SELECT * FROM found WHERE (?2=0 OR pull_number=?2 OR target=?2)`
 
 // Strip the fraction before converting to epoch seconds: SQLite's date

@@ -73,7 +73,13 @@ function Evidence({ items }: { items: string[] }) {
   );
 }
 
-export function CarriedObligationContent({ value }: { value: AdoptionObligationDetail }) {
+export function CarriedObligationContent({
+  value,
+  receiverSnapshot = false,
+}: {
+  value: AdoptionObligationDetail;
+  receiverSnapshot?: boolean;
+}) {
   return (
     <div className="review-history-findings">
       <p className="item-meta">
@@ -83,7 +89,7 @@ export function CarriedObligationContent({ value }: { value: AdoptionObligationD
       <EditorialMarkdown passiveLinks className="full-text">{value.original.summary}</EditorialMarkdown>
       {value.retarget && (
         <section aria-label="Routed work reassignment">
-          <h4>Current receiver</h4>
+          <h4>{receiverSnapshot ? 'Receiver in this snapshot' : 'Current receiver'}</h4>
           <p>{value.retarget.target_pull_number ? `PR #${value.retarget.target_pull_number}` : 'Unassigned'}</p>
           <EditorialMarkdown passiveLinks className="full-text">{value.retarget.reason}</EditorialMarkdown>
         </section>
