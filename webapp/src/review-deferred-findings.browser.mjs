@@ -64,6 +64,9 @@ test('only the outer details toggle closes deferred findings in a real DOM', asy
     await page.goto('http://127.0.0.1:' + port + '/deferred-findings-test');
     const panel = page.locator('details.review-deferred-findings');
     await panel.locator(':scope > summary').click();
+    const guidance = await panel.locator('.review-routed-empty').innerText();
+    assert.match(guidance, /native decision, change\s+it to accepted in its review workflow/);
+    assert.match(guidance, /imported decision, update its source observation/);
     const first = panel.locator('li').nth(0).locator('details');
     const second = panel.locator('li').nth(1).locator('details');
     await first.locator('summary').click();

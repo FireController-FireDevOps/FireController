@@ -399,3 +399,27 @@ it('ignores fence-like HTML comment lines while keeping comments inside real cod
   expect(value.full).toContain(code);
   expect(value.rationale).toBe('Public rationale.');
 });
+
+it.each([
+  ['> <!-- provider note\n> continuation\n\nPublic rationale.', 'Public rationale.'],
+  ['> > <!-- provider note\n> Outer quote explanation.\n\nPublic rationale.', '> Outer quote explanation.\n\nPublic rationale.'],
+  ['- <!-- provider note\n  continuation\n\nPublic rationale.', 'Public rationale.'],
+  ['- <!-- provider note\n- Keep neighboring item.', '- Keep neighboring item.'],
+  ['1. Outer item\n   - <!-- provider note\n     continuation\n\n   Outer explanation.', '1. Outer item\n\n   Outer explanation.'],
+])('ends unused block comment at its Markdown container boundary', (detail, expected) => {
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+});
+
+it('preserves unfinished top-level comments and recognizes closed inline comments', () => {
+  const unfinished = 'Public lead.\n\n<!-- unfinished comment\n<strong>Literal comment text</strong>';
+  expect(reviewProviderText(unfinished, 'Title')).toEqual({ full: unfinished, rationale: unfinished });
+  expect(reviewProviderText('Public <!-- note -->rationale.', 'Title')).toEqual({
+    full: 'Public rationale.', rationale: 'Public rationale.',
+  });
+});
+
+it('preserves ordinary incomplete provider markup before a complete unrelated element', () => {
+  const detail = 'Plain <summary wording\n\n<strong>Useful rationale.</strong>';
+  const expected = 'Plain <summary wording\n\n**Useful rationale.**';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+});

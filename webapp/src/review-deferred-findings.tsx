@@ -131,8 +131,9 @@ function DeferredList({ number }: { number?: number }) {
       {open && (
         <>
           <p className="review-routed-empty">
-            Valid findings decided as not worth fixing now. They never block a PR. Re-decide one as accepted to collect
-            it.
+            Valid findings decided as not worth fixing now. They never block a PR. To revisit a native decision, change
+            it to accepted in its review workflow. To revisit an imported decision, update its source observation
+            instead.
           </p>
           {notice}
           {query.error ? (
