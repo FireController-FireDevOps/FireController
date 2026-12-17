@@ -262,7 +262,9 @@ def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recover
     except Refuse as exc:
         # Preserve refusal as the outcome (especially nonempty output), while
         # retaining independently established, invocation-local reaping facts.
-        raise exc from KnownForegroundFailure(evidence)
+        reaped = KnownForegroundFailure(evidence)
+        reaped.__cause__ = exc.__cause__
+        raise exc from reaped
 
 
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
@@ -304,8 +306,9 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         import rehearsal_storage_contract as scoped_storage
         scoped_storage.validate_policy(storage_policy, runner_sha256)
         storage_context = scoped_storage.admit(storage_policy, runner_sha256, root)
-    lease_context = open_lease(lease_path, readonly=scope) if _consumer is None else nullcontext(_consumer)
-    with storage_context as storage, lease_context as lock:
+    with storage_context as storage, (
+        open_lease(lease_path, readonly=scope) if _consumer is None else nullcontext(_consumer)
+    ) as lock:
         validate_lease(lock)
         if scope and fcntl.fcntl(lock.fileno(), fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY:
             raise Refuse("scoped rehearsal requires read-only consumer lease")
@@ -424,8 +427,11 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 cancelled = True
 
             main_thread = threading.current_thread() is threading.main_thread()
-            previous = signal.signal(signal.SIGTERM, terminate) if main_thread else None
+            previous = {}
             try:
+                if main_thread:
+                    for signum in (signal.SIGTERM, signal.SIGINT):
+                        previous[signum] = signal.signal(signum, terminate)
                 if cancelled:
                     raise ForegroundCancelled("foreground rehearsal cancelled")
                 command = (scoped_launcher.foreground(work, lease_fd=lock.fileno()) if scope else
@@ -439,8 +445,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 if cancelled:
                     raise ForegroundCancelled("foreground rehearsal cancelled")
             finally:
-                if main_thread:
-                    signal.signal(signal.SIGTERM, previous)
+                for signum, handler in reversed(tuple(previous.items())):
+                    signal.signal(signum, handler)
             if cancelled:
                 raise ForegroundCancelled("foreground rehearsal cancelled")
             try:
@@ -521,11 +527,11 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         mode = "supervised" if supervised else "foreground"
         finished_at = time.time()
         if scope:
-            report_mount = scoped_storage.report_mount_identity(root, storage[0]) if report_supervisor_witness is not None else None
+            report_mount = scoped_storage.report_mount_identity(root, storage[0])
             def require_report_custody():
                 scoped_storage.require_pinned_root(root, storage[0])
-                if report_mount is not None and report_mount != scoped_storage.report_mount_identity(root):
-                    raise Refuse("scoped supervisor report mount changed")
+                if report_mount != scoped_storage.report_mount_identity(root):
+                    raise Refuse("scoped report mount changed")
                 require_current_lease(lease, lock_stat, mode)
             require_report_custody()
             _, wrapper_stat = checked_file(wrapper, storage_policy["launcher_sha256"], 32 * 1024**2)
@@ -536,12 +542,12 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 supervisor.checked_retained_scoped_supervisor_witness(work, Path(lease), lock_stat, report_supervisor_witness)
                 report_supervisor = {
                     "supervisor_witness": report_supervisor_witness,
-                    "mount_identity": report_mount,
                 }
             pending_report, pending_stat, pins = scoped_storage.prepare_report_handoff(
                 work, revision, identity, {
                     "mode": mode, "exit_code": code, "finished_at": finished_at,
                     "bounded_custody": _bounded_report_custody,
+                    "mount_identity": report_mount,
                     "data_identity": [data.lstat().st_dev, data.lstat().st_ino],
                     "output_sha256": output_sha,
                     "output_identity": [output_stat.st_dev, output_stat.st_ino],

@@ -1,4 +1,5 @@
 import os
+import errno
 import hashlib
 import json
 from pathlib import Path
@@ -89,6 +90,38 @@ class ReportTests(unittest.TestCase):
         self.assertFalse((self.root / "output").exists())
         self.assertTrue((self.root / "tmp").exists())
         self.assertFalse(self.target.exists())
+
+    def test_scoped_failure_publication_io_retains_reaped_and_io_causes(self):
+        (self.root / "tmp").mkdir()
+        self.staged.unlink()
+        launcher = self.root / "write-scope"
+        launcher.write_bytes(b"fixture scoped launcher")
+        sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
+        evidence = {"state": "failed_foreground_reaped", "exit_code": 42}
+        publish = op.new_json
+        for record in ("scoped-failure-intent.json", "failure.json"):
+            with self.subTest(record=record):
+                error = OSError(errno.ENOSPC, "fixture publication stopped")
+                def refuse(path, value):
+                    if path.name == record:
+                        raise error
+                    return publish(path, value)
+
+                with patch.object(op, "new_json", side_effect=refuse):
+                    with self.assertRaisesRegex(Refuse, "publication remains unresolved") as result:
+                        op.publish_reaped_scoped_failure(
+                            __import__("rehearsal_storage_contract"), self.root, sha, evidence, None,
+                        )
+                known = result.exception.__cause__
+                self.assertIsInstance(known, op.KnownForegroundFailure)
+                self.assertEqual(known.evidence, evidence)
+                self.assertIs(known.__cause__, error)
+                self.assertFalse((self.root / "failure.json").exists())
+                if record == "scoped-failure-intent.json":
+                    self.assertTrue(launcher.exists())
+                    self.assertFalse((self.root / record).exists())
+                else:
+                    self.assertTrue((self.root / "scoped-failure-intent.json").exists())
 
     def test_scoped_failure_records_evidence_before_cleanup_failure(self):
         (self.root / "tmp").mkdir()

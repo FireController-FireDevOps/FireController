@@ -17,6 +17,32 @@ from artifact_retention import Refuse
 
 
 class OperationTests(unittest.TestCase):
+    def test_enrollment_refuses_when_handoff_stream_unavailable(self):
+        args = ["artifact_operation", "--root", ".", "--lock-file", "fixture.lock",
+                "--manifest", "fixture.json", "--", "synthetic"]
+        with (patch.object(sys, "argv", args), patch.object(sys, "stdout", None),
+              patch.object(operation, "execute") as execute, self.assertRaisesRegex(Refuse, "writable stdout")):
+            operation.main()
+        execute.assert_not_called()
+
+    def test_enrollment_requires_distinct_existing_file_identities(self):
+        from types import SimpleNamespace
+
+        def info(number):
+            return SimpleNamespace(st_dev=1, st_ino=number, st_ctime_ns=0)
+        entries = [{"path": "one", "recovery_path": "safe-one"},
+                   {"path": "two", "recovery_path": "safe-two"}]
+        for inventory, reason in (
+            ({"one": 3, "two": 3}, "enrolled sources alias"),
+            ({"one": 3, "two": 4, "safe-two": 3}, "recovery copy aliases"),
+        ):
+            def observe(root, path):
+                if path not in inventory:
+                    raise FileNotFoundError(path)
+                return Path(path), info(inventory[path])
+            with patch.object(operation, "regular", observe), self.assertRaisesRegex(Refuse, reason):
+                operation.enrolled_source_identities(Path("."), entries, info(1), info(2))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

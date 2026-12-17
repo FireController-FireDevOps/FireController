@@ -64,7 +64,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 source_sha256=self.hash(self.source), runner_path=str(self.runner), runner_sha256=self.hash(self.runner),
                 source_revision=self.args['revision'])
             op.new_json(work / 'started.json', started)
-            result = {}
+            result = dict(mount_identity=report_mount_identity(self.root))
             if supervised:
                 command = supervisor.scoped_report_command(work, self.lease, self.lease.lstat())
                 unit = supervisor.unit_for(work)
@@ -75,7 +75,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 witness = supervisor.checked_scoped_report_supervisor_witness(
                     work, invocation, supervisor.scoped_report_command_sha256(command), ":1.42",
                     "/system.slice/" + unit, [42, 24], [42, 24], 0, launcher)
-                result = dict(supervisor_witness=witness, mount_identity=report_mount_identity(self.root))
+                result["supervisor_witness"] = witness
             if before_launcher:
                 wrapper = work / "write-scope"
                 wrapper.write_bytes(b"original synthetic launcher")
@@ -103,10 +103,10 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     bounded.main()
             self.assertTrue(staged.exists())
             self.assertFalse((work / 'terminal.json').exists())
+            with patch("rehearsal_storage_contract.report_mount_identity", return_value=result["mount_identity"] + 1):
+                with self.assertRaisesRegex(Refuse, "scoped report mount changed"):
+                    bounded.main()
             if supervised:
-                with patch("rehearsal_storage_contract.report_mount_identity", return_value=result["mount_identity"] + 1):
-                    with self.assertRaisesRegex(Refuse, "scoped supervisor report mount changed"):
-                        bounded.main()
                 with patch.object(supervisor, "scoped_report_command_sha256", return_value="0" * 64):
                     with self.assertRaisesRegex(Refuse, "original scoped supervisor report witness changed"):
                         bounded.main()
