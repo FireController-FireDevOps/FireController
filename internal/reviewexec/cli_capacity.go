@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // cliAdmissionMargin treats still-live runs admitted shortly before an
@@ -73,15 +75,15 @@ func (e *Engine) cliLimit() int64 {
 	return e.cliParallelLimit
 }
 
-// maxCLIWorkerSlots caps parallel CLI runs across all logins. CLI processes
-// share the controller container's memory limit (1536 MiB; one review peaked
-// at 215 MiB, the controller at 308 MiB), so four fit with headroom (Ben,
-// 11 Dec 2026).
-const maxCLIWorkerSlots = 4
+// maxCLIWorkerSlots bounds the supervisor's CLI workers. The live
+// settings.review.cli_slots value (default 4: CLI processes share the
+// controller's 1536 MiB memory limit, one review peaked at 215 MiB; Ben,
+// 11 Dec 2026) gates how many of them may start a run.
+const maxCLIWorkerSlots = 16
 
 // cliWorkerSlots is the parallel limit times the distinct CLI logins across
-// capabilities, capped at maxCLIWorkerSlots. Per-login limits and allowance
-// still gate each start.
+// capabilities, capped at maxCLIWorkerSlots. The instance slot setting,
+// per-login limits and allowance still gate each start.
 func (e *Engine) cliWorkerSlots() int64 {
 	type login struct{ provider, account string }
 	logins := map[login]bool{}
@@ -94,6 +96,20 @@ func (e *Engine) cliWorkerSlots() int64 {
 		}
 	}
 	return min(e.cliLimit()*int64(max(len(logins), 1)), maxCLIWorkerSlots)
+}
+
+// cliInstanceFull reports whether the instance already runs as many CLI
+// reviews as settings.review.cli_slots allows.
+func cliInstanceFull(ctx context.Context, q EvidenceQuery) (bool, error) {
+	slots := 4
+	if tx, ok := q.(*sql.Tx); ok {
+		slots, _ = opvars.IntSetting(ctx, tx, "", settingsmodel.CLISlots)
+	}
+	var live int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM review_execution_reservations WHERE action_class='cli' AND execution_ended_at=''`).Scan(&live); err != nil {
+		return false, err
+	}
+	return live >= slots, nil
 }
 
 // cliAccountFree returns how many more CLI runs the account may start. It is

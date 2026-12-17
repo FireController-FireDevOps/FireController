@@ -16,8 +16,10 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const (
@@ -121,9 +123,10 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 // Check runs every detector once, records the result and sends due pushes.
 func (m *Monitor) Check(ctx context.Context) error {
 	now := m.config.Now().UTC()
-	findings := []finding{m.offsite(now), m.disk(), m.memory()}
+	limits := readThresholds(ctx, m.store)
+	findings := []finding{m.offsite(now), m.disk(limits), m.memory(limits)}
 	if m.config.RestoreProofFile != "" {
-		findings = append(findings, m.restoreProof(now))
+		findings = append(findings, m.restoreProof(now, limits))
 	}
 	if m.config.DeployWaitFile != "" {
 		findings = append(findings, m.deployWait(now))
@@ -147,7 +150,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		stuck, err := stuckOperations(ctx, tx, now)
+		stuck, err := stuckOperations(ctx, tx, now, limits)
 		if err != nil {
 			return err
 		}
@@ -258,7 +261,7 @@ func (m *Monitor) offsite(now time.Time) finding {
 	return f
 }
 
-func (m *Monitor) restoreProof(now time.Time) finding {
+func (m *Monitor) restoreProof(now time.Time, limits thresholds) finding {
 	f := finding{kind: "restore_proof", ok: true, keep: map[string]bool{}}
 	proof, err := backuphealth.ReadRestoreProof(m.config.RestoreProofFile)
 	if err != nil || proof.InstanceID != m.store.InstanceID() {
@@ -269,8 +272,8 @@ func (m *Monitor) restoreProof(now time.Time) finding {
 		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "critical", detail: fmt.Sprintf("The last restore proof, %s, failed (%s). Last success %s.", ago(now, proof.LastAttemptAt), proof.Reason, ago(now, proof.LastSuccessAt))})
 		return f
 	}
-	if success := parse(proof.LastSuccessAt); success.IsZero() || now.Sub(success) > restoreProofMaxAge {
-		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: fmt.Sprintf("Restore proof is overdue: no success for more than 8 days (last success %s).", ago(now, proof.LastSuccessAt))})
+	if success := parse(proof.LastSuccessAt); success.IsZero() || now.Sub(success) > limits.restoreProofMaxAge {
+		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: fmt.Sprintf("Restore proof is overdue: no success for more than %d days (last success %s).", int(limits.restoreProofMaxAge/(24*time.Hour)), ago(now, proof.LastSuccessAt))})
 	}
 	return f
 }
@@ -339,7 +342,7 @@ func channelName(channel string) string {
 	return "Hosted"
 }
 
-func (m *Monitor) disk() finding {
+func (m *Monitor) disk(limits thresholds) finding {
 	f := finding{kind: "disk_low"}
 	free, total, err := diskSpace(m.config.DataDir)
 	if err != nil || total == 0 {
@@ -347,9 +350,9 @@ func (m *Monitor) disk() finding {
 	}
 	f.ok = true
 	percent := float64(free) * 100 / float64(total)
-	if percent < diskWarnPercent {
+	if percent < float64(limits.diskWarn) {
 		severity := "warning"
-		if percent < diskCriticalPercent {
+		if percent < float64(limits.diskCritical) {
 			severity = "critical"
 		}
 		f.problems = append(f.problems, observation{kind: "disk_low", severity: severity, detail: fmt.Sprintf("Data volume has %.1f%% free (%d MiB of %d MiB).", percent, free>>20, total>>20)})
@@ -357,7 +360,7 @@ func (m *Monitor) disk() finding {
 	return f
 }
 
-func (m *Monitor) memory() finding {
+func (m *Monitor) memory(limits thresholds) finding {
 	f := finding{kind: "memory_high", keep: map[string]bool{}}
 	used, limit, err := cgroupMemory(m.config.CgroupDir)
 	if err != nil || limit == 0 {
@@ -367,7 +370,7 @@ func (m *Monitor) memory() finding {
 	percent := float64(used) * 100 / float64(limit)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if percent <= memoryWarnPercent {
+	if percent <= float64(limits.memoryWarn) {
 		m.memoryHigh = 0
 		return f
 	}
@@ -434,11 +437,11 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 }
 
 // stuckOperations reads only the pending-state index and per-operation keys.
-func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
+func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds) (finding, error) {
 	f := finding{kind: "stuck_review_operation", ok: true}
 	// Select on the shorter Hosted active bound, then hold every other
 	// state to stuckAfter using its latest transition.
-	cutoff, long := now.Add(-hostedActiveStuckAfter), now.Add(-stuckAfter)
+	cutoff, long := now.Add(-limits.hostedStuck), now.Add(-limits.stuck)
 	rows, err := tx.QueryContext(ctx, `SELECT o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at,
  COALESCE((SELECT max(t.created_at) FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id),'') FROM review_operations o INDEXED BY review_operations_pending JOIN projects p ON p.id=o.project_id
  WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
@@ -746,4 +749,41 @@ func (m *Monitor) TestPush(ctx context.Context) error {
 		return core.Fail("health_push_failed", "The test push could not be delivered.", 502)
 	}
 	return nil
+}
+
+// thresholds are the operator's health settings for one check.
+type thresholds struct {
+	diskWarn, diskCritical, memoryWarn int
+	stuck, hostedStuck                 time.Duration
+	restoreProofMaxAge                 time.Duration
+}
+
+func defaultThresholds() thresholds {
+	return thresholds{diskWarnPercent, diskCriticalPercent, memoryWarnPercent, stuckAfter, hostedActiveStuckAfter, restoreProofMaxAge}
+}
+
+// readThresholds reads the instance health settings once per check. An
+// unreadable value keeps its built-in default.
+func readThresholds(ctx context.Context, store *core.Store) thresholds {
+	t := defaultThresholds()
+	if store == nil {
+		return t
+	}
+	_ = store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		read := func(key string, fallback int) int {
+			value, err := opvars.IntSetting(ctx, tx, "", key)
+			if err != nil {
+				return fallback
+			}
+			return value
+		}
+		t.diskWarn = read(settingsmodel.DiskWarnPercent, t.diskWarn)
+		t.diskCritical = read(settingsmodel.DiskCritPercent, t.diskCritical)
+		t.memoryWarn = read(settingsmodel.MemoryPercent, t.memoryWarn)
+		t.stuck = time.Duration(read(settingsmodel.StuckSeconds, int(t.stuck/time.Second))) * time.Second
+		t.hostedStuck = time.Duration(read(settingsmodel.HostedStuck, int(t.hostedStuck/time.Second))) * time.Second
+		t.restoreProofMaxAge = time.Duration(read(settingsmodel.RestoreProofDays, int(t.restoreProofMaxAge/(24*time.Hour)))) * 24 * time.Hour
+		return nil
+	})
+	return t
 }

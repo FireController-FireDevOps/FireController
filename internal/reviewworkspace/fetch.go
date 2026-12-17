@@ -15,6 +15,25 @@ import (
 )
 
 const fetchBudget = 60 * time.Second
+
+type fetchBudgetKey struct{}
+
+// WithFetchBudget sets the Git fetch budget for workspace work under ctx,
+// from the operator's settings.review.git_fetch_seconds.
+func WithFetchBudget(ctx context.Context, budget time.Duration) context.Context {
+	if budget <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, fetchBudgetKey{}, budget)
+}
+
+func fetchBudgetFor(ctx context.Context) time.Duration {
+	if budget, ok := ctx.Value(fetchBudgetKey{}).(time.Duration); ok {
+		return budget
+	}
+	return fetchBudget
+}
+
 const fetchOutputLimit = 64 << 10
 
 // Fetch provisions or refreshes this manager's private bare cache from one
@@ -31,7 +50,7 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 	if m.fetchGate == nil {
 		return errConfiguration
 	}
-	operationCtx, cancel := context.WithTimeout(ctx, fetchBudget)
+	operationCtx, cancel := context.WithTimeout(ctx, fetchBudgetFor(ctx))
 	defer cancel()
 	defer func() {
 		if result != nil && operationCtx.Err() != nil {

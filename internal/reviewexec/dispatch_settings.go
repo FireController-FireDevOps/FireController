@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
@@ -48,4 +50,18 @@ func (e *Engine) VerifyReviewDispatch(ctx context.Context, project, channel stri
 func dispatchHeld(err error) bool {
 	var refusal *core.Error
 	return errors.As(err, &refusal) && refusal.Code == DispatchHeldReason
+}
+
+// settingDuration reads an integer seconds setting for project in a short
+// read snapshot. An unreadable store falls back to the built-in default.
+func (e *Engine) settingDuration(ctx context.Context, project, key string) time.Duration {
+	desc, _ := settingsmodel.Lookup(key)
+	seconds, _ := strconv.Atoi(desc.Default)
+	if e != nil && e.store != nil {
+		_ = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			seconds, _ = opvars.IntSetting(ctx, tx, project, key)
+			return nil
+		})
+	}
+	return time.Duration(seconds) * time.Second
 }

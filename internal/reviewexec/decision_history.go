@@ -13,11 +13,23 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // This is bounded operational telemetry, never admission authority or review evidence.
 const decisionHistoryLimit = 256
 const decisionHistoryDays = 7
+
+// decisionRetentionDays reads settings.review retention for selection
+// decisions; an unreadable value keeps the built-in seven days.
+func decisionRetentionDays(ctx context.Context, tx *sql.Tx) int {
+	days, err := opvars.IntSetting(ctx, tx, "", settingsmodel.DecisionDays)
+	if err != nil || days < 1 {
+		return decisionHistoryDays
+	}
+	return days
+}
 
 // Each queued entry gets this long for the shared writer. Scheduler passes
 // never wait on it: they hand the entry to the background history writer.
@@ -198,7 +210,7 @@ func writeSelectionDecision(ctx context.Context, tx *sql.Tx, project, channel st
 	sum := sha256.Sum256(body)
 	fingerprint := hex.EncodeToString(sum[:])
 	at := now.UTC().Format(time.RFC3339Nano)
-	cutoff := now.Add(-decisionHistoryDays * 24 * time.Hour)
+	cutoff := now.Add(-time.Duration(decisionRetentionDays(ctx, tx)) * 24 * time.Hour)
 	if _, err = tx.ExecContext(ctx, `DELETE FROM review_selection_decision_history WHERE project_id=? AND channel=? AND `+decisionTimeKey+`<(?,?)`, project, channel, cutoff.Unix(), cutoff.Nanosecond()); err != nil {
 		return err
 	}
@@ -225,12 +237,13 @@ func (e *Engine) ReadSelectionDecisionHistory(ctx context.Context, scope core.Sc
 }
 
 func (e *Engine) readSelectionDecisionHistoryAt(ctx context.Context, scope core.Scope, channel string, before int64, limit int, now time.Time) (SelectionDecisionHistory, error) {
-	cutoff := now.Add(-decisionHistoryDays * 24 * time.Hour)
 	out := SelectionDecisionHistory{ProjectID: scope.ProjectID, Channel: channel, RetentionDays: decisionHistoryDays, MaximumEntries: decisionHistoryLimit, Items: []SelectionDecision{}}
 	if !validChannel(channel) || before < 0 || limit < 1 || limit > 100 {
 		return out, invalid()
 	}
 	err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+		out.RetentionDays = decisionRetentionDays(ctx, tx)
+		cutoff := now.Add(-time.Duration(out.RetentionDays) * 24 * time.Hour)
 		rows, err := tx.QueryContext(ctx, `SELECT sequence,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END,first_seen_at,last_seen_at,occurrences FROM review_selection_decision_history WHERE project_id=? AND channel=? AND (?=0 OR sequence<?) AND `+decisionTimeKey+`>=(?,?) ORDER BY sequence DESC LIMIT ?`, scope.ProjectID, channel, before, before, cutoff.Unix(), cutoff.Nanosecond(), limit+1)
 		if err != nil {
 			return err

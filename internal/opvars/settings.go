@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"math"
 	"net/http"
+	"strconv"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -159,4 +161,46 @@ func setSettingHandler(store *core.Store) http.HandlerFunc {
 		})
 		respond(w, json.RawMessage(result), err)
 	}
+}
+
+// IntSetting resolves an integer setting in the caller's snapshot. When the
+// stored value cannot be read it returns the built-in default with the error,
+// so timing settings keep working while the fault is reported.
+func IntSetting(ctx context.Context, tx *sql.Tx, project, key string) (int, error) {
+	desc, ok := settingsmodel.Lookup(key)
+	if !ok || desc.Type != "integer" {
+		return 0, core.Fail("unknown_setting", "No integer setting is registered for this key.", 400)
+	}
+	fallback, _ := strconv.Atoi(desc.Default)
+	detail, err := ReadSetting(ctx, tx, project, key)
+	if err != nil {
+		return fallback, err
+	}
+	value, err := strconv.Atoi(detail.Value)
+	if err != nil {
+		return fallback, err
+	}
+	return value, nil
+}
+
+// Held reports whether an on/hold setting is held. An unreadable or colliding
+// value counts as held, so a broken store never releases provider writes.
+func Held(ctx context.Context, tx *sql.Tx, project, key string) bool {
+	detail, err := ReadSetting(ctx, tx, project, key)
+	return err != nil || detail.Value == settingsmodel.Hold
+}
+
+// ReadInt resolves an integer setting in its own read snapshot, for loops that
+// hold no transaction. Errors are logged and the default is used.
+func ReadInt(ctx context.Context, store *core.Store, project, key string) int {
+	var value int
+	err := store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		value, err = IntSetting(ctx, tx, project, key)
+		return err
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "setting unavailable; using default", "key", key, "reason", err.Error())
+	}
+	return value
 }

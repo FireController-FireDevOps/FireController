@@ -466,6 +466,7 @@ func (e *Engine) chooseRunOnce(ctx context.Context, r Run, repo int64, c Configu
 func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration, reader TargetReader, budget selectionBudget) (result runChoice, resultErr error) {
 	trace := &decisionTrace{}
 	ctx = context.WithValue(ctx, decisionTraceKey{}, trace)
+	ctx = e.WithBaseRepair(ctx, r.ProjectID)
 	defer func() { result.decisions = trace.candidates }()
 	if len(c.Queue) == 0 {
 		return runChoice{state: "empty", reason: "queue_complete"}, nil

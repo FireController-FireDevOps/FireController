@@ -22,6 +22,22 @@ type WakeInboxDigest struct {
 	Oldest        *WakeDigestEntry  `json:"oldest,omitempty"`
 	Repeated      []WakeDigestEntry `json:"repeated,omitempty"`
 	Contact       string            `json:"contact,omitempty"`
+	// The project's reminder cadence; zero means the built-in default.
+	ReminderFirstSeconds int `json:"reminder_first_seconds,omitempty"`
+	ReminderEverySeconds int `json:"reminder_every_seconds,omitempty"`
+}
+
+// ReminderCadence returns the digest's reminder cadence, or the built-in
+// default for a field the server did not send.
+func (d WakeInboxDigest) ReminderCadence() (first, every time.Duration) {
+	first, every = time.Hour, 4*time.Hour
+	if d.ReminderFirstSeconds > 0 {
+		first = time.Duration(d.ReminderFirstSeconds) * time.Second
+	}
+	if d.ReminderEverySeconds > 0 {
+		every = time.Duration(d.ReminderEverySeconds) * time.Second
+	}
+	return first, every
 }
 
 func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) (WakeInboxDigest, error) {
@@ -33,7 +49,7 @@ func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) 
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("inbox", worker, "wake-digest"), nil, true, "", nil, http.StatusOK, false, &digest, 16<<10, decodeResponse); err != nil {
 		return WakeInboxDigest{}, err
 	}
-	if digest.Pending < 0 || digest.OverHour < 0 || digest.OverHour > digest.Pending || digest.OpenQuestions < 0 || digest.OpenQuestions > digest.Pending || len(digest.Repeated) > 3 ||
+	if digest.ReminderFirstSeconds < 0 || digest.ReminderEverySeconds < 0 || digest.Pending < 0 || digest.OverHour < 0 || digest.OverHour > digest.Pending || digest.OpenQuestions < 0 || digest.OpenQuestions > digest.Pending || len(digest.Repeated) > 3 ||
 		(digest.Pending == 0) != (digest.Oldest == nil) || digest.Pending == 0 && (len(digest.Repeated) > 0 || digest.Contact != "") ||
 		digest.Contact != "" && (!cleanText(digest.Contact, 4096) || strings.ContainsAny(digest.Contact, "\r\n")) ||
 		digest.Oldest != nil && (!validWakeDigestEntry(*digest.Oldest) || digest.Oldest.Notices == 1) {
@@ -62,6 +78,9 @@ type HostWakeBacklogItem struct {
 	Target          string `json:"target"`
 	ClaimGeneration int64  `json:"claim_generation"`
 	OldestAt        string `json:"oldest_at"`
+	// The project's reminder cadence; zero means the built-in default.
+	ReminderFirstSeconds int `json:"reminder_first_seconds,omitempty"`
+	ReminderEverySeconds int `json:"reminder_every_seconds,omitempty"`
 }
 
 type HostWakeBacklogPage struct {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 var errAutomaticParentCycle = errors.New("automatic scheduling retained parent cycle")
@@ -600,10 +601,10 @@ func (e *Engine) generateAutomaticHosted(ctx context.Context, readers map[string
 	return false, nil
 }
 
-// automaticPlanningInterval spaces automatic planning passes. Each pass digests
-// every queued PR in both channels, so it dominates idle CPU; 15 seconds keeps
-// that cost low while new automatic work still starts promptly.
-const automaticPlanningInterval = 15 * time.Second
+// Automatic planning passes are spaced by settings.review.plan_rescan_seconds
+// (default 15). Each pass digests every queued PR in both channels, so it
+// dominates idle CPU; 15 seconds keeps that cost low while new automatic work
+// still starts promptly.
 
 // hostedLaneStaleAfter is how long an unchanged active Hosted run keeps the
 // whole Hosted lane busy before it holds only its own PR.
@@ -651,7 +652,7 @@ func (e *Engine) coordinateAutomaticHosted(ctx context.Context, readers map[stri
 	if now.Before(e.automaticNext) {
 		return false, nil
 	}
-	e.automaticNext = now.Add(automaticPlanningInterval)
+	e.automaticNext = now.Add(e.settingDuration(ctx, "", settingsmodel.PlanRescan))
 	ctx = context.WithValue(ctx, schedulingBasisCacheKey{}, &e.schedulingBasis)
 	worked, hostedErr := e.generateAutomaticHosted(ctx, readers)
 	if ctx.Err() != nil {

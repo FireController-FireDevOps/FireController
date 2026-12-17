@@ -2,6 +2,7 @@ package reviewexec
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"slices"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // TargetReader is the read-only provider boundary required to select an exact
@@ -81,12 +84,36 @@ func ReadParentMismatchRefresh(ctx context.Context, reader TargetReader, old Sou
 	return old, true, nil
 }
 
+type baseRepairKey struct{}
+
+// WithBaseRepair applies the project's base repair setting to source reads
+// made with the returned context. A held or unreadable setting stops the
+// GitHub write; the PR then stays held for its owner as before.
+func (e *Engine) WithBaseRepair(ctx context.Context, project string) context.Context {
+	if e == nil || e.store == nil {
+		return ctx
+	}
+	held := true
+	if err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		held = opvars.Held(ctx, tx, project, settingsmodel.BaseRepair)
+		return nil
+	}); err != nil {
+		held = true
+	}
+	return context.WithValue(ctx, baseRepairKey{}, held)
+}
+
+func baseRepairHeld(ctx context.Context) bool {
+	held, _ := ctx.Value(baseRepairKey{}).(bool)
+	return held
+}
+
 // resyncStalePullBase reapplies the child's own base branch when its head
 // already contains the parent's head, so only GitHub's recorded base commit
 // is stale. A failed or unproven repair leaves the original hold in place.
 func resyncStalePullBase(ctx context.Context, reader TargetReader, repository string, child, parent reviewprovider.Pull) (reviewprovider.Pull, bool, error) {
 	resyncer, ok := reader.(PullBaseResyncer)
-	if !ok {
+	if !ok || baseRepairHeld(ctx) {
 		return child, false, nil
 	}
 	contains, err := resyncer.ContainsCommit(ctx, repository, parent.HeadSHA, child.HeadSHA)

@@ -38,7 +38,7 @@ func AgedFinishedAttempts(ctx context.Context, db *sql.DB, ids []string, now tim
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, agedFinishedAttempts+` ORDER BY a.id`, string(list), now.Add(-HostedCaptureRetention).UTC().Format(time.RFC3339Nano))
+	rows, err := db.QueryContext(ctx, agedFinishedAttempts+` ORDER BY a.id`, string(list), now.Add(-captureRetentionDB(ctx, db)).UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -68,11 +68,11 @@ func ReleaseCLICaptures(ctx context.Context, store *core.Store, ids []string, no
 	if err != nil {
 		return nil, err
 	}
-	cutoff := now.Add(-HostedCaptureRetention).UTC().Format(time.RFC3339Nano)
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	var released []string
 	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		released = released[:0]
+		cutoff := now.Add(-captureRetention(ctx, tx)).UTC().Format(time.RFC3339Nano)
 		rows, err := tx.QueryContext(ctx, agedFinishedAttempts+` AND `+cliCapturePrunable+` ORDER BY a.id`, string(list), cutoff)
 		if err != nil {
 			return err

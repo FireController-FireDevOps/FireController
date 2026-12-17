@@ -10,12 +10,44 @@ const hostedDispatch = 'settings.review.hosted_dispatch';
 const cliDispatch = 'settings.review.cli_dispatch';
 const labels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
+  'settings.review.summary_posts': 'Review summary posts',
+  'settings.review.base_repair': 'Stale PR base repair',
+  'settings.review.poll_open_seconds': 'Open PR poll interval',
+  'settings.review.poll_ci_seconds': 'CI poll interval',
+  'settings.review.plan_rescan_seconds': 'Review planning interval',
+  'settings.review.cli_prepare_seconds': 'CLI preparation budget',
+  'settings.review.hosted_prepare_seconds': 'Hosted preparation budget',
+  'settings.review.dispatch_seconds': 'Review dispatch budget',
+  'settings.review.git_fetch_seconds': 'Git fetch budget',
+  'settings.review.cli_slots': 'CLI review slots',
+  'settings.retention.capture_days': 'Review capture retention',
+  'settings.retention.decision_days': 'Selection decision retention',
+  'settings.health.disk_warn_percent': 'Disk warning',
+  'settings.health.disk_critical_percent': 'Disk critical',
+  'settings.health.memory_warn_percent': 'Memory warning',
+  'settings.health.stuck_work_seconds': 'Stuck review work',
+  'settings.health.hosted_stuck_seconds': 'Stuck Hosted review',
+  'settings.health.restore_proof_max_age_days': 'Restore proof age',
+  'settings.inbox.reminder_first_seconds': 'First reminder',
+  'settings.inbox.reminder_second_seconds': 'Later reminders',
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
   'settings.contact.feed': 'Contact feed',
   [hostedDispatch]: 'Hosted dispatch',
   [cliDispatch]: 'CLI dispatch',
 };
+
+const groups: [string, string][] = [
+  ['settings.review.', 'Reviews'],
+  ['settings.retention.', 'Retention'],
+  ['settings.health.', 'Health'],
+  ['settings.inbox.', 'Reminders'],
+  ['settings.', 'Jobs, workers and contact'],
+];
+
+function groupOf(key: string) {
+  return groups.find(([prefix]) => key.startsWith(prefix))?.[1] ?? 'Other';
+}
 
 function useReviewSetting(name: string) {
   const { session, key } = useWorkspace();
@@ -70,9 +102,19 @@ export function ReviewOperatorSettings() {
         </p>
       )}
       <ReadState error={catalog.error} loading={catalog.isPending} empty={catalog.data?.length === 0}>
-        {catalog.data?.map((descriptor) => (
-          <SettingRow key={descriptor.key} descriptor={descriptor} />
-        ))}
+        {groups.map(([, group]) => {
+          const rows = catalog.data?.filter((descriptor) => groupOf(descriptor.key) === group) ?? [];
+          return (
+            rows.length > 0 && (
+              <section key={group} aria-label={group}>
+                <h4>{group}</h4>
+                {rows.map((descriptor) => (
+                  <SettingRow key={descriptor.key} descriptor={descriptor} />
+                ))}
+              </section>
+            )
+          );
+        })}
       </ReadState>
     </section>
   );
@@ -83,7 +125,7 @@ function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   const title = labels[descriptor.key] ?? descriptor.key;
   return (
     <section className="browser-action-form operator-setting" aria-label={title}>
-      <h4>{title}</h4>
+      <h5>{title}</h5>
       <p className="field-note">{descriptor.description}</p>
       {collision(query.error) ? (
         <p className="notice" role="alert">
@@ -142,7 +184,7 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
         Effective{' '}
         <strong>
           {detail.value}
-          {detail.descriptor.type === 'integer' && ' seconds'}
+          {detail.descriptor.unit && (detail.descriptor.unit === 'percent' ? '%' : ` ${detail.descriptor.unit}`)}
         </strong>{' '}
         ({detail.scope}).
         {detail.scope !== 'default' && ` Default ${detail.descriptor.default}.`}
@@ -151,7 +193,9 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
       <p className="field-note">
         {detail.descriptor.scopes.includes('instance') &&
           `Instance ${detail.instance.value ?? 'inherited'} · revision ${detail.instance.revision}. `}
-        Project {detail.project.value ?? 'inherited'} · revision {detail.project.revision}.
+        {detail.descriptor.scopes.includes('project')
+          ? `Project ${detail.project.value ?? 'inherited'} · revision ${detail.project.revision}.`
+          : `Instance-wide: an instance administrator changes it with fc settings set ${detail.descriptor.key}.`}
       </p>
       {canEdit && (
         <div className="recipient-actions">
@@ -159,10 +203,10 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
             Project value
             {detail.descriptor.type === 'integer' ? (
               <input
-                aria-label={`${title} project value in seconds`}
+                aria-label={`${title} project value in ${detail.descriptor.unit ?? 'units'}`}
                 type="number"
-                min={1}
-                max={detail.descriptor.max_seconds}
+                min={detail.descriptor.minimum}
+                max={detail.descriptor.maximum}
                 value={proposed.value}
                 disabled={action.locked}
                 onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}

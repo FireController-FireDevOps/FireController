@@ -83,6 +83,9 @@ func (e *Engine) availableCLIAccount(ctx context.Context, q EvidenceQuery, capab
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	if full, err := cliInstanceFull(ctx, q); err != nil || full {
+		return "", time.Time{}, err
+	}
 	var retryAt time.Time
 	for _, login := range logins {
 		due, err := cliAccountRetryDeadline(ctx, q, login, now)

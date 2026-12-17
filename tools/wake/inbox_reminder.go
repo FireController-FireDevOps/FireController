@@ -16,10 +16,11 @@ const inboxReminderCheck = time.Minute
 
 func inboxReminderKey(workerKey string) string { return "inbox-reminder/" + workerKey }
 
-func (n *notifier) scheduleReminder(oldest time.Time) {
+func (n *notifier) scheduleReminder(oldest time.Time, firstSeconds, everySeconds int) {
+	first, every := (client.WakeInboxDigest{ReminderFirstSeconds: firstSeconds, ReminderEverySeconds: everySeconds}).ReminderCadence()
 	n.mu.Lock()
 	now := n.now()
-	if n.pending.reminder || n.inFlight || !inbox.WakeReminderDue(now, oldest, n.lastReminder) {
+	if n.pending.reminder || n.inFlight || !inbox.WakeReminderDue(now, oldest, n.lastReminder, first, every) {
 		n.mu.Unlock()
 		return
 	}
@@ -68,7 +69,7 @@ func (n *notifier) watchInbox(ctx context.Context) {
 			digest, err := n.readInbox(ctx)
 			if err == nil && digest.Oldest != nil {
 				oldest, _ := time.Parse(time.RFC3339Nano, digest.Oldest.CreatedAt)
-				n.scheduleReminder(oldest)
+				n.scheduleReminder(oldest, digest.ReminderFirstSeconds, digest.ReminderEverySeconds)
 			}
 		}
 	}
@@ -88,7 +89,8 @@ func (n *notifier) prepareWake(ctx context.Context, batch wakeBatch) (string, bo
 	var reminder bool
 	if digest.Oldest != nil {
 		oldest, _ := time.Parse(time.RFC3339Nano, digest.Oldest.CreatedAt)
-		reminder = inbox.WakeReminderDue(now, oldest, n.lastReminder)
+		first, every := digest.ReminderCadence()
+		reminder = inbox.WakeReminderDue(now, oldest, n.lastReminder, first, every)
 	}
 	if batch.jobs == 0 && (digest.Pending == 0 || batch.messages == 0 && !reminder) {
 		return "", false, nil

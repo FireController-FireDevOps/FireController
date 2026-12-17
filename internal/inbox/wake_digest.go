@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"slices"
@@ -42,6 +43,10 @@ type WakeDigest struct {
 	Oldest        *WakeDigestEntry  `json:"oldest,omitempty"`
 	Repeated      []WakeDigestEntry `json:"repeated,omitempty"`
 	Contact       string            `json:"contact,omitempty"`
+	// The project's reminder cadence, so host helpers remind on the same
+	// schedule as the server.
+	ReminderFirstSeconds int `json:"reminder_first_seconds,omitempty"`
+	ReminderEverySeconds int `json:"reminder_every_seconds,omitempty"`
 }
 
 // SummaryLine is the first digest line shown by the wake helper and inbox list.
@@ -248,6 +253,14 @@ func ReadWakeDigest(ctx context.Context, q queryer, project, worker string, now 
 	})
 	digest.Repeated = digest.Repeated[:min(wakeDigestRepeatLimit, len(digest.Repeated))]
 	digest.Contact = contact.line()
+	first, every := WakeFirstReminder, WakeReminderEvery
+	switch source := q.(type) {
+	case *sql.Tx:
+		first, every = ReminderCadence(ctx, source, project)
+	case *sql.DB:
+		first, every = ReminderCadenceDB(ctx, source, project)
+	}
+	digest.ReminderFirstSeconds, digest.ReminderEverySeconds = int(first/time.Second), int(every/time.Second)
 	return digest, nil
 }
 

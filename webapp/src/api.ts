@@ -234,7 +234,9 @@ export function withBrowserCookieLock<T>(
 export type SettingScope = 'instance' | 'project';
 export type SettingDescriptor = {
   type?: 'enum' | 'integer';
-  max_seconds?: number;
+  minimum?: number;
+  maximum?: number;
+  unit?: string;
   key: string;
   description: string;
   default: string;
@@ -480,23 +482,28 @@ function validSettingDescriptor(value: unknown): value is SettingDescriptor {
     value.values.every((option) => boundedText(option, 240)) &&
     (value.type === 'integer'
       ? value.values.length === 0 &&
-        typeof value.max_seconds === 'number' &&
-        Number.isSafeInteger(value.max_seconds) &&
-        value.max_seconds > 0 &&
-        validSettingSeconds(value.default, value.max_seconds)
+        typeof value.minimum === 'number' &&
+        typeof value.maximum === 'number' &&
+        Number.isSafeInteger(value.minimum) &&
+        Number.isSafeInteger(value.maximum) &&
+        value.minimum >= 0 &&
+        value.minimum <= value.maximum &&
+        typeof value.unit === 'string' &&
+        boundedText(value.unit, 32) &&
+        validSettingInteger(value.default, value.minimum, value.maximum)
       : (value.type === undefined || value.type === 'enum') && value.values.includes(value.default)) &&
     Array.isArray(value.scopes) &&
     value.scopes.every((scope) => scope === 'instance' || scope === 'project')
   );
 }
 
-function validSettingSeconds(value: string, maximum: number) {
-  return /^[1-9][0-9]*$/.test(value) && Number(value) <= maximum;
+function validSettingInteger(value: string, minimum: number, maximum: number) {
+  return /^(0|[1-9][0-9]*)$/.test(value) && Number(value) >= minimum && Number(value) <= maximum;
 }
 
 export function validSettingValue(descriptor: SettingDescriptor, value: string) {
   return descriptor.type === 'integer'
-    ? validSettingSeconds(value, descriptor.max_seconds ?? 0)
+    ? validSettingInteger(value, descriptor.minimum ?? 0, descriptor.maximum ?? -1)
     : descriptor.values.includes(value);
 }
 

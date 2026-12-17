@@ -64,15 +64,16 @@ func lifecycleStoredStateCode(err error, project string, number int64) string {
 
 func (s *lifecycleSchedule) holdStoredState(project string, number int64, lane lifecycleLane, wake lifecycleComparison, err error) {
 	now := s.options.Now()
+	open, _ := s.pollIntervals(project, now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := lifecycleKey{project, number}
 	due := s.due[key]
 	code := lifecycleStoredStateCode(err, project, number)
 	if lane == lifecycleMetadata {
-		due.checkedAt, due.lastErrorCode, due.next = now, code, now.Add(s.options.OpenInterval)
+		due.checkedAt, due.lastErrorCode, due.next = now, code, now.Add(open)
 	} else {
-		due.enrichmentNext, due.enrichmentError = now.Add(s.options.OpenInterval), code
+		due.enrichmentNext, due.enrichmentError = now.Add(open), code
 		// Consume only the comparison that selected this failed claim. A later
 		// metadata update must still wake enrichment independently of the hold.
 		due.enrichmentHead, due.enrichmentBaseSHA, due.enrichmentBaseRef = wake.head, wake.baseSHA, wake.baseRef

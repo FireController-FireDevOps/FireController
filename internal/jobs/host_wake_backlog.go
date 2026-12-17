@@ -16,7 +16,9 @@ const hostWakeBacklogWorkers = 100
 
 type hostWakeBacklogItem struct {
 	hostWakeClaim
-	OldestAt time.Time `json:"oldest_at"`
+	OldestAt             time.Time `json:"oldest_at"`
+	ReminderFirstSeconds int       `json:"reminder_first_seconds"`
+	ReminderEverySeconds int       `json:"reminder_every_seconds"`
 }
 
 type hostWakeBacklogPage struct {
@@ -61,6 +63,7 @@ func getHostWakeBacklog(store *core.Store) http.HandlerFunc {
 			if err := rows.Err(); err != nil {
 				return err
 			}
+			firstReminder, reminderEvery := inbox.ReminderCadence(ctx, tx, scope.ProjectID)
 			for _, claim := range claims {
 				raw, err := inbox.OldestWakeMessage(ctx, tx, scope.ProjectID, claim.WorkerID)
 				if err != nil {
@@ -73,8 +76,8 @@ func getHostWakeBacklog(store *core.Store) http.HandlerFunc {
 				if err != nil {
 					return core.Fail("storage_unavailable", "Stored inbox timestamp is unavailable.", 500)
 				}
-				if now.Sub(oldest) >= inbox.WakeFirstReminder {
-					page.Items = append(page.Items, hostWakeBacklogItem{hostWakeClaim: claim, OldestAt: oldest})
+				if now.Sub(oldest) >= firstReminder {
+					page.Items = append(page.Items, hostWakeBacklogItem{hostWakeClaim: claim, OldestAt: oldest, ReminderFirstSeconds: int(firstReminder / time.Second), ReminderEverySeconds: int(reminderEvery / time.Second)})
 				}
 			}
 			if len(claims) == hostWakeBacklogWorkers {

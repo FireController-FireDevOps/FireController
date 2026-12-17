@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // HostedCaptureReleaseDomain names the schema that records Hosted capture
@@ -28,6 +30,25 @@ type ReleasedHostedCapture struct {
 // findings, adjudication and observation metadata stay in the database, but
 // late recovery from the raw provider bytes is no longer possible.
 const HostedCaptureRetention = 30 * 24 * time.Hour
+
+// captureRetention reads settings.retention.capture_days in tx; an
+// unreadable value keeps HostedCaptureRetention.
+func captureRetention(ctx context.Context, tx *sql.Tx) time.Duration {
+	days, err := opvars.IntSetting(ctx, tx, "", settingsmodel.CaptureDays)
+	if err != nil || days < 1 {
+		return HostedCaptureRetention
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+func captureRetentionDB(ctx context.Context, db *sql.DB) time.Duration {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return HostedCaptureRetention
+	}
+	defer tx.Rollback()
+	return captureRetention(ctx, tx)
+}
 
 // HostedTerminalAttemptStates lists attempt states with no further transition.
 const hostedTerminalAttemptStates = `('completed','failed','held','cancelled','rate_limited')`
@@ -79,10 +100,10 @@ func ReleaseHostedCaptures(ctx context.Context, store *core.Store, now time.Time
 		return nil, core.Fail("validation_failed", "Use a positive release batch.", 400)
 	}
 	cutoff := now.Add(-HostedCaptureReleaseGrace).UTC().Format(time.RFC3339Nano)
-	aged := now.Add(-HostedCaptureRetention).UTC().Format(time.RFC3339Nano)
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		released = released[:0]
+		aged := now.Add(-captureRetention(ctx, tx)).UTC().Format(time.RFC3339Nano)
 		rows, err := tx.QueryContext(ctx, releasableHostedCaptures, cutoff, aged, limit)
 		if err != nil {
 			return err

@@ -23,7 +23,7 @@ On a `message.sent` or `job.ready` event it waits for the burst to settle (`sett
   "quiet_hours": {"start": "23:30", "end": "07:00"},
   "routine_tokens": {"trig_...": "/home/me/.config/firecontroller/wake/coordinator.token"},
   "routine_runs": ["trig_..."],
-  "skip": ["firemud-dot"],
+  "skip": ["my-paused-profile"],
   "host_wake_profiles": ["my-existing-project-manager"]
 }
 ```

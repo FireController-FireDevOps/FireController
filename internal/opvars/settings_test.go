@@ -1,6 +1,7 @@
 package opvars_test
 
 import (
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,10 +138,10 @@ func TestDispatchSettingsCatalogResetAndHistory(t *testing.T) {
 	expect(t, catalog, 200)
 	var listed settingsmodel.Catalog
 	decode(t, catalog, &listed)
-	if len(listed.Settings) != 6 {
+	if len(listed.Settings) != len(settingsmodel.Settings()) || len(listed.Settings) != 26 {
 		t.Fatal(listed)
 	}
-	for _, key := range []string{settingsmodel.HostedDispatch, settingsmodel.CLIDispatch} {
+	for _, key := range []string{settingsmodel.HostedDispatch, settingsmodel.CLIDispatch, settingsmodel.SummaryPosts, settingsmodel.BaseRepair} {
 		t.Run(key, func(t *testing.T) {
 			path := root + "/" + key
 			write := func(token, scope string, value any, revision int) *httptest.ResponseRecorder {
@@ -191,5 +192,36 @@ func TestDispatchSettingsCatalogResetAndHistory(t *testing.T) {
 				t.Fatal(second)
 			}
 		})
+	}
+}
+
+func TestIntegerSettingsKeepTheirBoundsAndScopes(t *testing.T) {
+	f := setup(t)
+	path := func(key string) string { return "/api/v1/projects/" + f.project + "/settings/" + key }
+	set := func(key, token, scope, value string, status int) {
+		t.Helper()
+		expect(t, f.call(http.MethodPut, path(key), token, map[string]any{"scope": scope, "value": value, "expected_revision": 0}), status)
+	}
+	// Instance-only settings refuse a project value; bounds apply to both scopes.
+	for _, invalid := range []string{"0", "17", "04", "four"} {
+		set(settingsmodel.CLISlots, f.admin, "instance", invalid, 400)
+	}
+	set(settingsmodel.CLISlots, f.manager, "project", "2", 400)
+	set(settingsmodel.CLISlots, f.admin, "instance", "2", 200)
+	set(settingsmodel.PollOpenSeconds, f.manager, "project", "9", 400)
+	set(settingsmodel.PollOpenSeconds, f.manager, "project", "120", 200)
+	var tx *sql.Tx
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for key, want := range map[string]int{settingsmodel.CLISlots: 2, settingsmodel.PollOpenSeconds: 120, settingsmodel.CaptureDays: 30} {
+		if got, err := opvars.IntSetting(t.Context(), tx, f.project, key); err != nil || got != want {
+			t.Fatal(key, got, err)
+		}
+	}
+	if got, err := opvars.IntSetting(t.Context(), tx, "", settingsmodel.CLISlots); err != nil || got != 2 {
+		t.Fatal("instance read", got, err)
 	}
 }

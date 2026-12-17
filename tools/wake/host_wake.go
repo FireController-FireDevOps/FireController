@@ -394,13 +394,14 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 				oldest, _ := time.Parse(time.RFC3339Nano, item.OldestAt)
 				if _, exists := pending[key]; !exists {
 					last, _ := time.Parse(time.RFC3339Nano, cursors.get(inboxReminderKey(key)))
-					if !inbox.WakeReminderDue(now, oldest, last) {
+					first, every := (client.WakeInboxDigest{ReminderFirstSeconds: item.ReminderFirstSeconds, ReminderEverySeconds: item.ReminderEverySeconds}).ReminderCadence()
+					if !inbox.WakeReminderDue(now, oldest, last, first, every) {
 						return nil
 					}
 				}
 				n, err := findNotifier(client.HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration})
 				if n != nil {
-					n.scheduleReminder(oldest)
+					n.scheduleReminder(oldest, item.ReminderFirstSeconds, item.ReminderEverySeconds)
 				}
 				return err
 			})

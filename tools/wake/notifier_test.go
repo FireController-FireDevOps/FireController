@@ -373,7 +373,7 @@ func TestInboxReminderCoalescesAndStopsOnAcknowledgment(t *testing.T) {
 	}
 	n := restart()
 	now = created.Add(time.Hour - time.Second)
-	n.scheduleReminder(created)
+	n.scheduleReminder(created, 0, 0)
 	if n.outstanding() {
 		t.Fatal("reminder queued before one hour")
 	}
@@ -382,8 +382,8 @@ func TestInboxReminderCoalescesAndStopsOnAcknowledgment(t *testing.T) {
 		t.Fatalf("initial arrival: wait=%v sends=%d", wait, sends)
 	}
 	now = created.Add(time.Hour)
-	n.scheduleReminder(created)
-	n.scheduleReminder(created)
+	n.scheduleReminder(created, 0, 0)
+	n.scheduleReminder(created, 0, 0)
 	n.signal(2, 0)
 	if !n.pending.reminder || n.pending.messages != 2 || len(n.kick) != 1 {
 		t.Fatalf("reminder did not join single batch: %+v", n.pending)
@@ -404,12 +404,12 @@ func TestInboxReminderCoalescesAndStopsOnAcknowledgment(t *testing.T) {
 	}
 	n = restart()
 	now = now.Add(4*time.Hour - time.Second)
-	n.scheduleReminder(created)
+	n.scheduleReminder(created, 0, 0)
 	if n.outstanding() {
 		t.Fatal("restart forgot the four-hour cadence")
 	}
 	now = now.Add(time.Second)
-	n.scheduleReminder(created)
+	n.scheduleReminder(created, 0, 0)
 	if !n.outstanding() {
 		t.Fatal("no reminder after four hours")
 	}

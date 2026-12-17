@@ -412,7 +412,8 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 				continue
 			}
 		}
-		reminder := inbox.WakeReminderDue(now, digest.Oldest, sub.LastReminderAt)
+		firstReminder, reminderEvery := inbox.ReminderCadenceDB(ctx, d.store.DB(), sub.ProjectID)
+		reminder := inbox.WakeReminderDue(now, digest.Oldest, sub.LastReminderAt, firstReminder, reminderEvery)
 		if len(pending) == 0 && !reminder {
 			if head > sub.After {
 				_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head, time.Time{})

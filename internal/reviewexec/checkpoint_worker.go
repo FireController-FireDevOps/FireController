@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func checkpointURL(repo string, number, id int64) string {
@@ -138,11 +140,38 @@ func (e *Engine) checkpointNext(ctx context.Context, providers map[string]Checkp
 	err := retrySourceRefreshLocal(ctx, func() error {
 		project, id = "", ""
 		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			err := tx.QueryRowContext(ctx, `SELECT project_id,id FROM review_checkpoint_publications WHERE state IN ('queued','recover_queued') ORDER BY created_at,id LIMIT 1`).Scan(&project, &id)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
+			// A project whose summary posts are held keeps its queue; the
+			// oldest summary of any other project goes next.
+			rows, err := tx.QueryContext(ctx, `SELECT project_id,id FROM review_checkpoint_publications WHERE state IN ('queued','recover_queued') ORDER BY created_at,id LIMIT 256`)
+			if err != nil {
+				return err
 			}
-			return err
+			type queued struct{ project, id string }
+			var candidates []queued
+			for rows.Next() {
+				var q queued
+				if err = rows.Scan(&q.project, &q.id); err != nil {
+					rows.Close()
+					return err
+				}
+				candidates = append(candidates, q)
+			}
+			if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			held := map[string]bool{}
+			for _, q := range candidates {
+				h, known := held[q.project]
+				if !known {
+					h = opvars.Held(ctx, tx, q.project, settingsmodel.SummaryPosts)
+					held[q.project] = h
+				}
+				if !h {
+					project, id = q.project, q.id
+					return nil
+				}
+			}
+			return nil
 		})
 	})
 	if err != nil || id == "" {

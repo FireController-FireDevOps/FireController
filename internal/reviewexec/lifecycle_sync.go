@@ -7,13 +7,16 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // LifecycleSyncOptions are trusted process configuration, never browser or
@@ -172,7 +175,76 @@ type lifecycleSchedule struct {
 	ciTimingSamples              []ciTimingSample
 	accounts                     map[string]lifecycleAccount
 	options                      LifecycleSyncOptions
+	// pollSettings reads a project's explicit poll interval settings; nil
+	// keeps the option intervals. pollCache holds each answer for a minute.
+	pollSettings func(project string) (open, ci time.Duration)
+	pollMu       sync.Mutex
+	pollCache    map[string]projectPoll
 }
+
+type projectPoll struct {
+	open, ci time.Duration
+	at       time.Time
+}
+
+// pollIntervals returns the open-PR and CI poll intervals for project. An
+// operator setting replaces the default; with webhook hints the poll is only
+// a fallback and never runs more often than the webhook fallback interval.
+// The caller must not hold s.mu: a cache miss reads the store.
+func (s *lifecycleSchedule) pollIntervals(project string, now time.Time) (open, ci time.Duration) {
+	open, ci = s.options.OpenInterval, s.options.CIInterval
+	if s.pollSettings == nil {
+		return open, ci
+	}
+	s.pollMu.Lock()
+	defer s.pollMu.Unlock()
+	cached, ok := s.pollCache[project]
+	if !ok || now.Sub(cached.at) >= time.Minute || now.Before(cached.at) {
+		cached = projectPoll{at: now}
+		cached.open, cached.ci = s.pollSettings(project)
+		if s.pollCache == nil {
+			s.pollCache = map[string]projectPoll{}
+		}
+		s.pollCache[project] = cached
+	}
+	if cached.open > 0 {
+		open = cached.open
+		if s.options.WebhookHints {
+			open = max(open, webhookFallbackOpenInterval)
+		}
+	}
+	if cached.ci > 0 {
+		ci = cached.ci
+		if s.options.WebhookHints {
+			ci = max(ci, webhookFallbackCIInterval)
+		}
+	}
+	return open, ci
+}
+
+// projectPollSettings reads the explicitly set poll intervals of a project.
+// Unset or unreadable settings return zero, which keeps the defaults.
+func (e *Engine) projectPollSettings(project string) (open, ci time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for _, setting := range []struct {
+			key    string
+			target *time.Duration
+		}{{settingsmodel.PollOpenSeconds, &open}, {settingsmodel.PollCISeconds, &ci}} {
+			detail, err := opvars.ReadSetting(ctx, tx, project, setting.key)
+			if err != nil || detail.Scope == "default" {
+				continue
+			}
+			if seconds, err := strconv.Atoi(detail.Value); err == nil {
+				*setting.target = time.Duration(seconds) * time.Second
+			}
+		}
+		return nil
+	})
+	return open, ci
+}
+
 type lifecycleTarget struct {
 	blockerOnly        bool
 	cohortOwned        bool
@@ -236,6 +308,7 @@ func (e *Engine) StartLifecycleSync(ctx context.Context, readers map[string]Targ
 	}
 	s := newLifecycleSchedule(c)
 	s.readers = owned
+	s.pollSettings = e.projectPollSettings
 	if restored := s.restore(c.StatePath); restored > 0 {
 		restored = e.dropStaleRestored(ctx, s)
 		slog.Info("lifecycle schedule restored", "pulls", restored)
@@ -612,15 +685,15 @@ func lifecycleProviderDelay(err error, previous time.Duration) time.Duration {
 
 func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, ci, published bool, providerErr error) {
 	now := s.options.Now()
-	interval := s.options.OpenInterval
+	interval, ciInterval := s.pollIntervals(target.project, now)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if state == "closed" {
 		interval = s.options.ClosedInterval
 	}
 	if state == "merged" {
 		interval = s.options.MergedInterval
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	errorCode, delay := s.finishAccountLocked(target, providerErr, now)
 	interval = max(interval, delay)
 	// Merge only fields owned by this lane. The other lane may have completed
@@ -662,7 +735,7 @@ func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, c
 		// generation arriving in flight must remain eligible for its own turn.
 		due.enrichmentHead, due.enrichmentBaseSHA, due.enrichmentBaseRef = target.wakeComparison.head, target.wakeComparison.baseSHA, target.wakeComparison.baseRef
 		if published && ci {
-			due.ci = now.Add(s.options.CIInterval)
+			due.ci = now.Add(ciInterval)
 			due.ciHead, due.ciBaseSHA, due.ciBaseRef = head, target.due.baseSHA, target.due.baseRef
 			due.ciCommit = target.due.ciCommit
 			due.ciGateRef, due.ciGateState = target.due.ciGateRef, target.due.ciGateState

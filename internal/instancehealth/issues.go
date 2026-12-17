@@ -346,10 +346,9 @@ func resolve(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, at, no
 // ignored several reminders shows as stuck work instead (stuck_work.go).
 // Operator issues keep the daily schedule of at most three reminders. See
 // docs/instance-health.md#owned-conditions.
-const (
-	ownerFirstReminder = inbox.WakeFirstReminder
-	ownerReminderEvery = inbox.WakeReminderEvery
-)
+// The cadence comes from each project's reminder settings; the prefilter
+// below uses the settings' lowest bound and the loop applies the exact value.
+const ownerReminderFloor = 300 * time.Second
 
 // operatorIssue excludes agent work waits from every operator surface: the
 // issue list and banner, operator notices and pushes. review_blocked is the
@@ -486,8 +485,8 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
  AND (kind<>'job_blocked' OR NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=instance_health_issues.project_id))
  AND (kind<>'review_blocked' OR subject NOT LIKE 'owner-idle PR #%'
  OR subject IN (SELECT value FROM json_each(?)))
- AND (kind NOT IN ('job_quiet','worker_startup_missing') OR subject IN (SELECT value FROM json_each(?))) ORDER BY first_seen_at LIMIT 50`,
-		stamp(now.Add(-ownerFirstReminder)), stamp(now.Add(-ownerReminderEvery)), string(idleKeys), string(jobKeys))
+ AND (kind NOT IN ('job_quiet','worker_startup_missing') OR subject IN (SELECT value FROM json_each(?))) ORDER BY first_seen_at LIMIT 500`,
+		stamp(now.Add(-ownerReminderFloor)), stamp(now.Add(-ownerReminderFloor)), string(idleKeys), string(jobKeys))
 	if err != nil {
 		return err
 	}
@@ -496,6 +495,7 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 		return err
 	}
 	at := stamp(now)
+	cadences := map[string][2]time.Duration{}
 	for _, issue := range due {
 		if issue.Kind == jobBlockedKind {
 			if err = refreshJobBlockerOwner(ctx, tx, &issue, at); err != nil {
@@ -515,9 +515,14 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 			}
 			continue
 		}
-		every := ownerReminderEvery
+		cadence, known := cadences[issue.ProjectID]
+		if !known {
+			cadence[0], cadence[1] = inbox.ReminderCadence(ctx, tx, issue.ProjectID)
+			cadences[issue.ProjectID] = cadence
+		}
+		every := cadence[1]
 		if issue.Reminders == 0 {
-			every = ownerFirstReminder
+			every = cadence[0]
 		}
 		last := issue.NotifiedAt
 		if issue.LastReminderAt > last {

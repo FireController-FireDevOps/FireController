@@ -14,6 +14,8 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewworkspace"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // Preparation is the adapter's verified exact target and action body. Preparing
@@ -38,10 +40,6 @@ type Driver interface {
 	Prepare(context.Context, Operation, Configuration, Attempt) (Preparation, error)
 	Dispatch(context.Context, Operation, Attempt, func(context.Context, string) error) (Result, error)
 }
-
-// HostedPreparationTimeout leaves room for bounded source preparation and
-// the slower reply to the original allowance query.
-const HostedPreparationTimeout = 5 * time.Minute
 
 // Start validates and owns one supervisor, committing crash recovery before
 // returning success. The owner calls it before accepting requests, then waits
@@ -631,11 +629,12 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		// Cold source retrieval has its own sixty-second bound. Leave room for
 		// source verification, workspace materialization and allowance checks.
 		// Result collection remains independently bounded by the caller's wait.
-		prepareTimeout := 2 * time.Minute
+		prepareKey := settingsmodel.CLIPrepare
 		if o.Channel == "hosted" {
-			prepareTimeout = HostedPreparationTimeout
+			prepareKey = settingsmodel.HostedPrepare
 		}
-		prepareCtx, cancel := context.WithTimeout(ctx, prepareTimeout)
+		prepareCtx, cancel := context.WithTimeout(ctx, e.settingDuration(ctx, o.ProjectID, prepareKey))
+		prepareCtx = reviewworkspace.WithFetchBudget(prepareCtx, e.settingDuration(ctx, o.ProjectID, settingsmodel.GitFetchBudget))
 		prepared, err := driver.Prepare(prepareCtx, o, c, a)
 		cancel()
 		if err != nil {
@@ -755,7 +754,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			}
 			return err
 		}
-		dispatchCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+		dispatchCtx, cancel := context.WithTimeout(ctx, e.settingDuration(ctx, o.ProjectID, settingsmodel.DispatchBudget))
 		result, err := driver.Dispatch(dispatchCtx, o, a, recordTrigger)
 		cancel()
 		progressMu.Lock()

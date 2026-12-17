@@ -157,6 +157,7 @@ func (r *sourceReads) ParentPull(ctx context.Context, repository, branch string)
 func resolvePreparingIntentSource(ctx context.Context, engine *reviewexec.Engine, reads *sourceReads, repositoryID int64, configuration reviewexec.Configuration, operation reviewexec.Operation) (reviewexec.SourcePlan, []reviewexec.SourcePlan, error) {
 	reads.preparing = true
 	defer func() { reads.preparing = false }()
+	ctx = engine.WithBaseRepair(ctx, operation.ProjectID)
 	request := operationRequest(operation)
 	plan, err := reviewexec.ResolveSource(ctx, reads, repositoryID, configuration, request)
 	if err != nil {

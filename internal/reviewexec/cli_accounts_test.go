@@ -236,7 +236,10 @@ func TestCLIWorkerSlotsGrowWithLoginsUpToTheMemoryCap(t *testing.T) {
 	caps[0].CLIAccounts = append(caps[0].CLIAccounts,
 		CLIAccount{Account: other, Fingerprint: strings.Repeat("f", 64)},
 		CLIAccount{Account: "third-login", Fingerprint: strings.Repeat("c", 64), PublicRepositoryID: 801})
-	if e, err = New(nil, caps, WithCLIParallelLimit(2)); err != nil || e.cliWorkerSlots() != maxCLIWorkerSlots {
-		t.Fatal("three logins must stop at the memory cap", err)
+	if e, err = New(nil, caps, WithCLIParallelLimit(2)); err != nil || e.cliWorkerSlots() != 6 {
+		t.Fatal("three logins at two runs need six CLI workers; the slot setting gates starts", err)
+	}
+	if e, err = New(nil, caps, WithCLIParallelLimit(16)); err != nil || e.cliWorkerSlots() != maxCLIWorkerSlots {
+		t.Fatal("workers stop at the supervisor bound", err)
 	}
 }
