@@ -86,6 +86,53 @@ describe('live private project views', () => {
     } finally { f.close(); }
   });
 
+  it.each([
+    ['job-waits', 'job.updated', 'job_dependency'],
+    ['job-authored-summary', 'job.summary_replaced', 'job_panel'],
+    ['job-waits', 'coordination.imported', 'project'],
+    ['job-authored-summary', 'coordination.imported', 'project'],
+    ['job-waits', undefined, 'project'],
+    ['job-authored-summary', undefined, 'project'],
+  ] as const)('settles %s cancellation during %s only after the panel becomes inactive', async (domain, event, id) => {
+    for (const stillActive of [false, true]) {
+      const f = fixture();
+      const queryKey = [...key, domain, 'job_panel', 3];
+      const scope = new AbortController();
+      let requests = 0;
+      let resolveStarted!: (signal: AbortSignal) => void;
+      const started = new Promise<AbortSignal>(resolve => { resolveStarted = resolve; });
+      const detach = new QueryObserver(f.client, {
+        queryKey,
+        queryFn: ({ signal }) => {
+          if (++requests === 2) resolveStarted(signal);
+          return new Promise<string>(() => {});
+        },
+      }).subscribe(() => {});
+      try {
+        const refresh = refreshProjectMetadata(f.client, key, event === undefined ? undefined : page([{ event_type: event, resource_id: id }]), scope.signal);
+        const completed = refresh.then(() => true, () => false);
+        const querySignal = await started;
+        if (stillActive) await f.client.cancelQueries({ queryKey, exact: true });
+        else detach();
+        expect(querySignal.aborted).toBe(true);
+        expect(scope.signal.aborted).toBe(false);
+        expect(await completed).toBe(!stillActive);
+        expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+      } finally { detach(); f.close(); }
+    }
+  });
+
+  it.each(['job-waits', 'job-authored-summary'])('still propagates a terminal failure from %s refresh', async domain => {
+    const f = fixture();
+    const queryKey = [...key, domain, 'job_panel', 3];
+    f.client.setQueryData(queryKey, 'old');
+    const refusal = new ApiError('forbidden', 'Access revoked', 403);
+    const detach = new QueryObserver(f.client, { queryKey, queryFn: async () => { throw refusal; } }).subscribe(() => {});
+    try {
+      await expect(refreshProjectMetadata(f.client, key, undefined, new AbortController().signal)).rejects.toBe(refusal);
+    } finally { detach(); f.close(); }
+  });
+
   it('refreshes scoped Jobs and open threads after a coordination import', async () => {
     const f = fixture();
     const jobs = f.add(['jobs', '', false, '']);

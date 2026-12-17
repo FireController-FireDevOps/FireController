@@ -45,12 +45,21 @@ func editTypedWait(ctx context.Context, tx *sql.Tx, scope core.Scope, current jo
 	if req.AddBlocker == nil && req.ClearBlocker == nil {
 		return false, nil
 	}
-	if current.Status == "completed" {
-		return false, invalidTypedWait("Reopen the job before editing its waits.")
+	completed := current.Status == "completed"
+	if completed {
+		if req.ClearBlocker == nil {
+			return false, invalidTypedWait("Reopen the job before editing its waits.")
+		}
+		if req.Status != nil {
+			return false, invalidTypedWait("Omit status to clear a retained person or text wait without reopening the completed job.")
+		}
 	}
 	if c := req.ClearBlocker; c != nil {
-		result, err := tx.ExecContext(ctx, `DELETE FROM job_typed_blockers WHERE project_id=? AND job_id=? AND id=?`,
-			scope.ProjectID, current.ID, c.ID)
+		// Resolving a retained human wait on a completed job is historical
+		// cleanup, not a reopen. Do not extend this to dependency/CI waits.
+		result, err := tx.ExecContext(ctx, `DELETE FROM job_typed_blockers
+ WHERE project_id=? AND job_id=? AND id=? AND (NOT ? OR kind IN ('person','text'))`,
+			scope.ProjectID, current.ID, c.ID, completed)
 		if err != nil {
 			return false, err
 		}
@@ -59,6 +68,9 @@ func editTypedWait(ctx context.Context, tx *sql.Tx, scope core.Scope, current jo
 			return false, err
 		}
 		if count != 1 {
+			if completed {
+				return false, invalidTypedWait("Select a retained person or text wait on this completed job.")
+			}
 			return false, invalidTypedWait("The selected wait no longer belongs to this job.")
 		}
 		return true, nil

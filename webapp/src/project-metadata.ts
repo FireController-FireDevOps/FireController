@@ -274,11 +274,13 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       // does not owe a read; still verify any sidebar page before advancing.
       const deliveryView = (queryKey: QueryKey) =>
         prefix[key.length] === 'worker-delivery-console' && queryKey.length === key.length + 2;
-      // A delivery console can also unmount during its first post-event read.
-      // The query stays stale for a later visit; its cancelled request is not
-      // a failure of the project watch or of a different still-mounted view.
+      const optionalJobPanel = (queryKey: QueryKey) =>
+        (prefix[key.length] === 'job-waits' || prefix[key.length] === 'job-authored-summary')
+        && queryKey.length === key.length + 3;
+      // Optional panels can vanish while the project watch stays active.
+      // Leave their abandoned reads stale for a later visit.
       const remaining = failures.filter(({ queryKey, error }) =>
-        !((workerContinuation(queryKey) || deliveryView(queryKey)) && isViewCancellation(error)
+        !((workerContinuation(queryKey) || deliveryView(queryKey) || optionalJobPanel(queryKey)) && isViewCancellation(error)
           && !isTerminalMetadataFailure(error)
           && !client.getQueryCache().find({ queryKey, exact: true })?.isActive()));
       if (failures.length > 0 && remaining.length === 0) continue;

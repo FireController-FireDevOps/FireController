@@ -29,7 +29,7 @@ a blocked job, never a parked one. Recording the same mutation key and request
 after an uncertain response replays its original receipt; a different request
 must use a new key.
 
-If a completed job still has a wait, first reopen it in a separate edit. Then clear the wait using the job revision returned by the reopen. A single edit cannot reopen the job and clear the wait.
+A retained person or text wait can be cleared from a completed job without reopening it. Omit status from the clear request. The job stays completed, and dependent jobs are not interrupted. Other wait edits on a completed job still require a separate reopen.
 
 CLI updates use `--add-blocker JSON` or `--clear-blocker ID --clear-reason TEXT`.
 The legacy progress blocker note and full `blocked_by` list remain supported.

@@ -68,8 +68,16 @@ func ValidateJobSummaryRequest(r SetJobSummaryRequest) error {
 func validShareableSummary(r JobShareableSummary, id string) bool {
 	return r.JobID == id && r.JobRevision >= 1 && r.Revision >= 0 && validSummaryText(r.Title, r.Body) && (r.Revision != 0 || r.Title == "" && r.Body == "")
 }
+
+// Summary worker attribution is opaque retained text, not an API route selector.
+func validSummaryWorkerAttribution(value string) bool {
+	return len(value) <= 128 && utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
+		return r < ' ' && r != '\t' || r == 0x7f
+	}) < 0
+}
+
 func validSummaryRevision(r JobSummaryRevision, id string) bool {
-	return validShareableSummary(JobShareableSummary{JobID: r.JobID, JobRevision: r.JobRevision, Revision: r.Revision, Title: r.Title, Body: r.Body}, id) && r.Revision >= 1 && validID(r.ActorID) && (r.WorkerID == "" || validID(r.WorkerID)) && validJobProgressTime(r.CreatedAt)
+	return validShareableSummary(JobShareableSummary{JobID: r.JobID, JobRevision: r.JobRevision, Revision: r.Revision, Title: r.Title, Body: r.Body}, id) && r.Revision >= 1 && validID(r.ActorID) && validSummaryWorkerAttribution(r.WorkerID) && validJobProgressTime(r.CreatedAt)
 }
 func (c *Client) JobSummary(ctx context.Context, id string) (JobShareableSummary, error) {
 	if !validID(id) {
