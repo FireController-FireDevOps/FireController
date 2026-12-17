@@ -1,0 +1,147 @@
+package reviewprovider
+
+import (
+	"context"
+	"strconv"
+	"strings"
+)
+
+type CIMainJobSelector struct {
+	WorkflowID int64  `json:"workflow_id"`
+	Name       string `json:"name"`
+}
+
+func (s CIMainJobSelector) Valid() bool {
+	return s.WorkflowID > 0 && len(s.Name) <= 255 && strings.TrimSpace(s.Name) != "" && validPlainText(s.Name, 255)
+}
+
+type CIMainJobObservation struct {
+	CIMainJobSelector
+	RunID      int64  `json:"run_id"`
+	RunAttempt int64  `json:"run_attempt"`
+	RunURL     string `json:"run_url"`
+	JobID      int64  `json:"job_id,omitempty"`
+	Status     string `json:"status"`
+}
+
+// ObserveCIGateWithMainJobs shares the ordinary gate and attention budget.
+// Main jobs are informational only and cannot supply required status credit.
+func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget, gate string, workflows, heads, historical []int64, selectors []CIMainJobSelector) (CIObservation, []CIWorkflowFailure, error) {
+	if ctx == nil || len(selectors) > 16 {
+		return CIObservation{}, nil, invalidSelector()
+	}
+	seen := map[CIMainJobSelector]bool{}
+	ids := map[int64]bool{}
+	for _, id := range workflows {
+		ids[id] = true
+	}
+	for _, selector := range selectors {
+		if !selector.Valid() || seen[selector] {
+			return CIObservation{}, nil, invalidSelector()
+		}
+		seen[selector], ids[selector.WorkflowID] = true, true
+	}
+	if len(ids) > 16 {
+		return CIObservation{}, nil, invalidSelector()
+	}
+	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
+	defer cancel()
+	o, failures, err := g.observeCIGateWithWorkflowAttention(ctx, target, gate, workflows, heads, historical)
+	if err != nil || len(selectors) == 0 || o.Candidate == nil || !matchesCITarget(*o.Candidate, target) || o.Actions == nil ||
+		o.State != o.Assessment.State || o.Reason != o.Assessment.Reason || o.State == "satisfied" || o.State == "failed" || o.State == "not_required" {
+		return o, failures, err
+	}
+	for _, check := range o.Assessment.Checks {
+		if check.State == "failed" {
+			return o, failures, nil
+		}
+	}
+	latest, err := LatestActionsRuns(*o.Actions)
+	if err != nil {
+		return o, failures, &CIWorkflowAttentionError{Cause: err}
+	}
+	attempts := append(append([]ActionsAttempt(nil), o.Attempts...), o.WorkflowAttempts...)
+	var rows []CIMainJobObservation
+	for _, run := range latest.Runs {
+		selected := false
+		for _, selector := range selectors {
+			selected = selected || selector.WorkflowID == run.WorkflowID
+		}
+		if !selected || (run.Event != "pull_request" && run.Event != "push") {
+			continue
+		}
+		var attempt ActionsAttempt
+		matches := 0
+		for _, old := range attempts {
+			if matchingCIWorkflowAttempt(run, old) {
+				attempt, matches = old, matches+1
+			}
+		}
+		if matches > 1 {
+			continue
+		}
+		if matches == 0 && len(attempts) < 32 {
+			attempt, err = g.currentActionsAttempt(ctx, o.Actions.Repository, o.Actions.HeadSHA, run.CheckSuiteID, &run)
+			if err != nil {
+				return o, failures, &CIWorkflowAttentionError{Cause: err}
+			}
+			attempts = append(attempts, attempt)
+		}
+		for _, selector := range selectors {
+			if selector.WorkflowID == run.WorkflowID {
+				rows = append(rows, projectCIMainJob(run, attempt, selector))
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return o, failures, nil
+	}
+	current, err := g.ActionsRunsForHead(ctx, o.Actions.Repository, o.Actions.RepositoryID, o.Actions.HeadSHA)
+	if err != nil {
+		return o, failures, &CIWorkflowAttentionError{Cause: err}
+	}
+	if !sameCIActions(*o.Actions, current) {
+		return o, failures, nil
+	}
+	final, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, make(map[string]githubCIMerge, 2))
+	if err != nil {
+		return o, failures, &CIWorkflowAttentionError{Cause: err}
+	}
+	if sameCICandidate(*o.Candidate, final) && matchesCITarget(final, target) {
+		o.MainJobs = rows
+	}
+	return o, failures, nil
+}
+
+func projectCIMainJob(run ActionsHeadRun, attempt ActionsAttempt, selector CIMainJobSelector) CIMainJobObservation {
+	out := CIMainJobObservation{CIMainJobSelector: selector, RunID: run.ID, RunAttempt: run.RunAttempt,
+		RunURL: "https://github.com/" + run.Repository + "/actions/runs/" + strconv.FormatInt(run.ID, 10), Status: "not_observed"}
+	if run.Status == "queued" || run.Status == "requested" {
+		out.Status = "queued"
+	}
+	if !validCIWorkflowJobs(run, attempt) {
+		return out
+	}
+	var exact ActionsJob
+	for _, job := range attempt.Jobs {
+		if job.Name != selector.Name {
+			continue
+		}
+		if exact.ID != 0 {
+			return out
+		}
+		exact = job
+	}
+	switch exact.Status {
+	case "queued":
+		out.Status = "waiting_for_runner"
+	case "in_progress":
+		out.Status = "running"
+	case "completed":
+		out.Status = "completed"
+	default:
+		return out
+	}
+	out.JobID = exact.ID
+	return out
+}

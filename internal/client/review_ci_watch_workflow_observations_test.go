@@ -207,3 +207,55 @@ func TestAgentCIWatchNamesOwnPendingFixesWithoutChangingTheVerdict(t *testing.T)
 		t.Fatalf("%+v", out)
 	}
 }
+
+func TestCIWatchExactJobV4AcknowledgementAndStarted(t *testing.T) {
+	for _, mode := range []string{"started", "ordinary terminal wait", "missing echo", "wrong job", "wrong link", "unrequested wake"} {
+		t.Run(mode, func(t *testing.T) {
+			pin, value := ciWorkflowObservationSample()
+			pin.FailureWorkflowIDs = nil
+			pin.MainJob = &client.CIMainJobRequest{WorkflowID: 301, Name: "Build: Smoke", ReturnOnStart: mode != "ordinary terminal wait" && mode != "unrequested wake"}
+			item := &value.Targets[0]
+			item.WorkflowObservations = nil
+			item.MainJob = &client.CIMainJobObservation{WorkflowID: 301, Name: "Build: Smoke", RunID: 72, RunAttempt: 2, RunURL: "https://github.com/owner/repo/actions/runs/72", JobID: 34, Status: "running"}
+			if mode != "ordinary terminal wait" {
+				value.State = "started"
+				value.TimedOut = false
+			}
+			if mode == "wrong job" {
+				item.MainJob.Name = "Other"
+			}
+			if mode == "wrong link" {
+				item.MainJob.RunURL = "https://github.com/owner/repo/actions/runs/99"
+			}
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				w.Header().Set("X-FC-CI-Watch", "change-v3")
+				if mode != "missing echo" {
+					w.Header().Set("X-FC-CI-Workflow-Details", "4")
+				}
+				var body struct {
+					Targets []client.CIWatchTarget `json:"targets"`
+				}
+				if r.Header.Get("X-FC-CI-Workflow-Details") != "4" || json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body.Targets, []client.CIWatchTarget{pin}) {
+					t.Error("lost exact job request")
+				}
+				write(w, http.StatusOK, value)
+			}))
+			defer service.Close()
+			got, err := newClient(t, service).WatchCI(t.Context(), []client.CIWatchTarget{pin}, 0)
+			wantOK := mode == "started" || mode == "ordinary terminal wait"
+			if (err == nil) != wantOK {
+				t.Fatalf("got %+v, %v; want success=%t", got, err, wantOK)
+			}
+			if wantOK {
+				out := client.AgentCIWatch(got)
+				if out.AllTargetsPassed || out.Targets[0].Phase != "running" || got.Targets[0].State != "pending" {
+					t.Fatal(out)
+				}
+			}
+		})
+	}
+}

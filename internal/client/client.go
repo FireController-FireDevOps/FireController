@@ -418,6 +418,7 @@ type sourceWaitOptions struct {
 	ciFailedTests      bool
 	ciFailedJobs       bool
 	ciWorkflowDetails  bool
+	ciMainJobDetails   bool
 	incomingRoutes     bool // Opt into open incoming-route counts on CI and review waits.
 	ownPendingFixes    bool // Opt into the PR's own accepted-unfixed and undecided findings on CI and review waits.
 	seconds            int
@@ -498,7 +499,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if wait.ciFailedJobs {
 			r.Header.Set("X-FC-CI-Failed-Jobs", "1")
 		}
-		if wait.ciWorkflowDetails {
+		if wait.ciMainJobDetails {
+			r.Header.Set("X-FC-CI-Workflow-Details", "4")
+		} else if wait.ciWorkflowDetails {
 			r.Header.Set("X-FC-CI-Workflow-Details", "3")
 		}
 		if wait.incomingRoutes {
@@ -675,6 +678,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	}
 	if wait != nil && wait.ciWatchChange && (len(response.Header.Values("X-FC-CI-Watch")) != 1 || response.Header.Get("X-FC-CI-Watch") != "change-v3") {
 		return fail("unsupported_operation", "The service did not acknowledge CI watch change-v3.", "Use matching deployed server and client releases; deploy the backend before installing this client. Passed-result rearming is unconfirmed. No automatic retry or fallback was attempted.", response.StatusCode)
+	}
+	if wait != nil && wait.ciMainJobDetails && (len(response.Header.Values("X-FC-CI-Workflow-Details")) != 1 || response.Header.Get("X-FC-CI-Workflow-Details") != "4") {
+		return fail("unsupported_operation", "The service did not acknowledge CI workflow details v4.", "Use matching server and client releases to watch an exact job. No automatic retry or fallback was attempted.", response.StatusCode)
 	}
 	if decode(data, dst) != nil || c.hasSensitive(dst) {
 		if mutation {

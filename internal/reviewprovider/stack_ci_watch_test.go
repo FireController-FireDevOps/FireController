@@ -88,7 +88,24 @@ func newScopedStackCIFixture(t *testing.T, mode string) (*GitHub, CITarget) {
 			if mode == "changed_latest" && key == runs && call > 1 {
 				run["run_attempt"] = 3
 			}
-			body = actionsEnvelope("workflow_runs", []map[string]any{run}, 1)
+			rows := []map[string]any{run}
+			if mode == "older_cancelled_duplicate" || mode == "newer_cancelled_owner" {
+				duplicate := actionsRunFixture()
+				duplicate["workflow_id"], duplicate["repository"] = scopedStackCIWorkflowID, repository
+				duplicate["id"], duplicate["check_suite_id"], duplicate["run_number"], duplicate["conclusion"] = 51, 41, 6, "cancelled"
+				if mode == "newer_cancelled_owner" {
+					duplicate["run_number"] = 8
+				}
+				rows = append(rows, duplicate)
+			}
+			if suite := r.URL.Query().Get("check_suite_id"); len(rows) == 2 && suite != "" {
+				if suite == "41" {
+					rows = rows[1:]
+				} else {
+					rows = rows[:1]
+				}
+			}
+			body = actionsEnvelope("workflow_runs", rows, len(rows))
 		case runs + "/50":
 			if mode == "changed_attempt" && call > 1 {
 				run["run_attempt"] = 3
@@ -125,7 +142,7 @@ func newScopedStackCIFixture(t *testing.T, mode string) (*GitHub, CITarget) {
 }
 
 func TestObserveScopedStackCIRequiresExactTerminalEvidence(t *testing.T) {
-	for _, mode := range []string{"success", "failure", "neutral", "wrong_merge", "duplicate_marker", "malformed_steps", "foreign_app", "changed_attempt", "changed_base", "changed_authority", "changed_check", "changed_latest"} {
+	for _, mode := range []string{"success", "failure", "older_cancelled_duplicate", "newer_cancelled_owner", "neutral", "wrong_merge", "duplicate_marker", "malformed_steps", "foreign_app", "changed_attempt", "changed_base", "changed_authority", "changed_check", "changed_latest"} {
 		t.Run(mode, func(t *testing.T) {
 			g, target := newScopedStackCIFixture(t, mode)
 			original, err := g.ObserveCIGate(t.Context(), target, "main")
@@ -138,8 +155,12 @@ func TestObserveScopedStackCIRequiresExactTerminalEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode == "success" || mode == "failure" {
-				if got == nil || got.MergeSHA != candidateMerge || got.RunID != 50 || got.RunAttempt != 2 || got.Check.ID != 1070 || got.Check.Conclusion != mode || got.ObservedAt.Before(original.ObservedAt) {
+			wantConclusion := mode
+			if mode == "older_cancelled_duplicate" {
+				wantConclusion = "success"
+			}
+			if wantConclusion == "success" || wantConclusion == "failure" {
+				if got == nil || got.MergeSHA != candidateMerge || got.RunID != 50 || got.RunAttempt != 2 || got.Check.ID != 1070 || got.Check.Conclusion != wantConclusion || got.ObservedAt.Before(original.ObservedAt) {
 					t.Fatalf("wrong exact stack verdict: %#v", got)
 				}
 			} else if got != nil {

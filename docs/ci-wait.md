@@ -68,3 +68,29 @@ Overlapping watches share the existing observation workers and provider-account 
 Selected workflows receive their latest-run attempt reads before older skipped-run history uses the remaining shared budget. Required attempts are reused; optional failures stop fanout and retain normal account backoff. This changes neither the forty-second provider budget nor the thirty-two-attempt bound.
 
 A single-target CLI wait asks for best-effort failed test names when the required gate fails. For up to three uniquely identified current failed Actions jobs, `failed_job_tests` binds each failed check to its workflow, run, numbered attempt and job, and names the required gate check in that same attempt. This also covers failures behind a required aggregate job without assuming a dependency graph. It returns at most eight recognized Go or JVM test identifiers per job, never raw logs, signed links or other provider text. `failure_detail_state: unavailable` means names were not proven or available within the existing wait; the failed gate remains authoritative. For any failed target, MCP `wait_for_ci` and the CLI also add each failed job’s `name` and `url` (its GitHub Actions job page) to those rows, opting in with `X-FC-CI-Failed-Jobs: 1` so strict older clients never receive the fields. MCP also asks for test names on a single-target wait. Batch and legacy calls do not request log reads. Collection stops at 3 seconds total and at 1 MiB per job, with no additional scopes, configurable redirect hosts, or persistent copies.
+
+### Optional exact job start
+
+Use `--main-job PR:WORKFLOW_ID:EXACT_NAME` (quote names containing spaces). It
+adds exact run and job progress to the usual terminal wait; add
+`--return-on-start PR` to end that wait when the named job is running. For
+example:
+
+```sh
+fc reviews ci-wait --target 42:FULL_HEAD_SHA:FULL_BASE_SHA \
+  --main-job '42:123456:Required Smoke' --return-on-start 42
+```
+
+MCP/API: send `main_job: {workflow_id, name, return_on_start}` on the target.
+API requests require `X-FC-CI-Watch: change-v3` and
+`X-FC-CI-Workflow-Details: 4`. A `started` result leaves the target pending; this
+is not a required-CI pass and does not authorize a merge. Required terminal
+outcomes and selected failed-workflow attention take precedence. To wait for
+the verdict, use the original comparison pins and omit return-on-start.
+
+`main_job.run_url` links to the observed Actions run. `queued` means the run
+is queued; `waiting_for_runner` means the exact named job reports queued,
+not that a runner shortage or start time was verified. `running` and
+`completed` describe that exact job, not the required gate. `not_observed`
+means the run is known but no exact job status was proven. Missing detail
+does not prove that no run exists.

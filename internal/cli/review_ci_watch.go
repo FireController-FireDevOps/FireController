@@ -17,12 +17,14 @@ func parseCIWatch(args []string) (*ciWatchInvocation, bool) {
 	waitSet := false
 	after := map[int64]string{}
 	workflows := map[int64][]int64{}
+	jobs := map[int64]*client.CIMainJobRequest{}
+	start := map[int64]bool{}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append([]string{"--pr"}, args...)
 	}
 	for i := 0; i < len(args); i++ {
 		flag, raw, assigned := strings.Cut(args[i], "=")
-		if flag != "--pr" && flag != "--target" && flag != "--wait-seconds" && flag != "--after-observation" && flag != "--failure-workflow" {
+		if flag != "--pr" && flag != "--target" && flag != "--wait-seconds" && flag != "--after-observation" && flag != "--failure-workflow" && flag != "--main-job" && flag != "--return-on-start" {
 			return nil, false
 		}
 		if !assigned {
@@ -38,6 +40,29 @@ func parseCIWatch(args []string) (*ciWatchInvocation, bool) {
 				return nil, false
 			}
 			call.seconds, waitSet = n, true
+			continue
+		}
+		if flag == "--main-job" || flag == "--return-on-start" {
+			parts := strings.SplitN(raw, ":", 3)
+			number, err := strconv.ParseInt(parts[0], 10, 64)
+			if err != nil || strconv.FormatInt(number, 10) != parts[0] {
+				return nil, false
+			}
+			if flag == "--return-on-start" {
+				if len(parts) != 1 || start[number] {
+					return nil, false
+				}
+				start[number] = true
+			} else {
+				if len(parts) != 3 || jobs[number] != nil {
+					return nil, false
+				}
+				id, err := strconv.ParseInt(parts[1], 10, 64)
+				if err != nil || strconv.FormatInt(id, 10) != parts[1] {
+					return nil, false
+				}
+				jobs[number] = &client.CIMainJobRequest{WorkflowID: id, Name: parts[2]}
+			}
 			continue
 		}
 		parts := strings.Split(raw, ":")
@@ -87,8 +112,14 @@ func parseCIWatch(args []string) (*ciWatchInvocation, bool) {
 		delete(after, call.targets[i].PullNumber)
 		call.targets[i].FailureWorkflowIDs = workflows[call.targets[i].PullNumber]
 		delete(workflows, call.targets[i].PullNumber)
+		if job := jobs[call.targets[i].PullNumber]; job != nil {
+			job.ReturnOnStart = start[call.targets[i].PullNumber]
+			call.targets[i].MainJob = job
+			delete(jobs, call.targets[i].PullNumber)
+			delete(start, call.targets[i].PullNumber)
+		}
 	}
-	if len(after) != 0 || len(workflows) != 0 {
+	if len(after) != 0 || len(workflows) != 0 || len(jobs) != 0 || len(start) != 0 {
 		return nil, false
 	}
 	return call, client.ValidateCIWatchCLITargets(call.targets) == nil

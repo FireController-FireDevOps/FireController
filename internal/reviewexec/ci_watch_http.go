@@ -10,6 +10,8 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 func (e *Engine) registerCIWatchHTTP(mux apiroutes.Registrar) {
@@ -28,7 +30,8 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	watchVersion := r.Header.Get("X-FC-CI-Watch")
 	changeAware := len(r.Header.Values("X-FC-CI-Watch")) == 1 && (watchVersion == "change-v1" || watchVersion == "change-v2" || watchVersion == "change-v3")
 	workflowVersion := r.Header.Get("X-FC-CI-Workflow-Details")
-	headAttention := changeAware && (watchVersion == "change-v2" || watchVersion == "change-v3") && len(r.Header.Values("X-FC-CI-Workflow-Details")) == 1 && (workflowVersion == "2" || workflowVersion == "3")
+	mainJobAware := changeAware && watchVersion == "change-v3" && len(r.Header.Values("X-FC-CI-Workflow-Details")) == 1 && workflowVersion == "4"
+	headAttention := changeAware && (watchVersion == "change-v2" || watchVersion == "change-v3") && len(r.Header.Values("X-FC-CI-Workflow-Details")) == 1 && (workflowVersion == "2" || workflowVersion == "3" || mainJobAware)
 	wait, err := operationPreference(r, 300)
 	if err != nil {
 		core.WriteError(w, err)
@@ -68,6 +71,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 			ResolveHead         json.RawMessage `json:"resolve_head,omitempty"`
 			BaseSHA             json.RawMessage `json:"base_sha,omitempty"`
 			AfterObservationKey json.RawMessage `json:"after_observation_key,omitempty"`
+			MainJob             json.RawMessage `json:"main_job,omitempty"`
 			FailureWorkflowIDs  json.RawMessage `json:"failure_workflow_ids,omitempty"`
 		} `json:"targets"`
 	}
@@ -104,7 +108,24 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, invalid())
 			return
 		}
-		targets = append(targets, CIWatchTarget{IncludeFailedTests: len(input.Targets) == 1 && len(r.Header.Values("X-FC-CI-Failed-Tests")) == 1 && r.Header.Get("X-FC-CI-Failed-Tests") == "1", IncludeFailedJobs: len(r.Header.Values("X-FC-CI-Failed-Jobs")) == 1 && r.Header.Get("X-FC-CI-Failed-Jobs") == "1", AllowPassedRearm: changeAware && watchVersion == "change-v3", PullNumber: value.PullNumber, HeadSHA: head, BaseSHA: base, AfterObservationKey: after, FailureWorkflowIDs: workflows, AllowHeadAttention: headAttention && len(workflows) > 0, AllowHistoricalAttention: headAttention && watchVersion == "change-v3" && workflowVersion == "3" && len(workflows) > 0})
+		var mainJob *ciWatchMainJobRequest
+		if len(value.MainJob) > 0 {
+			var selected struct {
+				WorkflowID    int64           `json:"workflow_id"`
+				Name          string          `json:"name"`
+				ReturnOnStart json.RawMessage `json:"return_on_start,omitempty"`
+			}
+			if !mainJobAware || strictjson.Decode(value.MainJob, &selected) != nil {
+				core.WriteError(w, invalid())
+				return
+			}
+			mainJob = &ciWatchMainJobRequest{CIMainJobSelector: reviewprovider.CIMainJobSelector{WorkflowID: selected.WorkflowID, Name: selected.Name}}
+			if len(selected.ReturnOnStart) > 0 && (string(selected.ReturnOnStart) == "null" || json.Unmarshal(selected.ReturnOnStart, &mainJob.ReturnOnStart) != nil) {
+				core.WriteError(w, invalid())
+				return
+			}
+		}
+		targets = append(targets, CIWatchTarget{MainJobRequest: mainJob, IncludeFailedTests: len(input.Targets) == 1 && len(r.Header.Values("X-FC-CI-Failed-Tests")) == 1 && r.Header.Get("X-FC-CI-Failed-Tests") == "1", IncludeFailedJobs: len(r.Header.Values("X-FC-CI-Failed-Jobs")) == 1 && r.Header.Get("X-FC-CI-Failed-Jobs") == "1", AllowPassedRearm: changeAware && watchVersion == "change-v3", PullNumber: value.PullNumber, HeadSHA: head, BaseSHA: base, AfterObservationKey: after, FailureWorkflowIDs: workflows, AllowHeadAttention: headAttention && len(workflows) > 0, AllowHistoricalAttention: headAttention && watchVersion == "change-v3" && (workflowVersion == "3" || mainJobAware) && len(workflows) > 0})
 	}
 	if !validCIWatchTargets(targets) {
 		core.WriteError(w, invalid())
@@ -134,7 +155,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 				result.Targets[i].MergeBaseMismatch = nil
 			}
 		}
-		if len(r.Header.Values("X-FC-CI-Workflow-Details")) != 1 || workflowVersion != "1" && workflowVersion != "2" && workflowVersion != "3" {
+		if len(r.Header.Values("X-FC-CI-Workflow-Details")) != 1 || workflowVersion != "1" && workflowVersion != "2" && workflowVersion != "3" && !mainJobAware {
 			for i := range result.Targets {
 				result.Targets[i].WorkflowObservations = nil
 			}
@@ -174,6 +195,9 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if changeAware && watchVersion == "change-v3" {
 		w.Header().Set("X-FC-CI-Watch", "change-v3")
+	}
+	if mainJobAware {
+		w.Header().Set("X-FC-CI-Workflow-Details", "4")
 	}
 	core.WriteJSON(w, http.StatusOK, result)
 }

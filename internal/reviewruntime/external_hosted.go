@@ -164,3 +164,19 @@ func (r *hostedArchiveSource) QualifyMetadataPair(ctx context.Context, id int64,
 	}
 	return reviewprovider.MetadataPairQualification{State: "refused"}, reviewprovider.ErrCombinedPullUnsupported
 }
+
+type externalCIMainJobReader interface {
+	ObserveCIGateWithMainJobs(context.Context, reviewprovider.CITarget, string, []int64, []int64, []int64, []reviewprovider.CIMainJobSelector) (reviewprovider.CIObservation, []reviewprovider.CIWorkflowFailure, error)
+}
+
+func (r *hostedArchiveSource) SupportsCIMainJobs() bool {
+	_, ok := r.provider.(externalCIMainJobReader)
+	return ok
+}
+
+func (r *hostedArchiveSource) ObserveCIGateWithMainJobs(ctx context.Context, target reviewprovider.CITarget, gate string, ids, heads, historical []int64, jobs []reviewprovider.CIMainJobSelector) (reviewprovider.CIObservation, []reviewprovider.CIWorkflowFailure, error) {
+	if reader, ok := r.provider.(externalCIMainJobReader); ok {
+		return reader.ObserveCIGateWithMainJobs(ctx, target, gate, ids, heads, historical, jobs)
+	}
+	return reviewprovider.CIObservation{}, nil, &reviewprovider.Error{Code: "provider_unavailable", Message: "Main job observation is unavailable for this source adapter."}
+}

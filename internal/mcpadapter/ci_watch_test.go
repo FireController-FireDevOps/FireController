@@ -53,3 +53,19 @@ func TestCIWatchMCPZeroWaitDiscoveryDoesNotPromiseCachedResults(t *testing.T) {
 		t.Fatal("zero wait still promises cached results", description)
 	}
 }
+
+func TestCIWatchMCPExactMainJob(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	raw := func(job string) json.RawMessage {
+		return json.RawMessage(`{"targets":[{"pull_number":42,"head_sha":"` + head + `","main_job":` + job + `}]}`)
+	}
+	got, err := ciWatchArguments(raw(`{"workflow_id":17,"name":"Build: smoke","return_on_start":true}`))
+	if err != nil || got.ciWatchTargets[0].MainJob == nil || !got.ciWatchTargets[0].MainJob.ReturnOnStart {
+		t.Fatal(got, err)
+	}
+	for _, job := range []string{`null`, `{"workflow_id":17,"name":"Build","return_on_start":null}`, `{"workflow_id":17,"name":"Build","other":true}`, `{"workflow_id":0,"name":"Build"}`} {
+		if _, err := ciWatchArguments(raw(job)); err == nil {
+			t.Fatal(job)
+		}
+	}
+}

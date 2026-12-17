@@ -111,6 +111,16 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 	if item.State != "pending" {
 		return "", nil
 	}
+	if job := item.MainJob; job != nil {
+		explanation := map[string]string{
+			"queued":             "The exact workflow run is queued; the selected job has not been observed.",
+			"waiting_for_runner": "The exact named GitHub job reports queued. Runner availability and start time are not known.",
+			"running":            "The exact named job is running; required CI has not passed.",
+			"completed":          "The exact named job completed; required CI still has its separate pending verdict.",
+			"not_observed":       "The run is known but no exact selected job status was proven.",
+		}[job.Status]
+		return job.Status, &ReviewOperationDiagnostic{explanation, "Open main_job.run_url for this attempt. Start another bounded wait with the same pins for newer evidence; this did not rerun CI."}
+	}
 	phase, explanation := "observation_unproven", "The controller has not established a current required-CI result. Zero counts do not mean no checks are required or that CI passed; any collected counts remain informational."
 	switch {
 	case item.Reason == "ci_watch_check_pending":

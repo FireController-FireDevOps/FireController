@@ -11,20 +11,28 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
+type ciWatchMainJobRequest struct {
+	reviewprovider.CIMainJobSelector
+	ReturnOnStart bool `json:"return_on_start,omitempty"`
+}
+
 type CIWatchTarget struct {
-	IncludeFailedTests       bool    `json:"-"`
-	IncludeFailedJobs        bool    `json:"-"`
-	AllowPassedRearm         bool    `json:"-"`
-	AllowHeadAttention       bool    `json:"-"`
-	AllowHistoricalAttention bool    `json:"-"`
-	PullNumber               int64   `json:"pull_number"`
-	HeadSHA                  string  `json:"head_sha"`
-	BaseSHA                  string  `json:"base_sha,omitempty"`
-	AfterObservationKey      string  `json:"-"`
-	FailureWorkflowIDs       []int64 `json:"-"`
+	MainJobRequest           *ciWatchMainJobRequest `json:"-"`
+	IncludeFailedTests       bool                   `json:"-"`
+	IncludeFailedJobs        bool                   `json:"-"`
+	AllowPassedRearm         bool                   `json:"-"`
+	AllowHeadAttention       bool                   `json:"-"`
+	AllowHistoricalAttention bool                   `json:"-"`
+	PullNumber               int64                  `json:"pull_number"`
+	HeadSHA                  string                 `json:"head_sha"`
+	BaseSHA                  string                 `json:"base_sha,omitempty"`
+	AfterObservationKey      string                 `json:"-"`
+	FailureWorkflowIDs       []int64                `json:"-"`
 }
 
 type CIWatchItem struct {
+	MainJob  *reviewprovider.CIMainJobObservation `json:"main_job,omitempty"`
+	mainJobs []reviewprovider.CIMainJobObservation
 	CIWatchTarget
 	failedJobRepository    string
 	FailedJobTests         []CIWatchFailedJob                  `json:"failed_job_tests,omitempty"`
@@ -109,7 +117,7 @@ func validCIWatchTargets(targets []CIWatchTarget) bool {
 			return false
 		}
 		seen[target.PullNumber] = true
-		if !validCIWatchWorkflowIDs(target.FailureWorkflowIDs) {
+		if !validCIWatchWorkflowIDs(target.FailureWorkflowIDs) || target.MainJobRequest != nil && !target.MainJobRequest.Valid() {
 			return false
 		}
 	}

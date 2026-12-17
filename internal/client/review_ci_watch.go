@@ -14,11 +14,28 @@ const CIWatchMaxTargets = 20
 const CIWatchDefaultSeconds = 300
 
 type CIWatchTarget struct {
-	PullNumber          int64   `json:"pull_number"`
-	HeadSHA             string  `json:"head_sha,omitempty"`
-	BaseSHA             string  `json:"base_sha,omitempty"`
-	AfterObservationKey string  `json:"after_observation_key,omitempty"`
-	FailureWorkflowIDs  []int64 `json:"failure_workflow_ids,omitempty"`
+	PullNumber          int64             `json:"pull_number"`
+	HeadSHA             string            `json:"head_sha,omitempty"`
+	BaseSHA             string            `json:"base_sha,omitempty"`
+	AfterObservationKey string            `json:"after_observation_key,omitempty"`
+	FailureWorkflowIDs  []int64           `json:"failure_workflow_ids,omitempty"`
+	MainJob             *CIMainJobRequest `json:"main_job,omitempty"`
+}
+
+type CIMainJobRequest struct {
+	WorkflowID    int64  `json:"workflow_id"`
+	Name          string `json:"name"`
+	ReturnOnStart bool   `json:"return_on_start,omitempty"`
+}
+
+type CIMainJobObservation struct {
+	WorkflowID int64  `json:"workflow_id"`
+	Name       string `json:"name"`
+	RunID      int64  `json:"run_id"`
+	RunAttempt int64  `json:"run_attempt"`
+	RunURL     string `json:"run_url"`
+	JobID      int64  `json:"job_id,omitempty"`
+	Status     string `json:"status"`
 }
 
 type CIWorkflowFailure struct {
@@ -46,6 +63,7 @@ type CIWatchFailedJob struct {
 }
 
 type CIWatchTargetResult struct {
+	MainJob                *CIMainJobObservation   `json:"main_job,omitempty"`
 	FailedJobTests         []CIWatchFailedJob      `json:"failed_job_tests,omitempty"`
 	FailureDetailState     string                  `json:"failure_detail_state,omitempty"`
 	WorkflowAttentionBasis string                  `json:"workflow_attention_basis,omitempty"`
@@ -105,6 +123,9 @@ func validateCIWatchTargets(targets []CIWatchTarget, allowResolve bool) error {
 			return validation()
 		}
 		seen[target.PullNumber] = true
+		if target.MainJob != nil && (target.MainJob.WorkflowID <= 0 || !controlText(target.MainJob.Name, 255, true)) {
+			return validation()
+		}
 		if target.FailureWorkflowIDs != nil && len(target.FailureWorkflowIDs) == 0 || len(target.FailureWorkflowIDs) > 16 {
 			return validation()
 		}
@@ -144,6 +165,10 @@ func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 	targets = append([]CIWatchTarget(nil), targets...)
 	for i := range targets {
 		targets[i].FailureWorkflowIDs = append([]int64(nil), targets[i].FailureWorkflowIDs...)
+		if targets[i].MainJob != nil {
+			copy := *targets[i].MainJob
+			targets[i].MainJob = &copy
+		}
 	}
 	type wireTarget struct {
 		CIWatchTarget
@@ -166,16 +191,17 @@ func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 		available := max(0, time.Until(deadline)-5*time.Second) / time.Second
 		seconds = min(seconds, int(available))
 	}
-	workflowDetails, explicitBases := false, true
+	workflowDetails, mainJobDetails, explicitBases := false, false, true
 	for _, target := range targets {
 		workflowDetails = workflowDetails || len(target.FailureWorkflowIDs) > 0
+		mainJobDetails = mainJobDetails || target.MainJob != nil
 		explicitBases = explicitBases && target.BaseSHA != ""
 	}
 	var value CIWatchResult
 	var status int
 	read := func(ctx context.Context, remaining int) error {
 		value = CIWatchResult{}
-		return c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "ci", "watch"), nil, true, "", body, http.StatusOK, false, &value, 512<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, ciWatchChange: true, ciFailedTests: failedTests, ciFailedJobs: failedJobs, ciWorkflowDetails: workflowDetails, incomingRoutes: true, ownPendingFixes: true})
+		return c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "ci", "watch"), nil, true, "", body, http.StatusOK, false, &value, 512<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, ciWatchChange: true, ciFailedTests: failedTests, ciFailedJobs: failedJobs, ciWorkflowDetails: workflowDetails, ciMainJobDetails: mainJobDetails, incomingRoutes: true, ownPendingFixes: true})
 	}
 	if explicitBases {
 		err = resumeTracedResultWait(ctx, requested, seconds, read)
@@ -300,6 +326,7 @@ func validCIWatchResult(value CIWatchResult, targets []CIWatchTarget) bool {
 		return false
 	}
 	state := "pending"
+	var started bool
 	for i, item := range value.Targets {
 		pin := targets[i]
 		if pin.HeadSHA == "" {
@@ -317,6 +344,10 @@ func validCIWatchResult(value CIWatchResult, targets []CIWatchTarget) bool {
 		if item.IncomingRoutesPending < 0 || item.IncomingRoutesPending > maxIncomingRoutePending || !validOwnFindingRefs(item.OwnPendingFixes, item.OwnPendingFixItems) || !validOwnFindingRefs(item.OwnUndecidedFindings, item.OwnUndecidedItems) || !validCIWatchWorkflowFailures(item, pin) || !validCIWatchWorkflowObservations(item, pin) {
 			return false
 		}
+		if !validCIMainJobObservation(item, pin) {
+			return false
+		}
+		started = started || item.MainJob != nil && pin.MainJob.ReturnOnStart && item.MainJob.Status == "running"
 		attention := item.State == "pending" && len(item.WorkflowFailures) > 0
 		rearmable := item.State == "passed" || item.State == "failed" || attention
 		if rearmable && pin.AfterObservationKey != "" && item.ObservationKey == "" || item.ObservationKey != "" && !controlHex(item.ObservationKey, 64) || item.WaitingForChange && (!rearmable || pin.AfterObservationKey == "" || item.ObservationKey != pin.AfterObservationKey) || rearmable && pin.AfterObservationKey != "" && item.ObservationKey == pin.AfterObservationKey && !item.WaitingForChange {
@@ -353,7 +384,38 @@ func validCIWatchResult(value CIWatchResult, targets []CIWatchTarget) bool {
 			}
 		}
 	}
+	if state == "pending" && started {
+		state = "started"
+	}
 	return value.State == state && value.TimedOut == (state == "pending")
+}
+
+var ciMainJobRunURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/actions/runs/([0-9]+)$`)
+
+func validCIMainJobObservation(item CIWatchTargetResult, pin CIWatchTarget) bool {
+	job := item.MainJob
+	if job == nil {
+		return true
+	}
+	if pin.MainJob == nil || job.WorkflowID != pin.MainJob.WorkflowID || job.Name != pin.MainJob.Name ||
+		item.State != "pending" || item.Reason == "ci_watch_refresh_pending" || item.Selection == "" ||
+		pin.HeadSHA == "" || item.ObservedHeadSHA != pin.HeadSHA || item.ObservedBaseSHA == "" ||
+		pin.BaseSHA != "" && item.ObservedBaseSHA != pin.BaseSHA || item.ObservedAt == "" ||
+		job.RunID <= 0 || job.RunAttempt <= 0 {
+		return false
+	}
+	url := ciMainJobRunURL.FindStringSubmatch(job.RunURL)
+	if url == nil || url[1] != strconv.FormatInt(job.RunID, 10) {
+		return false
+	}
+	switch job.Status {
+	case "not_observed", "queued":
+		return job.JobID == 0
+	case "waiting_for_runner", "running", "completed":
+		return job.JobID > 0
+	default:
+		return false
+	}
 }
 
 func validCIWatchWorkflowFailures(item CIWatchTargetResult, pin CIWatchTarget) bool {

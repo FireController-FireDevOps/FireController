@@ -70,3 +70,21 @@ func TestCIWatchPRNumberSyntax(t *testing.T) {
 		}
 	}
 }
+
+func TestCIWatchExactMainJobFlags(t *testing.T) {
+	got, ok := parseCIWatch([]string{"42", "--return-on-start", "42", "--main-job", "42:17:Build: smoke"})
+	if !ok || got.targets[0].MainJob == nil || got.targets[0].MainJob.Name != "Build: smoke" ||
+		got.targets[0].MainJob.WorkflowID != 17 || !got.targets[0].MainJob.ReturnOnStart {
+		t.Fatal(got, ok)
+	}
+	for _, args := range [][]string{
+		{"42", "--return-on-start", "42"},
+		{"42", "--main-job", "43:17:Build"},
+		{"42", "--main-job", "42:17:   "},
+		{"42", "--main-job", "42:17:Build", "--main-job", "42:18:Smoke"},
+	} {
+		if _, ok := parseCIWatch(args); ok {
+			t.Fatal(args)
+		}
+	}
+}

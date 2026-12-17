@@ -74,6 +74,9 @@ func ciWorkflowFailureFixtureWithOptionalStart(t *testing.T, mode string, option
 				}
 				if key == "jobs" && state != "completed" {
 					job := actionsJobFixture(73)
+					if mode == "main-job" {
+						job["name"] = "Unrelated check"
+					}
 					job["head_sha"], job["conclusion"] = candidateMerge, "failure"
 					body[key], body["total_count"] = append(rows, job), 2
 				}
