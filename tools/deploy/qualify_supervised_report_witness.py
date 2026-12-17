@@ -99,11 +99,19 @@ def qualify(root, outside, wrapper, runner):
                 or (original.st_dev, original.st_ino) != (final.st_dev, final.st_ino)
                 or terminal.get("report_sha256") != digest(canonical)):
             raise RuntimeError("original supervised report did not settle exactly")
+        terminal_path = work / "terminal.json"
+        settled = [(path, path.stat(), digest(path)) for path in (canonical, terminal_path)]
         try:
             bounded.recover_scoped_report(**recover_args)
-        except FileNotFoundError:
-            pass
+        except FileNotFoundError as exc:
+            if exc.filename is None or Path(exc.filename) != pending:
+                raise
         else:
             raise RuntimeError("prior report settlement credited twice")
+        for path, original_stat, original_digest in settled:
+            current_stat = path.stat()
+            if ((current_stat.st_dev, current_stat.st_ino) != (original_stat.st_dev, original_stat.st_ino)
+                    or digest(path) != original_digest):
+                raise RuntimeError("rejected report replay changed the settled report or receipt")
     reclaim_case(root, work, supervised=True)
     print("Original supervised success and exact report crash recovery qualified without relaunch", flush=True)

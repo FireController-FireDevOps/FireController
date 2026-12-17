@@ -112,8 +112,16 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                         bounded.main()
                 self.assertTrue(staged.exists())
                 self.assertFalse((work / 'terminal.json').exists())
-            with contextlib.redirect_stdout(io.StringIO()) as printed:
+            original_link = os.link
+            def prove_launcher_retired(source, destination, **kwargs):
+                if destination == canonical:
+                    self.assertFalse((work / 'write-scope').exists())
+                return original_link(source, destination, **kwargs)
+            with patch('rehearsal_storage_contract.os.link', side_effect=prove_launcher_retired) as link, \
+                    contextlib.redirect_stdout(io.StringIO()) as printed:
                 bounded.main()
+            if before_launcher:
+                self.assertTrue(any(call.args[1] == canonical for call in link.call_args_list))
             self.assertEqual(json.loads(printed.getvalue())['state'], 'passed')
             self.assertFalse(staged.exists())
             self.assertEqual(canonical.stat().st_ino, original_inode)
@@ -381,22 +389,27 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             (self.root/'first/data/firecontroller.sqlite').write_bytes(b'x'*(limit+1))
             return result
         sha256 = bounded.operation.hashlib.sha256
+        def require_small_chunk(data):
+            if data.startswith(b'x' * 1024):
+                raise AssertionError('oversized output reached hashing')
+
         class RejectOversizedOutputHash:
             def __init__(self):
                 self.digest = sha256()
 
             def update(self, data):
-                if data.startswith(b'x' * 1024):
-                    raise AssertionError('oversized output reached hashing')
+                require_small_chunk(data)
                 self.digest.update(data)
 
             def __getattr__(self, name):
                 return getattr(self.digest, name)
 
+        def watched_sha256(*args, **kwargs):
+            require_small_chunk(args[0] if args else kwargs.get('string', b''))
+            return sha256(*args, **kwargs) if args or kwargs else RejectOversizedOutputHash()
+
         with (patch.object(bounded.operation,'execute',side_effect=completed),
-              patch.object(bounded.operation.hashlib,'sha256',
-                           side_effect=lambda *a, **kw: sha256(*a, **kw) if a or kw
-                           else RejectOversizedOutputHash())):
+              patch.object(bounded.operation.hashlib,'sha256',side_effect=watched_sha256)):
             with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
                 self.bounded(max_database_bytes=limit)
         self.assertFalse((self.root/'first/equivalent-output-disposal.json').exists())

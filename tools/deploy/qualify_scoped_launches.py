@@ -282,6 +282,8 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("fixture qualification requires Python assertions enabled")
     recover_supervised = len(sys.argv) == 6 and sys.argv[5] == "--settle-supervised-failure"
     witness_supervised = len(sys.argv) == 6 and sys.argv[5] == "--witness-supervised-success"
     root, outside, wrapper, runner = map(Path, sys.argv[1:5])

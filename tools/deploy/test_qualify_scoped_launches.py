@@ -5,11 +5,22 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import os
+import subprocess
+import sys
 
 import qualify_scoped_launches as fixture
 
 
 class ScopeMatrixTests(unittest.TestCase):
+    def test_public_entrypoint_refuses_optimized_interpreter_before_work(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-O", fixture.__file__],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("fixture qualification requires Python assertions enabled", result.stderr)
+
     def test_pressure_preserves_nonempty_scaffold_and_requires_reaped_exit_45(self):
         import hashlib
         import rehearsal_storage_contract as storage

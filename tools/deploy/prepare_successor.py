@@ -12,6 +12,7 @@ import re
 import shlex
 from pathlib import Path
 from prepare_rehearsal import render
+from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file
 
 
 def references_root(text, root):
@@ -72,14 +73,24 @@ def references_root(text, root):
 
 def prepare(base, operation_dir, replacements, rehearsal):
     base = Path(base).resolve()
-    manifest = json.loads((base/'manifest.json').read_text())
+    manifest = json.loads(bounded_regular_file(base/'manifest.json', MAX_MANIFEST_BYTES)[0])
+    if not isinstance(manifest, dict):
+        raise ValueError('invalid successor template manifest')
     source_revision = manifest.get('source')
     if not isinstance(source_revision, str) or not source_revision.strip():
         raise ValueError('explicit template source required')
-    files = {name:(base/name).read_bytes() for name in manifest['sha256']}
-    for name, body in files.items():
-        if hashlib.sha256(body).hexdigest() != manifest['sha256'][name]:
+    hashes = manifest.get('sha256')
+    required = {'image_layers.py', 'image-next-template.py', 'rollout-next-template.py'}
+    if not isinstance(hashes, dict) or not required <= hashes.keys():
+        raise ValueError('incomplete successor template manifest')
+    files = {}
+    for name, digest in hashes.items():
+        if not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*', name):
+            raise ValueError('invalid package entry name')
+        body, _ = bounded_regular_file(base/name, 1024 * 1024)
+        if hashlib.sha256(body).hexdigest() != digest:
             raise ValueError('template changed: '+name)
+        files[name] = body
     r = Path(operation_dir)
     if not r.is_absolute() or r.resolve() != r or not r.is_dir():
         raise ValueError('existing canonical operation directory required')

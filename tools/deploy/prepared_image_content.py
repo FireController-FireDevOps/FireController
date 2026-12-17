@@ -104,13 +104,17 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
         raise ValueError('prepared inherited layer/diff identity changed')
     if len(prior_layers) > retained:
         history = prior_cfg.get('history', [])
-        if not isinstance(history, list) or len(history) < len(prior_layers) - retained:
+        if not isinstance(history, list) or any(
+            not isinstance(entry, dict) or type(entry.get('empty_layer', False)) is not bool
+            for entry in history
+        ):
             raise ValueError('prepared image removed unqualified layers')
-        tails = history[-(len(prior_layers) - retained):]
-        for entry, layer, diff in zip(tails, prior_layers[retained:], prior_diffs[retained:]):
+        layer_history = [entry for entry in history if not entry.get('empty_layer', False)]
+        if len(layer_history) != len(prior_layers):
+            raise ValueError('prepared image removed unqualified layers')
+        for entry, layer, diff in zip(layer_history[retained:], prior_layers[retained:], prior_diffs[retained:]):
             marker = entry.get('created_by')
-            if (entry.get('empty_layer') or not isinstance(marker, str)
-                    or not marker.startswith(OVERLAY_PREFIXES)):
+            if not isinstance(marker, str) or not marker.startswith(OVERLAY_PREFIXES):
                 raise ValueError('prepared image removed unqualified layers')
             verify_binary_layer(layer, checked_blob(get_blob, layer['digest'], layer['size'],
                                                        limit=MAX_OVERLAY, read_bounded=read_bounded),
