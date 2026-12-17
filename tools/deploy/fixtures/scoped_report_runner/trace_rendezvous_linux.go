@@ -17,9 +17,10 @@ import (
 )
 
 type traceReady struct {
-	PID   int    `json:"pid"`
-	TID   int    `json:"tid"`
-	Nonce string `json:"nonce"`
+	PID        int    `json:"pid"`
+	TID        int    `json:"tid"`
+	Nonce      string `json:"nonce"`
+	DeadlineNS int64  `json:"deadline_ns"`
 }
 
 // waitForFixtureTrace does not assert that a tracer exists. It only holds the
@@ -30,7 +31,21 @@ func waitForFixtureTrace(ctx context.Context, dir string) error {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
-	ready := traceReady{os.Getpid(), syscall.Gettid(), hex.EncodeToString(nonce[:])}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return errors.New("missing synthetic trace readiness deadline")
+	}
+	var monotonic unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &monotonic); err != nil {
+		return err
+	}
+	// Sample the raw clock first to conservatively translate the remaining
+	// monotonic context budget without including publication latency.
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return context.DeadlineExceeded
+	}
+	ready := traceReady{os.Getpid(), syscall.Gettid(), hex.EncodeToString(nonce[:]), monotonic.Nano() + int64(remaining)}
 	tmp, err := os.CreateTemp(dir, ".trace-ready-")
 	if err != nil {
 		return err

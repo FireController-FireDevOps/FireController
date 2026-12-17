@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import time
 
 from scoped_sqlite_trace import qualify_scoped_capture
 
@@ -20,6 +21,7 @@ class ReadyTask:
     pid: int
     tid: int
     nonce: str
+    deadline_ns: int
 
 
 def _read_ready(output):
@@ -33,15 +35,34 @@ def _read_ready(output):
         raise ValueError("fixture ready record exceeds bound")
     obj = json.loads(raw)
     if (
-        set(obj) != {"pid", "tid", "nonce"}
+        set(obj) != {"pid", "tid", "nonce", "deadline_ns"}
         or type(obj["pid"]) is not int
         or type(obj["tid"]) is not int
+        or type(obj["deadline_ns"]) is not int
+        or not 0 < obj["deadline_ns"] < 2**63
         or min(obj["pid"], obj["tid"]) <= 0
         or not isinstance(obj["nonce"], str)
         or re.fullmatch(r"[0-9a-f]{32}", obj["nonce"]) is None
     ):
         raise ValueError("invalid fixture ready identity")
     return ReadyTask(**obj)
+
+
+def _require_ready_budget(ready):
+    now = time.monotonic_ns()
+    # The exact fixture publishes a 10s context; never trust a longer budget.
+    if not 0 < ready.deadline_ns - now <= 10_000_000_000:
+        raise ValueError("fixture trace readiness deadline expired or invalid")
+
+
+def _publish_ack(output, ready, verify):
+    with tempfile.NamedTemporaryFile(dir=output) as pending:
+        pending.write((ready.nonce + "\n").encode("ascii"))
+        pending.flush()
+        os.fsync(pending.fileno())
+        verify()
+        _require_ready_budget(ready)
+        os.link(pending.name, output / "trace-armed", follow_symlinks=False)
 
 
 def observe_disposable_fixture(output, *, backend, require_scope, read_receipt):
@@ -56,18 +77,17 @@ def observe_disposable_fixture(output, *, backend, require_scope, read_receipt):
     require_scope(output, None)
     ready = _read_ready(output)
     scope = require_scope(output, ready)
+    _require_ready_budget(ready)
     if backend is None:
         raise ValueError("disposable syscall observer is unavailable")
     with backend.arm(ready, scope) as session:
         if not session.is_armed(ready, scope):
             raise ValueError("disposable syscall observer did not arm")
-        if require_scope(output, ready) != scope or _read_ready(output) != ready:
-            raise ValueError("fixture identity changed before trace acknowledgement")
-        with tempfile.NamedTemporaryFile(dir=output) as pending:
-            pending.write((ready.nonce + "\n").encode("ascii"))
-            pending.flush()
-            os.fsync(pending.fileno())
-            os.link(pending.name, output / "trace-armed", follow_symlinks=False)
+        def verify():
+            if require_scope(output, ready) != scope or _read_ready(output) != ready:
+                raise ValueError("fixture identity changed before trace acknowledgement")
+
+        _publish_ack(output, ready, verify)
         receipt, pin = read_receipt(session)
         if pin.process != (ready.tid, scope.thread_birth) or pin.mount_device != scope.mount_device:
             raise ValueError("trace pin is not the armed fixture thread/mount")
