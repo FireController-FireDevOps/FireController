@@ -50,8 +50,8 @@ for kind in wal temp; do
         env TMPDIR="$operation/tmp" SQLITE_TMPDIR="$operation/tmp" strace -f -yy \
             -e trace=pwrite64,pwritev,write,fsync,fdatasync,fallocate -o "$trace" \
             python3 tools/deploy/sqlite_capacity_fixture.py "$operation/data" "$kind" "$size" "$check"
+        python3 tools/deploy/verify_backend_sqlite_trace.py "$trace" "$operation" "$kind" "$check"
         if [[ "$check" == sqlite_full ]]; then
-            grep -E 'ENOSPC|EDQUOT' "$trace" | grep -F -- "$operation/"
             printf '%s\n' control > "$parent/outside-after-full"
             test "$(cat "$parent/outside-after-full")" = control
         fi

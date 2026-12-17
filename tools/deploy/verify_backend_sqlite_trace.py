@@ -1,0 +1,52 @@
+"""Validate descriptor-specific evidence from the disposable backend fixture."""
+import argparse
+from pathlib import Path
+import re
+
+
+def has_expected_write(lines, operation, mode, *, full):
+    path = re.escape(str(operation))
+    if mode == "wal":
+        expected = path + r"/data/proof\.sqlite3-wal"
+    elif mode == "temp":
+        expected = path + r"/tmp/etilqs_[A-Za-z0-9]+(?: \(deleted\))?"
+    else:
+        raise ValueError("unknown fixture mode")
+    writes = r"pwrite64|pwritev|write"
+    def expression(operations, result):
+        return re.compile(
+            rf"^\s*(?:[0-9]+\s+)?(?:{operations})\([0-9]+<(?P<path>{expected})>(?:,|\))"
+            rf".*\)\s+=\s+{result}"
+        )
+
+    success = expression(writes, r"[1-9][0-9]*(?: |$)")
+    exhaustion = expression(writes + r"|fsync|fdatasync|fallocate", r"-1 (?:ENOSPC|EDQUOT)(?: |$)")
+    wrote, at_limit = set(), set()
+    for line in lines:
+        write = success.search(line)
+        if write:
+            if not full:
+                return True
+            wrote.add(write["path"])
+        failure = exhaustion.search(line) if full else None
+        if failure:
+            at_limit.add(failure["path"])
+        if wrote & at_limit:
+            return True
+    return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    parser.add_argument("operation", type=Path)
+    parser.add_argument("mode", choices=("wal", "temp"))
+    parser.add_argument("outcome", choices=("under_limit", "sqlite_full"))
+    args = parser.parse_args()
+    with args.trace.open(encoding="utf-8", errors="surrogateescape") as lines:
+        if not has_expected_write(lines, args.operation, args.mode, full=args.outcome == "sqlite_full"):
+            parser.exit(1, "missing descriptor-specific SQLite fixture evidence\n")
+
+
+if __name__ == "__main__":
+    main()
