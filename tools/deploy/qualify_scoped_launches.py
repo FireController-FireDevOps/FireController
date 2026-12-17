@@ -27,7 +27,9 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-CASE_NAME = re.compile(r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?")
+CASE_NAME = re.compile(
+    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|fg-(?:wal|temp)-full-kernel-write"
+)
 
 
 def require_unmounted_case(root, work):
@@ -130,15 +132,17 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         foreground_trace_hook(operation, private_work=work, observe=trace_observer)
         if trace_observer is not None else nullcontext()
     )
+    pressure_refusal = None
     with foreground as observations, (
         patch.object(operation.subprocess, "run", side_effect=tested_systemd)
         if supervised else nullcontext()
     ):
         try:
             result = operation.execute(**args)
-        except artifact_retention.Refuse:
-            if not pressure:
+        except artifact_retention.Refuse as exc:
+            if not pressure or (trace_observer is not None and not observations):
                 raise
+            pressure_refusal = exc
         else:
             assert not pressure, result
             assert result["state"] == "passed" and result["enrolled"] is False
@@ -148,8 +152,13 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         assert not (work / "terminal.json").exists()
         assert not (work / "rehearsal.json").exists()
         assert not (work / "prepared-successor.json").exists()
-        raw = (work / "output" / "full-observed").read_bytes().split(b"\n", 1)[0]
-        witness = json.loads(raw)
+        try:
+            raw = (work / "output" / "full-observed").read_bytes().split(b"\n", 1)[0]
+            witness = json.loads(raw)
+        except (OSError, ValueError):
+            if pressure_refusal is not None:
+                raise RuntimeError("packaged pressure witness missing or invalid") from pressure_refusal
+            raise
         assert witness["state"] == "sqlite_full", witness
         assert witness["mode"] == kind and witness["blocked_parent_write"] is True, witness
         assert witness["blocked_outside_write"] is True, witness

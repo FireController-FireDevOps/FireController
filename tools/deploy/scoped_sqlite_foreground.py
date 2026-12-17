@@ -42,10 +42,15 @@ def foreground_trace_hook(operation, *, private_work, observe):
                 os.close(pidfd)
         except Exception as exc:
             failure = exc
-        code = original(
-            process, max(0, end - time.monotonic()),
-            lambda: cancelled() or failure is not None,
-        )
+        try:
+            code = original(
+                process, max(0, end - time.monotonic()),
+                lambda: cancelled() or failure is not None,
+            )
+        except Exception as reap_failure:
+            if failure is not None:
+                raise reap_failure from failure
+            raise
         if failure is not None:
             raise RuntimeError("disposable foreground trace refused") from failure
         return code
