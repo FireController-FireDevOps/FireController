@@ -30,7 +30,10 @@ function protectCode(source: string) {
   for (let i = 0; i < lines.length; i++) {
     const { depth, body } = quoteLine(lines[i]);
     const opening = lines[i].match(/^[ \t]{0,3}(?:>[ \t]?)*(`{3,}|~{3,})/u);
-    if (!opening) {
+    // CommonMark forbids backticks in a backtick fence's info string.
+    // Leave such a line for inline-code protection instead of consuming
+    // the remaining paragraphs as part of an unfinished fence.
+    if (!opening || (opening[1][0] === '`' && lines[i].slice(opening[0].length).includes('`'))) {
       if ((boundary || depth !== previousDepth) && body.trim() && codeIndent.test(body)) {
         // Indented code starts at a block boundary, not in a running paragraph.
         // Keep intervening blanks only when the same block resumes.

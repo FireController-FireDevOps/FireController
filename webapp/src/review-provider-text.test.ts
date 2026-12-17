@@ -230,3 +230,14 @@ it('keeps the display cap when an indented block fills the excerpt', () => {
   expect(full).toBe(detail.slice(0, 32 * 1024) + '\n\n[Display text truncated.]');
   expect(rationale).toBe('Example:');
 });
+
+it('preserves following rationale when a line begins with an inline backtick span', () => {
+  const detail = '```value```\n\nThe decoder drops duplicate keys.';
+  expect(reviewProviderText(detail, 'Title')).toMatchObject({ full: detail, rationale: detail });
+});
+
+it('still removes real backtick and tilde fence blocks from the rationale', () => {
+  const lead = 'Public rationale.';
+  const detail = lead + '\n\n```text\nvalue\n```\n\n~~~ example`name\nother\n~~~';
+  expect(reviewProviderText(detail, 'Title')).toMatchObject({ full: detail, rationale: lead });
+});
