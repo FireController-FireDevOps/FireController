@@ -23,7 +23,7 @@ def _safe_observer_refusal(failure):
 def foreground_trace_hook(operation, *, private_work, observe, record_owner=None):
     """Observe only the launched owner's exact Popen; always delegate reaping.
 
-    The observer receives a live pidfd and an absolute deadline. A
+    The observer receives a live pidfd, an absolute deadline, and cancellation. A
     successful observation must detach before returning; no tracer is
     installed in the general rehearsal operation.
     """
@@ -52,7 +52,7 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
                 observer_deadline = min(end - 1, time.monotonic() + 28)
                 if observer_deadline <= time.monotonic():
                     raise RuntimeError("no bounded foreground observation window")
-                results.append(observe(process.pid, pidfd, private_work, observer_deadline))
+                results.append(observe(process.pid, pidfd, private_work, observer_deadline, cancelled))
             finally:
                 os.close(pidfd)
         except BaseException as exc:
@@ -84,7 +84,7 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
         yield results
 
 
-def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, kind, before_arm):
+def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease, runner, kind, before_arm):
     """Actual Linux observer for the explicitly selected disposable case only."""
     import hashlib
     import select
@@ -95,6 +95,11 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
     from scoped_sqlite_observer import _read_ready
     from scoped_sqlite_proc import _birth, observe_stopped_descriptor
 
+    def require_uncancelled():
+        if cancelled():
+            raise ScopeRefused("disposable foreground trace cancelled")
+
+    require_uncancelled()
     lease_stat = lease.stat()
     expected_lease = (lease_stat.st_dev, lease_stat.st_ino)
     with runner.open("rb") as runner_stream:
@@ -110,6 +115,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
     output = work / "output"
     proc = Path("/proc") / str(pid)
     while True:
+        require_uncancelled()
         try:
             ready = _read_ready(output)
             break
@@ -151,15 +157,20 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
 
     if not any(matches_lease(fd) for fd in (task / "fd").iterdir()):
         raise ScopeRefused("owned fixture did not inherit the retained lease")
-    check_identity()
+    def check_before_resume():
+        check_identity()
+        require_uncancelled()
+
+    check_before_resume()
     ops = LinuxFixtureTraceOS(ready.tid)
     ops.attach()
     counts = TraceStopCounts()
     try:
         ops.interrupt()
-        ops.require_interrupt_stop(deadline, check_identity)
-        check_identity()
+        ops.require_interrupt_stop(deadline, check_before_resume)
+        check_before_resume()
         before_arm()
+        require_uncancelled()
         check_identity()
         if _read_ready(output) != ready:
             raise ScopeRefused("disposable ready nonce changed")
@@ -169,6 +180,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
             os.fsync(pending.fileno())
             if time.monotonic() >= deadline:
                 raise ScopeRefused("fixture observation expired before trace arming")
+            require_uncancelled()
             os.link(pending.name, output / "trace-armed", follow_symlinks=False)
 
         def pin(fd):
@@ -184,7 +196,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, k
             return descriptor[1:]
 
         event = observe_capacity_stop(
-            ops, tid=ready.tid, birth=birth, check_identity=check_identity,
+            ops, tid=ready.tid, birth=birth, check_identity=check_before_resume,
             pin_descriptor=pin, deadline=deadline, max_stops=65536, entry_pending=True, counts=counts,
         )
     except BaseException as refused:

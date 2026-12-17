@@ -208,12 +208,12 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
     def owner_reaped():
         return owner is not None and owner.returncode is not None
     if trace_observer is True:
-        def trace_observer(pid, pidfd, private_work, deadline):
+        def trace_observer(pid, pidfd, private_work, deadline, cancelled):
             require_unmounted_case(root, private_work)
             print(f"{name}: starting bounded observation of the verified fixture", flush=True)
             try:
                 observed_errno = trace_owned_foreground(
-                    pid, pidfd, private_work, deadline, root=root, lease=lease, runner=runner, kind=kind,
+                    pid, pidfd, private_work, deadline, cancelled, root=root, lease=lease, runner=runner, kind=kind,
                     before_arm=lambda: ballast.enter_context(
                         _trace_ballast(root, private_work, kind, may_release=owner_reaped)
                     ),
