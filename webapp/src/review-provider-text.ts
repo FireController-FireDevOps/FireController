@@ -59,12 +59,21 @@ function protectCode(source: string) {
       body = extra.body;
     }
     let item: RegExpMatchArray | null;
+    let firstLineListCode = false;
     while ((item = body.match(listMarker))) {
       let padding = 0;
       for (const char of item[2]) {
         padding += char === '\t' ? 4 - ((listIndent + item[1].length + padding) % 4) : 1;
       }
-      if (padding > 4) break;
+      if (padding > 4) {
+        // A list marker followed by more than four columns uses one column
+        // for the list continuation and at least four for indented code.
+        listIndent += item[1].length + 1;
+        lists.push(listIndent);
+        body = ' '.repeat(padding - 1) + body.slice(item[0].length);
+        firstLineListCode = true;
+        break;
+      }
       listIndent += item[1].length + padding;
       lists.push(listIndent);
       body = body.slice(item[0].length);
@@ -75,7 +84,9 @@ function protectCode(source: string) {
     // the remaining paragraphs as part of an unfinished fence.
     if (!opening || (opening[1][0] === '`' && body.slice(opening[0].length).includes('`'))) {
       const nestedCode = listIndent && indented(quoted.body, listIndent + 4) !== undefined;
-      if ((boundary || depth !== previousDepth) && body.trim() && (listIndent ? nestedCode : codeIndent.test(body))) {
+      const codeAtBoundary =
+        (boundary || depth !== previousDepth) && body.trim() && (listIndent ? nestedCode : codeIndent.test(body));
+      if (firstLineListCode || codeAtBoundary) {
         // Indented code starts at a block boundary, not in a running paragraph.
         // Keep intervening blanks only when the same block resumes.
         let end = i;
@@ -122,9 +133,18 @@ function protectCode(source: string) {
     // and must not prevent later, differently sized delimiters from pairing.
     const next = new Map<number, number>();
     const closeAt = new Array<number>(spans.length);
+    const openAt = new Array<number>(spans.length);
     for (let i = spans.length - 1; i >= 0; i--) {
+      const { index } = spans[i];
       const length = spans[i][0].length;
-      closeAt[i] = next.get(length) ?? -1;
+      let slash = index;
+      while (slash > 0 && text[slash - 1] === '\\') slash--;
+      // An escape consumes just the first opening backtick. Inside an
+      // already open span all backticks remain eligible as raw closers.
+      const escaped = (index - slash) % 2;
+      const openLength = length - escaped;
+      openAt[i] = index + escaped;
+      closeAt[i] = openLength ? next.get(openLength) ?? -1 : -1;
       next.set(length, i);
     }
     let result = '',
@@ -132,7 +152,7 @@ function protectCode(source: string) {
     for (let i = 0; i < spans.length; i++) {
       const closing = closeAt[i];
       if (closing < 0) continue;
-      const start = spans[i].index;
+      const start = openAt[i];
       const end = spans[closing].index + spans[closing][0].length;
       result += text.slice(from, start) + protect(text.slice(start, end), false);
       from = end;

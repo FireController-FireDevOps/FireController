@@ -342,3 +342,30 @@ it('preserves escaped Markdown markup and still removes unescaped provider decor
   expect(reviewProviderText(String.raw`Literal \<img src="example">`, 'Literal').full)
     .toBe(String.raw`Literal \<img src="example">`);
 });
+
+it.each([
+  'A literal \\` marker, then `<img src="sample">` as code.',
+  'An escaped first tick \\``<img src="sample">`.',
+  'Even backslashes \\\\`<img src="sample">` leave an opener.',
+  'A code span `<img src="sample">\\` followed by prose.',
+])('chooses only unescaped inline openers while keeping raw closers: %s', (literal) => {
+  const value = reviewProviderText(literal + '\n\n<img src="decoration">', 'Title');
+  expect(value.full).toBe(literal);
+  expect(value.rationale).toBe(literal);
+});
+
+it.each(['-     ', '1.     '])('keeps first-line indented list code after %j', (marker) => {
+  const continuation = marker[0] === '1' ? '       ' : '      ';
+  const literal = marker + '<img src="first-line">\n' + continuation + '<img src="continuation">';
+  const value = reviewProviderText(literal + '\n\n<img src="decoration">\n\nExplanation.', 'Title');
+  expect(value.full).toContain(literal);
+  expect(value.full).not.toContain('decoration');
+  expect(value.rationale).toBe('Explanation.');
+});
+
+it.each(['-    ', '1.    '])('still cleans normal list-item provider markup after %j', (marker) => {
+  const value = reviewProviderText(marker + '<img src="decoration"> Explanation.', 'Title');
+  expect(value.full).toContain('Explanation.');
+  expect(value.full).not.toContain('decoration');
+  expect(value.rationale).not.toContain('decoration');
+});
