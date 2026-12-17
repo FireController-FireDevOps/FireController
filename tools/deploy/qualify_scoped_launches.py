@@ -301,9 +301,15 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
                   qualified_runner_sha256=digest(runner))
     policy_path = outside / (name + ".policy.json")
     operation.new_json(policy_path, policy)
+    database_cap = 8 * 1024**2
+    filesystem = os.statvfs(root)
+    available = filesystem.f_bavail * filesystem.f_frsize
+    required = database_cap + operation.MAX_REPORT + runner.stat().st_size + wrapper.stat().st_size
+    if available < required:
+        raise RuntimeError(f"disposable supervised fixture needs {required} bytes, only {available} available")
     args = dict(root=root, lease=lease, budget_lease=budget, source_lease=source_lease,
                 source=source, source_sha256=sha, runner=runner, runner_sha256=digest(runner),
-                revision=REVISION, operation=name, storage_policy=policy, reserve_bytes=0,
+                revision=REVISION, operation=name, storage_policy=policy, reserve_bytes=0, max_database_bytes=database_cap,
                 supervised=True, observe_supervised_failure=True)
     real_popen, real_unlink = subprocess.Popen, Path.unlink
     launches = []
@@ -351,11 +357,16 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
         raise RuntimeError("original supervised interruption was not retained exactly")
     database = work / "data/firecontroller.sqlite"
     before, db_sha = database.stat(), digest(database)
-    cli = ["bounded_rehearsal.py", "--settle-scoped-failure", "--operation", name, "--root", str(root),
-           "--source-lease", str(source_lease), "--budget-lease", str(budget), "--lease", str(lease),
-           "--storage-policy-file", str(policy_path)]
-    with patch.object(sys, "argv", cli), patch.object(subprocess, "Popen", side_effect=launch_client):
-        bounded_rehearsal.main()
+    # The CLI has no explicit database cap; invoke its exact recovery handler
+    # with the same fixture cap as launch. CLI routing is covered separately.
+    from rehearsal_storage_contract import read_installer_policy
+    with patch.object(subprocess, "Popen", side_effect=launch_client):
+        result = bounded_rehearsal.recover_scoped_failure(
+            root=root, operation_name=name, source_lease=source_lease, budget_lease=budget, lease=lease,
+            storage_policy=read_installer_policy(policy_path), max_database_bytes=database_cap,
+        )
+    if result.get("state") != evidence["state"] or result.get("enrolled") is not False:
+        raise RuntimeError("supervised fixture recovery returned an unexpected result")
     after = database.stat()
     if (len(launches) != 1 or pending.exists() or (work / "write-scope").exists()
             or (work / "terminal.json").exists() or (work / "supervised-equivalent-disposal.json").exists()
