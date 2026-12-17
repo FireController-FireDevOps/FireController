@@ -63,6 +63,49 @@ def require_normal_exit(body, limit):
         raise Refuse("normal supervised exit unproven")
 
 
+def checked_scoped_report_supervisor_witness(work, invocation, launch_sha256,
+                                             manager, live_group_identity, terminal):
+    """Normalize an original-owner terminal sample before report publication.
+
+    A future qualified same-connection observer must take and authenticate
+    the live cgroup identity and then obtain both terminal samples from the
+    held cgroup descriptor and original manager. This is not an observer,
+    does not authenticate a later file, and is deliberately not wired to
+    either existing launcher or recovery path.
+    """
+    def exact_id(value):
+        return (type(value) is str and re.fullmatch(r"[0-9a-f]{32}", value)
+                and value != "0" * 32)
+
+    expected_unit = unit_for(work)
+    expected_group = "/system.slice/" + expected_unit
+    fields = {"manager", "unit", "invocation", "state", "job_pending",
+              "result", "wait_code", "wait_status", "main_pid", "control_pid",
+              "cgroup", "cgroup_identity", "populated"}
+    if (not exact_id(invocation) or type(launch_sha256) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", launch_sha256) is None
+            or type(manager) is not str or re.fullmatch(r":[0-9]{1,10}\.[0-9]{1,20}", manager) is None
+            or type(live_group_identity) not in (tuple, list) or len(live_group_identity) != 2
+            or any(type(n) is not int or not 0 < n <= 2**64 - 1 for n in live_group_identity)
+            or type(terminal) is not dict or set(terminal) != fields):
+        raise Refuse("original supervised report witness unavailable")
+
+    if (terminal["manager"] != manager or terminal["unit"] != expected_unit
+            or terminal["invocation"] != invocation or terminal["state"] != "inactive"
+            or terminal["job_pending"] is not False or terminal["result"] != "success"
+            or terminal["wait_code"] != "exited" or terminal["cgroup"] != expected_group
+            or type(terminal["cgroup_identity"]) not in (tuple, list)
+            or tuple(terminal["cgroup_identity"]) != tuple(live_group_identity)
+            or any(type(n) is not int for n in terminal["cgroup_identity"])
+            or any(type(terminal[k]) is not int or terminal[k] != 0
+                   for k in ("wait_status", "main_pid", "control_pid", "populated"))):
+        raise Refuse("original supervised report witness unresolved")
+    return {"version": 1, "unit": expected_unit, "invocation": invocation,
+            "launch_sha256": launch_sha256, "manager": manager,
+            "cgroup": expected_group, "cgroup_identity": list(live_group_identity),
+            "outcome": "normal_exit_and_empty_original_cgroup"}
+
+
 def run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_uid=None):
     """Caller owns freshly created private work and producer budget/source custody.
 
