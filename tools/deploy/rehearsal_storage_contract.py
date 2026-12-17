@@ -101,6 +101,117 @@ def publish_report(work, revision):
     return expected, semantics
 
 
+def prepare_report_handoff(work, revision, operation_identity, result_identity, require_current):
+    """Publish nonterminal owner proof before mutating any report names."""
+    operation = __import__("rehearsal_operation")
+    work = Path(work)
+    output = work / "output"
+    report = output / "rehearsal.json"
+    require_current()
+    work_stat, output_stat = work.lstat(), output.lstat()
+    if (not stat.S_ISDIR(work_stat.st_mode) or not stat.S_ISDIR(output_stat.st_mode)
+            or work_stat.st_dev != output_stat.st_dev or output.is_mount()
+            or {p.name for p in output.iterdir()} != {report.name}):
+        raise Refuse("unexpected scoped report output")
+    before = report.lstat()
+    hashes = operation.checked_report(report, revision)
+    if (not stat.S_ISREG(before.st_mode) or before.st_dev != work_stat.st_dev
+            or before.st_nlink != 1
+            or operation.file_identity(report.lstat()) != operation.file_identity(before)):
+        raise Refuse("non-exclusive or changed scoped report")
+    pins = dict(work_identity=(work_stat.st_dev, work_stat.st_ino),
+                output_identity=(output_stat.st_dev, output_stat.st_ino),
+                report_identity=(before.st_dev, before.st_ino), report_hashes=hashes)
+    pending = work / "report-handoff-intent.json"
+    require_current()
+    operation.new_json(pending, {
+        "state": "scoped_report_handoff_pending", "revision": revision,
+        "operation": operation_identity, "result": result_identity, "report": pins,
+    })
+    return pending, pending.lstat(), pins
+
+
+def finish_report_handoff(pending, expected):
+    """Remove this invocation's intent only after terminal receipt durability."""
+    operation = __import__("rehearsal_operation")
+    if operation.file_identity(pending.lstat()) != operation.file_identity(expected):
+        raise Refuse("scoped report intent changed")
+    pending.unlink()
+    operation.sync_directory(pending.parent)
+
+
+def resume_report_handoff(work, revision, *, work_identity, output_identity,
+                          report_identity, report_hashes, require_current):
+    """Resume only from independent durable owner pins and present custody.
+
+    The caller must prove the original runner terminal and reload its durable
+    pre-publication record. This never publishes terminal evidence itself.
+    """
+    operation = __import__("rehearsal_operation")
+    work = Path(work)
+    output = work / "output"
+    staged = output / "rehearsal.json"
+    canonical = work / "rehearsal.json"
+
+    def identity(info):
+        return info.st_dev, info.st_ino
+
+    def optional(path):
+        try:
+            return path.lstat()
+        except FileNotFoundError:
+            return None
+
+    def observe():
+        require_current()
+        root = work.lstat()
+        if not stat.S_ISDIR(root.st_mode) or identity(root) != work_identity:
+            raise Refuse("report handoff work identity changed")
+        directory = optional(output)
+        if directory is not None and (not stat.S_ISDIR(directory.st_mode)
+                or identity(directory) != output_identity or output.is_mount()):
+            raise Refuse("report handoff output identity changed")
+        staged_info = optional(staged) if directory is not None else None
+        canonical_info = optional(canonical)
+        entries = [(p, info) for p, info in ((staged, staged_info),
+                   (canonical, canonical_info)) if info is not None]
+        if not entries or any(pin[0] != root.st_dev for pin in (output_identity, report_identity)):
+            raise Refuse("report handoff has no exact report")
+        if directory is not None and {p.name for p in output.iterdir()} != (
+                {staged.name} if staged_info is not None else set()):
+            raise Refuse("unexpected scoped report output")
+        for path, info in entries:
+            if (not stat.S_ISREG(info.st_mode) or identity(info) != report_identity
+                    or info.st_nlink != len(entries)
+                    or operation.checked_report(path, revision) != report_hashes):
+                raise Refuse("report handoff identity or bytes changed")
+        return directory is not None, staged_info is not None, canonical_info is not None
+
+    try:
+        has_output, has_staged, has_canonical = observe()
+        if not has_canonical:
+            require_current()
+            os.link(staged, canonical, follow_symlinks=False)
+            if observe() != (True, True, True):
+                raise Refuse("report handoff did not retain both exact names")
+        operation.sync_directory(work)
+        if has_staged:
+            if observe() != (True, True, True):
+                raise Refuse("report handoff changed before staged removal")
+            staged.unlink()
+        if has_output:
+            if observe() != (True, False, True):
+                raise Refuse("report handoff changed before output cleanup")
+            operation.sync_directory(output)
+            output.rmdir()
+        operation.sync_directory(work)
+        if observe() != (False, False, True):
+            raise Refuse("report handoff did not finish in its canonical state")
+    except OSError as exc:
+        raise Refuse("scoped report handoff remains incomplete") from exc
+    return report_hashes
+
+
 def require_pinned_root(path, fd):
     opened, current = os.fstat(fd), Path(path).lstat()
     if ((opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)
@@ -144,3 +255,32 @@ def retire_failed_launch_scaffold(work, launcher_sha256):
         operation.sync_directory(work)
     except OSError as exc:
         raise Refuse("scoped failure cleanup remains unresolved") from exc
+
+
+def publish_scoped_launch_failure(work, launcher_sha256, evidence):
+    """Retain verified owner evidence before changing the launch scaffold.
+
+    The caller still holds and has verified custody. This nonterminal record
+    is never disposal authority; uncertain interruption remains inspection-only.
+    """
+    operation = __import__("rehearsal_operation")
+    work = Path(work)
+    completion = {
+        "failed_foreground_reaped": "failure.json",
+        "qualified_supervised_failure_evidence_only": "supervised-failure.json",
+    }.get(evidence.get("state"))
+    if completion is None:
+        raise Refuse("unqualified scoped failure disposition")
+    pending = work / "scoped-failure-intent.json"
+    operation.new_json(pending, {
+        "state": "scoped_failure_cleanup_pending",
+        "launcher_sha256": launcher_sha256,
+        "evidence": evidence,
+    })
+    pending_info = pending.lstat()
+    retire_failed_launch_scaffold(work, launcher_sha256)
+    operation.new_json(work / completion, evidence)
+    if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
+        raise Refuse("scoped failure intent changed")
+    pending.unlink()
+    operation.sync_directory(work)

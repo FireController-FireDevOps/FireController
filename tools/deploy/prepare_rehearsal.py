@@ -70,7 +70,7 @@ def render(config, policy, package):
             raise Refuse(f'invalid bounded rehearsal value: {name}')
     validate_supervised_paths(Path(args['root']) / args['operation'], Path(args['lease']))
     validate_policy(args.get("storage_policy"), args["runner_sha256"])
-    verify_failed_helpers(package, SCOPED_HELPERS | (FAILED_HELPERS if enabled else set()))
+    verify_failed_helpers(package, SCOPED_HELPERS | FAILED_HELPERS)
     if enabled:
         args.update(observe_supervised_failure=True,discard_failed_equivalent=True)
     try:

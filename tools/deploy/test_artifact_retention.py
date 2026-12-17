@@ -17,6 +17,15 @@ r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 
 
+def fixture_attestation(receipt, manifest, lease):
+    # Builds synthetic receipt fixtures only. Real operators must take the
+    # digest from the separate exit-zero producer output.
+    witness = r.receipt_witness_path(receipt)
+    return r.publication_attestation(receipt, receipt.read_bytes(), receipt.stat(),
+                                    witness.read_bytes(), witness.stat(),
+                                    hashlib.sha256(manifest.read_bytes()).hexdigest(), lease.stat())
+
+
 class RetentionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -172,7 +181,8 @@ class RetentionTests(unittest.TestCase):
             r.receipt_witness(receipt.read_bytes(), receipt.stat())))
         args = ["retention", "--root", str(self.root), "--manifest", str(manifest),
                 "--lock-file", str(lease), "--current-revision", "1" * 40,
-                "--verified-rollback-revision", "2" * 40, "--apply"]
+                "--verified-rollback-revision", "2" * 40, "--apply",
+                "--publication-attestation", fixture_attestation(receipt, manifest, lease)]
         unlink = Path.unlink
 
         def unlink_selected(path):
@@ -267,6 +277,114 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue(result["headroom_alert"])
         self.assertEqual(result["verified_bytes"], 0)
 
+    def test_growth_while_hashing_never_reads_beyond_selected_pair_budget(self):
+        from unittest.mock import patch
+
+        original = os.read
+        for name in ("old", "safe"):
+            with self.subTest(growing=name):
+                target = self.root / name
+                identity = target.stat()
+                reads = []
+                grown = False
+
+                def grow_while_reading(fd, count):
+                    nonlocal grown
+                    if os.path.samestat(os.fstat(fd), identity) and not grown:
+                        with target.open("ab") as stream:
+                            stream.write(b"x" * 131072)
+                        grown = True
+                    block = original(fd, count)
+                    reads.append(len(block))
+                    return block
+
+                try:
+                    with patch.object(r.os, "read", side_effect=grow_while_reading), \
+                            self.assertRaisesRegex(r.Refuse, "changed during verification"):
+                        self.run_gc(max_verify_bytes=2 * identity.st_size)
+                    self.assertTrue(grown)
+                    self.assertEqual(reads, [identity.st_size] * (1 if name == "old" else 2))
+                    self.assertTrue((self.root / "old").exists())
+                finally:
+                    target.write_bytes(b"reproducible")
+
+    def test_shrinking_below_selected_size_is_refused_without_removal(self):
+        from unittest.mock import patch
+
+        target = self.root / "safe"
+        identity = target.stat()
+        original = os.read
+
+        def shrink_while_reading(fd, count):
+            if os.path.samestat(os.fstat(fd), identity):
+                target.write_bytes(b"")
+            return original(fd, count)
+
+        with patch.object(r.os, "read", side_effect=shrink_while_reading), \
+                self.assertRaisesRegex(r.Refuse, "shortened during verification"):
+            self.run_gc()
+        self.assertTrue((self.root / "old").exists())
+
+    def test_descriptor_alias_outside_enrollment_protects_exact_file_identity(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as outside:
+            outside = Path(outside)
+            alias = outside / "alias"
+            enrolled = self.root / "old"
+            os.link(enrolled, alias)
+            proc = outside / "123"
+            thread_fd = proc / "task/123/fd"
+            thread_fd.mkdir(parents=True)
+            (proc / "map_files").mkdir()
+            (thread_fd / "3").symlink_to(alias)
+            original = Path.iterdir
+
+            def directories(path):
+                return iter([proc]) if path == Path("/proc") else original(path)
+
+            with patch.object(Path, "iterdir", directories), patch.object(
+                    Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT):
+                refs = r.active_paths(self.root)
+            self.assertNotIn(str(enrolled), refs)
+            self.assertIn(str(alias), refs)
+            result = self.run_gc(references=refs)
+            self.assertEqual(result["files"][0]["reason"], "active_reference")
+            self.assertEqual(result["verified_bytes"], 0)
+
+    def test_mapping_path_alias_uses_kernel_identity_if_map_file_stat_is_denied(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as outside:
+            outside = Path(outside)
+            alias = outside / "ambiguous name"
+            enrolled = self.root / "old"
+            os.link(enrolled, alias)
+            info = enrolled.stat()
+            proc = outside / "123"
+            (proc / "task").mkdir(parents=True)
+            (proc / "map_files").mkdir()
+            mapping = proc / "map_files/1-2"
+            mapping.symlink_to(alias)
+            (proc / "maps").write_bytes(
+                f"1-2 r--s 00000000 {os.major(info.st_dev):x}:{os.minor(info.st_dev):x} {info.st_ino} /ambiguous name\n".encode()
+            )
+            original_iter, original_stat = Path.iterdir, Path.stat
+
+            def directories(path):
+                return iter([proc]) if path == Path("/proc") else original_iter(path)
+
+            def stat_map(path, **kwargs):
+                if path == mapping:
+                    raise PermissionError("fixture map_files stat denied")
+                return original_stat(path, **kwargs)
+
+            with patch.object(Path, "iterdir", directories), patch.object(Path, "stat", stat_map), \
+                    patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT):
+                refs = r.active_paths(self.root)
+            self.assertNotIn(str(enrolled), refs)
+            self.assertEqual(self.run_gc(references=refs)["files"][0]["reason"], "active_reference")
+
     def test_pair_fits_full_budget_but_can_wait_for_another_invocation(self):
         source = self.root / "extra"
         source.write_bytes(b"reproducible")
@@ -356,6 +474,8 @@ class RetentionTests(unittest.TestCase):
             }))
             r.receipt_witness_path((self.root / "receipt.json")).write_text(json.dumps(
                 r.receipt_witness((self.root / "receipt.json").read_bytes(), (self.root / "receipt.json").stat())))
+            args.extend(["--publication-attestation",
+                         fixture_attestation(self.root / "receipt.json", manifest, lock_path)])
             # Isolate only ambient process enumeration. The public CLI entry,
             # lock, receipt, manifest and filesystem mutations are real.
             with patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]) as inventory:

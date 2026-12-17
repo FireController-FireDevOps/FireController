@@ -13,7 +13,7 @@ import time
 from artifact_retention import (
     MAX_MANIFEST_BYTES, MAX_TERMINAL_RECEIPT_BYTES, Refuse, artifact_identity, bounded_json, bounded_regular_file,
     canonical_relative, lease_environment, open_lease, publish_new_json, regular, validate_lease,
-    receipt_witness, receipt_witness_path, validated_entries,
+    publication_attestation, receipt_witness, receipt_witness_path, validated_entries,
 )
 
 
@@ -80,7 +80,7 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
                 raise Refuse("receipt must be a new top-level file")
             receipt_path = root / relative
             witness_path = receipt_witness_path(receipt_path)
-            if any(entry[key] in (receipt_path.name, witness_path.name)
+            if any(entry[key].split("/", 1)[0] in (receipt_path.name, witness_path.name)
                    for entry in entries for key in ("path", "recovery_path")):
                 raise Refuse("receipt metadata overlaps enrollment")
             if (receipt_path.exists() or receipt_path.is_symlink()
@@ -122,8 +122,17 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             receipt_path, MAX_TERMINAL_RECEIPT_BYTES, private_mask=0o022)
         if bounded_json(receipt_data) != result:
             raise Refuse("terminal receipt changed before publication witness")
-        publish_new_json(witness_path, receipt_witness(receipt_data, receipt_stat))
-        return result
+        witness = receipt_witness(receipt_data, receipt_stat)
+        publish_new_json(witness_path, witness)
+        witness_data, witness_stat = bounded_regular_file(
+            witness_path, MAX_TERMINAL_RECEIPT_BYTES, private_mask=0o022)
+        if bounded_json(witness_data) != witness:
+            raise Refuse("publication witness changed before success handoff")
+        # Only the separately captured output of the successful invocation
+        # carries this handoff. Never store it with the receipt or witness.
+        return dict(result, publication_attestation=publication_attestation(
+            receipt_path, receipt_data, receipt_stat, witness_data, witness_stat,
+            result["manifest_sha256"], lock_stat))
 
 
 def main():

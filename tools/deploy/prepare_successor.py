@@ -17,7 +17,7 @@ from prepare_rehearsal import render
 def references_root(text, root):
     # Inspect decoded Python literals rather than treating punctuation in
     # filenames (e.g. "/srv/slot:next") as a path separator.
-    root = Path(root)
+    root = Path(posixpath.normpath('/' + str(root).lstrip('/')))
     tree = ast.parse(text)
     command_literals = set()
     for node in ast.walk(tree):
@@ -60,7 +60,7 @@ def references_root(text, root):
                     and candidate.split('=', 1)[0].isidentifier())):
                 _, candidate = candidate.split('=', 1)
             if candidate.startswith('/'):
-                path = Path(posixpath.normpath(candidate))
+                path = Path(posixpath.normpath('/' + candidate.lstrip('/')))
                 if path == root or root in path.parents:
                     return True
     return False

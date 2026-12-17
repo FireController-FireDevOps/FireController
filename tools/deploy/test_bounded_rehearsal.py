@@ -306,6 +306,17 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         supply_scoped_policy(self.base, policy, config['runner_sha256'])
         script = prepare_rehearsal.render(dict(config, mode='bounded'), policy, self.base)
         compile(script, 'rehearse.py', 'exec')
+        # Import the generated entrypoint solely from the temporary helper
+        # closure. Stub execution: this checks imports, not a real launch.
+        isolated = ("import sys; sys.path.insert(0, " + repr(str(self.base)) + "); "
+                    "import bounded_rehearsal; bounded_rehearsal.execute=lambda **kw: {'loaded': True}; "
+                    "exec(" + repr(script) + ")")
+        import subprocess
+        import sys
+        loaded = subprocess.run([sys.executable, '-I', '-c', isolated],
+                                check=True, capture_output=True, text=True, timeout=10)
+        self.assertEqual(json.loads(loaded.stdout), {'loaded': True})
+
         self.assertIn('"supervised": true', script)
         self.assertIn(str(self.root), script)
         proof = dict(state='passed', storage_schema_unchanged=True, new_populated_rehearsal=False)

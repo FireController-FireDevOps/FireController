@@ -184,16 +184,10 @@ class InspectorTests(unittest.TestCase):
         cache = self.root / "pycache"
         cache.mkdir()
         env["PYTHONPYCACHEPREFIX"] = str(cache)
-        # Avoid interpreter startup alone populating the prefix: preload the CLI's
-        # stdlib imports under -B, then enable normal writes before its local import.
-        launcher = ("import argparse,collections,fcntl,json,math,re,sys,pathlib,time,types; "
-                    "sys.dont_write_bytecode=False; "
-                    "sys.pycache_prefix=sys.argv.pop(1); sys.path.insert(0,sys.argv.pop(1)); "
-                    "source=sys.argv.pop(1); exec(compile(open(source,'rb').read(),source,'exec'),{'__name__':'__main__'})")
         process = subprocess.run(
-            [sys.executable, "-B", "-c", launcher, str(cache), str(tools),
-             str(tools / "artifact_schedule.py"), "--config", str(self.config),
-             "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5, env=env)
+            [sys.executable, "-B", str(tools / "artifact_schedule.py"),
+             "--config", str(self.config), "--lock-file", str(self.lease)],
+            capture_output=True, text=True, timeout=5, env=env)
         self.assertEqual(process.returncode, 1, process.stderr)
         self.assertEqual(json.loads(process.stdout)["state"], "refused")
         self.assertEqual(list(cache.iterdir()), [])
