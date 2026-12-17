@@ -9,6 +9,7 @@ import failed_equivalent as common
 import rehearsal_operation as operation
 import supervised_failure as supervisor
 from artifact_retention import Refuse, open_lease
+from rehearsal_storage import StorageRefusal, parse_mounts
 
 EMPTY_DIRS={'dev','etc','proc','root','run','sys','tmp','usr','var'}
 RECORDS={'started.json','supervisor-start.json','supervisor-observed.json','supervised-failure.json'}
@@ -42,12 +43,35 @@ def validate_record(work, proof):
     return observed
 
 
+def verify_root_scaffold(work, path, info):
+    """Recognize only the inert systemd scaffold; never remove it here."""
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+            or info.st_dev != work.lstat().st_dev):
+        raise Refuse("unexpected systemd root scaffold")
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+            mounts = parse_mounts(table)
+        if not mounts or any(m.target == path or path in m.target.parents for m in mounts):
+            raise Refuse("cannot verify unmounted systemd root scaffold")
+        if any(path.iterdir()):
+            raise Refuse("nonempty systemd root scaffold")
+        current = path.lstat()
+    except (OSError, StorageRefusal) as exc:
+        raise Refuse("cannot verify systemd root scaffold") from exc
+    if (current.st_dev, current.st_ino, current.st_uid, current.st_mode) != (
+            info.st_dev, info.st_ino, info.st_uid, info.st_mode):
+        raise Refuse("systemd root scaffold changed")
+
+
 def inventory(work, *, removed):
     if not (work/'data').is_dir() or (work/'data').is_symlink():raise Refuse('missing sandbox data directory')
     allowed=RECORDS|EMPTY_DIRS|{'data','artifact.lease','rehearsal.json',INTENT,RECEIPT}
     if not removed:allowed.add('migration-runner')
     for p in work.iterdir():
         s=p.lstat()
+        if p.name=='root' and s.st_uid==0:
+            verify_root_scaffold(work,p,s)
+            continue
         if p.name not in allowed or stat.S_ISLNK(s.st_mode) or s.st_uid!=os.geteuid():raise Refuse('unknown sandbox artifact')
         if p.name in EMPTY_DIRS:
             if not stat.S_ISDIR(s.st_mode) or any(p.iterdir()):raise Refuse('nonempty sandbox mountpoint')

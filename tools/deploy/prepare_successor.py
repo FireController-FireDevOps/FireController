@@ -15,6 +15,46 @@ from prepare_rehearsal import render
 from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file
 
 
+_SHELL_NAMES = {'sh', 'bash', 'dash', 'ksh', 'zsh'}
+_SHELL_SWITCH = re.compile(r'-[a-zA-Z]*c[a-zA-Z]*')
+_MAX_SHELL_NESTING = 4
+
+
+def shell_operands(value, depth=0):
+    """Inspect bounded literal shell operands, never evaluate or execute text."""
+    if depth > _MAX_SHELL_NESTING:
+        raise ValueError('successor shell command nesting exceeds inspection limit')
+    lexer = shlex.shlex(value, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    tokens = list(lexer)
+    operands = []
+    command_position = True
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        operands.append(token)
+        if token and all(char in '();|&' for char in token):
+            command_position = True
+        elif command_position and token.split('=', 1)[0].isidentifier() and '=' in token:
+            pass  # A literal environment assignment precedes the command.
+        else:
+            if command_position and posixpath.basename(token) in _SHELL_NAMES:
+                for flag_index in range(i + 1, len(tokens)):
+                    flag = tokens[flag_index]
+                    if not flag.startswith('-') or flag == '--':
+                        break
+                    if _SHELL_SWITCH.fullmatch(flag):
+                        if flag_index + 1 == len(tokens):
+                            raise ValueError('successor shell command operand missing')
+                        operands.extend(shell_operands(tokens[flag_index + 1], depth + 1))
+                        i = flag_index + 1
+                        break
+            command_position = False
+        i += 1
+    return operands
+
+
 def references_root(text, root):
     # Inspect decoded Python literals rather than treating punctuation in
     # filenames (e.g. "/srv/slot:next") as a path separator.
@@ -33,23 +73,30 @@ def references_root(text, root):
                               and not (isinstance(shell, ast.Constant) and shell.value is False)
                               or any(kw.arg is None for kw in node.keywords)
                               or len(node.args) >= 9)
-                if isinstance(arg, ast.Constant) and shell_text:
+                if shell_text and isinstance(arg, ast.JoinedStr):
+                    raise ValueError('successor shell command must not be dynamically formatted')
+                if isinstance(arg, ast.Constant) and shell_text and isinstance(arg.value, str):
                     command_literals.add(arg)
                 # Shell scripts supplied to an absolute executable in argv.
                 if (isinstance(arg, (ast.Tuple, ast.List)) and arg.elts
                         and isinstance(arg.elts[0], ast.Constant)
                         and isinstance(arg.elts[0].value, str)
-                        and posixpath.basename(arg.elts[0].value) in {'sh', 'bash', 'dash', 'ksh', 'zsh'}):
+                        and posixpath.basename(arg.elts[0].value) in _SHELL_NAMES):
                     for flag, script in zip(arg.elts, arg.elts[1:]):
                         if (isinstance(flag, ast.Constant) and isinstance(flag.value, str)
-                                and re.fullmatch(r'-[a-zA-Z]*c[a-zA-Z]*', flag.value)
-                                and isinstance(script, ast.Constant)):
-                            command_literals.add(script)
+                                and _SHELL_SWITCH.fullmatch(flag.value)):
+                            if isinstance(script, ast.JoinedStr):
+                                raise ValueError('successor shell command must not be dynamically formatted')
+                            if isinstance(script, ast.Constant) and isinstance(script.value, str):
+                                command_literals.add(script)
+    shell_tokens = {node: shell_operands(node.value) for node in command_literals}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
             continue
         value = node.value
-        if value.startswith('/') and node not in command_literals:
+        if node in shell_tokens:
+            candidates = shell_tokens[node]
+        elif value.startswith('/'):
             candidates = [value]
         else:
             # Some literals are complete shell command arguments.

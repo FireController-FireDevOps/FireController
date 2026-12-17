@@ -73,13 +73,13 @@ class PublicationHandoffTests(unittest.TestCase):
         argv = [operation.__file__, "--root", str(self.root), "--lock-file", str(self.lease),
                 "--manifest", str(self.manifest), "--", sys.executable, "-c", "pass"]
         from contextlib import redirect_stdout
-        from io import StringIO
-        stdout = StringIO()
-        with patch.object(sys, "argv", argv), patch.object(os, "fsync", side_effect=fail_witness_parent_sync), \
-                patch.object(os, "unlink", side_effect=fail_witness_unlink), redirect_stdout(stdout), \
-                self.assertRaisesRegex(OSError, "witness rollback failure"):
-            operation.main()
-        self.assertEqual(stdout.getvalue(), "")
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout:
+            with patch.object(sys, "argv", argv), patch.object(os, "fsync", side_effect=fail_witness_parent_sync), \
+                    patch.object(os, "unlink", side_effect=fail_witness_unlink), redirect_stdout(stdout), \
+                    self.assertRaisesRegex(OSError, "witness rollback failure"):
+                operation.main()
+            stdout.seek(0)
+            self.assertEqual(stdout.read(), "")
         self.assertEqual(json.loads(self.witness.read_bytes()),
                          retention.receipt_witness(self.receipt.read_bytes(), self.receipt.stat()))
         self.assertEqual(self.collect(apply=False)["files"][0]["state"], "eligible")

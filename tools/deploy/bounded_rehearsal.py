@@ -297,9 +297,9 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         if not isinstance(expected, dict):
             raise Refuse('report intent predates bounded recovery custody')
         def current():
-            if supervised and (type(result.get('mount_identity')) is not int
-                               or result['mount_identity'] != report_mount_identity(root)):
-                raise Refuse('scoped supervisor report mount changed')
+            if (type(result.get('mount_identity')) is not int
+                    or result['mount_identity'] != report_mount_identity(root)):
+                raise Refuse('scoped report mount changed')
             if report_custody(root, held) != expected or started['lease_identity'] != expected['leases'][-1][1:]:
                 raise Refuse('report custody changed')
             for path, lock in held:
