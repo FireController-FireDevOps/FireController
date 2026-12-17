@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/ea33976c6d7adc4ac10a3e3b4fb049cd28fa0f51/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/eb5f1d694b551672b9d5f283fd03f04fddacc2a2/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -260,7 +260,10 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/tracking/batch` | client | write | |
 | `POST /api/v1/projects/{project_id}/tracking/items/{key}/links` | client | write | |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim` | private | manager | Native bearer only. |
+| `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-existing` | private | manager | Native bearer only; exact existing active assignment. |
+| `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-verified` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/finish` | private | manager | Native bearer only. |
+| `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/register-wake` | private | manager | Native bearer only; exact fresh launch claim. |
 | `POST /api/v1/projects/{project_id}/workers` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | client | write | |
