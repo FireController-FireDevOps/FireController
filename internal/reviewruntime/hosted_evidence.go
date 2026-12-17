@@ -377,10 +377,11 @@ func hostedProcessingCandidate(snapshot reviewprovider.HostedPublicationSnapshot
 }
 
 // hostedFinishedCheck returns CodeRabbit's finished, unstopped check run that
-// the observer already retained for this attempt's trigger and exact head.
+// the observer already retained for this attempt's trigger and exact head. A
+// processing-comment observation keeps the check fields merged beside it.
 func hostedFinishedCheck(ctx context.Context, engine *reviewexec.Engine, attempt reviewexec.Attempt) (reviewprovider.HostedProviderCheck, bool) {
 	activity, err := engine.ReadHostedAttemptActivity(ctx, attempt.ProjectID, attempt)
-	if err != nil || activity == nil || activity.Kind != "hosted_check_observed" || activity.CheckRunID <= 0 || activity.CheckStopped || activity.CheckFinishedAt == "" {
+	if err != nil || activity == nil || !reviewexec.HostedActivityKind(activity.Kind) || activity.CheckRunID <= 0 || activity.CheckStopped || activity.CheckFinishedAt == "" {
 		return reviewprovider.HostedProviderCheck{}, false
 	}
 	started, err := time.Parse(time.RFC3339Nano, activity.CheckStartedAt)

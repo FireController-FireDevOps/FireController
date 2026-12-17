@@ -144,9 +144,18 @@ func (s hostedCheckSource) ObserveHostedCheck(ctx context.Context, repository, h
 	return s.ObserveHostedActivity(ctx, repository, head, s.selector)
 }
 
+// A commit status can show progress but cannot prove a check run's conclusion.
+// For the known CodeRabbit bot, recovery observes its exact App check without
+// changing the admitted capability or the admission signal: the finished check
+// is the finish proof for a markerless review (FireMUD #3565).
 func (d *HostedDriver) recoveryReader() hostedCheckSource {
 	settings := d.capability.Hosted
-	return hostedCheckSource{HostedProvider: d.provider, selector: reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID}}
+	source := hostedCheckSource{HostedProvider: d.provider, selector: reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID}}
+	if source.selector.Mode == "commit_status" && source.selector.ProviderActorID == codeRabbitGitHubBotID {
+		source.selector.Mode = "check_run"
+		source.selector.AppID = codeRabbitGitHubAppID
+	}
+	return source
 }
 
 // CodeRabbit's public GitHub App and bot account have distinct stable IDs.
@@ -155,16 +164,8 @@ const (
 	codeRabbitGitHubBotID = 136622811
 )
 
-// A commit status can show progress but cannot prove a check run's conclusion.
-// For the known CodeRabbit bot, abandoned attempts can observe its exact App
-// check without changing the admitted capability or the admission signal.
 func (d *HostedDriver) abandonedCheckReader() hostedCheckSource {
-	source := d.recoveryReader()
-	if source.selector.Mode == "commit_status" && source.selector.ProviderActorID == codeRabbitGitHubBotID {
-		source.selector.Mode = "check_run"
-		source.selector.AppID = codeRabbitGitHubAppID
-	}
-	return source
+	return d.recoveryReader()
 }
 
 func (d *HostedDriver) checkIdle(ctx context.Context, project string, plan reviewexec.SourcePlan) error {

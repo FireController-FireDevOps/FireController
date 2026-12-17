@@ -99,7 +99,7 @@ func TestAbandonedHostedCheckSettlesWithCommitStatusCapability(t *testing.T) {
 		p.heads[0] != f.anchor.CandidateSHA || p.heads[1] != newHead {
 		t.Fatalf("abandoned review did not end on its original comparison: evidence=%+v checks=%v err=%v", got, p.heads, err)
 	}
-	if d.recoveryReader().selector.Mode != "commit_status" {
+	if d.capability.Hosted.ProgressMode != "commit_status" || d.recoveryReader().selector.Mode != "check_run" {
 		t.Fatal("settlement changed the configured activity surface")
 	}
 }
