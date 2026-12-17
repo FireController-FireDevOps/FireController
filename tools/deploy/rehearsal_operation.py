@@ -166,19 +166,9 @@ def run_supervised(work, command):
             return result.returncode
         receipt.seek(0)
         body = receipt.read(limit + 1)
-    # Type=exec may report a signal as a clean unit result. Require the
-    # manager-reported child wait code and status as well as launcher success.
-    lines = body.splitlines()
-    normal_status = (  # Exact upstream v252/v255 and v256+ forms; other forms refuse.
-        [b'Main processes terminated with: code=exited/status=0'],
-        [b'Main processes terminated with: code=exited, status=0/SUCCESS'],
-    )
-    if (len(body) > limit or
-            [line for line in lines if line.startswith(b'Finished with result: ')]
-            != [b'Finished with result: success'] or
-            [line for line in lines if line.startswith(b'Main processes terminated with: ')]
-            not in normal_status):
-        raise Refuse("normal supervised exit unproven")
+    from supervised_failure import require_normal_exit
+
+    require_normal_exit(body, limit)
     return 0
 
 

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import artifact_operation as operation
-from artifact_retention import Refuse, open_lease
+from artifact_retention import Refuse, lease_environment, open_lease
 
 
 class UnenrolledProducerTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class UnenrolledProducerTests(unittest.TestCase):
                 operation.execute(self.root, self.lock, [sys.executable, '-c', 'pass'], producer_only=True, **opts)
         self.assertEqual(list(self.root.iterdir()), [self.lock])
 
-    def test_required_handoff_rejects_missing_invalid_and_closed_descriptors(self):
+    def test_required_handoff_rejects_missing_or_invalid_descriptor_metadata(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(operation.lease_subprocess_options(), {})
             with self.assertRaises(Refuse):
@@ -46,8 +46,18 @@ class UnenrolledProducerTests(unittest.TestCase):
                 with self.assertRaises(Refuse):
                     operation.lease_subprocess_options(required=True)
 
+    def test_required_handoff_rejects_closed_descriptor_with_same_metadata(self):
+        with open_lease(self.lock) as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fd = lease.fileno()
+            hints = lease_environment(lease, exclusive=True)
+            with patch.dict(os.environ, hints, clear=True):
+                self.assertEqual(operation.lease_subprocess_options(required=True), {"pass_fds": (fd,)})
+                lease.close()
+                with self.assertRaisesRegex(Refuse, "unavailable inherited artifact lease"):
+                    operation.lease_subprocess_options(required=True)
+
     def test_required_handoff_rejects_unlocked_correct_inode(self):
-        from artifact_retention import lease_environment
         with open_lease(self.lock) as lease:
             hints=lease_environment(lease, exclusive=True)
             with patch.dict(os.environ,hints,clear=True):
@@ -102,7 +112,9 @@ class UnenrolledProducerTests(unittest.TestCase):
             "exec('for _ in range(1000):\\n if Path(\"finish\").exists(): break\\n time.sleep(.01)\\nelse: raise RuntimeError(\"import timed out\")')")
         middle = ("import sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
             "from artifact_operation import lease_subprocess_options; "
-            "subprocess.run([sys.executable,'-c',"+repr(leaf)+"],check=True,**lease_subprocess_options(required=True))")
+            "from pathlib import Path; "
+            "subprocess.run([sys.executable,'-c',"+repr(leaf)+"],check=True,**lease_subprocess_options(required=True)); "
+            "Path('worker-finished').touch()")
         # The real wrapper gives its child a second session; record that fresh
         # group at the launch boundary so teardown owns both fixture groups.
         track = (
@@ -110,7 +122,7 @@ class UnenrolledProducerTests(unittest.TestCase):
             "source=sys.argv.pop(1); sys.path.insert(0,str(Path(source).parent)); "
             "real=subprocess.Popen; marker=Path(sys.argv.pop(1)); "
             "exec(\"def tracked(*a, **k):\\n p=real(*a, **k)\\n "
-            "marker.write_text(str(p.pid))\\n return p\"); "
+            "pending=marker.with_suffix('.tmp'); pending.write_text(str(p.pid)); pending.replace(marker)\\n return p\"); "
             "subprocess.Popen=tracked; sys.argv[0]=source; "
             "runpy.run_path(source,run_name='__main__')"
         )
@@ -144,17 +156,33 @@ class UnenrolledProducerTests(unittest.TestCase):
             self.assertFalse(any(p.name.endswith('.json') for p in self.root.iterdir()))
         finally:
             finish.touch(exist_ok=True)
-            try:
-                wrapper.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                for group in (wrapper.pid, int(leader.read_text()) if leader.exists() else None):
-                    if group is not None:
-                        try:
-                            os.killpg(group, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                wrapper.wait(timeout=5)
-                raise
+            # The worker is a separate session and can outlive a reaped wrapper.
+            # Give its foreground leaf a chance to see finish before removing root.
+            deadline = time.monotonic() + 3
+            worker_finished = self.root / 'worker-finished'
+            while (wrapper.poll() is None or (leader.exists() and not worker_finished.exists())):
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(.01)
+            if wrapper.poll() is None:
+                wrapper.kill()
+                wrapper.wait(timeout=3)
+            if leader.exists() and not worker_finished.exists():
+                try:
+                    os.killpg(int(leader.read_text()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            # Wait for the inherited lease to close, including after forced teardown.
+            deadline = time.monotonic() + 3
+            while True:
+                with open_lease(self.lock) as lease:
+                    try:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            self.fail('fixture worker retained the lease after teardown')
+                time.sleep(.01)
 
 
 if __name__ == '__main__':

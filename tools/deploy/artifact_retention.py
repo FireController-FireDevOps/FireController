@@ -175,12 +175,13 @@ def mapping_links(proc):
         return []  # Process exited during inventory.
 
 
-def thread_fd_links(proc):
-    """Stream descriptor entries; each thread can own a separate table."""
+def thread_reference_links(proc):
+    """Stream thread cwd and descriptors; neither is necessarily shared."""
     try:
         for thread in (proc / "task").iterdir():
             if not thread.name.isdigit():
                 continue
+            yield thread / "cwd"
             try:
                 yield from (thread / "fd").iterdir()
             except FileNotFoundError:
@@ -228,7 +229,7 @@ def active_paths(root=None):
     def process_entries(proc):
         yield proc / "cwd"
         yield proc / "exe"
-        yield from thread_fd_links(proc)
+        yield from thread_reference_links(proc)
         yield from mapping_links(proc)
 
     for proc in Path("/proc").iterdir():
@@ -244,7 +245,7 @@ def active_paths(root=None):
                     if target.endswith(" (deleted)"):
                         result[target.removesuffix(" (deleted)")] = None
                 except FileNotFoundError:
-                    pass  # Process exited or descriptor closed.
+                    pass  # Thread exited, descriptor closed, or no kernel link.
         except FileNotFoundError:
             pass
         except PermissionError as exc:
@@ -394,9 +395,17 @@ def run(root, manifest, current, rollback, references, *, apply=False,
             if last.st_nlink == 1:
                 # File allocation is not freed space: other inodes may share extents.
                 result["removed_attributed_allocated_bytes"] += last.st_blocks * 512
-    fs = os.statvfs(root)
-    result["free_bytes"] = fs.f_bavail * fs.f_frsize
-    result["headroom_alert"] = result["free_bytes"] < min_free_bytes
+    try:
+        fs = os.statvfs(root)
+    except OSError:
+        if not apply:
+            raise  # Preserve the read-only inspector's established refusal.
+        # Measurement failure cannot undo files already removed or hide their
+        # dispositions. No observed size or threshold verdict is available.
+        result["headroom_unavailable"] = True
+    else:
+        result["free_bytes"] = fs.f_bavail * fs.f_frsize
+        result["headroom_alert"] = result["free_bytes"] < min_free_bytes
     return result
 
 
@@ -418,7 +427,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = collect_locked(a, lock)
     print(json.dumps(result, sort_keys=True))
-    if result.get("removal_failed"):
+    if result.get("removal_failed") or result.get("headroom_unavailable"):
         raise SystemExit(1)
 
 
