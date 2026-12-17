@@ -33,6 +33,14 @@ sudo chown "$(id -u):$(id -g)" "$mount_path"
 chmod 700 "$mount_path"
 [[ "$(findmnt -n -o FSTYPE --mountpoint "$mount_path")" == ext4 ]]
 [[ "$(stat -c %d "$mount_path")" != "$(stat -c %d "$parent")" ]]
+# mkfs.ext4 seeds a root-owned recovery directory, not a rehearsal workspace.
+# At this exact fresh mount only, rmdir refuses any unexpected payload.
+lost_found="$mount_path/lost+found"
+[[ "$mount_path" == "$parent/volume" && ! -L "$mount_path" ]]
+[[ "$(findmnt -n -o TARGET --mountpoint "$mount_path")" == "$mount_path" ]]
+[[ -d "$lost_found" && ! -L "$lost_found" ]]
+[[ "$(stat -c %u:%d "$lost_found")" == "0:$(stat -c %d "$mount_path")" ]]
+sudo rmdir -- "$lost_found"
 for kind in wal temp; do
     for check in under_limit sqlite_full; do
         operation="$mount_path/$kind-$check"
