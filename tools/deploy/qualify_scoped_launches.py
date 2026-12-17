@@ -1,5 +1,5 @@
 """GitHub-hosted disposable VM qualification, not the installed runner proof."""
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import errno
 import hashlib
 import json
@@ -18,6 +18,7 @@ import bounded_rehearsal
 import supervised_failure
 import rehearsal_operation as operation
 from rehearsal_storage import parse_mounts
+from scoped_sqlite_foreground import foreground_trace_hook, trace_owned_foreground
 
 
 REVISION = "a" * 40
@@ -29,7 +30,7 @@ def digest(path):
 
 
 CASE_NAME = re.compile(
-    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|unit-scoped-failure-recovery|unit-scoped-success-witness"
+    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|fg-(?:wal|temp)-full-kernel-write|unit-scoped-failure-recovery|unit-scoped-success-witness"
 )
 
 
@@ -50,6 +51,73 @@ def require_unmounted_case(root, work):
     if any(m.target == work or work in m.target.parents for m in mounts):
         raise RuntimeError("residual fixture child mount refuses reclamation")
     return work_info
+
+
+# Leave actual SQLite room to write and enough slack for ACK/report metadata.
+_BALLAST_FLOOR = 2 * 1024**2
+_BALLAST_SLACK = 64 * 1024
+
+
+def _ballast_space(fd):
+    stats = os.fstatvfs(fd)
+    if stats.f_frsize <= 0 or not 0 < stats.f_bavail <= stats.f_blocks:
+        raise RuntimeError("disposable capacity accounting unavailable")
+    return stats.f_bavail * stats.f_frsize, stats.f_blocks * stats.f_frsize
+
+
+@contextmanager
+def _owned_trace_ballast(root_fd, root_dev, name, *, may_release):
+    # The caller holds the exact, independently verified private mount root.
+    before, total = _ballast_space(root_fd)
+    size = before - _BALLAST_FLOOR - _BALLAST_SLACK
+    if not 0 < size <= total <= MODE_LIMIT:
+        raise RuntimeError("disposable volume does not have bounded ballast room")
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=root_fd)
+    identity = None
+    armed = False
+    try:
+        record = os.fstat(fd)
+        if not stat.S_ISREG(record.st_mode) or record.st_dev != root_dev or record.st_uid != os.geteuid() or record.st_nlink != 1:
+            raise RuntimeError("disposable ballast identity differs")
+        identity = (record.st_dev, record.st_ino)
+        os.posix_fallocate(fd, 0, size)
+        os.fsync(fd)
+        after, final_total = _ballast_space(root_fd)
+        if (final_total != total or os.fstat(fd).st_size != size
+                or not _BALLAST_FLOOR <= after < min(before, _BALLAST_FLOOR + 4 * _BALLAST_SLACK)):
+            raise RuntimeError("disposable ballast did not leave the required positive floor")
+        armed = True
+        yield
+    finally:
+        try:
+            if armed and not may_release():
+                raise RuntimeError("disposable owner reap unconfirmed; retained the ballast")
+            entry = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+            if identity != (entry.st_dev, entry.st_ino) or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+                raise RuntimeError("disposable ballast cleanup ownership unconfirmed")
+            os.unlink(name, dir_fd=root_fd)
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def _trace_ballast(root, work, kind, *, may_release):
+    if kind not in ("wal", "temp") or work.name != f"fg-{kind}-full-kernel-write":
+        raise RuntimeError("ballast requires the named foreground write witness")
+    work_info = require_unmounted_case(root, work)
+    expected = root.lstat()
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        actual = os.fstat(root_fd)
+        if (not os.path.samestat(expected, actual) or actual.st_dev != work_info.st_dev
+                or actual.st_dev == root.parent.stat().st_dev or actual.st_uid != os.geteuid()
+                or stat.S_IMODE(actual.st_mode) != 0o700):
+            raise RuntimeError("disposable ballast mount identity differs")
+        with _owned_trace_ballast(root_fd, actual.st_dev, f".{work.name}.ballast", may_release=may_release):
+            yield
+    finally:
+        os.close(root_fd)
 
 
 def reclaim_case(root, work, *, supervised):
@@ -84,10 +152,14 @@ def known_foreground_pressure(refusal):
             and owner.evidence.get("exit_code") == 45)
 
 
-def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False):
+def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False, trace_observer=None):
+    if trace_observer is not None and (supervised or not pressure):
+        raise ValueError('tracing requires the disposable foreground pressure case')
     name = f"{'unit' if supervised else 'fg'}-{kind}-{'full' if pressure else 'ok'}"
     if fresh:
         name += "-after-reclaim"
+    if trace_observer is not None:
+        name += "-kernel-write"
     source = outside / (name + ".sqlite")
     lease = outside / (name + ".lock")
     lease.touch(mode=0o600, exist_ok=False)
@@ -97,7 +169,7 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
     try:
         connection.execute("CREATE TABLE fixture(mode TEXT, blocks INTEGER, outside TEXT)")
         connection.execute("CREATE TABLE pressure(body BLOB)")
-        connection.execute("INSERT INTO fixture VALUES(?,?,?)", (kind, 256 if pressure else 8, str(control)))
+        connection.execute("INSERT INTO fixture VALUES(?,?,?)", (kind, 257 if trace_observer is not None else 256 if pressure else 8, str(control)))
         connection.commit()
     finally:
         connection.close()
@@ -126,15 +198,45 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         return real_run(command, **kwargs)
 
     work = root / name
+    ballast = ExitStack()
+    owner = None
+
+    def record_owner(process):
+        nonlocal owner
+        owner = process
+
+    def owner_reaped():
+        return owner is not None and owner.returncode is not None
+    if trace_observer is True:
+        def trace_observer(pid, pidfd, private_work, deadline):
+            require_unmounted_case(root, private_work)
+            print(f"{name}: starting bounded observation of the verified fixture", flush=True)
+            try:
+                observed_errno = trace_owned_foreground(
+                    pid, pidfd, private_work, deadline, root=root, lease=lease, runner=runner, kind=kind,
+                    before_arm=lambda: ballast.enter_context(
+                        _trace_ballast(root, private_work, kind, may_release=owner_reaped)
+                    ),
+                )
+            except Exception as exc:
+                print(f"{name}: observer refused ({type(exc).__name__}); reaping remains required",
+                      flush=True)
+                raise
+            print(f"{name}: matched write and detached; awaiting fixture exit and cleanup", flush=True)
+            return observed_errno
+    foreground = (
+        foreground_trace_hook(operation, private_work=work, observe=trace_observer, record_owner=record_owner)
+        if trace_observer is not None else nullcontext()
+    )
     pressure_refusal = None
-    with (
+    with ballast, foreground as observations, (
         patch.object(operation.subprocess, "run", side_effect=tested_systemd)
         if supervised else nullcontext()
     ):
         try:
             result = operation.execute(**args)
         except artifact_retention.Refuse as exc:
-            if not pressure:
+            if not pressure or (trace_observer is not None and not observations):
                 raise
             if not supervised and not known_foreground_pressure(exc):
                 raise
@@ -159,7 +261,12 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         assert witness["mode"] == kind and witness["blocked_parent_write"] is True, witness
         assert witness["blocked_outside_write"] is True, witness
         assert 0 < witness["main_bytes"] < args["max_database_bytes"], witness
-        assert witness["kernel_errno"] in (errno.ENOSPC, errno.EDQUOT), witness
+        if trace_observer is None:
+            assert witness["kernel_errno"] in (errno.ENOSPC, errno.EDQUOT), witness
+        else:
+            assert "kernel_errno" not in witness and witness["sqlite_code"] & 255 == 13, witness
+            assert len(observations) == 1 and observations[0] in (errno.ENOSPC, errno.EDQUOT)
+            witness["kernel_errno"] = observations[0]
         if kind == "wal":
             assert witness["wal_peak"] > 0, witness
     else:
@@ -282,10 +389,11 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
 
 
 def main():
+    trace_foreground = len(sys.argv) == 6 and sys.argv[5] == "--trace-foreground"
     recover_supervised = len(sys.argv) == 6 and sys.argv[5] == "--settle-supervised-failure"
     witness_supervised = len(sys.argv) == 6 and sys.argv[5] == "--witness-supervised-success"
     root, outside, wrapper, runner = map(Path, sys.argv[1:5])
-    if len(sys.argv) != (6 if recover_supervised or witness_supervised else 5):
+    if len(sys.argv) != (6 if trace_foreground or recover_supervised or witness_supervised else 5):
         raise SystemExit("unexpected fixture qualification arguments")
     if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
@@ -296,6 +404,10 @@ def main():
         qualify(root, outside, wrapper, runner)
     elif recover_supervised:
         qualify_supervised_failure_recovery(root, outside, wrapper, runner)
+    elif trace_foreground:
+        for kind in ("wal", "temp"):
+            launch(root, outside, wrapper, runner, supervised=False, kind=kind,
+                   pressure=True, trace_observer=True)
     else:
         run_matrix(root, outside, wrapper, runner)
 

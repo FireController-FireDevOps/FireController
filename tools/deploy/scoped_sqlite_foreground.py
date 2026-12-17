@@ -1,0 +1,207 @@
+"""Qualification-only adapter around the unchanged foreground owner/reaper."""
+from contextlib import contextmanager
+import os
+import sys
+from pathlib import Path
+import time
+from unittest.mock import patch
+
+
+def _safe_observer_refusal(failure):
+    from scoped_sqlite_linux import ScopeRefused
+
+    if not isinstance(failure, ScopeRefused):
+        return type(failure).__name__
+    cause = failure.__cause__
+    inner = f"; cause={cause}" if isinstance(cause, ScopeRefused) else ""
+    counters = getattr(failure, "stop_counts", "")
+    cleanup = getattr(failure, "detach_refusal", "")
+    return f"{failure}{inner}{counters}{cleanup}"
+
+
+@contextmanager
+def foreground_trace_hook(operation, *, private_work, observe, record_owner=None):
+    """Observe only the launched owner's exact Popen; always delegate reaping.
+
+    The observer receives a live pidfd and an absolute deadline. A
+    successful observation must detach before returning; no tracer is
+    installed in the general rehearsal operation.
+    """
+    private_work = Path(private_work)
+    if not private_work.is_absolute() or private_work.resolve() != private_work:
+        raise ValueError("noncanonical disposable foreground root")
+    original = operation.wait_foreground
+    results = []
+    invoked = False
+
+    def wait(process, timeout, cancelled):
+        nonlocal invoked
+        end = time.monotonic() + timeout
+        failure = None
+        try:
+            if invoked or cancelled():
+                raise RuntimeError("no eligible disposable foreground launch")
+            invoked = True
+            if process.pid <= 0 or os.getpgid(process.pid) != process.pid:
+                raise RuntimeError("unexpected disposable foreground session owner")
+            if record_owner is not None:
+                record_owner(process)
+            pidfd = os.pidfd_open(process.pid)
+            try:
+                # Reserve time for the unchanged owner to retire and reap the process.
+                observer_deadline = min(end - 1, time.monotonic() + 28)
+                if observer_deadline <= time.monotonic():
+                    raise RuntimeError("no bounded foreground observation window")
+                results.append(observe(process.pid, pidfd, private_work, observer_deadline))
+            finally:
+                os.close(pidfd)
+        except BaseException as exc:
+            failure = exc
+            print("Disposable foreground observer refused before reap: "
+                  + _safe_observer_refusal(exc), file=sys.stderr, flush=True)
+        try:
+            code = original(
+                process, max(0, end - time.monotonic()),
+                lambda: cancelled() or failure is not None,
+            )
+        except Exception as reap_failure:
+            if failure is not None and not isinstance(failure, Exception):
+                raise failure from reap_failure
+            if failure is not None:
+                raise reap_failure from failure
+            raise
+        if failure is not None:
+            if not isinstance(failure, Exception):
+                raise failure
+            raise RuntimeError("disposable foreground trace refused") from failure
+        return code
+
+    with patch.object(operation, "wait_foreground", wait):
+        yield results
+
+
+def trace_owned_foreground(pid, pidfd, work, deadline, *, root, lease, runner, kind, before_arm):
+    """Actual Linux observer for the explicitly selected disposable case only."""
+    import hashlib
+    import select
+    import stat
+    import tempfile
+
+    from scoped_sqlite_linux import LinuxFixtureTraceOS, ScopeRefused, TraceStopCounts, observe_capacity_stop
+    from scoped_sqlite_observer import _read_ready
+    from scoped_sqlite_proc import _birth, observe_stopped_descriptor
+
+    lease_stat = lease.stat()
+    expected_lease = (lease_stat.st_dev, lease_stat.st_ino)
+    with runner.open("rb") as runner_stream:
+        runner_sha = hashlib.file_digest(runner_stream, "sha256").digest()
+    work_stat = work.lstat()
+    mount_device = root.stat().st_dev
+    if (
+        work.parent != root or work.resolve() != work
+        or not stat.S_ISDIR(work_stat.st_mode) or work_stat.st_uid != os.geteuid()
+        or work_stat.st_dev != mount_device or lease_stat.st_dev == mount_device
+    ):
+        raise ScopeRefused("disposable foreground trace root differs")
+    output = work / "output"
+    proc = Path("/proc") / str(pid)
+    while True:
+        try:
+            ready = _read_ready(output)
+            break
+        except FileNotFoundError:
+            if time.monotonic() >= deadline:
+                raise ScopeRefused("disposable fixture never reached trace readiness") from None
+            time.sleep(0.01)
+    if ready.pid != pid or ready.tid == pid:
+        raise ScopeRefused("trace readiness is not from the owned nonleader task")
+    task = proc / "task" / str(ready.tid)
+    birth = _birth(task)[1]
+    staged = work / "migration-runner"
+    staged_stat = staged.lstat()
+    executable = (staged_stat.st_dev, staged_stat.st_ino)
+    with staged.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        if executable != (before.st_dev, before.st_ino) or runner_sha != hashlib.file_digest(stream, "sha256").digest():
+            raise ScopeRefused("disposable fixture executable differs")
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN)
+
+    def matches_lease(path):
+        try:
+            candidate = path.stat()
+        except FileNotFoundError:
+            return False
+        return (candidate.st_dev, candidate.st_ino) == expected_lease
+
+    def check_identity():
+        actual = (task / "exe").stat()
+        current_work = work.lstat()
+        if (
+            poller.poll(0) or _birth(task)[1] != birth
+            or executable != (actual.st_dev, actual.st_ino)
+            or not matches_lease(lease)
+            or (current_work.st_dev, current_work.st_ino) != (work_stat.st_dev, work_stat.st_ino)
+        ):
+            raise ScopeRefused("disposable task, executable, lease or work identity changed")
+
+    if not any(matches_lease(fd) for fd in (task / "fd").iterdir()):
+        raise ScopeRefused("owned fixture did not inherit the retained lease")
+    check_identity()
+    ops = LinuxFixtureTraceOS(ready.tid)
+    ops.attach()
+    counts = TraceStopCounts()
+    try:
+        ops.interrupt()
+        ops.require_interrupt_stop(deadline)
+        check_identity()
+        before_arm()
+        check_identity()
+        if _read_ready(output) != ready:
+            raise ScopeRefused("disposable ready nonce changed")
+        with tempfile.NamedTemporaryFile(dir=output) as pending:
+            pending.write((ready.nonce + "\n").encode("ascii"))
+            pending.flush()
+            os.fsync(pending.fileno())
+            os.link(pending.name, output / "trace-armed", follow_symlinks=False)
+
+        def pin(fd):
+            descriptor = observe_stopped_descriptor(
+                ready.tid, fd, birth=birth, executable=executable, mount_device=mount_device
+            )
+            path = Path(os.readlink(task / "fd" / str(fd)).removesuffix(" (deleted)"))
+            if descriptor is None or (
+                path != work / "data" / "firecontroller.sqlite-wal"
+                if kind == "wal" else path.parent != work / "tmp"
+            ):
+                raise ScopeRefused("capacity error was not on the expected fixture WAL/temp")
+            return descriptor[1:]
+
+        event = observe_capacity_stop(
+            ops, tid=ready.tid, birth=birth, check_identity=check_identity,
+            pin_descriptor=pin, deadline=deadline, max_stops=65536, entry_pending=True, counts=counts,
+        )
+    except BaseException as refused:
+        # The hook reserves one second for handoff; consume at most a quarter
+        # of a second recovering a stopped task before returning to its owner.
+        try:
+            ops.detach_after_refusal(time.monotonic() + 0.25)
+        except ScopeRefused as detach_failure:
+            refused.add_note(f"disposable trace detach unconfirmed: {detach_failure}")
+            if isinstance(refused, ScopeRefused):
+                refused.detach_refusal = f"; detach unconfirmed: {detach_failure}"
+        if isinstance(refused, ScopeRefused):
+            refused.stop_counts = f"; final counters: {counts.summary()}"
+        elif isinstance(refused, Exception):
+            safe = ScopeRefused(f"unexpected observer failure ({type(refused).__name__})")
+            safe.stop_counts = f"; final counters: {counts.summary()}"
+            raise safe from refused
+        raise
+    else:
+        # Evidence cannot qualify unless detach succeeds from a verified stop.
+        try:
+            ops.detach()
+        except ScopeRefused as refused:
+            refused.stop_counts = f"; final counters: {counts.summary()}"
+            raise
+        return event.error
