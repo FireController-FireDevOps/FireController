@@ -52,7 +52,7 @@ class ReadOnlyEntrypointTests(unittest.TestCase):
             config.write_text(json.dumps(settings | {"apply": True}))
             before = {path.name: path.read_bytes() for path in root.iterdir()}
             args = [sys.executable, "-B", str(entry), "--config", str(config), "--lock-file", str(lease)]
-            outcome = subprocess.run(isolated, capture_output=True, text=True, timeout=5)
+            outcome = subprocess.run(args, capture_output=True, text=True, timeout=5)
             self.assertEqual(outcome.returncode, 1)
             self.assertEqual(json.loads(outcome.stdout)["state"], "refused")
             self.assertNotIn(os.fspath(root), outcome.stdout + outcome.stderr)

@@ -28,16 +28,19 @@ def run(directory, kind, total_bytes, emit):
     connection = sqlite3.connect(db)
     written, wal_peak = 0, 0
     try:
-        assert connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        if connection.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+            raise RuntimeError("fixture WAL mode was not enabled")
         connection.execute("PRAGMA wal_autocheckpoint=0")
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute("PRAGMA temp_store=FILE")
-        assert connection.execute("PRAGMA temp_store").fetchone()[0] == 1
+        if connection.execute("PRAGMA temp_store").fetchone() != (1,):
+            raise RuntimeError("fixture temp store is not file-backed")
         connection.execute("CREATE TABLE payload (body BLOB NOT NULL)")
         connection.commit()
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         initial = db.stat().st_size
-        assert 0 < initial < DATABASE_CEILING
+        if not 0 < initial < DATABASE_CEILING:
+            raise RuntimeError("fixture main DB is outside its initial size bounds")
         connection.execute("BEGIN IMMEDIATE")
         target = "main.payload"
         if kind == "temp":
@@ -52,15 +55,17 @@ def run(directory, kind, total_bytes, emit):
                 connection.execute(f"INSERT INTO {target} VALUES (randomblob(?))", (CHUNK,))
                 written += CHUNK
                 db_bytes = db.stat().st_size
-                assert db_bytes == initial, (db_bytes, initial)
+                if db_bytes != initial:
+                    raise RuntimeError("fixture main DB changed during uncommitted growth")
                 wal_peak = max(wal_peak, wal.stat().st_size)
-            if kind == "wal":
-                assert wal_peak > 0, "uncommitted page spill not observed"
+            if kind == "wal" and wal_peak <= 0:
+                raise RuntimeError("uncommitted page spill not observed")
             result = "under_limit"
         except sqlite3.OperationalError as error:
             if error.sqlite_errorcode != sqlite3.SQLITE_FULL:
                 raise
-            assert db.stat().st_size == initial, "main DB reached an unrelated limit"
+            if db.stat().st_size != initial:
+                raise RuntimeError("main DB reached an unrelated limit")
             result = "sqlite_full"
         emit(dict(outcome=result, mode=kind, payload_bytes=written, main_db_bytes=initial,
                   main_db_ceiling=DATABASE_CEILING, wal_peak_observed=wal_peak))
