@@ -1,6 +1,6 @@
 .badge.review-disposition-deferred {
   background: var(--fc-parked_background, #e5e0d4);
-  color: var(--fc-parked_text, #82704c);
+  color: var(--fc-parked_text, #685637);
 }
 .review-deferred-findings > summary {
   cursor: pointer;
