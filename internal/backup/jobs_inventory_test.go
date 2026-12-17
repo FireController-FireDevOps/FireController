@@ -425,6 +425,10 @@ func TestJobsInventoryPreservesOpaqueSummaryWorker(t *testing.T) {
 func TestTypedWaitAuditCatalogCreateInspectInactiveRestore(t *testing.T) {
 	ctx := t.Context()
 	f, j := jobsInventoryFixture(t)
+	// Model a pre-v1 source before the new runtime installer is called.
+	if _, err := f.store.DB().ExecContext(ctx, "DROP TABLE job_typed_wait_audit_v1; DELETE FROM metadata WHERE key=?", "schema:"+jobs.TypedWaitAuditDomain); err != nil {
+		t.Fatal(err)
+	}
 	if err := ValidateSource(ctx, f.dir); err != nil {
 		t.Fatal("predecessor without audit domain should remain admissible", err)
 	}

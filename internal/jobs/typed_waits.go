@@ -3,7 +3,6 @@ package jobs
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -156,13 +155,8 @@ func appendTypedWaitResolution(ctx context.Context, tx *sql.Tx, scope core.Scope
 	if clear == nil {
 		return nil
 	}
-	// Preserve the existing job-history wire shape. The resolution belongs
-	// to its own project event and is written in the same transaction.
-	fields := map[string]string{"blocker_id": clear.ID, "reason": clear.Reason}
-	// A validated plain-text reason may grow under JSON escaping.
-	raw, _ := json.Marshal(fields)
-	if len(raw) > core.MaxEventPayloadBytes {
-		return invalidTypedWait("The resolution reason is too long after encoding.")
-	}
-	return core.AppendEvent(ctx, tx, scope, "job.blocker_cleared", next.ID, next.Revision, fields)
+	// Keep history and public event projections unchanged. The exact typed
+	// wait delete, new revision, audit event, and any v1 side row share the
+	// existing authorized mutation transaction.
+	return appendTypedWaitAuditV1(ctx, tx, scope, next, *clear)
 }

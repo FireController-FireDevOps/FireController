@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -207,4 +209,93 @@ func TestTypedWaitReadRecoversOversizedRetainedSet(t *testing.T) {
 	progressOK(t, a.call(http.MethodPatch, base, token, "over-limit-add", map[string]any{"expected_revision": rev, "add_blocker": map[string]any{"kind": "text", "text": "Not allowed to grow"}}), 400)
 	progressOK(t, a.call(http.MethodPatch, base, token, "clear-retained", map[string]any{"expected_revision": rev, "clear_blocker": map[string]any{"id": retained, "reason": "Stored wait confirmed complete"}}), 200)
 	read(21)
+}
+
+func TestTypedWaitOverflowAuditIsAtomicAndPrivate(t *testing.T) {
+	a, project, token, _, base := progressFixture(t)
+	readToken := a.grant(project, "wait-history-reader", "read")
+	progressOK(t, a.call(http.MethodPatch, base, token, "audit-add-wait", map[string]any{
+		"expected_revision": 1, "add_blocker": map[string]any{"kind": "text", "text": "Private audit fixture"},
+	}), http.StatusOK)
+	type view struct {
+		Revision int
+		Status   string
+		Blockers []jobblocker.Entry
+	}
+	read := func() view {
+		t.Helper()
+		w := a.call(http.MethodGet, base+"?include_blockers=true", readToken, "", nil)
+		progressOK(t, w, http.StatusOK)
+		var got view
+		decodeResponse(t, w, &got)
+		return got
+	}
+	state := read()
+	if state.Revision != 2 || state.Status != "blocked" || len(state.Blockers) != 1 {
+		t.Fatal("wait not installed", state)
+	}
+	reason := strings.Repeat("\u5b57&", 1024)
+	req := func(text string) map[string]any {
+		return map[string]any{"expected_revision": 2, "clear_blocker": map[string]any{
+			"id": state.Blockers[0].ID, "reason": text,
+		}}
+	}
+	withoutWrite := a.call(http.MethodPatch, base, readToken, "audit-read-only", req(reason))
+	progressOK(t, withoutWrite, http.StatusForbidden)
+	progressOK(t, a.call(http.MethodPatch, base, token, "audit-too-long", req(reason+"x")), http.StatusBadRequest)
+	db := a.store.DB()
+	if _, err := db.Exec(`CREATE TRIGGER refuse_audit_write BEFORE INSERT ON job_typed_wait_audit_v1
+ BEGIN SELECT RAISE(ABORT,'isolated audit write refusal'); END`); err != nil {
+		t.Fatal(err)
+	}
+	before := progressState(t, a)
+	const retryKey = "audit-release-exact"
+	failed := a.call(http.MethodPatch, base, token, retryKey, req(reason))
+	if failed.Code < 500 {
+		t.Fatal("incomplete audit must surface write failure", failed.Code)
+	}
+	if _, err := db.Exec("DROP TRIGGER refuse_audit_write"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); !reflect.DeepEqual(state, got) || !reflect.DeepEqual(before, progressState(t, a)) {
+		t.Fatal("failed audit committed wait release, history, event, or receipt", got)
+	}
+	first := a.call(http.MethodPatch, base, token, retryKey, req(reason))
+	progressOK(t, first, http.StatusOK)
+	replay := a.call(http.MethodPatch, base, token, retryKey, req(reason))
+	progressOK(t, replay, http.StatusOK)
+	if first.Body.String() != replay.Body.String() {
+		t.Fatal("review receipt replay changed response")
+	}
+	if after := read(); after.Revision != 3 || after.Status != "active" || len(after.Blockers) != 0 {
+		t.Fatal("successful audit did not release original wait", after)
+	}
+	var got []byte
+	var payload string
+	var exactActor bool
+	if err := db.QueryRow(`SELECT d.reason,e.payload_json,e.actor_id=h.actor_id FROM job_typed_wait_audit_v1 d
+ JOIN events e ON e.sequence=d.event_sequence
+ JOIN job_history h ON h.project_id=e.project_id AND h.job_id=e.resource_id AND h.revision=e.revision
+ WHERE e.project_id=? AND e.revision=3 AND e.event_type='job.blocker_cleared'`, project).Scan(&got, &payload, &exactActor); err != nil ||
+		string(got) != reason || len(payload) > core.MaxEventPayloadBytes || !exactActor {
+		t.Fatal("exact audit bytes or authority were not preserved", err)
+	}
+	for _, query := range []string{
+		"SELECT count(*) FROM job_typed_wait_audit_v1",
+		"SELECT count(*) FROM events WHERE event_type='job.blocker_cleared'",
+	} {
+		var count int
+		if err := db.QueryRow(query).Scan(&count); err != nil || count != 1 {
+			t.Fatal("request replay duplicated audit", count, err)
+		}
+	}
+	for _, suffix := range []string{"/history", "/history/3"} {
+		response := a.call(http.MethodGet, base+suffix, readToken, "", nil)
+		progressOK(t, response, http.StatusOK)
+		body := response.Body.String()
+		if strings.Contains(body, "\u5b57&") || strings.Contains(body, "reason_storage") ||
+			strings.Contains(body, "reason_sha256") || strings.Contains(body, "cleared_blocker") {
+			t.Fatal("ordinary history widened visibility")
+		}
+	}
 }

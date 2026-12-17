@@ -13,8 +13,8 @@ import (
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
-// Private prototype only: neither normal schema initialization nor the
-// production typed-wait writer/reader installs or calls this contract yet.
+// The Jobs-owned side table is linked to the exact retained audit event.
+// No job history or public event projection includes its reason.
 const typedWaitAuditV1Schema = `CREATE TABLE job_typed_wait_audit_v1 (
 	event_sequence INTEGER PRIMARY KEY REFERENCES events(sequence) ON DELETE CASCADE,
 	reason BLOB NOT NULL CHECK(typeof(reason)='blob' AND length(reason) BETWEEN 1 AND 4096)
