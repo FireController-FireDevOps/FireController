@@ -2,15 +2,15 @@
 
 ## Purpose and authority
 
-A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until an administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal belongs to the administrator controls.
+A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until an authorized publisher selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; an authorized publisher withdraws it through the publication controls.
 
 ## API
 
 `GET /api/v1/projects/{project_id}/jobs/{job_id}/summary` returns `job_id`, the current `job_revision`, independent summary `revision`, `title` and `body`. A missing summary has revision zero and empty prose. The title is at most 240 UTF-8 bytes without control characters; the body is at most 2,000 UTF-8 bytes with ordinary multiline Markdown. Both are nonblank, or both empty for an explicit clear.
 
-`PUT` at the same route requires project write access, `expected_job_revision`, `expected_revision`, `title`, `body` and an explicit `Idempotency-Key`. Current job and summary revisions are independent guards. Replacement appends immutable summary history and a compact project event, without rewriting the job brief or job history. Exact-key recovery retains the original result after later writes; another request under that key conflicts. Successful writes return the compact job ID, summary revision, current job revision and outcome.
+`PUT` at the same route requires project write access, `expected_job_revision`, `expected_revision`, `title`, `body` and an explicit `Idempotency-Key`. Current job and summary revisions are independent guards. A changed replacement appends immutable summary history and a compact project event, without rewriting the job brief or job history. Identical title and body return `outcome:"unchanged"` without appending history or an event. Exact-key recovery retains the original result after later writes; another request under that key conflicts. Successful writes return the compact job ID, summary revision, current job revision and outcome.
 
-`GET .../summary/history` provides an explicit cursor page; `GET .../summary/history/{revision}` reads one exact retained revision with its original job binding and attribution. History does not silently expand routine job context. Private delivery cards include a current nonempty summary when present and retain the detailed brief behind the job link.
+`GET .../summary/history` provides an explicit cursor page; `GET .../summary/history/{revision}` reads one exact retained revision with its original job binding and attribution. History does not silently expand routine job context. The default project delivery response includes the current nonempty summary when present. The opt-in `view=cards` response omits the summary; the job link still opens the detailed brief.
 
 The browser **Authored summary** panel is closed by default and fetches only the current summary when explicitly opened. It never uses the brief when no summary exists.
 

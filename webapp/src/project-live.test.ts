@@ -58,6 +58,34 @@ describe('live private project views', () => {
     } finally { f.close(); }
   });
 
+  it('refreshes sibling waits and only the changed authored summary within the current scope', async () => {
+    const f = fixture();
+    const wait = f.add(['job-waits', 'job_waiter', 3]);
+    const hiddenWait = f.add(['job-waits', 'job_hidden', 4], false);
+    const summary = f.add(['job-authored-summary', 'job_waiter', 3]);
+    const otherSummary = f.add(['job-authored-summary', 'job_other', 3]);
+    const otherScope = f.add(['job-waits', 'job_waiter', 3], true, ['fc', 'session', 'instance', 'other', 'worker']);
+    const signal = new AbortController().signal;
+    try {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_dependency' }]), signal);
+      expect(wait.reads()).toBe(1);
+      expect(hiddenWait.reads()).toBe(0);
+      expect(hiddenWait.state()?.isInvalidated).toBe(true);
+      expect(summary.reads()).toBe(0);
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.summary_replaced', resource_id: 'job_waiter' }]), signal);
+      expect(summary.reads()).toBe(1);
+      expect(otherSummary.reads()).toBe(0);
+      expect(wait.reads()).toBe(1);
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'coordination.imported', resource_id: 'project' }]), signal);
+      await refreshProjectMetadata(f.client, key, undefined, signal);
+      expect(wait.reads()).toBe(3);
+      expect(summary.reads()).toBe(3);
+      expect(otherSummary.reads()).toBe(2);
+      expect(otherScope.reads()).toBe(0);
+      expect(otherScope.state()?.isInvalidated).toBe(false);
+    } finally { f.close(); }
+  });
+
   it('refreshes scoped Jobs and open threads after a coordination import', async () => {
     const f = fixture();
     const jobs = f.add(['jobs', '', false, '']);

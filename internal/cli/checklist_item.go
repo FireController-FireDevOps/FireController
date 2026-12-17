@@ -12,6 +12,10 @@ func parseChecklistItem(args []string) (*mutationInvocation, bool) {
 	values := make(map[string]string)
 	var positions []string
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			positions = append(positions, args[i+1:]...)
+			break
+		}
 		if !strings.HasPrefix(args[i], "-") {
 			positions = append(positions, args[i])
 			continue

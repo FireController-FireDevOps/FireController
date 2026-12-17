@@ -41,8 +41,8 @@ func TestCoordinatorJobHandoffCommands(t *testing.T) {
 		t.Fatal(history)
 	}
 	var checklist client.ChecklistReceipt
-	run(&checklist, "jobs", "checklist-set", job, "--expect-revision", "3", "--expect-checklist-revision", "0", "--key", "initial-plan", "--items", `[{"id":"review","text":"Compare scope","done":false}]`)
-	run(&checklist, "jobs", "checklist-item", job, "review", "--expect-checklist-revision", "1", "--key", "finish-check", "--done", "true")
+	run(&checklist, "jobs", "checklist-set", job, "--expect-revision", "3", "--expect-checklist-revision", "0", "--key", "initial-plan", "--items", `[{"id":"-review","text":"Compare scope","done":false}]`)
+	run(&checklist, "jobs", "checklist-item", "--expect-checklist-revision", "1", "--key", "finish-check", "--done", "true", "--", job, "-review")
 	if checklist.Revision != 2 || checklist.JobRevision != 3 {
 		t.Fatal(checklist)
 	}

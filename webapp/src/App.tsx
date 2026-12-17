@@ -562,16 +562,27 @@ export function JobOwnerAttribution({ workerId, home }: { workerId: string; home
   return <Link to={`${home}/workers/${encodeURIComponent(workerId)}`}>{workerId}</Link>;
 }
 
+export async function readJobPanel<T>(scope: AbortSignal, read: (signal: AbortSignal) => Promise<T>, fail: (error: unknown) => void): Promise<T> {
+  try {
+    return await read(scope);
+  } catch (error) {
+    if (!scope.aborted && terminal(error)) fail(error);
+    throw error;
+  }
+}
+
 function JobDetail() {
   const { jobId = '' } = useParams();
   const [search] = useSearchParams();
   const returnSearch = jobFilterSearch(readJobFilters(search));
-  const { session, key, home } = useWorkspace();
+  const { session, key, home, fail } = useWorkspace();
+  const readPanel = <T,>(signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>) =>
+    readJobPanel(AbortSignal.any([signalFor(session, signal), session.projectController.signal]), read, fail);
   const query = useQuery({ queryKey: [...key, 'job', jobId], queryFn: ({ signal }) => session.api.job(jobId, signalFor(session, signal)), staleTime: Infinity });
   const job = query.data;
   const [showWaits, setShowWaits] = useState(false);
-  const waits = useQuery({ queryKey: [...key, 'job-waits', jobId, job?.revision], queryFn: ({ signal }) => session.api.jobWithBlockers(jobId, signalFor(session, signal)), enabled: showWaits && Boolean(job), staleTime: Infinity });
-  return <><Link className="back-link" to={home + returnSearch}>← All jobs</Link><ReadState error={query.error} loading={query.isPending} empty={false}>{job && <><div className="page-heading"><span className={`badge status-${job.status}`}>{job.status}</span><h2>{job.title}</h2><p><JobOwnerAttribution workerId={job.worker_id} home={home} /> · Revision {job.revision}</p><Link to={notesPath(home, {job_id:job.id})}>Notes for this job</Link></div><section className="panel brief"><h3>Job brief</h3><p className="full-text">{job.brief || 'No brief supplied.'}</p><dl className="metadata"><div><dt>Job ID</dt><dd>{job.id}</dd></div><div><dt>Created</dt><dd>{time(job.created_at)}</dd></div><div><dt>Updated</dt><dd>{time(job.updated_at)}</dd></div></dl></section>{job.progress && <JobResumeProgress progress={job.progress} revision={job.revision} />}<CurrentJobWaits open={showWaits} onToggle={() => setShowWaits(value => !value)} waits={waits.data?.blockers} loading={waits.isFetching} error={Boolean(waits.error)} home={home} revisionChanged={Boolean(waits.data && job.revision !== waits.data.revision)} /><JobAuthoredSummaryPanel key={`authored-${jobId}`} scopeKey={key} job={job} load={(signal) => session.api.jobAuthoredSummary(jobId, signalFor(session, signal))} /><JobRevisionArchive key={`revisions-${jobId}`} scopeKey={key} job={job} loadPage={(cursor, signal) => session.api.jobHistory(jobId, {limit: 5, ...(cursor ? {cursor} : {})}, signalFor(session, signal))} loadRevision={(revision, signal) => session.api.jobRevision(jobId, revision, signalFor(session, signal))} /><JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} /><JobChecklistPanel key={`checklist-${jobId}`} jobId={jobId} jobRevision={job.revision} /><JobCheckpointPanel key={jobId} jobId={jobId} jobRevision={job.revision} /><JobUpdatesPanel key={`updates-${jobId}`} jobId={jobId} jobRevision={job.revision} /></>}</ReadState></>;
+  const waits = useQuery({ queryKey: [...key, 'job-waits', jobId, job?.revision], queryFn: ({ signal }) => readPanel(signal, current => session.api.jobWithBlockers(jobId, current)), enabled: showWaits && Boolean(job), staleTime: Infinity });
+  return <><Link className="back-link" to={home + returnSearch}>← All jobs</Link><ReadState error={query.error} loading={query.isPending} empty={false}>{job && <><div className="page-heading"><span className={`badge status-${job.status}`}>{job.status}</span><h2>{job.title}</h2><p><JobOwnerAttribution workerId={job.worker_id} home={home} /> · Revision {job.revision}</p><Link to={notesPath(home, {job_id:job.id})}>Notes for this job</Link></div><section className="panel brief"><h3>Job brief</h3><p className="full-text">{job.brief || 'No brief supplied.'}</p><dl className="metadata"><div><dt>Job ID</dt><dd>{job.id}</dd></div><div><dt>Created</dt><dd>{time(job.created_at)}</dd></div><div><dt>Updated</dt><dd>{time(job.updated_at)}</dd></div></dl></section>{job.progress && <JobResumeProgress progress={job.progress} revision={job.revision} />}<CurrentJobWaits open={showWaits} onToggle={() => setShowWaits(value => !value)} waits={waits.data?.blockers} loading={waits.isFetching} error={Boolean(waits.error)} home={home} revisionChanged={Boolean(waits.data && job.revision !== waits.data.revision)} /><JobAuthoredSummaryPanel key={`authored-${jobId}`} scopeKey={key} job={job} load={(signal) => readPanel(signal, current => session.api.jobAuthoredSummary(jobId, current))} /><JobRevisionArchive key={`revisions-${jobId}`} scopeKey={key} job={job} loadPage={(cursor, signal) => readPanel(signal, current => session.api.jobHistory(jobId, {limit: 5, ...(cursor ? {cursor} : {})}, current))} loadRevision={(revision, signal) => readPanel(signal, current => session.api.jobRevision(jobId, revision, current))} /><JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} /><JobChecklistPanel key={`checklist-${jobId}`} jobId={jobId} jobRevision={job.revision} /><JobCheckpointPanel key={jobId} jobId={jobId} jobRevision={job.revision} /><JobUpdatesPanel key={`updates-${jobId}`} jobId={jobId} jobRevision={job.revision} /></>}</ReadState></>;
 }
 function ChecklistItems({ items }: { items: ChecklistItem[] }) {
   return items.length ? <ol>{items.map(item => <li key={item.id}><span className="badge neutral">{item.done ? 'Completed' : 'To do'}</span><p className="full-text">{item.text}</p></li>)}</ol> : <p className="empty">No checklist items.</p>;
