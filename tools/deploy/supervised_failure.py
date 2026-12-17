@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from artifact_retention import Refuse
+from artifact_retention import Refuse, bounded_regular_file
 from rehearsal_operation import new_json, supervised_command
 
 FIELDS=('LoadState','ActiveState','SubState','InvocationID','ControlGroup','MainPID','ControlPID','Result','ExecMainStatus')
@@ -50,7 +50,7 @@ def require_invocation_launcher(launcher):
 def require_normal_exit(body, limit):
     # Type=exec may report a signal as a clean unit result. Require the
     # manager-reported child wait code and status as well as launcher success.
-    lines = body.splitlines()
+    lines = [line.lstrip(b" \t") for line in body.splitlines()]
     normal_status = (  # Exact upstream v252/v255 and v256+ forms; other forms refuse.
         [b'Main processes terminated with: code=exited/status=0'],
         [b'Main processes terminated with: code=exited, status=0/SUCCESS'],
@@ -146,8 +146,11 @@ def qualify_failure(work, lease, consumer, observed, code):
             or observed.get('lease')!=str(lease) or observed.get('lease_identity')!=ident(lease)
             or [opened.st_dev,opened.st_ino]!=observed.get('lease_identity')):
         raise Refuse('supervisor custody changed')
-    saved=json.loads((work/'supervisor-observed.json').read_text())
-    start=json.loads((work/'supervisor-start.json').read_text())
+    try:
+        saved = json.loads(bounded_regular_file(work/'supervisor-observed.json', 16 * 1024)[0])
+        start = json.loads(bounded_regular_file(work/'supervisor-start.json', 16 * 1024)[0])
+    except (OSError, ValueError, RecursionError) as exc:
+        raise Refuse('invalid supervisor record') from exc
     if saved!=observed or start!={k:v for k,v in observed.items() if k not in ('invocation','cgroup')}:
         raise Refuse('supervisor durable binding changed')
     unit=unit_for(work)

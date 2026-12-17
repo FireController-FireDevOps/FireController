@@ -36,13 +36,13 @@ class ContentTest(unittest.TestCase):
             history.append({'created_by': 'Install qualified FireController legacy' if qualified else 'unknown'})
         prior_cfg = add(json.dumps({
             'config': {'Entrypoint': ['/fcd'], 'Labels': {'org.opencontainers.image.revision': 'old'}},
-            'rootfs': {'diff_ids': base_diffs}, 'history': history,
+            'rootfs': {'type': 'layers', 'diff_ids': base_diffs}, 'history': history,
         }).encode())
         prior_mf = add(json.dumps({'schemaVersion': 2, 'config': prior_cfg, 'layers': base_layers}).encode())
         self.prior = 'localhost/firecontroller@' + prior_mf['digest']
         cfg = add(json.dumps({
             'config': {'Entrypoint': command or ['/fcd'], 'Labels': {'org.opencontainers.image.revision': 'source'}},
-            'rootfs': {'diff_ids': [prior_diff or base_diff, diff_id or 'sha256:' + hashlib.sha256(plain).hexdigest()]},
+            'rootfs': {'type': 'layers', 'diff_ids': [prior_diff or base_diff, diff_id or 'sha256:' + hashlib.sha256(plain).hexdigest()]},
         }).encode())
         mf = add(json.dumps({'schemaVersion': 2, 'config': cfg, 'layers': [base, self.layer]}).encode())
         self.report = {'source': 'source', 'binary_sha256': self.binary_hash, 'previous_image': self.prior,
@@ -80,6 +80,50 @@ class ContentTest(unittest.TestCase):
         self.prepare(self.binary, replace=True, qualified=False)
         with self.assertRaisesRegex(ValueError, 'removed unqualified layers'):
             self.verify()
+
+    def replace_graph_metadata(self, prior, edit):
+        def store(doc):
+            raw = json.dumps(doc).encode()
+            digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+            self.blobs[digest] = raw
+            return {'digest': digest, 'size': len(raw)}
+        key = 'previous_image' if prior else 'image'
+        manifest = json.loads(self.blobs[self.report[key].split('@')[1]])
+        config = json.loads(self.blobs[manifest['config']['digest']])
+        edit(manifest, config, store)
+        self.report[key] = 'localhost/firecontroller@' + store(manifest)['digest']
+        self.prior = self.report['previous_image']
+
+    def test_both_configs_require_layers_rootfs(self):
+        for prior in (False, True):
+            for kind in (None, 'unsupported'):
+                with self.subTest(prior=prior, kind=kind):
+                    self.prepare(self.binary)
+                    def edit(manifest, config, store):
+                        if kind is None:
+                            config['rootfs'].pop('type')
+                        else:
+                            config['rootfs']['type'] = kind
+                        manifest['config'] = store(config)
+                    self.replace_graph_metadata(prior, edit)
+                    with self.assertRaisesRegex(ValueError, 'rootfs type'):
+                        self.verify()
+
+    def test_both_graphs_require_integer_descriptor_sizes(self):
+        for prior in (False, True):
+            for role in ('config', 'layer'):
+                for size in (None, True, 1.0, '1024', 'missing'):
+                    with self.subTest(prior=prior, role=role, size=size):
+                        self.prepare(self.binary)
+                        def edit(manifest, config, store):
+                            desc = manifest['config'] if role == 'config' else manifest['layers'][-1]
+                            if size == 'missing':
+                                desc.pop('size')
+                            else:
+                                desc['size'] = size
+                        self.replace_graph_metadata(prior, edit)
+                        with self.assertRaisesRegex(ValueError, 'invalid content size'):
+                            self.verify()
 
     def test_exact_graph(self):self.assertEqual(self.verify(),self.report['image'])
     def test_same_report_missing_or_changed_layer_refuses(self):

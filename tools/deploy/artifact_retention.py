@@ -81,6 +81,15 @@ def publish_new_json(path, data):
         os.close(directory)
 
 
+def receipt_witness_path(receipt):
+    return receipt.with_name(receipt.name + ".committed")
+
+
+def receipt_witness(data, info):
+    return {"receipt_sha256": hashlib.sha256(data).hexdigest(),
+            "receipt_identity": [info.st_dev, info.st_ino]}
+
+
 def artifact_identity(info):
     """Bind a terminal observation to a file instance, not just its pathname."""
     return [info.st_dev, info.st_ino, info.st_ctime_ns]
@@ -131,7 +140,7 @@ def open_lease(path):
 
 
 def canonical_relative(relative):
-    if (not isinstance(relative, str) or not relative or
+    if (not isinstance(relative, str) or not relative or "\0" in relative or
             Path(relative).as_posix() != relative or "\\" in relative or
             Path(relative).is_absolute() or any(p in (".", "..") for p in relative.split("/"))):
         raise Refuse("non-canonical relative artifact path")
@@ -158,14 +167,22 @@ def file_version(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def digest(path, *, durable=False):
+def digest(path, *, durable_root=None):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with ExitStack() as opened:
-        directory = None
-        if durable:
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            opened.callback(os.close, directory)
-        fd = os.open(path.name if durable else path, flags, dir_fd=directory)
+        directories = []
+        if durable_root is not None:
+            relative = path.parent.relative_to(durable_root)
+            dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            root_fd = os.open(durable_root, dir_flags)
+            opened.callback(os.close, root_fd)
+            directories.append((None, root_fd))
+            for component in relative.parts:
+                child = os.open(component, dir_flags, dir_fd=directories[-1][1])
+                opened.callback(os.close, child)
+                directories.append((component, child))
+        directory = directories[-1][1] if directories else None
+        fd = os.open(path.name if directories else path, flags, dir_fd=directory)
         with os.fdopen(fd, "rb") as stream:
             before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
@@ -173,11 +190,18 @@ def digest(path, *, durable=False):
             h = hashlib.sha256()
             for block in iter(lambda: stream.read(65536), b""):
                 h.update(block)
-            if durable:
+            if directories:
                 os.fsync(fd)
-                os.fsync(directory)
+                # Persist every path component, starting at the file's
+                # containing directory and ending at the enrollment root.
+                for _, ancestor_fd in reversed(directories):
+                    os.fsync(ancestor_fd)
                 if (file_version(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != file_version(before)
-                        or not os.path.samestat(os.fstat(directory), path.parent.lstat())):
+                        or not os.path.samestat(os.fstat(root_fd), durable_root.lstat())
+                        or any(not os.path.samestat(os.fstat(child_fd),
+                                  os.stat(component, dir_fd=parent_fd, follow_symlinks=False))
+                               for (_, parent_fd), (component, child_fd)
+                               in zip(directories, directories[1:]))):
                     raise Refuse("recovery copy changed during durability proof")
             after = os.fstat(fd)
         if file_version(before) != file_version(after):
@@ -378,7 +402,7 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         result["verified_bytes"] += cost
         source_hash, verified_stat = digest(path)
         try:
-            recovery_hash, verified_recovery_stat = digest(recovery, durable=apply)
+            recovery_hash, verified_recovery_stat = digest(recovery, durable_root=root if apply else None)
         except OSError as exc:
             if not apply:
                 raise
@@ -489,6 +513,16 @@ def collect_locked(a, lock):
                     or any(type(field) is not int or not 0 <= field < 2**64 for field in value))
                     for value in identities)):
             raise Refuse("invalid terminal artifact identities")
+    if a.apply:
+        witness_path = receipt_witness_path(receipt_path)
+        try:
+            witness_data, witness_stat = bounded_regular_file(
+                witness_path, MAX_TERMINAL_RECEIPT_BYTES, private_mask=0o022)
+        except OSError as exc:
+            raise Refuse("terminal receipt publication unconfirmed; inspect original operation") from exc
+        if bounded_json(witness_data) != receipt_witness(receipt_data, receipt_stat):
+            raise Refuse("terminal receipt publication witness does not match")
+        protected_metadata.add((witness_stat.st_dev, witness_stat.st_ino))
     for e in entries:
         try:
             _, s = regular(a.root, e["path"])
@@ -497,8 +531,8 @@ def collect_locked(a, lock):
         except FileNotFoundError:
             pass
     if a.apply:
-        # A prior publisher might have died after the complete link but before
-        # syncing its directory. Settle directory durability before any unlink.
+        # The witness follows successful receipt publication. Settle the
+        # witness directory before any artifact unlink.
         directory = os.open(receipt_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(directory)

@@ -17,11 +17,31 @@ def references_root(text, root):
     # Inspect decoded Python literals rather than treating punctuation in
     # filenames (e.g. "/srv/slot:next") as a path separator.
     root = Path(root)
-    for node in ast.walk(ast.parse(text)):
+    tree = ast.parse(text)
+    command_literals = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, 'attr', getattr(node.func, 'id', None))
+        if name in {'system', 'popen', 'run', 'Popen', 'call', 'check_call', 'check_output'}:
+            arguments = node.args[:1] + [kw.value for kw in node.keywords if kw.arg in {'args', 'command', 'cmd'}]
+            for arg in arguments:
+                if isinstance(arg, ast.Constant):
+                    command_literals.add(arg)
+                # Shell scripts supplied to an absolute executable in argv.
+                if (isinstance(arg, (ast.Tuple, ast.List)) and arg.elts
+                        and isinstance(arg.elts[0], ast.Constant)
+                        and isinstance(arg.elts[0].value, str)
+                        and posixpath.basename(arg.elts[0].value) in {'sh', 'bash', 'dash', 'ksh', 'zsh'}):
+                    for flag, script in zip(arg.elts, arg.elts[1:]):
+                        if (isinstance(flag, ast.Constant) and flag.value in ('-c', '-lc')
+                                and isinstance(script, ast.Constant)):
+                            command_literals.add(script)
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
             continue
         value = node.value
-        if value.startswith('/'):
+        if value.startswith('/') and node not in command_literals:
             candidates = [value]
         else:
             # Some literals are complete shell command arguments.
@@ -79,7 +99,7 @@ def prepare(base, operation_dir, replacements, rehearsal):
 
 
 def publish_outputs(directory, outputs):
-    """No overwrite, and rollback only the names this invocation still owns."""
+    """Verify names at publication; callers need exclusive custody to preserve them."""
     with ExitStack() as opened:
         dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         opened.callback(os.close, dir_fd)
@@ -105,6 +125,15 @@ def publish_outputs(directory, outputs):
                     out.flush()
                     os.fsync(fd)
             os.fsync(dir_fd)
+            if not os.path.samestat(directory.lstat(), os.fstat(dir_fd)):
+                raise RuntimeError('incomplete successor publication: directory was replaced')
+            for name, fd in created.items():
+                try:
+                    current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError as exc:
+                    raise RuntimeError('incomplete successor publication: ' + name + ' disappeared') from exc
+                if not os.path.samestat(current, os.fstat(fd)):
+                    raise RuntimeError('incomplete successor publication: ' + name + ' was replaced')
         except BaseException as exc:
             failures = []
             for name, fd in reversed(list(created.items())):

@@ -56,10 +56,67 @@ class OperationTests(unittest.TestCase):
             result = self.execute()
         self.assertEqual(result["state"], "terminal")
         verified = receipt.stat()
-        self.assertEqual(events, [
+        self.assertEqual(events[:2], [
             ("file", (verified.st_dev, verified.st_ino), False),
             ("directory", (directory.st_dev, directory.st_ino), result),
         ])
+
+        witness = operation.receipt_witness_path(receipt)
+        witness_info = witness.stat()
+        self.assertEqual(events[2:], [
+            ("file", (witness_info.st_dev, witness_info.st_ino), True),
+            ("directory", (directory.st_dev, directory.st_ino), result),
+        ])
+
+    def test_overlap_or_nul_refuses_before_producer_launch(self):
+        row = dict(path="artifact", recovery_path="backup", revision="1"*40,
+                   sha256="a"*64, kind="build", terminal=True, expires_at=0)
+        for field, value in (("path", "terminal.json"), ("path", "artifact\0hidden"),
+                             ("recovery_path", "backup\0hidden"),
+                             ("recovery_path", "terminal.json.committed")):
+            with self.subTest(field=field, value=value):
+                self.manifest.write_text(json.dumps({"version": 1, "workflow_receipt":
+                    "terminal.json", "artifacts": [dict(row, **{field: value})]}))
+                with patch.object(operation.subprocess, "Popen") as launch, self.assertRaises(Refuse):
+                    self.execute()
+                launch.assert_not_called()
+        self.manifest.write_text(json.dumps({"version": 1, "workflow_receipt":
+            "terminal.json", "artifacts": [row]}))
+        self.assertEqual(self.execute()["artifact_identities"], [None])
+
+    def test_failed_receipt_link_rollback_never_creates_apply_authority(self):
+        from types import SimpleNamespace
+        import artifact_retention as retention
+
+        original = self.root / "artifact"
+        recovery = self.root / "backup"
+        receipt = self.root / "terminal.json"
+        for path in (original, recovery):
+            path.write_bytes(b"fixture")
+        row = dict(path=original.name, recovery_path=recovery.name, revision="3"*40,
+                   sha256=hashlib.sha256(b"fixture").hexdigest(), kind="build",
+                   terminal=True, expires_at=0)
+        self.manifest.write_text(json.dumps({"version": 1, "workflow_receipt":
+            receipt.name, "artifacts": [row]}))
+        def fail_sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("fixture directory sync failure")
+        with patch.object(os, "fsync", side_effect=fail_sync), \
+                patch.object(os, "unlink", side_effect=OSError("fixture rollback failure")), \
+                self.assertRaisesRegex(OSError, "fixture rollback failure"):
+            self.execute()
+        self.assertEqual(json.loads(receipt.read_bytes())["state"], "terminal")
+        self.assertFalse(operation.receipt_witness_path(receipt).exists())
+        opts = SimpleNamespace(root=self.root, manifest=self.manifest, apply=False,
+            current_revision="1"*40, verified_rollback_revision="2"*40,
+            max_verify_bytes=1024, min_free_bytes=0)
+        with retention.open_lease(self.lock) as held, patch.object(retention, "active_paths", return_value=[]):
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(retention.collect_locked(opts, held)["mode"], "dry-run")
+            opts.apply = True
+            with self.assertRaisesRegex(Refuse, "publication unconfirmed"):
+                retention.collect_locked(opts, held)
+        self.assertEqual(original.read_bytes(), b"fixture")
 
     def test_failure_never_issues_receipt(self):
         with self.assertRaises(Refuse):

@@ -21,15 +21,15 @@ OVERLAY_PREFIXES = ('Install qualified clean develop FireController ',
                     'Install qualified FireController ')
 
 
-def check_descriptor(digest, size, limit):
+def check_descriptor(digest, size, limit, *, allow_unknown_size=False):
     if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
         raise ValueError('invalid content identity')
-    if size is not None and (type(size) is not int or size < 1 or size > limit):
+    if not (allow_unknown_size and size is None) and (type(size) is not int or not 1 <= size <= limit):
         raise ValueError('invalid content size')
 
 
-def checked_blob(get_blob, digest, size=None, *, limit=MAX_CONTENT, read_bounded=None):
-    check_descriptor(digest, size, limit)
+def checked_blob(get_blob, digest, size=None, *, allow_unknown_size=False, limit=MAX_CONTENT, read_bounded=None):
+    check_descriptor(digest, size, limit, allow_unknown_size=allow_unknown_size)
     raw = get_blob(digest) if read_bounded is None else read_bounded(digest, size or limit)
     if not isinstance(raw, bytes) or len(raw) > limit:
         raise ValueError('invalid content bytes')
@@ -54,7 +54,7 @@ def verify_binary_layer(layer, raw, diff_id, binary_hash):
         with tarfile.open(fileobj=io.BytesIO(plain), mode='r:') as archive:
             member = archive.next()
             if (member is None or member.name != 'fcd' or not member.isreg()
-                    or member.mode != 0o555 or member.size < 1):
+                    or member.mode != 0o555 or not 1 <= member.size <= MAX_OVERLAY):
                 raise ValueError('prepared layer must contain only the qualified fcd')
             payload = archive.extractfile(member)
             actual = hashlib.sha256()
@@ -111,9 +111,6 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
                                 diff, None)
     for layer in layers[:-1]:
         digest, size = layer['digest'], layer['size']
-        if size is None:
-            raise ValueError('invalid content size')
-        check_descriptor(digest, size, MAX_CONTENT)
         if verify_retained is None:
             checked_blob(get_blob, digest, size, read_bounded=read_bounded)
         else:
@@ -133,14 +130,20 @@ def read_graph(reference, get_blob, *, read_bounded=None):
     if not isinstance(reference, str) or '@' not in reference:
         raise ValueError('digest-pinned image reference required')
     manifest = json.loads(checked_blob(get_blob, reference.rsplit('@', 1)[1],
-                                       limit=MAX_METADATA, read_bounded=read_bounded))
+                                       allow_unknown_size=True, limit=MAX_METADATA, read_bounded=read_bounded))
     layers = manifest['layers']
     if manifest['schemaVersion'] != 2 or not isinstance(layers, list) or not 1 <= len(layers) <= 128:
         raise ValueError('unbounded/invalid OCI graph')
+    for layer in layers:
+        check_descriptor(layer['digest'], layer.get('size'), MAX_CONTENT)
     cfg = manifest['config']
+    check_descriptor(cfg['digest'], cfg.get('size'), MAX_METADATA)
     config = json.loads(checked_blob(get_blob, cfg['digest'], cfg['size'],
                                      limit=MAX_METADATA, read_bounded=read_bounded))
-    diffs = config['rootfs']['diff_ids']
+    rootfs = config.get('rootfs')
+    if not isinstance(rootfs, dict) or rootfs.get('type') != 'layers':
+        raise ValueError('invalid OCI rootfs type')
+    diffs = rootfs.get('diff_ids')
     if (not isinstance(diffs, list) or len(diffs) != len(layers)
             or not all(isinstance(diff, str) and DIGEST.fullmatch(diff) for diff in diffs)):
         raise ValueError('prepared layer/diff identity mismatch')
