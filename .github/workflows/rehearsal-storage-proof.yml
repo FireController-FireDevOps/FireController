@@ -28,4 +28,5 @@ jobs:
       - name: Prove both launch modes and ext4 aggregate exhaustion on this disposable VM
         env:
           EXPECTED_SHA: ${{ github.sha }}
+          QUALIFY_SCOPED_SUPERVISED_FAILURE: "1"
         run: bash tools/deploy/qualify_fixture_storage.sh

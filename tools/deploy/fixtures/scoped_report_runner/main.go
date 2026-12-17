@@ -118,6 +118,12 @@ func main() {
 		!(*lease != "" && errors.Is(outsideErr, syscall.ENOENT)) {
 		panic(outsideErr)
 	}
+	// The standalone supervisor recovery qualification needs a normal
+	// nonzero exit with a clean, untouched database and empty output mount.
+	if mode == "supervised-failure" && count == 0 && *lease != "" {
+		require(db.Close())
+		os.Exit(46)
+	}
 	if (mode != "wal" && mode != "temp") || (count != 8 && count != 256 && count != 257) {
 		panic("invalid pressure request")
 	}

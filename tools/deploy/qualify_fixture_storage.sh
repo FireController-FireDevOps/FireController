@@ -69,3 +69,10 @@ timeout --foreground --signal=TERM --kill-after=5s 75s \
     python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
     "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --trace-foreground
 printf 'Independent foreground SQLite WAL/temp write proof passed at %s\n' "$EXPECTED_SHA"
+
+if [[ ${QUALIFY_SCOPED_SUPERVISED_FAILURE:-0} == 1 ]]; then
+    timeout --foreground --signal=TERM --kill-after=5s 45s \
+        python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+        "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --settle-supervised-failure
+    printf 'Original supervised failure handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
+fi

@@ -470,7 +470,21 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     supervisor=supervisor_proof, output_sha256=output_sha,
                     output_identity=[output_stat.st_dev, output_stat.st_ino])
                 if scope:
-                    scoped_storage.publish_scoped_launch_failure(work, storage_policy["launcher_sha256"], supervised_evidence)
+                    recovery = None
+                    check = None
+                    if _bounded_report_custody is not None:
+                        recovery = scoped_storage.bounded_failure_provenance(
+                            root, data, storage[0], _bounded_report_custody, lock)
+
+                        def check():
+                            if scoped_storage.bounded_failure_provenance(
+                                    root, data, storage[0], _bounded_report_custody, lock) != recovery:
+                                raise Refuse("supervised failure custody changed")
+                            supervisor.revalidate_qualified_failure(work, Path(lease), lock, supervisor_proof, code)
+
+                    scoped_storage.publish_scoped_launch_failure(
+                        work, storage_policy["launcher_sha256"], supervised_evidence,
+                        recovery=recovery, require_current=check)
                 else:
                     new_json(work / "supervised-failure.json", supervised_evidence)
                 raise KnownSupervisedFailure(supervised_evidence)

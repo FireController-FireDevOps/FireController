@@ -184,3 +184,17 @@ def qualify_failure(work, lease, consumer, observed, code):
     if properties(unit)!=before or ident(lease)!=observed['lease_identity'] or ident(work)!=observed['work_identity']:
         raise Refuse('supervisor changed during qualification')
     return dict(observed,exit_code=code,state='known_failed_unit')
+
+
+def revalidate_qualified_failure(work, lease, consumer, proof, code):
+    """Offline recovery may not substitute a stale or collected unit for the exact failed invocation."""
+    if (not isinstance(proof, dict) or proof.get('state') != 'known_failed_unit'
+            or type(code) is not int or code <= 0 or proof.get('exit_code') != code):
+        raise Refuse('retained supervised failure is not qualified')
+    observed = {key: value for key, value in proof.items() if key not in ('state', 'exit_code')}
+    try:
+        current = qualify_failure(work, lease, consumer, observed, code)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise Refuse('exact supervised failure no longer observable') from exc
+    if current != proof:
+        raise Refuse('qualified supervised failure changed')

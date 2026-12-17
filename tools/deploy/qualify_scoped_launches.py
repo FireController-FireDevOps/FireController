@@ -14,6 +14,8 @@ import sys
 from unittest.mock import patch
 
 import artifact_retention
+import bounded_rehearsal
+import supervised_failure
 import rehearsal_operation as operation
 from rehearsal_storage import parse_mounts
 from scoped_sqlite_foreground import foreground_trace_hook, trace_owned_foreground
@@ -28,7 +30,7 @@ def digest(path):
 
 
 CASE_NAME = re.compile(
-    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|fg-(?:wal|temp)-full-kernel-write"
+    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|fg-(?:wal|temp)-full-kernel-write|unit-scoped-failure-recovery"
 )
 
 
@@ -273,16 +275,112 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
     print(json.dumps(dict(case=name, proof=witness, reclaimed=True), sort_keys=True), flush=True)
 
 
+def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
+    """Separate disposable case: retain the live failed invocation across recovery."""
+    name = "unit-scoped-failure-recovery"
+    work = root / name
+    source = outside / (name + ".sqlite")
+    if source.exists() or source.is_symlink():
+        raise RuntimeError("supervised recovery source reuse refused")
+    lease, budget, source_lease = (outside / (name + suffix) for suffix in (".lease", ".budget", ".source"))
+    for path in (lease, budget, source_lease):
+        path.touch(mode=0o600, exist_ok=False)
+    control = outside / (name + ".control")
+    with control.open("xb") as f:
+        f.write(b"outside control unchanged")
+    connection = sqlite3.connect(source)
+    try:
+        connection.execute("CREATE TABLE fixture(mode TEXT, blocks INTEGER, outside TEXT)")
+        connection.execute("INSERT INTO fixture VALUES(?,?,?)", ("supervised-failure", 0, str(control)))
+        connection.commit()
+    finally:
+        connection.close()
+    sha = digest(source)
+    policy = dict(abi="fc-rehearsal-storage-v1", aggregate_bytes=MODE_LIMIT,
+                  protected_root=str(outside), launcher=str(wrapper), launcher_sha256=digest(wrapper),
+                  qualified_runner_sha256=digest(runner))
+    policy_path = outside / (name + ".policy.json")
+    operation.new_json(policy_path, policy)
+    args = dict(root=root, lease=lease, budget_lease=budget, source_lease=source_lease,
+                source=source, source_sha256=sha, runner=runner, runner_sha256=digest(runner),
+                revision=REVISION, operation=name, storage_policy=policy, reserve_bytes=0,
+                supervised=True, observe_supervised_failure=True)
+    real_popen, real_unlink = subprocess.Popen, Path.unlink
+    launches = []
+    interrupted = []
+
+    def launch_client(command, *pos, **kwargs):
+        if command[0] != "/usr/bin/systemd-run":
+            return real_popen(command, *pos, **kwargs)
+        expected = supervised_failure.observed_command(work, lease, lease.lstat(), scoped_uid=os.geteuid())
+        if command != expected or "--wait" not in command or "--collect" in command:
+            raise RuntimeError("unexpected observed supervisor command")
+        if (f"--property=User={os.geteuid()}" not in command or "--property=PrivateNetwork=yes" not in command
+                or not any(part.startswith("--property=BindReadOnlyPaths=") for part in command)):
+            raise RuntimeError("observed fixture lost existing sandbox properties")
+        launches.append(command)
+        return real_popen(["/usr/bin/sudo", "-n", "--", *command], *pos, **kwargs)
+
+    def interrupt_scaffold(path, *pos, **kwargs):
+        if path == work / "write-scope" and not interrupted:
+            interrupted.append(path)
+            raise OSError(errno.EIO, "synthetic owner-only scaffold interruption")
+        return real_unlink(path, *pos, **kwargs)
+
+    with patch.object(subprocess, "Popen", side_effect=launch_client), patch.object(Path, "unlink", interrupt_scaffold):
+        try:
+            bounded_rehearsal.execute(**args)
+        except artifact_retention.Refuse as exc:
+            if str(exc) != "scoped failure cleanup remains unresolved" or len(interrupted) != 1:
+                raise
+        else:
+            raise RuntimeError("supervised fixture did not stop at the injected interruption")
+    if len(launches) != 1:
+        raise RuntimeError("unexpected number of supervised launches")
+    pending = work / "scoped-failure-intent.json"
+    intent = bounded_rehearsal.failed_equivalent.read_record(pending)
+    evidence = intent["evidence"]
+    verdict = evidence["supervisor"]
+    unit = supervised_failure.unit_for(work)
+    original = supervised_failure.properties(unit)
+    if (evidence.get("exit_code") != 46 or verdict["unit"] != unit
+            or original["InvocationID"] != verdict["invocation"] or original["ActiveState"] != "failed"
+            or original["ExecMainStatus"] != "46" or original["MainPID"] != "0" or original["ControlPID"] != "0"
+            or (work / "output").exists() or not (work / "write-scope").is_file()
+            or (work / "supervised-failure.json").exists()):
+        raise RuntimeError("original supervised interruption was not retained exactly")
+    database = work / "data/firecontroller.sqlite"
+    before, db_sha = database.stat(), digest(database)
+    cli = ["bounded_rehearsal.py", "--settle-scoped-failure", "--operation", name, "--root", str(root),
+           "--source-lease", str(source_lease), "--budget-lease", str(budget), "--lease", str(lease),
+           "--storage-policy-file", str(policy_path)]
+    with patch.object(sys, "argv", cli), patch.object(subprocess, "Popen", side_effect=launch_client):
+        bounded_rehearsal.main()
+    after = database.stat()
+    if (len(launches) != 1 or pending.exists() or (work / "write-scope").exists()
+            or (work / "terminal.json").exists() or (work / "supervised-equivalent-disposal.json").exists()
+            or bounded_rehearsal.failed_equivalent.read_record(work / "supervised-failure.json") != evidence
+            or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
+            or digest(database) != db_sha or digest(source) != sha or control.read_bytes() != b"outside control unchanged"):
+        raise RuntimeError("supervised recovery changed retained fixtures or relaunched a consumer")
+    if supervised_failure.properties(unit) != original:
+        raise RuntimeError("original supervisor verdict changed during recovery")
+    reclaim_case(root, work, supervised=True)
+
+
 def main():
     trace_foreground = len(sys.argv) == 6 and sys.argv[5] == "--trace-foreground"
+    recover_supervised = len(sys.argv) == 6 and sys.argv[5] == "--settle-supervised-failure"
     root, outside, wrapper, runner = map(Path, sys.argv[1:5])
-    if len(sys.argv) != (6 if trace_foreground else 5):
+    if len(sys.argv) != (6 if trace_foreground or recover_supervised else 5):
         raise SystemExit("unexpected fixture qualification arguments")
     if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
             or os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() == 0):
         raise SystemExit("refusing non-disposable or privileged fixture")
-    if trace_foreground:
+    if recover_supervised:
+        qualify_supervised_failure_recovery(root, outside, wrapper, runner)
+    elif trace_foreground:
         for kind in ("wal", "temp"):
             launch(root, outside, wrapper, runner, supervised=False, kind=kind,
                    pressure=True, trace_observer=True)

@@ -333,7 +333,7 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
 def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation_name,
                            storage_policy, source_lease_uid=None, source_owner_uid=None,
                            max_database_bytes=1024**3):
-    """Resume only scaffold cleanup after a qualified, reaped foreground failure."""
+    """Resume only scaffold cleanup after an exactly qualified original failure."""
     from rehearsal_storage import inspect_candidate
     from rehearsal_storage_contract import (bounded_failure_provenance,
                                              publish_scoped_launch_failure, validate_policy)
@@ -353,20 +353,25 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
         started = failed_equivalent.read_record(work / "started.json")
         proof = intent.get("recovery")
         evidence = intent.get("evidence")
+        state = evidence.get("state") if isinstance(evidence, dict) else None
+        supervised = state == "qualified_supervised_failure_evidence_only"
+        terminal = evidence.get("supervisor") if supervised else None
         if (
             intent.get("state") != "scoped_failure_cleanup_pending"
             or not isinstance(proof, dict) or proof.get("version") != 1
-            or not isinstance(evidence, dict) or evidence.get("state") != "failed_foreground_reaped"
+            or state not in ("failed_foreground_reaped", "qualified_supervised_failure_evidence_only")
             or set(started) != failed_equivalent.START_FIELDS
             or any(evidence.get(key) != value for key, value in started.items())
             or started["root"] != str(root) or started["operation"] != operation_name
-            or evidence.get("work_identity") != [info.st_dev, info.st_ino]
             or type(evidence.get("exit_code")) is not int or evidence["exit_code"] <= 0
-            or type(evidence.get("finished_at")) not in (float, int)
-            or not 0 < evidence["finished_at"] <= time.time()
+            or (supervised and (not isinstance(terminal, dict)
+                                or terminal.get("work_identity") != [info.st_dev, info.st_ino]))
+            or (not supervised and (evidence.get("work_identity") != [info.st_dev, info.st_ino]
+                or type(evidence.get("finished_at")) not in (float, int)
+                or not 0 < evidence["finished_at"] <= time.time()))
         ):
-            raise Refuse("no exact versioned reaped foreground failure intent")
-        for name in ("terminal.json", "supervised-failure.json", "report-handoff-intent.json"):
+            raise Refuse("no exact versioned qualified failure intent")
+        for name in ("terminal.json", "failure.json" if supervised else "supervised-failure.json", "report-handoff-intent.json"):
             if (work / name).exists() or (work / name).is_symlink():
                 raise Refuse("conflicting retained failure outcome")
         policy = validate_policy(storage_policy, started["runner_sha256"])
@@ -402,9 +407,23 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
                     or [out.st_dev, out.st_ino] != evidence.get("output_identity")
                     or (out.st_dev, out.st_ino) == (source_info.st_dev, source_info.st_ino)):
                 raise Refuse("failure database identity differs")
-            current()
-            publish_scoped_launch_failure(work, policy["launcher_sha256"], evidence, recovery=proof)
-    return {"state": "failed_foreground_reaped", "operation": operation_name,
+            if supervised:
+                import supervised_failure
+                import supervised_equivalent
+                supervised_equivalent.validate_record(work, evidence)
+
+                def check():
+                    current()
+                    supervised_failure.revalidate_qualified_failure(
+                        work, Path(lease), held[-1][1], terminal, evidence["exit_code"])
+
+                check()
+            else:
+                check = current
+            check()
+            publish_scoped_launch_failure(work, policy["launcher_sha256"], evidence, recovery=proof,
+                                          require_current=check if supervised else None)
+    return {"state": state, "operation": operation_name,
             "retention": "explicit_disposition_required", "enrolled": False}
 
 
@@ -518,7 +537,7 @@ def main():
     recovery = p.add_mutually_exclusive_group()
     recovery.add_argument('--settle-success', action='store_true', help='finish only the named prior successful disposition')
     recovery.add_argument('--settle-scoped-report', action='store_true', help='finish only the original qualified foreground report handoff')
-    recovery.add_argument('--settle-scoped-failure', action='store_true', help='finish only the original qualified foreground failure scaffold cleanup')
+    recovery.add_argument('--settle-scoped-failure', action='store_true', help='finish only the original qualified failure scaffold cleanup')
     p.add_argument('--storage-policy-file')
     options = vars(p.parse_args())
     policy_file = options.pop('storage_policy_file')
