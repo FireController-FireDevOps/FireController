@@ -306,7 +306,45 @@ def retire_failed_launch_scaffold(work, launcher_sha256):
     _resume_failed_scaffold(work, _failed_scaffold_inventory(work, launcher_sha256), launcher_sha256)
 
 
-def publish_scoped_launch_failure(work, launcher_sha256, evidence):
+def bounded_failure_provenance(root, data, mount_fd, custody, consumer):
+    """Witness original bounded failure custody while all leases remain held."""
+    require_pinned_root(root, mount_fd)
+    root_info = os.fstat(mount_fd)
+    data_info = data.lstat()
+    own = os.fstat(consumer.fileno())
+    if (not isinstance(custody, dict) or set(custody) != {"root_identity", "leases"}
+            or custody["root_identity"] != [root_info.st_dev, root_info.st_ino]
+            or not isinstance(custody["leases"], list) or len(custody["leases"]) != 3
+            or not stat.S_ISDIR(data_info.st_mode) or data.resolve() != data
+            or data.is_mount() or data_info.st_dev != root_info.st_dev
+            or data_info.st_uid != os.geteuid() or data_info.st_mode & 0o077):
+        raise Refuse("bounded failure custody differs")
+    identities = []
+    for lease in custody["leases"]:
+        if not isinstance(lease, list) or len(lease) != 3 or not isinstance(lease[0], str):
+            raise Refuse("bounded failure lease identity differs")
+        path = Path(lease[0])
+        if not path.is_absolute() or path.resolve() != path or root == path or root in path.parents:
+            raise Refuse("bounded failure lease is not independently retained")
+        actual = path.lstat()
+        if (not stat.S_ISREG(actual.st_mode) or actual.st_nlink != 1
+                or lease[1:] != [actual.st_dev, actual.st_ino]
+                or lease[1:] in identities):
+            raise Refuse("bounded failure lease identity differs")
+        identities.append(lease[1:])
+    if identities[-1] != [own.st_dev, own.st_ino]:
+        raise Refuse("bounded failure consumer lease identity differs")
+    with open(f"/proc/self/fdinfo/{mount_fd}", encoding="ascii") as fdinfo:
+        mount_ids = [int(line.split()[1]) for line in fdinfo if line.startswith("mnt_id:")]
+    if len(mount_ids) != 1 or mount_ids[0] <= 0:
+        raise Refuse("bounded failure mount identity unavailable")
+    require_pinned_root(root, mount_fd)
+    return {"version": 1, "bounded_custody": custody,
+            "data_identity": [data_info.st_dev, data_info.st_ino],
+            "mount_identity": [mount_ids[0], root_info.st_dev, root_info.st_ino]}
+
+
+def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=None):
     """Retain verified owner evidence before changing the launch scaffold.
 
     The caller still holds and has verified custody. This nonterminal record
@@ -320,6 +358,9 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence):
     }.get(evidence.get("state"))
     if completion is None:
         raise Refuse("unqualified scoped failure disposition")
+    if recovery is not None and (completion != "failure.json" or recovery.get("version") != 1):
+        raise Refuse("unqualified bounded foreground failure provenance")
+    extension = {} if recovery is None else {"recovery": recovery}
     pending = work / "scoped-failure-intent.json"
     if not pending.exists() and not pending.is_symlink():
         operation.new_json(pending, {
@@ -327,23 +368,36 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence):
             "launcher_sha256": launcher_sha256,
             "evidence": evidence,
             "scaffold": _failed_scaffold_inventory(work, launcher_sha256),
+            **extension,
         })
     try:
         _, pending_info, raw = operation.verified_file(
             pending, 64 * 1024, retain_bytes=True, durable=True)
         intent = json.loads(raw)
         if (pending_info.st_nlink != 1 or not isinstance(intent, dict)
-                or set(intent) != {"state", "launcher_sha256", "evidence", "scaffold"}
+                or set(intent) != {"state", "launcher_sha256", "evidence", "scaffold"} | set(extension)
+                or (recovery is not None and intent.get("recovery") != recovery)
                 or intent["state"] != "scoped_failure_cleanup_pending"
                 or intent["launcher_sha256"] != launcher_sha256 or intent["evidence"] != evidence
                 or not isinstance(intent["scaffold"], dict)):
             raise Refuse("scoped failure cleanup identity differs")
+        completion_path = work / completion
+        completed = completion_path.exists() or completion_path.is_symlink()
+        if completed:
+            _, completed_info, complete_raw = operation.verified_file(
+                completion_path, 64 * 1024, retain_bytes=True, durable=True)
+            if (recovery is None or completed_info.st_nlink != 1
+                    or json.loads(complete_raw) != evidence
+                    or any((work / name).exists() or (work / name).is_symlink()
+                           for name in ("output", "write-scope"))):
+                raise Refuse("conflicting scoped failure completion")
         _resume_failed_scaffold(work, intent["scaffold"], launcher_sha256)
     except Refuse:
         raise
     except (OSError, ValueError) as exc:
         raise Refuse("scoped failure cleanup remains unresolved") from exc
-    operation.new_json(work / completion, evidence)
+    if not completed:
+        operation.new_json(completion_path, evidence)
     if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
         raise Refuse("scoped failure intent changed")
     pending.unlink()

@@ -330,6 +330,84 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         return dict(state='passed', operation=operation_name, enrolled=False, retention='explicit_disposition_required')
 
 
+def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation_name,
+                           storage_policy, source_lease_uid=None, source_owner_uid=None,
+                           max_database_bytes=1024**3):
+    """Resume only scaffold cleanup after a qualified, reaped foreground failure."""
+    from rehearsal_storage import inspect_candidate
+    from rehearsal_storage_contract import (bounded_failure_provenance,
+                                             publish_scoped_launch_failure, validate_policy)
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", operation_name):
+        raise Refuse("invalid recovery operation identity")
+    root = Path(root)
+    with bounded_custody(root, budget_lease=budget_lease, source_lease=source_lease,
+                         source_lease_uid=source_lease_uid, lease=lease, readonly_consumer=True) as held:
+        work = root / operation_name
+        info = work.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or work.resolve() != work or work.is_mount()
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise Refuse("private failure recovery workspace required")
+        pending = work / "scoped-failure-intent.json"
+        pending_info = pending.lstat()
+        intent = failed_equivalent.read_record(pending)
+        started = failed_equivalent.read_record(work / "started.json")
+        proof = intent.get("recovery")
+        evidence = intent.get("evidence")
+        if (
+            intent.get("state") != "scoped_failure_cleanup_pending"
+            or not isinstance(proof, dict) or proof.get("version") != 1
+            or not isinstance(evidence, dict) or evidence.get("state") != "failed_foreground_reaped"
+            or set(started) != failed_equivalent.START_FIELDS
+            or any(evidence.get(key) != value for key, value in started.items())
+            or started["root"] != str(root) or started["operation"] != operation_name
+            or evidence.get("work_identity") != [info.st_dev, info.st_ino]
+            or type(evidence.get("exit_code")) is not int or evidence["exit_code"] <= 0
+            or type(evidence.get("finished_at")) not in (float, int)
+            or not 0 < evidence["finished_at"] <= time.time()
+        ):
+            raise Refuse("no exact versioned reaped foreground failure intent")
+        for name in ("terminal.json", "supervised-failure.json", "report-handoff-intent.json"):
+            if (work / name).exists() or (work / name).is_symlink():
+                raise Refuse("conflicting retained failure outcome")
+        policy = validate_policy(storage_policy, started["runner_sha256"])
+        if policy["launcher_sha256"] != intent.get("launcher_sha256"):
+            raise Refuse("scoped failure launcher differs")
+        source, runner = Path(started["source_path"]), Path(started["runner_path"])
+        if any(path == root or root in path.parents for path in (source, runner)):
+            raise Refuse("failure inputs are not independent of workspace")
+        _, source_info = operation.checked_file(source, started["source_sha256"], max_database_bytes, source_owner_uid)
+        operation.checked_file(runner, started["runner_sha256"], 128 * 1024**2)
+        if any(Path(str(source)+suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+            raise Refuse("failure source has SQLite sidecar")
+        data = work / "data"
+        with inspect_candidate(root, protected_root=policy["protected_root"],
+                               max_bytes=policy["aggregate_bytes"]) as mount:
+            def current():
+                for path, lock in held:
+                    opened = os.fstat(lock.fileno())
+                    if failed_equivalent.identity(path) != [opened.st_dev, opened.st_ino]:
+                        raise Refuse("failure recovery lease descriptor changed")
+                custody = report_custody(root, held)
+                if (custody["leases"][-1][1:] != started["lease_identity"]
+                        or bounded_failure_provenance(root, data, mount, custody, held[-1][1]) != proof
+                        or operation.file_identity(pending.lstat()) != operation.file_identity(pending_info)
+                        or failed_equivalent.read_record(pending) != intent
+                        or failed_equivalent.read_record(work / "started.json") != started):
+                    raise Refuse("failure recovery custody changed")
+            current()
+            if {entry.name for entry in data.iterdir()} != {"firecontroller.sqlite"}:
+                raise Refuse("unexpected scoped failed database inventory")
+            out_sha, out = operation.checked_digest(data / "firecontroller.sqlite", max_database_bytes)
+            if (out_sha != evidence.get("output_sha256") or out.st_nlink != 1
+                    or [out.st_dev, out.st_ino] != evidence.get("output_identity")
+                    or (out.st_dev, out.st_ino) == (source_info.st_dev, source_info.st_ino)):
+                raise Refuse("failure database identity differs")
+            current()
+            publish_scoped_launch_failure(work, policy["launcher_sha256"], evidence, recovery=proof)
+    return {"state": "failed_foreground_reaped", "operation": operation_name,
+            "retention": "explicit_disposition_required", "enrolled": False}
+
+
 def recover_successful_disposition(*, root, budget_lease, source_lease, lease, operation_name,
                                    source_lease_uid=None, source_owner_uid=None,
                                    max_database_bytes=1024**3):
@@ -440,18 +518,24 @@ def main():
     recovery = p.add_mutually_exclusive_group()
     recovery.add_argument('--settle-success', action='store_true', help='finish only the named prior successful disposition')
     recovery.add_argument('--settle-scoped-report', action='store_true', help='finish only the original qualified foreground report handoff')
+    recovery.add_argument('--settle-scoped-failure', action='store_true', help='finish only the original qualified foreground failure scaffold cleanup')
     p.add_argument('--storage-policy-file')
     options = vars(p.parse_args())
     policy_file = options.pop('storage_policy_file')
     launch_keys = [name.replace('-', '_') for name in launch_inputs]
     settle_report = options.pop('settle_scoped_report')
-    if options.pop('settle_success') or settle_report:
-        if policy_file is not None or options.pop('supervised') or any(options[key] is not None for key in launch_keys):
+    settle_failure = options.pop('settle_scoped_failure')
+    if options.pop('settle_success') or settle_report or settle_failure:
+        if (policy_file is not None) != settle_failure or options.pop('supervised') or any(options[key] is not None for key in launch_keys):
             p.error('recovery uses the original intent, not new runner inputs')
         for key in launch_keys:
             del options[key]
         options['operation_name'] = options.pop('operation')
-        result = (recover_scoped_report if settle_report else recover_successful_disposition)(**options)
+        if settle_failure:
+            from rehearsal_storage_contract import read_installer_policy
+            result = recover_scoped_failure(**options, storage_policy=read_installer_policy(policy_file))
+        else:
+            result = (recover_scoped_report if settle_report else recover_successful_disposition)(**options)
     else:
         if policy_file is None:
             p.error('--storage-policy-file is required when starting a rehearsal')

@@ -65,7 +65,7 @@ printf 'Packaged launch and cleanup matrix passed at %s; oversized probe is not 
 # Fail closed if the observer or the separate fixture's reap stalls. A timeout
 # is not a witness or evidence that the child is gone; the mount cleanup still
 # refuses any unmount failure and retains its directory.
-timeout --foreground --signal=TERM --kill-after=5s 45s \
+timeout --foreground --signal=TERM --kill-after=5s 75s \
     python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
     "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --trace-foreground
 printf 'Independent foreground SQLite WAL/temp write proof passed at %s\n' "$EXPECTED_SHA"

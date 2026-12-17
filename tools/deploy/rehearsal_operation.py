@@ -448,7 +448,12 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     output_identity=[output_stat.st_dev, output_stat.st_ino],
                     output_sha256=output_sha)
                 if scope:
-                    scoped_storage.publish_scoped_launch_failure(work, storage_policy["launcher_sha256"], evidence)
+                    recovery = None
+                    if _bounded_report_custody is not None:
+                        recovery = scoped_storage.bounded_failure_provenance(
+                            root, data, storage[0], _bounded_report_custody, lock)
+                    scoped_storage.publish_scoped_launch_failure(
+                        work, storage_policy["launcher_sha256"], evidence, recovery=recovery)
                 else:
                     new_json(work / "failure.json", evidence)
                 raise KnownForegroundFailure(evidence)

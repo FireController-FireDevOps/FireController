@@ -3,6 +3,7 @@
 Run from a dedicated tracer process, not the runner's reaper. This module
 requests no credentials or new kernel policy; an unavailable attach refuses.
 """
+from dataclasses import dataclass
 import ctypes
 import errno
 import os
@@ -111,8 +112,18 @@ class LinuxFixtureTraceOS:
         raise ScopeRefused("fixture syscall observation incomplete")
 
 
+@dataclass
+class TraceStopCounts:
+    stops: int = 0
+    paired_writes: int = 0
+    sigurg: int = 0
+
+    def summary(self):
+        return f"stops={self.stops}, paired writes={self.paired_writes}, SIGURG={self.sigurg}"
+
+
 def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
-                          deadline, max_stops=4096, entry_pending=False):
+                          deadline, max_stops=4096, entry_pending=False, counts=None):
     """Observe from an already attached/armed trace stop with bounded work.
 
     check_identity verifies the original independently held pidfd, owner
@@ -123,17 +134,28 @@ def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
     """
     pending = None
     deliver = 0
+    start = time.monotonic()
+    counts = TraceStopCounts() if counts is None else counts
+
+    def progress():
+        return f"elapsed={time.monotonic() - start:.3f}s, {counts.summary()}"
+
     for _ in range(max_stops):
         check_identity()
         if time.monotonic() >= deadline:
-            raise ScopeRefused("fixture syscall observation deadline expired")
+            raise ScopeRefused(f"fixture syscall observation deadline expired ({progress()})")
         ops.resume(deliver)
         deliver = 0
-        stopsig, event = ops.wait_stop(deadline)
+        try:
+            stopsig, event = ops.wait_stop(deadline)
+        except ScopeRefused as exc:
+            raise ScopeRefused(f"fixture syscall wait refused ({progress()})") from exc
+        counts.stops += 1
         if event == 0 and stopsig == signal.SIGURG and pending is None:
             # Go uses SIGURG for asynchronous preemption. This non-stopping
             # signal with no ptrace event is a delivery stop, not a syscall.
             # Re-deliver it unchanged on the next checked, bounded resume.
+            counts.sigurg += 1
             deliver = stopsig
             continue
         if event != 0 or stopsig != (signal.SIGTRAP | 0x80):
@@ -155,11 +177,14 @@ def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
             raise ScopeRefused("unpaired fixture syscall return")
         syscall, fd = pending
         pending = None
-        if syscall not in _WRITES or not second or first not in (-errno.ENOSPC, -errno.EDQUOT):
+        if syscall not in _WRITES:
+            continue
+        counts.paired_writes += 1
+        if not second or first not in (-errno.ENOSPC, -errno.EDQUOT):
             continue
         dev, ino = pin_descriptor(fd)
         check_identity()
         return WriteObservation(
             tid, birth, time.monotonic_ns(), dev, ino, _WRITES[syscall], -1, -first
         )
-    raise ScopeRefused("fixture syscall observation budget exhausted")
+    raise ScopeRefused(f"fixture syscall observation budget exhausted ({progress()})")
