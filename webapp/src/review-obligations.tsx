@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { ApiError } from './api';
+import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
-import { errorText, signalFor, usePaging, useWorkspace } from './workspace';
+import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 
 export type AdoptionObligationKind = 'finding' | 'route' | 'result';
 export type AdoptionObligationItem = {
@@ -195,23 +197,31 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
   const page =
     query.data &&
     (excludeRoutes ? { ...query.data, items: query.data.items.filter((item) => item.kind !== 'route') } : query.data);
+  const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
   if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error) return null;
   return (
     <section className="panel review-history" aria-label={`PR #${number} carried review work`}>
       <h3>Carried review work</h3>
       {query.error ? (
-        <div role="alert" className="notice">
-          <p>Carried review work could not be checked. {errorText(query.error)}</p>
-          <button
-            type="button"
-            disabled={query.isFetching}
-            onClick={() => {
-              void query.refetch();
-            }}
-          >
-            Retry carried work
-          </button>
-        </div>
+        <>
+          <div role="alert" className="notice">
+            <p>Carried review work could not be checked. {errorText(query.error)}</p>
+            {!terminal && (
+              <button
+                type="button"
+                disabled={query.isFetching}
+                onClick={() => {
+                  void query.refetch();
+                }}
+              >
+                Retry carried work
+              </button>
+            )}
+          </div>
+          {paging.number > 1 && !terminal && (
+            <Pager paging={paging} label="carried obligations" busy={query.isFetching} />
+          )}
+        </>
       ) : !page ? (
         <p role="status">Loading carried review work…</p>
       ) : (

@@ -282,6 +282,38 @@ it('preserves explicit unassigned native detail and summary without manufacturin
 
 
 describe('current review row reconciliation', () => {
+  it.each(['native', 'carried'] as const)('does not combine a stale %s summary with newer detail', (kind) => {
+    const client = new QueryClient();
+    const key = ['route-stale-fixture', project.id];
+    const session = { api: {}, controller: new AbortController(), project } as unknown as Session;
+    const workspace = { session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true };
+    const picked = { ...item(), kind };
+    const fresh = detail();
+    fresh.route.revision = 2;
+    const data = kind === 'native' ? { kind, value: fresh } : {
+      kind,
+      value: { revision: 2, retarget: { target_pull_number: 77 } },
+    };
+    const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(WorkspaceContext.Provider, { value: workspace },
+        createElement(ReviewRoutedFindingDetails, { item: picked, refresh: vi.fn() }))));
+    try {
+      client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'detail', kind, routeID, 1], data);
+      const html = render();
+      expect(html).toContain('This summary is out of date');
+      expect(html).toContain('Refresh routed findings</button>');
+      expect(html).not.toContain('Current receiver');
+      expect(html).not.toContain('Original comparison');
+      if (kind === 'native') {
+        picked.revision = 2;
+        client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'detail', kind, routeID, 2], data);
+        expect(render()).toContain('Original comparison');
+      }
+    } finally {
+      client.clear();
+    }
+  });
+
   it.each([
     [2, 29, 27, evidenceID, routeID, project.id, true],
     [2, 0, 27, evidenceID, routeID, project.id, true],

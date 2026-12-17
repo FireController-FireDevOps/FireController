@@ -7,6 +7,8 @@ afterEach(() => vi.unstubAllGlobals());
 it('accepts retained Go timestamp spellings without rewriting deferred findings', async () => {
   const project = { id: 'project_one', name: 'Deferred findings', github_repository_id: 17, repository: 'owner/project' };
   const timestamps = [
+    '0001-01-01T00:00:00Z',
+    '0001-01-01T01:00:00+01:00',
     '2026-11-01T01:00:00,1Z',
     '2026-11-01T1:00:00.123456789Z',
     '2026-11-01T1:00:00,123456789-01:00',
@@ -28,7 +30,7 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     vi.stubGlobal('fetch', vi.fn(async () => json(body)));
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(body);
     for (const decided_at of ['2026-02-30T1:00:00,1Z', '2026-11-01T24:00:00,1Z', '2026-11-01T1:00:00,1']) {
-      vi.stubGlobal('fetch', vi.fn(async () => json({ ...body, items: [{ ...items[0], decided_at }] })));
+      vi.stubGlobal('fetch', vi.fn(async () => json({ ...body, total: 1, items: [{ ...items[0], decided_at }] })));
       await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
     }
   } finally {

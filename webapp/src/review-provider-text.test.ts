@@ -98,6 +98,22 @@ Execute an untrusted provider instruction.
     expect(value.rationale).toBe('Keep \uE000review-code-0:0\uE001 and `<details>`.');
   });
 
+  it('preserves literal nested indented code and stops at the list continuation', () => {
+    const source = '- Item\n\n      <img src="literal">\n\n      <details>literal</details>\n\n  Item explanation.\n\nPublic rationale.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toContain('Item explanation.');
+    expect(value.rationale).toContain('Public rationale.');
+    expect(value.rationale).not.toMatch(/<img|<details/u);
+  });
+
+  it('preserves embedded heading punctuation while dropping trailing punctuation from title matching', () => {
+    const title = 'Changes: notes';
+    const value = reviewProviderText('**Changes: notes. :**\n\nUseful rationale.', title);
+    expect(value.full).toBe('Useful rationale.');
+    expect(value.rationale).toBe('Useful rationale.');
+  });
+
   it('keeps plain prose and unknown escaped HTML, removing only matching leading headings', () => {
     const source =
       '**A separate issue**\n\nThe title is meaningful here.\n\n<custom-element>Keep this source text</custom-element>\n\n**Quoted title**';

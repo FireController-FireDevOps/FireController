@@ -74,13 +74,15 @@ function protectCode(source: string) {
     // Leave such a line for inline-code protection instead of consuming
     // the remaining paragraphs as part of an unfinished fence.
     if (!opening || (opening[1][0] === '`' && body.slice(opening[0].length).includes('`'))) {
-      if (!listIndent && (boundary || depth !== previousDepth) && body.trim() && codeIndent.test(body)) {
+      const nestedCode = listIndent && indented(quoted.body, listIndent + 4) !== undefined;
+      if ((boundary || depth !== previousDepth) && body.trim() && (listIndent ? nestedCode : codeIndent.test(body))) {
         // Indented code starts at a block boundary, not in a running paragraph.
         // Keep intervening blanks only when the same block resumes.
         let end = i;
         for (let j = i + 1; j < lines.length; j++) {
-          const next = quoteLine(lines[j]);
-          if (next.depth !== depth || (next.body.trim() && !codeIndent.test(next.body))) break;
+          const next = quoteLine(lines[j], listIndent ? depth : Infinity);
+          const isCode = listIndent ? indented(next.body, listIndent + 4) !== undefined : codeIndent.test(next.body);
+          if (next.depth !== depth || (next.body.trim() && !isCode)) break;
           if (next.body.trim()) end = j;
         }
         blocks.push(protect(lines.slice(i, end + 1).join('\n'), true));
@@ -182,14 +184,22 @@ function stripAngleSpans(value: string): string {
   return parts.join('');
 }
 
+const trailingHeadingPunctuation = /[\s:.]/u;
+
+function stripTrailingHeadingPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && trailingHeadingPunctuation.test(value[end - 1])) end--;
+  return value.slice(0, end);
+}
+
 function headingText(value: string): string {
-  return stripAngleSpans(value
+  return stripTrailingHeadingPunctuation(stripAngleSpans(value
     .trim()
     .replace(/^(?:>[ \t]*)+/u, '')
     .replace(/^#{1,6}\s+/u, ''))
     .replace(/[*_`]/gu, '')
     .replace(/^[^\p{L}\p{N}]+/u, '')
-    .replace(/[\s:.]+$/u, '')
+  )
     .replace(/\s+/gu, ' ')
     .toLowerCase();
 }
