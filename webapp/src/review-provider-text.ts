@@ -153,8 +153,13 @@ function protectCode(source: string) {
             .join(''),
     )
     .join('');
+  // Outside code, an odd run of backslashes escapes the angle opener.
+  // Shield it before disclosure, comment and provider decoration parsing.
+  const literalText = text.replace(/\\+<?/gu, (run) =>
+    run.endsWith('<') && run.length % 2 === 0 ? run.slice(0, -2) + protect('\\<', false) : run,
+  );
   return {
-    text,
+    text: literalText,
     withoutCodeBlocks(value: string) {
       return value.replace(tokenPattern(), (token, index: string) => (code[Number(index)]?.block ? '\n' : token));
     },
@@ -171,14 +176,20 @@ function protectCode(source: string) {
 // retry the search for a closing bracket after reaching the end.
 function stripAngleSpans(value: string): string {
   const parts: string[] = [];
-  let start = 0;
-  while (start < value.length) {
-    const open = value.indexOf('<', start);
+  let start = 0, scan = 0;
+  while (scan < value.length) {
+    const open = value.indexOf('<', scan);
     if (open < 0) break;
+    let slash = open;
+    while (slash > 0 && value[slash - 1] === '\\') slash--;
+    if ((open - slash) % 2) {
+      scan = open + 1;
+      continue;
+    }
     const close = value.indexOf('>', open + 1);
     if (close < 0) break;
     parts.push(value.slice(start, open));
-    start = close + 1;
+    start = scan = close + 1;
   }
   parts.push(value.slice(start));
   return parts.join('');

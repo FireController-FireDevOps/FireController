@@ -39,6 +39,16 @@ describe('Deferred findings continuation error', () => {
     expect(html).toContain('aria-label="Retry loading deferred findings">Retry');
   });
 
+  it.each([false, true])('offers initial-page retry without a pager (fetching: %s)', (fetching) => {
+    fixture.paging.number = 1;
+    fixture.query.error = new ApiError('store_unavailable', 'later', 503);
+    fixture.query.isFetching = fetching;
+    const html = renderToStaticMarkup(<ReviewDeferredFindings />);
+    expect(html).toContain('Deferred findings could not be loaded');
+    expect(html).toContain(`aria-label="Retry loading deferred findings"${fetching ? ' disabled=""' : ''}>Retry`);
+    expect(html).not.toContain('Previous deferred findings');
+  });
+
   it('disables pager and retry during a continuation refetch', () => {
     fixture.query.error = new ApiError('store_unavailable', 'later', 503);
     fixture.query.isFetching = true;

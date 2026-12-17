@@ -99,8 +99,18 @@ function DeferredList({ number }: { number?: number }) {
       Deferred findings could not be loaded: {errorText(query.error)}
     </p>
   );
-  if (query.error && (paging.number === 1 || (query.error instanceof ApiError && terminalBrowserSession(query.error))))
-    return notice;
+  const retry = (
+    <button
+      type="button"
+      aria-label="Retry loading deferred findings"
+      disabled={query.isFetching}
+      onClick={() => void query.refetch({ cancelRefetch: false })}
+    >
+      Retry
+    </button>
+  );
+  if (query.error instanceof ApiError && terminalBrowserSession(query.error)) return notice;
+  if (query.error && paging.number === 1) return <>{notice}{retry}</>;
   if (paging.number === 1 && (!page || page.total === 0)) return null;
   return (
     <details
@@ -124,14 +134,7 @@ function DeferredList({ number }: { number?: number }) {
           </p>
           {notice}
           {query.error ? (
-            <button
-              type="button"
-              aria-label="Retry loading deferred findings"
-              disabled={query.isFetching}
-              onClick={() => void query.refetch({ cancelRefetch: false })}
-            >
-              Retry
-            </button>
+            retry
           ) : page ? (
             <ul className="review-routed-list">
               {page.items.map((item) => (
