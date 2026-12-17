@@ -33,3 +33,17 @@ A retained person or text wait can be cleared from a completed job without reope
 
 CLI updates use `--add-blocker JSON` or `--clear-blocker ID --clear-reason TEXT`.
 The legacy progress blocker note and full `blocked_by` list remain supported.
+
+### Recovering waits across a release change
+
+Use a compatible current service and client to inspect and clear typed waits.
+An older writer may preserve a person or text wait without exposing its ID or
+being able to resolve it. Replacing legacy job prerequisites does not clear
+these waits. Do not run old and new writers concurrently or downgrade a
+changed live database to clear them; use the [documented recovery
+procedure](hosting.md#retained-catalog-cutover-prerequisite).
+
+A compatible current read can show a retained mixed-version set above the
+normal write limit. This is recovery only: it returns the complete bounded
+set with stable IDs so an operator can explicitly clear waits with the current
+revision. It does not raise the limit on adding new waits.

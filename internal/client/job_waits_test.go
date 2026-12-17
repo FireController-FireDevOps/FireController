@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -40,5 +41,25 @@ func TestJobWithBlockersPreservesStrictUnderlyingRead(t *testing.T) {
 				t.Fatal("unexpected read fanout", n.Load())
 			}
 		})
+	}
+}
+
+func TestJobWithBlockersAcceptsOnlyBoundedRecoverySet(t *testing.T) {
+	for _, count := range []int{jobblocker.MaxReadableEntries, jobblocker.MaxReadableEntries + 1} {
+		view := client.JobWaitView{Job: validCurrentJob()}
+		for i := 0; i < count; i++ {
+			view.Blockers = append(view.Blockers, jobblocker.Entry{ID: fmt.Sprintf("wait-%d", i), Kind: jobblocker.Text, Text: "Retained request"})
+		}
+		raw, _ := json.Marshal(view)
+		c, n := progressResponseClient(t, string(raw))
+		got, err := c.JobWithBlockers(t.Context(), "job-one")
+		if count > jobblocker.MaxReadableEntries {
+			checkError(t, err, "invalid_response")
+		} else if err != nil || len(got.Blockers) != count {
+			t.Fatal(err, len(got.Blockers))
+		}
+		if n.Load() != 1 {
+			t.Fatal("unexpected read fanout", n.Load())
+		}
 	}
 }

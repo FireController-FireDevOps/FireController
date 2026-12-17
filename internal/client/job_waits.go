@@ -23,7 +23,7 @@ func (c *Client) JobWithBlockers(ctx context.Context, id string) (JobWaitView, e
 	if err := c.requestBounded(ctx, "GET", c.projectPath("jobs", id), url.Values{"include_blockers": {"true"}}, true, "", nil, 200, false, &value, 2<<20, decodeJobWaitView); err != nil {
 		return JobWaitView{}, err
 	}
-	if value.ID != id || !c.validJob(value.Job) || value.Blockers == nil || len(value.Blockers) > jobblocker.MaxEntries+1 {
+	if value.ID != id || !c.validJob(value.Job) || value.Blockers == nil || len(value.Blockers) > jobblocker.MaxReadableEntries {
 		return JobWaitView{}, invalidResponse()
 	}
 	seen := make(map[string]bool, len(value.Blockers))

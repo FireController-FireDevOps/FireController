@@ -132,7 +132,7 @@ func readTypedWaits(ctx context.Context, tx *sql.Tx, projectID, jobID string) ([
 	rows, err := tx.QueryContext(ctx, `SELECT b.id,b.kind,b.target_job,b.target_pull,b.target_worker,b.detail
  FROM job_typed_blockers b LEFT JOIN jobs j ON j.project_id=b.project_id AND j.id=b.target_job
  WHERE b.project_id=? AND b.job_id=? AND (b.kind<>'job' OR j.status IS NOT 'completed')
- ORDER BY b.id LIMIT ?`, projectID, jobID, jobblocker.MaxEntries+2)
+ ORDER BY b.id LIMIT ?`, projectID, jobID, jobblocker.MaxReadableEntries+1)
 	if err != nil {
 		return nil, err
 	}
@@ -143,8 +143,8 @@ func readTypedWaits(ctx context.Context, tx *sql.Tx, projectID, jobID string) ([
 		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.JobID, &entry.PullNumber, &entry.WorkerID, &entry.Text); err != nil {
 			return nil, err
 		}
-		// Keep one legacy converted text wait alongside the historical cap.
-		if !entry.Valid() || len(entries) > jobblocker.MaxEntries {
+		// Recover a mixed-version set by exposing all stable IDs, never a truncated set.
+		if !entry.Valid() || len(entries) >= jobblocker.MaxReadableEntries {
 			return nil, contextUnavailable()
 		}
 		entries = append(entries, entry)

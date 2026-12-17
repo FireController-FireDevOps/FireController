@@ -2,9 +2,13 @@ package jobs_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
+
+	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/jobblocker"
 )
 
 func TestTypedWaitConcurrentAndStale(t *testing.T) {
@@ -149,4 +153,58 @@ func TestClearCompletedHumanWaitDoesNotReblockOrWakeDependent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTypedWaitReadRecoversOversizedRetainedSet(t *testing.T) {
+	a, project, token, _, base := progressFixture(t)
+	var current jobValue
+	r := a.call(http.MethodGet, base, token, "", nil)
+	progressOK(t, r, 200)
+	decodeResponse(t, r, &current)
+	var prerequisites []string
+	for i := 0; i < jobblocker.MaxEntries; i++ {
+		var created receipt
+		r := a.call(http.MethodPost, "/api/v1/projects/"+project+"/jobs", token, fmt.Sprintf("create-prerequisite-%d", i), map[string]any{"title": "Retained prerequisite"})
+		progressOK(t, r, 201)
+		decodeResponse(t, r, &created)
+		prerequisites = append(prerequisites, created.ID)
+	}
+	progressOK(t, a.call(http.MethodPatch, base, token, "set-prerequisites", map[string]any{"expected_revision": current.Revision, "blocked_by": prerequisites}), 200)
+	// A disposable compatibility fixture represents a stored set spanning old
+	// and current write limits, without assuming a live downgrade is supported.
+	retained := core.NewID("blocker")
+	for i, id := range []string{retained, core.NewID("blocker")} {
+		if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO job_typed_blockers(project_id,job_id,id,kind,detail) VALUES(?,?,?,'text',?)`, project, current.ID, id, fmt.Sprintf("Retained operator wait %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(want int) int64 {
+		t.Helper()
+		r := a.call(http.MethodGet, base+"?include_blockers=true", token, "", nil)
+		progressOK(t, r, 200)
+		var got struct {
+			Revision int64
+			Blockers []jobblocker.Entry
+		}
+		decodeResponse(t, r, &got)
+		if len(got.Blockers) != want {
+			t.Fatalf("wanted %d, got %d", want, len(got.Blockers))
+		}
+		if want > 21 {
+			found := false
+			for _, b := range got.Blockers {
+				if b.ID == retained {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("retained wait ID was hidden")
+			}
+		}
+		return got.Revision
+	}
+	rev := read(22)
+	progressOK(t, a.call(http.MethodPatch, base, token, "over-limit-add", map[string]any{"expected_revision": rev, "add_blocker": map[string]any{"kind": "text", "text": "Not allowed to grow"}}), 400)
+	progressOK(t, a.call(http.MethodPatch, base, token, "clear-retained", map[string]any{"expected_revision": rev, "clear_blocker": map[string]any{"id": retained, "reason": "Stored wait confirmed complete"}}), 200)
+	read(21)
 }
