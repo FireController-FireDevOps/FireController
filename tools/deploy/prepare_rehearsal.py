@@ -6,19 +6,22 @@ import re
 from pathlib import Path
 from artifact_retention import Refuse
 from rehearsal_operation import validate_supervised_paths
+from rehearsal_storage_contract import validate_policy
 
 FIELDS = {'root', 'budget_lease', 'source_lease', 'source_lease_uid', 'source_owner_uid', 'lease'}
+SCOPED_HELPERS = {'artifact_retention.py','rehearsal_operation.py','bounded_rehearsal.py',
+    'rehearsal_storage.py','rehearsal_storage_contract.py','rehearsal_launch_contract.py'}
 INPUTS = {'source', 'source_sha256', 'runner', 'runner_sha256', 'revision', 'operation'}
 FAILED_HELPERS={'artifact_retention.py','rehearsal_operation.py','bounded_rehearsal.py',
     'failed_equivalent.py','supervised_failure.py','supervised_equivalent.py'}
 
 
-def verify_failed_helpers(package):
+def verify_failed_helpers(package, helpers=FAILED_HELPERS):
     manifest=json.loads((package/'manifest.json').read_text())
     hashes=manifest.get('sha256',{})
-    if not isinstance(hashes,dict) or not FAILED_HELPERS<=set(hashes):
+    if not isinstance(hashes,dict) or not helpers<=set(hashes):
         raise Refuse('incomplete failed-cleanup helper manifest')
-    for name in FAILED_HELPERS:
+    for name in helpers:
         path=package/name
         if path.is_symlink() or not path.is_file() or path.stat().st_size>1024*1024:
             raise Refuse('unsafe failed-cleanup helper')
@@ -27,7 +30,7 @@ def verify_failed_helpers(package):
 
 
 def render(config, policy, package):
-    if not isinstance(config, dict) or not isinstance(policy, dict) or set(policy) != FIELDS:
+    if not isinstance(config, dict) or not isinstance(policy, dict) or set(policy) not in (FIELDS, FIELDS | {"storage_policy"}):
         raise Refuse('explicit bounded rehearsal policy required')
     package = Path(package)
     if not package.is_absolute() or package.resolve() != package:
@@ -66,8 +69,9 @@ def render(config, policy, package):
         if not isinstance(args[name], str) or not re.fullmatch(pattern, args[name]):
             raise Refuse(f'invalid bounded rehearsal value: {name}')
     validate_supervised_paths(Path(args['root']) / args['operation'], Path(args['lease']))
+    validate_policy(args.get("storage_policy"), args["runner_sha256"])
+    verify_failed_helpers(package, SCOPED_HELPERS | (FAILED_HELPERS if enabled else set()))
     if enabled:
-        verify_failed_helpers(package)
         args.update(observe_supervised_failure=True,discard_failed_equivalent=True)
     try:
         serialized = json.dumps(args, sort_keys=True, allow_nan=False)

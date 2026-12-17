@@ -63,7 +63,7 @@ def require_normal_exit(body, limit):
         raise Refuse("normal supervised exit unproven")
 
 
-def run_observed(work, lease, lease_identity, command, *, timeout=210):
+def run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_uid=None):
     """Caller owns freshly created private work and producer budget/source custody.
 
     Caller releases consumer lease for service handoff, then reacquires it before
@@ -74,7 +74,7 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210):
         raise Refuse('supervisor operation identity')
     # Rebuild the exact supported command, isolating runner output from the
     # launcher receipt; output still must not reach a log or the caller.
-    expected = observed_command(work, Path(lease), Path(lease).lstat())
+    expected = observed_command(work, Path(lease), Path(lease).lstat(), scoped_uid=scoped_uid)
     if command != expected:
         raise Refuse('retained exact supervisor command required')
     if properties(unit)['LoadState']!='not-found':raise Refuse('supervisor unit already exists')
@@ -128,12 +128,16 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210):
     return code,observed
 
 
-def observed_command(work, lease, lock_stat):
+def observed_command(work, lease, lock_stat, *, scoped_uid=None):
     command=supervised_command(work,lease,lock_stat,observe_failure=True)
     runner=command.index('/migration-runner')
     flags=[part for part in command[:runner] if part not in ('--pipe','--collect')]
     flags+=['--property=StandardInput=null','--property=StandardOutput=null','--property=StandardError=null']
-    return flags+command[runner:]
+    observed = flags+command[runner:]
+    if scoped_uid is not None:
+        from rehearsal_launch_contract import supervised
+        observed = supervised(observed, runner_uid=scoped_uid)
+    return observed
 
 
 

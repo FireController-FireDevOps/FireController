@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from artifact_retention import Refuse
 import prepare_rehearsal
+from rehearsal_storage_test_fixture import supply_scoped_policy
 import prepare_successor
 import prepared_image_content
 
@@ -22,6 +23,7 @@ class HostedPreparationTests(unittest.TestCase):
             config = dict(mode='bounded', source='/srv/source', source_sha256='a'*64,
                           runner='/srv/runner', runner_sha256='b'*64, revision='c'*40,
                           operation='new')
+            supply_scoped_policy(package, policy, config['runner_sha256'])
             self.assertIn('from bounded_rehearsal import execute',
                           prepare_rehearsal.render(config, policy, package))
             for change in ({'root': '/srv/with spaces'}, {'lease': '/srv/with:colon'}):

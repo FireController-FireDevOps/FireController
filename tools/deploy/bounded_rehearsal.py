@@ -223,7 +223,7 @@ def settle_success(work, intent, args, held):
 
 
 @contextmanager
-def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease):
+def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease, readonly_consumer=False):
     budget = Path(budget_lease)
     if budget == Path(lease) or budget == root or root in budget.parents:
         raise Refuse('separate external budget lease required')
@@ -235,7 +235,7 @@ def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease
         fcntl.flock(custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
         source_custody = locks.enter_context(open_source_lease(source_lock, os.geteuid() if source_lease_uid is None else source_lease_uid))
         fcntl.flock(source_custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        consumer = locks.enter_context(open_lease(lease))
+        consumer = locks.enter_context(open_lease(lease, readonly=readonly_consumer))
         fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield [(budget, custody), (source_lock, source_custody), (lease, consumer)]
 
@@ -267,9 +267,14 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
         raise Refuse("explicit failure disposal mode required")
     if args.get('discard_passed_output'):
         raise Refuse('bounded producer forbids unverified automatic disposal')
+    storage_policy = args.get('storage_policy')
+    if storage_policy is not None:
+        from rehearsal_storage_contract import validate_policy
+        validate_policy(storage_policy, args['runner_sha256'])
     root = Path(args['root'])
     with bounded_custody(root, budget_lease=budget_lease, source_lease=source_lease,
-                         source_lease_uid=source_lease_uid, lease=args['lease']) as held:
+                         source_lease_uid=source_lease_uid, lease=args['lease'],
+                         readonly_consumer=storage_policy is not None) as held:
         consumer = held[-1][1]
         admit(root, reserve_new=True)
         try:
@@ -342,16 +347,22 @@ def main():
     p.add_argument('--source-lease-uid', type=int)
     p.add_argument('--supervised', action='store_true')
     p.add_argument('--settle-success', action='store_true', help='finish only the named prior successful disposition')
+    p.add_argument('--storage-policy-file')
     options = vars(p.parse_args())
+    policy_file = options.pop('storage_policy_file')
     launch_keys = [name.replace('-', '_') for name in launch_inputs]
     if options.pop('settle_success'):
-        if options.pop('supervised') or any(options[key] is not None for key in launch_keys):
+        if policy_file is not None or options.pop('supervised') or any(options[key] is not None for key in launch_keys):
             p.error('--settle-success uses the original intent, not new runner inputs')
         for key in launch_keys:
             del options[key]
         options['operation_name'] = options.pop('operation')
         result = recover_successful_disposition(**options)
     else:
+        if policy_file is None:
+            p.error('--storage-policy-file is required when starting a rehearsal')
+        from rehearsal_storage_contract import read_installer_policy
+        options['storage_policy'] = read_installer_policy(policy_file)
         for flag, key in zip(launch_inputs, launch_keys):
             if options[key] is None:
                 p.error(f'--{flag} is required when starting a rehearsal')

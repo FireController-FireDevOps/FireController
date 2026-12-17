@@ -256,7 +256,7 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
 
 
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
-            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, _consumer=None):
+            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
         raise Refuse("explicit supervised observation mode required")
     if type(discard_passed_output) is not bool:
@@ -287,9 +287,18 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
     lease_path = Path(lease)
     if not lease_path.is_absolute() or lease_path.resolve() != lease_path:
         raise Refuse("lease must have a canonical absolute path")
-    lease_context = open_lease(lease_path) if _consumer is None else nullcontext(_consumer)
-    with lease_context as lock:
+    scope = storage_policy is not None
+    storage_context = nullcontext(None)
+    if scope:
+        import rehearsal_launch_contract as scoped_launcher
+        import rehearsal_storage_contract as scoped_storage
+        scoped_storage.validate_policy(storage_policy, runner_sha256)
+        storage_context = scoped_storage.admit(storage_policy, runner_sha256, root)
+    lease_context = open_lease(lease_path, readonly=scope) if _consumer is None else nullcontext(_consumer)
+    with storage_context as storage, lease_context as lock:
         validate_lease(lock)
+        if scope and fcntl.fcntl(lock.fileno(), fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY:
+            raise Refuse("scoped rehearsal requires read-only consumer lease")
         require_current_lease(lease_path, os.fstat(lock.fileno()), "consumer")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         source, source_stat = checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
@@ -305,18 +314,29 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         for suffix in ("-wal", "-shm", "-journal"):
             if Path(str(source) + suffix).exists():
                 raise Refuse("standalone snapshot required")
-        fs = os.statvfs(root)
-        if fs.f_bavail * fs.f_frsize < reserve_bytes + max_database_bytes + MAX_REPORT + runner_stat.st_size:
+        fs = os.fstatvfs(storage[0]) if scope else os.statvfs(root)
+        launcher_size = storage[2].st_size if scope else 0
+        if scope:
+            protected = os.statvfs(storage_policy["protected_root"])
+            if protected.f_bavail * protected.f_frsize < reserve_bytes:
+                raise Refuse("insufficient protected host reserve")
+        if fs.f_bavail * fs.f_frsize < ((0 if scope else reserve_bytes) +
+                                      max_database_bytes + MAX_REPORT + runner_stat.st_size + launcher_size):
             raise Refuse("insufficient rehearsal headroom")
         work = root / operation
         lock_stat = os.fstat(lock.fileno())
         if supervised:
             if observe_supervised_failure:
                 import supervised_failure as supervisor
-                command = supervisor.observed_command(work, Path(lease), lock_stat)
+                command = supervisor.observed_command(work, Path(lease), lock_stat, **(
+                    {"scoped_uid": os.geteuid()} if scope else {}))
                 supervisor.require_invocation_launcher(command[0])
             else:
                 command = supervised_command(work, Path(lease), lock_stat)
+                if scope:
+                    command = scoped_launcher.supervised(command, runner_uid=os.geteuid())
+        if scope:
+            scoped_storage.require_pinned_root(root, storage[0])
         work.mkdir(mode=0o700)  # Existing, failed and crashed operations are never adopted.
         sync_directory(root)
         identity = {"version": 1, "kind": "replayable-rehearsal-not-enrolled",
@@ -342,17 +362,30 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             os.fsync(output.fileno())
         staged_runner.chmod(0o500)
         checked_file(staged_runner, runner_sha256, 128 * 1024**2)
+        if scope:
+            (work / "tmp").mkdir(mode=0o700)
+            (work / "output").mkdir(mode=0o700)
+            wrapper = work / "write-scope"
+            with wrapper.open("xb") as output:
+                copy_verified_input(storage[1], storage[2], output, 32 * 1024**2)
+                output.flush()
+                os.fsync(output.fileno())
+            wrapper.chmod(0o500)
+            checked_file(wrapper, storage_policy["launcher_sha256"], 32 * 1024**2)
+            scoped_storage.require_pinned_root(root, storage[0])
         if supervised:
             # Staging and finalization hold the host lease. The actual static runner
             # acquires the same bind-mounted inode inside the service's RootDirectory.
             # There is no terminal receipt (and no enrollment) across either handoff.
-            (work / "tmp").mkdir(mode=0o700)
+            if not scope:
+                (work / "tmp").mkdir(mode=0o700)
             observed_supervisor = None
             fcntl.flock(lock, fcntl.LOCK_UN)
             try:
                 if observe_supervised_failure:
                     code, observed_supervisor = supervisor.run_observed(
-                        work, Path(lease), [lock_stat.st_dev, lock_stat.st_ino], command)
+                        work, Path(lease), [lock_stat.st_dev, lock_stat.st_ino], command, **(
+                            {"scoped_uid": os.geteuid()} if scope else {}))
                 else:
                     code = run_supervised(work, command)
             except subprocess.TimeoutExpired:
@@ -378,9 +411,12 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             try:
                 if cancelled:
                     raise ForegroundCancelled("foreground rehearsal cancelled")
-                process = subprocess.Popen([str(staged_runner), "--data-dir", str(data), "--report", str(report)],
+                command = (scoped_launcher.foreground(work, lease_fd=lock.fileno()) if scope else
+                           [str(staged_runner), "--data-dir", str(data), "--report", str(report)])
+                process = subprocess.Popen(command,
                                            cwd=work, start_new_session=True, pass_fds=(lock.fileno(),),
                                            env=dict(os.environ, **lease_environment(lock, exclusive=True)),
+                                           stdin=subprocess.DEVNULL if scope else None,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 code = wait_foreground(process, timeout, lambda: cancelled)
                 if cancelled:
@@ -401,6 +437,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             # qualifies. Timeouts and uncertain descendants remain unclassified.
             if not supervised:
                 require_current_lease(lease, lock_stat, "foreground")
+                if scope:
+                    scoped_storage.retire_failed_launch_scaffold(work, storage_policy["launcher_sha256"])
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
                 output_sha, output_stat = checked_digest(copied, max_database_bytes)
@@ -417,6 +455,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 # supervised proofs until sandbox disposition is qualified.
                 supervisor_proof = supervisor.qualify_failure(
                     work, Path(lease), lock, observed_supervisor, code)
+                if scope:
+                    scoped_storage.retire_failed_launch_scaffold(work, storage_policy["launcher_sha256"])
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
                 output_sha, output_stat = checked_digest(copied, max_database_bytes)
@@ -438,7 +478,15 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         output_sha, output_stat = checked_digest(copied, max_database_bytes, durable=True)
         if (output_stat.st_dev, output_stat.st_ino) == (source_stat.st_dev, source_stat.st_ino):
             raise Refuse("output aliases recovery source")
-        report_sha, semantic_sha = checked_report(report, revision)
+        if scope:
+            scoped_storage.require_pinned_root(root, storage[0])
+            checked_file(wrapper, storage_policy["launcher_sha256"], 32 * 1024**2)
+            if any((work / "tmp").iterdir()):
+                raise Refuse("scoped runner retained temporary files")
+            wrapper.unlink()
+            report_sha, semantic_sha = scoped_storage.publish_report(work, revision)
+        else:
+            report_sha, semantic_sha = checked_report(report, revision)
         terminal = dict(identity, state="passed", finished_at=time.time(),
                         output_sha256=output_sha, report_sha256=report_sha,
                         logical_tables_sha256=semantic_sha, byte_equivalent_recovery=False)
@@ -481,7 +529,10 @@ def main():
     parser.add_argument("--supervised", action="store_true")
     parser.add_argument("--discard-passed-output", action="store_true",
                         help="discard only the new successful temporary database; preserve proofs and inputs")
+    parser.add_argument("--storage-policy-file", required=True)
     args = vars(parser.parse_args())
+    from rehearsal_storage_contract import read_installer_policy
+    args["storage_policy"] = read_installer_policy(args.pop("storage_policy_file"))
     print(json.dumps(execute(**args), sort_keys=True))
 
 
