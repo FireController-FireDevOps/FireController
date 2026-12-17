@@ -1930,6 +1930,18 @@ describe('coordinator job waits and retained revision transport', () => {
     await expect(client.jobWithBlockers(job.id)).rejects.toMatchObject({code:'invalid_response'});
   });
 
+  it('accepts a full bounded wait recovery set and rejects overflow', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const waits = Array.from({length: 42}, (_, i) => ({id: `wait-${i}`, kind: 'text', text: 'Retained wait.'}));
+    const fetcher = vi.fn(async (_input: RequestInfo | URL) => json({...job, blockers: waits.slice(0, 41)}));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(client.jobWithBlockers(job.id)).resolves.toEqual({...job, blockers: waits.slice(0, 41)});
+    fetcher.mockImplementation(async () => json({...job, blockers: waits}));
+    await expect(client.jobWithBlockers(job.id)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
   it('accepts increasing server revision pages and reuses their opaque cursor', async () => {
     setupLocation();
     const client = api();

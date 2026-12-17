@@ -296,6 +296,9 @@ function validJobHistoryEntry(value: unknown, projectId: string, jobId: string):
   const state = value.state;
   return keys(state, ["id","project_id","title","brief","worker_id","status","revision","created_at","updated_at"], ["progress"]) && state.project_id === projectId && state.id === jobId && state.revision === value.revision && contentText(state.title,240) && contentText(state.brief,32768,true) && jobOwner(state.worker_id) && typeof state.status === "string" && jobStatuses.has(state.status) && timestamp(state.created_at) && timestamp(state.updated_at) && (!Object.hasOwn(state,"progress") || validJobProgress(state.progress));
 }
+// Keep in sync with jobblocker.MaxReadableEntries; only the opt-in live read uses this recovery limit.
+const maxReadableLiveJobWaits = 41;
+
 function validLiveJobWait(value: unknown): value is import("./types").JobWait {
   if (!record(value) || !id(value.id)) return false;
   if (value.kind === "job") return keys(value, ["id", "kind", "job_id"]) && id(value.job_id);
@@ -1020,7 +1023,7 @@ export class Api {
     const value = await this.finiteGet(`${path}?include_blockers=true`, signal, undefined, 2 << 20);
     if (!record(value)) throw new ApiError('invalid_response', 'The service returned an invalid job wait view.');
     const { blockers, ...job } = value;
-    if (!validJob(job, this.projectId) || job.id !== jobId || !Array.isArray(blockers) || blockers.length > 21 || !blockers.every(validLiveJobWait) || new Set(blockers.map(wait => wait.id)).size !== blockers.length || blockers.some(wait => wait.job_id === jobId)) throw new ApiError('invalid_response', 'The service returned an invalid job wait view.');
+    if (!validJob(job, this.projectId) || job.id !== jobId || !Array.isArray(blockers) || blockers.length > maxReadableLiveJobWaits || !blockers.every(validLiveJobWait) || new Set(blockers.map(wait => wait.id)).size !== blockers.length || blockers.some(wait => wait.job_id === jobId)) throw new ApiError('invalid_response', 'The service returned an invalid job wait view.');
     return { ...job, blockers };
   }
   async jobHistory(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<import("./types").JobHistoryEntry>> {
