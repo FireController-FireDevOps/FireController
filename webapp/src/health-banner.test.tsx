@@ -100,6 +100,37 @@ describe('health banner', () => {
     expect(html).toContain('1 stuck work item');
     expect(html).toContain('FireMUD PR #3525 Hosted review stopped.');
     expect(html).not.toContain('Old review copy.');
+    for (const placement of ['badges', 'menu'] as const) {
+      const header = renderToStaticMarkup(
+        <HealthBannerView list={list} projectID="project_home" placement={placement} />,
+      );
+      expect(header.match(/FireMUD PR #3525 Hosted review stopped[.]/g)).toHaveLength(1);
+      expect(header.match(/Exact related report detail[.]/g)).toHaveLength(1);
+      expect(header).not.toContain('Old review copy.');
+    }
+  });
+
+  it('puts both notices in the header as exclusive badges, or one Notices button on phones', () => {
+    const at = new Date(Date.now() - 3600000).toISOString();
+    const list = {
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
+      issues: [{ id: 'i1', kind: 'wake_failed', severity: 'critical', state: 'open', first_seen_at: at, detail: '' }],
+      stuck_work: [{ project_id: 'p', pull_number: 7, detail: 'PR #7 needs attention.', since: at, reminders: 1 }],
+    } as unknown as HealthIssueList;
+    const render = (placement: 'bars' | 'badges' | 'menu') =>
+      renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" placement={placement} />);
+    const badges = render('badges');
+    expect(badges).toContain('class="mast-notices" role="group" aria-label="Health and stuck work"');
+    expect(badges.match(/<details name="header-popover" class="[^"]*mast-notice"/gu)).toHaveLength(2);
+    const menu = render('menu');
+    expect(menu).toContain('class="header-menu mobile-notices mobile-notices-critical"');
+    expect(menu).toContain('<summary class="header-icon-button">Notices</summary>');
+    expect(menu.match(/name="header-popover"/gu)).toHaveLength(1);
+    const bars = render('bars');
+    expect(bars).not.toMatch(/header-popover|mast-notice|Notices/u);
+    expect(bars.match(/<details class="health-banner/gu)).toHaveLength(2);
   });
 
   it('shows front-of-queue stuck work as its own non-critical line, without health issues', () => {
