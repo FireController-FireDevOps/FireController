@@ -89,10 +89,32 @@ class UnenrolledProducerTests(unittest.TestCase):
                        "expected=f'{info.st_dev}:{info.st_ino}:"+mode+"'; "
                        "exec(\"if os.environ['FC_ARTIFACT_LEASE_IDENTITY'] != expected: "
                        "raise RuntimeError('wrong lease identity')\"); "
-                       "exec(\"if lease_subprocess_options(required=True) != {'pass_fds':(fd,)}: "
+                       "exec(\"if lease_subprocess_options(required=True,expected_mode='" + mode + "') != {'pass_fds':(fd,)}: "
                        "raise RuntimeError('wrong passed descriptors')\")")
                 operation.execute(self.root,self.lock,[sys.executable,"-O","-c",child],
                                   consumer=consumer,producer_only=not consumer)
+
+    def test_read_lease_cannot_dispatch_write_required_work(self):
+        module = str(Path(operation.__file__).parent)
+        child = f"""
+import subprocess, sys
+sys.path.insert(0, {module!r})
+from artifact_operation import Refuse, lease_subprocess_options
+try:
+    options = lease_subprocess_options(expected_mode="WRITE")
+except Refuse as exc:
+    if str(exc) != "inherited artifact lease must be WRITE":
+        raise
+    raise SystemExit(3)
+subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fixture').touch()"],
+               check=True, **options)
+"""
+        with self.assertRaisesRegex(Refuse, "operation failed"):
+            operation.execute(self.root, self.lock, [sys.executable, "-c", child], consumer=True)
+        self.assertFalse((self.root/"local-fixture").exists())
+        self.assertEqual(operation.execute(self.root, self.lock,
+            [sys.executable, "-c", child], producer_only=True)["state"], "producer_finished_unenrolled")
+        self.assertTrue((self.root/"local-fixture").is_file())
 
     def test_failed_producer_preserves_original_archive_without_receipt(self):
         with self.assertRaises(Refuse):
@@ -113,7 +135,7 @@ class UnenrolledProducerTests(unittest.TestCase):
         middle = ("import sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
             "from artifact_operation import lease_subprocess_options; "
             "from pathlib import Path; "
-            "subprocess.run([sys.executable,'-c',"+repr(leaf)+"],check=True,**lease_subprocess_options(required=True)); "
+            "subprocess.run([sys.executable,'-c',"+repr(leaf)+"],check=True,**lease_subprocess_options(required=True,expected_mode='WRITE')); "
             "Path('worker-finished').touch()")
         # The real wrapper gives its child a second session; record that fresh
         # group at the launch boundary so teardown owns both fixture groups.

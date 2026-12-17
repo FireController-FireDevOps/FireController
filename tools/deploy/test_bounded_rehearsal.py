@@ -112,22 +112,26 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), self.original)
 
     def test_consumer_cannot_enter_between_execution_and_disposition(self):
-        actual = bounded.operation.execute
-        def execute_and_probe(**args):
-            try:
-                return actual(**args)
-            finally:
-                # Different open-file description: it must not acquire a lock
-                # even immediately after inner execute returned or raised.
+        settle = bounded.settle_success
+        dispose = bounded.failed_equivalent.dispose
+
+        def probe_during(real):
+            def check(*args, **kwargs):
+                # A distinct open description at the actual disposal entry.
                 with self.lease.open() as other, self.assertRaises(BlockingIOError):
                     fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return real(*args, **kwargs)
+            return check
 
-        with patch.object(bounded.operation, 'execute', side_effect=execute_and_probe):
+        with patch.object(bounded, 'settle_success', side_effect=probe_during(settle)) as success, \
+                patch.object(bounded.failed_equivalent, 'dispose', side_effect=probe_during(dispose)) as failure:
             self.set_runner(self.code.replace(" db.execute('PRAGMA user_version=7')", ' pass'))
             self.assertEqual(self.bounded()['retention'], 'verified_equivalent_output_removed')
             self.set_runner('raise SystemExit(7)')
             with self.assertRaises(bounded.operation.KnownForegroundFailure):
                 self.bounded(operation='failed', discard_failed_equivalent=True)
+            success.assert_called_once()
+            failure.assert_called_once()
             bounded.admit(self.root)
         with self.lease.open() as other:
             fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import artifact_operation as operation
+import artifact_retention
 import artifact_schedule as inspector
 from artifact_retention import Refuse
 
@@ -108,7 +109,10 @@ class InspectorTests(unittest.TestCase):
                 receipt_path.unlink(missing_ok=True)
                 enrollment({})
                 receipt = operation.execute(self.root, self.lease, [sys.executable, "-c", "pass"], manifest)
-                self.assertEqual(inspector.inspect(self.config, self.lease)["mode"], "dry-run")
+                # Keep real receipt, custody and validator checks; ambient hosts
+                # can deny unrelated process inventory even for this dry run.
+                with patch.object(artifact_retention, "active_paths", return_value=[]):
+                    self.assertEqual(inspector.inspect(self.config, self.lease)["mode"], "dry-run")
                 enrollment(fields)
                 receipt["manifest_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
                 receipt_path.write_text(json.dumps(receipt))
@@ -144,7 +148,8 @@ class InspectorTests(unittest.TestCase):
         manifest = Path(self.settings["manifest"])
         manifest.write_text(json.dumps({"version": 1, "workflow_receipt": "terminal.json", "artifacts": []}))
         operation.execute(self.root, self.lease, [sys.executable, "-c", "pass"], manifest)
-        self.assertEqual(inspector.inspect(self.config, self.lease)["mode"], "dry-run")
+        with patch.object(artifact_retention, "active_paths", return_value=[]):
+            self.assertEqual(inspector.inspect(self.config, self.lease)["mode"], "dry-run")
         for field in ("root", "manifest", "lease"):
             with self.subTest(field=field):
                 needle = self.lease if field == "lease" else Path(json.loads(self.config.read_text())[field])

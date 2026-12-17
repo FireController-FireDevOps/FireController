@@ -37,7 +37,7 @@ class RenderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact original operation root'):
             render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT.removesuffix('-template'))
 
-    def test_adapter_imports_the_verified_retention_module(self):
+    def test_verified_import_and_refusal_before_any_fixture_module_load(self):
         fresh = '/root/firecontroller-operations/release-new'
         rendered = render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT)
         body = rendered.split("if __name__=='__main__':", 1)[1]
@@ -52,10 +52,16 @@ class RenderTest(unittest.TestCase):
                 'release/tools/deploy/artifact_retention.py': b'marker = "verified source"\n',
                 'image.py': b'', 'rollout.py': b'', 'canonical-proof.json': b'', 'release/bin/fcd': b'',
             }
+            modules = {'coordinator_split_adapter.py', 'prepared_release.py',
+                       'prepared_image_content.py', 'release/tools/deploy/artifact_retention.py'}
+            load_markers = {name: root / ('loaded-' + Path(name).stem) for name in modules}
             hashes = {}
             for name, content in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
+                if name in modules:
+                    content = (f'from pathlib import Path\nPath({str(load_markers[name])!r}).touch()\n'
+                               .encode() + content)
                 path.write_bytes(content)
                 hashes[name] = hashlib.sha256(content).hexdigest()
             (root / 'execution-hashes.json').write_text(json.dumps(hashes))
@@ -63,13 +69,25 @@ class RenderTest(unittest.TestCase):
                 dict(state='independently_reviewed', source='fixture', hashes=hashes)))
             names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
             fake_sys = types.SimpleNamespace(argv=['script', 'fixture'], modules=sys.modules)
-            context = dict(R=root, SOURCE='fixture', sys=fake_sys, json=json, hashlib=hashlib)
-            with patch.dict(sys.modules):
-                for name in names:
-                    sys.modules.pop(name, None)
-                exec(compile('if True:' + body, '<rendered entrypoint>', 'exec'), context)
-                self.assertEqual(context['received'], ('verified source', 'fixture'))
-                self.assertEqual(Path(sys.modules['artifact_retention'].__file__),
-                                 root / 'release/tools/deploy/artifact_retention.py')
+            code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
+            for tampered in (False, True):
+                with self.subTest(tampered=tampered), patch.dict(sys.modules):
+                    for name in names:
+                        sys.modules.pop(name, None)
+                    for marker in load_markers.values():
+                        marker.unlink(missing_ok=True)
+                    context = dict(R=root, SOURCE='fixture', sys=fake_sys, json=json, hashlib=hashlib)
+                    if tampered:
+                        (root / 'rollout.py').write_text('# changed inert fixture\n')
+                        with self.assertRaisesRegex(SystemExit, r'operation input changed: rollout\.py'):
+                            exec(code, context)
+                        self.assertNotIn('received', context)
+                        self.assertFalse(any(marker.exists() for marker in load_markers.values()))
+                    else:
+                        exec(code, context)
+                        self.assertEqual(context['received'], ('verified source', 'fixture'))
+                        self.assertEqual(Path(sys.modules['artifact_retention'].__file__),
+                                         root / 'release/tools/deploy/artifact_retention.py')
+                        self.assertTrue(all(marker.exists() for marker in load_markers.values()))
 
 if __name__=='__main__':unittest.main()
