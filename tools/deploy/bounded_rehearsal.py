@@ -250,8 +250,8 @@ def report_custody(root, held):
 
 def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_name,
                           source_lease_uid=None, source_owner_uid=None, max_database_bytes=1024**3):
-    """Finish only a bounded foreground report already qualified by its original owner."""
-    from rehearsal_storage_contract import finish_report_handoff, resume_report_handoff
+    """Finish an exact scoped report already qualified by its original owner."""
+    from rehearsal_storage_contract import finish_report_handoff, report_mount_identity, resume_report_handoff
     if not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', operation_name):
         raise Refuse('invalid recovery operation identity')
     root = Path(root)
@@ -271,11 +271,17 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
                 or started['root'] != str(root) or started['operation'] != operation_name
                 or intent.get('revision') != started['source_revision']
                 or not isinstance(result, dict) or not isinstance(report, dict)
-                or result.get('mode') != 'foreground' or result.get('exit_code') != 0
+                or result.get('mode') not in ('foreground', 'supervised')
+                or type(result.get('exit_code')) is not int or result['exit_code'] != 0
                 or type(result.get('finished_at')) not in (int, float)
                 or not 0 < result['finished_at'] <= time.time()
                 or set(report) != {'work_identity', 'output_identity', 'report_identity', 'report_hashes'}):
-            raise Refuse('no exact qualified foreground report intent')
+            raise Refuse('no exact qualified scoped report intent')
+        supervised = result['mode'] == 'supervised'
+        if supervised:
+            from supervised_failure import checked_retained_scoped_supervisor_witness
+            checked_retained_scoped_supervisor_witness(
+                work, Path(lease), os.fstat(held[-1][1].fileno()), result.get('supervisor_witness'))
         data = work / 'data'
         source = Path(started['source_path'])
         runner = Path(started['runner_path'])
@@ -285,6 +291,9 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         if not isinstance(expected, dict):
             raise Refuse('report intent predates bounded recovery custody')
         def current():
+            if supervised and (type(result.get('mount_identity')) is not int
+                               or result['mount_identity'] != report_mount_identity(root)):
+                raise Refuse('scoped supervisor report mount changed')
             if report_custody(root, held) != expected or started['lease_identity'] != expected['leases'][-1][1:]:
                 raise Refuse('report custody changed')
             for path, lock in held:
@@ -536,7 +545,7 @@ def main():
     p.add_argument('--supervised', action='store_true')
     recovery = p.add_mutually_exclusive_group()
     recovery.add_argument('--settle-success', action='store_true', help='finish only the named prior successful disposition')
-    recovery.add_argument('--settle-scoped-report', action='store_true', help='finish only the original qualified foreground report handoff')
+    recovery.add_argument('--settle-scoped-report', action='store_true', help='finish only the original qualified scoped report handoff')
     recovery.add_argument('--settle-scoped-failure', action='store_true', help='finish only the original qualified failure scaffold cleanup')
     p.add_argument('--storage-policy-file')
     options = vars(p.parse_args())

@@ -1,9 +1,13 @@
 """Observe a fresh producer-owned service; no unit or artifact cleanup."""
+from contextlib import contextmanager
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import select
+import time
 import subprocess
 import tempfile
 from artifact_retention import Refuse, bounded_regular_file
@@ -96,6 +100,175 @@ def checked_scoped_report_supervisor_witness(work, invocation, launch_sha256,
             "launch_sha256": launch_sha256, "manager": manager,
             "cgroup": expected_group, "cgroup_identity": list(live_group_identity),
             "outcome": "normal_exit_and_empty_original_cgroup"}
+
+
+@contextmanager
+def observe_manager():
+    # Read the broker owner only; the native launcher owns the unit reference.
+    sd = ctypes.CDLL("libsystemd.so.0")
+    ptr = ctypes.c_void_p
+    sd.sd_bus_open_system.argtypes = [ctypes.POINTER(ptr)]
+    sd.sd_bus_unref.argtypes = [ptr]
+    sd.sd_bus_unref.restype = ptr
+    sd.sd_bus_message_unref.argtypes = [ptr]
+    sd.sd_bus_message_unref.restype = ptr
+    sd.sd_bus_set_method_call_timeout.argtypes = [ptr, ctypes.c_uint64]
+    sd.sd_bus_call_method.argtypes = [ptr, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                                     ctypes.c_char_p, ptr, ctypes.POINTER(ptr), ctypes.c_char_p]
+    sd.sd_bus_message_read.argtypes = [ptr, ctypes.c_char_p]
+    bus = ptr()
+
+    def check(rc):
+        if rc < 0:
+            raise OSError(-rc, "supervisor manager read refused")
+
+    def call(destination, path, interface, method, value, read=False):
+        reply = ptr()
+        try:
+            check(sd.sd_bus_call_method(bus, destination, path, interface, method, None,
+                                        ctypes.byref(reply), b"s", ctypes.c_char_p(value)))
+            if read:
+                out = ctypes.c_char_p()
+                check(sd.sd_bus_message_read(reply, b"s", ctypes.byref(out)))
+                return out.value.decode("ascii")
+        finally:
+            sd.sd_bus_message_unref(reply)
+
+    def manager():
+        dbus = b"org.freedesktop.DBus"
+        return call(dbus, b"/org/freedesktop/DBus", dbus, b"GetNameOwner", b"org.freedesktop.systemd1", read=True)
+
+    try:
+        check(sd.sd_bus_open_system(ctypes.byref(bus)))
+        check(sd.sd_bus_set_method_call_timeout(bus, 2_000_000))
+        owner = manager()
+        yield owner, manager
+    finally:
+        sd.sd_bus_unref(bus)
+
+
+def pinned_populated(fd):
+    fields = dict(line.split() for line in os.pread(fd, 1024, 0).splitlines())
+    if fields.get(b"populated") not in (b"0", b"1"):
+        raise RuntimeError("original cgroup occupancy unavailable")
+    return int(fields[b"populated"])
+
+
+def scoped_report_command(work, lease, lease_stat):
+    from rehearsal_launch_contract import supervised
+    return supervised(supervised_command(work, lease, lease_stat), runner_uid=os.geteuid())
+
+
+def scoped_report_command_sha256(command):
+    return hashlib.sha256(json.dumps(command, separators=(",", ":")).encode()).hexdigest()
+
+
+def checked_retained_scoped_supervisor_witness(work, lease, lease_stat, witness):
+    fields = {"version", "unit", "invocation", "launch_sha256", "manager",
+              "cgroup", "cgroup_identity", "outcome"}
+    unit = unit_for(work)
+    if (type(witness) is not dict or set(witness) != fields
+            or type(witness["version"]) is not int or witness["version"] != 1
+            or witness["unit"] != unit or witness["cgroup"] != "/system.slice/" + unit
+            or witness["outcome"] != "normal_exit_and_empty_original_cgroup"
+            or type(witness["invocation"]) is not str
+            or re.fullmatch(r"[0-9a-f]{32}", witness["invocation"]) is None
+            or witness["invocation"] == "0" * 32
+            or type(witness["manager"]) is not str
+            or re.fullmatch(r":[0-9]{1,10}\.[0-9]{1,20}", witness["manager"]) is None
+            or type(witness["cgroup_identity"]) is not list or len(witness["cgroup_identity"]) != 2
+            or any(type(n) is not int or not 0 < n <= 2**64 - 1 for n in witness["cgroup_identity"])
+            or witness["launch_sha256"] != scoped_report_command_sha256(scoped_report_command(work, lease, lease_stat))):
+        raise Refuse("original scoped supervisor report witness changed or unavailable")
+
+
+@contextmanager
+def pin_scoped_report_cgroup(group):
+    groupfd = os.open("/sys/fs/cgroup" + group, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        events = os.open("cgroup.events", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=groupfd)
+        try:
+            info = os.fstat(groupfd)
+            yield groupfd, events, [info.st_dev, info.st_ino]
+        finally:
+            os.close(events)
+    finally:
+        os.close(groupfd)
+
+
+def _reap_scoped_report_client(process, deadline):
+    try:
+        return process.wait(timeout=max(.01, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        # Only the owned waiting client, never a unit or another process.
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        raise Refuse("supervisor client deadline; service unresolved") from None
+
+
+def wait_scoped_cgroup_empty(process, groupfd, events, identity, invocation, deadline):
+    poller = select.poll()
+    poller.register(events, select.POLLPRI | select.POLLERR | select.POLLHUP)
+    while time.monotonic() < deadline:
+        populated = pinned_populated(events)
+        if populated == 0:
+            pinned = os.fstat(groupfd)
+            return invocation, identity, [pinned.st_dev, pinned.st_ino], populated
+        if process.poll() is not None:
+            break
+        poller.poll(25)
+    return None
+
+
+def run_scoped_report(work, lease, lease_stat, command):
+    """Observe the original scoped successful run; no references or unit writes."""
+    if command != scoped_report_command(work, lease, lease_stat):
+        raise Refuse("exact scoped supervisor command required")
+    unit = unit_for(work)
+    group = "/system.slice/" + unit
+    if properties(unit)["LoadState"] != "not-found":
+        raise Refuse("scoped supervisor unit already exists")
+    deadline = time.monotonic() + 210
+    with observe_manager() as (owner, current_manager), tempfile.TemporaryFile(dir=work) as receipt:
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=receipt,
+            env=dict(os.environ, LC_ALL="C", LANG="C", SYSTEMD_COLORS="off", SYSTEMD_LOG_COLOR="0",
+                     SYSTEMD_LOG_TARGET="console", SYSTEMD_LOG_LEVEL="info",
+                     SYSTEMD_LOG_LOCATION="0", SYSTEMD_LOG_TIME="0", SYSTEMD_LOG_TID="0"))
+        observation_error = None
+        sample = None
+        try:
+            # A fast or already-vanished process cannot qualify. The producer
+            # does not infer an empty cgroup from a later missing name.
+            pin_deadline = min(deadline, time.monotonic() + 10)
+            while process.poll() is None and time.monotonic() < pin_deadline:
+                live = properties(unit)
+                invocation = live["InvocationID"]
+                if live["ActiveState"] == "active" and live["ControlGroup"] == group and invocation and invocation != "0" * 32:
+                    with pin_scoped_report_cgroup(group) as (groupfd, events, identity):
+                        if pinned_populated(events) != 1 or properties(unit) != live or current_manager() != owner:
+                            raise Refuse("original scoped supervisor changed before cgroup pin")
+                        sample = wait_scoped_cgroup_empty(process, groupfd, events, identity, invocation, deadline)
+                    break
+                time.sleep(.025)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            observation_error = exc
+        finally:
+            code = _reap_scoped_report_client(process, deadline)
+        if code != 0:
+            return code, None
+        if observation_error is not None or sample is None or current_manager() != owner:
+            raise Refuse("original scoped supervisor cgroup did not produce positive empty evidence") from observation_error
+        invocation, live_identity, empty_identity, populated = sample
+        receipt.seek(0)
+        proof = checked_scoped_report_supervisor_witness(
+            work, invocation, scoped_report_command_sha256(command), owner,
+            group, live_identity, empty_identity, populated, receipt.read(16385))
+        return code, proof
 
 
 def run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_uid=None):

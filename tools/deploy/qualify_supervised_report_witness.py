@@ -1,73 +1,15 @@
 """Disposable GitHub fixture only. No installed runner or recovery admission."""
-from contextlib import ExitStack, closing, contextmanager
-import ctypes
+from contextlib import closing
 import errno
-import hashlib
-import json
 import os
 from pathlib import Path
-import select
 import sqlite3
 import subprocess
 import time
 from unittest.mock import patch
 
 import bounded_rehearsal as bounded
-import rehearsal_operation as operation
-import rehearsal_storage_contract as storage
 import supervised_failure as supervisor
-
-
-@contextmanager
-def observe_manager():
-    # Read the broker owner only; the native launcher owns the unit reference.
-    sd = ctypes.CDLL("libsystemd.so.0")
-    ptr = ctypes.c_void_p
-    sd.sd_bus_open_system.argtypes = [ctypes.POINTER(ptr)]
-    sd.sd_bus_unref.argtypes = [ptr]
-    sd.sd_bus_unref.restype = ptr
-    sd.sd_bus_message_unref.argtypes = [ptr]
-    sd.sd_bus_message_unref.restype = ptr
-    sd.sd_bus_set_method_call_timeout.argtypes = [ptr, ctypes.c_uint64]
-    sd.sd_bus_call_method.argtypes = [ptr, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
-                                     ctypes.c_char_p, ptr, ctypes.POINTER(ptr), ctypes.c_char_p]
-    sd.sd_bus_message_read.argtypes = [ptr, ctypes.c_char_p]
-    bus = ptr()
-
-    def check(rc):
-        if rc < 0:
-            raise OSError(-rc, "fixture system bus call refused")
-
-    def call(destination, path, interface, method, value, read=False):
-        reply = ptr()
-        try:
-            check(sd.sd_bus_call_method(bus, destination, path, interface, method, None,
-                                        ctypes.byref(reply), b"s", ctypes.c_char_p(value)))
-            if read:
-                out = ctypes.c_char_p()
-                check(sd.sd_bus_message_read(reply, b"s", ctypes.byref(out)))
-                return out.value.decode("ascii")
-        finally:
-            sd.sd_bus_message_unref(reply)
-
-    def manager():
-        dbus = b"org.freedesktop.DBus"
-        return call(dbus, b"/org/freedesktop/DBus", dbus, b"GetNameOwner", b"org.freedesktop.systemd1", read=True)
-
-    try:
-        check(sd.sd_bus_open_system(ctypes.byref(bus)))
-        check(sd.sd_bus_set_method_call_timeout(bus, 2_000_000))
-        owner = manager()
-        yield owner, manager
-    finally:
-        sd.sd_bus_unref(bus)
-
-
-def pinned_populated(fd):
-    fields = dict(line.split() for line in os.pread(fd, 1024, 0).splitlines())
-    if fields.get(b"populated") not in (b"0", b"1"):
-        raise RuntimeError("original cgroup occupancy unavailable")
-    return int(fields[b"populated"])
 
 
 def qualify(root, outside, wrapper, runner):
@@ -90,89 +32,32 @@ def qualify(root, outside, wrapper, runner):
                 storage_policy=dict(abi="fc-rehearsal-storage-v1", aggregate_bytes=MODE_LIMIT,
                                     protected_root=str(outside), launcher=str(wrapper), launcher_sha256=digest(wrapper),
                                     qualified_runner_sha256=digest(runner)))
-    original_run, original_prepare, original_unlink = subprocess.run, storage.prepare_report_handoff, Path.unlink
-    witness = None
+    original_popen, original_wait, original_unlink = subprocess.Popen, supervisor.wait_scoped_cgroup_empty, Path.unlink
     launches = 0
     cuts = 0
-    unit = supervisor.unit_for(work)
-    expected_group = "/system.slice/" + unit
     ready = work / "output" / "witness-ready"
     release = ready.with_name("witness-release")
     staged = ready.with_name("rehearsal.json")
     canonical = work / "rehearsal.json"
 
-    def observe(command, **kwargs):
-        nonlocal launches, witness
-        if command[0] != "/usr/bin/systemd-run":
-            return original_run(command, **kwargs)
-        if (command.count("--wait") != 1 or "--collect" not in command or "--pipe" in command
-                or f"--unit={unit.removesuffix('.service')}" not in command
-                or f"--property=User={os.geteuid()}" not in command
-                or "--property=PrivateNetwork=yes" not in command
-                or not any(x.startswith("--property=BindReadOnlyPaths=") for x in command)
-                or any(f"--property=Standard{stream}=null" not in command for stream in ("Input", "Output", "Error"))):
-            raise RuntimeError("fixture original launcher contract changed")
-        timeout = min(kwargs.pop("timeout"), 25)
+    def launch(command, *pos, **kw):
+        nonlocal launches
+        if command[0] != "/usr/bin/systemd-run" or command == ["/usr/bin/systemd-run", "--version"]:
+            return original_popen(command, *pos, **kw)
+        if command != supervisor.scoped_report_command(work, lease, lease.lstat()):
+            raise RuntimeError("fixture changed exact scoped launcher")
         launches += 1
-        with subprocess.Popen(["/usr/bin/sudo", "-n", "--", *command], **kwargs) as process:
-            deadline = time.monotonic() + 8
-            while not ready.exists():
-                if process.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError("original producer never reached fixture rendezvous")
-                time.sleep(0.025)
-            owner, current_manager = held_manager.enter_context(observe_manager())
-            if current_manager() == owner:
-                live = supervisor.properties(unit)
-                invocation = live["InvocationID"]
-                if live["ActiveState"] != "active" or live["ControlGroup"] != expected_group:
-                    raise RuntimeError("original unit did not expose a live matching cgroup")
-                groupfd = os.open("/sys/fs/cgroup" + expected_group, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    events = os.open("cgroup.events", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=groupfd)
-                    try:
-                        info = os.fstat(groupfd)
-                        identity = [info.st_dev, info.st_ino]
-                        if pinned_populated(events) != 1 or supervisor.properties(unit) != live or current_manager() != owner:
-                            raise RuntimeError("original unit changed before release")
-                        with release.open("xb") as handle:
-                            handle.write(b"release")
-                        poller = select.poll()
-                        poller.register(events, select.POLLPRI | select.POLLERR | select.POLLHUP)
-                        deadline = time.monotonic() + timeout
-                        populated = None
-                        try:
-                            while time.monotonic() < deadline:
-                                populated = pinned_populated(events)
-                                if populated == 0 or process.poll() is not None:
-                                    break
-                                poller.poll(25)
-                        except (OSError, ValueError, RuntimeError) as exc:
-                            raise RuntimeError("original held cgroup events became unavailable before positive empty proof") from exc
-                        if populated != 0:
-                            raise RuntimeError("original held cgroup never positively reported empty")
-                        if process.wait(timeout=max(0.01, deadline - time.monotonic())) != 0:
-                            raise RuntimeError("original supervisor did not complete successfully")
-                        receipt = kwargs["stderr"]
-                        receipt.seek(0)
-                        content = receipt.read(16385)
-                        if current_manager() != owner:
-                            raise RuntimeError("original manager changed during terminal cgroup qualification")
-                        still = os.fstat(groupfd)
-                        witness = supervisor.checked_scoped_report_supervisor_witness(
-                            work, invocation, hashlib.sha256(json.dumps(command, separators=(",", ":")).encode()).hexdigest(),
-                            owner, expected_group, identity, [still.st_dev, still.st_ino], populated, content)
-                    finally:
-                        os.close(events)
-                finally:
-                    os.close(groupfd)
-            else:
-                raise RuntimeError("fixture lost its original manager")
-        return subprocess.CompletedProcess(command, 0)
+        return original_popen(["/usr/bin/sudo", "-n", "--", *command], *pos, **kw)
 
-    def fixture_intent(root_path, revision, identity, result, require_current):
-        if witness is None or result["mode"] != "supervised" or result["exit_code"] != 0:
-            raise RuntimeError("fixture lacks live witnessed original success")
-        return original_prepare(root_path, revision, identity, dict(result, supervisor_witness=witness), require_current)
+    def release_fixture(process, groupfd, events, identity, invocation, deadline):
+        give_up = min(deadline, time.monotonic() + 8)
+        while not ready.exists():
+            if process.poll() is not None or time.monotonic() >= give_up:
+                raise RuntimeError("original producer never reached fixture rendezvous")
+            time.sleep(.025)
+        with release.open("xb") as handle:
+            handle.write(b"release")
+        return original_wait(process, groupfd, events, identity, invocation, deadline)
 
     def interrupt_staged(path, *args, **kw):
         nonlocal cuts
@@ -184,7 +69,7 @@ def qualify(root, outside, wrapper, runner):
             raise OSError(errno.EIO, "synthetic interrupted report handoff")
         return original_unlink(path, *args, **kw)
 
-    with ExitStack() as held_manager, patch.object(subprocess, "run", side_effect=observe), patch.object(storage, "prepare_report_handoff", side_effect=fixture_intent), patch.object(Path, "unlink", interrupt_staged):
+    with patch.object(subprocess, "Popen", side_effect=launch), patch.object(supervisor, "wait_scoped_cgroup_empty", side_effect=release_fixture), patch.object(Path, "unlink", interrupt_staged):
         try:
             bounded.execute(**args)
         except bounded.Refuse:
@@ -192,11 +77,33 @@ def qualify(root, outside, wrapper, runner):
                 raise
         else:
             raise RuntimeError("fixture did not interrupt the report handoff")
-    intent = bounded.failed_equivalent.read_record(work / "report-handoff-intent.json")
-    if (witness is None or intent["result"].get("supervisor_witness") != witness
-            or launches != 1 or (work / "terminal.json").exists()
+    pending = work / "report-handoff-intent.json"
+    intent = bounded.failed_equivalent.read_record(pending)
+    witness = intent["result"].get("supervisor_witness")
+    supervisor.checked_retained_scoped_supervisor_witness(work, lease, lease.lstat(), witness)
+    if (launches != 1 or (work / "terminal.json").exists()
             or (work / "write-scope").exists() or digest(staged) != digest(canonical)
             or digest(source) != args["source_sha256"] or control.read_bytes() != b"fixture independently protected"):
         raise RuntimeError("interrupted handoff lost original custody evidence")
+    original = canonical.stat()
+    recover_args = dict(root=root, operation_name=name, source_lease=source_lease,
+                        budget_lease=budget, lease=lease, max_database_bytes=args["max_database_bytes"])
+    # Production recovery uses retained proof only, including if the transient
+    # unit has been collected. Launching or observing any supervisor is a bug.
+    with patch.object(subprocess, "Popen", side_effect=AssertionError("report recovery must not call a supervisor")):
+        result = bounded.recover_scoped_report(**recover_args)
+        final = canonical.stat()
+        terminal = bounded.failed_equivalent.read_record(work / "terminal.json")
+        if (result.get("state") != "passed" or result.get("enrolled") is not False
+                or pending.exists() or staged.exists() or final.st_nlink != 1
+                or (original.st_dev, original.st_ino) != (final.st_dev, final.st_ino)
+                or terminal.get("report_sha256") != digest(canonical)):
+            raise RuntimeError("original supervised report did not settle exactly")
+        try:
+            bounded.recover_scoped_report(**recover_args)
+        except FileNotFoundError:
+            pass
+        else:
+            raise RuntimeError("prior report settlement credited twice")
     reclaim_case(root, work, supervised=True)
-    print("Original supervised success and exact report interruption qualified; recovery remains unwired", flush=True)
+    print("Original supervised success and exact report crash recovery qualified without relaunch", flush=True)

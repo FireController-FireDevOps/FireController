@@ -32,7 +32,14 @@ class BoundedFixture(RehearsalFixture):
 
 class BoundedTests(BoundedFixture, unittest.TestCase):
     def test_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self):
-        from rehearsal_storage_contract import prepare_report_handoff, resume_report_handoff
+        self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(False)
+
+    def test_scoped_supervisor_report_recovers_durable_handoff_without_relaunch(self):
+        self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(True)
+
+    def assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self, supervised):
+        from rehearsal_storage_contract import prepare_report_handoff, report_mount_identity, resume_report_handoff
+        import supervised_failure as supervisor
         op = bounded.operation
         work = self.root / 'first'
         work.mkdir(mode=0o700)
@@ -54,10 +61,22 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 source_sha256=self.hash(self.source), runner_path=str(self.runner), runner_sha256=self.hash(self.runner),
                 source_revision=self.args['revision'])
             op.new_json(work / 'started.json', started)
-            _, _, pins = prepare_report_handoff(work, self.args['revision'], started, dict(mode='foreground',
+            result = {}
+            if supervised:
+                command = supervisor.scoped_report_command(work, self.lease, self.lease.lstat())
+                unit = supervisor.unit_for(work)
+                invocation = "a" * 32
+                launcher = (f"Running as unit: {unit}; invocation ID: {invocation}\n"
+                            "Finished with result: success\n"
+                            "Main processes terminated with: code=exited/status=0\n").encode()
+                witness = supervisor.checked_scoped_report_supervisor_witness(
+                    work, invocation, supervisor.scoped_report_command_sha256(command), ":1.42",
+                    "/system.slice/" + unit, [42, 24], [42, 24], 0, launcher)
+                result = dict(supervisor_witness=witness, mount_identity=report_mount_identity(self.root))
+            _, _, pins = prepare_report_handoff(work, self.args['revision'], started, dict(mode='supervised' if supervised else 'foreground',
                 exit_code=0, finished_at=time.time(), bounded_custody=bounded.report_custody(self.root, held),
                 data_identity=bounded.failed_equivalent.identity(data),
-                output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database)), lambda: None)
+                output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database), **result), lambda: None)
             with patch.object(op, 'sync_directory', side_effect=OSError('interrupted publication')):
                 with self.assertRaisesRegex(Refuse, 'handoff remains incomplete'):
                     resume_report_handoff(work, self.args['revision'], **pins, require_current=lambda: None)
@@ -73,6 +92,15 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     bounded.main()
             self.assertTrue(staged.exists())
             self.assertFalse((work / 'terminal.json').exists())
+            if supervised:
+                with patch("rehearsal_storage_contract.report_mount_identity", return_value=result["mount_identity"] + 1):
+                    with self.assertRaisesRegex(Refuse, "scoped supervisor report mount changed"):
+                        bounded.main()
+                with patch.object(supervisor, "scoped_report_command_sha256", return_value="0" * 64):
+                    with self.assertRaisesRegex(Refuse, "original scoped supervisor report witness changed"):
+                        bounded.main()
+                self.assertTrue(staged.exists())
+                self.assertFalse((work / 'terminal.json').exists())
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 bounded.main()
             self.assertEqual(json.loads(printed.getvalue())['state'], 'passed')

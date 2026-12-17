@@ -219,6 +219,25 @@ def require_pinned_root(path, fd):
         raise Refuse("rehearsal mount changed after admission")
 
 
+def report_mount_identity(root, fd=None):
+    """Bind report settlement to the same native opened storage mount."""
+    if fd is None:
+        opened = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            return report_mount_identity(root, opened)
+        finally:
+            os.close(opened)
+    require_pinned_root(root, fd)
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
+            ids = [int(line.split()[1]) for line in info if line.startswith("mnt_id:")]
+    except (OSError, ValueError, IndexError) as exc:
+        raise Refuse("cannot bind scoped report mount identity") from exc
+    if len(ids) != 1 or ids[0] <= 0:
+        raise Refuse("cannot bind scoped report mount identity")
+    return ids[0]
+
+
 def read_installer_policy(path):
     """Safe bounded loading for the two operator-facing command lines."""
     operation = __import__("rehearsal_operation")
