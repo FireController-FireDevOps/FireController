@@ -1,3 +1,4 @@
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -112,6 +113,50 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(launcher.exists())
         self.assertFalse((self.root / "scoped-failure-intent.json").exists())
         self.assertEqual(json.loads((self.root / "failure.json").read_bytes()), evidence)
+
+    def test_versioned_bounded_failure_intent_is_retained_before_removal(self):
+        from rehearsal_storage_contract import bounded_failure_provenance
+
+        (self.root / "tmp").mkdir()
+        self.staged.unlink()
+        data = self.root / "data"
+        data.mkdir(mode=0o700)
+        launcher = self.root / "write-scope"
+        launcher.write_bytes(b"fixture scoped launcher")
+        sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
+        evidence = {"state": "failed_foreground_reaped", "exit_code": 42}
+        with tempfile.TemporaryDirectory() as protected:
+            leases = [Path(protected) / name for name in ("budget", "source", "owner")]
+            for lease in leases:
+                lease.touch(mode=0o600)
+            custody = {
+                "root_identity": [self.root.stat().st_dev, self.root.stat().st_ino],
+                "leases": [[str(path), path.stat().st_dev, path.stat().st_ino] for path in leases],
+            }
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with leases[-1].open("rb") as consumer:
+                    recovery = bounded_failure_provenance(self.root, data, fd, custody, consumer)
+                self.assertEqual(recovery["data_identity"], [data.stat().st_dev, data.stat().st_ino])
+                self.assertEqual(recovery["version"], 1)
+                self.assertEqual(len(recovery["mount_identity"]), 3)
+                pending = self.root / "scoped-failure-intent.json"
+                def verify_retained(*args):
+                    self.assertEqual(json.loads(pending.read_bytes())["recovery"], recovery)
+                    raise Refuse("fixture stops before scaffold removal")
+                with patch("rehearsal_storage_contract._resume_failed_scaffold", side_effect=verify_retained):
+                    with self.assertRaisesRegex(Refuse, "fixture stops"):
+                        publish_scoped_launch_failure(self.root, sha, evidence, recovery=recovery)
+                self.assertTrue(launcher.exists())
+                with self.assertRaisesRegex(Refuse, "identity differs"):
+                    publish_scoped_launch_failure(self.root, sha, evidence)
+                with self.assertRaisesRegex(Refuse, "unqualified"):
+                    publish_scoped_launch_failure(
+                        self.root, sha, dict(evidence, state="qualified_supervised_failure_evidence_only"),
+                        recovery=recovery,
+                    )
+            finally:
+                os.close(fd)
 
     def test_scoped_failure_publishes_only_its_qualified_disposition(self):
         (self.root / "tmp").mkdir()
