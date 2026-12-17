@@ -439,13 +439,15 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 // stuckOperations reads only the pending-state index and per-operation keys.
 func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds) (finding, error) {
 	f := finding{kind: "stuck_review_operation", ok: true}
-	// Select on the shorter Hosted active bound, then hold every other
-	// state to stuckAfter using its latest transition.
-	cutoff, long := now.Add(-limits.hostedStuck), now.Add(-limits.stuck)
-	rows, err := tx.QueryContext(ctx, `SELECT o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at,
- COALESCE((SELECT max(t.created_at) FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id),'') FROM review_operations o INDEXED BY review_operations_pending JOIN projects p ON p.id=o.project_id
+	// Keep the indexed prefilter broad enough for either independently
+	// configured bound; enforce the exact lane/state bound before LIMIT.
+	cutoff := now.Add(-min(limits.stuck, limits.hostedStuck))
+	hosted, general := stamp(now.Add(-limits.hostedStuck)), stamp(now.Add(-limits.stuck))
+	const laneCutoff = `CASE WHEN o.channel='hosted' AND o.state IN ('active','uncertain') THEN ? ELSE ? END`
+	rows, err := tx.QueryContext(ctx, `SELECT o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at FROM review_operations o INDEXED BY review_operations_pending JOIN projects p ON p.id=o.project_id
  WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
- AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=?)
+ AND o.updated_at<(`+laneCutoff+`)
+ AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=(`+laneCutoff+`))
  AND NOT EXISTS(SELECT 1 FROM review_hosted_reply_waits w WHERE w.operation_id=o.id AND w.state='waiting' AND w.deadline_at>?)
  AND NOT (o.channel='hosted' AND EXISTS(
    SELECT 1 FROM review_activity_evidence e
@@ -454,23 +456,20 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
    AND json_extract(e.body_json,'$.attempt_id')=o.attempt_id AND json_extract(e.body_json,'$.head_sha')=o.head_sha
    AND json_extract(e.body_json,'$.trigger_id')=a.external_id
    AND json_extract(e.body_json,'$.check_run_id')>0 AND json_extract(e.body_json,'$.check_finished_at') IS NULL))
- ORDER BY o.state,o.created_at LIMIT ?`, stamp(cutoff), stamp(cutoff), stamp(now), stuckLimit)
+ ORDER BY o.state,o.created_at LIMIT ?`, stamp(cutoff), hosted, general, hosted, general, stamp(now), stuckLimit)
 	if err != nil {
 		return f, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, channel, state, updated, transitioned string
+		var id, project, channel, state, updated string
 		var pull int64
-		if err = rows.Scan(&id, &project, &pull, &channel, &state, &updated, &transitioned); err != nil {
+		if err = rows.Scan(&id, &project, &pull, &channel, &state, &updated); err != nil {
 			return f, err
 		}
 		age := duration(now.Sub(parse(updated)))
 		if channel == "hosted" && (state == "active" || state == "uncertain") {
 			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a proven CodeRabbit publication or a confirmed running check. Check the original review on GitHub.", project, pull, state, age)})
-			continue
-		}
-		if !parse(updated).Before(long) || transitioned != "" && !parse(transitioned).Before(long) {
 			continue
 		}
 		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the %s review has been %s with no change for %s and no live observer activity.", project, pull, channelName(channel), state, age)})

@@ -26,6 +26,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type fixture struct {
@@ -537,6 +538,50 @@ func TestStuckHostedActiveAlertsAfterAnHour(t *testing.T) {
 	}
 	if len(open) != 2 || !open["op-hosted"] || !open["op-cli-old"] {
 		t.Fatal("want the hour-old Hosted review and the three-hour CLI review", open)
+	}
+}
+
+func TestStuckReviewIndependentThresholds(t *testing.T) {
+	for _, tc := range []struct {
+		name, general, hosted string
+		wantCLI, wantHosted   bool
+	}{
+		{"cli_due", "1800", "5400", true, false},
+		{"hosted_due", "5400", "1800", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			worker := f.create("/api/v1/projects/"+f.home+"/workers", map[string]any{"name": "Reviewer"})
+			ctx := t.Context()
+			if err := seedExecutionConfig(ctx, f.store.DB(), f.home); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			for key, value := range map[string]string{settingsmodel.StuckSeconds: tc.general, settingsmodel.HostedStuck: tc.hosted} {
+				desc, _ := settingsmodel.Lookup(key)
+				if _, err := f.store.DB().ExecContext(ctx, `INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES('',?,1,?,'test',?)`, desc.StorageKey(), value, now.Format(time.RFC3339Nano)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := now.Add(-time.Hour).Format(time.RFC3339Nano)
+			for _, op := range []struct{ id, channel, state string }{{"cli-active", "cli", "active"}, {"hosted-active", "hosted", "active"}, {"hosted-preparing", "hosted", "preparing"}, {"hosted-uncertain", "hosted", "uncertain"}} {
+				if _, err := f.store.DB().ExecContext(ctx, `INSERT INTO review_operations (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision) VALUES (?,?,'',?,1,1,?,?,?,1,'trigger_recovered','',?,?,'',1)`,
+					op.id, f.home, worker, op.channel, strings.Repeat("a", 40), op.state, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir})
+			_ = m.Check(ctx)
+			open := map[string]bool{}
+			for name, issue := range issues(t, f.store) {
+				if issue.Kind == "stuck_review_operation" && strings.HasSuffix(name, "/open") {
+					open[issue.Subject] = true
+				}
+			}
+			if len(open) != 2 || open["cli-active"] != tc.wantCLI || open["hosted-preparing"] != tc.wantCLI || open["hosted-active"] != tc.wantHosted || open["hosted-uncertain"] != tc.wantHosted {
+				t.Fatalf("wrong overdue operations: %v", open)
+			}
+		})
 	}
 }
 
