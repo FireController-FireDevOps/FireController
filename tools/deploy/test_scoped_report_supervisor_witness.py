@@ -43,3 +43,26 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                        dict(receipt=self.receipt.replace(b"result: success", b"result: timeout"))):
             with self.subTest(change=change), self.assertRaises(Refuse):
                 self.checked(**change)
+
+    def test_fast_normal_exit_completes_without_recoverable_witness(self):
+        from contextlib import nullcontext
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        import supervised_failure as supervisor
+
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            command = ["fixture-launch"]
+            process = Mock()
+            process.poll.return_value = 0
+            process.wait.return_value = 0
+
+            def launch(*args, **kwargs):
+                kwargs["stderr"].write(self.receipt)
+                return process
+
+            with patch.object(supervisor, "scoped_report_command", return_value=command), \
+                 patch.object(supervisor, "properties", return_value={"LoadState": "not-found"}), \
+                 patch.object(supervisor, "observe_manager", return_value=nullcontext((self.manager, lambda: self.manager))), \
+                 patch.object(supervisor.subprocess, "Popen", side_effect=launch):
+                self.assertEqual(supervisor.run_scoped_report(work, work / "lease", None, command), (0, None))

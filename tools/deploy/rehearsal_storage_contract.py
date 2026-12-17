@@ -60,47 +60,6 @@ def admit(policy, runner_sha256, work_root):
         yield fd, launcher, info
 
 
-def publish_report(work, revision):
-    """Move already durable checked bytes to the canonical receipt path, no replacement.
-
-    Caller must have reaped the scoped child and re-established consumer
-    custody. No terminal evidence is emitted here or on any partial failure.
-    """
-    operation = __import__("rehearsal_operation")
-    work = Path(work)
-    output = work / "output"
-    staged = output / "rehearsal.json"
-    canonical = work / "rehearsal.json"
-    if (output.is_symlink() or not output.is_dir()
-            or output.is_mount() or {p.name for p in output.iterdir()} != {staged.name}):
-        raise Refuse("unexpected scoped report output")
-    expected, semantics = operation.checked_report(staged, revision)
-    before = staged.lstat()
-    if before.st_nlink != 1 or before.st_dev != work.stat().st_dev:
-        raise Refuse("non-exclusive scoped report")
-    try:
-        # Atomic no-replace publication in the trusted parent. Recheck bytes
-        # and inode on the destination before consuming the staged name.
-        os.link(staged, canonical, follow_symlinks=False)
-        after = canonical.lstat()
-        if (after.st_dev, after.st_ino, after.st_nlink) != (before.st_dev, before.st_ino, 2):
-            raise Refuse("scoped report changed during publication")
-        if operation.checked_report(canonical, revision) != (expected, semantics):
-            raise Refuse("scoped report bytes changed during publication")
-        operation.sync_directory(work)
-        staged.unlink()
-        operation.sync_directory(output)
-        output.rmdir()
-        operation.sync_directory(work)
-        final = canonical.lstat()
-        if ((final.st_dev, final.st_ino, final.st_nlink) != (before.st_dev, before.st_ino, 1)
-                or operation.checked_report(canonical, revision) != (expected, semantics)):
-            raise Refuse("published scoped report changed during durable handoff")
-    except OSError as exc:
-        raise Refuse("scoped report publication/cleanup failed") from exc
-    return expected, semantics
-
-
 def prepare_report_handoff(work, revision, operation_identity, result_identity, require_current):
     """Publish nonterminal owner proof before mutating any report names."""
     operation = __import__("rehearsal_operation")
@@ -141,7 +100,7 @@ def finish_report_handoff(pending, expected):
 
 
 def resume_report_handoff(work, revision, *, work_identity, output_identity,
-                          report_identity, report_hashes, require_current):
+                          report_identity, report_hashes, require_current, before_publish=None):
     """Resume only from independent durable owner pins and present custody.
 
     The caller must prove the original runner terminal and reload its durable
@@ -189,6 +148,10 @@ def resume_report_handoff(work, revision, *, work_identity, output_identity,
 
     try:
         has_output, has_staged, has_canonical = observe()
+        if before_publish is not None:
+            before_publish()
+            if observe() != (has_output, has_staged, has_canonical):
+                raise Refuse("report handoff changed during launcher retirement")
         if not has_canonical:
             require_current()
             os.link(staged, canonical, follow_symlinks=False)

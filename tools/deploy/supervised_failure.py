@@ -261,13 +261,17 @@ def run_scoped_report(work, lease, lease_stat, command):
             code = _reap_scoped_report_client(process, deadline)
         if code != 0:
             return code, None
-        if observation_error is not None or sample is None or current_manager() != owner:
-            raise Refuse("original scoped supervisor cgroup did not produce positive empty evidence") from observation_error
-        invocation, live_identity, empty_identity, populated = sample
         receipt.seek(0)
+        body = receipt.read(16385)
+        require_normal_exit(body, 16384)
+        if observation_error is not None or sample is None or current_manager() != owner:
+            # The existing checked launcher receipt can finish this live run.
+            # It cannot authorize recovery after an interruption.
+            return code, None
+        invocation, live_identity, empty_identity, populated = sample
         proof = checked_scoped_report_supervisor_witness(
             work, invocation, scoped_report_command_sha256(command), owner,
-            group, live_identity, empty_identity, populated, receipt.read(16385))
+            group, live_identity, empty_identity, populated, body)
         return code, proof
 
 

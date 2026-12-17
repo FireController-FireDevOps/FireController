@@ -37,7 +37,10 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
     def test_scoped_supervisor_report_recovers_durable_handoff_without_relaunch(self):
         self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(True)
 
-    def assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self, supervised):
+    def test_scoped_report_retires_original_launcher_before_first_link(self):
+        self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(True, before_launcher=True)
+
+    def assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self, supervised, before_launcher=False):
         from rehearsal_storage_contract import prepare_report_handoff, report_mount_identity, resume_report_handoff
         import supervised_failure as supervisor
         op = bounded.operation
@@ -73,15 +76,23 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     work, invocation, supervisor.scoped_report_command_sha256(command), ":1.42",
                     "/system.slice/" + unit, [42, 24], [42, 24], 0, launcher)
                 result = dict(supervisor_witness=witness, mount_identity=report_mount_identity(self.root))
+            if before_launcher:
+                wrapper = work / "write-scope"
+                wrapper.write_bytes(b"original synthetic launcher")
+                info = wrapper.stat()
+                result.update(launcher_sha256=self.hash(wrapper), launcher_identity=[info.st_dev, info.st_ino])
             _, _, pins = prepare_report_handoff(work, self.args['revision'], started, dict(mode='supervised' if supervised else 'foreground',
                 exit_code=0, finished_at=time.time(), bounded_custody=bounded.report_custody(self.root, held),
                 data_identity=bounded.failed_equivalent.identity(data),
                 output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database), **result), lambda: None)
-            with patch.object(op, 'sync_directory', side_effect=OSError('interrupted publication')):
-                with self.assertRaisesRegex(Refuse, 'handoff remains incomplete'):
-                    resume_report_handoff(work, self.args['revision'], **pins, require_current=lambda: None)
+            if not before_launcher:
+                with patch.object(op, 'sync_directory', side_effect=OSError('interrupted publication')):
+                    with self.assertRaisesRegex(Refuse, 'handoff remains incomplete'):
+                        resume_report_handoff(work, self.args['revision'], **pins, require_current=lambda: None)
         canonical = work / 'rehearsal.json'
-        self.assertEqual(canonical.stat().st_ino, staged.stat().st_ino)
+        original_inode = staged.stat().st_ino
+        if not before_launcher:
+            self.assertEqual(canonical.stat().st_ino, original_inode)
         cli = ['bounded_rehearsal.py', '--settle-scoped-report', '--operation', 'first', '--root', str(self.root),
                '--source-lease', str(self.source_lock), '--budget-lease', str(self.budget), '--lease', str(self.lease)]
         with patch.object(sys, 'argv', cli), patch.object(op, 'execute') as rerun:
@@ -105,6 +116,8 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 bounded.main()
             self.assertEqual(json.loads(printed.getvalue())['state'], 'passed')
             self.assertFalse(staged.exists())
+            self.assertEqual(canonical.stat().st_ino, original_inode)
+            self.assertFalse((work / 'write-scope').exists())
             self.assertTrue(database.exists())
             receipt = (work / 'terminal.json').read_bytes()
             with self.assertRaises(FileNotFoundError):

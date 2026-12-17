@@ -34,7 +34,7 @@ class BoundaryTest(unittest.TestCase):
                 (root/'coordinator_split_adapter.py').write_text(
                     load_marker('adapter') +
                     "import prepared_release\nimport prepared_image_content\n"
-                    "def run(ns, mode):\n"
+                    "def run(ns, mode, manifest_bytes):\n"
                     " assert prepared_release.QUALIFIED == prepared_image_content.QUALIFIED == 'fixture'\n"
                     " assert Path(__file__).parent == ns['R']\n"
                     " assert mode == '--prepare-reviewed-image'\n"

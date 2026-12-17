@@ -144,7 +144,22 @@ class PreparedReleaseTest(unittest.TestCase):
         steps.clear()
         change_on_last_window = False
         p.admit(*args, observe_preimage=observe)
-        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'rollout'])
+        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'window', 'rollout'])
+
+    def test_window_closes_during_last_read_without_consuming_preparation(self):
+        self.prepare()
+        observations = []
+        def observe(fd):
+            observations.append(fd)
+            return self.verify(fd)
+        def window():
+            if len(observations) >= 2:
+                raise ValueError('window elapsed during last read')
+        with self.assertRaisesRegex(ValueError, 'elapsed during last read'):
+            p.admit(self.root, self.lease, self.identity, self.verify, window,
+                    lambda fd: self.fail('unexpected rollout'), observe_preimage=observe)
+        self.assertFalse((self.root/'admission-started.json').exists())
+        self.admit()
 
     def test_changed_preimage_output_or_identity_refuses(self):
         for change in ['preimage','output','identity','during_window']:

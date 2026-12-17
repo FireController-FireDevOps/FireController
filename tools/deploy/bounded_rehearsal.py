@@ -223,14 +223,20 @@ def settle_success(work, intent, args, held):
     operation.new_json(work / SUCCESS_RECEIPT, receipt)
 
 
-@contextmanager
-def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease, readonly_consumer=False):
+def validate_custody_paths(root, *, budget_lease, source_lease, lease):
+    root = Path(root)
     budget = Path(budget_lease)
     if budget == Path(lease) or budget == root or root in budget.parents:
         raise Refuse('separate external budget lease required')
     source_lock = Path(source_lease)
     if source_lock in (budget, Path(lease), root) or root in source_lock.parents:
         raise Refuse('separate external source lease required')
+
+
+@contextmanager
+def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease, readonly_consumer=False):
+    validate_custody_paths(root, budget_lease=budget_lease, source_lease=source_lease, lease=lease)
+    budget, source_lock = Path(budget_lease), Path(source_lease)
     with workspace_custody(root), ExitStack() as locks:
         custody = locks.enter_context(open_lease(budget))
         fcntl.flock(custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -319,10 +325,22 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
                 or (out_info.st_dev, out_info.st_ino) == (source_info.st_dev, source_info.st_ino)):
             raise Refuse('report database identity changed')
         wrapper = work / 'write-scope'
-        if wrapper.exists() or wrapper.is_symlink():
-            raise Refuse('report recovery requires original wrapper retirement')
+        def retire_launcher():
+            if wrapper.exists() or wrapper.is_symlink():
+                launcher_hash = result.get('launcher_sha256')
+                if not isinstance(launcher_hash, str) or re.fullmatch(r'[0-9a-f]{64}', launcher_hash) is None:
+                    raise Refuse('report recovery lacks original launcher identity')
+                _, launcher_info = operation.checked_file(wrapper, launcher_hash, 32 * 1024**2)
+                current()
+                if ([launcher_info.st_dev, launcher_info.st_ino] != result.get('launcher_identity')
+                        or launcher_info.st_nlink != 1
+                        or operation.file_identity(wrapper.lstat()) != operation.file_identity(launcher_info)):
+                    raise Refuse('report recovery launcher changed')
+                wrapper.unlink()
+                operation.sync_directory(work)
         report_sha, semantic_sha = resume_report_handoff(
-            work, started['source_revision'], **{key: tuple(value) for key, value in report.items()}, require_current=current)
+            work, started['source_revision'], **{key: tuple(value) for key, value in report.items()}, require_current=current,
+            before_publish=retire_launcher)
         terminal = dict(started, state='passed', finished_at=result['finished_at'], output_sha256=out_sha,
                         report_sha256=report_sha, logical_tables_sha256=semantic_sha, byte_equivalent_recovery=False)
         terminal_path = work / 'terminal.json'
@@ -372,7 +390,9 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
             or set(started) != failed_equivalent.START_FIELDS
             or any(evidence.get(key) != value for key, value in started.items())
             or started["root"] != str(root) or started["operation"] != operation_name
-            or type(evidence.get("exit_code")) is not int or evidence["exit_code"] <= 0
+            or type(evidence.get("exit_code")) is not int or evidence["exit_code"] == 0
+            or (supervised and evidence["exit_code"] < 0)
+            or (not supervised and not -64 <= evidence["exit_code"] <= 255)
             or (supervised and (not isinstance(terminal, dict)
                                 or terminal.get("work_identity") != [info.st_dev, info.st_ino]))
             or (not supervised and (evidence.get("work_identity") != [info.st_dev, info.st_ino]

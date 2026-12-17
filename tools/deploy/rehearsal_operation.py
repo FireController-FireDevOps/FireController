@@ -432,6 +432,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             finally:
                 if main_thread:
                     signal.signal(signal.SIGTERM, previous)
+            if cancelled:
+                raise ForegroundCancelled("foreground rehearsal cancelled")
             try:
                 os.killpg(process.pid, 0)
             except ProcessLookupError:
@@ -510,7 +512,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         mode = "supervised" if supervised else "foreground"
         finished_at = time.time()
         if scope:
-            report_mount = scoped_storage.report_mount_identity(root, storage[0]) if observe_scoped_report else None
+            report_mount = scoped_storage.report_mount_identity(root, storage[0]) if report_supervisor_witness is not None else None
             def require_report_custody():
                 scoped_storage.require_pinned_root(root, storage[0])
                 if report_mount is not None and report_mount != scoped_storage.report_mount_identity(root):
@@ -521,7 +523,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             if any((work / "tmp").iterdir()):
                 raise Refuse("scoped runner retained temporary files")
             report_supervisor = {}
-            if observe_scoped_report:
+            if report_supervisor_witness is not None:
                 supervisor.checked_retained_scoped_supervisor_witness(work, Path(lease), lock_stat, report_supervisor_witness)
                 report_supervisor = {
                     "supervisor_witness": report_supervisor_witness,

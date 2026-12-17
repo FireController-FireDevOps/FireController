@@ -231,6 +231,9 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         except artifact_retention.Refuse as exc:
             if not pressure or (trace_observer is not None and not observations):
                 raise
+            if not supervised and (not isinstance(exc, operation.KnownForegroundFailure)
+                                   or exc.evidence.get("exit_code") != 45):
+                raise
             pressure_refusal = exc
         else:
             assert not pressure, result

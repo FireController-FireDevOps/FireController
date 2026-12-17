@@ -19,7 +19,8 @@ def run(directory, kind, total_bytes, emit):
     """Bounded real SQLite WAL/temp growth, preserving a small main DB."""
     directory = Path(directory)
     if (kind not in {"wal", "temp"} or type(total_bytes) is not int
-            or not 0 < total_bytes <= FIXTURE_CEILING or total_bytes % CHUNK):
+            or not 0 < total_bytes <= FIXTURE_CEILING or total_bytes % CHUNK
+            or (kind == "wal" and total_bytes < 2 * CHUNK)):
         raise ValueError("exact bounded fixture size and mode required")
     db = directory / "proof.sqlite3"
     fd = os.open(db, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)

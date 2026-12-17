@@ -115,7 +115,7 @@ class AdapterTest(unittest.TestCase):
                         fcntl.flock(competing,fcntl.LOCK_EX|fcntl.LOCK_NB)
             def start_attempt():
                 attempt.clear()
-                return adapter.run(ns,'--admit-reviewed-operation')
+                return adapter.run(ns,'--admit-reviewed-operation',(root/'execution-hashes.json').read_bytes())
             def assert_order(*checks):
                 remaining = iter(attempt)
                 for check in checks:
@@ -133,7 +133,7 @@ class AdapterTest(unittest.TestCase):
                     return body
                 with patch.object(Path, 'read_bytes', changing_manifest):
                     with self.assertRaisesRegex(ValueError, 'manifest changed under custody'):
-                        adapter.run(ns,'--prepare-reviewed-image')
+                        adapter.run(ns,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
                 self.assertEqual(len(manifest_reads), 2)
                 self.assertEqual(events, [])
                 custody = adapter.prepared_release.custody
@@ -147,16 +147,16 @@ class AdapterTest(unittest.TestCase):
 
                 with patch.object(adapter.prepared_release, 'custody', historical_marker_during_acquisition):
                     with self.assertRaisesRegex(ValueError, 'historical operation'):
-                        adapter.run(ns,'--prepare-reviewed-image')
+                        adapter.run(ns,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
                 self.assertEqual(events, [])
                 marker.unlink()
                 with (root/'image-artifact.lock').open('rb') as reader:
                     fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
                     with self.assertRaises(BlockingIOError):
-                        adapter.run(ns,'--prepare-reviewed-image')
+                        adapter.run(ns,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
                     self.assertFalse((root/'preparation-started.json').exists())
                     self.assertEqual(events, [])
-                adapter.run(ns,'--prepare-reviewed-image')
+                adapter.run(ns,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
                 self.assertEqual(events,['image'])
                 with patch.object(adapter.prepared_release, 'custody', historical_marker_during_acquisition):
                     with self.assertRaisesRegex(ValueError, 'historical operation'):
@@ -212,7 +212,7 @@ class AdapterTest(unittest.TestCase):
                 generation[0] = 1
                 start_attempt()
                 assert_order('content', 'preimage', 'window', 'content', 'preimage',
-                             'window', 'preimage', 'window', 'preimage', 'rollout')
+                             'window', 'preimage', 'window', 'preimage', 'window', 'rollout')
                 with self.assertRaises(FileExistsError):
                     start_attempt()
                 self.assertEqual(events.count('image'),1);self.assertEqual(events.count('rollout'),1)

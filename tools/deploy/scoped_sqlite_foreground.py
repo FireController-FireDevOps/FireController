@@ -55,7 +55,7 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
                 results.append(observe(process.pid, pidfd, private_work, observer_deadline))
             finally:
                 os.close(pidfd)
-        except Exception as exc:
+        except BaseException as exc:
             failure = exc
             print("Disposable foreground observer refused before reap: "
                   + _safe_observer_refusal(exc), file=sys.stderr, flush=True)
@@ -65,10 +65,14 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
                 lambda: cancelled() or failure is not None,
             )
         except Exception as reap_failure:
+            if failure is not None and not isinstance(failure, Exception):
+                raise failure from reap_failure
             if failure is not None:
                 raise reap_failure from failure
             raise
         if failure is not None:
+            if not isinstance(failure, Exception):
+                raise failure
             raise RuntimeError("disposable foreground trace refused") from failure
         return code
 
