@@ -282,6 +282,45 @@ it('preserves explicit unassigned native detail and summary without manufacturin
 
 
 describe('current review row reconciliation', () => {
+  it('labels an internally consistent cached carried assignment as a snapshot', () => {
+    const client = new QueryClient();
+    const key = ['route-carried-snapshot', project.id];
+    const read = vi.fn();
+    const session = { api: { reviewObligation: read }, controller: new AbortController(), project } as unknown as Session;
+    const workspace = { session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true };
+    const id = `adoption_obligation_${'f'.repeat(32)}`;
+    const picked = { ...item(), id, kind: 'carried' as const, target_pull_number: 28 };
+    const cached = {
+      kind: 'carried',
+      value: {
+        id, project_id: project.id, revision: 1, status: 'open',
+        source: { namespace: 'original-namespace' }, source_revision: 1,
+        retarget: { target_pull_number: 28, reason: 'Recorded assignment' },
+        affected_pull_numbers: [28],
+        original: {
+          kind: 'route', original_status: 'open', source_key: 'source-route',
+          summary: 'Original route', affected_pull_numbers: [27], evidence: ['original-evidence'],
+        },
+      },
+    };
+    const cacheKey = [...key, 'reviews', 'current', 'routed-findings', 'detail', 'carried', id, 1];
+    const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(WorkspaceContext.Provider, { value: workspace },
+        createElement(ReviewRoutedFindingDetails, { item: picked, refresh: vi.fn() }))));
+    try {
+      client.setQueryData(cacheKey, cached);
+      const html = render();
+      expect(html).toContain('Receiver in this snapshot');
+      expect(html).toContain('PR #28');
+      expect(html).not.toContain('Current receiver');
+      expect(html).toContain('Refresh routed findings</button>');
+      expect(html).toContain('original-evidence');
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      client.clear();
+    }
+  });
+
   it.each(['native', 'carried'] as const)('does not combine a stale %s summary with newer detail', (kind) => {
     const client = new QueryClient();
     const key = ['route-stale-fixture', project.id];
