@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 from artifact_retention import Refuse
 import prepare_successor as successor
+from rehearsal_storage_test_fixture import supply_scoped_policy
 
 
 class SuccessorPublicationTests(unittest.TestCase):
@@ -44,9 +45,10 @@ class SuccessorPublicationTests(unittest.TestCase):
                  'rollout-next-template.py': "root = 'FRESH'\n"}
         for name, body in files.items():
             (self.package / name).write_text(body)
+        scope_hashes = supply_scoped_policy(self.package, self.policy, self.config['runner_sha256'])
         self.manifest = {
             'source': 'd' * 40, 'original_operation': str(home / 'old'),
-            'sha256': {name: hashlib.sha256(body.encode()).hexdigest() for name, body in files.items()},
+            'sha256': scope_hashes | {name: hashlib.sha256(body.encode()).hexdigest() for name, body in files.items()},
             'rehearsal_policy': self.policy,
         }
 

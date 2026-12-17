@@ -1,0 +1,29 @@
+name: Rehearsal volume backend qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rehearsal-storage-proof.yml'
+      - 'tools/deploy/**'
+permissions:
+  contents: read
+jobs:
+  volume-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the isolated native test artifacts
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/scoped-fixture-runner" ./tools/deploy/fixtures/scoped_report_runner
+          cc -static -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/scoped-write-scope" tools/deploy/rehearsal_write_scope.c
+      - name: Prove both launch modes and ext4 aggregate exhaustion on this disposable VM
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash tools/deploy/qualify_fixture_storage.sh

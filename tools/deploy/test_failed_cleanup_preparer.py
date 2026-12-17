@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -9,6 +8,7 @@ import contextlib
 import io
 import unittest
 import prepare_rehearsal as prepare
+from rehearsal_storage_test_fixture import supply_scoped_policy
 from artifact_retention import Refuse
 
 class PreparerCleanupTests(unittest.TestCase):
@@ -18,12 +18,7 @@ class PreparerCleanupTests(unittest.TestCase):
         config = dict(mode='bounded', source='/synthetic/source', runner='/synthetic/runner',
                       source_sha256='a'*64, runner_sha256='b'*64,
                       revision='c'*40, operation='rehearsal')
-        hashes={}
-        # This is the deploy contract, not a copy of the implementation at runtime.
-        for name in ('artifact_retention.py', 'rehearsal_operation.py', 'bounded_rehearsal.py',
-                     'failed_equivalent.py', 'supervised_failure.py', 'supervised_equivalent.py'):
-            body=(Path(prepare.__file__).parent/name).read_bytes();(root/name).write_bytes(body);hashes[name]=hashlib.sha256(body).hexdigest()
-        (root/'manifest.json').write_text(json.dumps({'sha256':hashes}))
+        hashes = supply_scoped_policy(root, policy, config['runner_sha256'], failure=True)
         return config,policy,hashes
     def execute_generated(self, text):
         execute = Mock(return_value={"state": "fixture"})
