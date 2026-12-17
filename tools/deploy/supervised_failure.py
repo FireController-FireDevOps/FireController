@@ -47,6 +47,22 @@ def require_invocation_launcher(launcher):
 
 
 
+def require_normal_exit(body, limit):
+    # Type=exec may report a signal as a clean unit result. Require the
+    # manager-reported child wait code and status as well as launcher success.
+    lines = body.splitlines()
+    normal_status = (  # Exact upstream v252/v255 and v256+ forms; other forms refuse.
+        [b'Main processes terminated with: code=exited/status=0'],
+        [b'Main processes terminated with: code=exited, status=0/SUCCESS'],
+    )
+    if (len(body) > limit or
+            [line for line in lines if line.startswith(b'Finished with result: ')]
+            != [b'Finished with result: success'] or
+            [line for line in lines if line.startswith(b'Main processes terminated with: ')]
+            not in normal_status):
+        raise Refuse("normal supervised exit unproven")
+
+
 def run_observed(work, lease, lease_identity, command, *, timeout=210):
     """Caller owns freshly created private work and producer budget/source custody.
 
@@ -71,7 +87,7 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210):
     limit=16384
     with tempfile.TemporaryFile(dir=work) as launcher_output:
         child=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=launcher_output,
-            env=dict(os.environ, LC_ALL='C', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
+            env=dict(os.environ, LC_ALL='C', LANG='C', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
                      SYSTEMD_LOG_LEVEL='info', SYSTEMD_LOG_LOCATION='0',
                      SYSTEMD_LOG_TIME='0', SYSTEMD_LOG_TID='0'))
         try:
@@ -90,10 +106,13 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210):
             if isinstance(error, subprocess.TimeoutExpired):
                 raise Refuse('supervisor client deadline; service unresolved') from None
             raise
-        if code<=0:
+        if code<0:
             return code,None
         launcher_output.seek(0)
         receipt=launcher_output.read(limit+1)
+    if code == 0:
+        require_normal_exit(receipt, limit)
+        return code, None
     receipts=[line for line in receipt.splitlines() if line.startswith(b'Running as unit: ')]
     if len(receipt)>limit or len(receipts)!=1:
         return code,None

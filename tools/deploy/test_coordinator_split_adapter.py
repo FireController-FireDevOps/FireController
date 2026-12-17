@@ -82,8 +82,14 @@ class AdapterTest(unittest.TestCase):
                     self.assertEqual(expected_digest, base_layer['digest'])
                     return None
                 self.assertIsNone(expected_digest)
-                self.assertEqual(max_bytes, MAX_METADATA if max_bytes > len(raw)
-                                 else len(raw))
+                expected_limits = {
+                    layer['digest']: layer['size'],
+                    manifest['digest']: MAX_METADATA,
+                    prior_mf['digest']: MAX_METADATA,
+                    cfg['digest']: cfg['size'],
+                    prior_cfg['digest']: prior_cfg['size'],
+                }
+                self.assertEqual(max_bytes, expected_limits[args[-1]])
                 return raw
             def assert_artifact_held():
                 with (root/'image-artifact.lock').open('r+') as competing:

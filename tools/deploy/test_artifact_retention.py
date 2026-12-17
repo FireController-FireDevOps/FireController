@@ -84,6 +84,86 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 1)
         self.assertEqual(json.loads(output.getvalue()), result)
 
+    def test_apply_cli_reports_dispositions_when_headroom_unavailable(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        rows = [self.entry]
+        for name in ("later", "untouched"):
+            (self.root / name).write_bytes(b"reproducible")
+            rows.append(dict(self.entry, path=name))
+        old = self.root / "old"
+        allocated = old.stat().st_blocks * 512
+        manifest = self.root / "manifest.json"
+        receipt = self.root / "receipt.json"
+        lease = self.root / "operator.lock"
+        lease.touch(mode=0o600)
+        inode = lease.stat()
+        raw = json.dumps({"version": 1, "artifacts": rows, "workflow_receipt": receipt.name}).encode()
+        manifest.write_bytes(raw)
+        receipt.write_text(json.dumps({
+            "state": "terminal", "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+            "root": str(self.root), "lock_identity": [inode.st_dev, inode.st_ino],
+            "identity_version": 1,
+            "artifact_identities": [r.artifact_identity((self.root / row["path"]).stat()) for row in rows],
+        }))
+        args = ["retention", "--root", str(self.root), "--manifest", str(manifest),
+                "--lock-file", str(lease), "--current-revision", "1" * 40,
+                "--verified-rollback-revision", "2" * 40, "--apply"]
+        unlink = Path.unlink
+
+        def unlink_selected(path):
+            if path.name == "later":
+                raise PermissionError("fixture unlink refused")
+            return unlink(path)
+
+        output = StringIO()
+        with patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]), \
+                patch.object(Path, "unlink", unlink_selected), \
+                patch.object(r.os, "statvfs", side_effect=OSError("fixture measurement unavailable")), \
+                redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+            r.main()
+        self.assertEqual(stopped.exception.code, 1)
+        result = json.loads(output.getvalue())
+        self.assertTrue(result["headroom_unavailable"])
+        self.assertTrue(result["removal_failed"])
+        self.assertNotIn("free_bytes", result)
+        self.assertNotIn("headroom_alert", result)
+        self.assertEqual(result["removed_attributed_allocated_bytes"], allocated)
+        self.assertEqual(result["files"], [
+            {"path": "old", "state": "removed"},
+            {"path": "later", "state": "failed", "reason": "removal_failed"},
+            {"path": "untouched", "state": "retained", "reason": "not_attempted_after_failure"},
+        ])
+        self.assertFalse(old.exists())
+        for name in ("later", "untouched", "safe"):
+            self.assertEqual((self.root / name).read_bytes(), b"reproducible")
+
+    def test_headroom_error_alone_exits_nonzero(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        lease = self.root / "lease"
+        lease.touch(mode=0o600)
+        args = ["retention", "--root", str(self.root), "--manifest", str(self.root / "manifest"),
+                "--lock-file", str(lease), "--current-revision", "1" * 40,
+                "--verified-rollback-revision", "2" * 40, "--apply"]
+        with patch.object(r.os, "statvfs", side_effect=OSError("measurement unavailable")):
+            with self.assertRaisesRegex(OSError, "measurement unavailable"):
+                self.run_gc()  # Read-only schedule still sees the normal refusal.
+            actual = self.run_gc(apply=True)
+        self.assertEqual(actual["files"], [{"path": "old", "state": "removed"}])
+        self.assertTrue(actual["headroom_unavailable"])
+        self.assertNotIn("removal_failed", actual)
+        output = StringIO()
+        with patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=actual), \
+                redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+            r.main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(json.loads(output.getvalue()), actual)
+
     def test_current_and_rollback_preserved(self):
         for revision in ("1" * 40, "2" * 40):
             self.entry["revision"] = revision
@@ -170,11 +250,19 @@ class RetentionTests(unittest.TestCase):
             self.run_gc(apply=True)
 
     def test_cross_entry_recovery_alias_refused(self):
-        second = dict(self.entry, path="./safe", recovery_path="elsewhere")
-        with self.assertRaises(r.Refuse):
+        second = dict(self.entry, path="safe", recovery_path="elsewhere")
+        elsewhere = self.root / "elsewhere"
+        elsewhere.write_bytes(b"reproducible")
+        current, rollback = "1" * 40, "2" * 40
+        for row in (self.entry, second):
+            single = r.run(self.root, {"version": 1, "artifacts": [row]},
+                           current, rollback, [], now=20)
+            self.assertEqual(single["files"][0]["state"], "eligible")
+        with self.assertRaisesRegex(r.Refuse, "recovery copies overlap deletion candidates"):
             r.run(self.root, {"version": 1, "artifacts": [self.entry, second]},
-                  "1" * 40, "2" * 40, [], now=20, apply=True)
-        self.assertTrue((self.root / "old").exists())
+                  current, rollback, [], now=20, apply=True)
+        for name in ("old", "safe", "elsewhere"):
+            self.assertEqual((self.root / name).read_bytes(), b"reproducible")
 
     def test_late_validation_failure_never_partially_deletes(self):
         second = dict(self.entry, path="other", recovery_path="missing", revision="bad")
@@ -444,6 +532,57 @@ class ThreadReferenceTests(unittest.TestCase):
                 patch.object(r.os, "readlink", side_effect=readlink):
             self.assertEqual(r.active_paths(), [str(shared), str(separate), "/proc"])
 
+    def test_non_leader_working_directory_retains_its_artifact_and_denial_refuses(self):
+        from unittest.mock import patch
+
+        proc = Path("/proc/123")
+        task = proc / "task/124"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            holding = root / "nested"
+            holding.mkdir()
+            artifact = holding / "old"
+            safe = root / "safe"
+            for path in (artifact, safe):
+                path.write_bytes(b"fixture")
+            row = dict(path="nested/old", recovery_path="safe", revision="3" * 40,
+                       sha256=hashlib.sha256(b"fixture").hexdigest(),
+                       kind="build", terminal=True, expires_at=10)
+
+            def directories(path):
+                if path == Path("/proc"):
+                    return iter([proc])
+                if path == proc / "task":
+                    return iter([task])
+                return iter([])
+
+            def read_link(path):
+                if path == task / "cwd":
+                    return str(holding)
+                if path == proc / "cwd":
+                    return "/unrelated"
+                raise FileNotFoundError(path)
+
+            with patch.object(Path, "iterdir", directories), \
+                    patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
+                    patch.object(r.os, "readlink", side_effect=read_link):
+                references = r.active_paths(root)
+            result = r.run(root, {"version": 1, "artifacts": [row]}, "1" * 40, "2" * 40,
+                           references, now=20, apply=True)
+            self.assertEqual(result["files"][0]["reason"], "active_reference")
+            self.assertEqual(artifact.read_bytes(), b"fixture")
+
+            def deny_cwd(path):
+                if path == task / "cwd":
+                    raise PermissionError("fixture thread cwd denied")
+                return read_link(path)
+
+            with patch.object(Path, "iterdir", directories), \
+                    patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
+                    patch.object(r.os, "readlink", side_effect=deny_cwd), \
+                    self.assertRaisesRegex(r.Refuse, "active-process inventory"):
+                r.active_paths(root)
+
     def test_thread_only_descriptor_and_disappearing_thread(self):
         from unittest.mock import patch
 
@@ -478,7 +617,7 @@ class ThreadReferenceTests(unittest.TestCase):
             (busy / "fd/3").unlink()
             (busy / "fd").rmdir()
             with self.assertRaisesRegex(r.Refuse, "live thread"):
-                list(r.thread_fd_links(proc))
+                list(r.thread_reference_links(proc))
 
 
 class MountReferenceTests(unittest.TestCase):

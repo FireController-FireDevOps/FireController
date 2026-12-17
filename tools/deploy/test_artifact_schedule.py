@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import artifact_operation as operation
 import artifact_schedule as inspector
 from artifact_retention import Refuse
 
@@ -88,11 +90,30 @@ class InspectorTests(unittest.TestCase):
 
         self.write()
         manifest = self.root / "enrollment.json"
+        receipt_path = self.root / "terminal.json"
+        identical = b"fixture"
+        for name in ("output", "recovery"):
+            (self.root / name).write_bytes(identical)
         entry = dict(path="output", recovery_path="recovery", revision="c" * 40,
-                     sha256="d" * 64, expires_at=1, kind="build", terminal=True)
-        for fields in ({"expires_at": 10**320}, {"sha256": 123}):
+                     sha256=hashlib.sha256(identical).hexdigest(), expires_at=1,
+                     kind="build", terminal=True)
+
+        def enrollment(fields):
+            manifest.write_text(json.dumps({"version": 1, "workflow_receipt": receipt_path.name,
+                                           "artifacts": [entry | fields]}))
+
+        for fields, diagnostic in (({"expires_at": 10**320}, "finite enrollment expiry"),
+                                   ({"sha256": 123}, "valid SHA-256 enrollment digest")):
             with self.subTest(fields=fields):
-                manifest.write_text(json.dumps({"version": 1, "artifacts": [entry | fields]}))
+                receipt_path.unlink(missing_ok=True)
+                enrollment({})
+                receipt = operation.execute(self.root, self.lease, [sys.executable, "-c", "pass"], manifest)
+                self.assertEqual(inspector.inspect(self.config, self.lease)["mode"], "dry-run")
+                enrollment(fields)
+                receipt["manifest_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+                receipt_path.write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(Refuse, diagnostic):
+                    inspector.inspect(self.config, self.lease)
                 process = subprocess.run(
                     [sys.executable, inspector.__file__, "--config", str(self.config),
                      "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5)
@@ -118,18 +139,24 @@ class InspectorTests(unittest.TestCase):
                 self.assertEqual(result.stderr, "")
 
     def test_path_resolution_runtime_errors_receive_json_refusal(self):
+        import sys
         self.write()
+        manifest = Path(self.settings["manifest"])
+        manifest.write_text(json.dumps({"version": 1, "workflow_receipt": "terminal.json", "artifacts": []}))
+        operation.execute(self.root, self.lease, [sys.executable, "-c", "pass"], manifest)
+        self.assertEqual(inspector.inspect(self.config, self.lease)["mode"], "dry-run")
         for field in ("root", "manifest", "lease"):
             with self.subTest(field=field):
                 needle = self.lease if field == "lease" else Path(json.loads(self.config.read_text())[field])
                 resolve = Path.resolve
+                injected = RuntimeError("simulated Python 3.12 path resolution failure")
                 def broken(path, *args, **kwargs):
                     if path == needle:
-                        raise RuntimeError("simulated Python 3.12 path resolution failure")
+                        raise injected
                     return resolve(path, *args, **kwargs)
-                with patch.object(Path, "resolve", broken):
-                    with self.assertRaises(Refuse):
-                        inspector.inspect(self.config, self.lease)
+                with patch.object(Path, "resolve", broken), self.assertRaises(Refuse) as refused:
+                    inspector.inspect(self.config, self.lease)
+                self.assertIs(refused.exception.__cause__, injected)
 
     def test_refused_direct_invocation_does_not_write_bytecode(self):
         import shutil
