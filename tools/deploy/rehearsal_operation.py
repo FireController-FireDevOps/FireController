@@ -18,6 +18,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 
 from artifact_retention import Refuse, lease_environment, open_lease, validate_lease
@@ -211,20 +212,30 @@ def require_current_lease(lease, lock_stat, mode):
         raise Refuse(mode + " lease identity changed")
 
 
-def wait_foreground(process, timeout):
+class ForegroundCancelled(Refuse):
+    pass
+
+
+def wait_foreground(process, timeout, cancelled=lambda: False):
     """Observe an owned, still-waitable leader until normal exit or cancellation."""
     deadline = time.monotonic() + timeout
     observe = os.WEXITED | os.WNOHANG | os.WNOWAIT
     try:
         # Popen.wait catches KeyboardInterrupt by making a short further wait
         # that can reap the leader before the caller can signal its group.
-        while os.waitid(os.P_PID, process.pid, observe) is None:
+        while True:
+            if cancelled():
+                raise ForegroundCancelled("foreground rehearsal cancelled")
+            if os.waitid(os.P_PID, process.pid, observe) is not None:
+                break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(process.args, timeout)
             time.sleep(min(remaining, .01))
+        if cancelled():
+            raise ForegroundCancelled("foreground rehearsal cancelled")
         _, status = os.waitpid(process.pid, 0)
-    except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+    except (subprocess.TimeoutExpired, KeyboardInterrupt, ForegroundCancelled) as error:
         try:
             os.waitid(os.P_PID, process.pid, observe)
         except ChildProcessError:
@@ -237,7 +248,7 @@ def wait_foreground(process, timeout):
                 pass
             _, status = os.waitpid(process.pid, 0)
             process.returncode = os.waitstatus_to_exitcode(status)
-        if isinstance(error, KeyboardInterrupt):
+        if not isinstance(error, subprocess.TimeoutExpired):
             raise
         raise Refuse("rehearsal deadline exceeded") from None
     process.returncode = os.waitstatus_to_exitcode(status)
@@ -324,17 +335,17 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             os.fsync(output.fileno())
         checked_file(copied, source_sha256, max_database_bytes)
         report = work / "rehearsal.json"
+        staged_runner = work / "migration-runner"
+        with staged_runner.open("xb") as output:
+            copy_verified_input(runner, runner_stat, output, 128 * 1024**2)
+            output.flush()
+            os.fsync(output.fileno())
+        staged_runner.chmod(0o500)
+        checked_file(staged_runner, runner_sha256, 128 * 1024**2)
         if supervised:
             # Staging and finalization hold the host lease. The actual static runner
             # acquires the same bind-mounted inode inside the service's RootDirectory.
             # There is no terminal receipt (and no enrollment) across either handoff.
-            staged_runner = work / "migration-runner"
-            with staged_runner.open("xb") as output:
-                copy_verified_input(runner, runner_stat, output, 128 * 1024**2)
-                output.flush()
-                os.fsync(output.fileno())
-            staged_runner.chmod(0o500)
-            checked_file(staged_runner, runner_sha256, 128 * 1024**2)
             (work / "tmp").mkdir(mode=0o700)
             observed_supervisor = None
             fcntl.flock(lock, fcntl.LOCK_UN)
@@ -355,17 +366,35 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             require_current_lease(lease, lock_stat, "supervised")
             checked_file(staged_runner, runner_sha256, 128 * 1024**2)
         else:
-            process = subprocess.Popen([str(runner), "--data-dir", str(data), "--report", str(report)],
-                                       cwd=work, start_new_session=True, pass_fds=(lock.fileno(),),
-                                       env=dict(os.environ, **lease_environment(lock, exclusive=True)),
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            code = wait_foreground(process, timeout)
+            cancelled = False
+
+            def terminate(_signum, _frame):
+                # Record intent without unwinding Popen before it returns the child.
+                nonlocal cancelled
+                cancelled = True
+
+            main_thread = threading.current_thread() is threading.main_thread()
+            previous = signal.signal(signal.SIGTERM, terminate) if main_thread else None
+            try:
+                if cancelled:
+                    raise ForegroundCancelled("foreground rehearsal cancelled")
+                process = subprocess.Popen([str(staged_runner), "--data-dir", str(data), "--report", str(report)],
+                                           cwd=work, start_new_session=True, pass_fds=(lock.fileno(),),
+                                           env=dict(os.environ, **lease_environment(lock, exclusive=True)),
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                code = wait_foreground(process, timeout, lambda: cancelled)
+                if cancelled:
+                    raise ForegroundCancelled("foreground rehearsal cancelled")
+            finally:
+                if main_thread:
+                    signal.signal(signal.SIGTERM, previous)
             try:
                 os.killpg(process.pid, 0)
             except ProcessLookupError:
                 pass
             else:
                 raise Refuse("rehearsal left descendants")
+            staged_runner.unlink()
         if code != 0:
             # A systemd client exit does not prove the external unit is gone.
             # Only a reaped foreground child with no remaining process group

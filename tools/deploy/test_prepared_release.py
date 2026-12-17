@@ -144,7 +144,7 @@ class PreparedReleaseTest(unittest.TestCase):
         steps.clear()
         change_on_last_window = False
         p.admit(*args, observe_preimage=observe)
-        self.assertEqual(steps, expected + ['window', 'rollout'])
+        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'rollout'])
 
     def test_changed_preimage_output_or_identity_refuses(self):
         for change in ['preimage','output','identity','during_window']:
@@ -187,6 +187,28 @@ class PreparedReleaseTest(unittest.TestCase):
                     lambda fd:self.events.append('rollout'), observe_preimage=self.verify)
         self.assertEqual(self.events,['build'])
         self.assertFalse((self.root/'admission-started.json').exists())
+
+    def test_lease_replacement_only_during_final_window(self):
+        self.prepare()
+        calls = []
+        def window():
+            calls.append('window')
+            if len(calls) == 3:
+                self.lease.rename(self.root/'old-release.lock')
+                self.lease.touch(mode=0o600)
+        with self.assertRaisesRegex(ValueError, 'release lease replaced'):
+            self.admit(window)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.events, ['build'])
+        self.assertFalse((self.root/'admission-started.json').exists())
+
+    def test_special_metadata_refused_before_read(self):
+        for name, reader in [('image-manifest.json', lambda path: p.manifest_hash(path.parent)),
+                             ('prepared-image.json', p.read_receipt)]:
+            entry = self.root/name
+            entry.mkdir()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'invalid metadata file'):
+                reader(entry)
 
     def test_changed_lease_before_build_or_receipt_fences(self):
         def replace():

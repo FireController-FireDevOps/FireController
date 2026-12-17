@@ -211,7 +211,13 @@ def digest(path, *, durable_root=None):
 
 def mapping_links(proc):
     try:
-        return list((proc / "map_files").iterdir())
+        links = list((proc / "map_files").iterdir())
+        # An exited leader can expose an empty map_files directory while a
+        # surviving thread still owns mappings. Never infer absence from it.
+        if not links and any(thread.name.isdigit() and thread.name != proc.name
+                             for thread in (proc / "task").iterdir()):
+            raise Refuse("empty leader mapping inventory with surviving threads")
+        return links
     except FileNotFoundError:
         if proc.exists():
             raise Refuse("mapping inventory unavailable for a live process")

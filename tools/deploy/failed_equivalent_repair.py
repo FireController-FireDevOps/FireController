@@ -38,11 +38,11 @@ def _settle_absent(args, held_locks):
         if failed.identity(args['lease'])!=proof['lease_identity'] or failed.identity(work)!=proof['work_identity']:
             raise Refuse('repair operation identity changed')
         allowed={'started.json','failure.json','rehearsal.json','data','failed-disposal-intent.json'}
-        if any(p.name not in allowed or p.is_symlink() for p in work.iterdir()):raise Refuse('unknown repair artifact')
+        failed.require_failure_artifacts(work, allowed, 'unknown repair artifact')
+        failed.require_bounded_report(work)
         if output.exists() or not (work/'data').is_dir() or any((work/'data').iterdir()):
             raise Refuse('repair never removes remaining output')
-        for suffix in ('-wal','-shm','-journal'):
-            if Path(str(args['source'])+suffix).exists():raise Refuse('repair source sidecar')
+        failed.require_no_source_sidecars(args['source'], 'repair source sidecar')
         _,source=operation.checked_file(args['source'],args['source_sha256'],args.get('max_database_bytes',1024**3),args.get('source_owner_uid'))
         operation.checked_file(args['runner'],args['runner_sha256'],128*1024**2)
         if type(intent['bytes']) is not int or intent['bytes']!=source.st_size:raise Refuse('repair byte identity mismatch')

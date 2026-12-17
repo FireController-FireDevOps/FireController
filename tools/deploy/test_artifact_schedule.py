@@ -22,12 +22,17 @@ class InspectorTests(unittest.TestCase):
         self.config = self.root / "config.json"
         self.lease = self.root / "lease"
         self.lease.touch(mode=0o600)
+        from types import SimpleNamespace
+        fixture_time = time.time()
+        clock = patch.object(inspector, "time", SimpleNamespace(time=lambda: fixture_time))
+        clock.start()
+        self.addCleanup(clock.stop)
         self.settings = {
             "root": str(self.root),
             "manifest": str(self.root / "enrollment.json"),
             "current_revision": "a" * 40,
             "verified_rollback_revision": "b" * 40,
-            "valid_until": time.time() + 60,
+            "valid_until": fixture_time + 23 * 3600,
         }
 
     def write(self, **fields):

@@ -38,7 +38,7 @@ class PreparerCleanupTests(unittest.TestCase):
             root=Path(tmp);c,p,_=self.fixture(root)
             options = self.execute_generated(prepare.render(c,p,root))
             self.assertFalse(options.get("observe_supervised_failure", False))
-            self.assertFalse(options.get("discard_failed_equivalent", False))
+            self.assertIs(options.get("discard_failed_equivalent", False), False)
 
     def test_explicit_true_with_complete_hashed_package_enables_both(self):
         with tempfile.TemporaryDirectory() as tmp:
