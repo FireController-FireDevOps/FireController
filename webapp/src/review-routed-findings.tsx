@@ -170,7 +170,15 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
   );
 }
 
-export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFindingItem }) {
+export function ReviewRoutedFindingDetails({
+  item,
+  refresh,
+  refreshing,
+}: {
+  item: ReviewRoutedFindingItem;
+  refresh?: () => void;
+  refreshing?: boolean;
+}) {
   const { session, key, fail } = useWorkspace();
   const query = useQuery({
     queryKey: [...key, 'reviews', 'current', 'routed-findings', 'detail', item.kind, item.id, item.revision],
@@ -181,7 +189,10 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
           value.id !== item.id ||
           value.project_id !== session.project.id ||
           value.original.kind !== 'route' ||
-          value.revision < item.revision
+          value.revision < item.revision ||
+          (value.revision === item.revision &&
+            (value.status !== item.state ||
+              (value.retarget && value.retarget.target_pull_number !== (item.target_pull_number ?? 0))))
         )
           throw new ApiError('invalid_response', 'The routed obligation detail did not match the selected record.');
         return { kind: 'carried' as const, value };
@@ -222,6 +233,18 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
         Loading finding details…
       </p>
     );
+  const detailRevision = query.data.kind === 'native' ? query.data.value.route.revision : query.data.value.revision;
+  if (detailRevision !== item.revision)
+    return (
+      <div className="review-routed-error" role="status">
+        <p>This summary is out of date. Refresh routed findings to check the current receiver and details.</p>
+        {refresh && (
+          <button type="button" disabled={refreshing} onClick={refresh}>
+            Refresh routed findings
+          </button>
+        )}
+      </div>
+    );
   return query.data.kind === 'native' ? (
     <NativeRoutedFindingContent value={query.data.value} />
   ) : (
@@ -229,7 +252,17 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
   );
 }
 
-function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; number?: number }) {
+function RoutedFindingRow({
+  item,
+  number,
+  refresh,
+  refreshing,
+}: {
+  item: ReviewRoutedFindingItem;
+  number?: number;
+  refresh: () => void;
+  refreshing: boolean;
+}) {
   const { home } = useWorkspace();
   const [open, setOpen] = useState(false);
   const detailsID = useId();
@@ -304,7 +337,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
       </div>
       {attention && <p id={attentionID} className="review-routed-attention-reason">{attention}</p>}
       <div id={detailsID} hidden={!open} className="review-routed-expanded">
-        {open && <ReviewRoutedFindingDetails item={item} />}
+        {open && <ReviewRoutedFindingDetails item={item} refresh={refresh} refreshing={refreshing} />}
       </div>
     </li>
   );
@@ -394,7 +427,15 @@ function RoutedFindingsList({ number }: { number?: number }) {
           {page.items.length ? (
             <ul className="review-routed-list">
               {page.items.map((item) => (
-                <RoutedFindingRow key={`${item.kind}:${item.id}`} item={item} number={number} />
+                <RoutedFindingRow
+                  key={`${item.kind}:${item.id}`}
+                  item={item}
+                  number={number}
+                  refresh={() => {
+                    void query.refetch();
+                  }}
+                  refreshing={query.isFetching}
+                />
               ))}
             </ul>
           ) : (

@@ -490,12 +490,15 @@ function reviewDisplayJSON(raw: string): unknown {
   }
   return value;
 }
-function assessmentTime(value: unknown): value is string {
+function validCalendarTimestamp(value: unknown): value is string {
   if (!timestamp(value)) return false;
   const date = value.slice(0, 10).split('-').map(Number);
   const calendar = new Date(0);
   calendar.setUTCFullYear(date[0], date[1] - 1, date[2]);
-  return calendar.getUTCFullYear() === date[0] && calendar.getUTCMonth() === date[1] - 1 && calendar.getUTCDate() === date[2] && Number(value.slice(11, 13)) <= 23 && Number(value.slice(14, 16)) <= 59 && Number(value.slice(17, 19)) <= 59 && (Date.parse(value) !== -62135596800000 || /\.\d*[1-9]\d*(?:Z|[+-])/u.test(value));
+  return calendar.getUTCFullYear() === date[0] && calendar.getUTCMonth() === date[1] - 1 && calendar.getUTCDate() === date[2] && Number(value.slice(11, 13)) <= 23 && Number(value.slice(14, 16)) <= 59 && Number(value.slice(17, 19)) <= 59;
+}
+function assessmentTime(value: unknown): value is string {
+  return validCalendarTimestamp(value) && (Date.parse(value) !== -62135596800000 || /\.\d*[1-9]\d*(?:Z|[+-])/u.test(value));
 }
 function validAssessmentAnchor(value: unknown): boolean {
   if (!record(value) || !keys(value, ['repository_id', 'repository', 'pull_number', 'parent_pull_number', 'candidate_sha', 'base_sha', 'parent_sha', 'merge_base_sha', 'patch_sha256', 'base_ref', 'observed_at'])) return false;
@@ -1130,7 +1133,7 @@ export class Api {
           pullNumber(item.pull_number) &&
           nonnegative(item.finding) &&
           typeof item.actor === 'string' &&
-          (item.decided_at === '' || (typeof item.decided_at === 'string' && assessmentTime(retainedTimestampForParse(item.decided_at)))) &&
+          (item.decided_at === '' || (typeof item.decided_at === 'string' && validCalendarTimestamp(retainedTimestampForParse(item.decided_at)))) &&
           (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
           (options.pullNumber === undefined || item.pull_number === options.pullNumber || item.target_pull_number === options.pullNumber),
       )
