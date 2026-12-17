@@ -30,7 +30,12 @@ class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
         self.assertFalse((work/'data/firecontroller.sqlite').exists())
         self.assertFalse((work/'failed-equivalent-disposal.json').exists())
         before={p:p.read_bytes() for p in work.iterdir() if p.is_file()}
-        result=self.settle();self.assertTrue(result['failure_preserved'])
+        lease = Path(self.args['lease'])
+        lease.chmod(0o400)
+        with patch.object(repair, 'open_lease', wraps=repair.open_lease) as open_custody:
+            result = self.settle()
+        open_custody.assert_any_call(self.args['lease'], readonly=True)
+        self.assertTrue(result['failure_preserved'])
         self.assertEqual({p:p.read_bytes() for p in before},before)
         self.assertEqual(self.source.read_bytes(),self.original)
         bounded.admit(self.root)

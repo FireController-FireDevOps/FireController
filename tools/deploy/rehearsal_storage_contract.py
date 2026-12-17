@@ -348,9 +348,15 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
     check = require_current or (lambda: None)
     extension = {} if recovery is None else {"recovery": recovery}
     pending = work / "scoped-failure-intent.json"
+    def publish(path, record):
+        try:
+            operation.new_json(path, record)
+        except OSError as exc:
+            raise Refuse("scoped failure record publication remains unresolved") from exc
+
     if not pending.exists() and not pending.is_symlink():
         check()
-        operation.new_json(pending, {
+        publish(pending, {
             "state": "scoped_failure_cleanup_pending",
             "launcher_sha256": launcher_sha256,
             "evidence": evidence,
@@ -388,7 +394,7 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
         raise Refuse("scoped failure cleanup remains unresolved") from exc
     if not completed:
         check()
-        operation.new_json(completion_path, evidence)
+        publish(completion_path, evidence)
     if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
         raise Refuse("scoped failure intent changed")
     check()

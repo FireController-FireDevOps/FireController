@@ -22,7 +22,7 @@ def settle_absent(args, *, budget_lease, source_lease, source_lease_uid=None):
 
 def _settle_absent(args, held_locks):
     root=Path(args['root']);work=root/args['operation'];output=work/'data/firecontroller.sqlite'
-    with open_lease(args['lease']) as consumer:
+    with open_lease(args['lease'], readonly=True) as consumer:
         fcntl.flock(consumer,fcntl.LOCK_EX|fcntl.LOCK_NB)
         proof=failed.read_record(work/'failure.json')
         failed.validate_proof(proof,failed.read_record(work/'started.json'))

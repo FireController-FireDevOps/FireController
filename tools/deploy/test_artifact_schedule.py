@@ -184,14 +184,20 @@ class InspectorTests(unittest.TestCase):
         cache = self.root / "pycache"
         cache.mkdir()
         env["PYTHONPYCACHEPREFIX"] = str(cache)
-        process = subprocess.run(
-            [sys.executable, "-B", str(tools / "artifact_schedule.py"),
-             "--config", str(self.config), "--lock-file", str(self.lease)],
-            capture_output=True, text=True, timeout=5, env=env)
-        self.assertEqual(process.returncode, 1, process.stderr)
-        self.assertEqual(json.loads(process.stdout)["state"], "refused")
-        self.assertEqual(list(cache.iterdir()), [])
-        self.assertEqual(sorted(p.name for p in tools.iterdir()), ["artifact_retention.py", "artifact_schedule.py"])
+        for flags in (["-B"], []):
+            with self.subTest(flags=flags):
+                process = subprocess.run(
+                    [sys.executable, *flags, str(tools / "artifact_schedule.py"),
+                     "--config", str(self.config), "--lock-file", str(self.lease)],
+                    capture_output=True, text=True, timeout=5, env=env)
+                self.assertEqual(process.returncode, 1, process.stderr)
+                self.assertEqual(json.loads(process.stdout)["state"], "refused")
+                if flags:
+                    self.assertEqual(list(cache.iterdir()), [])
+                # The interpreter may cache stdlib imports before the script
+                # can set its guard; it must not cache the local helper.
+                self.assertEqual(list(cache.rglob("artifact_retention*.pyc")), [])
+                self.assertEqual(sorted(p.name for p in tools.iterdir()), ["artifact_retention.py", "artifact_schedule.py"])
 
     def test_ambiguous_duplicate_apply_flag_fails_closed(self):
         self.write(apply=False)
@@ -201,13 +207,14 @@ class InspectorTests(unittest.TestCase):
         collect.assert_not_called()
 
     def test_busy_or_missing_lease_not_replaced(self):
-        self.write()
-        with self.lease.open("rb") as held, patch.object(inspector, "collect_locked") as collect:
+        self.config.write_text("malformed fixture")
+        self.config.chmod(0o600)
+        with self.lease.open("rb") as held, patch.object(inspector, "bounded_regular_file") as read:
             fcntl.flock(held, fcntl.LOCK_EX)
             with self.assertRaises(BlockingIOError):
                 inspector.inspect(self.config, self.lease)
-            absent = self.root / "missing"
-            with self.assertRaises(FileNotFoundError):
-                inspector.inspect(self.config, absent)
-            self.assertFalse(absent.exists())
-            collect.assert_not_called()
+            read.assert_not_called()
+        absent = self.root / "missing"
+        with self.assertRaises(FileNotFoundError):
+            inspector.inspect(self.config, absent)
+        self.assertFalse(absent.exists())

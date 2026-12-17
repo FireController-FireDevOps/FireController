@@ -30,6 +30,21 @@ class PreparerCleanupTests(unittest.TestCase):
         execute.assert_called_once()
         return execute.call_args.kwargs
 
+    def test_noncanonical_bound_paths_are_not_rendered(self):
+        for field in ('root', 'budget_lease', 'source_lease', 'lease', 'source', 'runner',
+                      'storage_policy.launcher', 'storage_policy.protected_root'):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                cfg, policy, _ = self.fixture(root)
+                if field.startswith('storage_policy.'):
+                    target, name = policy['storage_policy'], field.split('.')[1]
+                else:
+                    target, name = (cfg if field in ('source','runner') else policy), field
+                original = Path(target[name])
+                target[name] = str(original.parent / 'unused' / '..' / original.name)
+                with self.assertRaisesRegex(Refuse, 'canonical bounded rehearsal path required'):
+                    prepare.render(cfg, policy, root)
+
     def test_default_has_no_observation_or_cleanup_opt_in(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);c,p,_=self.fixture(root)
