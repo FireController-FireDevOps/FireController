@@ -5,14 +5,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 from unittest.mock import patch
 
 import artifact_retention
 import rehearsal_operation as operation
+from rehearsal_storage import parse_mounts
 
 
 REVISION = "a" * 40
@@ -21,6 +24,53 @@ MODE_LIMIT = 48 * 1024**2
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+CASE_NAME = re.compile(r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?")
+
+
+def require_unmounted_case(root, work):
+    """Refuse before deletion if cwd/identity/devices/mount topology changed."""
+    if (not root.is_absolute() or root.resolve() != root or work.parent != root
+            or work.resolve() != work or not CASE_NAME.fullmatch(work.name)):
+        raise RuntimeError("refusing unsafe disposable case path")
+    root_info, work_info = root.lstat(), work.lstat()
+    if (not stat.S_ISDIR(root_info.st_mode) or not stat.S_ISDIR(work_info.st_mode)
+            or root_info.st_dev != work_info.st_dev or work_info.st_uid != os.geteuid()):
+        raise RuntimeError("disposable case custody changed")
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+        mounts = parse_mounts(table)
+    if not any(m.target == root and m.filesystem == "ext4"
+               and m.device == (os.major(root_info.st_dev), os.minor(root_info.st_dev)) for m in mounts):
+        raise RuntimeError("disposable bounded ext4 mount disappeared")
+    if any(m.target == work or work in m.target.parents for m in mounts):
+        raise RuntimeError("residual fixture child mount refuses reclamation")
+    return work_info
+
+
+def reclaim_case(root, work, *, supervised):
+    """Only systemd's known empty root scaffolding needs elevated rmdir."""
+    original = require_unmounted_case(root, work)
+    if supervised:
+        scaffold = work / "root"
+        try:
+            info = scaffold.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                    or info.st_dev != original.st_dev):
+                raise RuntimeError("unexpected systemd root scaffolding")
+            # No recursive sudo, no chown and no mount mutation. Nonempty,
+            # replaced or still-mounted scaffolding fails rather than being hidden.
+            subprocess.run(["/usr/bin/sudo", "-n", "--", "/usr/bin/rmdir", "--", str(scaffold)],
+                           check=True)
+    current = require_unmounted_case(root, work)
+    if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+        raise RuntimeError("disposable case replaced before reclamation")
+    shutil.rmtree(work)
+    if work.exists() or work.is_symlink():
+        raise RuntimeError("disposable case reclamation did not finish")
 
 
 def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False):
@@ -51,13 +101,17 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
     # still executes the packaged runner with User=the unprivileged caller,
     # the existing chroot, private network, read-only bind and actual receipts.
     real_run = subprocess.run
+    returns = []
     def tested_systemd(command, **kwargs):
         command = list(command)
         if command[0] == "/usr/bin/systemd-run":
             assert f"--property=User={os.geteuid()}" in command
             assert "--property=PrivateNetwork=yes" in command
+            assert "--wait" in command and "--collect" in command
             assert any(x.startswith("--property=BindReadOnlyPaths=") for x in command)
-            command = ["/usr/bin/sudo", "-n", "--", *command]
+            result = real_run(["/usr/bin/sudo", "-n", "--", *command], **kwargs)
+            returns.append(result.returncode)
+            return result
         return real_run(command, **kwargs)
 
     work = root / name
@@ -70,6 +124,8 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         else:
             assert not pressure, result
             assert result["state"] == "passed" and result["enrolled"] is False
+    if supervised and returns != [45 if pressure else 0]:
+        raise RuntimeError(f"unexpected supervised invocation result: {returns!r}")
     if pressure:
         assert not (work / "terminal.json").exists()
         assert not (work / "rehearsal.json").exists()
@@ -94,9 +150,8 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
     assert control.read_bytes() == name.encode()
     control.write_bytes(b"outside remains writable")
     assert control.read_bytes() == b"outside remains writable"
-    print(json.dumps(dict(case=name, proof=witness), sort_keys=True), flush=True)
-    # Remove only the case named above on the already-admitted isolated mount.
-    shutil.rmtree(work)
+    reclaim_case(root, work, supervised=supervised)
+    print(json.dumps(dict(case=name, proof=witness, reclaimed=True), sort_keys=True), flush=True)
 
 
 def main():
@@ -105,11 +160,15 @@ def main():
             or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
             or os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() == 0):
         raise SystemExit("refusing non-disposable or privileged fixture")
+    run_matrix(root, outside, wrapper, runner)
+
+
+def run_matrix(root, outside, wrapper, runner):
     for supervised in (False, True):
         for kind in ("wal", "temp"):
-            for pressure in (False, True):
+            for pressure, fresh in ((False, False), (True, False), (False, True)):
                 launch(root, outside, wrapper, runner, supervised=supervised,
-                       kind=kind, pressure=pressure)
+                       kind=kind, pressure=pressure, fresh=fresh)
 
 
 if __name__ == "__main__":
