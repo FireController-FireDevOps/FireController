@@ -22,13 +22,21 @@ function protectCode(source: string) {
   };
   const lines = source.replace(/\r\n?/gu, '\n').split('\n');
   const blocks: string[] = [];
-  const quoteMarker = /^ {0,3}>[ \t]?/u;
+  const quoteMarker = /^ {0,3}>/u;
   const quoteLine = (line: string, limit = Infinity) => {
-    let depth = 0;
+    let depth = 0, column = 0;
     while (depth < limit) {
       const marker = line.match(quoteMarker);
       if (!marker) break;
+      column += marker[0].length;
       line = line.slice(marker[0].length);
+      if (line[0] === ' ' || line[0] === '\t') {
+        // A quote consumes one optional column. If it ends part-way
+        // through a tab, carry the remaining columns into the block.
+        const remaining = line[0] === '\t' ? 3 - (column % 4) : 0;
+        line = ' '.repeat(remaining) + line.slice(1);
+        column++;
+      }
       depth++;
     }
     return { depth, body: line };
@@ -45,6 +53,8 @@ function protectCode(source: string) {
   const lists: number[] = [];
   const heading = /^ {0,3}#{1,6}(?:[ \t]|$)/u;
   const inlineBoundaries = new Set<number>();
+  const commentLines = new Set<number>();
+  let inComment = false;
   let boundary = true, previousDepth = 0;
   for (let i = 0; i < lines.length; i++) {
     const quoted = quoteLine(lines[i], lists.length ? previousDepth : Infinity);
@@ -79,6 +89,20 @@ function protectCode(source: string) {
       listIndent += item[1].length + padding;
       lists.push(listIndent);
       body = body.slice(item[0].length);
+    }
+    // A block comment owns its source until the terminator; fence markers
+    // inside it are decoration. A real code block is processed separately
+    // from its opener and never enters this branch for its contents.
+    const commentOpening = /^( {0,3})<!--/u.exec(body);
+    if (inComment || commentOpening) {
+      const content: string = inComment ? body : body.slice(commentOpening?.[0].length);
+      inComment = !content.includes('-->');
+      commentLines.add(blocks.length);
+      inlineBoundaries.add(blocks.length);
+      blocks.push(lines[i]);
+      boundary = true;
+      previousDepth = depth;
+      continue;
     }
     const opening = body.match(/^ {0,3}(`{3,}|~{3,})/u);
     // CommonMark forbids backticks in a backtick fence's info string.
@@ -182,7 +206,7 @@ function protectCode(source: string) {
   let from = 0;
   for (const i of inlineBoundaries) {
     if (i > from) chunks.push(protectInlineBlocks(blocks.slice(from, i).join('\n')));
-    chunks.push(protectInline(blocks[i]));
+    chunks.push(commentLines.has(i) ? blocks[i] : protectInline(blocks[i]));
     from = i + 1;
   }
   if (from < blocks.length) chunks.push(protectInlineBlocks(blocks.slice(from).join('\n')));
