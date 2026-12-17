@@ -9,7 +9,7 @@ Start with the question you need to answer. Each guide opens with invariants and
 | Area | Where to look |
 | --- | --- |
 | [Reviews](design/reviews/README.md) | [Queue and lanes](design/reviews/queue-and-lanes.md), [CodeRabbit](design/reviews/coderabbit.md), [pills](design/reviews/pills.md), [rounds](design/reviews/rounds.md), [stack changes](design/reviews/stack.md) and [merge gate](design/reviews/merge-gate.md) |
-| Operations | [Which build goes live?](design/operations/deploys.md) and [What can we restore?](design/operations/backups.md) |
+| Operations | [Which build goes live?](design/operations/deploys.md), [What can we restore?](design/operations/backups.md) and [Which settings can an operator change?](design/operations/settings.md) |
 | Workers | [Creation to retirement](design/workers/lifecycle.md) and [inbox delivery and wakes](design/workers/inbox-and-wakes.md) |
 | CI | [PR waits and merge state](design/ci/waits.md) and [watched branch alerts](design/ci/watched-branches.md) |
 
