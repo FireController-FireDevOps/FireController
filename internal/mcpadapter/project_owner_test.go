@@ -86,6 +86,23 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 	defer server.Close()
 	identity := profile.Context{Profile: "owner", ServerURL: server.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
 	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"owner": identity}, tokenFile), "owner")
+	discovered, err := allDiscoveredTools(t, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pointer, target bool
+	for _, tool := range discovered.Tools {
+		if tool.Name == "setting_list" {
+			pointer = strings.Contains(tool.Description, "review_policy_read") && strings.Contains(tool.Description, "include_effective_round_defaults=true")
+		}
+		if tool.Name == "review_policy_read" {
+			schema, err := json.Marshal(tool.InputSchema)
+			target = err == nil && strings.Contains(string(schema), `"include_effective_round_defaults"`)
+		}
+	}
+	if !pointer || !target {
+		t.Fatal("cold discovery did not advertise readable effective policy", pointer, target)
+	}
 	var policy client.ReviewRequestReceipt
 	decodeResult(t, call(t, session, "review_policy_configure", map[string]any{"expected_revision": 0, "required_channels": []string{"cli", "hosted"}, "max_review_files": 100, "block_reviews_on_incoming_findings": true, "round_defaults": map[string]any{"hosted": map[string]any{"minimum": 2, "maximum": 5}, "cli": map[string]any{"minimum": 0, "maximum": 8}}, "idempotency_key": "policy"}), &policy)
 	var current client.ReviewPolicyRecord

@@ -103,7 +103,7 @@ func settingDefinitions() []definition {
 		return schema(properties, required...)
 	}
 	return []definition{
-		{"setting_list", "Discover typed operator settings, including their defaults, scopes, effects and authorities. Project review policy and new-PR review defaults are separate: use review_policy_read.", schema(map[string]any{})},
+		{"setting_list", "Discover typed operator settings, including their defaults, scopes, effects and authorities. For current project review defaults for new PRs, call review_policy_read with include_effective_round_defaults=true (read-only).", schema(map[string]any{})},
 		{"setting_read", "Read a typed operator setting's effective value, allowed values and current revisions for both scopes. No provider work.", schema(map[string]any{"key": key}, "key")},
 		{"setting_set", "Set a live operator setting. Requires administrator permission for the selected scope, its current revision and an explicit idempotency key.", writeSchema(true)},
 		{"setting_reset", "Clear one setting override and inherit the remaining value. Requires administrator permission for the selected scope, its current revision and an explicit idempotency key.", writeSchema(false)},
