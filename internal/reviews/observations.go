@@ -355,8 +355,20 @@ func recordObservation(ctx context.Context, store *core.Store, scope core.Scope,
 		if err := write.applyCurrent(ctx, tx, snapshotID, currentRevision); err != nil {
 			return nil, err
 		}
-		if err := core.AppendEvent(ctx, tx, scope, "review.observed", snapshotID, nextRevision,
-			map[string]any{"snapshot_id": snapshotID, "queue_count": len(req.Queue)}); err != nil {
+		event := map[string]any{"snapshot_id": snapshotID, "queue_count": len(req.Queue)}
+		fileCounts := make(map[int64]int64)
+		for _, pull := range req.Queue {
+			if len(fileCounts) == 100 {
+				break
+			}
+			if files := enrollmentObservedFileCount(pull); files > 0 {
+				fileCounts[pull.Number] = files
+			}
+		}
+		if len(fileCounts) > 0 {
+			event["enrollment_files"] = fileCounts
+		}
+		if err := core.AppendEvent(ctx, tx, scope, "review.observed", snapshotID, nextRevision, event); err != nil {
 			return nil, err
 		}
 		if err := publicsite.Refresh(ctx, tx, scope.ProjectID, PublicSiteReviewFacts); err != nil {
@@ -650,4 +662,15 @@ func decodeFindingRoute(body string, sourcePull int64) (*FindingRoute, error) {
 		return nil, core.Fail("storage_unavailable", "Stored finding route is unavailable.", 500)
 	}
 	return &route, nil
+}
+
+// An exact provider/import observation may inform new enrollment defaults but
+// never supplies authority for review, CI or merge. The version's observation
+// event keeps this provenance separate from display-only diff inheritance.
+func enrollmentObservedFileCount(pull PullInput) int64 {
+	if pull.State != "open" || !validSHA(pull.HeadSHA) || !validSHA(pull.BaseSHA) || pull.BaseRef == "" ||
+		pull.Diff == nil || pull.Diff.Files < 1 || pull.Diff.Files > 100 {
+		return 0
+	}
+	return pull.Diff.Files
 }

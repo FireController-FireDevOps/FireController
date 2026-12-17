@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -53,18 +54,61 @@ func validRoundDefaults(value *RoundDefaults) bool {
 	return true
 }
 
-func enrollmentRoundDefaults(ctx context.Context, tx *sql.Tx, project string) (RoundDefaults, error) {
+func enrollmentRoundDefaults(ctx context.Context, tx *sql.Tx, project string) (RoundDefaults, bool, error) {
 	defaults := RoundDefaults{Hosted: RoundBounds{Minimum: 2, Maximum: 3}, CLI: RoundBounds{Minimum: 2, Maximum: 6}}
 	policy, err := readPolicy(ctx, tx, project)
 	if err != nil {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "reviews_policy_unconfigured" {
-			return defaults, nil
+			return defaults, true, nil
 		}
-		return RoundDefaults{}, err
+		return RoundDefaults{}, false, err
 	}
 	if policy.Policy.RoundDefaults != nil {
-		defaults = *policy.Policy.RoundDefaults
+		return *policy.Policy.RoundDefaults, false, nil
 	}
-	return defaults, nil
+	return defaults, true, nil
+}
+
+// sizedEnrollmentDefaults applies only to a positive size inside the built-in
+// table. A zero, unsupported size, or missing provenance uses the legacy plan.
+func sizedEnrollmentDefaults(defaults RoundDefaults, files int64) RoundDefaults {
+	var cli, hosted int64
+	switch {
+	case files >= 1 && files <= 10:
+		cli, hosted = 1, 1
+	case files >= 11 && files <= 40:
+		cli, hosted = 2, 1
+	case files >= 41 && files <= 100:
+		cli, hosted = 3, 2
+	default:
+		return defaults
+	}
+	defaults.CLI = RoundBounds{Minimum: min(defaults.CLI.Minimum, cli), Maximum: cli}
+	defaults.Hosted = RoundBounds{Minimum: min(defaults.Hosted.Minimum, hosted), Maximum: hosted}
+	return defaults
+}
+
+// enrollmentFileCount takes no provider action. Existing unbound display
+// counts, inherited counts for a different comparison, and unobserved PRs
+// cannot select a tier.
+func enrollmentFileCount(ctx context.Context, q enrollmentQuery, project string, pull int64) int64 {
+	var installed bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_current_pulls' AND type='table')`).Scan(&installed); err != nil || !installed {
+		return 0
+	}
+	path := `$.enrollment_files."` + strconv.FormatInt(pull, 10) + `"`
+	var files int64
+	if err := q.QueryRowContext(ctx, `SELECT json_extract(e.payload_json, ?3) FROM review_current_pulls c
+ JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
+ JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
+ JOIN events e ON e.project_id=s.project_id AND e.resource_id=s.snapshot_id AND e.revision=s.revision AND e.event_type='review.observed'
+ WHERE c.project_id=?1 AND c.number=?2 AND v.state='open' AND v.head_sha<>'' AND v.base_sha<>'' AND v.base_ref<>''
+ AND json_type(e.payload_json, ?3)='integer'
+ AND json_type(v.metadata_json, '$.diff.files')='integer'
+ AND json_extract(v.metadata_json, '$.diff.files')=json_extract(e.payload_json, ?3)`, project, pull, path).Scan(&files); err != nil {
+		return 0
+	}
+	return files
 }

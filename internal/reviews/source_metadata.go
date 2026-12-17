@@ -107,6 +107,7 @@ func publishSourceMetadata(ctx context.Context, tx *sql.Tx, scope core.Scope, re
 		ciNotice        bool
 		mergeNotice     bool
 		stateTransition string
+		fileCount       int64
 	}
 	changes := []change{}
 	invalid := []int64{}
@@ -188,7 +189,7 @@ func publishSourceMetadata(ctx context.Context, tx *sql.Tx, scope core.Scope, re
 			body[7] = int64(0)
 		}
 		if !reflect.DeepEqual(old, body) {
-			c := change{number: pull.Number, position: position, body: body}
+			c := change{number: pull.Number, position: position, body: body, fileCount: enrollmentObservedFileCount(pull)}
 			if statuses != nil && old[1] != pull.State {
 				c.stateTransition = pull.State
 				c.notice = old[1] == "open" && (pull.State == "merged" || pull.State == "closed") || old[1] == "closed" && pull.State == "merged"
@@ -233,7 +234,20 @@ func publishSourceMetadata(ctx context.Context, tx *sql.Tx, scope core.Scope, re
 	if err := write.applyCurrent(ctx, tx, id, revision); err != nil {
 		return SourcePublication{}, err
 	}
-	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, map[string]any{"snapshot_id": id, "source": nativeSource, "source_status_verified": true}); err != nil {
+	event := map[string]any{"snapshot_id": id, "source": nativeSource, "source_status_verified": true}
+	fileCounts := make(map[int64]int64)
+	for _, c := range changes {
+		if len(fileCounts) == 100 {
+			break
+		}
+		if c.fileCount > 0 {
+			fileCounts[c.number] = c.fileCount
+		}
+	}
+	if len(fileCounts) > 0 {
+		event["enrollment_files"] = fileCounts
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, event); err != nil {
 		return SourcePublication{}, err
 	}
 	for _, c := range changes {

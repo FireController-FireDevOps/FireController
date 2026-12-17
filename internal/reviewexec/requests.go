@@ -137,7 +137,7 @@ func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope cor
 	// Enrolling a new PR/channel installs the current project plan atomically.
 	// Existing pairs are deliberately untouched by pause/order/capability
 	// edits, including installations upgraded from unconfigured controls.
-	defaults, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
+	defaults, eligibleForTiers, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -148,6 +148,10 @@ func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope cor
 		previouslyEnrolled[pull] = true
 	}
 	for _, pull := range c.Queue {
+		pullDefaults := defaults
+		if eligibleForTiers && !previouslyEnrolled[pull] && pull != restore {
+			pullDefaults = sizedEnrollmentDefaults(defaults, enrollmentFileCount(ctx, queries, scope.ProjectID, pull))
+		}
 		for _, channel := range c.Channels {
 			if previouslyEnrolled[pull] && slices.Contains(previous.Channels, channel) {
 				continue
@@ -161,9 +165,9 @@ func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope cor
 			if retained {
 				continue
 			}
-			bounds := defaults.CLI
+			bounds := pullDefaults.CLI
 			if channel == "hosted" {
-				bounds = defaults.Hosted
+				bounds = pullDefaults.Hosted
 			}
 			if err := initializeRoundControlQueries(ctx, tx, queries, scope, pull, channel, bounds.Minimum, bounds.Maximum); err != nil {
 				return Receipt{}, err
