@@ -48,6 +48,37 @@ class ScopedSqliteStraceTest(unittest.TestCase):
         self.assertIsNone(decode(line.replace("pwrite64", "fallocate")))
         self.assertIsNone(decode(line.split(" = ", 1)[0]))
 
+    def test_numeric_bounds_refuse_before_scope_callbacks(self):
+        line = ('{pid} {seconds}.000000035 pwrite64({fd}</fixture/test-wal>, '
+                '"x", 1, 0) = -1 ENOSPC (No space left on device)')
+
+        def unexpected(*_):
+            self.fail("malformed numbers must not reach the scope callbacks")
+
+        for field, value in (
+            ("pid", "9" * 4301),
+            ("fd", "9" * 4301),
+            ("seconds", "9" * 4301),
+            ("pid", str(2**31)),
+            ("fd", str(2**31)),
+            ("seconds", str(2**63)),
+        ):
+            with self.subTest(field=field, width=len(value)):
+                fields = dict(pid="41", fd="9", seconds="10")
+                fields[field] = value
+                self.assertIsNone(decode_capacity_write(
+                    line.format(**fields), trace_to_monotonic=unexpected,
+                    observe_descriptor=unexpected,
+                ))
+
+        parsed = decode_capacity_write(
+            line.format(pid=2**31 - 1, fd=0, seconds=2**63 - 1),
+            trace_to_monotonic=lambda ns: ns,
+            observe_descriptor=lambda *args: (2, 3, 4),
+        )
+        self.assertEqual(parsed.pid, 2**31 - 1)
+        self.assertEqual(parsed.event_ns, (2**63 - 1) * 10**9 + 35)
+
     def test_real_logical_sqlite_full_does_not_qualify(self):
         with tempfile.TemporaryDirectory() as scratch:
             self.assertGreater(shutil.disk_usage(scratch).free, 2**20)

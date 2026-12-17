@@ -1,5 +1,6 @@
 from dataclasses import replace
 import errno
+import sqlite3
 import unittest
 
 from scoped_sqlite_trace import WriteObservation, require_capacity_write
@@ -15,6 +16,8 @@ class ScopedSqliteTraceTest(unittest.TestCase):
             require_capacity_write([replace(event, error=errno.EIO), event], **options),
             errno.ENOSPC,
         )
+        with self.assertRaisesRegex(ValueError, "no qualifying scoped SQLite capacity result"):
+            require_capacity_write([event], **dict(options, sqlite_code=sqlite3.SQLITE_IOERR))
         # A logical SQLite size limit is not proof of a kernel write failure.
         for observation in [
             [],
