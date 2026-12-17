@@ -2,16 +2,21 @@ from contextlib import nullcontext
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from qualify_scoped_launches import _BALLAST_FLOOR, _owned_trace_ballast
+from qualify_scoped_launches import _BALLAST_FLOOR, _ForegroundBallastCustody, _owned_trace_ballast
 
 
 class ScopedTraceBallastTest(unittest.TestCase):
     def test_bounded_allocation_retained_until_owner_reaps(self):
-        for reaped in (True, False):
-            with self.subTest(reaped=reaped), tempfile.TemporaryDirectory() as path:
+        for disposition in ("reaped_group_empty", "refused_leader_only", "unrelated_proof", "not_terminal"):
+            with self.subTest(disposition=disposition), tempfile.TemporaryDirectory() as path:
+                custody = _ForegroundBallastCustody()
+                owner = SimpleNamespace(returncode=None)
+                custody.record_owner(owner)
+                reaped = disposition == "reaped_group_empty"
                 root = Path(path)
                 root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
                 try:
@@ -32,8 +37,14 @@ class ScopedTraceBallastTest(unittest.TestCase):
                     with (patch("qualify_scoped_launches._ballast_space", side_effect=space),
                           patch("qualify_scoped_launches.os.posix_fallocate", side_effect=allocate),
                           self.assertRaisesRegex(RuntimeError, "reap unconfirmed") if not reaped else nullcontext()):
-                        with _owned_trace_ballast(root_fd, root.stat().st_dev, "ballast", may_release=lambda: reaped):
+                        with _owned_trace_ballast(root_fd, root.stat().st_dev, "ballast", may_release=custody.may_release):
                             self.assertTrue((root / "ballast").is_file())
+                            if disposition != "not_terminal":
+                                owner.returncode = 45
+                            if disposition in ("reaped_group_empty", "not_terminal"):
+                                custody.confirm_group_reaped(owner)
+                            elif disposition == "unrelated_proof":
+                                custody.confirm_group_reaped(SimpleNamespace(returncode=45))
                     self.assertEqual((root / "ballast").exists(), not reaped)
                 finally:
                     os.close(root_fd)

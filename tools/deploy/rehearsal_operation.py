@@ -268,7 +268,7 @@ def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recover
 
 
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
-            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None):
+            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None, _foreground_group_reaped=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
         raise Refuse("explicit supervised observation mode required")
     if type(discard_passed_output) is not bool:
@@ -455,6 +455,10 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 pass
             else:
                 raise Refuse("rehearsal left descendants")
+            # Qualification-only custody notification, after the exact foreground
+            # owner has returned a terminal status and its group is gone.
+            if _foreground_group_reaped is not None and process.returncode is not None:
+                _foreground_group_reaped(process)
             staged_runner.unlink()
         if code != 0:
             # A systemd client exit does not prove the external unit is gone.
