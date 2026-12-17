@@ -40,9 +40,13 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
         self.assertFalse((self.root / 'first/failure.json').exists())
 
     def test_supervisor_nonzero_is_not_known_foreground_failure(self):
-        with patch.object(operation.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
+        with patch.object(operation.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as launch:
             with self.assertRaises(Refuse) as caught:
                 self.run_operation(supervised=True)
+        launch.assert_called_once()
+        work = self.root / 'first'
+        self.assertEqual(launch.call_args.args[0],
+                         operation.supervised_command(work, self.lease, self.lease.stat()))
         self.assertNotIsInstance(caught.exception, operation.KnownForegroundFailure)
         self.assertFalse((self.root / 'first/failure.json').exists())
         self.assertTrue((self.root / 'first/data/firecontroller.sqlite').exists())

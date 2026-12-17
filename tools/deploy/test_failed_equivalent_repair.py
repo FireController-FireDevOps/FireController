@@ -14,7 +14,7 @@ from artifact_retention import Refuse
 
 class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
     def run_crash(self, boundary):
-        self.set_runner('raise SystemExit(7)')
+        self.set_runner("from pathlib import Path; Path('tmp').mkdir(); raise SystemExit(7)")
         args={k:str(v) if isinstance(v,Path) else v for k,v in self.args.items()}
         args.update(budget_lease=str(self.budget),source_lease=str(self.source_lock),discard_failed_equivalent=True)
         record=self.base/'args.json';record.write_text(json.dumps(args))
@@ -53,6 +53,32 @@ class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
         self.run_crash('unlinked');self.source.write_bytes(b'changed')
         with self.assertRaisesRegex(Refuse,'identity mismatch'):self.settle()
         self.assertFalse((self.root/'first/failed-equivalent-disposal.json').exists())
+
+    def test_repair_invalid_retained_report_refuses_before_settlement(self):
+        self.run_crash('unlinked')
+        work = self.root / 'first'
+        (work / 'rehearsal.json').mkdir()
+        with self.assertRaises(Refuse):
+            self.settle()
+        self.assertFalse((work / 'failed-equivalent-disposal.json').exists())
+
+    def test_repair_normalized_source_path_cannot_bypass_sidecar_guard(self):
+        self.run_crash('unlinked')
+        self.args['source'] = str(self.source) + '/.'
+        Path(str(self.source) + '-wal').write_bytes(b'wal')
+        with self.assertRaisesRegex(Refuse, 'repair source sidecar'):
+            self.settle()
+        self.assertFalse((self.root / 'first/failed-equivalent-disposal.json').exists())
+
+    def test_settled_failure_with_nonempty_tmp_still_blocks_admission(self):
+        self.run_crash('unlinked')
+        self.settle()
+        work = self.root / 'first'
+        (work / 'tmp' / 'unexpected').write_text('preserve')
+        with self.assertRaises(Refuse):
+            bounded.admit(self.root)
+        self.assertEqual((work / 'tmp' / 'unexpected').read_text(), 'preserve')
+
 
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='crash':

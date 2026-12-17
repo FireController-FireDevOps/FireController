@@ -31,9 +31,16 @@ class UnenrolledProducerTests(unittest.TestCase):
         self.assertEqual((self.root/'image.tar').read_bytes(), b'new image archive')
 
     def test_unenrolled_mode_rejects_manifest_and_consumer_combination(self):
-        for opts in ({'manifest_path': self.root/'invented.json'}, {'consumer': True}):
-            with self.assertRaises(Refuse):
-                operation.execute(self.root, self.lock, [sys.executable, '-c', 'pass'], producer_only=True, **opts)
+        manifest = self.root / "existing.json"
+        manifest.write_text("{}")
+        for opts, reason in (({"manifest_path": manifest}, "cannot issue terminal receipts"),
+                             ({"consumer": True}, "modes are exclusive")):
+            with self.subTest(opts=opts), patch.object(operation.subprocess, "Popen") as launch:
+                with self.assertRaisesRegex(Refuse, reason):
+                    operation.execute(self.root, self.lock, [sys.executable, "-c", "pass"],
+                                      producer_only=True, **opts)
+                launch.assert_not_called()
+        manifest.unlink()
         self.assertEqual(list(self.root.iterdir()), [self.lock])
 
     def test_required_handoff_rejects_missing_or_invalid_descriptor_metadata(self):
@@ -139,10 +146,12 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             "ready=Path('ready'); tmp=ready.with_suffix('.tmp'); "
             "tmp.write_text(json.dumps([s.st_dev,s.st_ino])); tmp.replace(ready); "
             "exec('for _ in range(1000):\\n if Path(\"finish\").exists(): break\\n time.sleep(.01)\\nelse: raise RuntimeError(\"import timed out\")')")
-        middle = ("import sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
+        middle = ("import os,sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
             "from artifact_operation import lease_subprocess_options; "
             "from pathlib import Path; "
-            "subprocess.run([sys.executable,'-c',"+repr(leaf)+"],check=True,**lease_subprocess_options(required=True,expected_mode='WRITE')); "
+            "worker=subprocess.Popen([sys.executable,'-c',"+repr(leaf)+"],**lease_subprocess_options(required=True,expected_mode='WRITE')); "
+            "os.close(int(os.environ['FC_ARTIFACT_LEASE_FD'])); Path('middle-closed').touch(); "
+            "worker.wait(timeout=12); "
             "Path('worker-finished').touch()")
         # The real wrapper gives its child a second session; record that fresh
         # group at the launch boundary so teardown owns both fixture groups.
@@ -161,10 +170,11 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             for _ in range(200):
-                if ready.exists() or wrapper.poll() is not None:
+                if (ready.exists() and (self.root/"middle-closed").exists()) or wrapper.poll() is not None:
                     break
                 time.sleep(.01)
             self.assertTrue(ready.exists())
+            self.assertTrue((self.root/"middle-closed").exists())
             self.assertEqual(json.loads(ready.read_text()), [self.lock.stat().st_dev,self.lock.stat().st_ino])
             wrapper.kill()
             wrapper.wait(timeout=3)

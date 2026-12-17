@@ -101,10 +101,13 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
         work = self.root / 'first'
         bounded.admit(self.root)
         terminal = work / 'terminal.json'
-        body = json.loads(terminal.read_bytes())
+        exact_terminal = terminal.read_bytes()
+        body = json.loads(exact_terminal)
         terminal.write_text(json.dumps(dict(body, altered=True)))
         with self.assertRaisesRegex(Refuse, 'retained rehearsal proof changed'):
             bounded.admit(self.root)
+        terminal.write_bytes(exact_terminal)
+        bounded.admit(self.root)
         (work / bounded.SUCCESS_INTENT).unlink()
         with self.assertRaisesRegex(Refuse, 'missing intent for successful disposition receipt'):
             self.bounded(operation='second')

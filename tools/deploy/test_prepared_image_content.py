@@ -140,6 +140,13 @@ class ContentTest(unittest.TestCase):
                     else:
                         self.assertEqual(self.verify(), self.report['image'])
 
+    def test_null_prior_labels_are_an_absent_optional_map(self):
+        def edit(manifest, config, store):
+            config['config']['Labels'] = None
+            manifest['config'].update(store(config))
+        self.replace_graph_metadata(True, edit)
+        self.assertEqual(self.verify(), self.report['image'])
+
     def test_exact_graph(self):self.assertEqual(self.verify(),self.report['image'])
     def test_same_report_missing_or_changed_layer_refuses(self):
         original=dict(self.blobs)
