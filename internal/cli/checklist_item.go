@@ -7,6 +7,10 @@ import (
 	"github.com/benhook1013/FireController/internal/client"
 )
 
+func checklistItemOption(flag string) bool {
+	return flag == "--key" || flag == "--done" || flag == "--expect-checklist-revision"
+}
+
 func parseChecklistItem(args []string) (*mutationInvocation, bool) {
 	call := &mutationInvocation{operation: "jobs checklist-item"}
 	values := make(map[string]string)
@@ -21,7 +25,7 @@ func parseChecklistItem(args []string) (*mutationInvocation, bool) {
 			continue
 		}
 		flag, value, assigned := strings.Cut(args[i], "=")
-		if flag != "--key" && flag != "--done" && flag != "--expect-checklist-revision" {
+		if !checklistItemOption(flag) {
 			return nil, false
 		}
 		if _, exists := values[flag]; exists {

@@ -437,9 +437,18 @@ func parseInvocation(args []string) (invocation, bool) {
 	remaining := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		argument := args[i]
-		if argument == "--" {
-			remaining = append(remaining, args[i:]...)
-			break
+		// Checklist item is the command with a literal end-of-options marker.
+		// Other subcommands may consume "--" as an ordinary option value.
+		if len(remaining) >= 2 && remaining[0] == "jobs" && remaining[1] == "checklist-item" {
+			if argument == "--" {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			if checklistItemOption(argument) && i+1 < len(args) {
+				remaining = append(remaining, argument, args[i+1])
+				i++
+				continue
+			}
 		}
 		flag, value, assigned := strings.Cut(argument, "=")
 		if flag != "--profile" && flag != "--profiles-file" {

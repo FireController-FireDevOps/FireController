@@ -15,3 +15,15 @@ func TestChecklistItemDelimiterPreservesProfileLikeIDs(t *testing.T) {
 		t.Fatal("unknown flag before -- was accepted")
 	}
 }
+
+func TestJobUpdateLiteralDoubleDashDoesNotHideProfile(t *testing.T) {
+	for _, brief := range [][]string{{"--brief", "--"}, {"--brief=--"}} {
+		args := append([]string{"jobs", "update", "job-one"}, brief...)
+		args = append(args, "--expect-revision", "1", "--key", "edit", "--profile", "builder", "--profiles-file=/fixture/profiles.json")
+		got, ok := parseInvocation(args)
+		if !ok || got.profile != "builder" || got.profilesFile != "/fixture/profiles.json" ||
+			got.mutation == nil || got.mutation.patch.Brief == nil || *got.mutation.patch.Brief != "--" {
+			t.Fatalf("literal -- did not survive option parsing: %v", args)
+		}
+	}
+}
