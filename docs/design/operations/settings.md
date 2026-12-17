@@ -7,17 +7,17 @@ Checked against `origin/develop` at `6d9ba6c80` (18 Dec 2026) and the live insta
 - **TESTED** An instance `off` or `hold` beats a project `on` for the same key. [TestAutoRestackSettingScopesValidationAndReplay](../../../internal/opvars/settings_test.go), [TestDispatchSettingsCatalogResetAndHistory](../../../internal/opvars/settings_test.go)
 - **TESTED** A dispatch hold stops new review work at selection, reservation and admission, while running work settles. [TestDispatchHoldBlocksSelectionReservationAndAdmission](../../../internal/reviewexec/attempts_test.go)
 - **TESTED** Typed settings never use up the 32 opaque variables of a scope. [TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity](../../../internal/opvars/snapshot_test.go)
-- **VIOLATION** All live operator settings live in one store. Today 7 live settings use the [settings registry](../../../internal/settingsmodel/model.go) and 12 more keep their own stores and tools, for example [project review policy](../../../internal/reviewexec/policy.go). The move is tracked in FireController job `job_65dde6dc`.
+- **VIOLATION** All live operator settings live in one store. Today 27 live settings use the [settings registry](../../../internal/settingsmodel/model.go) and 12 more keep their own stores and tools, for example [project review policy](../../../internal/reviewexec/policy.go). The move is tracked in FireController job `job_65dde6dc`.
 
 ## How many there are
 
 | Where it lives | Count | How to change it |
 | --- | --- | --- |
-| [Settings registry](#settings-registry) | 7 | Settings page, `fc settings`, MCP `setting_*`. Live. |
+| [Settings registry](#settings-registry) | 27 | Settings page, `fc settings`, MCP `setting_*`. Live. |
 | [Other live controls](#other-live-controls) | 12 | Each has its own page, CLI command and MCP tool. Live. |
 | [Startup and host](#startup-and-host) | 18 | `fcd` flags, private config files, `deploy.py` options, host units. Restart or redeploy. |
-| [Fixed in code](#fixed-in-code) | 33 | Not changeable. 8 are proposed for exposure, 1 for removal. |
-| **Total** | **70** | 10 marked NEW. |
+| [Fixed in code](#fixed-in-code) | 25 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27; F33 was removed. |
+| **Total** | **82** | 8 proposed rows split into 20 registry keys. 10 marked NEW. |
 
 "Proposal" is the verdict from 13 Dec (rank in brackets) unless the row is NEW. "Expose live" means a live setting, which per the invariant above belongs in the registry.
 
@@ -32,6 +32,26 @@ Checked against `origin/develop` at `6d9ba6c80` (18 Dec 2026) and the live insta
 | R5 | `settings.workers.launch_deadline_seconds` **NEW** | 600 | Keep live | Slow hosts need longer for a spawned worker to send its startup receipt. |
 | R6 | `settings.contact.feed` (project only) **NEW** | `off` | Keep live | Lets a project choose whether its contact is woken, only inboxed or not told about red watched branches and merges. |
 | R7 | `settings.wake.routine_interval_seconds.<worker>` | 900 | Keep live (20) | The routine wake interval is the main usage cost of an idle worker. |
+| R8 | `settings.review.summary_posts` (was F2) | `on` | Built 18 Dec | Hold summary posts during a comment flood or embargo; held summaries stay queued and post when released. |
+| R9 | `settings.review.base_repair` (was F4) | `on` | Built 18 Dec | Stop unexpected same-base GitHub writes without stopping reads; the PR stays held for its owner. |
+| R10 | `settings.review.poll_open_seconds` (was F1) | 60 | Built 18 Dec | Lower GitHub API load on a busy project. With webhooks it never polls more often than every 600 s. |
+| R11 | `settings.review.poll_ci_seconds` (was F1) | 300 | Built 18 Dec | Same for CI polls; floor 900 s with webhooks. |
+| R12 | `settings.review.plan_rescan_seconds` (was F1, instance) | 15 | Built 18 Dec | Planning passes dominate idle CPU; a quiet instance can plan less often. |
+| R13 | `settings.review.cli_prepare_seconds` (was F6) | 120 | Built 18 Dec | Large repos on slow links need longer CLI preparation. |
+| R14 | `settings.review.hosted_prepare_seconds` (was F6) | 300 | Built 18 Dec | Same for Hosted preparation. |
+| R15 | `settings.review.dispatch_seconds` (was F6) | 1200 | Built 18 Dec | A slow provider or large PR can need a longer dispatch phase. |
+| R16 | `settings.review.git_fetch_seconds` (was F6) | 60 | Built 18 Dec | A large repo's first fetch can take longer than a minute. |
+| R17 | `settings.review.cli_slots` (was F7, instance) | 4 | Built 18 Dec | A small host may need 2; four fit the 1536 MiB container. Gates starts live. |
+| R18 | `settings.retention.capture_days` (was F5, instance) | 30 | Built 18 Dec | A slow audit can need longer custody of review captures. |
+| R19 | `settings.retention.decision_days` (was F5, instance) | 7 | Built 18 Dec | Same for selection decisions; the newest 256 per lane are always kept. |
+| R20 | `settings.health.disk_warn_percent` (was F3, instance) | 15 | Built 18 Dec | Large disks need an earlier warning in percent terms. |
+| R21 | `settings.health.disk_critical_percent` (was F3, instance) | 5 | Built 18 Dec | Same for the critical level. |
+| R22 | `settings.health.memory_warn_percent` (was F3, instance) | 85 | Built 18 Dec | A host with tight memory needs an earlier warning. |
+| R23 | `settings.health.stuck_work_seconds` (was F3, instance) | 7200 | Built 18 Dec | Large queues need earlier stuck-work alerts. |
+| R24 | `settings.health.hosted_stuck_seconds` (was F3, instance) | 3600 | Built 18 Dec | Same for a running Hosted review. |
+| R25 | `settings.health.restore_proof_max_age_days` (was F3, instance) | 8 | Built 18 Dec | Restore freshness depends on the site's proof calendar. |
+| R26 | `settings.inbox.reminder_first_seconds` (was F8) | 3600 | Built 18 Dec | Overnight projects want slower reminders; the wake helper gets the cadence with each digest. |
+| R27 | `settings.inbox.reminder_second_seconds` (was F8) | 14400 | Built 18 Dec | Same for later reminders. |
 
 ## Other live controls
 
@@ -79,14 +99,6 @@ These are live but each has its own store. All are candidates for the registry m
 
 | # | Setting | Today | Proposal | Why |
 | --- | --- | --- | --- | --- |
-| F1 | Plan, observe and CI watch cadence | Plan 15 s, open/closed/merged 1 m/1 h/30 d | Expose live (8) | Lower GitHub API or SQLite load. |
-| F2 | Automatic review summary posts | Scan 500 ms, 15 s budget | Expose live hold (12) | Hold posts during a comment flood or embargo. |
-| F3 | Health thresholds | Disk 15%/5%, memory 85%, stuck 2 h, Hosted 1 h, proof age 8 d | Expose live (13) | Large sites need earlier alerts. |
-| F4 | Same-base PR repair | Once per pair per 15 m | Expose live hold (27) | Stop unexpected GitHub writes without stopping reads. |
-| F5 | Capture and decision-history retention | Captures 30 d, decisions 7 d or 256 | Expose startup (28) | A slow audit can need longer custody. |
-| F6 | Preparation, dispatch and Git budgets | Prep 2 m/5 m, dispatch 20 m, fetch 60 s | Expose startup (29) | Large repos on slow links need longer. |
-| F7 | Global CLI slot cap | 4 | Expose startup (30) | A small host may need 2. |
-| F8 | Inbox and owner reminder cadence | Daily max 3; 1 h then 4 h | Expose live (21) | Overnight projects want slower reminders. |
 | F9 | Restack cadence and quiet period | 3 m pass, 15 m retry, 1 h conflict | Leave | R1 covers urgent stops. |
 | F10 | Startup GitHub review repairs | Once per start | Leave | A per-restart toggle invites drift. |
 | F11 | Hosted first allowance query | 3 m window, 62 s minimum | Leave | Attribution needs a consistent window; R2 handles quota trouble. |
@@ -111,4 +123,4 @@ These are live but each has its own store. All are candidates for the registry m
 | F30 | Actions log reads **NEW** | Last 2 MiB first, 32 KiB pages, one read at a time | Leave | Keeps answers under the MCP reply budget. |
 | F31 | CLI rolling-window recheck **NEW** | Uses the provider's proven deadline | Leave | Provider-owned timing, not a site choice. |
 | F32 | GitHub auto-merge | GitHub owns it | Leave | Repo owners manage it in GitHub. |
-| F33 | `firemud-dot` wake skip sample | [tools/wake/README.md](../../../tools/wake/README.md) | Remove | Ben-specific example in a generic product. |
+| F33 | `firemud-dot` wake skip sample | wake README | Removed 18 Dec | Ben-specific example in a generic product; now a neutral profile name. |
