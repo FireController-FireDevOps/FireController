@@ -18,6 +18,10 @@ import { newSessionID, sessionExpiry, sessionIdentity, sessionProjectIdentity, s
 import { decodeBackupStatus, type BackupStatus } from './backup-status-model';
 
 const maxBytes = 1 << 20;
+// Route details can carry a 1 MiB retained finding, up to 6x larger under
+// encoding/json escaping, plus the envelope and a retained path without its
+// own byte limit. Match the finite core.WriteJSON ceiling for this route only.
+const reviewRouteResponseMaxBytes = 16 << 20;
 const maxItems = 100;
 // Up to eight retained labels at 4096 UTF-8 bytes each, including worst-case
 // JSON escaping, plus bounded project IDs, handles and cookie metadata.
@@ -1162,7 +1166,7 @@ export class Api {
   async reviewRoute(selected: string, signal?: AbortSignal): Promise<ReviewRoutedFindingDetail> {
     if (!/^review_route_[a-f0-9]{32}$/u.test(selected))
       throw new ApiError('invalid_request', 'Select a routed finding.');
-    const value = await this.finiteGet(this.projectRoute(`reviews/routes/${encodeURIComponent(selected)}`), signal);
+    const value = await this.finiteGet(this.projectRoute(`reviews/routes/${encodeURIComponent(selected)}`), signal, undefined, reviewRouteResponseMaxBytes);
     if (!validRoutedFindingDetail(value, this.projectId, selected))
       throw new ApiError('invalid_response', 'The service returned invalid routed finding details.');
     return value as ReviewRoutedFindingDetail;
