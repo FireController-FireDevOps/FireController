@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 import os
 import prepare_rehearsal
+from rehearsal_storage_test_fixture import supply_scoped_policy
 import prepare_successor
 import contextlib
 import hashlib
@@ -302,6 +303,7 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         with self.assertRaises(Refuse):
             prepare_rehearsal.render({}, policy, self.base)
         config = {k:str(self.args[k]) for k in prepare_rehearsal.INPUTS}
+        supply_scoped_policy(self.base, policy, config['runner_sha256'])
         script = prepare_rehearsal.render(dict(config, mode='bounded'), policy, self.base)
         compile(script, 'rehearse.py', 'exec')
         self.assertIn('"supervised": true', script)

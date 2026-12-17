@@ -1,3 +1,4 @@
+import { retainedTimestampForParse } from './retained-timestamp';
 import type { ReviewRoutedFindingsOptions, ReviewRoutedFindingsPage, ReviewRoutedFindingDetail } from './review-routed-findings';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { AdoptionObligationPage, AdoptionObligationDetail } from './review-obligations';
@@ -1179,7 +1180,7 @@ export class Api {
           pullNumber(item.pull_number) &&
           nonnegative(item.finding) &&
           typeof item.actor === 'string' &&
-          (item.decided_at === '' || assessmentTime(item.decided_at)) &&
+          (item.decided_at === '' || (typeof item.decided_at === 'string' && assessmentTime(retainedTimestampForParse(item.decided_at)))) &&
           (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
           (options.pullNumber === undefined || item.pull_number === options.pullNumber || item.target_pull_number === options.pullNumber),
       )

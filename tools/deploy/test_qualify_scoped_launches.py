@@ -1,0 +1,83 @@
+"""Local unit checks only; no sudo, chroot or actual mount."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import os
+
+import qualify_scoped_launches as fixture
+
+
+class ScopeMatrixTests(unittest.TestCase):
+    def test_each_pressure_case_is_followed_by_a_fresh_positive(self):
+        with patch.object(fixture, "launch") as launch:
+            fixture.run_matrix("root", "protected", "wrapper", "runner")
+        self.assertEqual(len(launch.call_args_list), 12)
+        for i, (supervised, kind) in enumerate(((False, "wal"), (False, "temp"),
+                                                (True, "wal"), (True, "temp"))):
+            group = launch.call_args_list[i*3:i*3+3]
+            self.assertEqual([(c.kwargs["pressure"], c.kwargs["fresh"]) for c in group],
+                             [(False, False), (True, False), (False, True)])
+            self.assertTrue(all(c.kwargs["supervised"] == supervised and c.kwargs["kind"] == kind
+                                for c in group))
+
+    def test_reclaim_refuses_residual_mount_before_any_delete(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            work = root / "unit-wal-ok"
+            work.mkdir()
+            device = root.stat().st_dev
+            valid = SimpleNamespace(target=root, device=(os.major(device), os.minor(device)),
+                                    filesystem="ext4")
+            nested = SimpleNamespace(target=work / "proc", device=(0, 0), filesystem="proc")
+            with (patch.object(fixture, "parse_mounts", return_value=[valid, nested]),
+                  patch.object(fixture.subprocess, "run") as elevate,
+                  patch.object(fixture.shutil, "rmtree") as recursive):
+                with self.assertRaisesRegex(RuntimeError, "residual fixture child mount"):
+                    fixture.reclaim_case(root, work, supervised=True)
+                elevate.assert_not_called()
+                recursive.assert_not_called()
+
+    def test_only_empty_known_systemd_scaffolding_uses_elevation(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            work = root / "unit-wal-ok"
+            (work / "root").mkdir(parents=True)
+            (work / "leftover").write_bytes(b"ordinary workspace fixture")
+            scaffold = work / "root"
+            original_lstat = Path.lstat
+            device = root.stat().st_dev
+            expected = ["/usr/bin/sudo", "-n", "--", "/usr/bin/rmdir", "--", str(scaffold)]
+            valid = SimpleNamespace(target=root, device=(os.major(device), os.minor(device)),
+                                    filesystem="ext4")
+            def lstat(path):
+                result = original_lstat(path)
+                if path == scaffold:
+                    return SimpleNamespace(st_mode=result.st_mode, st_uid=0, st_dev=result.st_dev)
+                return result
+            def fake_elevation(command, *, check):
+                self.assertEqual(command, expected)
+                self.assertTrue(check)
+                scaffold.rmdir()
+            with (patch.object(Path, "lstat", lstat),
+                  patch.object(fixture, "parse_mounts", return_value=[valid]),
+                  patch.object(fixture.subprocess, "run", side_effect=fake_elevation) as elevate):
+                fixture.reclaim_case(root, work, supervised=True)
+                elevate.assert_called_once()
+            self.assertFalse(work.exists())
+
+    def test_symlink_cannot_request_elevation(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            work = root / "unit-wal-ok"
+            work.mkdir()
+            (work / "root").symlink_to(root, target_is_directory=True)
+            device = root.stat().st_dev
+            valid = SimpleNamespace(target=root, device=(os.major(device), os.minor(device)),
+                                    filesystem="ext4")
+            with (patch.object(fixture, "parse_mounts", return_value=[valid]),
+                  patch.object(fixture.subprocess, "run") as elevate):
+                with self.assertRaisesRegex(RuntimeError, "unexpected systemd root scaffolding"):
+                    fixture.reclaim_case(root, work, supervised=True)
+                elevate.assert_not_called()

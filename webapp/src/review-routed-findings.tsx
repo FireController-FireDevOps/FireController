@@ -80,6 +80,10 @@ export type ReviewRoutedFindingDetail = {
   };
 };
 
+function isTerminalReadFailure(error: unknown) {
+  return error instanceof ApiError && terminalBrowserSession(error);
+}
+
 function ReadFailure({
   error,
   retry,
@@ -91,7 +95,7 @@ function ReadFailure({
   busy: boolean;
   detail?: boolean;
 }) {
-  const terminal = error instanceof ApiError && terminalBrowserSession(error);
+  const terminal = isTerminalReadFailure(error);
   return (
     <div className="review-routed-error" role="alert">
       <p>
@@ -369,13 +373,18 @@ function RoutedFindingsList({ number }: { number?: number }) {
         )}
       </div>
       {query.error ? (
-        <ReadFailure
-          error={query.error}
-          retry={() => {
-            void query.refetch();
-          }}
-          busy={query.isFetching}
-        />
+        <>
+          <ReadFailure
+            error={query.error}
+            retry={() => {
+              void query.refetch();
+            }}
+            busy={query.isFetching}
+          />
+          {paging.number > 1 && !isTerminalReadFailure(query.error) && (
+            <Pager paging={paging} label="routed findings" busy={query.isFetching} />
+          )}
+        </>
       ) : !page ? (
         <p className="review-routed-checking" role="status">
           Checking routed findings…

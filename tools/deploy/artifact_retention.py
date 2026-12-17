@@ -117,7 +117,7 @@ def validate_lease(lease):
         raise Refuse("lease must be a private operator-owned regular file")
 
 
-def open_lease(path):
+def open_lease(path, *, readonly=False):
     # Inspect first so a FIFO cannot block open; NONBLOCK also covers replacement
     # between lstat and open. Ancestors must resolve to this exact canonical path.
     path = Path(path)
@@ -126,8 +126,8 @@ def open_lease(path):
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid() or before.st_mode & 0o022:
         raise Refuse("unsafe existing lease")
-    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
-    lease = os.fdopen(fd, "r+")
+    fd = os.open(path, (os.O_RDONLY if readonly else os.O_RDWR) | os.O_NOFOLLOW | os.O_NONBLOCK)
+    lease = os.fdopen(fd, "r" if readonly else "r+")
     try:
         validate_lease(lease)
         opened = os.fstat(fd)
