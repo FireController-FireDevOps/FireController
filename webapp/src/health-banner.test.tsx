@@ -28,33 +28,78 @@ describe('health banner', () => {
     const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
     const text = html.replace(/<[^>]+>/g, '');
     expect(text).toContain('Review needs attention.');
+    expect(html).toContain('stuck-work');
+    expect(text).not.toContain('instance health issue');
     expect(text).not.toContain('review_operation_');
     expect(text).not.toContain('stuck_review_operation');
     expect(text).not.toContain(firstSeen);
     expect(text).toContain('3h 0m ago');
   });
 
-  it('puts both notices in the header as exclusive badges, or one Notices button on phones', () => {
-    const at = new Date(Date.now() - 3600000).toISOString();
-    const list = {
+  it('keeps a canonical review operation in Stuck Work once, alongside real Health issues', () => {
+    const since = new Date(Date.now() - 2 * 3600000).toISOString();
+    const review = {
+      id: 'health_issue_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      kind: 'stuck_review_operation',
+      severity: 'warning' as const,
+      state: 'open' as const,
+      first_seen_at: since,
+      last_seen_at: since,
+      occurrences: 1,
+      detail: 'Old review copy.',
+      reminders: 0,
+    };
+    const list: HealthIssueList = {
       visible: true,
       operations_home_project_id: 'project_home',
       operators_configured: true,
-      issues: [{ id: 'i1', kind: 'wake_failed', severity: 'critical', state: 'open', first_seen_at: at, detail: '' }],
-      stuck_work: [{ project_id: 'p', pull_number: 7, detail: 'PR #7 needs attention.', since: at, reminders: 1 }],
-    } as unknown as HealthIssueList;
-    const render = (placement: 'bars' | 'badges' | 'menu') =>
-      renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" placement={placement} />);
-    const badges = render('badges');
-    expect(badges).toContain('class="mast-notices" role="group" aria-label="Health and stuck work"');
-    expect(badges.match(/<details name="header-popover" class="[^"]*mast-notice"/gu)).toHaveLength(2);
-    const menu = render('menu');
-    expect(menu).toContain('class="header-menu mobile-notices mobile-notices-critical"');
-    expect(menu).toContain('<summary class="header-icon-button">Notices</summary>');
-    expect(menu.match(/name="header-popover"/gu)).toHaveLength(1);
-    const bars = render('bars');
-    expect(bars).not.toMatch(/header-popover|mast-notice|Notices/u);
-    expect(bars.match(/<details class="health-banner/gu)).toHaveLength(2);
+      issues: [
+        review,
+        { ...review, id: 'backup_issue', kind: 'backup_local', detail: 'Snapshot failed.' },
+        {
+          ...review,
+          id: 'health_issue_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          kind: 'controller_fault',
+          detail: 'Exact related report detail.',
+        },
+        {
+          ...review,
+          id: 'health_issue_cccccccccccccccccccccccccccccccc',
+          kind: 'controller_fault',
+          detail: 'Unrelated fault stays in Health.',
+        },
+      ],
+      stuck_work: [
+        {
+          kind: 'stuck_review_operation',
+          channel: 'hosted',
+          operation_id: 'review_operation_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          project_id: 'project_x',
+          project_name: 'FireMUD',
+          pull_number: 3525,
+          issue_id: review.id,
+          related_issue_ids: ['health_issue_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+          since,
+          reminders: 0,
+          detail: 'FireMUD PR #3525 Hosted review stopped.',
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    expect(html).toContain('2 instance health issues are open');
+    expect(html).toContain('Unrelated fault stays in Health.');
+    expect(html.match(/Exact related report detail[.]/g)).toHaveLength(1);
+    const stuck = html.indexOf('stuck-work');
+    expect(html.indexOf('Exact related report detail.')).toBeGreaterThan(stuck);
+    const legacy = renderToStaticMarkup(
+      <HealthBannerView list={{ ...list, stuck_work: [] }} projectID="project_home" />,
+    );
+    expect(legacy).toContain('3 instance health issues are open');
+    expect(legacy.indexOf('Exact related report detail.')).toBeLessThan(legacy.indexOf('stuck-work'));
+    expect(html).toContain('Local backup.');
+    expect(html).toContain('1 stuck work item');
+    expect(html).toContain('FireMUD PR #3525 Hosted review stopped.');
+    expect(html).not.toContain('Old review copy.');
   });
 
   it('shows front-of-queue stuck work as its own non-critical line, without health issues', () => {

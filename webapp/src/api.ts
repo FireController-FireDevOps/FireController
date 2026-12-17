@@ -847,7 +847,11 @@ export interface StuckWork {
   project_name: string;
   pull_number?: number;
   job_id?: string;
-  kind?: 'job_quiet' | 'worker_startup_missing';
+  kind?: 'job_quiet' | 'worker_startup_missing' | 'stuck_review_operation';
+  channel?: 'cli' | 'hosted';
+  operation_id?: string;
+  issue_id?: string;
+  related_issue_ids?: string[];
   detail: string;
   since: string;
   reminders: number;
@@ -895,6 +899,14 @@ function validHealthIssueList(value: unknown): value is HealthIssueList {
               (typeof work.job_id === 'string' &&
                 work.pull_number === undefined &&
                 (work.kind === 'job_quiet' || work.kind === 'worker_startup_missing'))) &&
+            (work.kind !== 'stuck_review_operation' ||
+              (typeof work.pull_number === 'number' &&
+                (work.channel === 'cli' || work.channel === 'hosted') &&
+                typeof work.operation_id === 'string' &&
+                /^review_operation_[a-f0-9]{32}$/u.test(work.operation_id) &&
+                healthIssueID(work.issue_id) &&
+                (work.related_issue_ids === undefined ||
+                  (Array.isArray(work.related_issue_ids) && work.related_issue_ids.every(healthIssueID))))) &&
             typeof work.detail === 'string' &&
             typeof work.since === 'string' &&
             typeof work.reminders === 'number' &&

@@ -40,6 +40,7 @@ function render(
   history?: HealthIssue[],
   exact?: HealthIssueDetail,
   staleBanner = false,
+  stuckWork?: HealthIssueList['stuck_work'],
 ) {
   const client = new QueryClient();
   const session = {
@@ -55,6 +56,7 @@ function render(
     operations_home_project_id: 'project_home',
     operators_configured: true,
     issues: [...issues],
+    stuck_work: stuckWork,
   };
   client.setQueryData([...key, 'banner'], { ...list, issues: issues.filter((issue) => issue.state === 'open') });
   client.setQueryData([...key, 'recent'], { ...list, issues: history ?? list.issues });
@@ -98,6 +100,40 @@ describe('Health page', () => {
     expect(html.includes('Resolve issue')).toBe(showOpen);
     expect(html).not.toContain('branch_ci_failed');
     expect(html).not.toContain('backup_offsite');
+  });
+
+  it('keeps an exact related report accessible without a duplicate Health list card', () => {
+    const related = { ...open, kind: 'controller_fault', detail: 'Preserved exact fault report.' };
+    const unrelated = { ...related, id: resolved.id, detail: 'Independent fault report.' };
+    const stuckWork: HealthIssueList['stuck_work'] = [
+      {
+        kind: 'stuck_review_operation',
+        issue_id: 'health_issue_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        operation_id: 'review_operation_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        related_issue_ids: [related.id],
+        channel: 'hosted',
+        project_id: 'project_one',
+        project_name: 'FireMUD',
+        pull_number: 3525,
+        detail: 'Review needs attention.',
+        since: open.first_seen_at,
+        reminders: 0,
+      },
+    ];
+    const html = render(
+      '?status=all',
+      true,
+      [related, unrelated],
+      'project_home',
+      undefined,
+      undefined,
+      false,
+      stuckWork,
+    );
+    expect(html).not.toContain(related.detail);
+    expect(html).toContain(unrelated.detail);
+    const detail = render(`/${related.id}`, true, [related], 'project_home', undefined, related, false, stuckWork);
+    expect(detail).toContain(related.detail);
   });
 
   it('shows the mockup facts and handoff without exposing a resolve control to readers', () => {

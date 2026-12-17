@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { useQuery } from '@tanstack/react-query';
 import type { Session } from './workspace';
 import type { HealthIssue, HealthIssueList, HealthTriage, StuckWork } from './api';
+import { projectHome } from './project-address';
 import { RelativeTime } from './relative-time';
 
 const healthLabels: Record<string, string> = {
@@ -24,6 +25,33 @@ export function healthIssueLabel(issue: Pick<HealthIssue, 'kind' | 'subject'>): 
   const label = healthLabels[issue.kind] ?? 'Instance issue';
   return issue.kind === 'backup_offsite' && issue.subject ? `${label} (${issue.subject})` : label;
 }
+
+export function isInstanceHealthIssue(issue: HealthIssue): boolean {
+  return issue.kind !== 'stuck_review_operation';
+}
+
+export function relatedReviewFaultIDs(stuck: StuckWork[] | undefined): Set<string> {
+  return new Set(
+    (stuck ?? []).flatMap((work) => (work.kind === 'stuck_review_operation' ? (work.related_issue_ids ?? []) : [])),
+  );
+}
+
+export function isIndependentHealthIssue(issue: HealthIssue, related: Set<string>): boolean {
+  return (
+    isInstanceHealthIssue(issue) &&
+    !(issue.state === 'open' && issue.kind === 'controller_fault' && related.has(issue.id))
+  );
+}
+
+type StuckWorkDisplay =
+  | StuckWork
+  | {
+      kind: 'legacy_review_attention';
+      issue_id: string;
+      detail: string;
+      since: string;
+      reminders: number;
+    };
 
 export function healthVisible(list: HealthIssueList | undefined, projectID: string): boolean {
   return list?.visible === true && list.operations_home_project_id === projectID;
@@ -96,14 +124,39 @@ export function HealthBannerView({
   placement?: NoticePlacement;
 }) {
   if (!list || !list.visible || list.operations_home_project_id !== projectID) return null;
-  const open = list.issues.filter((issue) => issue.state === 'open');
-  const stuck = list.stuck_work ?? [];
+  const existing = list.stuck_work ?? [];
+  const represented = new Set(existing.map((work) => work.issue_id));
+  const related = relatedReviewFaultIDs(existing);
+  const open = list.issues.filter((issue) => issue.state === 'open' && isIndependentHealthIssue(issue, related));
+  const faults = new Map(
+    list.issues
+      .filter((issue) => issue.state === 'open' && issue.kind === 'controller_fault')
+      .map((issue) => [issue.id, issue]),
+  );
+  // Older servers still return stalled reviews as Health issues. Keep them
+  // visible in Stuck Work until the server emits the exact typed operation.
+  const stuck: StuckWorkDisplay[] = [
+    ...existing,
+    ...list.issues.flatMap((issue): StuckWorkDisplay[] =>
+      issue.state === 'open' && !isInstanceHealthIssue(issue) && !represented.has(issue.id)
+        ? [
+            {
+              kind: 'legacy_review_attention',
+              issue_id: issue.id,
+              detail: issue.detail,
+              since: issue.first_seen_at,
+              reminders: issue.reminders,
+            },
+          ]
+        : [],
+    ),
+  ];
   if (open.length === 0 && stuck.length === 0) return null;
   const badge = placement === 'badges';
   const notices = (
     <>
       {open.length > 0 && <HealthIssues list={list} open={open} session={session} badge={badge} />}
-      {stuck.length > 0 && <StuckWorkLine stuck={stuck} badge={badge} />}
+      {stuck.length > 0 && <StuckWorkLine stuck={stuck} faults={faults} session={session} badge={badge} />}
     </>
   );
   if (badge)
@@ -145,10 +198,22 @@ function NoticeDetails({ badge, className, children }: { badge: boolean; classNa
   );
 }
 
-function StuckWorkLine({ stuck, badge }: { stuck: StuckWork[]; badge: boolean }) {
-  const hasJobs = stuck.some((work) => work.job_id);
+function StuckWorkLine({
+  stuck,
+  faults,
+  session,
+  badge,
+}: {
+  stuck: StuckWorkDisplay[];
+  faults: Map<string, HealthIssue>;
+  session?: Session;
+  badge: boolean;
+}) {
+  const hasItems = stuck.some(
+    (work) => work.kind === 'legacy_review_attention' || work.kind === 'stuck_review_operation' || work.job_id,
+  );
   const count = stuck.length;
-  const label = hasJobs
+  const label = hasItems
     ? `${count} stuck work ${count === 1 ? 'item' : 'items'}`
     : count === 1
       ? '1 PR has stuck work'
@@ -157,23 +222,49 @@ function StuckWorkLine({ stuck, badge }: { stuck: StuckWork[]; badge: boolean })
     <NoticeDetails badge={badge} className="health-banner stuck-work">
       <summary>{label}</summary>
       <ul>
-        {stuck.map((work) => (
-          <li key={`${work.project_id}/${work.kind ?? 'pr'}/${work.job_id ?? work.pull_number}`}>
-            {work.detail}{' '}
-            <span className="health-banner-meta">
-              {work.job_id ? 'Flagged' : 'Blocked since'} <RelativeTime value={work.since} />
-              {work.unowned
-                ? work.job_id
-                  ? '; no recipient available.'
-                  : '; no review owner to remind.'
-                : work.reminders > 0
+        {stuck.map((work) =>
+          work.kind === 'legacy_review_attention' || work.kind === 'stuck_review_operation' ? (
+            <li key={work.issue_id}>
+              <strong>Review needs attention.</strong> {work.detail}{' '}
+              <span className="health-banner-meta">
+                First seen <RelativeTime value={work.since} />.
+              </span>
+              {work.kind === 'stuck_review_operation' &&
+                work.related_issue_ids?.map((id) => {
+                  const fault = faults.get(id);
+                  if (!fault) return null;
+                  const title = healthIssueLabel(fault);
+                  return (
+                    <p key={id}>
+                      {session ? (
+                        <a href={`${projectHome(session.project)}/health/${encodeURIComponent(id)}`}>{title}</a>
+                      ) : (
+                        title
+                      )}
+                      {': '}
+                      {fault.detail}
+                    </p>
+                  );
+                })}
+            </li>
+          ) : (
+            <li key={`${work.project_id}/${work.kind ?? 'pr'}/${work.job_id ?? work.pull_number}`}>
+              {work.detail}{' '}
+              <span className="health-banner-meta">
+                {work.job_id ? 'Flagged' : 'Blocked since'} <RelativeTime value={work.since} />
+                {work.unowned
                   ? work.job_id
-                    ? `; ${work.reminders >= 3 ? '3+' : work.reminders} ${work.reminders === 1 ? 'reminder' : 'reminders'} sent.`
-                    : `; owner reminded ${work.reminders}+ times.`
-                  : ''}
-            </span>
-          </li>
-        ))}
+                    ? '; no recipient available.'
+                    : '; no review owner to remind.'
+                  : work.reminders > 0
+                    ? work.job_id
+                      ? `; ${work.reminders >= 3 ? '3+' : work.reminders} ${work.reminders === 1 ? 'reminder' : 'reminders'} sent.`
+                      : `; owner reminded ${work.reminders}+ times.`
+                    : ''}
+              </span>
+            </li>
+          ),
+        )}
       </ul>
     </NoticeDetails>
   );

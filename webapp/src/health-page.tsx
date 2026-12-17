@@ -10,6 +10,9 @@ import {
   healthIssueLabel,
   healthQueryKey,
   healthVisible,
+  isIndependentHealthIssue,
+  isInstanceHealthIssue,
+  relatedReviewFaultIDs,
   useHealthBannerIssues,
   useHealthIssue,
 } from './health-banner';
@@ -119,7 +122,7 @@ function Resolve({ issue }: { issue: HealthIssue }) {
         disabled={action.busy || action.done || (!action.locked && (!trimmedNote || invalidNote))}
         onClick={() => void action.run(trimmedNote)}
       >
-        {action.busy ? 'Resolvingâ€¦' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
+        {action.busy ? 'Resolvingâ€Ã‚¦' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
       </button>
       {invalidNote && <p role="alert">Use one line of up to 300 bytes.</p>}
       <ActionNotice error={action.error} done={action.done} />
@@ -241,7 +244,7 @@ function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session
   });
 }
 
-function HealthList({ open }: { open: HealthIssue[] }) {
+function HealthList({ open, related }: { open: HealthIssue[]; related: Set<string> }) {
   const { home, session } = useWorkspace();
   const [search, setSearch] = useSearchParams();
   const selected = search.get('status');
@@ -255,7 +258,9 @@ function HealthList({ open }: { open: HealthIssue[] }) {
     if (status === 'open' && !current) continue;
     byID.set(issue.id, mergeIssueSnapshots(issue, current));
   }
-  const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
+  const issues = Array.from(byID.values()).filter(
+    (issue) => isIndependentHealthIssue(issue, related) && (status === 'all' || issue.state === status),
+  );
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
   return (
     <>
@@ -313,7 +318,10 @@ function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
   const matching = healthVisible(history, session.project.id)
     ? history?.issues.find((issue) => issue.id === id)
     : undefined;
-  const issue = query.data ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), matching) : undefined;
+  const issue =
+    query.data && isInstanceHealthIssue(query.data)
+      ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), matching)
+      : undefined;
   const stale = Boolean(issue) && isTemporaryHealthReadError(query.error);
   return (
     <section className="panel">
@@ -358,7 +366,10 @@ export function HealthPage() {
               open={visibility.data?.issues.find((issue) => issue.id === issueId)}
             />
           ) : (
-            <HealthList open={visibility.data?.issues ?? []} />
+            <HealthList
+              open={visibility.data?.issues ?? []}
+              related={relatedReviewFaultIDs(visibility.data?.stuck_work)}
+            />
           )
         ) : (
           <p className="empty">Health issues are unavailable in this project.</p>
