@@ -18,7 +18,7 @@ class RenderTest(unittest.TestCase):
         original=raw.decode().split("if __name__=='__main__':",1)[0]
         self.assertEqual(result.split("if __name__=='__main__':",1)[0],original.replace(OLD_ROOT,fresh))
         self.assertNotIn(OLD_ROOT,result)
-        self.assertIn('run(globals(),sys.argv[1])',result)
+        self.assertIn('run(globals(),sys.argv[1],manifest_bytes)',result)
         load = result.index("exec(compile(verified_sources[filename]")
         self.assertLess(result.index("review=json.loads"), load)
         self.assertLess(result.index("execution manifest is incomplete"), load)
@@ -46,7 +46,7 @@ class RenderTest(unittest.TestCase):
             files = {
                 'coordinator_split_adapter.py': (
                     b'from artifact_retention import marker\n'
-                    b'def run(context, mode): context["received"] = (marker, mode)\n'),
+                    b'def run(context, mode, manifest_bytes): context["received"] = (marker, mode)\n'),
                 'prepared_release.py': b'',
                 'prepared_image_content.py': b'',
                 'release/tools/deploy/artifact_retention.py': b'marker = "verified source"\n',

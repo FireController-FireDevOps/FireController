@@ -58,7 +58,10 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def set_runner(self, code):
-        self.runner.write_text('#!' + sys.executable + '\n' + code)
+        interpreter = self.base / "fixture-python"
+        if not interpreter.is_symlink():
+            interpreter.symlink_to(Path(sys.executable).resolve())
+        self.runner.write_text("#!" + str(interpreter) + "\n" + code)
         self.runner.chmod(0o700)
         if hasattr(self, 'args'):
             self.args['runner_sha256'] = self.hash(self.runner)
@@ -84,6 +87,16 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         self.run_operation(operation='second', discard_passed_output=True)
         self.assertFalse((self.root/'second/data/firecontroller.sqlite').exists())
         self.assertEqual(json.loads((self.root/'second/disposal.json').read_text())['logical_tables_sha256'], proof['logical_tables_sha256'])
+
+    def test_runner_shebang_uses_private_space_free_interpreter(self):
+        target = self.base / "python with spaces"
+        target.symlink_to(Path(sys.executable).resolve())
+        interpreter = self.base / "fixture-python"
+        interpreter.unlink()
+        with patch.object(sys, "executable", str(target)):
+            self.set_runner(self.code)
+        self.assertEqual(self.runner.read_text().splitlines()[0], "#!" + str(interpreter))
+        self.assertEqual(self.run_operation()["state"], "passed")
 
     def test_disposable_failure_preserves_diagnostic_database(self):
         self.set_runner(self.code + '\nraise SystemExit(1)\n')

@@ -17,6 +17,11 @@ class SuccessorPathTests(unittest.TestCase):
         self.assertTrue(prepare_successor.references_root("p='//srv/old slot/item'", "/srv/old slot"))
         self.assertTrue(prepare_successor.references_root("p='/srv/old slot/item'", "//srv/old slot"))
         self.assertFalse(prepare_successor.references_root("p='//srv/old slot-next'", "/srv/old slot"))
+        executable = "subprocess.run('/srv/old slot-next/tool', check=True)"
+        self.assertFalse(prepare_successor.references_root(executable, '/srv/old'))
+        self.assertTrue(prepare_successor.references_root(executable, '/srv/old slot-next'))
+        shell = "subprocess.run('/srv/old/tool --arg', shell=True)"
+        self.assertTrue(prepare_successor.references_root(shell, '/srv/old'))
 
     def check_paths(self, base):
         package = base/'package'

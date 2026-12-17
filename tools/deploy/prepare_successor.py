@@ -27,7 +27,12 @@ def references_root(text, root):
         if name in {'system', 'popen', 'run', 'Popen', 'call', 'check_call', 'check_output'}:
             arguments = node.args[:1] + [kw.value for kw in node.keywords if kw.arg in {'args', 'command', 'cmd'}]
             for arg in arguments:
-                if isinstance(arg, ast.Constant):
+                shell = next((kw.value for kw in node.keywords if kw.arg == "shell"), None)
+                shell_text = (name in {"system", "popen"} or shell is not None
+                              and not (isinstance(shell, ast.Constant) and shell.value is False)
+                              or any(kw.arg is None for kw in node.keywords)
+                              or len(node.args) >= 9)
+                if isinstance(arg, ast.Constant) and shell_text:
                     command_literals.add(arg)
                 # Shell scripts supplied to an absolute executable in argv.
                 if (isinstance(arg, (ast.Tuple, ast.List)) and arg.elts

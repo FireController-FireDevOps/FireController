@@ -227,7 +227,11 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				}
 				defer conn.Close()
 				waitSupervisor(t, "execution read entered pool", func() bool { return f.store.DB().Stats().WaitCount >= 1 })
-				if outcome == "recovered" || outcome == "revoked" || outcome == "cancelled" {
+				if outcome == "cancelled" {
+					// Observe the second pool acquisition without assuming when its
+					// goroutine or the durable writer will be scheduled under -race.
+					waitSupervisor(t, "execution read retried", func() bool { return f.store.DB().Stats().WaitCount >= 2 })
+				} else if outcome == "recovered" || outcome == "revoked" {
 					select {
 					case err := <-done:
 						t.Fatal("transient local read became terminal instead of retrying", err)
@@ -244,14 +248,18 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if outcome == "cancelled" {
-						cancel()
-					} else if err := conn.Close(); err != nil {
+					if err := conn.Close(); err != nil {
 						t.Fatal(err)
 					}
 				}
+				var waitsAtCancel int64
+				if outcome == "cancelled" {
+					waitsAtCancel = f.store.DB().Stats().WaitCount
+					cancel()
+				}
+				// Completion includes an independent, bounded journal write.
 				completionBudget := 4 * time.Second
-				if outcome == "cancelled" || outcome == "deadline" {
+				if outcome == "deadline" {
 					completionBudget = time.Second
 				}
 				select {
@@ -260,7 +268,10 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 						t.Fatal("supervisor failed to retain local-read outcome", err)
 					}
 				case <-time.After(completionBudget):
-					t.Fatal("local-read retry exceeded aggregate or caller bound")
+					t.Fatal("supervisor did not record the local-read outcome within the test budget")
+				}
+				if outcome == "cancelled" && f.store.DB().Stats().WaitCount != waitsAtCancel {
+					t.Fatal("caller cancellation allowed another local read")
 				}
 				conn.Close()
 				var state, reason string

@@ -120,6 +120,11 @@ def prepare(root, release_lease, identity, verify, build):
                    'manifest_sha256': manifest_hash(root)}
         validate_custody(fd, release_lease)
         durable_new(root / 'prepared-image.json', receipt, completion=True)
+        # Publication of this witness is ordered after the receipt directory sync.
+        validate_custody(fd, release_lease)
+        durable_new(root / 'preparation-complete.json', {
+            'receipt_sha256': hashlib.sha256(encode_receipt(receipt)).hexdigest(),
+        }, completion=True)
         return receipt
 
 
@@ -133,7 +138,10 @@ def admit(root, release_lease, identity, verify, window, rollout, *, observe_pre
     """
     root = Path(root)
     with custody(release_lease) as fd:
+        completed = read_receipt(root / 'preparation-complete.json')
         receipt = read_receipt(root / 'prepared-image.json')
+        if completed != {'receipt_sha256': hashlib.sha256(encode_receipt(receipt)).hexdigest()}:
+            raise ValueError('prepared completion witness changed')
         if set(receipt) != {'identity', 'preimage', 'manifest_sha256'}:
             raise ValueError('invalid prepared receipt')
         if receipt['identity'] != identity or receipt['manifest_sha256'] != manifest_hash(root):
@@ -153,6 +161,8 @@ def admit(root, release_lease, identity, verify, window, rollout, *, observe_pre
         validate_custody(fd, release_lease)
         if observe_preimage(fd) != receipt['preimage']:
             raise ValueError('admission observation changed')
+        validate_custody(fd, release_lease)
+        window()
         validate_custody(fd, release_lease)
         durable_new(root / 'admission-started.json', {'identity': identity})
         validate_custody(fd, release_lease)

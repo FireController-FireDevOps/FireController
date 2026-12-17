@@ -31,8 +31,16 @@ class ContentTest(unittest.TestCase):
         base_layers, base_diffs = [base], [base_diff]
         history = [{'created_by': 'base'}]
         if replace:
-            base_layers.append(self.layer)
-            base_diffs.append('sha256:' + hashlib.sha256(plain).hexdigest())
+            old = io.BytesIO()
+            with tarfile.open(fileobj=old, mode='w') as archive:
+                member = tarfile.TarInfo('fcd')
+                prior_binary = b'distinct prior overlay executable'
+                member.size, member.mode = len(prior_binary), 0o555
+                archive.addfile(member, io.BytesIO(prior_binary))
+            old_plain = old.getvalue()
+            self.removed_layer = {'mediaType': GZIP_LAYER, **add(gzip.compress(old_plain, mtime=0))}
+            base_layers.append(self.removed_layer)
+            base_diffs.append('sha256:' + hashlib.sha256(old_plain).hexdigest())
             history.append({'created_by': 'Install qualified FireController legacy' if qualified else 'unknown'})
         prior_cfg = add(json.dumps({
             'config': {'Entrypoint': ['/fcd'], 'Labels': {'org.opencontainers.image.revision': 'old'}},
@@ -77,6 +85,10 @@ class ContentTest(unittest.TestCase):
     def test_only_verified_binary_overlays_can_be_replaced(self):
         self.prepare(self.binary, replace=True)
         self.assertEqual(self.verify(), self.report['image'])
+        self.assertNotEqual(self.removed_layer['digest'], self.layer['digest'])
+        del self.blobs[self.removed_layer['digest']]
+        with self.assertRaises(KeyError):
+            self.verify()
         self.prepare(self.binary, replace=True, qualified=False)
         with self.assertRaisesRegex(ValueError, 'removed unqualified layers'):
             self.verify()

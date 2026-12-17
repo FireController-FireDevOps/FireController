@@ -60,47 +60,6 @@ def admit(policy, runner_sha256, work_root):
         yield fd, launcher, info
 
 
-def publish_report(work, revision):
-    """Move already durable checked bytes to the canonical receipt path, no replacement.
-
-    Caller must have reaped the scoped child and re-established consumer
-    custody. No terminal evidence is emitted here or on any partial failure.
-    """
-    operation = __import__("rehearsal_operation")
-    work = Path(work)
-    output = work / "output"
-    staged = output / "rehearsal.json"
-    canonical = work / "rehearsal.json"
-    if (output.is_symlink() or not output.is_dir()
-            or output.is_mount() or {p.name for p in output.iterdir()} != {staged.name}):
-        raise Refuse("unexpected scoped report output")
-    expected, semantics = operation.checked_report(staged, revision)
-    before = staged.lstat()
-    if before.st_nlink != 1 or before.st_dev != work.stat().st_dev:
-        raise Refuse("non-exclusive scoped report")
-    try:
-        # Atomic no-replace publication in the trusted parent. Recheck bytes
-        # and inode on the destination before consuming the staged name.
-        os.link(staged, canonical, follow_symlinks=False)
-        after = canonical.lstat()
-        if (after.st_dev, after.st_ino, after.st_nlink) != (before.st_dev, before.st_ino, 2):
-            raise Refuse("scoped report changed during publication")
-        if operation.checked_report(canonical, revision) != (expected, semantics):
-            raise Refuse("scoped report bytes changed during publication")
-        operation.sync_directory(work)
-        staged.unlink()
-        operation.sync_directory(output)
-        output.rmdir()
-        operation.sync_directory(work)
-        final = canonical.lstat()
-        if ((final.st_dev, final.st_ino, final.st_nlink) != (before.st_dev, before.st_ino, 1)
-                or operation.checked_report(canonical, revision) != (expected, semantics)):
-            raise Refuse("published scoped report changed during durable handoff")
-    except OSError as exc:
-        raise Refuse("scoped report publication/cleanup failed") from exc
-    return expected, semantics
-
-
 def prepare_report_handoff(work, revision, operation_identity, result_identity, require_current):
     """Publish nonterminal owner proof before mutating any report names."""
     operation = __import__("rehearsal_operation")
@@ -141,7 +100,7 @@ def finish_report_handoff(pending, expected):
 
 
 def resume_report_handoff(work, revision, *, work_identity, output_identity,
-                          report_identity, report_hashes, require_current):
+                          report_identity, report_hashes, require_current, before_publish=None):
     """Resume only from independent durable owner pins and present custody.
 
     The caller must prove the original runner terminal and reload its durable
@@ -189,6 +148,10 @@ def resume_report_handoff(work, revision, *, work_identity, output_identity,
 
     try:
         has_output, has_staged, has_canonical = observe()
+        if before_publish is not None:
+            before_publish()
+            if observe() != (has_output, has_staged, has_canonical):
+                raise Refuse("report handoff changed during launcher retirement")
         if not has_canonical:
             require_current()
             os.link(staged, canonical, follow_symlinks=False)
@@ -217,6 +180,25 @@ def require_pinned_root(path, fd):
     if ((opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)
             or not stat.S_ISDIR(current.st_mode)):
         raise Refuse("rehearsal mount changed after admission")
+
+
+def report_mount_identity(root, fd=None):
+    """Bind report settlement to the same native opened storage mount."""
+    if fd is None:
+        opened = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            return report_mount_identity(root, opened)
+        finally:
+            os.close(opened)
+    require_pinned_root(root, fd)
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
+            ids = [int(line.split()[1]) for line in info if line.startswith("mnt_id:")]
+    except (OSError, ValueError, IndexError) as exc:
+        raise Refuse("cannot bind scoped report mount identity") from exc
+    if len(ids) != 1 or ids[0] <= 0:
+        raise Refuse("cannot bind scoped report mount identity")
+    return ids[0]
 
 
 def read_installer_policy(path):
@@ -257,7 +239,7 @@ def _failed_scaffold_inventory(work, launcher_sha256):
     return {"work": [info.st_dev, info.st_ino], "entries": identities}
 
 
-def _resume_failed_scaffold(work, inventory, launcher_sha256):
+def _resume_failed_scaffold(work, inventory, launcher_sha256, *, require_current=lambda: None):
     """Apply only the next exact scaffold remove under current owner custody."""
     operation = __import__("rehearsal_operation")
     info = work.lstat()
@@ -289,11 +271,13 @@ def _resume_failed_scaffold(work, inventory, launcher_sha256):
         if present["output"]:
             if _failed_scaffold_identity(work / "output", directory=True) != entries["output"]:
                 raise Refuse("scoped failure output changed")
+            require_current()
             (work / "output").rmdir()
             operation.sync_directory(work)
         if present["write-scope"]:
             if _failed_scaffold_identity(work / "write-scope", directory=False) != entries["write-scope"]:
                 raise Refuse("scoped failure launcher changed")
+            require_current()
             (work / "write-scope").unlink()
         operation.sync_directory(work)
     except OSError as exc:
@@ -344,7 +328,7 @@ def bounded_failure_provenance(root, data, mount_fd, custody, consumer):
             "mount_identity": [mount_ids[0], root_info.st_dev, root_info.st_ino]}
 
 
-def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=None):
+def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=None, require_current=None):
     """Retain verified owner evidence before changing the launch scaffold.
 
     The caller still holds and has verified custody. This nonterminal record
@@ -358,11 +342,14 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
     }.get(evidence.get("state"))
     if completion is None:
         raise Refuse("unqualified scoped failure disposition")
-    if recovery is not None and (completion != "failure.json" or recovery.get("version") != 1):
-        raise Refuse("unqualified bounded foreground failure provenance")
+    if recovery is not None and (recovery.get("version") != 1
+            or (completion == "supervised-failure.json" and require_current is None)):
+        raise Refuse("unqualified bounded failure provenance")
+    check = require_current or (lambda: None)
     extension = {} if recovery is None else {"recovery": recovery}
     pending = work / "scoped-failure-intent.json"
     if not pending.exists() and not pending.is_symlink():
+        check()
         operation.new_json(pending, {
             "state": "scoped_failure_cleanup_pending",
             "launcher_sha256": launcher_sha256,
@@ -391,14 +378,19 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
                     or any((work / name).exists() or (work / name).is_symlink()
                            for name in ("output", "write-scope"))):
                 raise Refuse("conflicting scoped failure completion")
-        _resume_failed_scaffold(work, intent["scaffold"], launcher_sha256)
+        if require_current is None:
+            _resume_failed_scaffold(work, intent["scaffold"], launcher_sha256)
+        else:
+            _resume_failed_scaffold(work, intent["scaffold"], launcher_sha256, require_current=check)
     except Refuse:
         raise
     except (OSError, ValueError) as exc:
         raise Refuse("scoped failure cleanup remains unresolved") from exc
     if not completed:
+        check()
         operation.new_json(completion_path, evidence)
     if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
         raise Refuse("scoped failure intent changed")
+    check()
     pending.unlink()
     operation.sync_directory(work)

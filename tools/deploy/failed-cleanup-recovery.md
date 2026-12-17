@@ -61,4 +61,16 @@ Before production adoption, qualify the exact immutable package with a guarded d
 supervised rehearsal against synthetic data and obtain explicit approval for the default-off
 option. Do not use a production runner or live database for local tests.
 
-A scoped run that leaves `scoped-failure-intent.json` retained the exact owner-observed failure before cleanup. This is inspection evidence only: it is not a terminal receipt and does not authorize disposal or rerunning the original consumer.
+A scoped run that leaves `scoped-failure-intent.json` retained the exact
+owner-observed failure before cleanup. The intent is not a terminal receipt and
+does not authorize disposal or another run of the original consumer.
+
+If a bounded launch recorded versioned recovery custody, use
+`bounded_rehearsal.py --settle-scoped-failure --operation ORIGINAL` with the
+original root, three lease paths, exact storage policy and applicable UID
+options. This removes only the named empty output directory and verified
+launcher, then records the original failure. For observed supervised failures,
+the same failed invocation must still be inspectable and its cgroup empty.
+If the unit was collected, replaced or reset, leave the workspace intact for
+operator inspection. Recovery never deletes the database copy, retires a unit
+or enrolls artifacts. This command is separate from equivalent-copy disposal.

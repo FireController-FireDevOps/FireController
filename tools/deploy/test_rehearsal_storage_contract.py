@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import rehearsal_operation as op
-from rehearsal_storage_contract import (publish_report, publish_scoped_launch_failure, validate_policy,
+from rehearsal_storage_contract import (publish_scoped_launch_failure, validate_policy,
                                         retire_failed_launch_scaffold, resume_report_handoff,
                                         prepare_report_handoff, finish_report_handoff)
 from artifact_retention import Refuse
@@ -27,10 +27,17 @@ class ReportTests(unittest.TestCase):
             existing_table_logical_digests_unchanged=True, provider_workers_constructed=False,
             tables={"ordinary": {"rows": 2, "sha256": "d"*64}})))
 
+    def _publish_through_owner_handoff(self, revision):
+        require_current = lambda: None
+        _, _, pins = prepare_report_handoff(
+            self.root, revision, {"operation": "fixture"}, {"exit_code": 0}, require_current
+        )
+        return resume_report_handoff(self.root, revision, require_current=require_current, **pins)
+
     def test_durable_report_keeps_exact_inode_and_digest(self):
         original = self.staged.stat()
         expected = hashlib.sha256(self.staged.read_bytes()).hexdigest()
-        digest, semantic = publish_report(self.root, self.revision)
+        digest, semantic = self._publish_through_owner_handoff(self.revision)
         self.assertEqual(digest, expected)
         self.assertEqual(op.checked_report(self.target, self.revision), (digest, semantic))
         self.assertEqual(self.target.stat().st_ino, original.st_ino)
@@ -40,17 +47,17 @@ class ReportTests(unittest.TestCase):
     def test_existing_report_not_overwritten(self):
         self.target.write_text("original")
         with self.assertRaises(Refuse):
-            publish_report(self.root, self.revision)
+            self._publish_through_owner_handoff(self.revision)
         self.assertEqual(self.target.read_text(), "original")
         self.assertTrue(self.staged.exists())
 
     def test_wrong_and_shared_reports_do_not_publish(self):
         with self.assertRaises(Refuse):
-            publish_report(self.root, "b"*40)
+            self._publish_through_owner_handoff("b"*40)
         alias = self.root / "outside-report"
         alias.hardlink_to(self.staged)
         with self.assertRaises(Refuse):
-            publish_report(self.root, self.revision)
+            self._publish_through_owner_handoff(self.revision)
         self.assertFalse(self.target.exists())
 
     def test_old_runner_refuses_before_staging(self):
@@ -244,5 +251,5 @@ class ReportTests(unittest.TestCase):
                 self.target.unlink()
                 self.target.write_bytes(conflicting)
         with patch.object(op, "sync_directory", side_effect=race), self.assertRaises(Refuse):
-            publish_report(self.root, self.revision)
+            self._publish_through_owner_handoff(self.revision)
         self.assertEqual(self.target.read_bytes(), conflicting)

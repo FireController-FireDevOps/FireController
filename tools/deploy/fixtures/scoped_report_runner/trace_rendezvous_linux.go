@@ -84,6 +84,10 @@ func waitForFixtureTrace(ctx context.Context, dir string) error {
 func runOnFixtureTraceThread(pressure func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if syscall.Gettid() != os.Getpid() {
+		pressure()
+		return
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
