@@ -125,12 +125,13 @@ export function useReadingPosition(
     if (!element) return;
     let point = initial,
       pendingRestore = !!initial,
-      movingToTarget = false,
+      followingTarget = anchorQueue && !!initial,
       touching = false,
       frame = 0,
       readerUntil = 0;
     let queuePoint: ReadingPoint | undefined;
     let ownScrollY: number | undefined;
+    let followedLayout: { top: number; height: number; scroll: number; remaining: number } | undefined;
     const documentRoot = document.documentElement;
     const previousAnchoring = documentRoot.style.overflowAnchor;
     if (initial || element.querySelector(selector)) {
@@ -155,10 +156,10 @@ export function useReadingPosition(
       frame = 0;
       const items = landmarks();
       documentRoot.style.overflowAnchor =
-        pendingRestore || movingToTarget || (!anchorQueue && items.length) ? 'none' : previousAnchoring;
+        pendingRestore || followingTarget || (!anchorQueue && items.length) ? 'none' : previousAnchoring;
       history.scrollRestoration = items.length || pendingRestore ? 'manual' : 'auto';
       const reading = touching || performance.now() < readerUntil;
-      if (anchorQueue && !pendingRestore && !movingToTarget) {
+      if (anchorQueue && !pendingRestore && !followingTarget) {
         const rows = landmarks(queueRows);
         const current = rows.find((row) => row.id === queuePoint?.anchor);
         if (queuePoint && current && !reading) {
@@ -184,21 +185,29 @@ export function useReadingPosition(
         )
           return;
         const delta = readingCorrection(point, items, edge());
-        if (delta === undefined && (pendingRestore || movingToTarget)) {
+        if (delta === undefined && (pendingRestore || followingTarget)) {
           // A completed window can legitimately lose every retained landmark
           // (expired cursor, removed jobs, changed membership). Release the
           // restore rather than suppressing reader scroll forever.
           pendingRestore = false;
-          movingToTarget = false;
+          followingTarget = false;
           point = undefined;
         } else if (delta !== undefined) {
+          const scrollBefore = window.scrollY;
           moveBy(delta);
-          if (movingToTarget && Math.abs(readingCorrection(point, landmarks(), edge()) ?? Infinity) <= 0.5) {
-            movingToTarget = false;
+          if (followingTarget) {
+            const target = items.find((item) => item.id === point!.anchor);
+            const scroll = window.scrollY;
+            followedLayout = target && {
+              top: target.top + scrollBefore,
+              height: documentRoot.scrollHeight,
+              scroll,
+              remaining: delta - (scroll - scrollBefore),
+            };
           }
           pendingRestore = false;
         }
-        if (anchorQueue && !pendingRestore && !movingToTarget) {
+        if (anchorQueue && !pendingRestore && !followingTarget) {
           documentRoot.style.overflowAnchor = previousAnchoring;
         }
       }
@@ -226,10 +235,24 @@ export function useReadingPosition(
         ownScrollY = undefined;
         if (window.scrollY === expected) return;
       }
-      // Browser reload restoration can emit scroll while only the loading
-      // shell exists. Explicit wheel/touch/key input already cancels restore.
-      if (pendingRestore) return;
-      if (frame && !anchorQueue) return;
+      // A target moving in document space is still settling. A scroll with
+      // stable geometry can choose a new reading point, including via script.
+      if (pendingRestore || (frame && !anchorQueue)) return;
+      if (followingTarget) {
+        const target = landmarks().find((item) => item.id === point?.anchor);
+        if (
+          !target ||
+          !followedLayout ||
+          documentRoot.scrollHeight !== followedLayout.height ||
+          Math.abs(target.top + window.scrollY - followedLayout.top) > 0.5 ||
+          // A browser scroll towards a clamped target can finish part of the jump.
+          (Math.abs(followedLayout.remaining) > 0.5 &&
+            (window.scrollY - followedLayout.scroll) * followedLayout.remaining > 0)
+        )
+          return;
+        followingTarget = false;
+        schedule();
+      }
       pendingRestore = false;
       point = capture();
       if (anchorQueue) queuePoint = capture(landmarks(queueRows));
@@ -237,8 +260,9 @@ export function useReadingPosition(
     };
     const reader = () => {
       ownScrollY = undefined;
+      followedLayout = undefined;
       pendingRestore = false;
-      movingToTarget = false;
+      followingTarget = false;
       readerUntil = performance.now() + 150;
       point = capture();
       if (anchorQueue) queuePoint = capture(landmarks(queueRows));
@@ -259,17 +283,17 @@ export function useReadingPosition(
       const target = (event as CustomEvent<{ anchor: string; offset: number }>).detail;
       point = target && { ...target, y: window.scrollY, before: [], after: [] };
       if (point) {
-        // The requested offset can be unreachable until async content arrives.
-        // Keep it through layout changes instead of saving the clamped scroll.
+        // Reaching the offset once does not mean the queue above it has
+        // settled. Keep following the target until reader input takes over.
         readerUntil = 0;
         ownScrollY = window.scrollY;
-        movingToTarget = anchorQueue;
+        followingTarget = anchorQueue;
       }
       schedule();
     };
     const save = () => savePoint(scope, point);
     const layoutChanged = () => {
-      if (anchorQueue && !pendingRestore && !movingToTarget) {
+      if (anchorQueue && !pendingRestore && !followingTarget) {
         // Layout notifications arrive before paint. Correct the row in that frame.
         cancelAnimationFrame(frame);
         reconcile();
@@ -281,6 +305,8 @@ export function useReadingPosition(
     changes.observe(element, { childList: true, subtree: true, characterData: true, attributes: true });
     const sizes = new ResizeObserver(layoutChanged);
     sizes.observe(element);
+    // The reachable offset also changes when content below the workspace grows.
+    if (anchorQueue && document.body) sizes.observe(document.body);
     if (header) sizes.observe(header);
     window.addEventListener('scroll', scroll, { passive: true });
     window.addEventListener('wheel', reader, { passive: true });

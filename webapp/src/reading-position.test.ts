@@ -156,7 +156,7 @@ describe('reading position across layout changes', () => {
     }
   });
 
-  it('keeps the requested queue offset when the first jump hits the bottom of the loading page', () => {
+  it.each([false, true])('holds a clamped queue offset as content loads (restore: %s)', (restore) => {
     const events = new EventTarget();
     let nextFrame = 0,
       top = 438,
@@ -175,6 +175,16 @@ describe('reading position across layout changes', () => {
     vi.stubGlobal('window', browser);
     vi.stubGlobal('history', { scrollRestoration: 'auto' });
     vi.stubGlobal('document', { documentElement: { style: { overflowAnchor: '' } }, querySelector: () => null });
+    vi.stubGlobal('sessionStorage', {
+      getItem: () =>
+        JSON.stringify([
+          {
+            scope: 'clamped-queue-jump',
+            point: { anchor: 'review-pr-32', offset: 160, y: 1000, before: [], after: [] },
+          },
+        ]),
+      setItem: vi.fn(),
+    });
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       frames.set(++nextFrame, callback);
       return nextFrame;
@@ -200,6 +210,7 @@ describe('reading position across layout changes', () => {
     const row = {
       dataset: { readingAnchor: 'review-pr-32' },
       getBoundingClientRect: () => ({ top, bottom: top + 400, height: 400 }),
+      getAttribute: () => 'true',
     };
     const root = { querySelector: () => row, querySelectorAll: () => [row] } as unknown as HTMLElement;
     const flush = () => {
@@ -208,19 +219,39 @@ describe('reading position across layout changes', () => {
       pending.forEach((callback) => callback(1000));
     };
 
-    useReadingPosition({ current: root }, 'clamped-queue-jump', false);
+    useReadingPosition({ current: root }, 'clamped-queue-jump', restore, true);
     const cleanup = hooks.effect!();
     try {
-      retainReadingTarget('review-pr-32', 160);
+      if (!restore) retainReadingTarget('review-pr-32', 160);
       flush();
       expect(top).toBe(438);
 
+      // The browser can continue a clamped jump as content below it grows.
+      maxScrollY += 20;
+      browser.scrollY += 20;
+      top -= 20;
+      events.dispatchEvent(new Event('scroll'));
+
       // Delivery arrives above the queue and expands the scrollable page.
-      maxScrollY += 600;
+      maxScrollY += 580;
       top += 200;
       resize();
       flush();
       expect(top).toBe(160);
+
+      // Browser reload restoration emits scroll and more queue data arrives
+      // after the explicit target has already reached its offset once.
+      browser.scrollY -= 20;
+      top += 60;
+      events.dispatchEvent(new Event('scroll'));
+      resize();
+      flush();
+      expect(top).toBe(160);
+      expect(document.documentElement.style.overflowAnchor).toBe('none');
+
+      events.dispatchEvent(new Event('wheel'));
+      flush();
+      expect(document.documentElement.style.overflowAnchor).toBe('');
     } finally {
       if (typeof cleanup === 'function') cleanup();
     }
