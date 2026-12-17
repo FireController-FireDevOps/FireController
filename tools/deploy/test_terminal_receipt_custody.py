@@ -92,8 +92,13 @@ class InterruptedDispositionTests(BoundedFixture, unittest.TestCase):
             with patch.object(retention.os, "fsync", side_effect=OSError(errno.EIO, "fixture fsync")):
                 return normal_publish(path, body)
 
-        with patch.object(operation, "new_json", side_effect=fail_final_sync), self.assertRaises(OSError):
+        with (patch.object(operation, "new_json", side_effect=fail_final_sync) as publish,
+              self.assertRaises(operation.KnownForegroundFailure) as failure):
             self.bounded(discard_failed_equivalent=True)
+        self.assertEqual(failure.exception.evidence['exit_code'], 7)
+        self.assertIsInstance(failure.exception.__cause__, OSError)
+        self.assertEqual(sum(call.args[0].name == 'failed-equivalent-disposal.json'
+                             for call in publish.call_args_list), 1)
         work = self.root / 'first'
         self.assertFalse((work / 'data/firecontroller.sqlite').exists())
         self.assertFalse((work / 'failed-equivalent-disposal.json').exists())

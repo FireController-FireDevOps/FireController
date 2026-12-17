@@ -22,7 +22,7 @@ func main() {
 	}
 	defer f.Close()
 	var s syscall.Stat_t
-	if syscall.Fstat(int(f.Fd()), &s) != nil || s.Dev != dev || s.Ino != ino {
+	if syscall.Fstat(int(f.Fd()), &s) != nil || uint64(s.Dev) != dev || s.Ino != ino {
 		os.Exit(22)
 	}
 	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {

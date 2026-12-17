@@ -189,7 +189,7 @@ def run_supervised(work, command):
     with tempfile.TemporaryFile(dir=work) as receipt:
         result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=receipt,
                                 timeout=210, env=dict(os.environ, LC_ALL='C', LANG='C',
-                                    SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
+                                    SYSTEMD_COLORS='off', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
                                     SYSTEMD_LOG_LEVEL='info', SYSTEMD_LOG_LOCATION='0',
                                     SYSTEMD_LOG_TIME='0', SYSTEMD_LOG_TID='0'))
         if result.returncode != 0:

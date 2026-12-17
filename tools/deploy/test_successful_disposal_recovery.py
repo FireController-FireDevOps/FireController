@@ -164,6 +164,40 @@ class ObservedNormalExitTests(BoundedFixture, unittest.TestCase):
         self.assertTrue((work / 'rehearsal.json').exists())
         self.assertFalse((work / 'terminal.json').exists())
 
+    def test_bounded_operation_preserves_database_on_supervised_signal_with_launcher_success(self):
+        work = self.root / 'first'
+        report = {'state': 'passed', 'source_revision': self.args['revision'],
+                  'harness': 'candidate-specific-schema-init-v1',
+                  'existing_table_counts_unchanged': True,
+                  'existing_table_logical_digests_unchanged': True,
+                  'provider_workers_constructed': False,
+                  'tables': {'retained': {'rows': 1, 'sha256': 'a' * 64}}}
+
+        def fake_launcher(command, *, stderr, **options):
+            self.assertEqual(command[0], '/usr/bin/systemd-run')
+            self.assertEqual((work / 'data' / 'firecontroller.sqlite').read_bytes(), self.original)
+            (work / 'rehearsal.json').write_text(json.dumps(report))
+            (work / 'rehearsal.json').chmod(0o600)
+            # Valid report cannot override a non-normal child wait status.
+            bounded.operation.checked_report(work / 'rehearsal.json', self.args['revision'])
+            stderr.write(b'Finished with result: success\n'
+                         b'Main processes terminated with: code=killed, status=15/TERM\n')
+            return Mock(wait=Mock(return_value=0))
+
+        with (patch.object(supervisor, 'properties', return_value={'LoadState': 'not-found'}),
+              patch.object(supervisor.subprocess, 'run',
+                           return_value=subprocess.CompletedProcess([], 0, stdout=b'systemd 256\n')) as version,
+              patch.object(supervisor.subprocess, 'Popen', side_effect=fake_launcher) as launch,
+              self.assertRaisesRegex(Refuse, 'normal supervised exit unproven')):
+            self.bounded(supervised=True, observe_supervised_failure=True, discard_failed_equivalent=True)
+        self.assertEqual(version.call_args.args[0], ['/usr/bin/systemd-run', '--version'])
+        version.assert_called_once()
+        launch.assert_called_once()
+        self.assertEqual((work / 'data' / 'firecontroller.sqlite').read_bytes(), self.original)
+        for receipt in ('terminal.json', bounded.SUCCESS_RECEIPT, 'failed-equivalent-disposal.json',
+                        bounded.supervised_equivalent.RECEIPT):
+            self.assertFalse((work / receipt).exists(), receipt)
+
     def test_positive_failure_still_captures_original_invocation(self):
         code, observed = self.run_with_receipt(
             b'Running as unit: $unit; invocation ID: 11111111111111111111111111111111\n', 7)

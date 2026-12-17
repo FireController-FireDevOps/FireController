@@ -33,6 +33,7 @@ class AdapterTest(unittest.TestCase):
             attempt = []
             generation=[1]; touch_next_window=[False]; advance_on_final_read=[False]
             change_at_final_window = [False]
+            close_at_final_window = [False]
             def blob(raw):
                 digest='sha256:'+hashlib.sha256(raw).hexdigest();blobs[digest]=raw
                 return {'digest':digest,'size':len(raw)}
@@ -41,11 +42,11 @@ class AdapterTest(unittest.TestCase):
             base_layer={'mediaType':'application/vnd.oci.image.layer.v1.tar',**blob(b'prior fixture')}
             prior_cfg=blob(json.dumps({'config':{'Labels':{'org.opencontainers.image.revision':'prior'}},
                                       'rootfs':{'type':'layers','diff_ids':[base_layer['digest']]}}).encode())
-            prior_mf=blob(json.dumps({'schemaVersion':2,'config':prior_cfg,'layers':[base_layer]}).encode())
+            prior_mf=blob(json.dumps({'schemaVersion':2,'config':dict(prior_cfg, mediaType='application/vnd.oci.image.config.v1+json'),'layers':[base_layer]}).encode())
             prior='localhost/firecontroller@'+prior_mf['digest']
             cfg=blob(json.dumps({'config':{'Labels':{'org.opencontainers.image.revision':'source'}},
                                  'rootfs':{'type':'layers','diff_ids':[base_layer['digest'],diff]}}).encode())
-            manifest=blob(json.dumps({'schemaVersion':2,'config':cfg,'layers':[base_layer,layer]}).encode())
+            manifest=blob(json.dumps({'schemaVersion':2,'config':dict(cfg, mediaType='application/vnd.oci.image.config.v1+json'),'layers':[base_layer,layer]}).encode())
             def call(args,**kw):
                 if args[0]=='python3':
                     self.assertEqual(kw['timeout'],180);self.assertEqual(len(kw['fds']),2)
@@ -63,6 +64,8 @@ class AdapterTest(unittest.TestCase):
                         generation[0] += 1
                         change_at_final_window[0] = False
                 attempt.append('window')
+                if close_at_final_window[0] and attempt.count('window') == 3:
+                    raise ValueError('last window closed')
                 if touch_next_window[0]:
                     advance_on_final_read[0] = True
                     touch_next_window[0] = False
@@ -115,6 +118,20 @@ class AdapterTest(unittest.TestCase):
                     self.assertIn(check, remaining, attempt)
 
             with patch.object(adapter,'read_blob',content),patch.object(adapter.runpy,'run_path',rollout):
+                read_bytes = Path.read_bytes
+                manifest_reads = []
+                def changing_manifest(path):
+                    body = read_bytes(path)
+                    if path.name == 'execution-hashes.json':
+                        manifest_reads.append(path)
+                        if len(manifest_reads) == 2:
+                            return body + b' '
+                    return body
+                with patch.object(Path, 'read_bytes', changing_manifest):
+                    with self.assertRaisesRegex(ValueError, 'manifest changed under custody'):
+                        adapter.run(ns,'--prepare-reviewed-image')
+                self.assertEqual(len(manifest_reads), 2)
+                self.assertEqual(events, [])
                 adapter.run(ns,'--prepare-reviewed-image')
                 self.assertEqual(events,['image'])
                 with (root/'image-artifact.lock').open('r+') as competing:
@@ -150,9 +167,15 @@ class AdapterTest(unittest.TestCase):
                 self.assertFalse((root/'admission-started.json').exists())
                 self.assertNotIn('rollout', attempt)
                 generation[0] = 1
+                close_at_final_window[0] = True
+                with self.assertRaisesRegex(ValueError, 'last window closed'):
+                    start_attempt()
+                self.assertFalse((root/'admission-started.json').exists())
+                self.assertNotIn('rollout', attempt)
+                close_at_final_window[0] = False
                 start_attempt()
                 assert_order('content', 'preimage', 'window', 'content', 'preimage',
-                             'window', 'preimage', 'rollout')
+                             'window', 'preimage', 'window', 'rollout')
                 with self.assertRaises(FileExistsError):
                     start_attempt()
                 self.assertEqual(events.count('image'),1);self.assertEqual(events.count('rollout'),1)
