@@ -2291,6 +2291,76 @@ select {
   background: #eef1f6;
   color: #26303f;
 }
+/* Wide screens: the notices are compact badges in the sticky header, each
+   opening its list over the page. */
+.mast-notices {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.health-banner.mast-notice {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  font-size: 0.86rem;
+  line-height: 1.25;
+}
+.mast-notice > summary {
+  padding: 7px 9px;
+  white-space: nowrap;
+}
+.mast-notice > summary:focus-visible,
+.mobile-notices > summary:focus-visible {
+  outline: 3px solid var(--fc-focus, #e68151);
+  outline-offset: 3px;
+}
+.health-banner.mast-notice > ul {
+  position: absolute;
+  z-index: 30;
+  inset: calc(100% + 12px) 0 auto auto;
+  width: min(520px, calc(100vw - 40px));
+  max-height: calc(100vh - 72px);
+  overflow: auto;
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-radius: 8px;
+  background: var(--fc-surface_background, #fff);
+  box-shadow: 0 8px 24px #0003;
+  color: var(--fc-surface_text, #252833);
+  line-height: 1.5;
+}
+.mast-notice li + li {
+  margin-top: 8px;
+}
+/* Phones from 375px to 650px: one Notices button holding both lists. */
+.header-utilities .mobile-notices > summary {
+  width: auto;
+  padding: 0 7px;
+  font-size: 0.86rem;
+  font-weight: 650;
+}
+.header-utilities .mobile-notices-critical:not([open]) > summary {
+  background: #fde7e7;
+  color: #5a0c0c;
+}
+.mobile-notices > .header-menu-panel {
+  right: -42px;
+  display: block;
+  width: min(390px, calc(100vw - 28px));
+  max-height: calc(100dvh - 62px);
+  overflow: auto;
+  padding: 7px;
+}
+.mobile-notices .health-banner {
+  margin: 0;
+  font-size: 0.86rem;
+}
+.mobile-notices .health-banner + .health-banner {
+  margin-top: 6px;
+}
 .backup-health {
   position: relative;
   max-width: 100%;

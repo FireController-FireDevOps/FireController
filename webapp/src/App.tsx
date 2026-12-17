@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import {
   Link,
   NavLink,
@@ -72,7 +72,7 @@ import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
 import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
-import { HealthBanner, healthVisible, useHealthBannerIssues } from './health-banner';
+import { HealthBanner, healthVisible, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
 import { DispatchHoldNotice } from './review-operator-settings';
 import type {
@@ -903,6 +903,7 @@ function PrivateApp() {
               )}
             </div>
           </div>
+          {connected && !switchBusy && <HealthBanner key={session.nonce} session={session} placement="badges" />}
           <div className="mast-meta">
             {!connected && routeProject && !restoring && !resumable && (
               <button type="button" onClick={() => setSignIn((value) => !value)} aria-expanded={signIn}>
@@ -917,12 +918,13 @@ function PrivateApp() {
                 busy={switchBusy || disconnectBusy}
                 refresh={() => void refreshVisibleData()}
                 disconnect={disconnect}
+                notices={!switchBusy && <HealthBanner key={session.nonce} session={session} placement="menu" />}
               />
             )}
           </div>
         </div>
       </header>
-      {connected && !switchBusy && <HealthBanner key={session.nonce} session={session} />}
+      {connected && !switchBusy && <HealthBanner key={session.nonce} session={session} placement="bars" />}
       {connected && switchNotice && (
         <p className="project-switch-notice notice" role="alert">
           {switchNotice}
@@ -1294,28 +1296,16 @@ export function ProjectHeaderUtilities({
   busy = false,
   refresh,
   disconnect,
+  notices,
 }: {
   status: LiveStatus;
   refreshing: boolean;
   busy?: boolean;
   refresh(): void;
   disconnect(): void;
+  notices?: ReactNode;
 }) {
-  const menu = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    const close = (event: Event) => {
-      const element = menu.current;
-      if (!element?.open) return;
-      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !element.contains(event.target as Node))
-        element.open = false;
-    };
-    document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', close);
-    return () => {
-      document.removeEventListener('pointerdown', close);
-      document.removeEventListener('keydown', close);
-    };
-  }, []);
+  const menu = useHeaderPopover();
   return (
     <div className="header-utilities" role="group" aria-label="Project utilities">
       <button
@@ -1330,7 +1320,8 @@ export function ProjectHeaderUtilities({
         <span aria-hidden="true">↻</span>
         <span className="visually-hidden">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
       </button>
-      <details ref={menu} className="header-menu">
+      {notices}
+      <details ref={menu} name="header-popover" className="header-menu">
         <summary className="header-icon-button" aria-label="Project menu" title="Menu">
           <span aria-hidden="true">☰</span>
           <span className={`header-menu-dot connection-dot-${status}`} aria-hidden="true" />

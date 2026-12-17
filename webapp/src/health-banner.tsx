@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Session } from './workspace';
 import type { HealthIssue, HealthIssueList, HealthTriage, StuckWork } from './api';
@@ -33,7 +33,54 @@ export function healthQueryKey(session: Session) {
   return ['fc', session.nonce, session.instanceId, session.project.id, session.worker?.id ?? '', 'health'] as const;
 }
 
-// Minimal instance health banner: shown only in the operations home project
+// Where the notices sit: compact badges in the header on wide screens, one
+// Notices button among the header utilities on phones from 375px to 650px,
+// and today's full-width bars below the header elsewhere.
+export type NoticePlacement = 'bars' | 'badges' | 'menu';
+
+const badgesQuery = '(min-width: 900px)';
+const menuQuery = '(min-width: 375px) and (max-width: 650px)';
+function currentPlacement(): NoticePlacement {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 'bars';
+  if (window.matchMedia(badgesQuery).matches) return 'badges';
+  return window.matchMedia(menuQuery).matches ? 'menu' : 'bars';
+}
+function subscribePlacement(change: () => void) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {};
+  const media = [window.matchMedia(badgesQuery), window.matchMedia(menuQuery)];
+  for (const query of media) query.addEventListener('change', change);
+  return () => {
+    for (const query of media) query.removeEventListener('change', change);
+  };
+}
+export function useNoticePlacement(): NoticePlacement {
+  return useSyncExternalStore(subscribePlacement, currentPlacement, () => 'bars');
+}
+
+/** Closes a header overlay on Escape (focus back on its trigger) or an outside click. */
+export function useHeaderPopover() {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = (event: Event) => {
+      const element = ref.current;
+      if (!element?.open) return;
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== 'Escape') return;
+        element.open = false;
+        element.querySelector('summary')?.focus();
+      } else if (!element.contains(event.target as Node)) element.open = false;
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, []);
+  return ref;
+}
+
+// Minimal instance health notices: shown only in the operations home project
 // while a real fault is open. Agent work waits are never health issues; the
 // ones holding up the front of a queue after several owner reminders get their
 // own separate, non-critical stuck work line. Callers without access see nothing.
@@ -41,24 +88,64 @@ export function HealthBannerView({
   list,
   projectID,
   session,
+  placement = 'bars',
 }: {
   list?: HealthIssueList;
   projectID: string;
   session?: Session;
+  placement?: NoticePlacement;
 }) {
   if (!list || !list.visible || list.operations_home_project_id !== projectID) return null;
   const open = list.issues.filter((issue) => issue.state === 'open');
   const stuck = list.stuck_work ?? [];
   if (open.length === 0 && stuck.length === 0) return null;
-  return (
+  const badge = placement === 'badges';
+  const notices = (
     <>
-      {open.length > 0 && <HealthIssues list={list} open={open} session={session} />}
-      {stuck.length > 0 && <StuckWorkLine stuck={stuck} />}
+      {open.length > 0 && <HealthIssues list={list} open={open} session={session} badge={badge} />}
+      {stuck.length > 0 && <StuckWorkLine stuck={stuck} badge={badge} />}
     </>
+  );
+  if (badge)
+    return (
+      <div className="mast-notices" role="group" aria-label="Health and stuck work">
+        {notices}
+      </div>
+    );
+  if (placement === 'menu')
+    return <NoticesMenu critical={open.some((issue) => issue.severity === 'critical')}>{notices}</NoticesMenu>;
+  return notices;
+}
+
+function NoticesMenu({ critical, children }: { critical: boolean; children: ReactNode }) {
+  const ref = useHeaderPopover();
+  return (
+    <details
+      ref={ref}
+      name="header-popover"
+      className={`header-menu mobile-notices${critical ? ' mobile-notices-critical' : ''}`}
+    >
+      <summary className="header-icon-button">Notices</summary>
+      <div className="header-menu-panel">{children}</div>
+    </details>
   );
 }
 
-function StuckWorkLine({ stuck }: { stuck: StuckWork[] }) {
+// A header badge is one of the exclusive header overlays; a bar expands in place.
+function NoticeDetails({ badge, className, children }: { badge: boolean; className: string; children: ReactNode }) {
+  const ref = useHeaderPopover();
+  return badge ? (
+    <details ref={ref} name="header-popover" className={`${className} mast-notice`} role="status">
+      {children}
+    </details>
+  ) : (
+    <details className={className} role="status">
+      {children}
+    </details>
+  );
+}
+
+function StuckWorkLine({ stuck, badge }: { stuck: StuckWork[]; badge: boolean }) {
   const hasJobs = stuck.some((work) => work.job_id);
   const count = stuck.length;
   const label = hasJobs
@@ -67,7 +154,7 @@ function StuckWorkLine({ stuck }: { stuck: StuckWork[] }) {
       ? '1 PR has stuck work'
       : `${count} PRs have stuck work`;
   return (
-    <details className="health-banner stuck-work" role="status">
+    <NoticeDetails badge={badge} className="health-banner stuck-work">
       <summary>{label}</summary>
       <ul>
         {stuck.map((work) => (
@@ -88,7 +175,7 @@ function StuckWorkLine({ stuck }: { stuck: StuckWork[] }) {
           </li>
         ))}
       </ul>
-    </details>
+    </NoticeDetails>
   );
 }
 
@@ -161,10 +248,20 @@ export function FaultTriage({ session, id }: { session: Session; id: string }) {
   );
 }
 
-function HealthIssues({ list, open, session }: { list: HealthIssueList; open: HealthIssue[]; session?: Session }) {
+function HealthIssues({
+  list,
+  open,
+  session,
+  badge,
+}: {
+  list: HealthIssueList;
+  open: HealthIssue[];
+  session?: Session;
+  badge: boolean;
+}) {
   const critical = open.some((issue) => issue.severity === 'critical');
   return (
-    <details className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`} role="status">
+    <NoticeDetails badge={badge} className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`}>
       <summary>
         {open.length === 1 ? '1 instance health issue is open' : `${open.length} instance health issues are open`}
         {critical ? ' (critical)' : ''}
@@ -185,7 +282,7 @@ function HealthIssues({ list, open, session }: { list: HealthIssueList; open: He
           </li>
         ))}
       </ul>
-    </details>
+    </NoticeDetails>
   );
 }
 
@@ -199,7 +296,10 @@ export function useHealthBannerIssues(session: Session, poll = false) {
   });
 }
 
-export function HealthBanner({ session }: { session: Session }) {
-  const query = useHealthBannerIssues(session, true);
-  return <HealthBannerView list={query.data} projectID={session.project.id} session={session} />;
+// Rendered at each of the three spots; only the one matching the current width shows.
+export function HealthBanner({ session, placement }: { session: Session; placement: NoticePlacement }) {
+  const shown = useNoticePlacement() === placement;
+  const query = useHealthBannerIssues(session, shown);
+  if (!shown) return null;
+  return <HealthBannerView list={query.data} projectID={session.project.id} session={session} placement={placement} />;
 }
