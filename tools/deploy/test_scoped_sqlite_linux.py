@@ -86,6 +86,16 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         running = FakeTrace(None, (signal.SIGTRAP, 128))
         running.detach_after_refusal(123)
         self.assertEqual(running.calls, [(0x4207, 0, 0), ("wait", 123), (17, 0, 0)])
+        for stop, delivered in (((signal.SIGTRAP | 0x80, 0), 0),
+                                ((signal.SIGURG, 0), signal.SIGURG)):
+            with self.subTest(stop=stop):
+                recovering = FakeTrace(None, stop)
+                recovering.detach_after_refusal(123)
+                self.assertEqual(recovering.calls, [
+                    (0x4207, 0, 0), ("wait", 123), (17, 0, delivered),
+                ])
+        with self.assertRaisesRegex(ScopeRefused, "interrupt stop"):
+            FakeTrace(None, (signal.SIGTRAP | 0x80, 0)).require_interrupt_stop(123)
         wrong_stop = FakeTrace(None, (signal.SIGTRAP, 0))
         with self.assertRaisesRegex(ScopeRefused, "interrupt stop"):
             wrong_stop.detach_after_refusal(123)

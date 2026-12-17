@@ -78,7 +78,9 @@ class LinuxFixtureTraceOS:
     def detach_after_refusal(self, deadline):
         if self.stopped is None:
             self.interrupt()
-            self.require_interrupt_stop(deadline)
+            stop = self.wait_stop(deadline)
+            if stop not in (_INTERRUPT_STOP, (signal.SIGTRAP | 0x80, 0), (signal.SIGURG, 0)):
+                raise ScopeRefused("disposable trace could not establish its interrupt stop or a verified recovery stop")
         # Preserve a pending preemption delivery even if observation ends
         # before its next bounded syscall resume.
         deliver = signal.SIGURG if self.stopped == (signal.SIGURG, 0) else 0

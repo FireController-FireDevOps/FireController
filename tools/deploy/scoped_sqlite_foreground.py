@@ -57,8 +57,12 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
                 os.close(pidfd)
         except BaseException as exc:
             failure = exc
-            print("Disposable foreground observer refused before reap: "
-                  + _safe_observer_refusal(exc), file=sys.stderr, flush=True)
+            try:
+                print("Disposable foreground observer refused before reap: "
+                      + _safe_observer_refusal(exc), file=sys.stderr, flush=True)
+            except Exception:
+                # A broken diagnostic sink must not prevent the owner from reaping.
+                pass
         try:
             code = original(
                 process, max(0, end - time.monotonic()),

@@ -153,8 +153,8 @@ def known_foreground_pressure(refusal):
 
 
 def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False, trace_observer=None):
-    if trace_observer is not None and (supervised or not pressure):
-        raise ValueError('tracing requires the disposable foreground pressure case')
+    if trace_observer is not None and (supervised or not pressure or fresh):
+        raise ValueError('tracing requires the disposable foreground pressure case before reclamation')
     name = f"{'unit' if supervised else 'fg'}-{kind}-{'full' if pressure else 'ok'}"
     if fresh:
         name += "-after-reclaim"
