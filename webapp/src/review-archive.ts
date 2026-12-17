@@ -3,6 +3,9 @@ import type { Page, ReviewSnapshot } from './types';
 
 export type ReviewArchivePage<T> = ReviewSnapshot & Page<T>;
 export type ReviewArchiveState<T> = { items: T[]; hasMore: boolean; busy: boolean; error: unknown; snapshot?: string };
+export function attemptArchiveIdentity(value: { source: string; source_attempt_id: string }): string {
+  return JSON.stringify([value.source, value.source_attempt_id]);
+}
 const metadata = ['project_id', 'revision', 'snapshot_id', 'source', 'observed_at', 'recorded_at'] as const;
 
 // Continuation is explicit and stays outside automatic query refetching. A
