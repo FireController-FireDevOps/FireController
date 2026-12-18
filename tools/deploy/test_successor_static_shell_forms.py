@@ -1,10 +1,17 @@
 """Static parse assertions only: no fixture command is executed."""
 import unittest
 
-from prepare_successor import references_root, shell_operands
+from prepare_successor import references_root, shell_command_index, shell_operands
 
 
 class SuccessorStaticShellFormsTests(unittest.TestCase):
+    def test_command_operand_keeps_supported_boundaries(self):
+        self.assertEqual(shell_command_index(['-c', 'printf ready'], 0), 1)
+        self.assertEqual(shell_command_index(['-c', '--', 'printf ready'], 0), 2)
+        self.assertEqual(shell_command_index(['-c', 'printf ready', '-x'], 0), 1)
+        with self.assertRaisesRegex(ValueError, 'options after command switch'):
+            shell_command_index(['-c', '-x', 'printf ready'], 0)
+
     def test_literal_shell_wrappers_preserve_nested_quoted_path(self):
         source = r"""subprocess.run("sh -c 'printf %s \"/srv/work area/summary\"'", shell=True)"""
         self.assertTrue(references_root(source, '/srv/work area'))
