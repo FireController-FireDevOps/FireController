@@ -16,6 +16,7 @@ const quoteMarker = /^ {0,3}>/u;
 const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+|$)/u;
 const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
 const codeIndent = /^(?: {4}| {0,3}\t)/u;
+const equalsSetextUnderline = /^ {0,3}=+[ \t]*$/u;
 
 function stripIndent(line: string, wanted: number, column: number) {
   let width = 0,
@@ -177,13 +178,16 @@ function protectCode(source: string) {
         i = end;
         boundary = true;
       } else {
+        // Keep a Setext title's own inline lines together, but stop before the following block.
+        const setext: boolean = !boundary && current === previous && equalsSetextUnderline.test(body);
         const blockBoundary = heading.test(body) || thematicBreak.test(body);
         if (blockBoundary) {
           inlineBoundaries.add(blocks.length);
           inlineBoundaries.add(blocks.length + 1);
         }
         blocks.push(lines[i]);
-        boundary = body.trim() === '' || blockBoundary;
+        if (setext) inlineBoundaries.add(blocks.length);
+        boundary = body.trim() === '' || blockBoundary || setext;
       }
       previous = current;
       continue;
@@ -274,9 +278,6 @@ function protectCode(source: string) {
       const token = tokenPattern().exec(value);
       const entry = token && token[0] === value ? code[Number(token[1])] : undefined;
       return entry?.block ? entry.source.split('\n', 1)[0] : value;
-    },
-    withoutCodeBlocks(value: string) {
-      return value.replace(tokenPattern(), (token, index: string) => (code[Number(index)]?.block ? '\n' : token));
     },
     restore(value: string, includeBlocks = true) {
       return value.replace(tokenPattern(), (token, index: string) => {
@@ -612,7 +613,13 @@ function quoteDepth(line: string): number {
 
 const emptyQuote = /^[ \t]*(?:>[ \t]*)+$/u;
 
-function cleanedLines(text: string, title: string, compact: boolean, restore: (value: string) => string): string {
+function cleanedLines(
+  text: string,
+  title: string,
+  compact: boolean,
+  restore: (value: string) => string,
+  blockSourceLine?: (value: string) => string,
+): string {
   let first = true;
   let technical: { level: number; container: MarkdownContainer | undefined } | undefined;
   let containers = noContainers;
@@ -620,12 +627,19 @@ function cleanedLines(text: string, title: string, compact: boolean, restore: (v
   const lines = unwrapProviderHTML(text).split('\n');
   for (const [index, line] of lines.entries()) {
     if (compact) {
-      const scan = scanMarkdownLine(line, containers);
+      const sourceLine = blockSourceLine?.(line) ?? line;
+      const scan = scanMarkdownLine(sourceLine, containers);
       if (technical?.container && scan.matched < containers.items.length
           && containers.items.indexOf(technical.container, scan.matched) >= 0) {
         technical = undefined;
       }
       containers = scan.containers;
+      if (sourceLine !== line) {
+        // Scan the protected opening line for its real quote/list context,
+        // then emit the same blank separator without exposing its contents.
+        if (!technical) result.push('', '');
+        continue;
+      }
       const container = containers.items.at(-1);
       const level = scan.body.match(/^ {0,3}(#{1,6})(?:[ \t]|$)/u)?.[1].length;
       if (technical) {
@@ -699,10 +713,11 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
   return {
     rationale: protectedCode.restore(
       cleanedLines(
-        protectedCode.withoutCodeBlocks(omitTechnicalDetails(visible, protectedCode.blockSourceLine)),
+        omitTechnicalDetails(visible, protectedCode.blockSourceLine),
         boundedTitle,
         true,
         restoreInline,
+        protectedCode.blockSourceLine,
       ),
     ),
     full: truncated ? full + '\n\n[Display text truncated.]' : full,
