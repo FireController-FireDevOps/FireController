@@ -619,6 +619,8 @@ def main():
     p.add_argument('--source-lease-uid', type=int)
     p.add_argument('--supervised', action='store_true')
     recovery = p.add_mutually_exclusive_group()
+    recovery.add_argument('--settle-supervised', action='store_true',
+                          help='continue only the original supervised v2 equivalent-copy disposition')
     recovery.add_argument('--settle-success', action='store_true', help='finish only the named prior successful disposition')
     recovery.add_argument('--settle-scoped-report', action='store_true', help='finish only the original qualified scoped report handoff')
     recovery.add_argument('--settle-scoped-failure', action='store_true', help='finish only the original qualified failure scaffold cleanup')
@@ -630,12 +632,13 @@ def main():
     launch_keys = [name.replace('-', '_') for name in launch_inputs]
     settle_report = options.pop('settle_scoped_report')
     settle_failure = options.pop('settle_scoped_failure')
+    settle_supervised = options.pop('settle_supervised')
     prepare_disposition = options.pop('prepare_equivalent_disposition')
     if prepare_disposition and not settle_report:
         p.error('--prepare-equivalent-disposition requires --settle-scoped-report')
     if settle_report:
         options['prepare_equivalent_disposition'] = prepare_disposition
-    if options.pop('settle_success') or settle_report or settle_failure:
+    if options.pop('settle_success') or settle_report or settle_failure or settle_supervised:
         if (policy_file is not None) != settle_failure or options.pop('supervised') or any(options[key] is not None for key in launch_keys):
             p.error('recovery uses the original intent, not new runner inputs')
         for key in launch_keys:
@@ -644,6 +647,8 @@ def main():
         if settle_failure:
             from rehearsal_storage_contract import read_installer_policy
             result = recover_scoped_failure(**options, storage_policy=read_installer_policy(policy_file))
+        elif settle_supervised:
+            result = supervised_equivalent.recover_prepared(**options)
         else:
             result = (recover_scoped_report if settle_report else recover_successful_disposition)(**options)
     else:

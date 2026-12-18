@@ -79,3 +79,17 @@ the same failed invocation must still be inspectable and its cgroup empty.
 If the unit was collected, replaced or reset, leave the workspace intact for
 operator inspection. Recovery never deletes the database copy, retires a unit
 or enrolls artifacts. This command is separate from equivalent-copy disposal.
+
+For the supported interrupted v2 supervised equivalent-copy disposition, use
+ounded_rehearsal.py --settle-supervised --operation ORIGINAL with the original
+root, all three leases, and applicable UID options. Do not pass launch inputs or
+a storage policy. This continuation requires the exact original failure proof,
+the database copy already removed, and the original staged runner still present.
+Do not use it for v1 intents, changed receipts, missing evidence, or other cleanup
+phases. It does not rerun the rehearsal or turn the original failure into success.
+
+When settling a scoped **successful** report, add `--prepare-equivalent-disposition`
+only to prepare later disposal of an independently verified byte-equivalent
+copy. It writes the disposition intent without deleting the copy. Then use
+`--settle-success` separately with the original leases. A non-equivalent output
+or missing original report handoff may not be promoted into a deletion intent.

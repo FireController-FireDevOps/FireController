@@ -1,9 +1,15 @@
 """Inert coverage for original supervised disposition custody metadata."""
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import io
+import json
+import sys
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import bounded_rehearsal as bounded
 
 from artifact_retention import Refuse
 from supervised_equivalent import lease_bindings, prepared_intent
@@ -44,3 +50,33 @@ class SupervisedContinuationTest(unittest.TestCase):
                     prepared_intent(work, intent, proof, [(substitute, handle), *held[1:]])
             self.assertTrue(work.exists())
             self.assertTrue(all(os.fstat(handle.fileno()).st_ino for _, handle in held))
+
+
+class SupervisedDispatchTest(unittest.TestCase):
+    argv = ["bounded_rehearsal.py", "--root", "/root-fixture", "--operation", "owned",
+            "--budget-lease", "/budget", "--source-lease", "/source", "--lease", "/consumer"]
+
+    def test_dispatches_only_exact_recovery_arguments(self):
+        receipt = {"state": "verified_supervised_equivalents_removed"}
+        with (patch.object(sys, "argv", self.argv + ["--settle-supervised", "--source-owner-uid", "12"]),
+              patch.object(bounded.supervised_equivalent, "recover_prepared", return_value=receipt) as recover,
+              patch.object(bounded, "execute") as run, redirect_stdout(io.StringIO()) as output):
+            bounded.main()
+        run.assert_not_called()
+        recover.assert_called_once_with(root="/root-fixture", operation_name="owned", budget_lease="/budget",
+                                        source_lease="/source", lease="/consumer", source_owner_uid=12,
+                                        source_lease_uid=None)
+        self.assertEqual(json.loads(output.getvalue()), receipt)
+
+    def test_other_modes_launch_inputs_and_report_option_refuse_before_dispatch(self):
+        for extra in (["--settle-success"], ["--settle-scoped-report"], ["--settle-scoped-failure"],
+                      ["--prepare-equivalent-disposition"], ["--supervised"],
+                      ["--source", "/new"], ["--runner", "/new"], ["--storage-policy-file", "/new"]):
+            with (self.subTest(extra=extra), patch.object(sys, "argv", self.argv + ["--settle-supervised"] + extra),
+                  patch.object(bounded.supervised_equivalent, "recover_prepared") as recover,
+                  patch.object(bounded, "execute") as run, redirect_stderr(io.StringIO())):
+                with self.assertRaises(SystemExit) as error:
+                    bounded.main()
+                self.assertEqual(error.exception.code, 2)
+                recover.assert_not_called()
+                run.assert_not_called()
