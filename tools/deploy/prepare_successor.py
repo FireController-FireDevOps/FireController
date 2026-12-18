@@ -43,6 +43,11 @@ def shell_operands(value, depth=0):
             command_position = True
         elif command_position and token.split('=', 1)[0].isidentifier() and '=' in token:
             pass  # A literal environment assignment precedes the command.
+        elif command_position and token == 'exec':
+            # A bare shell exec hands command position to its literal operand.
+            # Do not interpret option-dependent wrapper grammars.
+            if i + 1 < len(tokens) and tokens[i + 1].startswith('-'):
+                raise ValueError('unsupported successor exec options')
         else:
             if command_position and posixpath.basename(token) in _SHELL_NAMES:
                 flag_index = i + 1
@@ -164,7 +169,7 @@ def prepare(base, operation_dir, replacements, rehearsal):
     if not isinstance(replacements, dict) or set(replacements) != {'image.py','rollout.py'}:
         raise ValueError('explicit replacements for both scripts required')
     outputs = {'image_layers.py':files['image_layers.py'],
-               'rehearse.py':render(rehearsal, manifest['rehearsal_policy'], base).encode()}
+               'rehearse.py':render(rehearsal, manifest['rehearsal_policy'], base, checked_manifest=manifest).encode()}
     for target, source in [('image.py','image-next-template.py'), ('rollout.py','rollout-next-template.py')]:
         text = files[source].decode('utf-8-sig')
         mapping = replacements[target]

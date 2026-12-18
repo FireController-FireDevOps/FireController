@@ -3,12 +3,36 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import prepare_rehearsal
 import prepare_successor
 
 
 class SuccessorPathTests(unittest.TestCase):
+    def test_bare_exec_keeps_nested_literal_command_position(self):
+        direct = prepare_successor.shell_operands("sh -c 'echo marker'")
+        through_exec = prepare_successor.shell_operands("exec sh -c 'echo marker'")
+        self.assertEqual(through_exec[1:], direct)
+        self.assertIn("marker", through_exec)
+        with self.assertRaisesRegex(ValueError, 'unsupported successor exec options'):
+            prepare_successor.shell_operands("exec -a placeholder echo marker")
+
+    def test_rehearsal_helper_manifest_is_bounded_and_not_reopened(self):
+        package = Path('fixture-package')
+        manifest = {'sha256': {}}
+        with patch.object(prepare_rehearsal, 'bounded_regular_file',
+                          return_value=(json.dumps(manifest).encode(), None)) as read:
+            prepare_rehearsal.verify_failed_helpers(package, set())
+            read.assert_called_once_with(package / 'manifest.json', prepare_rehearsal.MAX_MANIFEST_BYTES)
+        with patch.object(prepare_rehearsal, 'bounded_regular_file') as read:
+            prepare_rehearsal.verify_failed_helpers(package, set(), checked_manifest=manifest)
+            read.assert_not_called()
+        with patch.object(prepare_rehearsal, 'bounded_regular_file',
+                          side_effect=prepare_rehearsal.Refuse('fixture bound exceeded')):
+            with self.assertRaisesRegex(prepare_rehearsal.Refuse, 'bound exceeded'):
+                prepare_rehearsal.verify_failed_helpers(package, set())
+
     def test_rejects_computed_shell_operands(self):
         self.assertFalse(prepare_successor.references_root("run('echo fixture', shell=True)", '/neutral'))
         cases = ("run('echo ' + 'fixture', shell=True)", "run(['sh', '-c', 'echo ' + 'fixture'])")

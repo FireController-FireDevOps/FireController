@@ -680,10 +680,6 @@ subprocess.Popen(
             self.assertFalse((self.root/('output'+str(index))/'terminal.json').exists())
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class FixtureWorkspaceCleanupTests(unittest.TestCase):
     def test_workspace_cleanup_requires_returned_fixture_custody(self):
         fixture = RehearsalOperationTests()
@@ -699,3 +695,7 @@ class FixtureWorkspaceCleanupTests(unittest.TestCase):
             self.assertTrue(fixture.doCleanups())
             acquire.assert_called_once()
             remove.assert_called_once_with(fixture.base)
+
+
+if __name__ == '__main__':
+    unittest.main()
