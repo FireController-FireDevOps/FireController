@@ -1991,6 +1991,33 @@ describe('coordinator job waits and retained revision transport', () => {
     }
   });
 
+  it('reads the service-validated legacy metadata on retained history only', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const blocker = {id: 'retained:wait', kind: 'text', text: 'Wait for follow-up'};
+    const entry = {
+      revision: job.revision, actor_id: 'actor_one', created_at: job.created_at,
+      state: {...job, blockers: [blocker], quiet_timeout_seconds: 3600, cleared_blocker: {
+        blocker, outcome: 'resolved', evidence: 'Retained note',
+      }},
+    };
+    const stub = (value: object) => vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      json(String(input).endsWith('/history/'+job.revision) ? value : {items: [value], has_more: false})));
+    stub(entry);
+    await expect(client.jobHistory(job.id)).resolves.toMatchObject({items: [entry]});
+    await expect(client.jobRevision(job.id, job.revision)).resolves.toEqual(entry);
+    for (const invalid of [
+      {blockers: [blocker, blocker]}, {blockers: [{...blocker, text: ''}]},
+      {quiet_timeout_seconds: 2592001}, {quiet_timeout_seconds: null},
+      {cleared_blocker: {blocker, outcome: ''}}, {unknown_history_field: true},
+    ]) {
+      stub({...entry, state: {...entry.state, ...invalid}});
+      await expect(client.jobHistory(job.id)).rejects.toMatchObject({code: 'invalid_response'});
+      await expect(client.jobRevision(job.id, job.revision)).rejects.toMatchObject({code: 'invalid_response'});
+    }
+  });
+
   it('reads one bounded page or exactly the directly selected revision', async () => {
     setupLocation();
     const client = api();

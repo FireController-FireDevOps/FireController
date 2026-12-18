@@ -295,10 +295,34 @@ function validJobProgress(progress: unknown): progress is import("./types").JobP
     progress.evidence.every(ref => checkpointText(ref, 1024, true)) &&
     [progress.summary, progress.next, progress.blocker, ...progress.evidence].reduce((size, field) => size + new TextEncoder().encode(field).length, 0) <= 16 << 10;
 }
+// Historical waits are retained data, never navigation selectors or live wait edits.
+function validArchivedWait(value: unknown): value is import("./types").JobWait {
+  const archivedID = (candidate: unknown): candidate is string =>
+    contentText(candidate, 128) && !/^\p{White_Space}|\p{White_Space}$|\p{Cc}/u.test(candidate);
+  if (!record(value) || !archivedID(value.id)) return false;
+  if (value.kind === 'job') return keys(value, ['id', 'kind', 'job_id']) && archivedID(value.job_id);
+  if (value.kind === 'person') return keys(value, ['id', 'kind', 'worker_id', 'text']) && archivedID(value.worker_id) && checkpointText(value.text, 4096, true);
+  if (value.kind === 'text') return keys(value, ['id', 'kind', 'text']) && checkpointText(value.text, 4096, true);
+  return (value.kind === 'ci' || value.kind === 'pr_merged') && keys(value, ['id', 'kind', 'pull_number']) &&
+    Number.isSafeInteger(value.pull_number) && Number(value.pull_number) > 0 && Number(value.pull_number) <= 2147483647;
+}
+
+function validArchivedWaitMetadata(state: Record<string, unknown>): boolean {
+  // Match the explicit metadata accepted by the Go retained-history reader.
+  const {blockers, quiet_timeout_seconds: timeout, cleared_blocker: clear} = state;
+  if (Object.hasOwn(state, 'blockers') &&
+      (!Array.isArray(blockers) || blockers.length > 21 || !blockers.every(validArchivedWait) ||
+        new Set(blockers.map(blocker => blocker.id)).size !== blockers.length)) return false;
+  if (Object.hasOwn(state, 'quiet_timeout_seconds') &&
+      (!Number.isSafeInteger(timeout) || Number(timeout) < 0 || Number(timeout) > 30 * 24 * 60 * 60)) return false;
+  return !Object.hasOwn(state, 'cleared_blocker') ||
+    record(clear) && keys(clear, ['blocker', 'outcome'], ['evidence']) && validArchivedWait(clear.blocker) &&
+    contentText(clear.outcome, 4 << 20) && (!Object.hasOwn(clear, 'evidence') || contentText(clear.evidence, 4 << 20, true));
+}
 function validJobHistoryEntry(value: unknown, projectId: string, jobId: string): value is import("./types").JobHistoryEntry {
   if (!record(value) || !keys(value, ["revision", "actor_id", "state", "created_at"]) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || !id(value.actor_id) || !timestamp(value.created_at) || !record(value.state)) return false;
   const state = value.state;
-  return keys(state, ["id","project_id","title","brief","worker_id","status","revision","created_at","updated_at"], ["progress"]) && state.project_id === projectId && state.id === jobId && state.revision === value.revision && contentText(state.title,240) && contentText(state.brief,32768,true) && jobOwner(state.worker_id) && typeof state.status === "string" && jobStatuses.has(state.status) && timestamp(state.created_at) && timestamp(state.updated_at) && (!Object.hasOwn(state,"progress") || validJobProgress(state.progress));
+  return keys(state, ["id","project_id","title","brief","worker_id","status","revision","created_at","updated_at"], ["progress", "blockers", "quiet_timeout_seconds", "cleared_blocker"]) && validArchivedWaitMetadata(state) && state.project_id === projectId && state.id === jobId && state.revision === value.revision && contentText(state.title,240) && contentText(state.brief,32768,true) && jobOwner(state.worker_id) && typeof state.status === "string" && jobStatuses.has(state.status) && timestamp(state.created_at) && timestamp(state.updated_at) && (!Object.hasOwn(state,"progress") || validJobProgress(state.progress));
 }
 // Keep in sync with jobblocker.MaxReadableEntries; only the opt-in live read uses this recovery limit.
 const maxReadableLiveJobWaits = 41;

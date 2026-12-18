@@ -34,6 +34,8 @@ A retained person or text wait can be cleared from a completed job without reope
 CLI updates use `--add-blocker JSON` or `--clear-blocker ID --clear-reason TEXT`.
 The legacy progress blocker note and full `blocked_by` list remain supported.
 
+New waits and growing `blocked_by` replacements share a limit of 20 stored waits per job. Replacing `blocked_by` changes only job prerequisites, so retained non-job waits count toward that limit and remain unchanged. An older set above the limit can still be read or reduced; a same-size replacement is allowed if it independently meets the normal `blocked_by` validation rules. To make room for another wait, resolve an existing wait through the appropriate owner instead of dropping a still-needed prerequisite.
+
 ### Recovering waits across a release change
 
 Use a compatible current service and client to inspect and clear typed waits.
