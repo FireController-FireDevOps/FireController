@@ -238,3 +238,36 @@ func TestRestackMergesWhereAReplayWouldConflict(t *testing.T) {
 	}
 	r.keepsEveryCommit(child, got.NewHead)
 }
+
+// Integration reuses the restack merge with the roles turned around: the
+// integration branch's tip is the head and the PR head is merged into it,
+// under the caller's message.
+func TestRestackMergesAPullHeadIntoTheIntegrationBranch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	r := newRestackRepo(t)
+	r.commit("base.txt", "base\n")
+	r.git(r.work, "checkout", "-q", "-b", "develop")
+	tip := r.commit("develop.txt", "develop\n")
+	r.git(r.work, "checkout", "-q", "main")
+	r.git(r.work, "checkout", "-q", "-b", "stack")
+	head := r.commit("fix.txt", "fix\n")
+	r.git(r.work, "push", "-q", r.origin, "main", "develop", "stack")
+	m, err := New(filepath.Join(t.TempDir(), "workspaces"), "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.restackFrom(t.Context(), "token", r.origin, r.origin, RestackRequest{Repository: "owner/repo", Branch: "develop", Head: tip, NewBase: head, Message: "Merge PR #7 head into develop"})
+	if err != nil || got.Outcome != "pushed" || r.git(r.origin, "rev-parse", "refs/heads/develop") != got.NewHead {
+		t.Fatalf("integration: %+v %v", got, err)
+	}
+	r.keepsEveryCommit(tip, got.NewHead)
+	r.git(r.origin, "merge-base", "--is-ancestor", head, got.NewHead)
+	if subject := r.git(r.origin, "log", "-1", "--format=%s", got.NewHead); subject != "Merge PR #7 head into develop" {
+		t.Fatalf("merge message %q", subject)
+	}
+	if stack := r.git(r.origin, "rev-parse", "refs/heads/stack"); stack != head {
+		t.Fatal("the PR branch moved", stack)
+	}
+}

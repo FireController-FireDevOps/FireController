@@ -1,0 +1,259 @@
+package reviewexec
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/gitref"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+)
+
+// Integration: a project may name an integration branch (for example
+// develop) that must contain every queued PR's head. While auto-restack is
+// on, each pass merges a head the branch lacks into it and pushes with a
+// lease on the tip it read. It never rebases, never merges a PR and never
+// resolves a conflict: a conflict reaches the PR's review owner through the
+// PR's review-blocked condition. See docs/review-source.md#integration-branch.
+
+// IntegrationTarget is one open, queued PR whose head may be missing from
+// the project's integration branch.
+type IntegrationTarget struct {
+	ProjectID    string
+	RepositoryID int64
+	PullNumber   int64
+	Head         string
+	Branch       string
+	// UnchangedTip skips the attempt when the branch tip still equals it: a
+	// conflict against an unchanged tip would only conflict again.
+	UnchangedTip string
+	BeforePush   func(context.Context) bool
+}
+
+// IntegrationOutcome reports one attempt. Outcome is contained (nothing to
+// do), pushed, conflict, unchanged (tip still the conflicting one), busy,
+// disabled or skipped (the PR is not eligible).
+type IntegrationOutcome struct {
+	Outcome   string
+	Tip       string
+	NewTip    string
+	Conflicts []string
+}
+
+// Integrator attempts one integration with a capability's GitHub credential.
+type Integrator func(context.Context, IntegrationTarget) (IntegrationOutcome, error)
+
+// SetIntegrator installs the integrator for one capability.
+func (e *Engine) SetIntegrator(capabilityID string, i Integrator) {
+	restacks.mu.Lock()
+	defer restacks.mu.Unlock()
+	if e.integrators == nil {
+		e.integrators = map[string]Integrator{}
+	}
+	e.integrators[capabilityID] = i
+}
+
+type integrationRecord struct {
+	outcome      IntegrationOutcome
+	projectName  string
+	at           time.Time
+	failingSince time.Time
+}
+
+// integrations remembers the latest attempt per PR head, like restacks.
+var integrations = struct {
+	last map[string]integrationRecord
+}{last: map[string]integrationRecord{}}
+
+const (
+	integrationRetryAfter = 15 * time.Minute
+	integrationFailingFor = time.Hour
+)
+
+func integrationKey(project string, pull int64, head string) string {
+	return restackKey(project, pull, head)
+}
+
+// integrationBranch is the project's effective integration branch, or "".
+func integrationBranch(ctx context.Context, tx *sql.Tx, project string) (string, error) {
+	setting, err := opvars.ReadSetting(ctx, tx, project, settingsmodel.IntegrationBranch)
+	if err != nil || !gitref.ValidBranchName(setting.Value) {
+		return "", err
+	}
+	return setting.Value, nil
+}
+
+type integrationPull struct {
+	number     int64
+	head, base string
+}
+
+// integrationPulls lists the project's queued open PRs not based on branch.
+func integrationPulls(ctx context.Context, tx *sql.Tx, project, branch string) ([]integrationPull, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT c.number,v.head_sha,v.base_ref FROM review_current_pulls c
+ JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
+ JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ WHERE c.project_id=? AND v.state='open' AND v.base_ref<>? AND v.base_ref<>'' ORDER BY c.position,c.number LIMIT 200`, project, branch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []integrationPull
+	for rows.Next() {
+		var p integrationPull
+		if err = rows.Scan(&p.number, &p.head, &p.base); err != nil {
+			return nil, err
+		}
+		if sha.MatchString(p.head) {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
+type integrationCandidate struct {
+	target      IntegrationTarget
+	capability  string
+	projectName string
+}
+
+// integrationCandidates lists due attempts for one enabled project.
+func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repository int64, capability string, now time.Time) ([]integrationCandidate, error) {
+	branch, err := integrationBranch(ctx, tx, project)
+	if err != nil || branch == "" {
+		return nil, err
+	}
+	var name string
+	if err = tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, project).Scan(&name); err != nil {
+		return nil, err
+	}
+	pulls, err := integrationPulls(ctx, tx, project, branch)
+	if err != nil {
+		return nil, err
+	}
+	var due []integrationCandidate
+	for _, p := range pulls {
+		target := IntegrationTarget{ProjectID: project, RepositoryID: repository, PullNumber: p.number, Head: p.head, Branch: branch}
+		restacks.mu.Lock()
+		record, tried := integrations.last[integrationKey(project, p.number, p.head)]
+		restacks.mu.Unlock()
+		if tried {
+			switch record.outcome.Outcome {
+			case "contained", "pushed", "skipped":
+				// A head the branch took stays taken.
+				continue
+			case "conflict":
+				// Retried only once the branch moves, which is also how a
+				// conflict resolved by hand is noticed.
+				target.UnchangedTip = record.outcome.Tip
+			default:
+				if now.Sub(record.at) < integrationRetryAfter {
+					continue
+				}
+			}
+		}
+		due = append(due, integrationCandidate{target: target, capability: capability, projectName: name})
+	}
+	return due, nil
+}
+
+// integrationPass runs the due attempts. It is part of the restack pass and
+// shares its enablement, credential and push permission.
+func (e *Engine) integrationPass(ctx context.Context, due []integrationCandidate, diagnostics io.Writer) {
+	for _, c := range due {
+		restacks.mu.Lock()
+		integrator := e.integrators[c.capability]
+		restacks.mu.Unlock()
+		if integrator == nil || ctx.Err() != nil || !e.restackPushAllowed(ctx, c.capability, c.target.RepositoryID, diagnostics) {
+			continue
+		}
+		project := c.target.ProjectID
+		c.target.BeforePush = func(ctx context.Context) bool {
+			return e.restackStillEnabled(ctx, project, diagnostics) && e.integrationStillWanted(ctx, project, c.target.Branch)
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		outcome, err := integrator(attemptCtx, c.target)
+		cancel()
+		if outcome.Outcome == "disabled" || outcome.Outcome == "unchanged" {
+			continue
+		}
+		if err != nil {
+			unreadDiagnostic(diagnostics, "Integration of PR #%d (%s) into %s failed: %v", c.target.PullNumber, project, c.target.Branch, err)
+			outcome = IntegrationOutcome{Outcome: "failed"}
+		}
+		e.recordIntegration(c, outcome)
+		switch outcome.Outcome {
+		case "pushed":
+			unreadDiagnostic(diagnostics, "Integration merged PR #%d (%s) head %s into %s as %s.", c.target.PullNumber, project, c.target.Head, c.target.Branch, outcome.NewTip)
+		case "conflict":
+			unreadDiagnostic(diagnostics, "Integration of PR #%d (%s) into %s conflicts in %s; left to its owner.", c.target.PullNumber, project, c.target.Branch, strings.Join(outcome.Conflicts, ", "))
+		}
+	}
+}
+
+func (e *Engine) recordIntegration(c integrationCandidate, outcome IntegrationOutcome) {
+	restacks.mu.Lock()
+	defer restacks.mu.Unlock()
+	if len(integrations.last) > 4096 {
+		clear(integrations.last)
+	}
+	key := integrationKey(c.target.ProjectID, c.target.PullNumber, c.target.Head)
+	previous, had := integrations.last[key]
+	record := integrationRecord{outcome: outcome, projectName: c.projectName, at: time.Now()}
+	switch {
+	case outcome.Outcome == "failed" && had && previous.outcome.Outcome == "conflict":
+		// Keep the owner's conflict notice; only a new result replaces it.
+		record = previous
+		record.at = time.Now()
+	case outcome.Outcome == "failed" && had && previous.outcome.Outcome == "failed":
+		record.failingSince = previous.failingSince
+	case outcome.Outcome == "failed":
+		record.failingSince = record.at
+	}
+	integrations.last[key] = record
+}
+
+func (e *Engine) integrationStillWanted(ctx context.Context, project, branch string) bool {
+	var current string
+	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		current, err = integrationBranch(ctx, tx, project)
+		return err
+	})
+	return err == nil && current == branch
+}
+
+// integrationBlocked lists PR heads the integration branch could not take,
+// for the owner: a conflict at once, a repeated failure after an hour.
+func integrationBlocked(now time.Time, enabled func(string) bool) []BlockedPull {
+	restacks.mu.Lock()
+	defer restacks.mu.Unlock()
+	var out []BlockedPull
+	for key, record := range integrations.last {
+		project, rest, _ := strings.Cut(key, "#")
+		number, head, _ := strings.Cut(rest, "@")
+		var pull int64
+		if _, err := fmt.Sscan(number, &pull); err != nil || !enabled(project) {
+			continue
+		}
+		var text string
+		switch {
+		case record.outcome.Outcome == "conflict":
+			tip := record.outcome.Tip
+			if len(tip) > 12 {
+				tip = tip[:12]
+			}
+			text = fmt.Sprintf("Integration blocked by conflict: FireController tried to merge this PR's head into the integration branch at %s and it conflicts in %s. Merge the head into that branch yourself, resolve the conflict and push; nothing was pushed for you.", tip, strings.Join(record.outcome.Conflicts, ", "))
+		case record.outcome.Outcome == "failed" && now.Sub(record.failingSince) >= integrationFailingFor:
+			text = "Integration blocked: FireController could not merge this PR's head into the integration branch for an hour (see the controller log). Merge it in yourself and push."
+		default:
+			continue
+		}
+		out = append(out, BlockedPull{ProjectID: project, ProjectName: record.projectName, PullNumber: pull, Head: head, Reason: "integration_blocked", RestackConflict: text})
+	}
+	return out
+}

@@ -84,3 +84,43 @@ func NewRestackPermission(store *core.Store, provider *reviewprovider.GitHub, ca
 		return false, nil
 	}
 }
+
+// NewIntegrator merges an open, same-repository PR's head into the project's
+// integration branch with one capability's credential, when the branch does
+// not already contain it. The push carries a lease on the tip that was read,
+// so a branch that moved meanwhile is never overwritten.
+func NewIntegrator(provider *reviewprovider.GitHub, manager *reviewworkspace.Manager, token string) reviewexec.Integrator {
+	return func(ctx context.Context, t reviewexec.IntegrationTarget) (reviewexec.IntegrationOutcome, error) {
+		repo, err := provider.Repository(ctx, t.RepositoryID)
+		if err != nil {
+			return reviewexec.IntegrationOutcome{}, err
+		}
+		pull, err := provider.Pull(ctx, repo.FullName, t.PullNumber)
+		if err != nil {
+			return reviewexec.IntegrationOutcome{}, err
+		}
+		if pull.State != "open" || pull.HeadSHA != t.Head || pull.HeadRepositoryID != repo.ID || pull.HeadRef == t.Branch || pull.BaseRef == t.Branch {
+			return reviewexec.IntegrationOutcome{Outcome: "skipped"}, nil
+		}
+		tip, err := provider.BranchHead(ctx, repo.FullName, t.Branch)
+		if err != nil {
+			return reviewexec.IntegrationOutcome{}, err
+		}
+		if tip == t.UnchangedTip {
+			return reviewexec.IntegrationOutcome{Outcome: "unchanged", Tip: tip}, nil
+		}
+		contained, err := provider.ContainsCommit(ctx, repo.FullName, pull.HeadSHA, tip)
+		if err != nil {
+			return reviewexec.IntegrationOutcome{}, err
+		}
+		if contained {
+			return reviewexec.IntegrationOutcome{Outcome: "contained", Tip: tip}, nil
+		}
+		message := fmt.Sprintf("Merge PR #%d head %s into %s", pull.Number, pull.HeadSHA, t.Branch)
+		result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: t.Branch, Head: tip, NewBase: pull.HeadSHA, BeforePush: t.BeforePush, Message: message})
+		if err != nil {
+			return reviewexec.IntegrationOutcome{}, err
+		}
+		return reviewexec.IntegrationOutcome{Outcome: result.Outcome, Tip: tip, NewTip: result.NewHead, Conflicts: result.Conflicts}, nil
+	}
+}

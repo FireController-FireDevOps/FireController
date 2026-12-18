@@ -1,0 +1,40 @@
+name: Develop contains head
+
+# A PR into main or a stack branch may only carry commits develop already
+# has: its head must be an ancestor of develop. Being behind develop is fine.
+# The result is a commit status on the PR head, posted when the PR is pushed
+# and again for every open PR whenever develop moves, so a PR turns green as
+# soon as develop takes its head. The checker always comes from develop.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: develop-contains-head-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contains:
+    name: develop-contains-head report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: develop
+          persist-credentials: false
+          sparse-checkout: tools/ci/develop-contains-head.py
+          sparse-checkout-cone-mode: false
+      - name: Post the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: python3 -I tools/ci/develop-contains-head.py --repository "$REPOSITORY" ${PULL:+--pull "$PULL"}

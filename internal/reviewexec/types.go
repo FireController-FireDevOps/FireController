@@ -152,6 +152,7 @@ type Engine struct {
 	hostedRetainedDecoder    HostedRetainedDecoder
 	hostedUnreadReader       HostedUnreadReader
 	restackers               map[string]Restacker
+	integrators              map[string]Integrator
 	restackPermissions       map[string]RestackPermission
 	restackStates            map[string]bool
 	sourceReadGroups         map[string]string

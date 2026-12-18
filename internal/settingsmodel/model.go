@@ -7,18 +7,22 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/gitref"
 )
 
 const (
-	Prefix         = "settings."
-	AutoRestack    = Prefix + "review.auto_restack"
-	HostedDispatch = Prefix + "review.hosted_dispatch"
-	CLIDispatch    = Prefix + "review.cli_dispatch"
-	On             = "on"
-	Off            = "off"
-	Hold           = "hold"
-	Quiet          = "quiet"
-	ContactFeed    = Prefix + "contact.feed"
+	Prefix      = "settings."
+	AutoRestack = Prefix + "review.auto_restack"
+	// IntegrationBranch names the branch every open PR's head must reach.
+	IntegrationBranch = Prefix + "review.integration_branch"
+	HostedDispatch    = Prefix + "review.hosted_dispatch"
+	CLIDispatch       = Prefix + "review.cli_dispatch"
+	On                = "on"
+	Off               = "off"
+	Hold              = "hold"
+	Quiet             = "quiet"
+	ContactFeed       = Prefix + "contact.feed"
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
@@ -130,6 +134,7 @@ const day = 24 * 60 * 60
 // registry is the one list of operator settings, in display order.
 var registry = []spec{
 	{key: AutoRestack, description: "Automatically restack stacked review PRs.", boundary: "before_automatic_branch_push", def: Off, values: []string{On, Off}, scopes: bothScopes, stop: Off},
+	{key: IntegrationBranch, description: "Branch that must contain every queued PR's head, for example develop. While auto-restack is on, a PR head the branch lacks is merged into it, and a conflict reaches the PR's review owner. Empty turns this off.", boundary: "before_automatic_branch_push", def: "", text: true, scopes: projectScope},
 	{key: CLIDispatch, description: "Admit new CLI provider processes.", boundary: "before_cli_process_launch", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: HostedDispatch, description: "Admit new Hosted allowance queries and review posts.", boundary: "before_hosted_allowance_query_or_review_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: SummaryPosts, description: "Post review summaries to GitHub. Hold keeps finished summaries queued until released.", boundary: "before_review_summary_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
@@ -244,6 +249,9 @@ func (d Descriptor) ValidValue(value string) bool {
 	if d.Type == "integer" {
 		n, err := strconv.Atoi(value)
 		return err == nil && d.Minimum != nil && d.Maximum != nil && n >= *d.Minimum && n <= *d.Maximum && strconv.Itoa(n) == value
+	}
+	if d.Key == IntegrationBranch && value != "" && !gitref.ValidBranchName(value) {
+		return false
 	}
 	if d.Type == "text" {
 		return len(value) <= MaxTextBytes && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)

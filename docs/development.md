@@ -45,6 +45,15 @@ Explicit [browser coordination views](browser-coordination.md) read worker pause
 
 CLI `version` reports the running executable’s source revision and source state (`clean`, `modified` or `unknown`) alongside its version. `context` and `doctor` include `client_version`, `client_source_revision` and `client_source_state`. Unknown build metadata is explicit. The MCP connection reports its own running client, which may differ from a newly invoked launcher after an upgrade; reconnect the host’s existing MCP session to load the replacement. This metadata identifies the client, not the service runtime.
 
+## Stack and develop
+
+Stack PRs into `main` are slices of `develop`, and `develop` must contain every stack PR's head commit. The `Develop contains head` status checks exactly that with Git ancestry ([workflow](../.github/workflows/develop-contains-head.yml)): a PR head that is behind `develop` passes, and a head with any commit `develop` never received fails. The status is posted when a PR is pushed and again on every open PR whenever `develop` moves; the checker always runs from `develop`. It is required on `main`.
+
+- **New work** starts on `develop` and is later cut into a stack slice, which passes at once.
+- **Review fixes** are committed on the stack branch that holds the reviewed code, so the fix is one commit in both places. FireController's [integration branch](review-source.md#integration-branch) setting (`develop` here) merges each stack push into `develop` within minutes; a conflict goes to the PR's review owner and the status stays red until someone merges the head into `develop` by hand. Later stack branches pick the fix up at their next restack.
+- **Never rebase or force-push a stack branch.** New commits would be missing from `develop`.
+- **CI travels with the code.** A slice that adds code or tests also carries the Makefile and workflow lines that run them; a CI change several slices need goes in the lowest one. `tools/ci/test-coverage.py`, run by `make ci-selection-check`, fails when any tracked `test_*.py` is not reached by a `unittest discover` line. A test that must not run in CI goes in [`tools/ci/test-coverage-skips.txt`](../tools/ci/test-coverage-skips.txt) with its reason. Go and browser tests run whole-tree and are not listed.
+
 ## Local operation help
 
 Run `fc help` for the command groups, `fc COMMAND --help` to discover that group's operations, and `fc COMMAND OPERATION --help` for local syntax. `fc help COMMAND OPERATION` selects the same operation. Nested groups such as `fc reviews rounds --help` have their own discovery. For job creation, `fc jobs create --help` shows its title, explicit key and optional brief or assignment.

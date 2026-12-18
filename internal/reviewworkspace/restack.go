@@ -25,6 +25,8 @@ type RestackRequest struct {
 	// BeforePush checks live admission after preparation and immediately
 	// before the push or an already-aligned branch's provider retarget.
 	BeforePush func(context.Context) bool
+	// Message is the merge commit message; empty names the new base.
+	Message string
 }
 
 // RestackResult is what happened. Conflicts lists the files that did not
@@ -102,7 +104,11 @@ func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, 
 	// A merge, never a rebase: a rebase drops merge commits and the changes
 	// they carried, and rewrites published commits (#163 lost three Hosted
 	// parser commits that way on 12 Dec 2026).
-	if _, err = git("", "merge", "--quiet", "--no-edit", "-m", "Restack onto parent "+r.NewBase, r.NewBase); err != nil {
+	message := r.Message
+	if message == "" {
+		message = "Restack onto parent " + r.NewBase
+	}
+	if _, err = git("", "merge", "--quiet", "--no-edit", "-m", message, r.NewBase); err != nil {
 		conflicts, _ := git("", "diff", "--name-only", "--diff-filter=U")
 		_, _ = git("", "merge", "--abort")
 		var files []string

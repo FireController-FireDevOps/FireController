@@ -10,6 +10,7 @@ const hostedDispatch = 'settings.review.hosted_dispatch';
 const cliDispatch = 'settings.review.cli_dispatch';
 const labels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
+  'settings.review.integration_branch': 'Integration branch',
   'settings.review.summary_posts': 'Review summary posts',
   'settings.review.base_repair': 'Stale PR base repair',
   'settings.review.poll_open_seconds': 'Open PR poll interval',

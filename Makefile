@@ -64,9 +64,11 @@ workflow-check:
 ci-selection-check:
 	python3 -m unittest discover -s tools/ci -p 'test_*.py'
 	umask 022 && python3 -c 'import os, subprocess, sys, tempfile; d = tempfile.TemporaryDirectory(); link = os.path.join(d.name, "tmp"); os.symlink(d.name, link); code = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/deploy", "-p", "test_*.py"], env={**os.environ, "TMPDIR": link}).returncode; d.cleanup(); sys.exit(code)'
-	python3 -B -m unittest discover -s tools/install -p 'test_exact_git_generation_package.py'
+	umask 022 && python3 -B -m unittest discover -s tools/install -p 'test_*.py'
+	python3 -m unittest discover -s tools/diagnostics -p 'test_*.py'
 	python3 -m unittest discover -s tools/release -p 'test_*.py'
 	python3 -m unittest discover -s tools/heartbeat -p 'test_*.py'
+	python3 tools/ci/test-coverage.py
 
 fmt-check:
 	@files="$$($(GOFMT) -l cmd internal tools)" || exit $$?; if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi

@@ -229,6 +229,7 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 	}
 	projects := make(map[string]projectState)
 	var due []candidate
+	var integrate []integrationCandidate
 	now := time.Now()
 	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT p.id,p.github_repository_id FROM projects p
@@ -299,6 +300,17 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 			}
 			due = append(due, candidate{RestackTarget{ProjectID: p.ProjectID, RepositoryID: state.repository, PullNumber: p.PullNumber, Head: p.Head, Reason: p.Reason}, state.capability})
 		}
+		for project, state := range projects {
+			if state.capability == "" {
+				continue
+			}
+			found, err := integrationCandidates(ctx, tx, project, state.repository, state.capability, now)
+			if err != nil {
+				unreadDiagnostic(diagnostics, "Integration could not list candidates for project %s: %v", project, err)
+				continue
+			}
+			integrate = append(integrate, found...)
+		}
 		return nil
 	})
 	if err != nil {
@@ -366,6 +378,8 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 			unreadDiagnostic(diagnostics, "Auto-restack of PR #%d (%s) conflicts in %s; left to its owner.", c.target.PullNumber, c.target.ProjectID, strings.Join(outcome.Conflicts, ", "))
 		}
 	}
+	// Restacks first: a restacked head is integrated on the next pass.
+	e.integrationPass(ctx, integrate, diagnostics)
 }
 
 func retargetNote(o RestackOutcome) string {

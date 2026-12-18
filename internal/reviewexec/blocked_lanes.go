@@ -67,6 +67,20 @@ func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPu
 			out = append(out, p)
 		}
 	}
+	// A head the integration branch could not take counts while it is still
+	// the open PR's current head.
+	for _, p := range integrationBlocked(now, enabled) {
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_pulls c
+ JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
+ JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ WHERE c.project_id=? AND c.number=? AND v.state='open' AND v.head_sha=?)`, p.ProjectID, p.PullNumber, p.Head).Scan(&current); err != nil {
+			return nil, err
+		}
+		if current {
+			out = append(out, p)
+		}
+	}
 	return out, nil
 }
 
