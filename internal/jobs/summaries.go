@@ -106,6 +106,7 @@ func ReadSummaryRevision(ctx context.Context, tx *sql.Tx, project, id string, re
 	}
 	return out, nil
 }
+
 // ValidSummaryWorkerID validates stored attribution, not a route selector.
 func ValidSummaryWorkerID(value string) bool {
 	return len(value) <= 128 && utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {

@@ -119,7 +119,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/job-summaries.md"
 	case "jobs summary-set":
 		args = "JOB_ID --expect-revision N --expect-summary-revision N --title TEXT (--body TEXT | --body-file PATH) --key KEY"
-		semantics = "Replace the authored summary under job and summary revision guards. Empty title/body explicitly clears it. Does not publish the job or replace its brief. Retain the exact request, binding and key after uncertain output."
+		semantics = "Replace the authored summary under job and summary revision guards. Supply exactly one of --body TEXT or --body-file PATH (for example, --body-file summary.md). Use --title= and --body= together to clear it explicitly. Does not publish the job or replace its brief. Retain the exact request, binding and key after uncertain output."
 		out.Documentation = "docs/job-summaries.md"
 	case "jobs checklist":
 		args, semantics = "JOB_ID", "Read the ordered checklist, independent checklist revision and current job revision without changing completion."

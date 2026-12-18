@@ -1,5 +1,5 @@
 """Inert coverage for original supervised disposition custody metadata."""
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr
 import io
 import json
 import sys
@@ -12,6 +12,7 @@ from unittest.mock import patch
 import bounded_rehearsal as bounded
 
 from artifact_retention import Refuse
+from artifact_test_fixtures import captured_report
 from supervised_equivalent import lease_bindings, prepared_intent, require_unmounted_recovery_workspace
 
 
@@ -72,13 +73,14 @@ class SupervisedDispatchTest(unittest.TestCase):
         receipt = {"state": "verified_supervised_equivalents_removed"}
         with (patch.object(sys, "argv", self.argv + ["--settle-supervised", "--source-owner-uid", "12"]),
               patch.object(bounded.supervised_equivalent, "recover_prepared", return_value=receipt) as recover,
-              patch.object(bounded, "execute") as run, redirect_stdout(io.StringIO()) as output):
+              patch.object(bounded, "execute") as run, captured_report() as output):
             bounded.main()
+            output.seek(0)
+            self.assertEqual(json.load(output), receipt)
         run.assert_not_called()
         recover.assert_called_once_with(root="/root-fixture", operation_name="owned", budget_lease="/budget",
                                         source_lease="/source", lease="/consumer", source_owner_uid=12,
                                         source_lease_uid=None)
-        self.assertEqual(json.loads(output.getvalue()), receipt)
 
     def test_other_modes_launch_inputs_and_report_option_refuse_before_dispatch(self):
         for extra in (["--settle-success"], ["--settle-scoped-report"], ["--settle-scoped-failure"],

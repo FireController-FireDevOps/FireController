@@ -307,9 +307,9 @@
   .review-recent-rounds > .review-round-pill:nth-child(n) {
     display: flex;
   }
-  /* Ben (18 Dec 2026): phones show the latest 3 tiles in one row; the run
-     count and Review history cover the rest. */
-  .review-lane .review-recent-rounds > .review-round-pill:nth-last-child(n + 4) {
+  /* Private queue rows show the latest 3 tiles in one row on phones. The
+     public layout keeps its separate six-pill window. */
+  .review-lane-body .review-recent-rounds > .review-round-pill:nth-last-child(n + 4) {
     display: none;
   }
 }
