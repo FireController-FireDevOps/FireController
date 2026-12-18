@@ -18,19 +18,11 @@ case "${1:-}" in
         printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
         ;;
     race)
+        # A stack comparison that a ready descendant fully qualifies runs no race:
+        # the descendant's full run covers its code. See tools/ci/scheduling.md.
         mode=full
         if [[ "$STACK_POLICY" == scoped ]]; then
-            if [[ "$IS_DRAFT" == true ]]; then
-                mode=draft
-            elif [[ "$GO_READY" == success ]] &&
-                timeout 30s git fetch --no-tags --depth=1 origin "$PR_BASE" &&
-                plan="$(timeout 170s python3 tools/ci/go-tests.py pr-race-scope --base "$PR_BASE" --head "$GITHUB_SHA" --pr-head "$PR_HEAD" --max-shards 12)"; then
-                mode=scoped
-                printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
-                printf 'Scoped stack race plan:\n\n```\n%s\n```\n' "$plan" >> "$GITHUB_STEP_SUMMARY"
-            else
-                echo 'Full race selected because the changed-package plan could not be proved.' >> "$GITHUB_STEP_SUMMARY"
-            fi
+            mode=light
         fi
         printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
         printf 'Race policy: %s\n' "$mode" >> "$GITHUB_STEP_SUMMARY"

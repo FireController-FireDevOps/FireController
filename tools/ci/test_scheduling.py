@@ -15,14 +15,14 @@ PUBLICATION = """    concurrency:
       queue: max
       cancel-in-progress: false
 """
-VALIDATE_NAME = "${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
+VALIDATE_NAME = "${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
 
 
 def validate_display(event, base, race_mode, docs_only):
     if event == 'workflow_dispatch':
         return 'stack-tip-validate'
     if (event == 'pull_request' and base not in ('main', 'develop')
-            and (race_mode in ('scoped', 'draft') or docs_only == 'true')):
+            and (race_mode == 'light' or docs_only == 'true')):
         return 'stack-validate'
     return 'validate'
 
@@ -69,7 +69,7 @@ def inventory(text):
             os_values = ['windows-latest', 'macos-latest']
             result.extend((f'Native smoke ({os})', name) for os in os_values)
         elif name == 'linux':
-            assert "shard: ${{ fromJSON(needs.changes.outputs.race_shards || '[0,1,2,3,4,5,6,7,8,9,10,11]') }}" in block
+            assert 'shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]' in block
             result.extend((f'Go race ({i})', name) for i in range(12))
         else:
             result.append((names[name], name))
@@ -111,9 +111,9 @@ class WorkflowAdmission:
 
 
 class DevelopmentDag:
-    """Required jobs for ordinary, scoped, draft, docs, website and reuse runs."""
+    """Required jobs for ordinary, light, docs, website and reuse runs."""
     def __init__(self, *, event='pull_request', base='feature/stack', mode='full', docs=False,
-                 website=False, heavy=False, shards=12):
+                 website=False, heavy=False):
         self.jobs = {'changes', 'static', 'validate'}
         self.publish = event == 'push' and not docs
         if docs:
@@ -128,11 +128,9 @@ class DevelopmentDag:
         self.jobs |= {'qualification', 'container', 'native-windows'}
         if mode == 'full':
             self.jobs |= {'linux', 'native-macos'}
-        elif mode == 'scoped':
-            self.jobs |= {'linux'}
-        elif mode != 'draft':
+        elif mode != 'light':
             raise ValueError(mode)
-        self.race_shards = shards if mode == 'scoped' else (12 if mode == 'full' else 0)
+        self.race_shards = 12 if mode == 'full' else 0
 
 
 class SchedulingTests(unittest.TestCase):
@@ -160,12 +158,11 @@ class SchedulingTests(unittest.TestCase):
         self.assertIn("steps.reuse.outputs.macos", self.text)
 
     def test_validate_display_name_is_scoped_away_from_protected_checks(self):
-        self.assertEqual(validate_display('pull_request', 'topic', 'scoped', 'false'), 'stack-validate')
-        self.assertEqual(validate_display('pull_request', 'topic', 'draft', 'false'), 'stack-validate')
+        self.assertEqual(validate_display('pull_request', 'topic', 'light', 'false'), 'stack-validate')
         self.assertEqual(validate_display('pull_request', 'topic', 'full', 'true'), 'stack-validate')
-        self.assertEqual(validate_display('pull_request', 'main', 'scoped', 'false'), 'validate')
-        self.assertEqual(validate_display('pull_request', 'develop', 'draft', 'true'), 'validate')
-        self.assertEqual(validate_display('push', 'topic', 'scoped', 'true'), 'validate')
+        self.assertEqual(validate_display('pull_request', 'main', 'light', 'false'), 'validate')
+        self.assertEqual(validate_display('pull_request', 'develop', 'light', 'true'), 'validate')
+        self.assertEqual(validate_display('push', 'topic', 'light', 'true'), 'validate')
         validate_job = re.search(r'(?ms)^  validate:\n(.*?)(?=^  [\w-]+:|\Z)', self.text)[1]
         self.assertIn(f'    name: {VALIDATE_NAME}\n', validate_job)
 
@@ -179,18 +176,13 @@ class SchedulingTests(unittest.TestCase):
 
     def test_native_matrix_tracks_selected_os_and_race_is_full_by_default(self):
         self.assertIn("native_os || '[\"windows-latest\",\"macos-latest\"]'", self.text)
-        self.assertIn("needs.changes.outputs.race_mode != 'draft'", self.text)
-        self.assertIn("race_shards || '[0,1,2,3,4,5,6,7,8,9,10,11]'", self.text)
+        self.assertIn("needs.changes.outputs.race_mode != 'light'", self.text)
 
-    def test_scoped_and_draft_modes_keep_static_and_qualification(self):
-        scoped = DevelopmentDag(mode='scoped', shards=2)
-        self.assertEqual(scoped.race_shards, 2)
-        self.assertTrue({'static', 'linux', 'qualification', 'native-windows', 'container', 'validate'} <= scoped.jobs)
-        draft = DevelopmentDag(mode='draft')
-        self.assertIn('static', draft.jobs)
-        self.assertIn('qualification', draft.jobs)
-        self.assertNotIn('linux', draft.jobs)
-        self.assertNotIn('native-macos', draft.jobs)
+    def test_light_mode_keeps_static_and_qualification(self):
+        light = DevelopmentDag(mode='light')
+        self.assertTrue({'static', 'qualification', 'native-windows', 'container', 'validate'} <= light.jobs)
+        self.assertNotIn('linux', light.jobs)
+        self.assertNotIn('native-macos', light.jobs)
 
     def test_exact_whole_reuse_keeps_static_and_fresh_validate(self):
         reused = DevelopmentDag(heavy=True)

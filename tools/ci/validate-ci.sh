@@ -27,7 +27,6 @@ if [[ "$DEVELOPMENT" == true && "$WEBSITE_ONLY" == true ]]; then
     test "$EVENT_NAME" = push
     test "$SOURCE_REF" = refs/heads/develop
     test "$RACE_MODE" = full
-    test -z "$RACE_PACKAGES$RACE_SHARDS"
     test "$LINUX_RESULT" = success
     test "$QUALIFICATION_RESULT" = success
     test "$CONTAINER_RESULT" = success
@@ -48,7 +47,6 @@ require_stack_pr() {
 if [[ "$HEAVY_REUSE" == true ]]; then
     require_stack_pr
     test "$RACE_MODE" = full
-    test -z "$RACE_PACKAGES$RACE_SHARDS"
     test "$MACOS_REUSE" = true
     test "$NATIVE_OS" = '["windows-latest"]'
     test "$LINUX_RESULT" = skipped
@@ -67,23 +65,13 @@ if [[ "$DEVELOPMENT" == true ]]; then
 fi
 
 case "$RACE_MODE" in
-    scoped)
+    light)
         require_stack_pr
-        test -n "$RACE_PACKAGES"
-        test -n "$RACE_SHARDS"
-        test "$LINUX_RESULT" = success
-        test "$NATIVE_OS" = '["windows-latest"]'
-        ;;
-    draft)
-        require_stack_pr
-        test "$IS_DRAFT" = true
-        test -z "$RACE_PACKAGES$RACE_SHARDS"
         test "$LINUX_RESULT" = skipped
         test "$NATIVE_OS" = '["windows-latest"]'
         ;;
     full)
-        test -z "$RACE_PACKAGES$RACE_SHARDS"
-        test "$LINUX_RESULT" = success
+            test "$LINUX_RESULT" = success
         if [[ "$MACOS_REUSE" == true ]]; then
             require_stack_pr
             test "$NATIVE_OS" = '["windows-latest"]'

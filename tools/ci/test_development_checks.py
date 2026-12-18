@@ -280,7 +280,7 @@ python3() { printf '%s\n' "$*" >> "$FIXTURE_TRACE"; command python3 "$@"; }
         env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", QUALIFICATION_RESULT="success",
                    CONTAINER_RESULT="success", LINUX_RESULT="success", NATIVE_RESULT="success",
                    WEBSITE_ONLY="false", DOCS_ONLY="false", EVENT_NAME="push", SOURCE_REF="refs/heads/main",
-                   BASE_REF="", RACE_PACKAGES="", RACE_SHARDS="", RACE_MODE="full", DEVELOPMENT="true",
+                   BASE_REF="", RACE_MODE="full", DEVELOPMENT="true",
                    SAME_REPOSITORY="true", HEAVY_REUSE="false", MACOS_REUSE="false",
                    NATIVE_OS='["windows-latest","macos-latest"]')
 
@@ -311,16 +311,13 @@ python3() { printf '%s\n' "$*" >> "$FIXTURE_TRACE"; command python3 "$@"; }
             for family in skipped:
                 for status in {"success", "skipped", "failure", "cancelled", ""} - {docs[family]}:
                     self.assertFalse(accepted(**(docs | {family: status})))
-        scope = dict(RACE_PACKAGES="example.com/daemon", RACE_SHARDS="[0]",
-                     RACE_MODE="scoped", NATIVE_OS='["windows-latest"]')
+        light = dict(RACE_MODE="light", LINUX_RESULT="skipped", NATIVE_OS='["windows-latest"]')
         develop_push = dict(EVENT_NAME="push", SOURCE_REF="refs/heads/develop")
-        self.assertFalse(accepted(**(develop_push | scope)))
+        self.assertFalse(accepted(**(develop_push | light)))
         pr = dict(EVENT_NAME="pull_request", SOURCE_REF="refs/pull/7/merge")
-        self.assertFalse(accepted(**(pr | dict(BASE_REF="main") | scope)))
-        self.assertFalse(accepted(**(pr | dict(BASE_REF="develop") | scope)))
-        self.assertTrue(accepted(**(pr | dict(BASE_REF="stack-base") | scope)))
-        self.assertFalse(accepted(**(pr | dict(BASE_REF="stack-base") | scope | dict(RACE_SHARDS=""))))
-        self.assertFalse(accepted(**(pr | dict(BASE_REF="stack-base") | scope | dict(RACE_PACKAGES=""))))
+        self.assertFalse(accepted(**(pr | dict(BASE_REF="main") | light)))
+        self.assertFalse(accepted(**(pr | dict(BASE_REF="develop") | light)))
+        self.assertTrue(accepted(**(pr | dict(BASE_REF="stack-base") | light)))
 
     def test_validation_rejects_each_unsuccessful_prerequisite(self):
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
@@ -332,7 +329,7 @@ python3() { printf '%s\n' "$*" >> "$FIXTURE_TRACE"; command python3 "$@"; }
         script = str(SCRIPT.with_name("validate-ci.sh"))
         results = dict(CHANGES_RESULT="success", STATIC_RESULT="success", QUALIFICATION_RESULT="success",
                        CONTAINER_RESULT="success", LINUX_RESULT="success", NATIVE_RESULT="success",
-                       BASE_REF="", RACE_PACKAGES="", RACE_SHARDS="", RACE_MODE="full", DEVELOPMENT="true",
+                       BASE_REF="", RACE_MODE="full", DEVELOPMENT="true",
                    SAME_REPOSITORY="true", HEAVY_REUSE="false", MACOS_REUSE="false",
                    NATIVE_OS='["windows-latest","macos-latest"]')
         for website in (False, True):

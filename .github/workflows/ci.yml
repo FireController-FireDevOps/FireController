@@ -78,8 +78,6 @@ jobs:
       comparison: ${{ needs.stack-comparison.outputs.merge || github.sha }}
       website_only: ${{ github.event_name == 'workflow_dispatch' && 'false' || steps.select.outputs.website_only }}
       docs_only: ${{ github.event_name == 'workflow_dispatch' && 'false' || steps.select.outputs.docs_only }}
-      race_packages: ${{ steps.race.outputs.packages }}
-      race_shards: ${{ steps.race.outputs.shards }}
       race_mode: ${{ steps.race.outputs.mode }}
       heavy_reuse: ${{ steps.reuse.outputs.heavy }}
       macos_reuse: ${{ steps.reuse.outputs.macos }}
@@ -148,22 +146,10 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: bash tools/ci/select-stack-qualification.sh topology
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        id: race_go
-        if: steps.topology.outputs.policy == 'scoped' && steps.select.outputs.docs_only != 'true' && !github.event.pull_request.draft
-        continue-on-error: true # Failure only disables scope selection.
-        timeout-minutes: 2
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Plan race for directly changed packages
+      - name: Choose full or light race
         id: race
         env:
           STACK_POLICY: ${{ steps.topology.outputs.policy }}
-          GO_READY: ${{ steps.race_go.outcome }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: bash tools/ci/select-stack-qualification.sh race
       - name: Find passing CI for this exact comparison
         id: reuse
@@ -217,7 +203,7 @@ jobs:
     name: Go race (${{ matrix.shard }})
     needs: [changes]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.heavy_reuse != 'true'
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.race_mode != 'light' && needs.changes.outputs.heavy_reuse != 'true'
       && (needs.changes.outputs.docs_only != 'true' || github.base_ref == 'main' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     # A shard normally takes 11-19 minutes; a stuck shard must not hold a
@@ -226,7 +212,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.race_shards || '[0,1,2,3,4,5,6,7,8,9,10,11]') }}
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -243,10 +229,9 @@ jobs:
       # race processes on a hosted runner push request-deadline tests past their budgets.
       - name: Run fresh race tests
         env:
-          RACE_PACKAGES: ${{ needs.changes.outputs.race_packages }}
           RACE_SHARDS: ${{ strategy.job-total }}
           RACE_SHARD: ${{ matrix.shard }}
-        run: make test-race GO_TEST_PACKAGES="${RACE_PACKAGES:-./...}" GO_TEST_SHARDS="$RACE_SHARDS" GO_TEST_SHARD="$RACE_SHARD" GO_TEST_JOBS=1 GO_TEST_LOGS="$RUNNER_TEMP/go-test-logs"
+        run: make test-race GO_TEST_SHARDS="$RACE_SHARDS" GO_TEST_SHARD="$RACE_SHARD" GO_TEST_JOBS=1 GO_TEST_LOGS="$RUNNER_TEMP/go-test-logs"
       # Timing events only, for refreshing the shard balance with go-tests.py record.
       - name: Keep test durations
         if: ${{ !cancelled() }}
@@ -460,7 +445,7 @@ jobs:
   validate:
     # GitHub attaches check runs to the PR head even when CI tests the merge.
     # A reduced check must never satisfy a protected target after retargeting.
-    name: ${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}
     runs-on: ubuntu-latest
     needs: [changes, static, linux, qualification, container, native-smoke]
     if: ${{ always() }}
@@ -495,10 +480,7 @@ jobs:
           SOURCE_REF: ${{ github.ref }}
           BASE_REF: ${{ github.base_ref }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
           RACE_MODE: ${{ needs.changes.outputs.race_mode }}
-          RACE_PACKAGES: ${{ needs.changes.outputs.race_packages }}
-          RACE_SHARDS: ${{ needs.changes.outputs.race_shards }}
           HEAVY_REUSE: ${{ needs.changes.outputs.heavy_reuse }}
           MACOS_REUSE: ${{ needs.changes.outputs.macos_reuse }}
           STATIC_RESULT: ${{ needs.static.result }}

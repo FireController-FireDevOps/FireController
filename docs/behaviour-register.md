@@ -116,12 +116,12 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin:** Ben, 12 Dec 2026.
 - **Pinned by:** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch`.
 
-### B16 PR race scope follows changed packages and reverse dependencies
+### B16 Full race runs on the deepest ready stack PR, protected PRs and every push
 
-- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
-- **Why:** isolated changes use fewer race runner-minutes while full race still gates `main` and catches unrelated packages on `develop`.
-- **Origin:** Ben approved the scope on 12 Dec 2026. This narrows the PR suite introduced in `9f6e2733f` and requires full race where the `01f2eda33` stand-in, `b2a6a10e3` website selection or `8e7b8e1c4` documentation selection could previously avoid it.
-- **Pinned by:** `tools/ci/test_go_tests.py` checks the two-tree reverse closure and fallback. `tools/ci/test_development_checks.py` exercises the required validation gate.
+- **Rule:** a same-repository middle stack PR with a ready descendant, and a stack draft, run the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS. The deepest ready stack PR, every PR into `main` or `develop` and every `develop` and `main` push run all twelve race shards and macOS. Any uncertain topology falls back to full. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
+- **Why:** the deepest ready PR's full run contains every middle PR's code, so racing each middle PR repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
+- **Origin:** Ben approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite.
+- **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
 
 ### B17 A proven-ended CLI attempt releases its PR when its capture cannot be decoded
 

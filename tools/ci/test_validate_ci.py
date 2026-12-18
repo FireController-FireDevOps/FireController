@@ -27,10 +27,7 @@ class ValidateCiTests(unittest.TestCase):
                 "SAME_REPOSITORY": "true",
                 "BASE_REF": "main",
                 "SOURCE_REF": "refs/pull/42/merge",
-                "IS_DRAFT": "false",
                 "RACE_MODE": "full",
-                "RACE_PACKAGES": "",
-                "RACE_SHARDS": "",
                 "NATIVE_OS": '["windows-latest","macos-latest"]',
                 "HEAVY_REUSE": "false",
                 "MACOS_REUSE": "false",
@@ -91,48 +88,22 @@ class ValidateCiTests(unittest.TestCase):
             "BASE_REF": "feature/stack",
         }
         self.assertEqual(self.gate(**website).returncode, 0)
-        self.assert_rejected(**{**website, "RACE_MODE": "draft"})
+        self.assert_rejected(**{**website, "RACE_MODE": "light"})
 
-    def test_scoped_race_is_rejected_for_protected_base_or_fork(self):
-        scoped = {
-            "RACE_MODE": "scoped",
-            "RACE_PACKAGES": "example/pkg",
-            "RACE_SHARDS": "0",
-            "NATIVE_OS": '["windows-latest"]',
-            "BASE_REF": "feature/stack",
-        }
-        self.assertEqual(self.gate(**scoped).returncode, 0)
-        self.assert_rejected(**{**scoped, "BASE_REF": "main"})
-        self.assert_rejected(**{**scoped, "SAME_REPOSITORY": "false"})
-
-    def test_draft_mode_is_limited_to_verified_stack_pr_shape(self):
-        draft = {
-            "RACE_MODE": "draft",
-            "RACE_PACKAGES": "",
-            "RACE_SHARDS": "",
+    def test_light_mode_is_limited_to_verified_stack_pr_shape(self):
+        light = {
+            "RACE_MODE": "light",
             "LINUX_RESULT": "skipped",
             "NATIVE_OS": '["windows-latest"]',
             "BASE_REF": "feature/stack",
-            "IS_DRAFT": "true",
         }
-        self.assertEqual(self.gate(**draft).returncode, 0)
-        self.assert_rejected(**{**draft, "IS_DRAFT": "false"})
-        self.assert_rejected(**{**draft, "SAME_REPOSITORY": "false"})
-        self.assert_rejected(**{**draft, "BASE_REF": "develop"})
-        self.assert_rejected(**{**draft, "EVENT_NAME": "push"})
-
-    def test_scoped_race_requires_windows_only_native_job(self):
-        scoped = {
-            "RACE_MODE": "scoped",
-            "RACE_PACKAGES": "example/pkg",
-            "RACE_SHARDS": "0",
-            "NATIVE_OS": '["windows-latest"]',
-            "BASE_REF": "feature/stack",
-        }
-        self.assert_rejected(**{**scoped, "NATIVE_OS": '["macos-latest"]'})
-        self.assert_rejected(
-            **{**scoped, "NATIVE_OS": '["windows-latest","macos-latest"]'}
-        )
+        self.assertEqual(self.gate(**light).returncode, 0)
+        self.assert_rejected(**{**light, "SAME_REPOSITORY": "false"})
+        self.assert_rejected(**{**light, "BASE_REF": "main"})
+        self.assert_rejected(**{**light, "BASE_REF": "develop"})
+        self.assert_rejected(**{**light, "EVENT_NAME": "push"})
+        self.assert_rejected(**{**light, "LINUX_RESULT": "success"})
+        self.assert_rejected(**{**light, "NATIVE_OS": '["windows-latest","macos-latest"]'})
 
     def test_heavy_reuse_requires_exact_prior_proof_shape(self):
         reuse = {
@@ -145,7 +116,7 @@ class ValidateCiTests(unittest.TestCase):
             "BASE_REF": "feature/stack",
         }
         self.assertEqual(self.gate(**reuse).returncode, 0)
-        self.assert_rejected(**{**reuse, "RACE_MODE": "scoped"})
+        self.assert_rejected(**{**reuse, "RACE_MODE": "light"})
         self.assert_rejected(**{**reuse, "BASE_REF": "main"})
         self.assert_rejected(**{**reuse, "BASE_REF": "develop"})
         self.assert_rejected(**{**reuse, "MACOS_REUSE": "false"})
