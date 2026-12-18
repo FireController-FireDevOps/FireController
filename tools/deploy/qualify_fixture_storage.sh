@@ -92,11 +92,3 @@ if [[ ${QUALIFY_SCOPED_SUPERVISED_FAILURE:-0} == 1 ]]; then
         "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --settle-supervised-failure
     printf 'Original supervised failure handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
 fi
-
-# Requested diagnostic only until the hosted fixture qualifies original
-# cgroup-events retention. Do not broaden the ordinary required lane.
-if [[ ${QUALIFY_SCOPED_SUPERVISED_SUCCESS_WITNESS:-0} == 1 ]]; then
-    timeout --foreground --signal=TERM --kill-after=5s 45s \
-        python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
-        "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-supervised-success
-fi
