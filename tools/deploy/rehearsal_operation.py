@@ -247,13 +247,35 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            _, status = os.waitpid(process.pid, 0)
-            process.returncode = os.waitstatus_to_exitcode(status)
+            reaped, status = os.waitpid(process.pid, 0)
+            if reaped == process.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
+                process.returncode = os.waitstatus_to_exitcode(status)
         if not isinstance(error, subprocess.TimeoutExpired):
             raise
         raise Refuse("rehearsal deadline exceeded") from None
     process.returncode = os.waitstatus_to_exitcode(status)
     return process.returncode
+
+
+def require_foreground_group_gone(process):
+    try:
+        os.killpg(process.pid, 0)
+    except ProcessLookupError:
+        return
+    raise Refuse("rehearsal left descendants")
+
+
+def notify_failed_foreground_reap(process, notify):
+    # This exact session leader is the freshly launched Popen. Its owner wait
+    # records returncode only after collecting terminal status.
+    if notify is None or process.returncode is None:
+        return
+    try:
+        require_foreground_group_gone(process)
+        notify(process)
+    except Exception:
+        # Keep ballast on uncertain custody and do not replace the wait error.
+        return
 
 
 def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery):
@@ -441,20 +463,19 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                                            env=dict(os.environ, **lease_environment(lock, exclusive=True)),
                                            stdin=subprocess.DEVNULL if scope else None,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                code = wait_foreground(process, timeout, lambda: cancelled)
-                if cancelled:
-                    raise ForegroundCancelled("foreground rehearsal cancelled")
+                try:
+                    code = wait_foreground(process, timeout, lambda: cancelled)
+                    if cancelled:
+                        raise ForegroundCancelled("foreground rehearsal cancelled")
+                except BaseException:
+                    notify_failed_foreground_reap(process, _foreground_group_reaped)
+                    raise
             finally:
                 for signum, handler in reversed(tuple(previous.items())):
                     signal.signal(signum, handler)
             if cancelled:
                 raise ForegroundCancelled("foreground rehearsal cancelled")
-            try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
-                pass
-            else:
-                raise Refuse("rehearsal left descendants")
+            require_foreground_group_gone(process)
             # Qualification-only custody notification, after the exact foreground
             # owner has returned a terminal status and its group is gone.
             if _foreground_group_reaped is not None and process.returncode is not None:
