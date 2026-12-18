@@ -122,6 +122,7 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
         work = self.root / 'first'
         self.assertEqual(launch.call_args.args[0],
                          operation.supervised_command(work, self.lease, self.lease.stat()))
+        self.assertEqual(str(caught.exception), "rehearsal failed")
         self.assertNotIsInstance(caught.exception, operation.KnownForegroundFailure)
         self.assertFalse((self.root / 'first/failure.json').exists())
         self.assertTrue((self.root / 'first/data/firecontroller.sqlite').exists())

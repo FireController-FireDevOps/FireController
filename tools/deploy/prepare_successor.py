@@ -61,6 +61,9 @@ def shell_command_index(argv, index):
             operand = index + 2 if index + 1 < len(argv) and argv[index + 1] == '--' else index + 1
             if operand >= len(argv):
                 raise ValueError('successor shell command operand missing')
+            candidate = argv[operand]
+            if operand == index + 1 and candidate is not None and candidate.startswith(('-', '+')):
+                raise ValueError('unsupported successor shell options after command switch')
             return operand
         index += 1
     return None
