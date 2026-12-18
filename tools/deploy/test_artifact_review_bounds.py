@@ -1,9 +1,15 @@
+from contextlib import nullcontext
+import errno
+from pathlib import Path
 import select
+import socket
 import stat
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import artifact_operation
 import artifact_retention
 import prepared_release
 
@@ -17,8 +23,13 @@ class ArtifactReviewBoundsTests(unittest.TestCase):
                 with (
                     patch.object(artifact_retention.os, "fstat", return_value=SimpleNamespace(st_mode=kind)),
                     patch.object(artifact_retention.select, "poll", return_value=poller),
+                    patch.object(artifact_retention, "check_unix_report_peer") as socket_check,
                 ):
                     artifact_retention.check_report_pipe(8)
+                    if kind == stat.S_IFSOCK:
+                        socket_check.assert_called_once_with(8)
+                    else:
+                        socket_check.assert_not_called()
                     poller.register.assert_called_once_with(8, 0)
                     poller.poll.assert_called_once_with(0)
                     poller.poll.return_value = [(8, select.POLLHUP)]
@@ -30,6 +41,81 @@ class ArtifactReviewBoundsTests(unittest.TestCase):
         ):
             artifact_retention.check_report_pipe(8)
             poll.assert_not_called()
+
+    def test_unix_stream_peer_preflight_preserves_descriptor_and_sends_no_payload(self):
+        for result in (None, BlockingIOError(errno.EAGAIN, "fixture"), BrokenPipeError(errno.EPIPE, "fixture")):
+            with (
+                self.subTest(result=result),
+                patch.object(artifact_retention.socket, "MSG_DONTWAIT", 64, create=True),
+                patch.object(artifact_retention.socket, "MSG_NOSIGNAL", 16384, create=True),
+                patch.object(artifact_retention.socket, "getdefaulttimeout", return_value=None),
+                patch.object(artifact_retention.socket, "socket") as attach,
+            ):
+                peer = attach.return_value
+                peer.family, peer.type = socket.AF_UNIX, socket.SOCK_STREAM
+                peer.send.side_effect = result
+                if isinstance(result, BrokenPipeError):
+                    with self.assertRaises(BrokenPipeError):
+                        artifact_retention.check_unix_report_peer(8)
+                else:
+                    artifact_retention.check_unix_report_peer(8)
+                attach.assert_called_once_with(fileno=8)
+                peer.send.assert_called_once_with(b"", 64 | 16384)
+                peer.detach.assert_called_once_with()
+                peer.close.assert_not_called()
+
+    def test_socket_with_global_timeout_is_not_wrapped_or_reconfigured(self):
+        with (
+            patch.object(artifact_retention.socket, "MSG_DONTWAIT", 64, create=True),
+            patch.object(artifact_retention.socket, "MSG_NOSIGNAL", 16384, create=True),
+            patch.object(artifact_retention.socket, "getdefaulttimeout", return_value=0.1),
+            patch.object(artifact_retention.socket, "socket") as attach,
+            self.assertRaisesRegex(OSError, "without changing its mode"),
+        ):
+            artifact_retention.check_unix_report_peer(8)
+        attach.assert_not_called()
+
+    def test_receipt_path_preflight_only_accepts_absence(self):
+        receipt = Path("/fixture/receipt")
+        witness = Path("/fixture/receipt.committed")
+        for responses, expected in (
+            ([FileNotFoundError(), FileNotFoundError()], None),
+            ([FileNotFoundError(), OSError(errno.ENAMETOOLONG, "fixture")], "unused terminal receipt path"),
+            ([SimpleNamespace(st_mode=stat.S_IFLNK)], "terminal receipt already exists"),
+        ):
+            with self.subTest(expected=expected), patch.object(artifact_operation.os, "lstat", side_effect=responses) as lookup:
+                if expected:
+                    with self.assertRaisesRegex(artifact_operation.Refuse, expected):
+                        artifact_operation.require_unused_receipt_paths(receipt, witness)
+                else:
+                    artifact_operation.require_unused_receipt_paths(receipt, witness)
+                self.assertEqual([call.args[0] for call in lookup.call_args_list], [receipt, witness][:len(responses)])
+
+    def test_manual_collector_reports_explicit_failure_without_buffering(self):
+        argv = ["collector", "--root", "/fixture", "--manifest", "/fixture/manifest",
+                "--lock-file", "/fixture/lease", "--current-revision", "a" * 40,
+                "--verified-rollback-revision", "b" * 40]
+        for outcome in ({"removal_failed": True}, {"headroom_unavailable": True}, {}):
+            with self.subTest(outcome=outcome):
+                stream = Mock()
+                stream.fileno.return_value = 19
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(sys, "stdout", stream),
+                    patch.object(artifact_retention, "require_entrypoint_stdio"),
+                    patch.object(artifact_retention, "open_lease", return_value=nullcontext(17)),
+                    patch.object(artifact_retention.fcntl, "flock"),
+                    patch.object(artifact_retention, "collect_locked", return_value=outcome),
+                    patch.object(artifact_retention.os, "write", side_effect=[2, OSError(errno.EFBIG, "fixture")]) as write,
+                    self.assertRaises(SystemExit) as stopped,
+                ):
+                    artifact_retention.main()
+                self.assertEqual(stopped.exception.code, 1)
+                self.assertEqual(write.call_count, 2)
+                first, rest = [bytes(call.args[1]) for call in write.call_args_list]
+                self.assertEqual(first[2:], rest)
+                stream.write.assert_not_called()
+                stream.flush.assert_not_called()
 
     def test_release_custody_promotes_descriptor_before_yield(self):
         observed = SimpleNamespace(st_dev=2, st_ino=3)

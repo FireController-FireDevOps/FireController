@@ -48,6 +48,13 @@ def workspace_custody(root):
         os.close(fd)
 
 
+def require_unmounted_success_workspace(work):
+    # Use the same trusted mount inventory as failed disposition. The
+    # qualified rehearsal root is an ancestor, not part of this workspace.
+    mounts = failed_equivalent.require_unmounted_disposition_workspace(work)
+    failed_equivalent.reject_mounted_scaffold(work, mounts)
+
+
 def admit(root, *, reserve_new=False):
     """Small receipts may remain; one unresolved workspace blocks another copy."""
     # This inspector is pathname-based. It cannot prove descriptor-relative
@@ -77,9 +84,11 @@ def admit(root, *, reserve_new=False):
                 raise Refuse('prior rehearsal output requires explicit disposition before another copy')
             if not receipt.exists() and not receipt.is_symlink():
                 raise Refuse('interrupted successful disposition needs explicit recovery under original custody')
+            require_unmounted_success_workspace(work)
             record = failed_equivalent.read_record(intent)
             body = failed_equivalent.read_record(receipt)
-            if body != success_receipt(record) or body['operation'] != child.name:
+            if (body != success_receipt(record) or body['operation'] != child.name
+                    or record.get('work') != failed_equivalent.identity(work)):
                 raise Refuse('unproven rehearsal disposition')
             success_inventory(work, supervised=record['supervised'], removed=True,
                               receipt_present=True, intent_present=True)
@@ -91,6 +100,7 @@ def admit(root, *, reserve_new=False):
 
 def success_inventory(work, *, supervised, removed, receipt_present=False, intent_present=False, report_pending=False):
     """Allow only the artifacts this mode can leave, without deleting its proof."""
+    require_unmounted_success_workspace(work)
     required_records = {'started.json', 'terminal.json', 'rehearsal.json'}
     records = set(required_records)
     if supervised:
@@ -180,6 +190,7 @@ def settle_success(work, intent, args, held):
     paths = [str(Path(path)) for path, _ in held]
     identities = [[st.st_dev, st.st_ino] for st in (os.fstat(lock.fileno()) for _, lock in held)]
     def current_custody():
+        require_unmounted_success_workspace(work)
         if [failed_equivalent.identity(path) for path, _ in held] != identities:
             raise Refuse('rehearsal custody lease replaced')
     current_custody()
@@ -211,13 +222,15 @@ def settle_success(work, intent, args, held):
     success_inventory(work, supervised=intent['supervised'], removed=not has_output,
                       receipt_present=receipt_present, intent_present=True)
     runner_copy = work / 'migration-runner'
+    runner_copy_info = None
     if intent['runner_identity'] is not None:
         _, runner_source = operation.checked_file(intent['runner'], intent['runner_sha256'], 1024**3)
         if [runner_source.st_dev, runner_source.st_ino] != intent['runner_source_identity']:
             raise Refuse('successful disposition runner source identity changed')
     if runner_copy.exists() or runner_copy.is_symlink():
-        current, info = operation.checked_file(runner_copy, intent['runner_sha256'], 1024**3)
-        if [info.st_dev, info.st_ino] != intent['runner_identity'] or info.st_nlink != 1:
+        current, runner_copy_info = operation.checked_file(runner_copy, intent['runner_sha256'], 1024**3)
+        if ([runner_copy_info.st_dev, runner_copy_info.st_ino] != intent['runner_identity']
+                or runner_copy_info.st_nlink != 1):
             raise Refuse('temporary runner identity changed')
     else:
         current = None
@@ -247,6 +260,8 @@ def settle_success(work, intent, args, held):
     current_custody()
     if current is not None:
         require_stored_success_intent(work, intent)
+        if operation.file_identity(current.lstat()) != operation.file_identity(runner_copy_info):
+            raise Refuse('temporary runner identity changed before disposal')
         current.unlink()
     operation.sync_directory(work)
     if has_output:
@@ -257,7 +272,10 @@ def settle_success(work, intent, args, held):
         database.unlink()
     operation.sync_directory(output.parent)
     success_inventory(work, supervised=intent['supervised'], removed=True, intent_present=True)
+    current_custody()
     require_stored_success_intent(work, intent)
+    if success_records(work) != intent['records']:
+        raise Refuse('retained rehearsal proof changed before receipt publication')
     operation.new_json(receipt_path, receipt)
 
 
@@ -288,10 +306,14 @@ def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease
 
 
 def report_custody(root, held):
-    return {
-        'root_identity': failed_equivalent.identity(root),
-        'leases': [[str(path), *failed_equivalent.identity(path)] for path, _ in held],
-    }
+    leases = []
+    for path, lock in held:
+        opened = os.fstat(lock.fileno())
+        identity = [opened.st_dev, opened.st_ino]
+        if failed_equivalent.identity(path) != identity:
+            raise Refuse('rehearsal custody lease replaced')
+        leases.append([str(path), *identity])
+    return {'root_identity': failed_equivalent.identity(root), 'leases': leases}
 
 
 def _lexical_recovery_custody(custody):
@@ -374,6 +396,7 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         if not isinstance(expected, dict):
             raise Refuse('report intent predates bounded recovery custody')
         def current():
+            require_unmounted_success_workspace(work)
             if (type(result.get('mount_identity')) is not int
                     or result['mount_identity'] != report_mount_identity(root)):
                 raise Refuse('scoped report mount changed')
@@ -533,7 +556,8 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
                         or failed_equivalent.read_record(work / "started.json") != started):
                     raise Refuse("failure recovery custody changed")
             current()
-            out_sha, out = operation.checked_digest(data / "firecontroller.sqlite", max_database_bytes)
+            output = data / "firecontroller.sqlite"
+            out_sha, out = operation.checked_digest(output, max_database_bytes)
             if (out_sha != evidence.get("output_sha256") or out.st_nlink != 1
                     or [out.st_dev, out.st_ino] != evidence.get("output_identity")
                     or (out.st_dev, out.st_ino) == (source_info.st_dev, source_info.st_ino)):
@@ -543,14 +567,14 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
                 import supervised_equivalent
                 supervised_equivalent.validate_record(work, evidence)
 
-                def check():
-                    current()
+            def check():
+                current()
+                if supervised:
                     supervised_failure.revalidate_qualified_failure(
                         work, Path(lease), held[-1][1], terminal, evidence["exit_code"])
+                if operation.file_identity(output.lstat()) != operation.file_identity(out):
+                    raise Refuse("failure database identity changed during settlement")
 
-                check()
-            else:
-                check = current
             check()
             publish_scoped_launch_failure(work, policy["launcher_sha256"], evidence, recovery=proof,
                                           require_current=check)
@@ -624,6 +648,7 @@ def _prepare_success_disposition(work, source, output, output_sha, terminal, arg
               'runner_identity': runner_identity, 'runner_source_identity': runner_source_identity}
     if require_current is not None:
         require_current()
+    require_unmounted_success_workspace(work)
     if present:
         if failed_equivalent.read_record(path) != intent:
             raise Refuse('recovered disposition intent differs from original proof')
