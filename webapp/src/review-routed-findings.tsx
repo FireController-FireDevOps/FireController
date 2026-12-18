@@ -13,7 +13,7 @@ import './review-routed-findings.css';
 export type ReviewRoutedFindingsOptions = { pullNumber?: number; cursor?: string; limit?: number };
 export type ReviewRoutedFindingItem = {
   id: string;
-  kind: 'native' | 'carried';
+  kind: 'native' | 'carried' | 'entry';
   state: 'open' | 'fixed' | 'rejected' | 'deferred' | 'resolved';
   source_pull_numbers: number[];
   target_pull_number?: number;
@@ -31,6 +31,27 @@ export type ReviewRoutedFindingsPage = {
   items: ReviewRoutedFindingItem[];
   cursor?: string;
   has_more: boolean;
+};
+// A route entry is routed work with no review finding behind it.
+export type ReviewRouteEntry = {
+  id: string;
+  project_id: string;
+  title: string;
+  detail: string;
+  origin_pull_number: number;
+  target_pull_number: number;
+  revision: number;
+  disposition: ReviewFinding['disposition'];
+  routing_reason: string;
+  routing_actor_id: string;
+  reason: string;
+  actor_id: string;
+  decided_at: string;
+  fix_sha: string;
+  proof_note: string;
+  fixed_at: string;
+  created_at: string;
+  updated_at: string;
 };
 export type ReviewRoutedFindingDetail = {
   route: {
@@ -111,6 +132,33 @@ function ReadFailure({
   );
 }
 
+export function RouteEntryContent({ value }: { value: ReviewRouteEntry }) {
+  const finding: ReviewFinding = {
+    source_finding_id: value.id,
+    title: value.title,
+    detail: value.detail,
+    severity: 'unknown',
+    disposition: value.disposition,
+    decision_reason: value.reason,
+    actor: value.actor_id,
+    decided_at: value.decided_at,
+    fix_sha: value.fix_sha,
+    proof_note: value.proof_note,
+    resolved_at: value.fixed_at,
+  };
+  return (
+    <div className="review-routed-detail">
+      <section className="review-routed-reason">
+        <h4>Routing reason</h4>
+        <EditorialMarkdown compact>{value.routing_reason}</EditorialMarkdown>
+      </section>
+      <ul className="review-routed-finding-content">
+        <CompactReviewFinding finding={finding} />
+      </ul>
+    </div>
+  );
+}
+
 export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindingDetail }) {
   const { route, source_finding: source } = value;
   const finding: ReviewFinding = {
@@ -183,6 +231,12 @@ export function ReviewRoutedFindingDetails({
   const query = useQuery({
     queryKey: [...key, 'reviews', 'current', 'routed-findings', 'detail', item.kind, item.id, item.revision],
     queryFn: async ({ signal }) => {
+      if (item.kind === 'entry') {
+        const value = await session.api.reviewRouteEntry(item.id, signalFor(session, signal));
+        if (value.revision < item.revision || value.target_pull_number !== (item.target_pull_number ?? 0))
+          throw new ApiError('invalid_response', 'The route entry did not match the selected record.');
+        return { kind: 'entry' as const, value };
+      }
       if (item.kind === 'carried') {
         const value = await session.api.reviewObligation(item.id, signalFor(session, signal));
         if (
@@ -253,7 +307,9 @@ export function ReviewRoutedFindingDetails({
           Refresh routed findings
         </button>
       )}
-      {query.data.kind === 'native' ? (
+      {query.data.kind === 'entry' ? (
+        <RouteEntryContent value={query.data.value} />
+      ) : query.data.kind === 'native' ? (
         <NativeRoutedFindingContent value={query.data.value} />
       ) : (
         <CarriedObligationContent value={query.data.value} receiverSnapshot />

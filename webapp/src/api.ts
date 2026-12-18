@@ -87,6 +87,7 @@ import type {
   ReviewRoutedFindingsOptions,
   ReviewRoutedFindingsPage,
   ReviewRoutedFindingDetail,
+  ReviewRouteEntry,
 } from './review-routed-findings';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
@@ -3174,6 +3175,13 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned invalid routed findings.');
     return value as ReviewRoutedFindingsPage;
   }
+  async reviewRouteEntry(selected: string, signal?: AbortSignal): Promise<ReviewRouteEntry> {
+    if (!/^review_route_[a-f0-9]{32}$/u.test(selected)) throw new ApiError('invalid_request', 'Select a route entry.');
+    const value = await this.finiteGet(this.projectRoute(`reviews/routes/${encodeURIComponent(selected)}`), signal);
+    if (!record(value) || !validRouteEntry(value.entry, this.projectId, selected))
+      throw new ApiError('invalid_response', 'The service returned an invalid route entry.');
+    return value.entry as ReviewRouteEntry;
+  }
   async reviewRoute(selected: string, signal?: AbortSignal): Promise<ReviewRoutedFindingDetail> {
     if (!/^review_route_[a-f0-9]{32}$/u.test(selected))
       throw new ApiError('invalid_request', 'Select a routed finding.');
@@ -3854,11 +3862,24 @@ function validRoutedFindingsPage(
         keys(item, ['id', 'kind', 'state', 'source_pull_numbers', 'target_state', 'title', 'revision', 'created_at']) &&
         typeof item.id === 'string' &&
         typeof item.title === 'string' &&
-        ['native', 'carried'].includes(String(item.kind)) &&
+        ['native', 'carried', 'entry'].includes(String(item.kind)) &&
         ['open', 'fixed', 'rejected', 'deferred', 'resolved'].includes(String(item.state)) &&
         ['open', 'closed', 'merged', 'unknown', 'unassigned'].includes(String(item.target_state)) &&
         numbers(item.source_pull_numbers),
     )
+  );
+}
+function validRouteEntry(value: unknown, project: string, selected: string): boolean {
+  return (
+    record(value) &&
+    value.id === selected &&
+    value.project_id === project &&
+    typeof value.title === 'string' &&
+    typeof value.detail === 'string' &&
+    typeof value.routing_reason === 'string' &&
+    routeDispositions.includes(String(value.disposition)) &&
+    typeof value.origin_pull_number === 'number' &&
+    typeof value.target_pull_number === 'number'
   );
 }
 function validRoutedFindingDetail(

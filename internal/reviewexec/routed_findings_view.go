@@ -89,7 +89,7 @@ func (e *Engine) ReadRoutedFindings(ctx context.Context, scope core.Scope, pull 
 	if after != "" {
 		var found bool
 		afterKind, afterID, found = strings.Cut(after, "|")
-		if !found || afterKind != "native" && afterKind != "carried" || !identifier.MatchString(afterID) {
+		if !found || afterKind != "native" && afterKind != "carried" && afterKind != "entry" || !identifier.MatchString(afterID) {
 			return RoutedFindingsView{}, invalid()
 		}
 	}
@@ -135,7 +135,19 @@ func (e *Engine) ReadRoutedFindings(ctx context.Context, scope core.Scope, pull 
 		}
 		for _, item := range page {
 			item.SourcePullNumbers = []int64{}
-			if item.Kind == "native" {
+			if item.Kind == "entry" {
+				entry, err := readRouteEntry(ctx, tx, scope.ProjectID, item.ID)
+				if err != nil {
+					return err
+				}
+				if entry.TargetPullNumber != item.TargetPullNumber || entry.Revision != item.Revision || entry.CreatedAt != item.CreatedAt {
+					return routeStorageError()
+				}
+				if entry.OriginPullNumber > 0 {
+					item.SourcePullNumbers = []int64{entry.OriginPullNumber}
+				}
+				item.Title = routedFindingTitle(entry.Title)
+			} else if item.Kind == "native" {
 				route, err := readFindingRoute(ctx, tx, scope.ProjectID, item.ID)
 				if err != nil {
 					return err
@@ -193,6 +205,7 @@ func routedFindingsQuery(history bool) string {
 	carried_targets AS (SELECT *,CASE WHEN current_target IS NOT NULL THEN current_target WHEN marker='target-pr:unassigned' THEN 0 WHEN substr(marker,11)=CAST(CAST(substr(marker,11) AS INTEGER) AS TEXT) AND CAST(substr(marker,11) AS INTEGER) BETWEEN 1 AND 2147483647 THEN CAST(substr(marker,11) AS INTEGER) ELSE -1 END AS target FROM carried),
 	all_routes AS (
 	SELECT r.id,'native' AS kind,CASE WHEN r.disposition='unadjudicated' AND r.has_fix=0 OR r.disposition='accepted' AND r.has_fix=0 THEN 'open' WHEN r.disposition='accepted' AND r.has_fix=1 THEN 'fixed' WHEN r.disposition IN ('rejected','deferred') AND r.has_fix=0 THEN r.disposition ELSE 'invalid' END AS state,r.target_pull_number AS target,r.revision,r.created_at FROM review_finding_routes r WHERE r.project_id=(SELECT project FROM scope) AND r.state='active' AND ((SELECT pull FROM scope)=0 OR r.source_pull_number=(SELECT pull FROM scope) OR r.target_pull_number=(SELECT pull FROM scope))
+	UNION ALL SELECT e.id,'entry',CASE WHEN e.pending=1 THEN 'open' WHEN json_extract(e.body_json,'$.fix_sha')!='' THEN 'fixed' WHEN json_extract(e.body_json,'$.disposition') IN ('rejected','deferred') THEN json_extract(e.body_json,'$.disposition') ELSE 'invalid' END,e.target_pull_number,e.revision,e.created_at FROM review_route_entries e WHERE e.project_id=(SELECT project FROM scope) AND ((SELECT pull FROM scope)=0 OR e.origin_pull_number=(SELECT pull FROM scope) OR e.target_pull_number=(SELECT pull FROM scope))
 	UNION ALL SELECT c.id,'carried',CASE WHEN c.status IN ('open','resolved') THEN c.status ELSE 'invalid' END,c.target,c.revision,c.created_at FROM carried_targets c WHERE (SELECT pull FROM scope)=0 OR c.target=(SELECT pull FROM scope) OR EXISTS(SELECT 1 FROM review_adoption_targets t WHERE t.project_id=(SELECT project FROM scope) AND t.obligation_id=c.id AND t.pull_number=(SELECT pull FROM scope))),
 	with_states AS (SELECT a.*,CASE WHEN target=0 THEN 'unassigned' WHEN p.state IN ('open','closed','merged') THEN p.state ELSE 'unknown' END AS target_state FROM all_routes a LEFT JOIN pulls p ON p.number=a.target),
 	selected AS (SELECT * FROM with_states WHERE ((SELECT pull FROM scope)=0 AND state IN ('open','invalid') AND target_state IN ('unassigned','closed','merged','unknown')) OR (SELECT pull FROM scope)<>0)`

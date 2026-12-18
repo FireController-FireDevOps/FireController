@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -106,5 +107,25 @@ func TestUnassignedRouteEntryStaysVisibleOnItsOrigin(t *testing.T) {
 	}
 	if _, err := f.e.CreateRouteEntry(t.Context(), f.scope(t, attemptProject, f.writer, false), "not-enrolled", RouteEntryRequest{Title: "x", TargetPullNumber: 9, Reason: "y"}); err == nil {
 		t.Fatal("entry aimed at a PR outside the queue")
+	}
+}
+
+// Entries show in the browser's routed findings next to routed findings, on
+// both their origin and target PR, and in the project-wide attention list.
+func TestRouteEntriesShowInRoutedFindingsView(t *testing.T) {
+	f, _, _ := routeFixture(t, 1)
+	aimed := routeEntryCreate(t, f, "aimed", RouteEntryRequest{Title: "Guard closed stdout", OriginPullNumber: 2, TargetPullNumber: 4, Reason: "PR 4 owns the guard"})
+	loose := routeEntryCreate(t, f, "loose", RouteEntryRequest{Unassigned: true, Title: "Crash table", OriginPullNumber: 2, Reason: "No owner yet"})
+	scope := evidenceReadScope(t, f, attemptProject, f.reader)
+	for pull, want := range map[int64][]string{2: {aimed.ID, loose.ID}, 4: {aimed.ID}, 0: {aimed.ID, loose.ID}} {
+		view, err := f.e.ReadRoutedFindings(t.Context(), scope, pull, 20, "")
+		if err != nil || view.Counts.Open != int64(len(want)) || len(view.Items) != len(want) {
+			t.Fatal(pull, view, err)
+		}
+		for _, item := range view.Items {
+			if item.Kind != "entry" || item.State != "open" || item.Title == "" || len(item.SourcePullNumbers) != 1 || item.SourcePullNumbers[0] != 2 || !slices.Contains(want, item.ID) {
+				t.Fatal(pull, item)
+			}
+		}
 	}
 }
