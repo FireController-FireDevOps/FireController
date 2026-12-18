@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
@@ -76,43 +76,69 @@ function DeferredList({ number }: { number?: number }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging();
   const [open, setOpen] = useState(false);
-  const query = useQuery({
-    queryKey: [...key, 'reviews', 'current', 'deferred-findings', number ?? 'all', paging.cursor],
-    queryFn: ({ signal }) =>
+  const queryClient = useQueryClient();
+  const prefix = [...key, 'reviews', 'current', 'deferred-findings', number ?? 'all'];
+  const pageOptions = (cursor: string) => ({
+    queryKey: [...prefix, cursor],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
       session.api.reviewDeferredFindings(
         {
           ...(number === undefined ? {} : { pullNumber: number }),
           limit: 20,
-          ...(paging.cursor ? { cursor: paging.cursor } : {}),
+          ...(cursor ? { cursor } : {}),
         },
         signalFor(session, signal),
       ),
-    staleTime: Infinity,
-    retry: false,
+    retry: false as const,
   });
+  const query = useQuery({ ...pageOptions(paging.cursor), staleTime: Infinity });
+  const refresh = useMutation({
+    mutationFn: () => queryClient.fetchQuery({ ...pageOptions(''), staleTime: 0 }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: prefix,
+        predicate: ({ queryKey }) => queryKey.length === prefix.length + 1 && queryKey.at(-1) !== '',
+        refetchType: 'none',
+      });
+      paging.reset();
+    },
+  });
+  const error = refresh.error ?? query.error;
   useEffect(() => {
-    if (query.error) fail(query.error);
-  }, [query.error, fail]);
+    if (error) fail(error);
+  }, [error, fail]);
   const page = query.data;
-  const notice = query.error && (
+  const busy = query.isFetching || refresh.isPending;
+  const notice = error && (
     <p className="notice" role="status">
-      Deferred findings could not be loaded: {errorText(query.error)}
+      Deferred findings could not be loaded: {errorText(error)}
     </p>
+  );
+  const reload = (
+    <button type="button" disabled={busy} onClick={() => refresh.mutate()}>
+      Refresh deferred findings
+    </button>
   );
   const retry = (
     <button
       type="button"
       aria-label="Retry loading deferred findings"
-      disabled={query.isFetching}
-      onClick={() => void query.refetch({ cancelRefetch: false })}
+      disabled={busy}
+      onClick={() => {
+        refresh.reset();
+        void query.refetch({ cancelRefetch: false });
+      }}
     >
       Retry
     </button>
   );
-  if (query.error instanceof ApiError && terminalBrowserSession(query.error)) return notice;
-  if (query.error && paging.number === 1) return <>{notice}{retry}</>;
-  if (paging.number === 1 && (!page || page.total === 0)) return null;
+  if (error instanceof ApiError && terminalBrowserSession(error)) return notice;
+  if (query.error && paging.number === 1 && !page) return <>{notice}{retry}</>;
+  if (paging.number === 1 && (!page || page.total === 0)) return <>{notice}{reload}</>;
   return (
+    <>
+    {reload}
+    {refresh.error && !open && notice}
     <details
       className="panel review-routed-findings review-deferred-findings"
       open={open}
@@ -122,7 +148,7 @@ function DeferredList({ number }: { number?: number }) {
     >
       <summary className="review-routed-heading">
         <h3>Deferred Findings</h3>
-        {page && !query.error && <span className="review-routed-counts">
+        {page && <span className="review-routed-counts">
           <span className="review-routed-count review-routed-count-deferred">
             Deferred: <strong>{page.total}</strong>
           </span>
@@ -136,7 +162,7 @@ function DeferredList({ number }: { number?: number }) {
             instead.
           </p>
           {notice}
-          {query.error ? (
+          {query.error && !page ? (
             retry
           ) : page ? (
             <ul className="review-routed-list">
@@ -148,11 +174,12 @@ function DeferredList({ number }: { number?: number }) {
             <p role="status">Loading deferred findings…</p>
           )}
           {(paging.number > 1 || page?.has_more) && (
-            <Pager paging={paging} page={query.error ? undefined : page} label="deferred findings" busy={query.isFetching} />
+            <Pager paging={paging} page={page} label="deferred findings" busy={busy} />
           )}
         </>
       )}
     </details>
+    </>
   );
 }
 

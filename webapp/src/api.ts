@@ -1270,11 +1270,12 @@ export class Api {
   async reviewDeferredFindings(options: ReviewDeferredOptions = {}, signal?: AbortSignal): Promise<ReviewDeferredPage> {
     if (options.pullNumber !== undefined && !pullNumber(options.pullNumber))
       throw new ApiError('invalid_request', 'Select a PR.');
-    const query = pageOptions(options);
+    const limit = options.limit ?? 20;
+    const query = pageOptions({ ...options, limit });
     if (options.pullNumber !== undefined) query.set('pull_number', String(options.pullNumber));
     const value = await this.finiteGet(withQuery(this.projectRoute('reviews/deferred'), query), signal);
     if (
-      !validFindingsPage(value, options.limit ?? 50) ||
+      !validFindingsPage(value, limit) ||
       value.project_id !== this.projectId ||
       !nonnegative(value.total) || value.items.length > Number(value.total) || (value.pull_number ?? 0) !== (options.pullNumber ?? 0) ||
       !value.items.every(
