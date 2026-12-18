@@ -37,6 +37,37 @@ class RetentionTests(unittest.TestCase):
                           sha256=hashlib.sha256(b"reproducible").hexdigest(),
                           kind="build", terminal=True, expires_at=10)
 
+    def test_lease_rehomes_low_descriptor_without_reopening(self):
+        from unittest.mock import patch
+
+        path = self.root / "private.lease"
+        path.touch(mode=0o600)
+        original = os.open(path, os.O_RDWR)
+        self.addCleanup(os.close, original)
+        native_fcntl = fcntl.fcntl
+        with (patch.object(r.os, "open", return_value=0) as open_file,
+              patch.object(r.os, "close") as close_low,
+              patch.object(r.fcntl, "fcntl", side_effect=lambda fd, op, minimum:
+                           native_fcntl(original, op, minimum)) as duplicate,
+              r.open_lease(path) as lease):
+            self.assertGreaterEqual(lease.fileno(), 3)
+            self.assertTrue(os.path.samestat(os.fstat(original), os.fstat(lease.fileno())))
+        self.assertEqual(open_file.call_count, 1)
+        duplicate.assert_called_once_with(0, fcntl.F_DUPFD_CLOEXEC, 3)
+        close_low.assert_called_once_with(0)
+
+    def test_digest_releases_raw_descriptor_when_verification_refuses(self):
+        from unittest.mock import patch
+
+        path = self.root / "old"
+        expected = path.stat()
+        with (patch.object(r.os, "open", return_value=123),
+              patch.object(r.os, "fstat", return_value=self.root.stat()),
+              patch.object(r.os, "close") as close_raw,
+              self.assertRaisesRegex(r.Refuse, "regular file")):
+            r.digest(path, expected)
+        close_raw.assert_called_once_with(123)
+
     def run_gc(self, **kwargs):
         return r.run(self.root, {"version": 1, "artifacts": [self.entry]},
                      "1" * 40, "2" * 40, kwargs.pop("references", []), now=20, **kwargs)
@@ -468,11 +499,14 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual((self.root / name).read_bytes(), b"reproducible")
 
     def test_late_validation_failure_never_partially_deletes(self):
-        second = dict(self.entry, path="other", recovery_path="missing", revision="bad")
-        with self.assertRaises(r.Refuse):
+        second = dict(self.entry, path="other", recovery_path="other-safe")
+        (self.root / "other").write_bytes(b"reproducible")
+        (self.root / "other-safe").write_bytes(b"different bytes")
+        with self.assertRaisesRegex(r.Refuse, "equivalent-copy hash verification failed"):
             r.run(self.root, {"version": 1, "artifacts": [self.entry, second]},
                   "1" * 40, "2" * 40, [], now=20, apply=True)
-        self.assertTrue((self.root / "old").exists())
+        for source in ("old", "other"):
+            self.assertEqual((self.root / source).read_bytes(), b"reproducible")
 
     def test_held_operator_lock_refuses_apply(self):
         from contextlib import redirect_stdout
@@ -778,7 +812,7 @@ class ThreadReferenceTests(unittest.TestCase):
         proc = Path("/proc/123")
         task = proc / "task/124"
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             holding = root / "nested"
             holding.mkdir()
             artifact = holding / "old"

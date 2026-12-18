@@ -34,6 +34,8 @@ def validate_record(work, proof):
     common.validate_proof(typed,started)
     if proof['root']!=str(work.parent) or proof['operation']!=work.name or terminal.get('work')!=str(work):
         raise Refuse('supervised operation mismatch')
+    if common.identity(work) != terminal['work_identity']:
+        raise Refuse('supervised workspace identity changed')
     observed=common.read_record(work/'supervisor-observed.json')
     start=common.read_record(work/'supervisor-start.json')
     if type(observed.get('version')) is not int or observed.get('version')!=1 or type(start.get('version')) is not int:raise Refuse('invalid supervised binding version')
@@ -236,8 +238,7 @@ def dispose(args, failure, held_locks, *, _consumer=None):
             validate_record(work,proof)
             if supervisor.qualify_failure(work,Path(args['lease']),consumer,observed,proof['exit_code'])!=proof['supervisor']:
                 raise Refuse('supervised terminal identity changed')
-            for suffix in ('-wal','-shm','-journal'):
-                if Path(str(args['source'])+suffix).exists():raise Refuse('source sidecar')
+            common.require_no_source_sidecars(args['source'], 'source sidecar')
             operation.checked_file(args['source'],args['source_sha256'],args.get('max_database_bytes',1024**3),args.get('source_owner_uid'))
             operation.checked_file(args['runner'],args['runner_sha256'],128*1024**2)
         custody();inventory(work,removed=False)

@@ -1,4 +1,5 @@
 """Failure evidence only: no historical enrollment or deletion authority."""
+import errno
 import fcntl
 import json
 import os
@@ -50,6 +51,14 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, 'pidfd_open'), 'Linux pidfd required')
     def test_timeout_stops_real_descendant_and_releases_lease(self):
+        try:
+            probe = os.pidfd_open(os.getpid())
+        except OSError as exc:
+            if exc.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EPERM):
+                self.skipTest('pidfd support unavailable')
+            raise
+        else:
+            os.close(probe)
         script = (
             "import os, subprocess, sys; "
             "lease, control = map(int, sys.argv[1:]); "

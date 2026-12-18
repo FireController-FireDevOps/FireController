@@ -48,6 +48,23 @@ class PreparedReleaseTest(unittest.TestCase):
             self.admit()
         self.assertEqual(self.events, ['build', 'rollout'])
 
+    def test_no_replay_fences_precede_verifier_and_window(self):
+        self.prepare()
+        self.admit()
+        with patch.object(self, 'verify', side_effect=AssertionError('verification replayed')):
+            with self.assertRaisesRegex(ValueError, 'admission already started'):
+                self.prepare()
+            with self.assertRaises(FileExistsError):
+                self.admit(lambda: self.fail('window replayed'))
+        self.assertEqual(self.events, ['build', 'rollout'])
+
+    def test_preparation_start_entry_fences_before_verification(self):
+        (self.root / 'preparation-started.json').symlink_to(self.root / 'absent')
+        with patch.object(self, 'verify', side_effect=AssertionError('verification replayed')):
+            with self.assertRaises(FileExistsError):
+                self.prepare()
+        self.assertEqual(self.events, [])
+
     def test_unknown_preparation_never_replayed(self):
         def failed(fd):
             self.build(fd)

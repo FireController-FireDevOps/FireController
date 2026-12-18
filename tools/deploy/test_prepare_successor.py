@@ -28,12 +28,24 @@ class SuccessorPathTests(unittest.TestCase):
             package = Path(temp)
             names = ('image_layers.py', 'image-next-template.py', 'rollout-next-template.py')
             (package/'manifest.json').write_text(json.dumps({
-                'source': 'a' * 40, 'sha256': dict.fromkeys(names, 'x'),
+                'source': 'a' * 40, 'original_operation': str(package/'old'), 'sha256': dict.fromkeys(names, 'x'),
             }))
             with (package/names[0]).open('wb') as file:
                 file.truncate(1024 * 1024 + 1)
             with self.assertRaisesRegex(ValueError, 'unsafe or oversized metadata'):
                 prepare_successor.prepare(package, package, {}, {})
+
+    def test_original_operation_must_be_explicit_absolute_string(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            for value in (None, '', 'relative/path', 7, '/old\0tail'):
+                with self.subTest(value=value):
+                    (package/'manifest.json').write_text(json.dumps({
+                        'source': 'a' * 40, 'original_operation': value,
+                    }))
+                    with self.assertRaisesRegex(ValueError, 'explicit absolute original operation'):
+                        prepare_successor.prepare(package, package, {}, {})
+                    self.assertEqual(sorted(p.name for p in package.iterdir()), ['manifest.json'])
 
     def check_paths(self, base):
         package = base/'package'

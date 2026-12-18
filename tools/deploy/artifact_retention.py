@@ -160,7 +160,17 @@ def open_lease(path, *, readonly=False):
     if not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid() or before.st_mode & 0o022:
         raise Refuse("unsafe existing lease")
     fd = os.open(path, (os.O_RDONLY if readonly else os.O_RDWR) | os.O_NOFOLLOW | os.O_NONBLOCK)
-    lease = os.fdopen(fd, "r" if readonly else "r+")
+    if fd < 3:
+        # Do not export a lease as a standard stream. Duplication keeps the
+        # same open file description (and thus the same flock), not a reopen.
+        with ExitStack() as standard_descriptor:
+            standard_descriptor.callback(os.close, fd)
+            fd = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    try:
+        lease = os.fdopen(fd, "r" if readonly else "r+")
+    except BaseException:
+        os.close(fd)
+        raise
     try:
         validate_lease(lease)
         opened = os.fstat(fd)
@@ -220,36 +230,36 @@ def digest(path, expected, *, durable_root=None):
                 directories.append((component, child))
         directory = directories[-1][1] if directories else None
         fd = os.open(path.name if directories else path, flags, dir_fd=directory)
-        with os.fdopen(fd, "rb"):
-            before = os.fstat(fd)
-            if not stat.S_ISREG(before.st_mode):
-                raise Refuse("artifact must be a regular file")
-            if file_version(before) != file_version(expected):
-                raise Refuse("artifact changed since enrollment selection")
-            h = hashlib.sha256()
-            remaining = expected.st_size
-            while remaining:
-                block = os.read(fd, min(65536, remaining))
-                if not block:
-                    raise Refuse("artifact shortened during verification")
-                remaining -= len(block)
-                h.update(block)
-            if file_version(os.fstat(fd)) != file_version(expected):
-                raise Refuse("artifact changed during verification")
-            if directories:
-                os.fsync(fd)
-                # Persist every path component, starting at the file's
-                # containing directory and ending at the enrollment root.
-                for _, ancestor_fd in reversed(directories):
-                    os.fsync(ancestor_fd)
-                if (file_version(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != file_version(before)
-                        or not os.path.samestat(os.fstat(root_fd), durable_root.lstat())
-                        or any(not os.path.samestat(os.fstat(child_fd),
-                                  os.stat(component, dir_fd=parent_fd, follow_symlinks=False))
-                               for (_, parent_fd), (component, child_fd)
-                               in zip(directories, directories[1:]))):
-                    raise Refuse("recovery copy changed during durability proof")
-            after = os.fstat(fd)
+        opened.callback(os.close, fd)
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise Refuse("artifact must be a regular file")
+        if file_version(before) != file_version(expected):
+            raise Refuse("artifact changed since enrollment selection")
+        h = hashlib.sha256()
+        remaining = expected.st_size
+        while remaining:
+            block = os.read(fd, min(65536, remaining))
+            if not block:
+                raise Refuse("artifact shortened during verification")
+            remaining -= len(block)
+            h.update(block)
+        if file_version(os.fstat(fd)) != file_version(expected):
+            raise Refuse("artifact changed during verification")
+        if directories:
+            os.fsync(fd)
+            # Persist every path component, starting at the file's
+            # containing directory and ending at the enrollment root.
+            for _, ancestor_fd in reversed(directories):
+                os.fsync(ancestor_fd)
+            if (file_version(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != file_version(before)
+                    or not os.path.samestat(os.fstat(root_fd), durable_root.lstat())
+                    or any(not os.path.samestat(os.fstat(child_fd),
+                              os.stat(component, dir_fd=parent_fd, follow_symlinks=False))
+                           for (_, parent_fd), (component, child_fd)
+                           in zip(directories, directories[1:]))):
+                raise Refuse("recovery copy changed during durability proof")
+        after = os.fstat(fd)
         if file_version(before) != file_version(after):
             raise Refuse("artifact changed during verification")
     return h.hexdigest(), after

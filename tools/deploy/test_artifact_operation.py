@@ -25,6 +25,15 @@ class OperationTests(unittest.TestCase):
             operation.main()
         execute.assert_not_called()
 
+    def test_closed_stderr_refuses_before_lease_acquisition(self):
+        with (patch.object(operation.fcntl, "fcntl", side_effect=OSError("stderr unavailable")),
+              patch.object(operation, "open_lease") as open_lease,
+              patch.object(operation.subprocess, "Popen") as launch,
+              self.assertRaisesRegex(Refuse, "writable stderr")):
+            operation.execute(self.root, self.lock, ["synthetic"], producer_only=True)
+        open_lease.assert_not_called()
+        launch.assert_not_called()
+
     def test_enrollment_requires_distinct_existing_file_identities(self):
         from types import SimpleNamespace
 
@@ -46,7 +55,7 @@ class OperationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.lock = self.root / "lease"
         self.lock.touch(mode=0o600)
         self.manifest = self.root / "manifest.json"

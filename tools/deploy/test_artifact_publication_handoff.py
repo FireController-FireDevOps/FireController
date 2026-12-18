@@ -21,7 +21,7 @@ class PublicationHandoffTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.lease = self.root / "lease"
         self.lease.touch(mode=0o600)
         self.manifest = self.root / "manifest.json"

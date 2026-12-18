@@ -95,6 +95,13 @@ def read_receipt(path):
     return json.loads(read_regular_metadata(path, RECEIPT_LIMIT))
 
 
+def refuse_existing_start(root, name):
+    # A dangling symlink or other special entry cannot make a used fence
+    # appear fresh. The exclusive durable create remains the commit point.
+    if os.path.lexists(root / name):
+        raise FileExistsError('operation already started: ' + name)
+
+
 def prepare(root, release_lease, identity, verify, build):
     """One producer invocation. Any interruption fences this operation forever.
 
@@ -104,12 +111,15 @@ def prepare(root, release_lease, identity, verify, build):
     """
     root = Path(root)
     with custody(release_lease) as fd:
+        if os.path.lexists(root / 'admission-started.json'):
+            raise ValueError('admission already started')
+        refuse_existing_start(root, 'preparation-started.json')
         before = verify(fd)
         # Reserve the exact encoded completion envelope before marking or
         # invoking the producer. A SHA-256 hex digest is always 64 bytes.
         encode_receipt({'identity': identity, 'preimage': before, 'manifest_sha256': '0' * 64})
         validate_custody(fd, release_lease)
-        if (root / 'admission-started.json').exists():
+        if os.path.lexists(root / 'admission-started.json'):
             raise ValueError('admission already started')
         durable_new(root / 'preparation-started.json', {'identity': identity})
         validate_custody(fd, release_lease)
@@ -138,6 +148,7 @@ def admit(root, release_lease, identity, verify, window, rollout, *, observe_pre
     """
     root = Path(root)
     with custody(release_lease) as fd:
+        refuse_existing_start(root, 'admission-started.json')
         completed = read_receipt(root / 'preparation-complete.json')
         receipt = read_receipt(root / 'prepared-image.json')
         if completed != {'receipt_sha256': hashlib.sha256(encode_receipt(receipt)).hexdigest()}:

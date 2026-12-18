@@ -95,6 +95,15 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
     root = Path(root)
     if root.resolve() != root or not root.is_dir() or not command:
         raise Refuse("canonical existing root and command required")
+    # Child stdout is intentionally directed to stderr so the wrapper's
+    # stdout contains only its report. Validate that stream before allocating
+    # the lease, since a closed standard descriptor can otherwise be reused.
+    try:
+        flags = fcntl.fcntl(2, fcntl.F_GETFL)
+        if flags & os.O_ACCMODE == os.O_RDONLY:
+            raise OSError("stderr descriptor is read-only")
+    except OSError as exc:
+        raise Refuse("writable stderr required for operation output") from exc
     with open_lease(lock_path) as lock:
         fcntl.flock(lock, (fcntl.LOCK_SH if consumer else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         lock_stat = os.fstat(lock.fileno())

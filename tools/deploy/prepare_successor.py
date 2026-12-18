@@ -139,6 +139,10 @@ def prepare(base, operation_dir, replacements, rehearsal):
     source_revision = manifest.get('source')
     if not isinstance(source_revision, str) or not source_revision.strip():
         raise ValueError('explicit template source required')
+    original_operation = manifest.get('original_operation')
+    if (not isinstance(original_operation, str) or not original_operation.strip()
+            or '\0' in original_operation or not posixpath.isabs(original_operation)):
+        raise ValueError('explicit absolute original operation path required')
     hashes = manifest.get('sha256')
     required = {'image_layers.py', 'image-next-template.py', 'rollout-next-template.py'}
     if not isinstance(hashes, dict) or not required <= hashes.keys():
@@ -167,7 +171,7 @@ def prepare(base, operation_dir, replacements, rehearsal):
             if not isinstance(old, str) or not old or not isinstance(new, str) or old not in text:
                 raise ValueError('replacement does not match template')
             text = text.replace(old,new)
-        if references_root(text, manifest['original_operation']) or not references_root(text, str(r)):
+        if references_root(text, original_operation) or not references_root(text, str(r)):
             raise ValueError('operation path replacement incomplete')
         outputs[target] = text.encode()
     for name, body in outputs.items():

@@ -6,17 +6,33 @@ set -euo pipefail
 [[ ${EXPECTED_SHA:-} =~ ^[a-f0-9]{40}$ ]]
 [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
 [[ ${RUNNER_TEMP:-} == /* && $RUNNER_TEMP != / ]]
-for executable in strace fallocate mkfs.ext4 findmnt timeout; do command -v "$executable"; done
+for executable in strace fallocate mkfs.ext4 findmnt mountpoint timeout; do command -v "$executable"; done
 parent="$(mktemp -d "$RUNNER_TEMP/fc-storage-proof.XXXXXX")"
 mount_path="$parent/volume"
 image="$parent/private.ext4"
-mounted=false
+retain_fixture() {
+    printf '%s\n' 'Fixture volume not proven unmounted; leaving its directory in place' >&2
+    if (( $1 == 0 )); then exit 1; fi
+    exit "$1"
+}
 cleanup() {
-    local status=$?
-    if $mounted && ! sudo umount -- "$mount_path"; then
-        printf '%s\n' 'Fixture volume did not unmount; leaving its directory in place' >&2
-        if (( status == 0 )); then status=1; fi
-        exit "$status"
+    local status=$? probe
+    if [[ -L "$mount_path" || ( -e "$mount_path" && ! -d "$mount_path" ) ]]; then
+        retain_fixture "$status"
+    fi
+    if [[ -d "$mount_path" ]]; then
+        if mountpoint -q -- "$mount_path"; then
+            sudo umount -- "$mount_path" || retain_fixture "$status"
+        else
+            probe=$?
+            (( probe == 32 )) || retain_fixture "$status"
+        fi
+        if mountpoint -q -- "$mount_path"; then
+            retain_fixture "$status"
+        else
+            probe=$?
+            (( probe == 32 )) || retain_fixture "$status"
+        fi
     fi
     if ! rm -rf -- "$parent" && (( status == 0 )); then status=1; fi
     exit "$status"
@@ -27,7 +43,6 @@ fallocate -l 32M "$image"
 mkfs.ext4 -q -F -m 0 -E nodiscard "$image"
 [[ "$(stat -c %b "$image")" -ge 65536 ]]
 sudo mount -o loop,nosuid,nodev "$image" "$mount_path"
-mounted=true
 sudo mount --make-private "$mount_path"
 sudo chown "$(id -u):$(id -g)" "$mount_path"
 chmod 700 "$mount_path"
