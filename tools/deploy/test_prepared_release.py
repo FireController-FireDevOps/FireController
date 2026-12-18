@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import fcntl
 import os
 import stat
@@ -185,7 +186,8 @@ class PreparedReleaseTest(unittest.TestCase):
         steps.clear()
         change_on_last_window = False
         p.admit(*args, observe_preimage=observe)
-        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'exact preimage refresh', 'window', 'rollout'])
+        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'exact preimage refresh', 'window',
+                                               'exact preimage refresh', 'rollout'])
 
     def test_window_closes_during_last_read_without_consuming_preparation(self):
         self.prepare()
@@ -285,6 +287,45 @@ class PreparedReleaseTest(unittest.TestCase):
             p.prepare(self.root,self.lease,self.identity,verify,self.build)
         self.assertEqual(self.events,[])
         self.assertFalse((self.root/'preparation-started.json').exists())
+
+
+
+class PreparedReleaseCallbackTest(unittest.TestCase):
+    def test_final_window_preimage_change_preserves_preparation_and_refuses_fence(self):
+        identity = {'source': 'reviewed-source'}
+        current = {'uid': 'deployment', 'generation': 1}
+        receipt = {'identity': identity, 'preimage': dict(current), 'manifest_sha256': '0' * 64}
+        completed = {'receipt_sha256': p.hashlib.sha256(p.encode_receipt(receipt)).hexdigest()}
+        windows = []
+        observations = []
+
+        def window():
+            windows.append(len(observations))
+            if len(windows) == 4:
+                current['generation'] += 1
+
+        def observe(fd):
+            self.assertEqual(fd, 7)
+            observations.append(current['generation'])
+            return dict(current)
+
+        rollout = lambda fd: self.fail('rollout must not run')
+        with (
+            patch.object(p, 'custody', return_value=nullcontext(7)),
+            patch.object(p, 'validate_custody'),
+            patch.object(p, 'refuse_existing_start'),
+            patch.object(p, 'read_receipt', side_effect=[completed, receipt]),
+            patch.object(p, 'manifest_hash', return_value=receipt['manifest_sha256']),
+            patch.object(p, 'durable_new') as durable_new,
+        ):
+            with self.assertRaisesRegex(ValueError, 'admission observation changed'):
+                p.admit(Path('unused'), 'unused-lock', identity, lambda _: dict(current),
+                        window, rollout, observe_preimage=observe)
+            durable_new.assert_not_called()
+
+        self.assertEqual(windows, [0, 0, 1, 3])
+        self.assertEqual(observations, [1, 1, 1, 2])
+        self.assertEqual(receipt['preimage']['generation'], 1)
 
 
 if __name__=='__main__':unittest.main()

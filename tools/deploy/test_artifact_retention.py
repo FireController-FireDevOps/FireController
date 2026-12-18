@@ -689,7 +689,10 @@ class LeaseSafetyTests(unittest.TestCase):
             artifact_schedule.inspect(self.root/"absent-config",self.lock)
         collect.assert_not_called()
         argv=["retention","--root",str(self.root),"--manifest",str(self.root/"absent"),"--lock-file",str(self.lock),"--current-revision","a"*40,"--verified-rollback-revision","b"*40,"--apply"]
-        with patch.object(sys,"argv",argv),patch.object(r,"collect_locked") as collect,self.assertRaises(r.Refuse):r.main()
+        with (captured_report(), patch.object(sys, "argv", argv),
+              patch.object(r, "collect_locked") as collect,
+              self.assertRaisesRegex(r.Refuse, "unsafe existing lease")):
+            r.main()
         collect.assert_not_called()
         self.assertEqual(list(results.iterdir()),[])
 
@@ -865,6 +868,48 @@ class ThreadReferenceTests(unittest.TestCase):
                 patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
                 patch.object(r.os, "readlink", side_effect=readlink):
             self.assertEqual(r.active_paths(), [str(shared), str(separate), "/proc"])
+
+    def test_directory_descriptor_inventory_retains_ancestors_by_identity(self):
+        from unittest.mock import patch
+
+        proc = Path("/proc/123")
+        descriptor = proc / "task/124/fd/9"
+        alias = "/different-mount/holding"
+        parent = Path("/enrollment/nested")
+        entry = SimpleNamespace(st_mode=0o040700, st_dev=2, st_ino=9)
+        different = SimpleNamespace(st_mode=0o040700, st_dev=2, st_ino=10)
+
+        def fixture_link(path):
+            if path == descriptor:
+                return alias
+            if path in (proc / "cwd", proc / "exe"):
+                raise FileNotFoundError
+            self.fail(f"unexpected inventory link: {path}")
+
+        with (patch.object(r, "mount_inventory", return_value=[]),
+              patch.object(Path, "iterdir", return_value=iter([proc])),
+              patch.object(r, "thread_reference_links", return_value=iter([descriptor])),
+              patch.object(r, "mapping_links", return_value=[]),
+              patch.object(r.os, "readlink", side_effect=fixture_link),
+              patch.object(Path, "stat", autospec=True, side_effect={descriptor: entry}.__getitem__)):
+            refs = r.active_paths("/enrollment")
+
+        self.assertEqual(refs, [alias])
+        self.assertEqual(refs.file_ids, frozenset())
+        self.assertEqual(refs.cwd_ids, frozenset())
+        self.assertEqual(refs.directory_fd_ids, {(entry.st_dev, entry.st_ino)})
+
+        index = r.ReferenceIndex(refs)
+        with patch.object(Path, "lstat", autospec=True, side_effect={parent: entry}.__getitem__):
+            self.assertTrue(index.contains(parent / "candidate"))
+        with patch.object(Path, "lstat", autospec=True, return_value=different) as identity:
+            self.assertFalse(index.contains(parent / "candidate"))
+            identity.reset_mock()
+            self.assertTrue(index.contains(Path(alias) / "candidate"))
+            identity.assert_not_called()
+        with patch.object(Path, "lstat", side_effect=PermissionError), \
+                self.assertRaisesRegex(r.Refuse, "ancestor identity"):
+            index.contains(parent / "candidate")
 
     def test_non_leader_working_directory_retains_its_artifact_and_denial_refuses(self):
         from unittest.mock import patch

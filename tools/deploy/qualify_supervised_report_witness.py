@@ -61,6 +61,8 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
             if process.poll() is not None or time.monotonic() >= give_up:
                 raise RuntimeError("original producer never reached fixture rendezvous")
             time.sleep(.025)
+        if time.monotonic() >= give_up:
+            raise RuntimeError("original producer never reached fixture rendezvous")
         with release.open("xb") as handle:
             handle.write(b"release")
         return original_wait(process, groupfd, events, identity, invocation, deadline)
