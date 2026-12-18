@@ -130,9 +130,18 @@ def new_json(path, data):
     publish_new_json(path, data)
 
 
+def unique_report_fields(pairs):
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise Refuse("duplicate rehearsal report field")
+        fields[name] = value
+    return fields
+
+
 def checked_report(path, revision):
     digest, _, body = verified_file(path, MAX_REPORT, durable=True, retain_bytes=True)
-    report = json.loads(body)
+    report = json.loads(body, object_pairs_hook=unique_report_fields)
     expected = {"state": "passed", "source_revision": revision,
                 "harness": "candidate-specific-schema-init-v1",
                 "existing_table_counts_unchanged": True,
