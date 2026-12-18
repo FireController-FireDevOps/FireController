@@ -5,6 +5,35 @@ from pathlib import Path
 import re
 
 
+def _mentions_binding(node, names):
+    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return node.id in names
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+        return node.name in names
+    if type(node).__name__ in {'MatchAs', 'MatchStar'}:
+        return node.name in names
+    if type(node).__name__ == 'MatchMapping':
+        return node.rest in names
+    if isinstance(node, ast.alias):
+        return (node.asname or node.name.split('.')[0]) in names or node.name == '*'
+    if isinstance(node, ast.Global):
+        return any(name in names for name in node.names)
+    return False
+
+
+def _other_root_literal(node, root_literal, old_root, sibling_literals):
+    if node is root_literal or not isinstance(node, ast.Constant):
+        return False
+    value = node.value
+    if isinstance(value, bytes):
+        value = value.decode('latin1')
+    if not isinstance(value, str) or old_root not in value:
+        return False
+    # Permit only a complete, unambiguous canonical sibling literal, not
+    # arbitrary prose or a mixed string that might still use the old root.
+    return node not in sibling_literals or not re.fullmatch(re.escape(old_root) + r'[a-z0-9-]+', value)
+
+
 def render(original, fresh_root, expected_sha256, old_root):
     if hashlib.sha256(original).hexdigest()!=expected_sha256 or not re.fullmatch(r'[0-9a-f]{64}',expected_sha256):
         raise ValueError('unqualified coordinator template')
@@ -46,23 +75,28 @@ def render(original, fresh_root, expected_sha256, old_root):
         + root_pattern + r""")(?P=quote)[ \t]*\)[ \t]*(?:\r\n|\r|\n)?\Z""")
     bindings = [(i, match) for i, line in enumerate(lines[:guard.lineno - 1])
                 if (match := binding.match(line))]
-    root_targets = [
-        node for stmt in statements for node in ast.walk(stmt)
-        if (isinstance(node, ast.Name) and node.id == 'R'
-            and isinstance(node.ctx, (ast.Store, ast.Del)))
-        or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
-                              ast.ExceptHandler))
-            and node.name == 'R')
-        or (type(node).__name__ in {'MatchAs', 'MatchStar'} and node.name == 'R')
-        or (type(node).__name__ == 'MatchMapping' and node.rest == 'R')
-        or (isinstance(node, ast.alias) and (node.asname or node.name.split('.')[0]) in {'R', '*'})
-        or (isinstance(node, ast.Global) and 'R' in node.names)
-    ]
+    nodes = [node for stmt in statements for node in ast.walk(stmt)]
+    root_targets = [node for node in nodes if _mentions_binding(node, {'R'})]
     if (len(bindings) != 1 or len(executable) != 1 or len(root_targets) != 1 or
             root_targets[0] not in executable[0].targets or
             bindings[0][0] + 1 != executable[0].lineno or
-            bindings[0][1]['root'] != old_root or prefix.count(old_root) != 1):
+            bindings[0][1]['root'] != old_root):
         raise ValueError('coordinator template must bind the exact original operation root')
+    root_literal = executable[0].value.args[0]
+    sibling_literals = set()
+    for statement in statements:
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            continue
+        value = statement.value
+        if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == 'Path' and len(value.args) == 1 and not value.keywords):
+            value = value.args[0]
+        if isinstance(value, ast.Constant):
+            sibling_literals.add(value)
+    if any(_other_root_literal(node, root_literal, old_root, sibling_literals) for node in nodes):
+        raise ValueError('coordinator template has another reference to the original operation root')
+    if any(_mentions_binding(node, {'exec', 'globals', '__builtins__'}) for node in nodes):
+        raise ValueError('coordinator template shadows split loader bootstrap names')
     line_number, match = bindings[0]
     offset = sum(map(len, lines[:line_number]))
     start, end = (offset + position for position in match.span('root'))

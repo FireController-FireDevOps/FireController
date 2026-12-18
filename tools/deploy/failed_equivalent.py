@@ -2,14 +2,13 @@
 from contextlib import nullcontext
 import fcntl
 import hashlib
-import json
 import os
 import stat
 import re
 import math
 from pathlib import Path
 import rehearsal_operation as operation
-from artifact_retention import Refuse, bounded_regular_file, open_lease
+from artifact_retention import Refuse, bounded_json, bounded_regular_file, open_lease
 from rehearsal_storage import StorageRefusal, parse_mounts
 
 
@@ -21,7 +20,7 @@ def identity(path):
 def read_record(path):
     # JSON escaping several canonical paths can exceed their pathname byte lengths.
     data, _ = bounded_regular_file(path, operation.MAX_REPORT, private_mask=0o077)
-    body = json.loads(data)
+    body = bounded_json(data, object_pairs_hook=operation.unique_report_fields)
     if not isinstance(body, dict):
         raise Refuse('invalid failure record')
     return body
