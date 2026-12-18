@@ -206,7 +206,10 @@ def read_installer_policy(path):
     operation = __import__("rehearsal_operation")
     try:
         _, _, raw = operation.verified_file(path, 32768, retain_bytes=True)
-        return json.loads(raw)
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("installer storage policy must be a JSON object")
+        return value
     except (OSError, ValueError) as exc:
         raise Refuse("cannot load installer storage policy") from exc
 

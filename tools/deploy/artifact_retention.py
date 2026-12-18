@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 
 
@@ -20,6 +21,17 @@ class Refuse(ValueError):
 MAX_MANIFEST_BYTES = 1024**2
 MAX_TERMINAL_RECEIPT_BYTES = 128 * 1024
 MAX_EXPIRY_TIMESTAMP = 253402300799  # 9999-12-31T23:59:59Z
+
+
+def require_writable_stdout():
+    try:
+        if sys.stdout is None or not sys.stdout.writable():
+            raise OSError("stdout unavailable")
+        flags = fcntl.fcntl(sys.stdout.fileno(), fcntl.F_GETFL)
+        if flags & os.O_ACCMODE == os.O_RDONLY:
+            raise OSError("stdout descriptor is read-only")
+    except (OSError, ValueError) as exc:
+        raise Refuse("writable stdout required for operation report") from exc
 
 
 def bounded_regular_file(path, limit, *, private_mask=None):
@@ -562,6 +574,8 @@ def main():
     a = p.parse_args()
     if a.max_verify_bytes <= 0 or a.min_free_bytes < 0:
         p.error("invalid byte budget")
+    if a.apply:
+        require_writable_stdout()
     # Use an existing operator-owned lock; never silently create a different lock.
     with open_lease(a.lock_file) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
