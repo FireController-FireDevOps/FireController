@@ -57,8 +57,7 @@ def validate_proof(proof, started):
     if not isinstance(proof['operation'],str) or not re.fullmatch('[a-zA-Z0-9_-]{1,80}',proof['operation']):raise Refuse('invalid failure operation')
     for name in ('source_path','runner_path','root'):
         if not isinstance(proof[name],str) or not Path(proof[name]).is_absolute():raise Refuse('invalid failure path')
-    for name in ('lease_identity','work_identity','output_identity'):
-        value=proof[name]
+    for value in (started['lease_identity'], proof['lease_identity'], proof['work_identity'], proof['output_identity']):
         if not isinstance(value,list) or len(value)!=2 or any(type(n) is not int or n<0 for n in value):raise Refuse('invalid failure inode')
 
 
@@ -71,6 +70,11 @@ def require_failure_artifacts(work, allowed, message):
 
 
 require_no_source_sidecars = operation.require_no_source_sidecars
+
+
+def reject_mounted_scaffold(path, mounts):
+    if not mounts or any(mount.target == path or path in mount.target.parents for mount in mounts):
+        raise Refuse("cannot verify unmounted failure scaffold")
 
 
 def require_unmounted_disposition_workspace(work):
@@ -86,6 +90,8 @@ def require_unmounted_disposition_workspace(work):
         raise Refuse("cannot establish disposition mount inventory") from exc
     if not mounts or any(mount.target in directories for mount in mounts):
         raise Refuse("disposition workspace or data is mounted or unqualified")
+    reject_mounted_scaffold(work / "tmp", mounts)
+    return mounts
 
 
 def require_bounded_report(work):

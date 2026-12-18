@@ -100,10 +100,30 @@ def inspect(config, lock_path):
     }
 
 
+def report_refusal(diagnostic=None):
+    try:
+        require_descriptor(1, readable=False, purpose="writable stdout required for operation report")
+        require_report_stream()
+        print(REFUSAL_REPORT, flush=True)
+    except (OSError, ValueError):
+        if diagnostic is not None and sys.stderr is not None:
+            try:
+                print(diagnostic, file=sys.stderr)
+            except (OSError, ValueError):
+                pass
+
+
 class InspectionArgumentParser(argparse.ArgumentParser):
     def error(self, message):
-        self.print_usage(sys.stderr)
-        self.exit(1, f"{self.prog}: error: {message}\n")
+        diagnostic = "Invalid enrollment inspection arguments."
+        if sys.stderr is not None:
+            try:
+                self.print_usage(sys.stderr)
+                print(diagnostic, file=sys.stderr)
+            except (OSError, ValueError):
+                pass
+        report_refusal()
+        raise SystemExit(1)
 
 
 def main():
@@ -114,23 +134,17 @@ def main():
     try:
         require_entrypoint_stdio()
     except Refuse as exc:
-        try:
-            require_descriptor(1, readable=False, purpose="writable stdout required for operation report")
-            require_report_stream()
-            print(REFUSAL_REPORT, flush=True)
-        except (OSError, ValueError):
-            if sys.stderr is not None:
-                try:
-                    print(str(exc), file=sys.stderr)
-                except (OSError, ValueError):
-                    pass
+        report_refusal(str(exc))
         raise SystemExit(1) from None
     try:
         result = inspect(a.config, a.lock_file)
     except (OSError, ValueError):
-        print(REFUSAL_REPORT)
+        report_refusal()
         raise SystemExit(1)
-    print(json.dumps(result, sort_keys=True))
+    try:
+        print(json.dumps(result, sort_keys=True), flush=True)
+    except (OSError, ValueError):
+        raise SystemExit(1) from None
     if result["headroom_alert"]:
         raise SystemExit(2)
 
