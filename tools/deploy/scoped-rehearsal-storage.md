@@ -10,7 +10,10 @@ shared, or alias mounts. The host-side reserve root is checked separately.
 Mount topology alone cannot establish physical backing independence.
 
 The installed policy must pin exact compiled launcher and qualified
-migration runner digests. The actual runner is supplied by the installation,
+migration runner digests. The compiled launcher must be a regular file owned
+by the dedicated nonroot rehearsal account and must not be group- or
+world-writable. A matching digest and execute permission do not make a
+root-owned launcher admissible. The actual runner is supplied by the installation,
 not built by this repository's test fixture. Do not enroll a digest merely
 because the binary exists. Before qualifying a supervised launcher digest,
 the installation owner must demonstrate that the staged launcher starts in the
@@ -37,11 +40,15 @@ It may retire only an exact launcher and an empty wrapper-output directory
 once termination is proven. Changed launch files, temporary residue, and
 reports retain unresolved work and never become promotion evidence.
 
-The path-filtered PR workflow is designed to qualify ext4 exhaustion in a
-disposable GitHub-hosted VM at the exact PR comparison. It runs real native
-foreground and transient supervised launchers with a fixture SQLite runner,
-proving successful durable reports, aggregate capacity failure without success
-evidence, and denied file-content writes to parent-owned evidence. Landlock ABI 5
+The path-filtered PR workflow is designed to qualify bounded storage in a
+disposable GitHub-hosted VM at the exact PR comparison. The independent SQLite
+backend syscall trace is the evidence for filesystem exhaustion on a SQLite file
+operation. The native packaged foreground and transient supervised launches
+check durable reports, recorded SQLite failure without success evidence, cleanup,
+and denied file-content writes to parent-owned evidence. The runner's separate
+48 MiB allocation on the 32 MiB fixture checks the ENOSPC marker only; it would
+also fail on an empty filesystem and does not establish SQLite causality.
+Landlock ABI 5
 does not restrict all file metadata changes; this fixture does not establish that
 evidence owned by the same account is immutable. This does not qualify
 the installation-provided runner or production storage backing. A supported

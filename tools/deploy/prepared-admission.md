@@ -4,7 +4,7 @@ The optional split coordinator separates one-time image preparation from later r
 
 ## Fresh operation contract
 
-An operator renders a new operation from an exact reviewed coordinator template. `render_split_coordinator.py` requires its expected source digest and original root, preserves the existing command/reaping, preimage and window functions, and changes only the fresh root and entrypoint. The caller's expected digest is provenance supplied by the release review, not independent approval. The resulting reviewed namespace must provide the existing release lease path as `RELEASE_LEASE`.
+An operator renders a new operation from an exact reviewed coordinator template. `render_split_coordinator.py` requires its expected source digest and original root, preserves the existing command/reaping, preimage and window functions, and changes only the fresh root and entrypoint. The caller's expected digest is provenance supplied by the release review, not independent approval. The resulting reviewed namespace must provide the existing release lease path as `RELEASE_LEASE`. It must also provide the existing prior image as a digest-pinned `IMAGE` before preparation starts.
 
 The coordinator is reviewed Python, not a literal-only file. Its one fresh-root binding has the exact top-level `R = Path('/root/firecontroller-operations/release-example')` shape; the renderer does not evaluate the template. Other reviewed bindings, imports, and functions are preserved as source. Keep helper locals distinct from `R`; ambiguous rebinding is refused rather than resolved by scope inference.
 

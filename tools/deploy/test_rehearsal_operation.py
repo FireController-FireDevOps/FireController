@@ -97,6 +97,29 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
 
 
 class RehearsalFixturePathTests(unittest.TestCase):
+    def test_verified_file_closes_owned_descriptor_when_wrapping_fails(self):
+        import stat
+        from types import SimpleNamespace
+
+        with patch.object(operation, "os") as fake:
+            fake.open.return_value = 17
+            fake.fstat.return_value = SimpleNamespace(
+                st_uid=7, st_mode=stat.S_IFREG | 0o600, st_size=12,
+            )
+            fake.fdopen.side_effect = OSError("fixture wrapping unavailable")
+            with self.assertRaisesRegex(OSError, "fixture wrapping unavailable"):
+                operation.verified_file(Path("/fixture/report"), 20, owner_uid=7)
+            fake.fstat.assert_called_once_with(17)
+            fake.fdopen.assert_called_once_with(17, "rb")
+            fake.close.assert_called_once_with(17)
+
+    def test_checked_report_uses_bounded_parser_and_preserves_duplicate_guard(self):
+        with (patch.object(operation, "verified_file", return_value=("digest", None, b"{}")),
+              patch.object(operation, "bounded_json", side_effect=Refuse("fixture parser limit")) as parse):
+            with self.assertRaisesRegex(Refuse, "fixture parser limit"):
+                operation.checked_report(Path("/fixture/report"), "fixture")
+            parse.assert_called_once_with(b"{}", object_pairs_hook=operation.unique_report_fields)
+
     def test_interpreter_line_is_bounded_in_bytes(self):
         short = Path("/tmp") / ("x" * 100) / _FIXTURE_INTERPRETER
         self.assertEqual(fixture_interpreter_line(short), "#!" + str(short) + "\n")

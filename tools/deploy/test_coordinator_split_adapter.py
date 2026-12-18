@@ -15,6 +15,22 @@ from prepared_image_content import MAX_METADATA
 from test_image_layers import layer as build_layer
 
 class AdapterTest(unittest.TestCase):
+    def test_missing_prior_image_is_refused_before_preparation(self):
+        root = Path('inert')
+        manifest = dict.fromkeys((
+            'coordinator_split_adapter.py', 'prepared_release.py', 'prepared_image_content.py',
+            'release/tools/deploy/artifact_retention.py', 'image.py', 'rollout.py',
+            'canonical-proof.json', 'release/bin/fcd',
+        ))
+        namespace = dict(R=root, SOURCE='inert', RELEASE_LEASE=root/'lease',
+                         call=Mock(), preimage=Mock(), window=Mock())
+        with (patch.object(adapter.os.path, 'lexists', return_value=False),
+              patch.object(adapter.prepared_release, 'prepare') as prepare):
+            with self.assertRaisesRegex(ValueError, 'digest-pinned prior IMAGE'):
+                adapter.run(namespace, '--prepare-reviewed-image', json.dumps(manifest).encode())
+            prepare.assert_not_called()
+            namespace['call'].assert_not_called()
+
     def test_existing_call_contract_prepare_defer_admit_and_content_loss(self):
         with temporary_directory() as tmp:
             root=Path(tmp);lease=root/'release.lock';lease.touch(mode=0o600)
@@ -204,6 +220,7 @@ class AdapterBoundaryContractTest(unittest.TestCase):
             'canonical-proof.json', 'release/bin/fcd',
         ))
         namespace = dict(R=root, SOURCE='inert', RELEASE_LEASE=root/'lease',
+                         IMAGE='fixture/prior@sha256:' + '0' * 64,
                          call=call, preimage=Mock(), window=Mock())
 
         def prepare(_root, _lease, _identity, inputs, build):
@@ -241,6 +258,8 @@ class AdapterBoundaryContractTest(unittest.TestCase):
         def exercise(mode, final_window=None):
             trace = []
             generation = 1
+            full_verifications = 0
+            now = 0
 
             def read_receipt(path):
                 return completed if path.name == 'preparation-complete.json' else receipt
@@ -249,13 +268,21 @@ class AdapterBoundaryContractTest(unittest.TestCase):
                 trace.append('preimage')
                 return {'generation': generation}
 
+            def verify(_fd):
+                nonlocal full_verifications, now
+                full_verifications += 1
+                trace.append('verify')
+                if full_verifications == 2 and mode == 'verification-expiry':
+                    now = 10
+                return {'generation': generation}
+
             def window():
                 nonlocal generation
                 # Discover the final window from the good callback trace, not
                 # from a pinned observation count in the production helper.
                 is_final = len(trace) == final_window
                 trace.append('window')
-                if is_final and mode == 'closed':
+                if now >= 10 or (is_final and mode == 'closed'):
                     raise ValueError('inert window closed')
                 if is_final and mode == 'changed':
                     generation += 1
@@ -273,11 +300,11 @@ class AdapterBoundaryContractTest(unittest.TestCase):
                 patch.object(p, 'durable_new', side_effect=fence),
             ):
                 def invoke():
-                    return p.admit(Path('inert'), 'inert-lock', identity, observe, window,
+                    return p.admit(Path('inert'), 'inert-lock', identity, verify, window,
                                    lambda fd: trace.append('rollout'), observe_preimage=observe)
 
-                if mode in {'closed', 'changed'}:
-                    reason = 'inert window closed' if mode == 'closed' else 'admission observation changed'
+                if mode != 'open':
+                    reason = 'inert window closed' if mode != 'changed' else 'admission observation changed'
                     with self.assertRaisesRegex(ValueError, reason):
                         invoke()
                 else:
@@ -287,10 +314,12 @@ class AdapterBoundaryContractTest(unittest.TestCase):
         reference = exercise('open')
         final_window = max(index for index, event in enumerate(reference) if event == 'window')
         self.assertIn('preimage', reference[final_window + 1:reference.index('fence')])
-        for mode in ('closed', 'changed'):
+        for mode in ('closed', 'changed', 'verification-expiry'):
             with self.subTest(mode=mode):
                 refused = exercise(mode, final_window)
                 self.assertIn('window', refused)
+                if mode == 'verification-expiry':
+                    self.assertEqual(refused[-2:], ['verify', 'window'])
                 self.assertNotIn('fence', refused)
                 self.assertNotIn('rollout', refused)
         self.assertEqual(receipt['preimage'], {'generation': 1})

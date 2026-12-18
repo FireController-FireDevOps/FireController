@@ -137,8 +137,11 @@ def references_root(text, root):
                     raise ValueError('unsupported successor shell argument sequence')
                 if shell_text and isinstance(arg, (ast.JoinedStr, ast.BinOp)):
                     raise ValueError('successor shell command must not be dynamically formatted or computed')
-                if isinstance(arg, ast.Constant) and shell_text and isinstance(arg.value, str):
-                    command_literals.add(arg)
+                if shell_text and isinstance(arg, ast.Constant):
+                    if isinstance(arg.value, bytes):
+                        raise ValueError('successor shell command must be a text literal')
+                    if isinstance(arg.value, str):
+                        command_literals.add(arg)
                 # Shell scripts supplied to an absolute executable in argv.
                 if (isinstance(arg, (ast.Tuple, ast.List)) and arg.elts
                         and isinstance(arg.elts[0], ast.Constant)

@@ -15,9 +15,12 @@ class FixtureCleanupTests(unittest.TestCase):
         # the trap, mount, storage qualification, and all real external calls.
         helpers = script[script.index('retain_fixture() {'):script.index('trap cleanup EXIT')]
         stubs = r'''
-mountpoint() { return "$mount_status"; }
+mountpoint() {
+    [[ "$#" == 3 && "$1" == -q && "$2" == -- && "$3" == "$mount_path" ]] || exit 98
+    return "$mount_status"
+}
 sudo() {
-    [[ "$1" == umount ]] || exit 99
+    [[ "$#" == 3 && "$1" == umount && "$2" == -- && "$3" == "$mount_path" ]] || exit 98
     printf '%s\n' 'stub unmount'
     if [[ "$allow_unmount" == yes ]]; then
         mount_status=$post_unmount_status
@@ -25,7 +28,10 @@ sudo() {
     fi
     return 1
 }
-rm() { printf '%s\n' 'stub remove'; }
+rm() {
+    [[ "$#" == 3 && "$1" == -rf && "$2" == -- && "$3" == "$parent" ]] || exit 98
+    printf '%s\n' 'stub remove'
+}
 trap cleanup EXIT
 exit "$qualification_status"
 '''

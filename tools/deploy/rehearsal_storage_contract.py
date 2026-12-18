@@ -267,7 +267,7 @@ def read_installer_policy(path):
     operation = __import__("rehearsal_operation")
     try:
         _, _, raw = operation.verified_file(path, 32768, retain_bytes=True)
-        value = bounded_json(raw)
+        value = bounded_json(raw, object_pairs_hook=operation.unique_report_fields)
         if not isinstance(value, dict):
             raise ValueError("installer storage policy must be a JSON object")
         return value

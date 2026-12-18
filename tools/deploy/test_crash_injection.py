@@ -5,7 +5,7 @@ os._exit right after the Nth fsync, link, rename, replace, unlink or rmdir, for
 every N the uninterrupted run reaches. The survivor must then match the
 checkpoint table in failed-cleanup-recovery.md: the source is untouched,
 admission and the documented settle command either finish or refuse (never
-crash), an output is removed only under a durable intent, and a removed output
+crash), an output is removed only under a published intent, and a removed output
 can always be settled to a receipt that admission accepts.
 
 Supervised flows need root and systemd; their crash points are covered by the
@@ -31,16 +31,51 @@ FAILING_RUNNER = "from pathlib import Path; Path('tmp').mkdir(); raise SystemExi
 DURABLE_STEPS = ("fsync", "link", "rename", "replace", "unlink", "rmdir")
 
 
+def descriptor_identity(fd):
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
+
+
+def intent_synced_before_unlink(events):
+    for index, event in enumerate(events):
+        if event[0] == 'output-unlink':
+            return False
+        if event[0] != 'intent-link':
+            continue
+        _, staged, parent = event
+        if ('fsync', staged) not in events[:index]:
+            return False
+        later = events[index + 1:]
+        if ('output-unlink',) not in later:
+            return False
+        return ('fsync', parent) in later[:later.index(('output-unlink',))]
+    return False
+
+
 def crash_child(record, crash_at, count_file):
     """Run execute, dying right after durable step crash_at (0: never)."""
     args = json.loads(Path(record).read_text())
     steps = [0]
+    events = []
+    trace_intent = crash_at == 0 and args.get('discard_failed_equivalent')
+    output = Path(args["root"]) / args["operation"] / "data/firecontroller.sqlite"
 
     def wrap(name):
         original = getattr(os, name)
 
         def step(*a, **kw):
             result = original(*a, **kw)
+            # Only record ordering on the uninterrupted failure run, after
+            # the observed call completed. Inode identity avoids FD reuse.
+            if trace_intent:
+                if name == 'fsync':
+                    events.append(('fsync', descriptor_identity(a[0])))
+                elif name == 'link' and a[1] == 'failed-disposal-intent.json':
+                    fd = int(a[0].removeprefix('/proc/self/fd/'))
+                    events.append(('intent-link', descriptor_identity(fd),
+                                   descriptor_identity(kw['dst_dir_fd'])))
+                elif name == 'unlink' and Path(a[0]) == output:
+                    events.append(('output-unlink',))
             steps[0] += 1
             if steps[0] == crash_at:
                 os._exit(CRASHED)
@@ -55,7 +90,29 @@ def crash_child(record, crash_at, count_file):
     except Refuse as refusal:
         outcome = str(refusal)  # A refused rehearsal still leaves a survivor to check.
     finally:
+        if trace_intent:
+            if not intent_synced_before_unlink(events):
+                raise AssertionError("intent file sync, link and parent directory sync must precede output unlink")
         Path(count_file).write_text(json.dumps([steps[0], outcome]))
+
+
+class IntentOrderingTests(unittest.TestCase):
+    def test_only_synced_exact_intent_and_parent_before_unlink_qualify(self):
+        staged, parent, unrelated = (1, 1), (1, 2), (1, 3)
+        file_sync = ('fsync', staged)
+        link = ('intent-link', staged, parent)
+        parent_sync = ('fsync', parent)
+        unlink = ('output-unlink',)
+        self.assertTrue(intent_synced_before_unlink([file_sync, link, parent_sync, unlink]))
+        for trace in (
+            [link, file_sync, parent_sync, unlink],
+            [file_sync, parent_sync, link, unlink],
+            [file_sync, link, ('fsync', unrelated), unlink, parent_sync],
+            [file_sync, link, parent_sync],
+            [unlink, file_sync, link, parent_sync, unlink],
+        ):
+            with self.subTest(trace=trace):
+                self.assertFalse(intent_synced_before_unlink(trace))
 
 
 class CrashInjectionTests(BoundedFixture, unittest.TestCase):
@@ -128,9 +185,9 @@ class CrashInjectionTests(BoundedFixture, unittest.TestCase):
             else:
                 self.seen.add('output kept')
             return
-        # The output is gone: only a durable intent may have authorized that,
-        # and the documented settle command must reach an admissible receipt.
-        self.assertTrue(intent.exists(), 'output removed without a durable intent')
+        # This process survivor proves visibility, not persistence. The
+        # uninterrupted child checks syscall ordering separately.
+        self.assertTrue(intent.exists(), 'output removed without a published intent')
         failed.read_record(intent)
         if self.admitted():
             self.seen.add('removed and admitted')
@@ -141,8 +198,24 @@ class CrashInjectionTests(BoundedFixture, unittest.TestCase):
         bounded.admit(self.root)
 
     def check_passed(self):
-        if self.admitted():
-            self.assertTrue((self.root / 'first/terminal.json').exists())
+        work = self.root / 'first'
+        report = work / 'rehearsal.json'
+        terminal = work / 'terminal.json'
+        admitted = self.admitted()
+        if admitted:
+            self.assertTrue(terminal.is_file())
+        if not report.exists() and not terminal.exists():
+            return
+        # This runner migrates its private copy, so byte-equivalent disposal
+        # stays unavailable even when the success receipt is already visible.
+        output = work / 'data/firecontroller.sqlite'
+        self.assertTrue(output.is_file())
+        self.assertNotEqual(output.read_bytes(), self.original)
+        self.assertFalse((work / 'disposal.json').exists())
+        self.assertFalse(admitted)
+        if terminal.exists():
+            receipt = json.loads(terminal.read_text())
+            self.assertEqual(receipt['output_sha256'], self.hash(output))
 
     def test_passed_rehearsal_survives_every_crash_point(self):
         self.each_crash_point(self.check_passed, self.code)

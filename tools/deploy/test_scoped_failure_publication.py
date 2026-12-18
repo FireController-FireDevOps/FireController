@@ -75,6 +75,19 @@ class ScopedFailurePublicationTest(unittest.TestCase):
         self.assertEqual(known.evidence, self.evidence)
         self.assertIs(known.__cause__, error)
 
+    def test_initial_provenance_io_preserves_only_reaped_exit_diagnostic(self):
+        error = OSError(errno.EIO, "inert fdinfo unavailable")
+        observe = Mock(side_effect=error)
+        with (patch.object(storage, "publish_scoped_launch_failure") as publish,
+              self.assertRaisesRegex(Refuse, "recovery provenance unavailable") as caught):
+            op.read_reaped_scoped_failure_provenance(self.evidence, observe, "inert observation")
+        observe.assert_called_once_with("inert observation")
+        publish.assert_not_called()
+        exit_cause = caught.exception.__cause__
+        self.assertIsInstance(exit_cause, op.KnownForegroundFailure)
+        self.assertEqual(exit_cause.evidence, self.evidence)
+        self.assertIs(exit_cause.__cause__, error)
+
     def test_inventory_io_retains_known_exit_without_publishing(self):
         error = OSError(errno.EIO, "inert scaffold inspection unavailable")
         with (patch.object(Path, "exists", return_value=False),
