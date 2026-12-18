@@ -173,10 +173,12 @@ def admit(root, release_lease, identity, verify, window, rollout, *, observe_pre
         if observe_preimage(fd) != receipt['preimage']:
             raise ValueError('admission observation changed')
         validate_custody(fd, release_lease)
-        window()
-        validate_custody(fd, release_lease)
         if observe_preimage(fd) != receipt['preimage']:
             raise ValueError('admission observation changed')
+        validate_custody(fd, release_lease)
+        # A slow final preimage read can consume the natural window. Do not
+        # consume the prepared operation unless the window is still open.
+        window()
         validate_custody(fd, release_lease)
         durable_new(root / 'admission-started.json', {'identity': identity})
         validate_custody(fd, release_lease)
