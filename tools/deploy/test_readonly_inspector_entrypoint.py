@@ -64,9 +64,9 @@ sys.addaudithook(defend)
 sys.path.insert(0, {str(entry.parent)!r})
 import artifact_retention
 artifact_retention.active_paths = lambda root: []
+time.time = lambda: {settings["valid_until"] - 1!r}
 if os.environ.get("FC_TEST_INSPECTION_EXPIRES") == "1":
     collect = artifact_retention.collect_locked
-    time.time = lambda: {settings["valid_until"] - 1!r}
 
     def collect_then_expire(custody, lock):
         result = collect(custody, lock)

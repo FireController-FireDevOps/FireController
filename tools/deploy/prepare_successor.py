@@ -45,6 +45,25 @@ def _require_supported_redirection(token, following, command_position):
         raise ValueError('unsupported successor shell redirection punctuation')
 
 
+def shell_command_index(argv, index):
+    """Find the command operand without interpreting positional arguments as options."""
+    while index < len(argv):
+        flag = argv[index]
+        if flag is None:
+            raise ValueError('successor shell invocation options must be literal')
+        if not flag.startswith(('-', '+')) or flag in {'-', '+', '--'}:
+            return None
+        if flag in {'-o', '+o', '-O', '+O'}:
+            if index + 1 < len(argv) and argv[index + 1] is not None and _SHELL_NAMED_OPTION.fullmatch(argv[index + 1]):
+                index += 1
+        elif _SHELL_SWITCH.fullmatch(flag):
+            if index + 1 == len(argv):
+                raise ValueError('successor shell command operand missing')
+            return index + 1
+        index += 1
+    return None
+
+
 def shell_operands(value, depth=0):
     """Inspect bounded literal shell operands, never evaluate or execute text."""
     if depth > _MAX_SHELL_NESTING:
@@ -80,24 +99,10 @@ def shell_operands(value, depth=0):
                 raise ValueError('unsupported successor exec options')
         else:
             if command_position and posixpath.basename(token) in _SHELL_NAMES:
-                flag_index = i + 1
-                while flag_index < len(tokens):
-                    flag = tokens[flag_index]
-                    if not flag.startswith(('-', '+')) or flag in {'-', '+', '--'}:
-                        break
-                    if flag in {'-o', '+o', '-O', '+O'}:
-                        # A named option consumes a name, not the next switch.
-                        # With no name, ordinary option scanning can continue.
-                        if (flag_index + 1 < len(tokens)
-                                and _SHELL_NAMED_OPTION.fullmatch(tokens[flag_index + 1])):
-                            flag_index += 1
-                    elif _SHELL_SWITCH.fullmatch(flag):
-                        if flag_index + 1 == len(tokens):
-                            raise ValueError('successor shell command operand missing')
-                        operands.extend(shell_operands(tokens[flag_index + 1], depth + 1))
-                        i = flag_index + 1
-                        break
-                    flag_index += 1
+                script_index = shell_command_index(tokens, i + 1)
+                if script_index is not None:
+                    operands.extend(shell_operands(tokens[script_index], depth + 1))
+                    i = script_index
             command_position = False
         i += 1
     return operands
@@ -137,13 +142,14 @@ def references_root(text, root):
                         raise ValueError('unsupported successor command prefix')
                     if executable not in _SHELL_NAMES:
                         continue
-                    for flag, script in zip(arg.elts, arg.elts[1:]):
-                        if (isinstance(flag, ast.Constant) and isinstance(flag.value, str)
-                                and _SHELL_SWITCH.fullmatch(flag.value)):
-                            if isinstance(script, (ast.JoinedStr, ast.BinOp)):
-                                raise ValueError('successor shell command must not be dynamically formatted or computed')
-                            if isinstance(script, ast.Constant) and isinstance(script.value, str):
-                                command_literals.add(script)
+                    argv = [value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
+                            else None for value in arg.elts]
+                    script_index = shell_command_index(argv, 1)
+                    if script_index is not None:
+                        script = arg.elts[script_index]
+                        if not isinstance(script, ast.Constant) or not isinstance(script.value, str):
+                            raise ValueError('successor shell command must not be dynamically formatted or computed')
+                        command_literals.add(script)
     shell_tokens = {node: shell_operands(node.value) for node in command_literals}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, (str, bytes)):
