@@ -34,14 +34,18 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
         self.assertEqual(result["cgroup_identity"], [32, 109])
 
     def test_refuses_missing_moved_or_unsettled_original_observation(self):
-        for change in (dict(cgroup=""), dict(empty_identity=[32, 110]),
-                       dict(empty_identity=[]), dict(populated=1), dict(populated=False),
-                       dict(populated=None), dict(receipt=b""),
-                       dict(receipt=self.receipt.replace(self.invocation.encode(), b"c" * 32)),
-                       dict(receipt=self.receipt.replace(self.unit.encode(), b"unrelated.service")),
-                       dict(receipt=self.receipt.replace(b"code=exited", b"code=killed")),
-                       dict(receipt=self.receipt.replace(b"result: success", b"result: timeout"))):
-            with self.subTest(change=change), self.assertRaises(Refuse):
+        unresolved, unproven = "original supervised report witness unresolved", "normal supervised exit unproven"
+        launcher = "original supervised report launcher identity unproven"
+        for change, reason in (
+                (dict(cgroup=""), unresolved), (dict(empty_identity=[32, 110]), unresolved),
+                (dict(empty_identity=[]), unresolved), (dict(populated=1), unresolved),
+                (dict(populated=False), unresolved), (dict(populated=None), unresolved),
+                (dict(receipt=b""), unproven),
+                (dict(receipt=self.receipt.replace(self.invocation.encode(), b"c" * 32)), launcher),
+                (dict(receipt=self.receipt.replace(self.unit.encode(), b"unrelated.service")), launcher),
+                (dict(receipt=self.receipt.replace(b"code=exited", b"code=killed")), unproven),
+                (dict(receipt=self.receipt.replace(b"result: success", b"result: timeout")), unproven)):
+            with self.subTest(change=change), self.assertRaisesRegex(Refuse, reason):
                 self.checked(**change)
 
     def test_final_read_of_same_pinned_descriptor_after_waiting_client_exits(self):

@@ -67,11 +67,17 @@ class InspectorTests(unittest.TestCase):
                 self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, before)
 
     def test_apply_and_unproven_custody_never_reach_collection(self):
-        for fields in ({"apply": True}, {"apply": "false"}, {"valid_until": 0}, {"max_verify_bytes": 0},
-                       {"result_directory": str(self.root)}):
+        cases = (
+            ({"apply": True}, "enrollment inspection never applies changes"),
+            ({"apply": "false"}, "invalid collection mode"),
+            ({"valid_until": 0}, "release custody configuration expired or unbounded"),
+            ({"max_verify_bytes": 0}, "invalid collector budget"),
+            ({"result_directory": str(self.root)}, "invalid collector configuration"),
+        )
+        for fields, reason in cases:
             with self.subTest(fields=fields):
                 self.write(**fields)
-                with patch.object(inspector, "collect_locked") as collect, self.assertRaises(Refuse):
+                with patch.object(inspector, "collect_locked") as collect, self.assertRaisesRegex(Refuse, reason):
                     inspector.inspect(self.config, self.lease)
                 collect.assert_not_called()
 
@@ -209,7 +215,11 @@ class InspectorTests(unittest.TestCase):
                     if path == needle:
                         raise injected
                     return resolve(path, *args, **kwargs)
-                with patch.object(Path, "resolve", broken), self.assertRaises(Refuse) as refused:
+                reason = (
+                    "lease must have a canonical absolute path" if field == "lease"
+                    else "collector paths must be canonical and absolute"
+                )
+                with patch.object(Path, "resolve", broken), self.assertRaisesRegex(Refuse, reason) as refused:
                     inspector.inspect(self.config, self.lease)
                 self.assertIs(refused.exception.__cause__, injected)
 

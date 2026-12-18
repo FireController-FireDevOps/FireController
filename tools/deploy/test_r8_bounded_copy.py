@@ -59,5 +59,5 @@ class NormalExitTest(unittest.TestCase):
         for body in (success + status * 2,
                      success + status.replace(b'exited', b'killed'),
                      success + status.replace(b'0/SUCCESS', b'1/FAILURE')):
-            with self.subTest(body=body), self.assertRaises(operation.Refuse):
+            with self.subTest(body=body), self.assertRaisesRegex(operation.Refuse, "normal supervised exit unproven"):
                 require_normal_exit(body, 4096)

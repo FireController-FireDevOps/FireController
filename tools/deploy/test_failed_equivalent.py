@@ -80,7 +80,8 @@ class FailedEquivalentTests(BoundedFixture, unittest.TestCase):
                 if valid:
                     supervised.verify_disposed(work)
                 else:
-                    with self.assertRaises(Refuse):
+                    with self.assertRaisesRegex(Refuse, "invalid supervised byte counts" if runner_bytes == 0
+                                                else "invalid supervised equivalence"):
                         supervised.verify_disposed(work)
 
     def test_failed_identical_opt_in_preserves_failure_and_source_frees_slot(self):

@@ -13,7 +13,7 @@ import time
 import rehearsal_operation as operation
 import failed_equivalent
 import supervised_equivalent
-from artifact_retention import Refuse, open_lease, require_entrypoint_report
+from artifact_retention import Refuse, open_lease, require_entrypoint_report, write_report
 
 
 MAX_RECEIPTS = 1024
@@ -782,7 +782,7 @@ def main():
             if options[key] is None:
                 p.error(f'--{flag} is required when starting a rehearsal')
         result = execute(**options)
-    print(json.dumps(result, sort_keys=True))
+    write_report(result)
 
 
 if __name__ == '__main__':
