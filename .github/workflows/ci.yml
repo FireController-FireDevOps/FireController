@@ -35,10 +35,12 @@ permissions:
 # rerunning an existing run cannot change the comparison it validates.
 
 # A ready event can qualify a draft without replacing an exact running comparison.
-# New source revisions supersede older runs. An admitted protected push finishes.
+# New source revisions supersede older runs, including develop pushes: deploys
+# take only the newest green develop head, and the newer run republishes its
+# container. An admitted main push finishes.
 concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref == 'refs/heads/develop' }}
 
 jobs:
   stack-comparison:
