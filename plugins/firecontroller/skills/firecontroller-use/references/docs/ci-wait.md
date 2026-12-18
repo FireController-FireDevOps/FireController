@@ -96,3 +96,41 @@ not that a runner shortage or start time was verified. `running` and
 `completed` describe that exact job, not the required gate. `not_observed`
 means the run is known but no exact job status was proven. Missing detail
 does not prove that no run exists.
+
+## Optional durable named-job success notice (native API)
+
+This is separate from the temporary CI wait and is **disabled by default**.
+To make the endpoint available, an operator may set
+`named_ci_watch_reader_account_id` to the independently verified numeric
+GitHub **user** account ID on the project's already-selected capability in
+the existing private review-adapter catalog. Do not grant a new permission
+or supply a replacement credential. An omitted pin, missing configured
+reader, disabled providers, or a mismatched reader will not fall back to
+any other adapter. The project must have active review configuration.
+
+Request `POST /api/v1/projects/{project_id}/reviews/ci/named-watch` via the
+native API as the existing selected static connector worker with write
+permission, with `X-FC-Worker`, the current instance header where required
+by the native client, and an `Idempotency-Key`. The request must explicitly
+consent with `notify_on_success: true`. Example body (use real comparison
+SHAs in place of the placeholders):
+
+```json
+{"notify_on_success":true,"pull_number":42,"head_sha":"FULL_HEAD_SHA","base_sha":"FULL_BASE_SHA",
+ "workflow_id":123456,"job_name":"Required Smoke","ttl_seconds":3600}
+```
+
+Choose a TTL from 300 to 86,400 seconds. Enrollment returns a watch ID and
+expiry only after the exact current pull-request test-merge attempt and
+named job are independently proven running. Exact retries keep the same
+receipt and do not extend expiry. CLI `--return-on-start`, MCP `wait_for_ci`
+and the ordinary temporary watch do **not** enroll or change permissions.
+Admin-only, browser, OAuth, paused or retired worker access is not supported.
+
+The one bounded instance-local supervisor can resume eligible work after
+a daemon restart on the same instance. It rechecks the original connector
+and reader configuration and never follows a changed comparison or rerun.
+Pausing the worker invalidates existing watches; resuming does not re-enroll them.
+The successful exact named job, not the required-CI verdict or merge
+permission, triggers one Controller-origin notice to the enrolling worker.
+Failed, unproven, expired, or replaced-instance watches do not send success.

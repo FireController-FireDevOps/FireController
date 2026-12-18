@@ -29,6 +29,10 @@ For exact argument schemas, prefer discovered MCP tools or local operation help.
 
 Ordinary explicit PR work automatically follows review-ready and PR merge/close inbox notices. Use a review-ready notice’s original evidence handle (the listed `attention.evidence_id`, never an ID copied from a cut preview) to inspect the result; it does not mean adjudication or fixes are complete. For deliberate follow/unfollow preferences, read [PR inbox notifications](references/docs/review-notifications.md); preferences belong only to the bound worker and an explicit mute survives later work. Notifications grant no ownership or permission to merge.
 
+## Fixing related findings
+
+Review rounds can keep growing when related findings are fixed one at a time: the next round finds the neighbouring case, or a case the last fix created. When findings look related, or one stems from an earlier fix (including fixes from earlier rounds on the same PR), consider fixing the shared cause with the smallest change that covers the whole class, plus one test for the class, rather than patching each case. This is not a reason to refactor inside a reviewed PR. Record a known gap you will not fix now in FireController rather than leaving it to be found again: route the finding to the PR that should fix it (or unassigned), or add a route entry with `reviews route-add` / `review_route_create` for a gap with no finding behind it. CLI reviews of that PR are told about these, so they stop re-reporting them.
+
 ## Stack updates
 
 After a review fix, push only the PR you changed. Leave descendants on the recorded `parent_moved` hold rather than rebasing or pushing them after each fix. Restack the needed descendants once, as one batch, when the next PR is due for merge or its review requires the parent change. Each PR must pass required CI on its own new head before handoff. This avoids rerunning full CI across the stack after every fix.

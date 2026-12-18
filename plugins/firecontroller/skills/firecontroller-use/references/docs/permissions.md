@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/6637ff1a21f9baf905c9e693cb43e9de6070f857/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/da050f1279a35cf69be3d43afb78da9d6375345a/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -216,6 +216,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/retained-recovery` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/settlement` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/unread-release` | client | write | |
+| `POST /api/v1/projects/{project_id}/reviews/ci/named-watch` | client | write | Requires the current unpaused static worker connector; no OAuth or browser credentials. |
 | `POST /api/v1/projects/{project_id}/reviews/ci/watch` | client | read | |
 | `POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/corrections` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/decisions` | client | write | |
@@ -246,6 +247,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/rounds/adoption/apply` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/rounds/adoption/preview` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/rounds/{pull_number}/{channel}` | client | write | |
+| `POST /api/v1/projects/{project_id}/reviews/route-entries` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/routes/{route_id}/decisions` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/routes/{route_id}/fixes` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/selections` | client | write | |
@@ -455,6 +457,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_round_adoption_preview` | write | |
 | `review_rounds_configure` | write | |
 | `review_rounds_read` | read | |
+| `review_route_create` | write | |
 | `review_route_decide` | write | |
 | `review_route_fix` | write | |
 | `review_route_read` | read | |
