@@ -45,11 +45,6 @@ type Settings struct {
 	UpdatedAt               string     `json:"updated_at,omitempty"`
 }
 
-type settingsRequest struct {
-	OperationsHomeProjectID string   `json:"operations_home_project_id"`
-	Operators               []string `json:"operators"`
-}
-
 type resolveRequest struct {
 	Note string `json:"note"`
 }
@@ -63,11 +58,9 @@ func Register(mux apiroutes.Registrar, store *core.Store, monitor *Monitor) {
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/issues/{issue_id}", readIssue(store))
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/issues/{issue_id}/resolve", resolveIssue(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/settings", readSettings(store, monitor))
-	apiroutes.Client(mux).HandleFunc("PUT "+base+"/settings", writeSettings(store, monitor))
 	apiroutes.Private(mux).HandleFunc("POST "+base+"/test-push", testPush(store, monitor))
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}", reportIssue(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/watched-branches", readWatchedBranches(store))
-	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/watched-branches", writeWatchedBranches(store))
 }
 
 // ReportedKinds are the problems an outside reporter may open for a worker.
@@ -465,73 +458,6 @@ func readSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			return err
 		})
 		respond(w, s, err)
-	}
-}
-
-// writeSettings replaces the home project and its operator workers.
-func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var body settingsRequest
-		if err := core.ReadJSONLimit(w, r, &body, 8192); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		valid := entityIDPattern.MatchString(body.OperationsHomeProjectID) && strings.HasPrefix(body.OperationsHomeProjectID, "project_") && len(body.Operators) <= maxOperators
-		seen := map[string]bool{}
-		for _, worker := range body.Operators {
-			valid = valid && entityIDPattern.MatchString(worker) && strings.HasPrefix(worker, "worker_") && !seen[worker]
-			seen[worker] = true
-		}
-		if !valid {
-			core.WriteError(w, core.Fail("validation_failed", "Use an operations home project_ identity and at most 16 distinct worker_ identities in it.", 400))
-			return
-		}
-		key, err := core.IdempotencyKey(r, "idempotency_key_required")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.settings", Target: "instance", Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			admin, err := apiroutes.InstanceCondition(ctx, tx, scope, permissions.HealthSettings)
-			if err != nil {
-				return nil, err
-			}
-			if !admin {
-				return nil, adminRequired()
-			}
-			var exists bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)`, body.OperationsHomeProjectID).Scan(&exists); err != nil {
-				return nil, err
-			}
-			if !exists {
-				return nil, core.Fail("not_found", "The operations home project is unavailable.", 404)
-			}
-			for _, worker := range body.Operators {
-				if err = core.CheckActiveWorker(ctx, tx, body.OperationsHomeProjectID, worker); err != nil {
-					return nil, err
-				}
-			}
-			at := stamp(time.Now())
-			if _, err = tx.ExecContext(ctx, `INSERT INTO instance_health_settings(id,operations_home_project_id,actor_id,updated_at) VALUES(1,?,?,?)
- ON CONFLICT(id) DO UPDATE SET operations_home_project_id=excluded.operations_home_project_id,actor_id=excluded.actor_id,updated_at=excluded.updated_at`, body.OperationsHomeProjectID, scope.PrincipalID, at); err != nil {
-				return nil, err
-			}
-			if _, err = tx.ExecContext(ctx, `DELETE FROM instance_operators`); err != nil {
-				return nil, err
-			}
-			for _, worker := range body.Operators {
-				if _, err = tx.ExecContext(ctx, `INSERT INTO instance_operators(project_id,worker_id) VALUES(?,?)`, body.OperationsHomeProjectID, worker); err != nil {
-					return nil, err
-				}
-			}
-			return loadSettings(ctx, tx, monitor)
-		})
-		respond(w, json.RawMessage(raw), err)
 	}
 }
 

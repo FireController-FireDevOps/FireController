@@ -198,7 +198,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["review_activity_read"], expected["review_deferred_list"], expected["review_hosted_unread_read"] = true, true, true
 			expected["actions_liveness_read"] = true
 			expected["actions_run_read"], expected["actions_job_log_read"] = true, true
-			expected["review_scheduling_read"], expected["review_scheduling_configure"], expected["review_pull_scheduling_read"], expected["review_pull_scheduling_update"] = true, true, true, true
+			expected["review_scheduling_read"], expected["review_pull_scheduling_read"], expected["review_pull_scheduling_update"] = true, true, true
 			expected["job_revision_read"] = true
 			expected["inbox_message_read"], expected["job_checklist_item_update"] = true, true
 			expected["presentation_read"] = true
@@ -239,7 +239,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["review_checkpoint_publish"], expected["review_checkpoint_read"], expected["review_checkpoint_recover"] = true, true, true
 			expected["review_subagent_record"], expected["review_subagent_read"], expected["review_subagent_update"] = true, true, true
 			expected["health_issues_list"], expected["health_issue_read"], expected["health_issue_resolve"] = true, true, true
-			expected["health_settings_read"], expected["health_settings_replace"], expected["health_test_push"], expected["health_issue_report"] = true, true, true, true
+			expected["health_settings_read"], expected["health_test_push"], expected["health_issue_report"] = true, true, true
 			expected["worker_startup_receipt"] = true
 			for name := range managementDiscoveryContract {
 				expected[name] = true
@@ -258,7 +258,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["worker_pause_replace"], writes["worker_wake_location_claim"], writes["worker_role_replace"] = true, true, true
 			writes["project_role_set"], writes["setting_set"], writes["setting_reset"] = true, true, true
 			writes["inbox_ack_batch"], writes["inbox_seen_batch"], writes["batch"] = true, true, true
-			writes["review_scheduling_configure"], writes["review_pull_scheduling_update"] = true, true
+			writes["review_pull_scheduling_update"] = true
 			writes["note_create"], writes["note_update"] = true, true
 			writes["job_summary_set"], writes["worker_startup_receipt"] = true, true
 			for _, name := range []string{"item_upsert", "item_update", "item_links_change", "tracking_batch", "milestone_upsert", "milestone_update"} {
@@ -272,7 +272,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["review_finding_route"], writes["review_route_decide"], writes["review_route_fix"] = true, true, true
 			writes["review_checkpoint_publish"], writes["review_checkpoint_recover"] = true, true
 			writes["review_subagent_record"], writes["review_subagent_update"] = true, true
-			writes["health_issue_resolve"], writes["health_settings_replace"], writes["health_test_push"], writes["health_issue_report"] = true, true, true, true
+			writes["health_issue_resolve"], writes["health_test_push"], writes["health_issue_report"] = true, true, true
 			for name, contract := range managementDiscoveryContract {
 				writes[name] = contract.write
 			}
@@ -282,7 +282,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				}
 				delete(expected, tool.Name)
 				a := tool.Annotations
-				if a == nil || a.ReadOnlyHint == writes[tool.Name] || !a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint != (managementDiscoveryContract[tool.Name].destructive || tool.Name == "review_scheduling_configure" || tool.Name == "review_pull_scheduling_update" || tool.Name == "review_queue_move" || tool.Name == "review_queue_remove" || tool.Name == "review_queue_reorder" || tool.Name == "review_subagent_update" || tool.Name == "review_rounds_configure" || tool.Name == "worker_pause_replace" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_summary_set" || tool.Name == "job_checklist_replace" || tool.Name == "job_checklist_item_update" || tool.Name == "review_findings_decide" || tool.Name == "review_findings_fix" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_correct_fix" || tool.Name == "review_finding_operational_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix" || writes[tool.Name] && strings.HasPrefix(tool.Name, "item_") || writes[tool.Name] && strings.HasPrefix(tool.Name, "milestone_") || tool.Name == "tracking_batch" || tool.Name == "health_settings_replace" || tool.Name == "setting_set" || tool.Name == "setting_reset" || tool.Name == "batch") || a.OpenWorldHint == nil || *a.OpenWorldHint != (managementDiscoveryContract[tool.Name].external || tool.Name == "review_pull_scheduling_update" || tool.Name == "review_scheduling_configure" || tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover" || tool.Name == "health_test_push" || tool.Name == "batch") {
+				if a == nil || a.ReadOnlyHint == writes[tool.Name] || !a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint != (managementDiscoveryContract[tool.Name].destructive || tool.Name == "review_pull_scheduling_update" || tool.Name == "review_queue_move" || tool.Name == "review_queue_remove" || tool.Name == "review_queue_reorder" || tool.Name == "review_subagent_update" || tool.Name == "review_rounds_configure" || tool.Name == "worker_pause_replace" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_summary_set" || tool.Name == "job_checklist_replace" || tool.Name == "job_checklist_item_update" || tool.Name == "review_findings_decide" || tool.Name == "review_findings_fix" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_correct_fix" || tool.Name == "review_finding_operational_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix" || writes[tool.Name] && strings.HasPrefix(tool.Name, "item_") || writes[tool.Name] && strings.HasPrefix(tool.Name, "milestone_") || tool.Name == "tracking_batch" || tool.Name == "setting_set" || tool.Name == "setting_reset" || tool.Name == "batch") || a.OpenWorldHint == nil || *a.OpenWorldHint != (managementDiscoveryContract[tool.Name].external || tool.Name == "review_pull_scheduling_update" || tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover" || tool.Name == "health_test_push" || tool.Name == "batch") {
 					t.Fatal("untruthful operation annotation")
 				}
 				data, _ := json.Marshal(tool.InputSchema)
@@ -656,7 +656,6 @@ var managementDiscoveryContract = map[string]struct{ write, destructive, externa
 	"review_obligations_import_apply":   {true, true, false},
 	"review_obligations_import_preview": {false, false, false},
 	"review_obligations_list":           {false, false, false},
-	"review_policy_configure":           {true, true, false},
 	"review_policy_read":                {false, false, false},
 	"review_queue_edit":                 {true, true, false},
 	"review_round_adoption_apply":       {true, true, false},
@@ -672,7 +671,6 @@ var managementDiscoveryContract = map[string]struct{ write, destructive, externa
 	"project_delete":                    {true, true, false},
 	"project_credentials_list":          {false, false, false},
 	"project_watched_branches_read":     {false, false, false},
-	"project_watched_branches_set":      {true, true, false},
 	"project_credential_add":            {true, false, false},
 	"project_credential_label":          {true, false, false},
 	"worker_restore":                    {true, false, false},

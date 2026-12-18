@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const executionOperationID = "review_operation_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -133,9 +135,10 @@ func executionFixture(t *testing.T) (*mutationFixture, *reviewexec.Engine) {
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	e.Register(mux)
+	opvars.Register(mux, f.store, e.SettingStores()...)
 	f.handler = mux
 	base := "/api/v1/projects/" + f.project + "/reviews"
-	f.call(t, "POST", base+"/policy", f.admin, f.sender, map[string]any{"expected_revision": 0, "required_channels": []string{"cli", "hosted"}, "max_review_files": 0})
+	f.call(t, "PUT", "/api/v1/projects/"+f.project+"/settings/"+settingsmodel.RequiredChannels, f.admin, f.sender, map[string]any{"scope": "project", "value": "cli,hosted", "expected_revision": 0})
 	f.call(t, "POST", base+"/execution/configuration", f.admin, f.sender, map[string]any{"expected_revision": 0, "capability_id": "synthetic-cli", "mode": "independent", "queue": []int64{2, 4}, "channels": []string{"cli"}, "paused": false})
 	return f, e
 }

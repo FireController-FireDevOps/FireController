@@ -11,6 +11,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -64,6 +65,7 @@ func reviewExecutionBeforeEnrollmentFixture(t *testing.T, native ...bool) (*serv
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	engine.Register(mux)
+	opvars.Register(mux, f.store, engine.SettingStores()...)
 	f.handler = mux
 	return f, project, worker, enroll
 }

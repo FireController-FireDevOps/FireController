@@ -17,7 +17,6 @@ import (
 //	health read ISSUE_ID
 //	health resolve ISSUE_ID --note TEXT [--key KEY]
 //	health settings
-//	health settings-set --home PROJECT_ID [--operator WORKER_ID]... [--key KEY]
 //	health test-push [--key KEY]
 //	health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] [--key KEY]
 type healthInvocation struct {
@@ -26,7 +25,6 @@ type healthInvocation struct {
 	reference                string
 	all                      bool
 	limit                    int
-	settings                 client.ReplaceHealthSettingsRequest
 }
 
 func parseHealth(operation string, args []string) (*healthInvocation, bool) {
@@ -42,8 +40,6 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 		positions = 1
 		allowed["--note"], allowed["--key"] = true, true
 	case "settings":
-	case "settings-set":
-		allowed["--home"], allowed["--operator"], allowed["--key"] = true, true, true
 	case "test-push":
 		allowed["--key"] = true
 	case "report":
@@ -77,10 +73,6 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 		if value == "" || !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 {
 			return nil, false
 		}
-		if flag == "--operator" {
-			in.settings.Operators = append(in.settings.Operators, value)
-			continue
-		}
 		if _, exists := values[flag]; exists {
 			return nil, false
 		}
@@ -92,12 +84,12 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 	if positions == 1 {
 		in.id = positional[0]
 	}
-	in.note, in.key, in.settings.OperationsHomeProjectID = values["--note"], values["--key"], values["--home"]
+	in.note, in.key = values["--note"], values["--key"]
 	in.state, in.detail, in.worker, in.reference = values["--state"], values["--detail"], values["--worker"], values["--reference"]
 	if operation == "report" && in.state != "open" && in.state != "resolved" {
 		return nil, false
 	}
-	if in.key != "" && !validMutationKey(in.key) || operation == "resolve" && in.note == "" || operation == "settings-set" && in.settings.OperationsHomeProjectID == "" {
+	if in.key != "" && !validMutationKey(in.key) || operation == "resolve" && in.note == "" {
 		return nil, false
 	}
 	if v, ok := values["--limit"]; ok {
@@ -112,7 +104,7 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 
 func executeHealth(ctx, parent context.Context, c *client.Client, in *healthInvocation, stdout, stderr io.Writer) int {
 	key := in.key
-	if key == "" && (in.operation == "resolve" || in.operation == "settings-set" || in.operation == "test-push" || in.operation == "report") {
+	if key == "" && (in.operation == "resolve" || in.operation == "test-push" || in.operation == "report") {
 		var err error
 		if key, err = client.NewOperatorVariableKey(); err != nil {
 			return report(stderr, ExitConfig, "key_unavailable", "A fresh idempotency key could not be generated.", "Retry, or pass --key KEY.")
@@ -129,8 +121,6 @@ func executeHealth(ctx, parent context.Context, c *client.Client, in *healthInvo
 		value, err = c.ResolveHealthIssue(ctx, key, in.id, in.note)
 	case "settings":
 		value, err = c.HealthSettings(ctx)
-	case "settings-set":
-		value, err = c.ReplaceHealthSettings(ctx, key, in.settings)
 	case "test-push":
 		value, err = c.HealthTestPush(ctx, key)
 	case "report":

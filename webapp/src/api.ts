@@ -233,7 +233,8 @@ export function withBrowserCookieLock<T>(
 
 export type SettingScope = 'instance' | 'project';
 export type SettingDescriptor = {
-  type?: 'enum' | 'integer';
+  type?: 'enum' | 'integer' | 'text';
+  store?: string;
   minimum?: number;
   maximum?: number;
   unit?: string;
@@ -491,7 +492,9 @@ function validSettingDescriptor(value: unknown): value is SettingDescriptor {
         typeof value.unit === 'string' &&
         boundedText(value.unit, 32) &&
         validSettingInteger(value.default, value.minimum, value.maximum)
-      : (value.type === undefined || value.type === 'enum') && value.values.includes(value.default)) &&
+      : value.type === 'text'
+        ? value.values.length === 0 && validSettingText(value.default)
+        : (value.type === undefined || value.type === 'enum') && value.values.includes(value.default)) &&
     Array.isArray(value.scopes) &&
     value.scopes.every((scope) => scope === 'instance' || scope === 'project')
   );
@@ -501,7 +504,13 @@ function validSettingInteger(value: string, minimum: number, maximum: number) {
   return /^(0|[1-9][0-9]*)$/.test(value) && Number(value) >= minimum && Number(value) <= maximum;
 }
 
+// Text settings are checked by their store; the browser bounds their size.
+function validSettingText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 2048 && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
 export function validSettingValue(descriptor: SettingDescriptor, value: string) {
+  if (descriptor.type === 'text') return validSettingText(value);
   return descriptor.type === 'integer'
     ? validSettingInteger(value, descriptor.minimum ?? 0, descriptor.maximum ?? -1)
     : descriptor.values.includes(value);
@@ -515,7 +524,7 @@ function validSettingScopeValue(value: unknown): value is SettingScopeValue {
   return (
     record(value) &&
     settingRevision(value.revision) &&
-    (value.value === undefined || (value.revision > 0 && boundedText(value.value, 240)))
+    (value.value === undefined || (value.revision > 0 && validSettingText(value.value)))
   );
 }
 
@@ -1787,19 +1796,31 @@ export class Api {
       !mutationKey(key)
     )
       throw new ApiError('invalid_request', 'Use the current queue sorting revision and selected worker.');
+    const receipt = await this.putProjectSetting(worker, 'settings.review.queue_sort', mode, revision, key, signal);
+    return { id: this.projectId, state: 'configured', revision: receipt.revision };
+  }
+  // putProjectSetting writes one project setting from a dedicated control.
+  private putProjectSetting(
+    worker: string,
+    name: string,
+    value: string,
+    revision: number,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<SettingReceipt> {
     return this.browserMutation(
-      this.projectRoute('reviews/queue-sorting'),
-      'POST',
+      this.projectRoute(`settings/${encodeURIComponent(name)}`),
+      'PUT',
       worker,
       key,
-      { expected_revision: revision, mode },
+      { scope: 'project', value, expected_revision: revision },
       200,
-      (value): value is QueueSortingReceipt =>
-        record(value) &&
-        keys(value, ['id', 'state', 'revision']) &&
-        value.id === this.projectId &&
-        value.state === 'configured' &&
-        value.revision === revision + 1,
+      (v): v is SettingReceipt =>
+        record(v) &&
+        v.key === name &&
+        v.scope === 'project' &&
+        ((v.outcome === 'updated' && v.revision === revision + 1) ||
+          (v.outcome === 'unchanged' && v.revision === revision)),
       signal,
     );
   }
@@ -1937,21 +1958,15 @@ export class Api {
         'invalid_request',
         'Select an active authorizing worker and current settings before enabling automatic Hosted reviews.',
       );
-    return this.browserMutation(
-      this.projectRoute('reviews/scheduling'),
-      'POST',
+    const receipt = await this.putProjectSetting(
       worker,
+      'settings.review.automatic_hosted',
+      automatic ? 'on' : 'off',
+      revision,
       key,
-      { expected_revision: revision, automatic_hosted: automatic },
-      200,
-      (v): v is SchedulingReceipt =>
-        record(v) &&
-        keys(v, ['id', 'state', 'revision']) &&
-        v.id === this.projectId &&
-        v.state === 'scheduling_configured' &&
-        v.revision === revision + 1,
       signal,
     );
+    return { id: this.projectId, state: 'scheduling_configured', revision: receipt.revision };
   }
   async configurePullScheduling(
     number: number,

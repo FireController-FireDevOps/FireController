@@ -31,8 +31,8 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 	}
 	const token = "synthetic-job-attention-worker-token"
 	f.grant(f.other, token, "read", "write")
+	f.route()
 	health := "/api/v1/projects/" + f.home + "/health"
-	require(http.MethodPut, health+"/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}, nil, 200)
 	var quiet, waiting client.JobReceipt
 	require(http.MethodPost, project+"/jobs", token, creator, map[string]any{"title": "Quiet example", "worker_id": launcher}, &quiet, 201)
 	require(http.MethodPost, project+"/jobs", token, creator, map[string]any{"title": "Waiting example", "worker_id": launcher}, &waiting, 201)

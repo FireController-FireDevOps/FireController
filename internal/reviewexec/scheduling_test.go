@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func schedulingFixture(t *testing.T) *attemptFixture {
@@ -25,6 +27,7 @@ func schedulingFixtureWithQueue(t *testing.T, queue []int64) *attemptFixture {
 	f := selectionFixtureWithQueue(t, queue)
 	mux := http.NewServeMux()
 	f.e.Register(mux)
+	opvars.Register(mux, f.store, f.e.SettingStores()...)
 	f.handler = mux
 	return f
 }
@@ -69,7 +72,11 @@ func schedulingLatest(t *testing.T, f *attemptFixture) Run {
 func TestSchedulingHTTPDefaultsStrictCASAndPermissions(t *testing.T) {
 	f := schedulingFixture(t)
 	call := func(method, path, token, key, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, "/api/v1/projects/"+attemptProject+"/reviews/"+path, strings.NewReader(body))
+		full := "/api/v1/projects/" + attemptProject + "/reviews/" + path
+		if strings.HasPrefix(path, "settings.") {
+			full = "/api/v1/projects/" + attemptProject + "/settings/" + path
+		}
+		r := httptest.NewRequest(method, full, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("X-FC-Worker", "selection-worker")
 		if key != "" {
@@ -93,26 +100,30 @@ func TestSchedulingHTTPDefaultsStrictCASAndPermissions(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &p) != nil || p.Paused || p.Revision != 0 || p.Reason != "" {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	for _, body := range []string{`{}`, `{"expected_revision":0}`, `{"expected_revision":0,"automatic_hosted":null}`, `{"expected_revision":0,"automatic_hosted":false,"automatic_cli":null}`, `{"expected_revision":0,"automatic_hosted":true,"token":"private"}`, `{"expected_revision":0,"automatic_hosted":true,"automatic_hosted":false}`} {
-		if w = call("POST", "scheduling", f.writer, core.NewID("key"), body); w.Code != 400 {
+	hosted := settingsmodel.AutomaticHosted
+	for _, body := range []string{`{}`, `{"scope":"project","value":"on"}`, `{"scope":"project","value":"maybe","expected_revision":0}`, `{"scope":"project","value":"on","expected_revision":0,"token":"private"}`} {
+		if w = call("PUT", hosted, f.writer, core.NewID("key"), body); w.Code != 400 {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
 	for _, token := range []string{f.reader, f.other} {
-		if w = call("POST", "scheduling", token, "permission", `{"expected_revision":0,"automatic_hosted":true}`); w.Code != 403 {
+		if w = call("PUT", hosted, token, "permission", `{"scope":"project","value":"on","expected_revision":0}`); w.Code != 403 {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
-	w = call("POST", "scheduling", f.writer, "enable", `{"expected_revision":0,"automatic_hosted":true}`)
+	w = call("PUT", hosted, f.writer, "enable", `{"scope":"project","value":"on","expected_revision":0}`)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	original := append([]byte(nil), w.Body.Bytes()...)
-	if w = call("POST", "scheduling", f.writer, "stale", `{"expected_revision":0,"automatic_hosted":false}`); w.Code != 409 {
+	if w = call("PUT", hosted, f.writer, "stale", `{"scope":"project","value":"off","expected_revision":0}`); w.Code != 409 {
 		t.Fatal(w.Code)
 	}
-	if w = call("POST", "scheduling", f.writer, "enable", `{"expected_revision":0,"automatic_hosted":true}`); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), original) {
+	if w = call("PUT", hosted, f.writer, "enable", `{"scope":"project","value":"on","expected_revision":0}`); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), original) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+	if w = call("POST", "scheduling", f.writer, "old-route", `{}`); w.Code != 405 {
+		t.Fatal("old scheduling write route still served", w.Code)
 	}
 	w = call("GET", "scheduling", f.reader, "", "")
 	if strings.Contains(w.Body.String(), "credential") || strings.Contains(w.Body.String(), "principal") || !strings.Contains(w.Body.String(), `"authorizing_worker_id":"selection-worker"`) {
@@ -134,7 +145,7 @@ func TestSchedulingHTTPDefaultsStrictCASAndPermissions(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	admissionSQL(t, f, `UPDATE grants SET can_write=0 WHERE credential_id='exec-writer-cred'`)
-	if w = call("POST", "scheduling", f.writer, "enable", `{"expected_revision":0,"automatic_hosted":true}`); w.Code != 403 {
+	if w = call("PUT", hosted, f.writer, "enable", `{"scope":"project","value":"on","expected_revision":0}`); w.Code != 403 {
 		t.Fatal("replay bypassed current write permission", w.Code)
 	}
 }

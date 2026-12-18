@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,9 +18,11 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
@@ -37,6 +40,7 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	engine.Register(mux)
+	opvars.Register(mux, f.store, engine.SettingStores()...)
 	f.handler = mux
 	setup := func(method, path string, body any, selected ...string) map[string]any {
 		t.Helper()
@@ -103,11 +107,18 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 	if !pointer || !target {
 		t.Fatal("cold discovery did not advertise readable effective policy", pointer, target)
 	}
-	var policy client.ReviewRequestReceipt
-	decodeResult(t, call(t, session, "review_policy_configure", map[string]any{"expected_revision": 0, "required_channels": []string{"cli", "hosted"}, "max_review_files": 100, "block_reviews_on_incoming_findings": true, "round_defaults": map[string]any{"hosted": map[string]any{"minimum": 2, "maximum": 5}, "cli": map[string]any{"minimum": 0, "maximum": 8}}, "idempotency_key": "policy"}), &policy)
+	for i, set := range [][2]string{
+		{settingsmodel.RequiredChannels, "cli,hosted"},
+		{settingsmodel.MaxReviewFiles, "100"},
+		{settingsmodel.BlockOnIncoming, "on"},
+		{settingsmodel.RoundDefaults, `{"hosted":{"minimum":2,"maximum":5},"cli":{"minimum":0,"maximum":8}}`},
+	} {
+		var receipt map[string]any
+		decodeResult(t, call(t, session, "setting_set", map[string]any{"key": set[0], "scope": "project", "value": set[1], "expected_revision": i, "idempotency_key": "policy-" + strconv.Itoa(i)}), &receipt)
+	}
 	var current client.ReviewPolicyRecord
 	decodeResult(t, call(t, session, "review_policy_read", nil), &current)
-	if current.Revision != policy.Revision || current.Policy.MaxReviewFiles != 100 || !current.Policy.BlockReviewsOnIncomingFindings || current.Policy.RoundDefaults == nil || current.Policy.RoundDefaults.Hosted.Maximum != 5 || current.Policy.RoundDefaults.CLI.Maximum != 8 {
+	if current.Revision != 4 || current.Policy.MaxReviewFiles != 100 || !current.Policy.BlockReviewsOnIncomingFindings || current.Policy.RoundDefaults == nil || current.Policy.RoundDefaults.Hosted.Maximum != 5 || current.Policy.RoundDefaults.CLI.Maximum != 8 {
 		t.Fatal(current)
 	}
 	var effective client.EffectiveReviewPolicyRecord
@@ -199,17 +210,17 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 	tier := func(cap, cli, hosted int) map[string]int {
 		return map[string]int{"max_files": cap, "cli_minimum": 0, "cli_maximum": cli, "hosted_minimum": 0, "hosted_maximum": hosted}
 	}
-	custom := map[string]any{"expected_revision": current.Revision, "required_channels": []string{"cli", "hosted"}, "max_review_files": 100, "block_reviews_on_incoming_findings": true, "round_size_tiers": []map[string]int{tier(9, 1, 1), tier(35, 2, 2), tier(70, 5, 4)}, "idempotency_key": "custom-tier-policy"}
-	var customReceipt client.ReviewRequestReceipt
-	decodeResult(t, call(t, session, "review_policy_configure", custom), &customReceipt)
+	tiers, _ := json.Marshal([]map[string]int{tier(9, 1, 1), tier(35, 2, 2), tier(70, 5, 4)})
+	var tierReceipt map[string]any
+	decodeResult(t, call(t, session, "setting_set", map[string]any{"key": settingsmodel.RoundSizeTiers, "scope": "project", "value": string(tiers), "expected_revision": current.Revision, "idempotency_key": "custom-tier-policy"}), &tierReceipt)
 	var gotCustom client.EffectiveReviewPolicyRecord
 	decodeResult(t, call(t, session, "review_policy_read", map[string]any{"include_effective_round_defaults": true}), &gotCustom)
-	if gotCustom.Revision != customReceipt.Revision || gotCustom.EffectiveRoundDefaults.Mode != "project_tiers" || gotCustom.RoundSizeTiers == nil || gotCustom.RoundSizeTiers[2].MaxFiles != 70 || gotCustom.RoundSizeTiers[2].CLIMax != 5 || gotCustom.EffectiveRoundDefaults.Fallback.CLI.Maximum != 6 {
+	if gotCustom.Revision != current.Revision+1 || gotCustom.EffectiveRoundDefaults.Mode != "project_tiers" || gotCustom.RoundSizeTiers == nil || gotCustom.RoundSizeTiers[2].MaxFiles != 70 || gotCustom.RoundSizeTiers[2].CLIMax != 5 || gotCustom.EffectiveRoundDefaults.Fallback.CLI.Maximum != 6 {
 		t.Fatal(gotCustom)
 	}
 	var oldRead client.ReviewPolicyRecord
 	decodeResult(t, call(t, session, "review_policy_read", nil), &oldRead)
-	if oldRead.Revision != customReceipt.Revision || oldRead.Policy.RoundDefaults != nil {
+	if oldRead.Revision != current.Revision+1 || oldRead.Policy.RoundDefaults != nil {
 		t.Fatal(oldRead)
 	}
 }
@@ -220,10 +231,6 @@ func TestProjectOwnerSDKInvalidBeforeCredentials(t *testing.T) {
 	for _, v := range []struct{ name, raw string }{
 		{"inbox_snapshot", `{"worker_id":"other"}`},
 		{"inbox_ack", `{"message_id":"msg-one","worker_id":"","idempotency_key":"x"}`},
-		{"review_policy_configure", `{"expected_revision":0,"required_channels":["cli"],"idempotency_key":"x"}`},
-		{"review_policy_configure", `{"expected_revision":0,"required_channels":["cli"],"max_review_files":0,"round_defaults":null,"idempotency_key":"x"}`},
-		{"review_policy_configure", `{"expected_revision":0,"required_channels":["cli"],"max_review_files":0,"round_defaults":{"hosted":{"minimum":2,"maximum":1},"cli":{"minimum":0,"maximum":8}},"idempotency_key":"x"}`},
-		{"review_policy_configure", `{"expected_revision":0,"required_channels":["cli"],"max_review_files":0,"round_defaults":{"hosted":{"minimum":2,"maximum":5},"cli":{"maximum":8}},"idempotency_key":"x"}`},
 		{"review_execution_configure", `{"expected_revision":0,"capability_id":"x","mode":"independent","queue":[],"channels":["cli"],"idempotency_key":"x"}`},
 		{"review_attempt_settle", `{"attempt_id":"review_attempt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_revision":1,"expected_repository_id":1,"expected_head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_external_id":"","external_action_stopped":null,"reason":"Stopped","evidence_reference":"proof","idempotency_key":"x"}`},
 		{"worker_create", `{"name":" padded ","idempotency_key":"x"}`},

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -43,6 +45,30 @@ const (
 	ReminderFirst    = Prefix + "inbox.reminder_first_seconds"
 	ReminderSecond   = Prefix + "inbox.reminder_second_seconds"
 
+	// Settings kept in their own revisioned records. Running review work pins
+	// those records by revision, so the registry reads and writes them there.
+	ReviewPaused     = Prefix + "review.paused"
+	ReviewMode       = Prefix + "review.mode"
+	ReviewQueueSort  = Prefix + "review.queue_sort"
+	ReviewChannels   = Prefix + "review.channels"
+	AutomaticHosted  = Prefix + "review.automatic_hosted"
+	AutomaticCLI     = Prefix + "review.automatic_cli"
+	RequiredChannels = Prefix + "review.required_channels"
+	MaxReviewFiles   = Prefix + "review.max_files"
+	BlockOnIncoming  = Prefix + "review.block_on_incoming_findings"
+	RoundDefaults    = Prefix + "review.round_defaults"
+	RoundSizeTiers   = Prefix + "review.round_size_tiers"
+	WatchedBranches  = Prefix + "ci.watched_branches"
+	OperationsHome   = Prefix + "health.operations_home"
+	Operators        = Prefix + "health.operators"
+
+	// Stores that keep a setting outside the variable history.
+	StoreExecution = "review_execution"
+	StoreSchedule  = "review_scheduling"
+	StorePolicy    = "review_policy"
+	StoreBranches  = "watched_branches"
+	StoreHealth    = "instance_health"
+
 	RoutineWakeIntervalPrefix = Prefix + "wake.routine_interval_seconds."
 	RoutineWakeDefaultSeconds = 900
 	RoutineWakeMaxSeconds     = 24 * 60 * 60
@@ -71,7 +97,13 @@ type Descriptor struct {
 	Minimum *int   `json:"minimum,omitempty"`
 	Maximum *int   `json:"maximum,omitempty"`
 	Unit    string `json:"unit,omitempty"`
+	// Store names the record that keeps a setting outside the variable
+	// history. Its revision is that record's revision, shared by its keys.
+	Store string `json:"store,omitempty"`
 }
+
+// MaxTextBytes bounds a text setting's value.
+const MaxTextBytes = 2048
 
 var (
 	bothScopes    = []string{"instance", "project"}
@@ -87,6 +119,10 @@ type spec struct {
 	stop                            string
 	min, max                        int
 	unit                            string
+	// text marks a free-form value its store validates; store names its
+	// record; write lowers project writes to project_write.
+	text         bool
+	store, write string
 }
 
 const day = 24 * 60 * 60
@@ -118,21 +154,42 @@ var registry = []spec{
 	{key: ReminderSecond, description: "Seconds before the second and later reminders.", boundary: "next_reminder_check", def: "14400", scopes: bothScopes, min: 300, max: 7 * day, unit: "seconds"},
 	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "7200", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: WorkerLaunchDeadline, description: "Seconds for a spawned worker to claim its wake and send its startup receipt.", boundary: "before_worker_launch_queued", def: "600", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
+	{key: ReviewPaused, description: "Pause all review execution for the project. Running work settles.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreExecution, write: "project_write"},
+	{key: ReviewMode, description: "Review PRs one at a time in stack order (stacked) or each on its own (independent).", boundary: "before_review_selection", def: "independent", values: []string{"independent", "stacked"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
+	{key: ReviewQueueSort, description: "Order the review queue automatically or keep the saved order.", boundary: "before_review_selection", def: "auto", values: []string{"auto", "manual"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
+	{key: ReviewChannels, description: "Review channels the project runs, comma separated: cli, hosted.", boundary: "before_review_selection", def: "cli,hosted", text: true, scopes: projectScope, store: StoreExecution, write: "project_write"},
+	{key: AutomaticHosted, description: "Start Hosted reviews automatically. Turning it on records you and your worker as the authorizer.", boundary: "before_automatic_review_request", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreSchedule, write: "project_write"},
+	{key: AutomaticCLI, description: "Start CLI reviews automatically. Turning it on records you and your worker as the authorizer.", boundary: "before_automatic_review_request", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreSchedule, write: "project_write"},
+	{key: RequiredChannels, description: "Review channels a PR needs before it counts as reviewed, comma separated: cli, hosted. Set this first; the other policy settings need it.", boundary: "next_policy_assessment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: MaxReviewFiles, description: "Most changed files a PR may have for review; 0 means no limit.", boundary: "before_review_request", def: "0", scopes: projectScope, min: 0, max: 100000, unit: "count", store: StorePolicy, write: "project_write"},
+	{key: BlockOnIncoming, description: "Hold new reviews of a PR while it has incoming findings to decide.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: RoundDefaults, description: "Fixed round limits for new PRs as JSON, for example {\"hosted\":{\"minimum\":1,\"maximum\":2},\"cli\":{\"minimum\":1,\"maximum\":3}}. Replaces round size tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: RoundSizeTiers, description: "Three file-count tiers that set new PRs' rounds, as JSON. Replaces fixed round limits. Unset uses the built-in tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: WatchedBranches, description: "Branches whose CI failures raise an alert, comma separated (at most ten).", boundary: "next_branch_ci_check", def: "", text: true, scopes: projectScope, store: StoreBranches, write: "project_write"},
+	{key: OperationsHome, description: "Project that receives instance health issues. Changing it clears the operators.", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
+	{key: Operators, description: "Workers in the operations home project who receive instance health issues, comma separated (at most 16).", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
 	{key: ContactFeed, description: "Send watched branch CI failures and verified queued PR merges to the project contact. Quiet delivers to the inbox without a wake.", boundary: "before_contact_notice_publication", def: Off, values: []string{Off, On, Quiet}, scopes: projectScope},
 }
 
 func (s spec) descriptor() Descriptor {
 	write := map[string]string{}
 	for _, scope := range s.scopes {
-		if scope == "instance" {
+		switch {
+		case scope == "instance":
 			write[scope] = "instance_admin"
-		} else {
+		case s.write != "":
+			write[scope] = s.write
+		default:
 			write[scope] = "project_admin"
 		}
 	}
 	d := Descriptor{
 		Key: s.key, Description: s.description, Default: s.def, Scopes: slices.Clone(s.scopes),
-		ReadAuthority: "project_read", WriteAuthority: write, Effect: "live", EffectBoundary: s.boundary,
+		ReadAuthority: "project_read", WriteAuthority: write, Effect: "live", EffectBoundary: s.boundary, Store: s.store,
+	}
+	if s.text {
+		d.Type, d.Values = "text", []string{}
+		return d
 	}
 	if s.unit != "" {
 		minimum, maximum := s.min, s.max
@@ -187,6 +244,9 @@ func (d Descriptor) ValidValue(value string) bool {
 	if d.Type == "integer" {
 		n, err := strconv.Atoi(value)
 		return err == nil && d.Minimum != nil && d.Maximum != nil && n >= *d.Minimum && n <= *d.Maximum && strconv.Itoa(n) == value
+	}
+	if d.Type == "text" {
+		return len(value) <= MaxTextBytes && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
 	}
 	return slices.Contains(d.Values, value)
 }

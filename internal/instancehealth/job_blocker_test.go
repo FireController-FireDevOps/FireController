@@ -29,9 +29,7 @@ func TestJobBlockerNotices(t *testing.T) {
 	if w := f.do(http.MethodPut, project+"/roles/contact", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": contact}); w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	f.route()
 	const token = "synthetic-job-blocker-worker-token"
 	f.grant(f.other, token, "read", "write")
 	newJob := func(creator, status string) string {

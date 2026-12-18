@@ -72,11 +72,6 @@ type HealthSettings struct {
 	UpdatedAt               string           `json:"updated_at,omitempty"`
 }
 
-type ReplaceHealthSettingsRequest struct {
-	OperationsHomeProjectID string   `json:"operations_home_project_id"`
-	Operators               []string `json:"operators"`
-}
-
 func validHealthIssue(i HealthIssue) bool {
 	return healthIssueID.MatchString(i.ID) && i.Kind != "" && (i.Severity == "warning" || i.Severity == "critical") && (i.State == "open" || i.State == "resolved") && i.Occurrences >= 1
 }
@@ -155,29 +150,6 @@ func (c *Client) HealthSettings(ctx context.Context) (HealthSettings, error) {
 	}
 	if result.Operators == nil {
 		return HealthSettings{}, invalidResponse()
-	}
-	return result, nil
-}
-
-// ReplaceHealthSettings sets the operations home project and its operator
-// workers. It needs an instance administrator.
-func (c *Client) ReplaceHealthSettings(ctx context.Context, key string, request ReplaceHealthSettingsRequest) (HealthSettings, error) {
-	valid := validMutationKey(key) && healthEntityID.MatchString(request.OperationsHomeProjectID) && strings.HasPrefix(request.OperationsHomeProjectID, "project_") && len(request.Operators) <= 16
-	for _, worker := range request.Operators {
-		valid = valid && healthEntityID.MatchString(worker) && strings.HasPrefix(worker, "worker_")
-	}
-	if !valid {
-		return HealthSettings{}, mutationValidation()
-	}
-	if request.Operators == nil {
-		request.Operators = []string{}
-	}
-	var result HealthSettings
-	if err := c.mutate(ctx, http.MethodPut, c.projectPath("health", "settings"), key, request, http.StatusOK, &result); err != nil {
-		return HealthSettings{}, err
-	}
-	if result.OperationsHomeProjectID != request.OperationsHomeProjectID || len(result.Operators) != len(request.Operators) {
-		return HealthSettings{}, unknownMutation("invalid_response", "The service returned invalid health settings; the outcome is unknown.", http.StatusOK)
 	}
 	return result, nil
 }

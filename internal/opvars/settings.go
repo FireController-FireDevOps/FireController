@@ -16,13 +16,13 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
-func registerSettings(mux apiroutes.Registrar, store *core.Store) {
+func registerSettings(mux apiroutes.Registrar, store *core.Store, kept stores) {
 	root := "/api/v1/projects/{project_id}/settings"
 	base := root + "/{key}"
 	apiroutes.Client(mux).HandleFunc("GET "+root, listSettingsHandler(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/history", history(store, true))
-	apiroutes.Client(mux).HandleFunc("GET "+base, readSettingHandler(store))
-	apiroutes.Private(mux).HandleFunc("PUT "+base, setSettingHandler(store))
+	apiroutes.Client(mux).HandleFunc("GET "+base, readSettingHandler(store, kept))
+	apiroutes.Private(mux).HandleFunc("PUT "+base, setSettingHandler(store, kept))
 }
 
 func validStoredKey(key string) bool {
@@ -45,6 +45,9 @@ func ReadSetting(ctx context.Context, tx *sql.Tx, project, key string) (settings
 	desc, ok := settingsmodel.Lookup(key)
 	if !ok {
 		return settingsmodel.Detail{}, core.Fail("unknown_setting", "No setting is registered for this key.", 400)
+	}
+	if desc.Store != "" {
+		return settingsmodel.Detail{}, core.Fail("setting_unavailable", "This setting is kept in its own record; read it through the settings API.", 409)
 	}
 	if desc.WorkerID != "" {
 		if err := core.CheckActiveWorker(ctx, tx, project, desc.WorkerID); err != nil {
@@ -88,7 +91,7 @@ func listSettingsHandler(store *core.Store) http.HandlerFunc {
 	}
 }
 
-func readSettingHandler(store *core.Store) http.HandlerFunc {
+func readSettingHandler(store *core.Store, kept stores) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, _, ok := readScope(store, w, r)
 		if !ok {
@@ -96,15 +99,21 @@ func readSettingHandler(store *core.Store) http.HandlerFunc {
 		}
 		var out settingsmodel.Detail
 		err := store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			key := r.PathValue("key")
+			if desc, ok := settingsmodel.Lookup(key); ok && desc.Store != "" {
+				var err error
+				out, err = kept.read(ctx, tx, scope.ProjectID, desc)
+				return err
+			}
 			var err error
-			out, err = ReadSetting(ctx, tx, scope.ProjectID, r.PathValue("key"))
+			out, err = ReadSetting(ctx, tx, scope.ProjectID, key)
 			return err
 		})
 		respond(w, out, err)
 	}
 }
 
-func setSettingHandler(store *core.Store) http.HandlerFunc {
+func setSettingHandler(store *core.Store, kept stores) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := apiroutes.Authorize(store, r)
 		if err == nil {
@@ -149,6 +158,14 @@ func setSettingHandler(store *core.Store) http.HandlerFunc {
 		target := storageProject(body.Scope, scope.ProjectID)
 		req := writeRequest{key, body.Scope, value, body.ExpectedRevision}
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "operator.setting.set", Target: body.Scope + ":" + key, Key: idempotency, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			if desc.WriteAuthority[body.Scope] == "project_admin" {
+				if err := store.AuthorizeProjectManager(ctx, tx, scope); err != nil {
+					return nil, err
+				}
+			}
+			if desc.Store != "" {
+				return kept.write(ctx, tx, scope, desc, req)
+			}
 			if desc.WorkerID != "" {
 				if err := core.CheckActiveWorker(ctx, tx, target, desc.WorkerID); err != nil {
 					return nil, err
@@ -159,6 +176,9 @@ func setSettingHandler(store *core.Store) http.HandlerFunc {
 			}
 			return writeValue(ctx, tx, target, desc.StorageKey(), scope.PrincipalID, req)
 		})
+		if err == nil && desc.Store != "" && kept[desc.Store].After != nil {
+			kept[desc.Store].After()
+		}
 		respond(w, json.RawMessage(result), err)
 	}
 }

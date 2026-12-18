@@ -19,7 +19,6 @@ import (
 type ownerManagementInvocation struct {
 	operation, key, id, file, credentialFile string
 	project                                  string
-	policy                                   client.ConfigureReviewPolicyRequest
 	execution                                client.ConfigureReviewExecutionRequest
 	settlement                               client.SettleReviewAttemptRequest
 	recovery                                 client.RecoverHostedReviewRequest
@@ -33,7 +32,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews operation-control", "reviews policy", "reviews policy-configure", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update":
+	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update":
 		return true
 	}
 	return false
@@ -111,7 +110,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		return nil, false
 	}
 	switch operation {
-	case "reviews policy-configure", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "credentials update":
+	case "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "credentials update":
 		allowed["--file"] = true
 		if !filepath.IsAbs(in.file) {
 			return nil, false
@@ -200,10 +199,6 @@ func prepareOwnerManagement(ctx context.Context, in *ownerManagementInvocation) 
 		return err
 	}
 	switch in.operation {
-	case "reviews policy-configure":
-		if !decodeOwnerJSON(body, &in.policy, "expected_revision", "required_channels", "max_review_files") || client.ValidateConfigureReviewPolicy(in.policy) != nil {
-			return bad()
-		}
 	case "reviews execution-configure":
 		if !decodeOwnerJSON(body, &in.execution, "expected_revision", "capability_id", "mode", "queue", "channels", "paused") || client.ValidateConfigureReviewExecution(in.execution) != nil {
 			return bad()
@@ -240,8 +235,6 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.ControlReviewOperation(ctx, in.key, in.id, in.control)
 	case "reviews policy":
 		v, err = c.ReviewPolicy(ctx)
-	case "reviews policy-configure":
-		v, err = c.ConfigureReviewPolicy(ctx, in.key, in.policy)
 	case "reviews execution-configure":
 		v, err = c.ConfigureReviewExecution(ctx, in.key, in.execution)
 	case "reviews attempt-settle":

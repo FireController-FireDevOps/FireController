@@ -18,6 +18,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
@@ -85,8 +86,9 @@ func TestWorkerPauseIndependentLifecycleAndQuietReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine.Register(a.mux)
+	opvars.Register(a.mux, a.store, engine.SettingStores()...)
 	progressOK(t, a.callWorker("POST", base+"/messages", token, other, "private-message", map[string]any{"recipient_worker_id": w, "body": "Pending coordination"}), 201)
-	progressOK(t, a.call("POST", base+"/reviews/policy", a.admin, "review-policy", map[string]any{"expected_revision": 0, "required_channels": []string{"hosted", "cli"}, "max_review_files": 0}), 200)
+	progressOK(t, a.call("PUT", base+"/settings/settings.review.required_channels", a.admin, "review-policy", map[string]any{"scope": "project", "value": "hosted,cli", "expected_revision": 0}), 200)
 	progressOK(t, a.call("PUT", primaryPath(p, w), token, "focus", primaryRequest(0, j1)), 200)
 	routes := []string{base + "/jobs/" + j1, base + "/jobs/" + j1 + "/history", base + "/jobs/" + j1 + "/checkpoints", base + "/jobs/" + j1 + "/updates", base + "/jobs/" + j1 + "/checklist", primaryPath(p, w), base + "/inbox/" + w, base + "/reviews/policy"}
 	stable := map[string]string{}

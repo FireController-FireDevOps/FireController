@@ -15,7 +15,6 @@ type reviewSchedulingInvocation struct {
 	channel string
 	pull    int64
 	key     string
-	config  client.ConfigureReviewSchedulingRequest
 	pause   client.ConfigureReviewPullSchedulingRequest
 }
 
@@ -31,8 +30,6 @@ func parseReviewScheduling(args []string) (*reviewSchedulingInvocation, bool) {
 		allowed = map[string]bool{"--channel": true, "--before": true, "--limit": true}
 	case "diagnostics":
 		allowed = map[string]bool{"--channel": true}
-	case "configure":
-		allowed = map[string]bool{"--automatic-hosted": true, "--automatic-cli": true, "--expect-revision": true, "--key": true}
 	case "pause", "resume":
 		allowed["--expect-revision"], allowed["--key"] = true, true
 		if in.action == "pause" {
@@ -107,21 +104,6 @@ func parseReviewScheduling(args []string) (*reviewSchedulingInvocation, bool) {
 	if err != nil || strconv.FormatInt(revision, 10) != values["--expect-revision"] {
 		return nil, false
 	}
-	if in.action == "configure" {
-		value := values["--automatic-hosted"]
-		if value != "true" && value != "false" {
-			return nil, false
-		}
-		in.config = client.ConfigureReviewSchedulingRequest{ExpectedRevision: revision, AutomaticHosted: value == "true"}
-		if value, exists := values["--automatic-cli"]; exists {
-			if value != "true" && value != "false" {
-				return nil, false
-			}
-			enabled := value == "true"
-			in.config.AutomaticCLI = &enabled
-		}
-		return in, client.ValidateConfigureReviewScheduling(in.config) == nil
-	}
 	in.pause = client.ConfigureReviewPullSchedulingRequest{ExpectedRevision: revision, Paused: in.action == "pause", Reason: values["--reason"]}
 	return in, client.ValidateConfigureReviewPullScheduling(in.pull, in.pause) == nil
 }
@@ -132,8 +114,6 @@ func executeReviewScheduling(ctx context.Context, service *client.Client, in *re
 		return service.ReviewSelectionDecisionHistory(ctx, in.channel, in.before, in.limit)
 	case "diagnostics":
 		return service.ReviewLaneDiagnostic(ctx, in.channel)
-	case "configure":
-		return service.ConfigureReviewScheduling(ctx, in.key, in.config)
 	case "pause", "resume":
 		return service.ConfigureReviewPullScheduling(ctx, in.key, in.pull, in.pause)
 	default:

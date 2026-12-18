@@ -73,13 +73,23 @@ func clonePolicyConfiguration(value PolicyConfiguration) PolicyConfiguration {
 // ConfigurePolicy stores one immutable writer-attributed revision. It
 // performs no admission, provider observation, execution or policy assessment.
 func (e *Engine) ConfigurePolicy(ctx context.Context, scope core.Scope, key string, input PolicyConfiguration) (json.RawMessage, error) {
+	input, policy, err := checkedPolicy(scope, input)
+	if err != nil {
+		return nil, err
+	}
+	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.policy.configure", Target: "policy", Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		return configurePolicyTx(ctx, tx, scope, input, policy)
+	})
+}
+
+func checkedPolicy(scope core.Scope, input PolicyConfiguration) (PolicyConfiguration, Policy, error) {
 	// Bound collection copying even for trusted direct callers.
 	if len(input.RequiredChannels) > 2 {
-		return nil, invalid()
+		return input, Policy{}, invalid()
 	}
 	input = clonePolicyConfiguration(input)
 	if !reviewtiers.Valid(input.RoundSizeTiers) || input.RoundSizeTiers != nil && input.RoundDefaults != nil {
-		return nil, invalid()
+		return input, Policy{}, invalid()
 	}
 	if input.RoundSizeTiers != nil {
 		copy := *input.RoundSizeTiers
@@ -87,30 +97,32 @@ func (e *Engine) ConfigurePolicy(ctx context.Context, scope core.Scope, key stri
 	}
 	policy := Policy{RequiredChannels: input.RequiredChannels, MaxReviewFiles: input.MaxReviewFiles, RoundDefaults: input.RoundDefaults, BlockReviewsOnIncomingFindings: input.BlockReviewsOnIncomingFindings}
 	if !identifier.MatchString(scope.ProjectID) || input.ExpectedRevision == nil || *input.ExpectedRevision < 0 || *input.ExpectedRevision == math.MaxInt64 || !validPolicy(policy) {
-		return nil, invalid()
+		return input, policy, invalid()
 	}
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.policy.configure", Target: "policy", Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		var revision int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM review_policy_config WHERE project_id=?`, scope.ProjectID).Scan(&revision); err != nil {
-			return nil, err
-		}
-		if revision != *input.ExpectedRevision || revision == math.MaxInt64 {
-			return nil, conflict()
-		}
-		revision++
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_policy_config(project_id,revision,body_json,actor_id,created_at) VALUES(?,?,?,?,?)`, scope.ProjectID, revision, encoded(policy), scope.PrincipalID, stamp()); err != nil {
-			return nil, err
-		}
-		if err := storeRevisionTiers(ctx, tx, scope.ProjectID, revision, input.RoundSizeTiers); err != nil {
-			return nil, err
-		}
-		if err := core.AppendEvent(ctx, tx, scope, "reviews.policy_configured", scope.ProjectID, revision, struct {
-			Revision int64 `json:"revision"`
-		}{revision}); err != nil {
-			return nil, err
-		}
-		return Receipt{ID: scope.ProjectID, State: "policy_configured", Revision: revision}, nil
-	})
+	return input, policy, nil
+}
+
+func configurePolicyTx(ctx context.Context, tx *sql.Tx, scope core.Scope, input PolicyConfiguration, policy Policy) (Receipt, error) {
+	var revision int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM review_policy_config WHERE project_id=?`, scope.ProjectID).Scan(&revision); err != nil {
+		return Receipt{}, err
+	}
+	if revision != *input.ExpectedRevision || revision == math.MaxInt64 {
+		return Receipt{}, conflict()
+	}
+	revision++
+	if _, err := tx.ExecContext(ctx, `INSERT INTO review_policy_config(project_id,revision,body_json,actor_id,created_at) VALUES(?,?,?,?,?)`, scope.ProjectID, revision, encoded(policy), scope.PrincipalID, stamp()); err != nil {
+		return Receipt{}, err
+	}
+	if err := storeRevisionTiers(ctx, tx, scope.ProjectID, revision, input.RoundSizeTiers); err != nil {
+		return Receipt{}, err
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "reviews.policy_configured", scope.ProjectID, revision, struct {
+		Revision int64 `json:"revision"`
+	}{revision}); err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{ID: scope.ProjectID, State: "policy_configured", Revision: revision}, nil
 }
 
 func readPolicy(ctx context.Context, tx *sql.Tx, project string) (PolicyRecord, error) {

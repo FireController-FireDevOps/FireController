@@ -15,18 +15,12 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/local-api.md"
 	case "reviews policy":
 		out.Documentation = "docs/review-controls.md"
-		out.Semantics = []string{"Read the current configured project review requirements and policy revision. No provider work or source refresh."}
-	case "reviews policy-configure":
-		out.Documentation = "docs/review-controls.md"
-		out.Usage += " --file POLICY_JSON --key KEY"
-		out.Required = []string{"--file (owner-private absolute JSON path)", "--key KEY"}
-		out.FileExample = map[string]any{"expected_revision": 0, "required_channels": []string{"cli", "hosted"}, "max_review_files": 0}
-		out.Semantics = append(out.Semantics, "Project writer; full policy replacement. max_review_files zero disables the optional project ceiling; provider restrictions remain independent. Optional block_reviews_on_incoming_findings defaults to false and applies only to review starts. For initial configuration use expected_revision zero; reviews policy returns reviews_policy_unconfigured until configured. For replacement, read reviews policy for the current revision. Optional round_defaults provides hosted/cli objects with explicit minimum/maximum for newly initialized PR controls only. Omission uses product defaults; existing controls and taper are unchanged. See docs/review-round-controls.md. No review request.")
+		out.Semantics = []string{"Read the current configured project review requirements and policy revision. No provider work or source refresh. Change them with fc settings set settings.review.required_channels, max_files, block_on_incoming_findings, round_defaults or round_size_tiers."}
 	case "reviews execution-configure":
 		out.Usage += " --file CONFIG_JSON --key KEY"
 		out.Required = []string{"--file (owner-private absolute JSON path)", "--key KEY"}
 		out.FileExample = map[string]any{"expected_revision": 1, "capability_id": "configured-capability", "mode": "stacked", "queue": []int{42}, "channels": []string{"cli", "hosted"}, "paused": false}
-		out.Semantics = append(out.Semantics, "Project writer; full execution replacement. Read reviews execution and preserve unrelated fields. queue may be an explicit empty array. Preserve the current capability_id; capability installation and initial binding are instance-owned. Existing limits/history remain; this requests no review.")
+		out.Semantics = append(out.Semantics, "Project writer; sets up review execution or changes its capability and queue. Mode, channels, paused and queue sorting are settings (fc settings set settings.review.mode and so on); on a configured project this refuses to change them, so send their current values. queue may be an explicit empty array. Preserve the current capability_id; capability installation and initial binding are instance-owned. Existing limits/history remain; this requests no review.")
 	case "reviews attempt-settle":
 		out.Usage += " ATTEMPT_ID --file SETTLEMENT_JSON --key KEY"
 		out.Required = []string{"ATTEMPT_ID", "--file (owner-private absolute JSON path)", "--key KEY"}

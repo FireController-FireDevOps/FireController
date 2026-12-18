@@ -11,7 +11,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
-	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
@@ -73,14 +72,11 @@ func checkRun(id int64, name, status, conclusion string, at time.Time) reviewpro
 // and replaced under a revision guard.
 func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	f := setup(t)
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
-		t.Fatal("settings", w.Code, w.Body.String())
-	}
+	f.route()
 	game := f.create("/api/v1/projects", map[string]any{"name": "Game", "repository": "example/game", "watched_branches": []string{"main", "develop"}})
 	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", game); err != nil {
 		t.Fatal(err)
 	}
-	opvars.Register(f.mux, f.store)
 	setContact := func(project, worker, mode string) {
 		t.Helper()
 		for path, request := range map[string]map[string]any{
@@ -110,10 +106,11 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if w := f.do(http.MethodGet, "/api/v1/projects/"+game+"/watched-branches", f.admin, "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"branches":["main","develop"],"revision":1`) {
 		t.Fatal("created list", w.Code, w.Body.String())
 	}
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.other+"/watched-branches", f.admin, "", map[string]any{"expected_revision": 1, "branches": []string{"main"}}); w.Code != http.StatusConflict {
+	watched := "/api/v1/projects/" + f.other + "/settings/" + settingsmodel.WatchedBranches
+	if w := f.do(http.MethodPut, watched, f.admin, "", map[string]any{"scope": "project", "expected_revision": 1, "value": "main"}); w.Code != http.StatusConflict {
 		t.Fatal("stale revision accepted", w.Code, w.Body.String())
 	}
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.other+"/watched-branches", f.admin, "", map[string]any{"expected_revision": 0, "branches": []string{"refs/heads/main"}}); w.Code != http.StatusBadRequest {
+	if w := f.do(http.MethodPut, watched, f.admin, "", map[string]any{"scope": "project", "expected_revision": 0, "value": "refs/heads/main"}); w.Code != http.StatusBadRequest {
 		t.Fatal("ref accepted", w.Code, w.Body.String())
 	}
 
@@ -245,7 +242,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 		t.Fatal("main not alerted", got)
 	}
 	assertContact(1, 3, "Smoke Gate")
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+game+"/watched-branches", f.admin, "", map[string]any{"expected_revision": 1, "branches": []string{"develop"}}); w.Code != http.StatusOK {
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+game+"/settings/"+settingsmodel.WatchedBranches, f.admin, "", map[string]any{"scope": "project", "expected_revision": 1, "value": "develop"}); w.Code != http.StatusOK {
 		t.Fatal("replace", w.Code, w.Body.String())
 	}
 	assertContact(0, 3, "")
@@ -254,7 +251,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 		t.Fatal("unwatched branch kept its issue", got)
 	}
 	setContact(f.home, f.operator, "quiet")
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/watched-branches", f.admin, "", map[string]any{"expected_revision": 0, "branches": []string{"main"}}); w.Code != http.StatusOK {
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/settings/"+settingsmodel.WatchedBranches, f.admin, "", map[string]any{"scope": "project", "expected_revision": 0, "value": "main"}); w.Code != http.StatusOK {
 		t.Fatal(w.Body.String())
 	}
 	opened = countNotices()

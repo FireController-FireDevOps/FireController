@@ -13,7 +13,6 @@ func (e *Engine) registerSchedulingHTTP(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/lanes/{channel}/decisions", e.selectionDecisionHistoryHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/lanes/{channel}/diagnostics", e.readLaneDiagnosticHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/scheduling", e.schedulingHTTP)
-	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/scheduling", e.schedulingHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling", e.pullSchedulingHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling", e.pullSchedulingHTTP)
 }
@@ -27,26 +26,7 @@ func (e *Engine) schedulingHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		out, err := e.ReadScheduling(r.Context(), scope)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, out)
-		return
-	}
-	var input SchedulingRequest
-	if err = core.ReadJSON(w, r, &input); err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	key, err := core.IdempotencyKey(r, "idempotency_key_required")
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	out, err := e.ConfigureScheduling(r.Context(), scope, key, input)
+	out, err := e.ReadScheduling(r.Context(), scope)
 	if err != nil {
 		core.WriteError(w, err)
 		return

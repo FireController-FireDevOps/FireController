@@ -15,8 +15,10 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func TestReviewSchedulingClientActualHTTPControlsDoNotStartWork(t *testing.T) {
@@ -36,6 +38,7 @@ func TestReviewSchedulingClientActualHTTPControlsDoNotStartWork(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	e.Register(mux)
+	opvars.Register(mux, f.store, e.SettingStores()...)
 	f.handler = mux
 	var requests atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); f.handler.ServeHTTP(w, r) }))
@@ -81,19 +84,20 @@ func TestReviewSchedulingClientActualHTTPControlsDoNotStartWork(t *testing.T) {
 	if err != nil || requests.Load() != before+1 || len(filtered.PausedPulls) != 1 || filtered.PausedPulls[0].PullNumber != 2 || !filtered.PausedPulls[0].Paused || filtered.PausedPulls[0].Reason != paused.Reason {
 		t.Fatal("project GET lost queue-filtered pauses or added per-PR requests", filtered, err)
 	}
-	enable := client.ConfigureReviewSchedulingRequest{AutomaticHosted: true}
-	_, err = reader.ConfigureReviewScheduling(t.Context(), "reader-enable", enable)
+	zero := int64(0)
+	enable := settingsmodel.SetRequest{Scope: "project", Value: settingsmodel.On, ExpectedRevision: &zero}
+	_, err = reader.SetSetting(t.Context(), "reader-enable", settingsmodel.AutomaticHosted, enable)
 	checkError(t, err, "forbidden")
-	enabled, err := writer.ConfigureReviewScheduling(t.Context(), "writer-enable", enable)
-	if err != nil || enabled.ID != f.project || enabled.Revision != 1 {
+	enabled, err := writer.SetSetting(t.Context(), "writer-enable", settingsmodel.AutomaticHosted, enable)
+	if err != nil || enabled.Revision != 1 {
 		t.Fatal(enabled, err)
 	}
-	again, err := writer.ConfigureReviewScheduling(t.Context(), "writer-enable", enable)
+	again, err := writer.SetSetting(t.Context(), "writer-enable", settingsmodel.AutomaticHosted, enable)
 	if err != nil || !reflect.DeepEqual(enabled, again) {
 		t.Fatal("enable replay changed", again, err)
 	}
-	_, err = writer.ConfigureReviewScheduling(t.Context(), "stale-enable", enable)
-	checkError(t, err, "review_conflict")
+	_, err = writer.SetSetting(t.Context(), "stale-enable", settingsmodel.AutomaticHosted, enable)
+	checkError(t, err, "setting_revision_conflict")
 	current, err := reader.ReviewScheduling(t.Context())
 	if err != nil || !current.AutomaticHosted || current.Revision != 1 || current.AuthorizingWorkerID != f.sender || current.Reason != "" {
 		t.Fatal(current, err)
@@ -113,7 +117,7 @@ func TestReviewSchedulingClientActualHTTPControlsDoNotStartWork(t *testing.T) {
 	if err != nil || !withdrawn.AutomaticHosted || withdrawn.Reason != "authorizer_unavailable" || withdrawn.AuthorizingWorkerID != f.sender || len(withdrawn.PausedPulls) != 0 {
 		t.Fatal("withdrawn original authorization was not reported truthfully", withdrawn, err)
 	}
-	_, err = writer.ConfigureReviewScheduling(t.Context(), "writer-enable", enable)
+	_, err = writer.SetSetting(t.Context(), "writer-enable", settingsmodel.AutomaticHosted, enable)
 	checkError(t, err, "unauthorized")
 	for _, table := range []string{"review_operations", "review_execution_attempts", "review_execution_reservations", "review_execution_evidence", "review_round_completions", "review_selections", "review_automatic_selections"} {
 		var count int
@@ -266,19 +270,10 @@ func TestReviewSchedulingClientRejectsMalformedWireAndKeepsUnknownMutationsSingl
 			}
 		})
 	}
-	for _, pull := range []bool{false, true} {
-		body := `{"id":"wrong-target","state":"scheduling_configured","revision":1}`
-		if pull {
-			body = `{"id":"4","state":"pull_scheduling_updated","revision":1}`
-		}
-		response.Store(body)
+	{
+		response.Store(`{"id":"4","state":"pull_scheduling_updated","revision":1}`)
 		before := calls.Load()
-		var err error
-		if pull {
-			_, err = c.ConfigureReviewPullScheduling(t.Context(), "original-scheduling-key", 2, client.ConfigureReviewPullSchedulingRequest{Paused: true})
-		} else {
-			_, err = c.ConfigureReviewScheduling(t.Context(), "original-scheduling-key", client.ConfigureReviewSchedulingRequest{AutomaticHosted: true})
-		}
+		_, err := c.ConfigureReviewPullScheduling(t.Context(), "original-scheduling-key", 2, client.ConfigureReviewPullSchedulingRequest{Paused: true})
 		checkError(t, err, "invalid_response")
 		var unknown *client.Error
 		if !errors.As(err, &unknown) || !unknown.OutcomeUnknown || calls.Load() != before+1 {
@@ -291,18 +286,6 @@ func TestReviewSchedulingClientLocalValidationNeedsNoConnection(t *testing.T) {
 	c := &client.Client{}
 	for _, invoke := range []func() error{
 		func() error { _, err := c.ReviewPullScheduling(t.Context(), 0); return err },
-		func() error {
-			_, err := c.ConfigureReviewScheduling(t.Context(), "", client.ConfigureReviewSchedulingRequest{})
-			return err
-		},
-		func() error {
-			_, err := c.ConfigureReviewScheduling(t.Context(), "key", client.ConfigureReviewSchedulingRequest{ExpectedRevision: -1})
-			return err
-		},
-		func() error {
-			_, err := c.ConfigureReviewScheduling(t.Context(), "key", client.ConfigureReviewSchedulingRequest{ExpectedRevision: math.MaxInt64})
-			return err
-		},
 		func() error {
 			_, err := c.ConfigureReviewPullScheduling(t.Context(), "key", 2147483648, client.ConfigureReviewPullSchedulingRequest{})
 			return err
@@ -334,20 +317,7 @@ func TestReviewSchedulingClientLocalValidationNeedsNoConnection(t *testing.T) {
 	}
 }
 
-func TestSchedulingOptionalCLIWireContract(t *testing.T) {
-	for _, state := range []string{"omitted", "true", "false"} {
-		request := client.ConfigureReviewSchedulingRequest{AutomaticHosted: true}
-		want := `{"expected_revision":0,"automatic_hosted":true`
-		if state != "omitted" {
-			enabled := state == "true"
-			request.AutomaticCLI = &enabled
-			want += `,"automatic_cli":` + state
-		}
-		encoded, err := json.Marshal(request)
-		if err != nil || string(encoded) != want+"}" {
-			t.Fatalf("wrong optional CLI body: %s %v", encoded, err)
-		}
-	}
+func TestSchedulingOptionalCLIReadContract(t *testing.T) {
 	var response string
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/instance" {

@@ -13,8 +13,10 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func TestProjectOwnerClientActualScopedManagement(t *testing.T) {
@@ -32,6 +34,7 @@ func TestProjectOwnerClientActualScopedManagement(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	engine.Register(mux)
+	opvars.Register(mux, f.store, engine.SettingStores()...)
 	f.handler = mux
 	service := httptest.NewServer(f.handler)
 	defer service.Close()
@@ -46,23 +49,36 @@ func TestProjectOwnerClientActualScopedManagement(t *testing.T) {
 	owner := f.newClient(t, ownerToken, f.sender, service.URL)
 	writer := f.newClient(t, "synthetic-writer-token", f.sender, service.URL)
 	reader := f.newClient(t, "synthetic-reader-token", f.sender, service.URL)
-	policy := client.ConfigureReviewPolicyRequest{RequiredChannels: []string{"cli", "hosted"}, MaxReviewFiles: 99, RoundDefaults: &client.ReviewRoundDefaults{Hosted: client.ReviewRoundBounds{Minimum: 2, Maximum: 5}, CLI: client.ReviewRoundBounds{Minimum: 0, Maximum: 8}}}
-	_, err = reader.ConfigureReviewPolicy(t.Context(), "reader-policy", policy)
+	set := func(c *client.Client, key, name, value string, revision int64) (settingsmodel.Detail, error) {
+		if _, err := c.SetSetting(t.Context(), key, name, settingsmodel.SetRequest{Scope: "project", Value: value, ExpectedRevision: &revision}); err != nil {
+			return settingsmodel.Detail{}, err
+		}
+		return c.Setting(t.Context(), name)
+	}
+	_, err = set(reader, "reader-policy", settingsmodel.RequiredChannels, "cli,hosted", 0)
 	checkError(t, err, "forbidden")
-	first, err := writer.ConfigureReviewPolicy(t.Context(), "writer-policy", policy)
-	if err != nil || first.Revision != 1 {
+	if _, err = set(writer, "writer-channels", settingsmodel.RequiredChannels, "cli,hosted", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = set(writer, "writer-files", settingsmodel.MaxReviewFiles, "99", 1); err != nil {
+		t.Fatal(err)
+	}
+	defaults := `{"hosted":{"minimum":2,"maximum":5},"cli":{"minimum":0,"maximum":8}}`
+	first, err := set(writer, "writer-rounds", settingsmodel.RoundDefaults, defaults, 2)
+	if err != nil || first.Project.Revision != 3 {
 		t.Fatal(first, err)
 	}
-	replay, err := writer.ConfigureReviewPolicy(t.Context(), "writer-policy", policy)
+	replay, err := set(writer, "writer-rounds", settingsmodel.RoundDefaults, defaults, 2)
 	if err != nil || !reflect.DeepEqual(first, replay) {
 		t.Fatal(replay, err)
 	}
 	record, err := reader.ReviewPolicy(t.Context())
-	if err != nil || record.Policy.MaxReviewFiles != 99 || record.ProjectID != f.project || !reflect.DeepEqual(record.Policy.RoundDefaults, policy.RoundDefaults) {
+	want := &client.ReviewRoundDefaults{Hosted: client.ReviewRoundBounds{Minimum: 2, Maximum: 5}, CLI: client.ReviewRoundBounds{Minimum: 0, Maximum: 8}}
+	if err != nil || record.Policy.MaxReviewFiles != 99 || record.ProjectID != f.project || !reflect.DeepEqual(record.Policy.RoundDefaults, want) {
 		t.Fatal(record, err)
 	}
-	_, err = owner.ConfigureReviewPolicy(t.Context(), "stale-policy", policy)
-	checkError(t, err, "review_conflict")
+	_, err = set(owner, "stale-policy", settingsmodel.MaxReviewFiles, "50", 2)
+	checkError(t, err, "setting_revision_conflict")
 	initial := client.ConfigureReviewExecutionRequest{CapabilityID: "owner-capability", Mode: "independent", Queue: []int64{2}, Channels: []string{"cli", "hosted"}}
 	_, err = writer.ConfigureReviewExecution(t.Context(), "writer-bind", initial)
 	checkError(t, err, "operator_capability_binding_required")
@@ -166,10 +182,6 @@ func TestSelectedWorkerClientKeepsActingIdentity(t *testing.T) {
 func TestOwnerClientLocalValidation(t *testing.T) {
 	c := &client.Client{}
 	for _, invoke := range []func() error{
-		func() error {
-			_, e := c.ConfigureReviewPolicy(t.Context(), "k", client.ConfigureReviewPolicyRequest{})
-			return e
-		},
 		func() error {
 			_, e := c.ConfigureReviewExecution(t.Context(), "k", client.ConfigureReviewExecutionRequest{CapabilityID: "x", Mode: "independent", Channels: []string{"cli"}})
 			return e

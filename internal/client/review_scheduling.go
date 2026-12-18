@@ -35,12 +35,6 @@ type ReviewPullScheduling struct {
 	UpdatedAt  string `json:"updated_at,omitempty"`
 }
 
-type ConfigureReviewSchedulingRequest struct {
-	ExpectedRevision int64 `json:"expected_revision"`
-	AutomaticHosted  bool  `json:"automatic_hosted"`
-	AutomaticCLI     *bool `json:"automatic_cli,omitempty"`
-}
-
 type ConfigureReviewPullSchedulingRequest struct {
 	ExpectedRevision int64  `json:"expected_revision"`
 	Paused           bool   `json:"paused"`
@@ -65,13 +59,6 @@ func validSchedulingReason(reason string) bool {
 		}
 	}
 	return true
-}
-
-func ValidateConfigureReviewScheduling(input ConfigureReviewSchedulingRequest) error {
-	if !validSchedulingRevision(input.ExpectedRevision) {
-		return mutationValidation()
-	}
-	return nil
 }
 
 func ValidateConfigureReviewPullScheduling(pull int64, input ConfigureReviewPullSchedulingRequest) error {
@@ -140,20 +127,6 @@ func (c *Client) ReviewScheduling(ctx context.Context) (ReviewScheduling, error)
 		seen[item.PullNumber] = true
 	}
 	return value, nil
-}
-
-func (c *Client) ConfigureReviewScheduling(ctx context.Context, key string, input ConfigureReviewSchedulingRequest) (ReviewRequestReceipt, error) {
-	if !validMutationKey(key) || ValidateConfigureReviewScheduling(input) != nil {
-		return ReviewRequestReceipt{}, mutationValidation()
-	}
-	var receipt ReviewRequestReceipt
-	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "scheduling"), key, input, http.StatusOK, &receipt); err != nil {
-		return receipt, schedulingConflictGuidance(err, "reviews scheduling / review_scheduling_read")
-	}
-	if receipt.ID != c.identity.ProjectID || receipt.State != "scheduling_configured" || receipt.Revision != input.ExpectedRevision+1 {
-		return ReviewRequestReceipt{}, unknownMutation("invalid_response", "The scheduling receipt was invalid; retain the original key and request.", http.StatusOK)
-	}
-	return receipt, nil
 }
 
 func (c *Client) ReviewPullScheduling(ctx context.Context, pull int64) (ReviewPullScheduling, error) {

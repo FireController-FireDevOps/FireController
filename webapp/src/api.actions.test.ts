@@ -370,13 +370,14 @@ describe('project queue sorting actions', () => {
     }
   });
 
-  it('reads Auto and writes only mode and exact revision with retained action key', async () => {
+  it('reads Auto and writes the queue sort setting with exact revision and retained action key', async () => {
     const api = await connected(true, false);
     const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'POST') {
-        expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 7, mode: 'manual' });
+      if (init?.method === 'PUT') {
+        expect(String(_input)).toContain('/settings/settings.review.queue_sort');
+        expect(JSON.parse(String(init.body))).toEqual({ scope: 'project', value: 'manual', expected_revision: 7 });
         expect(new Headers(init.headers).get('idempotency-key')).toBe('sort-key');
-        return json({ id: project.id, state: 'configured', revision: 8 });
+        return json({ key: 'settings.review.queue_sort', scope: 'project', revision: 8, outcome: 'updated' });
       }
       return json({ project_id: project.id, revision: 7, mode: 'auto', writable: true });
     });

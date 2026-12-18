@@ -144,8 +144,6 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/import/preview"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/import/apply"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/observations"},
-				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/policy"},
-				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/queue-sorting"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/queue-priority"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/pulls/{pull_number}/merge"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/queue/edits"},

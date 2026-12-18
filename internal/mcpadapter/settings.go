@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -20,15 +21,16 @@ func settingArguments(name string, data json.RawMessage) (arguments, error) {
 		return arguments{}, nil
 	case "setting_read":
 		var in struct {
-			Key string `json:"key"`
+			Key           string `json:"key"`
+			TargetProject string `json:"target_project,omitempty"`
 		}
-		if strictjson.Decode(data, &in) != nil {
+		if strictjson.Decode(data, &in) != nil || in.TargetProject != "" && !validID(in.TargetProject) {
 			return arguments{}, invalidArguments()
 		}
 		if _, ok := settingsmodel.Lookup(in.Key); !ok {
 			return arguments{}, invalidArguments()
 		}
-		return arguments{id: in.Key}, nil
+		return arguments{id: in.Key, settingProject: in.TargetProject}, nil
 	case "setting_history":
 		var in struct {
 			Key    string `json:"key"`
@@ -56,8 +58,9 @@ func settingArguments(name string, data json.RawMessage) (arguments, error) {
 			Value          json.RawMessage `json:"value,omitempty"`
 			Revision       *int64          `json:"expected_revision"`
 			IdempotencyKey string          `json:"idempotency_key"`
+			TargetProject  string          `json:"target_project,omitempty"`
 		}
-		if strictjson.Decode(data, &in) != nil {
+		if strictjson.Decode(data, &in) != nil || in.TargetProject != "" && !validID(in.TargetProject) {
 			return arguments{}, invalidArguments()
 		}
 		desc, ok := settingsmodel.Lookup(in.Key)
@@ -73,13 +76,14 @@ func settingArguments(name string, data json.RawMessage) (arguments, error) {
 		} else if len(in.Value) != 0 {
 			return arguments{}, invalidArguments()
 		}
-		return arguments{id: in.Key, key: in.IdempotencyKey, setting: settingsmodel.SetRequest{Scope: in.Scope, Value: value, ExpectedRevision: in.Revision}}, nil
+		return arguments{id: in.Key, key: in.IdempotencyKey, settingProject: in.TargetProject, setting: settingsmodel.SetRequest{Scope: in.Scope, Value: value, ExpectedRevision: in.Revision}}, nil
 	default:
 		return arguments{}, invalidArguments()
 	}
 }
 
 func settingDefinitions() []definition {
+	target := map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Optional: another project this credential manages, addressed without an acting worker."}
 	key := map[string]any{"type": "string", "description": "Registered setting key. Discover shared keys with setting_list. For a worker's routine wake interval, use settings.wake.routine_interval_seconds.WORKER_ID."}
 	scope := map[string]any{"type": "string", "enum": []string{"instance", "project"}}
 	schema := func(properties map[string]any, required ...string) map[string]any {
@@ -94,6 +98,7 @@ func settingDefinitions() []definition {
 			"key": key, "scope": scope,
 			"expected_revision": map[string]any{"type": "integer", "minimum": 0, "description": "Use 0 if this scope has no recorded revision."},
 			"idempotency_key":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Reuse this exact key and request after an unknown outcome."},
+			"target_project":    target,
 		}
 		required := []string{"key", "scope", "expected_revision", "idempotency_key"}
 		if set {
@@ -104,9 +109,9 @@ func settingDefinitions() []definition {
 	}
 	return []definition{
 		{"setting_list", "Discover typed operator settings, including their defaults, scopes, effects and authorities. For current project review defaults for new PRs, call review_policy_read with include_effective_round_defaults=true (read-only).", schema(map[string]any{})},
-		{"setting_read", "Read a typed operator setting's effective value, allowed values and current revisions for both scopes. No provider work.", schema(map[string]any{"key": key}, "key")},
-		{"setting_set", "Set a live operator setting. Requires administrator permission for the selected scope, its current revision and an explicit idempotency key.", writeSchema(true)},
-		{"setting_reset", "Clear one setting override and inherit the remaining value. Requires administrator permission for the selected scope, its current revision and an explicit idempotency key.", writeSchema(false)},
+		{"setting_read", "Read a typed operator setting's effective value, allowed values and current revisions for both scopes. No provider work.", schema(map[string]any{"key": key, "target_project": target}, "key")},
+		{"setting_set", "Set a live operator setting. Requires the write authority the descriptor names for the selected scope, its current revision and an explicit idempotency key. Settings with a store share that record's revision. Review automatic_hosted/automatic_cli on records you and your worker as the authorizer.", writeSchema(true)},
+		{"setting_reset", "Clear one setting override and inherit the remaining value. Requires the write authority the descriptor names for the selected scope, its current revision and an explicit idempotency key.", writeSchema(false)},
 		{"setting_history", "Read a newest-first audit page for one setting and scope.", schema(map[string]any{
 			"key": key, "scope": scope,
 			"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
@@ -116,3 +121,15 @@ func settingDefinitions() []definition {
 }
 
 func settingTool(name string) bool { return strings.HasPrefix(name, "setting_") }
+
+// forProject runs a settings call against another project the credential
+// manages, without an acting worker, when target_project was given.
+func forProject(c *client.Client, project string, call func(*client.Client) (any, error)) (any, error) {
+	if project != "" {
+		var err error
+		if c, err = c.ForProject(project); err != nil {
+			return nil, err
+		}
+	}
+	return call(c)
+}

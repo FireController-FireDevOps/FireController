@@ -57,6 +57,21 @@ func (e *Engine) validateConfiguration(c Configuration) error {
 // Configure retains every configuration revision. An update never silently
 // rebinds an already queued request to another provider or source policy.
 func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c Configuration) (json.RawMessage, error) {
+	return e.configure(ctx, scope, key, c, false)
+}
+
+// configureSetup is the review_execution_configure path: it sets up execution
+// and changes capability and queue. Mode, channels, pause and sorting of a
+// configured project are settings with one write path, the settings API.
+func (e *Engine) configureSetup(ctx context.Context, scope core.Scope, key string, c Configuration) (json.RawMessage, error) {
+	return e.configure(ctx, scope, key, c, true)
+}
+
+func settingsChanged(previous, c Configuration) bool {
+	return c.Mode != previous.Mode || !slices.Equal(c.Channels, previous.Channels) || c.Paused != previous.Paused || c.QueueSortMode != previous.QueueSortMode
+}
+
+func (e *Engine) configure(ctx context.Context, scope core.Scope, key string, c Configuration, settingsFixed bool) (json.RawMessage, error) {
 	if err := validateConfigurationShape(c); err != nil {
 		return nil, err
 	}
@@ -82,6 +97,9 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 		// Older clients omit sorting; do not silently reset an explicit project choice.
 		if c.QueueSortMode == "" && revision > 0 {
 			c.QueueSortMode = previous.QueueSortMode
+		}
+		if settingsFixed && revision > 0 && settingsChanged(previous, c) {
+			return nil, core.Fail("setting_owned", "Mode, channels, pause and queue sorting are settings: change them with setting_set settings.review.mode, .channels, .paused or .queue_sort, and send their current values here.", 409)
 		}
 		if revision == 0 || c.CapabilityID != previous.CapabilityID {
 			rule := permissions.ReviewConfiguration()

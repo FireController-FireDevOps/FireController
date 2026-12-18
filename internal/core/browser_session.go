@@ -327,7 +327,9 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 		}
 		scope.readOnly = false
 	} else if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if !claims.AllowWrites || !browserMutationAllowed(r, projectReference) || r.Method == http.MethodPut && !claims.CanEditPresentation {
+		// Presentation needs a manager session; settings handlers check the
+		// authority each descriptor names (project_write or manager).
+		if !claims.AllowWrites || !browserMutationAllowed(r, projectReference) || r.Method == http.MethodPut && !claims.CanEditPresentation && !strings.Contains(r.URL.Path, "/settings/") {
 			return Scope{}, browserSessionClaims{}, Fail("forbidden", "The browser session does not permit this operation.", 403)
 		}
 		if err = BrowserSessionOrigin(r, true); err != nil {

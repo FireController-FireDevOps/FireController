@@ -566,7 +566,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	projectmap.Register(mux, store)
 	tracking.Register(mux, store)
 	presentation.Register(mux, store)
-	opvars.Register(mux, store)
+	opvars.Register(mux, store, append(execution.SettingStores(), instancehealth.SettingStores()...)...)
 	inbox.Register(mux, store)
 	coordimport.Register(mux, store)
 	instancehealth.Register(mux, store, monitor)

@@ -26,14 +26,6 @@ type ReviewPolicyRecord struct {
 	RecordedAt string       `json:"recorded_at"`
 	Policy     ReviewPolicy `json:"policy"`
 }
-type ConfigureReviewPolicyRequest struct {
-	RoundSizeTiers                 *reviewtiers.Table   `json:"round_size_tiers,omitempty"`
-	ExpectedRevision               int64                `json:"expected_revision"`
-	RequiredChannels               []string             `json:"required_channels"`
-	MaxReviewFiles                 int64                `json:"max_review_files"`
-	RoundDefaults                  *ReviewRoundDefaults `json:"round_defaults,omitempty"`
-	BlockReviewsOnIncomingFindings bool                 `json:"block_reviews_on_incoming_findings,omitempty"`
-}
 type ConfigureReviewExecutionRequest struct {
 	ExpectedRevision int64    `json:"expected_revision"`
 	CapabilityID     string   `json:"capability_id"`
@@ -138,12 +130,6 @@ func ownerText(s string, max int, multiline bool) bool {
 		}
 	}
 	return true
-}
-func ValidateConfigureReviewPolicy(r ConfigureReviewPolicyRequest) error {
-	if r.ExpectedRevision < 0 || r.ExpectedRevision == math.MaxInt64 || !ownerChannels(r.RequiredChannels) || r.MaxReviewFiles < 0 || r.MaxReviewFiles > 100000 || !validReviewRoundDefaults(r.RoundDefaults) || !reviewtiers.Valid(r.RoundSizeTiers) || r.RoundSizeTiers != nil && r.RoundDefaults != nil {
-		return mutationValidation()
-	}
-	return nil
 }
 func ValidateConfigureReviewExecution(r ConfigureReviewExecutionRequest) error {
 	if r.ExpectedRevision < 0 || r.ExpectedRevision == math.MaxInt64 || !validExecutionIdentifier(r.CapabilityID) || !oneReviewOf(r.Mode, "independent", "stacked") || !oneReviewOf(r.QueueSortMode, "", "auto", "manual") || r.Queue == nil || !ownerChannels(r.Channels) {
@@ -260,19 +246,6 @@ func (c *Client) ReadEffectiveReviewPolicy(ctx context.Context) (EffectiveReview
 	return v, nil
 }
 
-func (c *Client) ConfigureReviewPolicy(ctx context.Context, key string, r ConfigureReviewPolicyRequest) (ReviewRequestReceipt, error) {
-	var v ReviewRequestReceipt
-	if !validMutationKey(key) || ValidateConfigureReviewPolicy(r) != nil {
-		return v, mutationValidation()
-	}
-	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "policy"), key, r, http.StatusOK, &v); err != nil {
-		return v, err
-	}
-	if v.ID != c.identity.ProjectID || v.State != "policy_configured" || v.Revision != r.ExpectedRevision+1 {
-		return ReviewRequestReceipt{}, unknownMutation("invalid_response", "The policy receipt was invalid; retain the original key and request.", 200)
-	}
-	return v, nil
-}
 func (c *Client) ConfigureReviewExecution(ctx context.Context, key string, r ConfigureReviewExecutionRequest) (ReviewRequestReceipt, error) {
 	var v ReviewRequestReceipt
 	if !validMutationKey(key) || ValidateConfigureReviewExecution(r) != nil {

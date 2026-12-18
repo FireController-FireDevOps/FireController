@@ -22,7 +22,7 @@ func TestReviewSchedulingLeafHelpIsOffline(t *testing.T) {
 	if err := os.WriteFile(path, private, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, leaf := range []string{"read", "configure", "pause", "resume"} {
+	for _, leaf := range []string{"read", "pause", "resume"} {
 		for _, spelling := range [][]string{{"reviews", "scheduling", leaf, "--help"}, {"help", "reviews", "scheduling", leaf}} {
 			for _, profilePath := range []string{path, filepath.Join(t.TempDir(), "absent.json")} {
 				args := append([]string{"--profiles-file", profilePath, "--profile", "bound"}, spelling...)
@@ -53,7 +53,7 @@ func TestReviewSchedulingLeafHelpIsOffline(t *testing.T) {
 		t.Fatal("help changed selected configuration", err)
 	}
 	parent, _ := operationHelp("reviews scheduling")
-	for _, leaf := range []string{"read", "configure", "pause", "resume"} {
+	for _, leaf := range []string{"read", "pause", "resume"} {
 		if !strings.Contains(strings.Join(parent.Optional, " "), "reviews scheduling "+leaf+" --help") {
 			t.Fatal("parent help does not discover leaf", leaf)
 		}

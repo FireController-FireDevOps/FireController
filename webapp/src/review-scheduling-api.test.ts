@@ -106,7 +106,7 @@ describe('review scheduling browser API', () => {
         writes++;
         const headers = new Headers(init?.headers);
         const body = JSON.parse(String(init?.body));
-        expect(init?.method).toBe('POST');
+        expect(init?.method).toBe(String(input).includes('/pulls/') ? 'POST' : 'PUT');
         expect(init?.credentials).toBe('same-origin');
         expect(headers.has('authorization')).toBe(false);
         expect(headers.get('x-fc-browser-session')).toMatch(/^[a-f0-9]{32}$/u);
@@ -118,8 +118,9 @@ describe('review scheduling browser API', () => {
           return json({ id: '7', state: 'pull_scheduling_updated', revision: 3 });
         }
         expect(headers.get('x-fc-worker')).toBe('worker_chosen');
-        expect(body).toEqual({ expected_revision: 3, automatic_hosted: true });
-        return json({ id: project.id, state: 'scheduling_configured', revision: 4 });
+        expect(String(input)).toContain('/settings/settings.review.automatic_hosted');
+        expect(body).toEqual({ scope: 'project', value: 'on', expected_revision: 3 });
+        return json({ key: 'settings.review.automatic_hosted', scope: 'project', revision: 4, outcome: 'updated' });
       }),
     );
     await api.configureReviewScheduling('worker_chosen', true, 3, 'key-original');
@@ -182,7 +183,7 @@ describe('review scheduling browser API', () => {
         expect(new Headers(init?.headers).get('idempotency-key')).toBe('same-key');
         return requests === 1
           ? new Response('{', { status: 200, headers: { 'content-type': 'application/json' } })
-          : json({ id: project.id, state: 'scheduling_configured', revision: 1 });
+          : json({ key: 'settings.review.automatic_hosted', scope: 'project', revision: 1, outcome: 'updated' });
       }),
     );
     await expect(api.configureReviewScheduling('worker_one', true, 0, 'same-key')).rejects.toMatchObject({
@@ -213,7 +214,7 @@ describe('review scheduling browser API', () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) =>
       String(input).includes('/pulls/')
         ? json({ id: '7', state: 'pull_scheduling_updated', revision: 1 })
-        : json({ id: project.id, state: 'scheduling_configured', revision: 1 }),
+        : json({ key: 'settings.review.automatic_hosted', scope: 'project', revision: 1, outcome: 'updated' }),
     );
     vi.stubGlobal('fetch', fetch);
     await expect(reader.configurePullScheduling(7, true, '', 0, 'key')).rejects.toMatchObject({

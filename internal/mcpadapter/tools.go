@@ -111,6 +111,7 @@ type arguments struct {
 	messageIDs                 []string
 	roleBrief                  client.ReplaceRoleBriefRequest
 	setting                    settingsmodel.SetRequest
+	settingProject             string
 	role                       string
 	roleSet                    client.SetProjectRoleRequest
 	reviewRoute                client.ReviewRouteRequest
@@ -134,7 +135,6 @@ type arguments struct {
 	reviewActivity             client.ReviewActivityOptions
 	fleetWakeReport            client.FleetWakeReportOptions
 	reviewDeferred             client.ReviewDeferredOptions
-	reviewScheduling           client.ConfigureReviewSchedulingRequest
 	reviewPullScheduling       client.ConfigureReviewPullSchedulingRequest
 	reviewOperations           client.ReviewOperationsOptions
 	reviewWatch                client.ReviewWatchOptions
@@ -223,8 +223,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		if policy.ReadOnly == write {
 			panic("mcpadapter: mismatched read-only annotation for " + tool.name)
 		}
-		openWorld := tool.name == "worker_spawn" || tool.name == "health_test_push" || tool.name == "review_pull_scheduling_update" || tool.name == "review_scheduling_configure" || existingManagementExternal(tool.name) || checkpointWrite(tool.name) || tool.name == "review_start" || tool.name == "review_request" || tool.name == "review_source_refresh" || tool.name == "actions_liveness_read" || tool.name == "actions_run_read" || tool.name == "actions_job_log_read" || tool.name == "wait_for_ci"
-		destructive := settingWrite(tool.name) || tool.name == "health_settings_replace" || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
+		openWorld := tool.name == "worker_spawn" || tool.name == "health_test_push" || tool.name == "review_pull_scheduling_update" || existingManagementExternal(tool.name) || checkpointWrite(tool.name) || tool.name == "review_start" || tool.name == "review_request" || tool.name == "review_source_refresh" || tool.name == "actions_liveness_read" || tool.name == "actions_run_read" || tool.name == "actions_job_log_read" || tool.name == "wait_for_ci"
+		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		destructive = destructive || tool.name == "review_queue_reorder" || tool.name == "review_finding_correct_fix"
 		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			defer func() { updates.Apply(response) }()
@@ -389,7 +389,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.ReviewFollowing(ctx, args.pullNumber)
 				case "review_following_update":
 					value, err = service.ConfigureReviewFollowing(ctx, args.key, args.pullNumber, args.following)
-				case "review_operation_control", "review_policy_read", "review_policy_configure", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read", "project_watched_branches_set":
+				case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
 					value, err = executeOwnerManagement(ctx, service, args.ownerManagement)
 				case "review_execution_read":
 					value, err = service.ReviewExecutionWithScheduling(ctx)
@@ -453,8 +453,6 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.ReviewLaneDiagnostic(ctx, args.roundChannel)
 				case "review_scheduling_read":
 					value, err = service.ReviewScheduling(ctx)
-				case "review_scheduling_configure":
-					value, err = service.ConfigureReviewScheduling(ctx, args.key, args.reviewScheduling)
 				case "review_pull_scheduling_read":
 					value, err = service.ReviewPullScheduling(ctx, args.pullNumber)
 				case "review_pull_scheduling_update":
@@ -557,13 +555,15 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				case "setting_list":
 					value, err = service.Settings(ctx)
 				case "setting_read":
-					value, err = service.Setting(ctx, args.id)
+					value, err = forProject(service, args.settingProject, func(c *client.Client) (any, error) { return c.Setting(ctx, args.id) })
 				case "setting_history":
 					value, err = service.SettingHistory(ctx, args.id, args.setting.Scope, client.PageOptions{Limit: args.limit, Cursor: args.cursor})
 				case "setting_reset":
-					value, err = service.ResetSetting(ctx, args.key, args.id, settingsmodel.ResetRequest{Scope: args.setting.Scope, ExpectedRevision: args.setting.ExpectedRevision})
+					value, err = forProject(service, args.settingProject, func(c *client.Client) (any, error) {
+						return c.ResetSetting(ctx, args.key, args.id, settingsmodel.ResetRequest{Scope: args.setting.Scope, ExpectedRevision: args.setting.ExpectedRevision})
+					})
 				case "setting_set":
-					value, err = service.SetSetting(ctx, args.key, args.id, args.setting)
+					value, err = forProject(service, args.settingProject, func(c *client.Client) (any, error) { return c.SetSetting(ctx, args.key, args.id, args.setting) })
 				case "var_read":
 					value, err = runVarRead(ctx, service, args)
 				case "job_read":

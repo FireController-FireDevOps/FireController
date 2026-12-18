@@ -9,7 +9,7 @@ var discoveryGroups = map[string]string{
 	"profile":                   "create launcher",
 	"workers":                   "create spawn startup-receipt retirement retire restore wake-claim wake-clear wake-report list pause-state pause resume pause-history role role-set",
 	"credentials":               "list grant add label update revoke",
-	"projects":                  "list create watched-branches watched-branches-set repository-set archive restore delete",
+	"projects":                  "list create watched-branches repository-set archive restore delete",
 	"jobs":                      "create list assigned status read revision history progress-history summary summary-set checklist checklist-set checklist-item checklist-history primary primary-set primary-clear primary-history workstream workstream-set workstream-history update",
 	"inbox":                     "list sent delivery snapshot events wait thread read send seen ack",
 	"notes":                     "list read revision history add update",
@@ -21,15 +21,15 @@ var discoveryGroups = map[string]string{
 	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
 	"roles":                     "list set history",
-	"health":                    "list read resolve settings settings-set test-push report",
+	"health":                    "list read resolve settings test-push report",
 	"history":                   "collect collection pages export-page resume cancel",
 	"import":                    "state preview apply",
-	"reviews":                   "following follow unfollow policy policy-configure execution execution-configure attempt-settle hosted-recover hosted-release hosted-unread settle-hosted queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
+	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release hosted-unread settle-hosted queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
 	"reviews rounds":            "read grant close taper adopt",
 	"reviews rounds adopt":      "preview apply",
 	"reviews obligations":       "list read retarget resolve adopt",
 	"reviews obligations adopt": "preview apply",
-	"reviews scheduling":        "read history diagnostics configure pause resume",
+	"reviews scheduling":        "read history diagnostics pause resume",
 }
 
 func discoveryHelpPath(args []string) (string, bool) {
@@ -201,7 +201,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		}
 	case "settings list", "settings get", "settings set", "settings reset", "settings history":
 		out.Documentation = "docs/settings.md"
-		semantics = "Discover live operator settings and read effective values, scope revisions and history. Writes require administrator permission, the current scope revision and an explicit idempotency key."
+		semantics = "Discover live operator settings and read effective values, scope revisions and history. Writes require administrator permission (project write for settings marked project_write), the current scope revision and an explicit idempotency key."
 		switch strings.TrimPrefix(operation, "settings ") {
 		case "get":
 			args = "SETTING_KEY"
@@ -235,9 +235,9 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "history":
 			args = "NAME [--limit N] [--cursor CURSOR]"
 		}
-	case "health list", "health read", "health resolve", "health settings", "health settings-set", "health test-push", "health report":
+	case "health list", "health read", "health resolve", "health settings", "health test-push", "health report":
 		out.Documentation = "docs/instance-health.md"
-		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and, in the operations home project, to its operator workers and managers. settings-set needs an instance administrator. Writes generate a key when omitted."
+		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and, in the operations home project, to its operator workers and managers. Change the home and operators with fc settings set settings.health.operations_home and settings.health.operators (instance administrator). Writes generate a key when omitted."
 		switch strings.TrimPrefix(operation, "health ") {
 		case "list":
 			args = "[--all] [--limit N]"
@@ -245,8 +245,6 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 			args = "ISSUE_ID"
 		case "resolve":
 			args = "ISSUE_ID --note TEXT [--key KEY]"
-		case "settings-set":
-			args = "--home PROJECT_ID [--operator WORKER_ID]... [--key KEY]"
 		case "test-push":
 			args = "[--key KEY]"
 		case "report":

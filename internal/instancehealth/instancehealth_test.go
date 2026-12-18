@@ -23,6 +23,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/logring"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
@@ -59,6 +60,18 @@ func (f *fixture) do(method, path, token, worker string, body any) *httptest.Res
 	return w
 }
 
+// route makes f.home the operations home with f.operator as its operator,
+// through the instance settings.
+func (f *fixture) route() {
+	f.t.Helper()
+	for i, set := range [][2]string{{settingsmodel.OperationsHome, f.home}, {settingsmodel.Operators, f.operator}} {
+		w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/settings/"+set[0], f.admin, "", map[string]any{"scope": "instance", "value": set[1], "expected_revision": i})
+		if w.Code != http.StatusOK {
+			f.t.Fatal(set[0], w.Code, w.Body.String())
+		}
+	}
+}
+
 func (f *fixture) create(path string, body any) string {
 	f.t.Helper()
 	w := f.do(http.MethodPost, path, f.admin, "", body)
@@ -91,6 +104,7 @@ func setup(t *testing.T) *fixture {
 	}))
 	inbox.Register(f.mux, f.store)
 	instancehealth.Register(f.mux, f.store, nil)
+	opvars.Register(f.mux, f.store, instancehealth.SettingStores()...)
 	f.home = f.create("/api/v1/projects", map[string]any{"name": "Home", "repository": "example/home"})
 	f.other = f.create("/api/v1/projects", map[string]any{"name": "Other", "repository": "example/other"})
 	f.operator = f.create("/api/v1/projects/"+f.home+"/workers", map[string]any{"name": "Operator"})
@@ -201,13 +215,11 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	f.grant(f.home, manager, "read", "write", "manage")
 	f.grant(f.other, outsider, "read", "write", "manage")
 	base := "/api/v1/projects/" + f.home + "/health"
-	settings := map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}
-	if w := f.do(http.MethodPut, base+"/settings", manager, "", settings); w.Code != http.StatusForbidden {
+	home := map[string]any{"scope": "instance", "value": f.home, "expected_revision": 0}
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/settings/"+settingsmodel.OperationsHome, manager, "", home); w.Code != http.StatusForbidden {
 		t.Fatal("project manager changed instance settings", w.Code, w.Body.String())
 	}
-	if w := f.do(http.MethodPut, base+"/settings", f.admin, "", settings); w.Code != http.StatusOK {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	f.route()
 
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
@@ -375,9 +387,7 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 // operator gets one notice that keeps the IDs; each reference is its own issue.
 func TestControllerFaultReachesOperatorsFromAnyProject(t *testing.T) {
 	f := setup(t)
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
-		t.Fatal("settings", w.Code, w.Body.String())
-	}
+	f.route()
 	reporter := "synthetic-other-writer-token"
 	f.grant(f.other, reporter, "read", "write")
 	worker := f.create("/api/v1/projects/"+f.other+"/workers", map[string]any{"name": "Overseer"})
@@ -591,9 +601,7 @@ func TestStuckReviewIndependentThresholds(t *testing.T) {
 // clears the old condition and opens a fresh one; an idle lane clears it.
 func TestBlockedReviewRemindsOnlyTheOwner(t *testing.T) {
 	f := setup(t)
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	f.route()
 	owner := f.create("/api/v1/projects/"+f.other+"/workers", map[string]any{"name": "Owner"})
 	start := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	now := start
@@ -694,9 +702,7 @@ func TestBlockedReviewRemindsOnlyTheOwner(t *testing.T) {
 
 func TestReviewIdleMonitorOwnsExistingScheduleAndClears(t *testing.T) {
 	f := setup(t)
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	f.route()
 	owner := f.create("/api/v1/projects/"+f.other+"/workers", map[string]any{"name": "Review owner"})
 	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	scope := core.Scope{ProjectID: f.other, PrincipalID: "service-lifecycle-sync"}
@@ -866,9 +872,7 @@ VALUES(?,7,'fixture-route')`, f.other); err != nil {
 
 func TestRetiredOwnedEscalationsMigrate(t *testing.T) {
 	f := setup(t)
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	f.route()
 	owner := f.create("/api/v1/projects/"+f.other+"/workers", map[string]any{"name": "Owner"})
 	at := time.Now().UTC().Format(time.RFC3339Nano)
 	insert := func(id, subject, severity, project, recipient, escalated string) {
@@ -903,9 +907,7 @@ VALUES(?,'review_blocked',?,?,'open',?,?,1,'wait','','',?,3,?,?,'',?,?,?)`, id, 
 
 func TestUnownedWaitsGoStraightToStuckWork(t *testing.T) {
 	f := setup(t)
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	f.route()
 	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	scope := core.Scope{ProjectID: f.other, PrincipalID: "service-lifecycle-sync"}
 	draft := false
@@ -973,9 +975,7 @@ func TestUnownedWaitsGoStraightToStuckWork(t *testing.T) {
 // operators; an automatic request's scheduler asks again by itself.
 func TestStaleExplicitRequestTellsItsRequesterOnce(t *testing.T) {
 	f := setup(t)
-	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	f.route()
 	requester := f.create("/api/v1/projects/"+f.other+"/workers", map[string]any{"name": "Requester"})
 	start := time.Now().UTC()
 	now := start

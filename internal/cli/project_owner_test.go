@@ -17,6 +17,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
@@ -54,16 +55,13 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 		}
 		return p
 	}
-	policyFile := file("policy.json", client.ConfigureReviewPolicyRequest{ExpectedRevision: 1, RequiredChannels: []string{"cli", "hosted"}, MaxReviewFiles: 88, RoundDefaults: &client.ReviewRoundDefaults{Hosted: client.ReviewRoundBounds{Minimum: 2, Maximum: 5}, CLI: client.ReviewRoundBounds{Minimum: 0, Maximum: 8}}})
-	var policy client.ReviewRequestReceipt
-	if json.Unmarshal([]byte(invoke("reviews", "policy-configure", "--file", policyFile, "--key", "policy-change")), &policy) != nil || policy.Revision != 2 {
-		t.Fatal(policy)
-	}
+	invoke("settings", "set", settingsmodel.MaxReviewFiles, "88", "--project", "--expect-revision", "1", "--key", "policy-files")
+	invoke("settings", "set", settingsmodel.RoundDefaults, `{"hosted":{"minimum":2,"maximum":5},"cli":{"minimum":0,"maximum":8}}`, "--project", "--expect-revision", "2", "--key", "policy-rounds")
 	var current client.ReviewPolicyRecord
-	if json.Unmarshal([]byte(invoke("reviews", "policy")), &current) != nil || current.Policy.MaxReviewFiles != 88 || current.Policy.RoundDefaults == nil || current.Policy.RoundDefaults.Hosted.Maximum != 5 || current.Policy.RoundDefaults.CLI.Minimum != 0 {
+	if json.Unmarshal([]byte(invoke("reviews", "policy")), &current) != nil || current.Revision != 3 || current.Policy.MaxReviewFiles != 88 || current.Policy.RoundDefaults == nil || current.Policy.RoundDefaults.Hosted.Maximum != 5 || current.Policy.RoundDefaults.CLI.Minimum != 0 {
 		t.Fatal(current)
 	}
-	executionFile := file("execution.json", client.ConfigureReviewExecutionRequest{ExpectedRevision: 1, CapabilityID: "fixture", Mode: "independent", Queue: []int64{2}, Channels: []string{"cli", "hosted"}, Paused: true})
+	executionFile := file("execution.json", client.ConfigureReviewExecutionRequest{ExpectedRevision: 1, CapabilityID: "fixture", Mode: "independent", Queue: []int64{2}, Channels: []string{"cli", "hosted"}})
 	invoke("reviews", "execution-configure", "--file", executionFile, "--key", "execution-change")
 	var created client.WorkerCreateReceipt
 	if json.Unmarshal([]byte(invoke("workers", "create", "--name", "CLI Inspector", "--key", "create-worker")), &created) != nil || created.ID == "" {
@@ -136,20 +134,10 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 	}
 }
 func TestProjectOwnerCLIHelpAndMalformedBeforeProfiles(t *testing.T) {
-	for _, op := range [][]string{{"reviews", "policy"}, {"reviews", "policy-configure"}, {"reviews", "execution-configure"}, {"reviews", "attempt-settle"}, {"workers", "create"}, {"credentials", "grant"}, {"credentials", "revoke"}, {"credentials", "update"}} {
+	for _, op := range [][]string{{"reviews", "policy"}, {"reviews", "execution-configure"}, {"reviews", "attempt-settle"}, {"workers", "create"}, {"credentials", "grant"}, {"credentials", "revoke"}, {"credentials", "update"}} {
 		code, out, stderr := run(append(op, "--help"), nil)
 		if code != 0 || stderr != "" || !strings.Contains(out, "documentation") {
 			t.Fatal(op, code, out, stderr)
-		}
-		if op[0] == "reviews" && op[1] == "policy-configure" {
-			var help struct {
-				FileExample struct {
-					ExpectedRevision *int64 `json:"expected_revision"`
-				} `json:"file_example"`
-			}
-			if err := json.Unmarshal([]byte(out), &help); err != nil || help.FileExample.ExpectedRevision == nil || *help.FileExample.ExpectedRevision != 0 || !strings.Contains(out, "reviews_policy_unconfigured") || !strings.Contains(out, "For replacement") {
-				t.Fatal("initial policy guidance missing", out, err)
-			}
 		}
 		if op[0] == "credentials" && op[1] == "grant" && (!strings.Contains(out, "32-256 printable nonspace ASCII bytes") || !strings.Contains(out, "surrounding whitespace is trimmed")) {
 			t.Fatal("credential-file bounds missing from local help", out)
@@ -162,16 +150,6 @@ func TestProjectOwnerCLIHelpAndMalformedBeforeProfiles(t *testing.T) {
 	code, out, stderr := run([]string{"--profiles-file", "/missing/private-profiles", "reviews", "execution-configure", "--file", p, "--key", "bad"}, nil)
 	if code == cli.ExitSuccess || out != "" || !strings.Contains(stderr, "invalid_management_input") {
 		t.Fatal(code, out, stderr)
-	}
-	for _, defaults := range []string{`null`, `{"hosted":{"minimum":0,"maximum":1}}`, `{"hosted":{"minimum":0,"maximum":1},"cli":{"minimum":2,"maximum":1}}`} {
-		body := `{"expected_revision":0,"required_channels":["cli"],"max_review_files":0,"round_defaults":` + defaults + `}`
-		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-		code, out, stderr := run([]string{"--profiles-file", "/missing/private-profiles", "reviews", "policy-configure", "--file", p, "--key", "bad"}, nil)
-		if code == cli.ExitSuccess || out != "" || !strings.Contains(stderr, "invalid_management_input") {
-			t.Fatal("invalid policy defaults reached profile loading", code, out, stderr)
-		}
 	}
 	for _, args := range [][]string{{"workers", "create", "--name", " padded ", "--key", "x"}, {"credentials", "grant", "--token-sha256", "raw secret", "--permission", "read", "--key", "x"}, {"credentials", "update", "bad/id", "--file", p, "--key", "x"}} {
 		code, out, stderr := run(append([]string{"--profiles-file", "/missing"}, args...), nil)

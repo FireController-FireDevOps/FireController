@@ -6,32 +6,41 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
-func TestQueueSortingHTTPPreservesConfigurationAndRetries(t *testing.T) {
+func queueSortFixture(t *testing.T) (*attemptFixture, string, string) {
+	t.Helper()
 	f := newAttemptFixture(t)
-	f.e.queueSortingWrites = true
-	f.configure(t, attemptProject, "test-capability", 0, false)
 	mux := http.NewServeMux()
 	f.e.Register(mux)
+	opvars.Register(mux, f.store, f.e.SettingStores()...)
 	f.handler = mux
-	path := "/api/v1/projects/" + attemptProject + "/reviews/queue-sorting"
+	return f, "/api/v1/projects/" + attemptProject + "/reviews/queue-sorting", "/api/v1/projects/" + attemptProject + "/settings/" + settingsmodel.ReviewQueueSort
+}
+
+func TestQueueSortingSettingPreservesConfigurationAndRetries(t *testing.T) {
+	f, path, setting := queueSortFixture(t)
+	f.e.queueSortingWrites = true
+	f.configure(t, attemptProject, "test-capability", 0, false)
 	get := f.request("GET", path, f.reader, "", "")
 	var view queueSortingView
 	if get.Code != 200 || json.Unmarshal(get.Body.Bytes(), &view) != nil || view.Mode != "auto" || view.Revision != 1 {
 		t.Fatal(get.Code, get.Body.String())
 	}
-	body := `{"expected_revision":1,"mode":"manual"}`
+	body := `{"scope":"project","value":"manual","expected_revision":1}`
 	for _, token := range []string{f.reader, f.other} {
-		if denied := f.request("POST", path, token, "denied-sort", body); denied.Code != 403 {
+		if denied := f.request("PUT", setting, token, "denied-sort", body); denied.Code != 403 {
 			t.Fatal(denied.Code, denied.Body.String())
 		}
 	}
-	first := f.request("POST", path, f.writer, "sort-manual", body)
+	first := f.request("PUT", setting, f.writer, "sort-manual", body)
 	if first.Code != 200 {
 		t.Fatal(first.Code, first.Body.String())
 	}
-	retry := f.request("POST", path, f.writer, "sort-manual", body)
+	retry := f.request("PUT", setting, f.writer, "sort-manual", body)
 	if retry.Code != 200 || retry.Body.String() != first.Body.String() {
 		t.Fatal("retry", retry.Code, retry.Body.String())
 	}
@@ -39,38 +48,36 @@ func TestQueueSortingHTTPPreservesConfigurationAndRetries(t *testing.T) {
 	if err != nil || c.QueueSortMode != "manual" || !slices.Equal(c.Queue, []int64{2, 4}) || c.Mode != "independent" || c.Paused {
 		t.Fatal(c, err)
 	}
-	stale := f.request("POST", path, f.admin, "stale-sort", `{"expected_revision":1,"mode":"auto"}`)
-	if stale.Code != 409 {
+	if stale := f.request("PUT", setting, f.admin, "stale-sort", `{"scope":"project","value":"auto","expected_revision":1}`); stale.Code != 409 {
 		t.Fatal("stale", stale.Code, stale.Body.String())
 	}
-	if w := f.request("POST", path, f.writer, "sort-auto", `{"expected_revision":2,"mode":"auto"}`); w.Code != 200 {
+	if w := f.request("PUT", setting, f.writer, "sort-auto", `{"scope":"project","value":"auto","expected_revision":2}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	c, err = f.e.ReadExecutionConfiguration(t.Context(), f.scope(t, attemptProject, f.writer, false))
 	if err != nil || c.Revision != 3 || c.QueueSortMode != "auto" || c.CapabilityID != "test-capability" || !slices.Equal(c.Queue, []int64{2, 4}) {
 		t.Fatal(c, err)
 	}
-	for i, mode := range []string{`null`, `"bogus"`, `true`} {
-		w := f.request("POST", path, f.writer, fmt.Sprintf("invalid-sort-%d", i), `{"expected_revision":3,"mode":`+mode+`}`)
+	for i, mode := range []string{`"bogus"`, `true`, `7`} {
+		w := f.request("PUT", setting, f.writer, fmt.Sprintf("invalid-sort-%d", i), `{"scope":"project","value":`+mode+`,"expected_revision":3}`)
 		if w.Code != 400 {
 			t.Fatal("expected invalid mode rejection", mode, w.Code, w.Body.String())
 		}
 	}
+	if w := f.request("POST", path, f.writer, "old-route", `{}`); w.Code != 405 {
+		t.Fatal("old queue-sorting write route still served", w.Code)
+	}
 }
 
-func TestQueueSortingHTTPReportsCompatibilityGateWithoutWriting(t *testing.T) {
-	f := newAttemptFixture(t)
+func TestQueueSortingSettingReportsCompatibilityGateWithoutWriting(t *testing.T) {
+	f, path, setting := queueSortFixture(t)
 	f.configure(t, attemptProject, "test-capability", 0, false)
-	mux := http.NewServeMux()
-	f.e.Register(mux)
-	f.handler = mux
-	path := "/api/v1/projects/" + attemptProject + "/reviews/queue-sorting"
 	w := f.request("GET", path, f.reader, "", "")
 	var got queueSortingView
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Mode != "auto" || got.Writable || got.Reason != "compatible_backup_and_rollback_readers_required" {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	rejected := f.request("POST", path, f.admin, "disabled-sorting-http", `{"expected_revision":1,"mode":"auto"}`)
+	rejected := f.request("PUT", setting, f.admin, "disabled-sorting", `{"scope":"project","value":"manual","expected_revision":1}`)
 	if rejected.Code != 409 {
 		t.Fatal(rejected.Code, rejected.Body.String())
 	}
@@ -81,11 +88,7 @@ func TestQueueSortingHTTPReportsCompatibilityGateWithoutWriting(t *testing.T) {
 }
 
 func TestQueueSortingHTTPUnconfiguredIsReadOnlyState(t *testing.T) {
-	f := newAttemptFixture(t)
-	mux := http.NewServeMux()
-	f.e.Register(mux)
-	f.handler = mux
-	path := "/api/v1/projects/" + attemptProject + "/reviews/queue-sorting"
+	f, path, _ := queueSortFixture(t)
 	response := f.request("GET", path, f.reader, "", "")
 	var got queueSortingView
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &got) != nil || got.Revision != 0 || got.Writable || got.Reason != "reviews_unconfigured" {

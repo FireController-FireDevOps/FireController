@@ -57,9 +57,7 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/source/{pull_number}/ci", e.readSourceCIAssessmentHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/settlement", e.settleAttemptHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/policy", e.readPolicyHTTP)
-	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/policy", e.configurePolicyHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/queue-sorting", e.queueSortingHTTP)
-	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/queue-sorting", e.queueSortingHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/queue-priority", e.queuePriorityHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/queue-priority", e.queuePriorityHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/execution/configuration", e.readExecutionConfigurationHTTP)
@@ -107,7 +105,7 @@ func (e *Engine) configureHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	receipt, err := e.Configure(r.Context(), scope, key, request)
+	receipt, err := e.configureSetup(r.Context(), scope, key, request)
 	if err != nil {
 		core.WriteError(w, err)
 		return

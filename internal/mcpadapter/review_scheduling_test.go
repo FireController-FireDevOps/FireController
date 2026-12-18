@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func TestSchedulingSDKBoundControlsAndDiscovery(t *testing.T) {
@@ -23,6 +25,7 @@ func TestSchedulingSDKBoundControlsAndDiscovery(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	engine.Register(mux)
+	opvars.Register(mux, f.store, engine.SettingStores()...)
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	writerProfile := profiles(t, map[string]profile.Context{"chosen": {Profile: "chosen", ServerURL: server.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}}, f.credential)
@@ -34,26 +37,40 @@ func TestSchedulingSDKBoundControlsAndDiscovery(t *testing.T) {
 	if initial.Revision != 0 || initial.AutomaticHosted || initial.PausedPulls == nil {
 		t.Fatal(initial)
 	}
-	input := map[string]any{"expected_revision": 0, "automatic_hosted": true, "idempotency_key": "writer-enable"}
-	var first, replay client.ReviewRequestReceipt
-	decodeResult(t, call(t, stdioWriter, "review_scheduling_configure", input), &first)
-	decodeResult(t, call(t, stdioWriter, "review_scheduling_configure", input), &replay)
-	if first != replay || first.ID != f.project || first.Revision != 1 {
+	type receipt struct {
+		Key      string `json:"key"`
+		Revision int64  `json:"revision"`
+		Outcome  string `json:"outcome"`
+	}
+	set := func(key, value string, revision int64, idempotency string) receipt {
+		t.Helper()
+		var out receipt
+		decodeResult(t, call(t, stdioWriter, "setting_set", map[string]any{"key": key, "scope": "project", "value": value, "expected_revision": revision, "idempotency_key": idempotency}), &out)
+		return out
+	}
+	first := set(settingsmodel.AutomaticHosted, "on", 0, "writer-enable")
+	replay := set(settingsmodel.AutomaticHosted, "on", 0, "writer-enable")
+	if first != replay || first.Revision != 1 || first.Outcome != "updated" {
 		t.Fatal(first, replay)
 	}
-	// CLI opt-in is independent; a legacy Hosted-only write preserves it.
-	decodeResult(t, call(t, stdioWriter, "review_scheduling_configure", map[string]any{"expected_revision": 1, "automatic_hosted": false, "automatic_cli": true, "idempotency_key": "writer-cli-enable"}), &first)
+	// CLI opt-in is independent of Hosted, and both share one authorizer.
+	set(settingsmodel.AutomaticHosted, "off", 1, "writer-hosted-off")
+	set(settingsmodel.AutomaticCLI, "on", 2, "writer-cli-enable")
 	var automatic client.ReviewScheduling
 	decodeResult(t, call(t, writer, "review_scheduling_read", nil), &automatic)
 	if automatic.AutomaticHosted || !automatic.AutomaticCLI || automatic.AuthorizingWorkerID != f.sender {
 		t.Fatal("CLI opt-in lost shared authorization", automatic)
 	}
-	decodeResult(t, call(t, stdioWriter, "review_scheduling_configure", map[string]any{"expected_revision": 2, "automatic_hosted": true, "idempotency_key": "writer-legacy-preserve"}), &first)
+	set(settingsmodel.AutomaticHosted, "on", 3, "writer-hosted-on")
 	decodeResult(t, call(t, writer, "review_scheduling_read", nil), &automatic)
 	if !automatic.AutomaticHosted || !automatic.AutomaticCLI {
-		t.Fatal("legacy configuration changed CLI opt-in", automatic)
+		t.Fatal("Hosted change altered CLI opt-in", automatic)
 	}
-	decodeResult(t, call(t, stdioWriter, "review_scheduling_configure", map[string]any{"expected_revision": 3, "automatic_hosted": true, "automatic_cli": false, "idempotency_key": "writer-cli-disable"}), &first)
+	// Setting a channel on again rearms it as a new revision.
+	if again := set(settingsmodel.AutomaticHosted, "on", 4, "writer-hosted-rearm"); again.Revision != 5 || again.Outcome != "updated" {
+		t.Fatal("reasserting automatic Hosted did not rearm it", again)
+	}
+	set(settingsmodel.AutomaticCLI, "off", 5, "writer-cli-disable")
 	decodeResult(t, call(t, writer, "review_scheduling_read", nil), &automatic)
 	if !automatic.AutomaticHosted || automatic.AutomaticCLI {
 		t.Fatal("explicit CLI disable was lost", automatic)
@@ -78,8 +95,6 @@ func TestSchedulingSDKBoundControlsAndDiscovery(t *testing.T) {
 		args map[string]any
 	}{
 		{"review_scheduling_read", map[string]any{"project_id": "foreign"}},
-		{"review_scheduling_configure", map[string]any{"expected_revision": 1, "automatic_hosted": nil, "idempotency_key": "null"}},
-		{"review_scheduling_configure", map[string]any{"expected_revision": 1, "idempotency_key": "missing-bool"}},
 		{"review_pull_scheduling_read", map[string]any{"pull_number": 0}},
 		{"review_pull_scheduling_update", map[string]any{"pull_number": 7, "expected_revision": 2, "paused": nil, "idempotency_key": "null-pause"}},
 		{"review_pull_scheduling_update", map[string]any{"pull_number": 7, "expected_revision": 2, "paused": true, "reason": nil, "idempotency_key": "null-reason"}},
@@ -92,16 +107,16 @@ func TestSchedulingSDKBoundControlsAndDiscovery(t *testing.T) {
 	}
 	seen := 0
 	for _, tool := range listed.Tools {
-		if tool.Name != "review_scheduling_read" && tool.Name != "review_scheduling_configure" && tool.Name != "review_pull_scheduling_read" && tool.Name != "review_pull_scheduling_update" {
+		if tool.Name != "review_scheduling_read" && tool.Name != "review_pull_scheduling_read" && tool.Name != "review_pull_scheduling_update" {
 			continue
 		}
 		seen++
-		write := tool.Name == "review_scheduling_configure" || tool.Name == "review_pull_scheduling_update"
+		write := tool.Name == "review_pull_scheduling_update"
 		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == write || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint != write {
 			t.Fatal("unsafe annotations", tool.Name)
 		}
 	}
-	if seen != 4 || f.providers.Load() != beforeProviders {
+	if seen != 3 || f.providers.Load() != beforeProviders {
 		t.Fatal("missing tools or provider work", seen, f.providers.Load(), beforeProviders)
 	}
 	for _, table := range []string{"review_selections", "review_operations", "review_execution_attempts"} {

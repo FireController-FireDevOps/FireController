@@ -80,7 +80,10 @@ func TestQueueSortingBrowserRouteIsNarrow(t *testing.T) {
 		method, path string
 		allowed      bool
 	}{
-		{http.MethodPost, "reviews/queue-sorting", true},
+		{http.MethodPost, "reviews/queue-sorting", false},
+		{http.MethodPost, "reviews/scheduling", false},
+		{http.MethodPut, "settings/settings.review.queue_sort", true},
+		{http.MethodPut, "settings/settings.review.automatic_hosted", true},
 		{http.MethodPut, "settings/settings.review.summary_posts", true},
 		{http.MethodPut, "settings/settings.inbox.reminder_first_seconds", true},
 		{http.MethodPut, "settings/settings.review.cli_slots", false},

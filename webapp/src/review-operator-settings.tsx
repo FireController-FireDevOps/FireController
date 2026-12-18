@@ -33,6 +33,20 @@ const labels: Record<string, string> = {
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
   'settings.contact.feed': 'Contact feed',
+  'settings.review.paused': 'Pause reviews',
+  'settings.review.mode': 'Review mode',
+  'settings.review.queue_sort': 'Queue sorting',
+  'settings.review.channels': 'Review channels',
+  'settings.review.automatic_hosted': 'Automatic Hosted reviews',
+  'settings.review.automatic_cli': 'Automatic CLI reviews',
+  'settings.review.required_channels': 'Required channels',
+  'settings.review.max_files': 'Review file ceiling',
+  'settings.review.block_on_incoming_findings': 'Hold on incoming findings',
+  'settings.review.round_defaults': 'Fixed round limits',
+  'settings.review.round_size_tiers': 'Round size tiers',
+  'settings.ci.watched_branches': 'Watched branches',
+  'settings.health.operations_home': 'Operations home project',
+  'settings.health.operators': 'Health operators',
   [hostedDispatch]: 'Hosted dispatch',
   [cliDispatch]: 'CLI dispatch',
 };
@@ -42,6 +56,7 @@ const groups: [string, string][] = [
   ['settings.retention.', 'Retention'],
   ['settings.health.', 'Health'],
   ['settings.inbox.', 'Reminders'],
+  ['settings.ci.', 'CI'],
   ['settings.', 'Jobs, workers and contact'],
 ];
 
@@ -183,7 +198,7 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
       <p>
         Effective{' '}
         <strong>
-          {detail.value}
+          {detail.value || 'none'}
           {detail.descriptor.unit && (detail.descriptor.unit === 'percent' ? '%' : ` ${detail.descriptor.unit}`)}
         </strong>{' '}
         ({detail.scope}).
@@ -207,6 +222,15 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
                 type="number"
                 min={detail.descriptor.minimum}
                 max={detail.descriptor.maximum}
+                value={proposed.value}
+                disabled={action.locked}
+                onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+              />
+            ) : detail.descriptor.type === 'text' ? (
+              <input
+                aria-label={`${title} project value`}
+                type="text"
+                maxLength={2048}
                 value={proposed.value}
                 disabled={action.locked}
                 onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
@@ -265,10 +289,14 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
           </ActionNotice>
         </div>
       )}
-      <button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>
-        {history ? 'Hide history' : 'Show history'}
-      </button>
-      {history && <SettingHistory name={detail.descriptor.key} title={title} scopes={detail.descriptor.scopes} />}
+      {!detail.descriptor.store && (
+        <button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>
+          {history ? 'Hide history' : 'Show history'}
+        </button>
+      )}
+      {history && !detail.descriptor.store && (
+        <SettingHistory name={detail.descriptor.key} title={title} scopes={detail.descriptor.scopes} />
+      )}
     </>
   );
 }

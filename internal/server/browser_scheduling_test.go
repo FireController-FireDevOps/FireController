@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
@@ -24,6 +25,7 @@ func TestBrowserSchedulingCookieAuthorityAndExplicitAuthorizer(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Register(f.handler.(*http.ServeMux))
+	opvars.Register(f.handler.(*http.ServeMux), f.store, e.SettingStores()...)
 	reader, writer := "browser-scheduling-reader-token-12345", "browser-scheduling-writer-token-12345"
 	f.grant(t, project, reader, false)
 	f.grant(t, project, writer, true)
@@ -55,15 +57,18 @@ func TestBrowserSchedulingCookieAuthorityAndExplicitAuthorizer(t *testing.T) {
 	if count(t, f.store, "events") != before {
 		t.Fatal("exact replay duplicated event")
 	}
-	enable := `{"expected_revision":0,"automatic_hosted":true,"automatic_cli":true}`
-	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+"scheduling", rid, rc, worker, "reader-enable", enable)), 403)
-	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+"scheduling", wid, wc, "", "missing-worker", enable)), 404)
-	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+"scheduling", wid, wc, foreignWorker, "foreign-worker", enable)), 404)
-	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", "/api/v1/projects/"+other+"/reviews/scheduling", wid, wc, foreignWorker, "foreign-project", enable)), 403)
-	bad := browserActionRequest(f, "POST", base+"scheduling", wid, wc, worker, "bad-origin", enable)
+	setting := func(project, name string) string { return "/api/v1/projects/" + project + "/settings/" + name }
+	enable := `{"scope":"project","value":"on","expected_revision":0}`
+	hosted := setting(project, "settings.review.automatic_hosted")
+	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", hosted, rid, rc, worker, "reader-enable", enable)), 403)
+	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", hosted, wid, wc, "", "missing-worker", enable)), 404)
+	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", hosted, wid, wc, foreignWorker, "foreign-worker", enable)), 404)
+	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", setting(other, "settings.review.automatic_hosted"), wid, wc, foreignWorker, "foreign-project", enable)), 403)
+	bad := browserActionRequest(f, "PUT", hosted, wid, wc, worker, "bad-origin", enable)
 	bad.Header.Set("Origin", "https://other.invalid")
 	require(t, serveBrowserAction(f, bad), 403)
-	call("POST", "scheduling", wid, wc, worker, "writer-enable", enable)
+	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", hosted, wid, wc, worker, "writer-enable", enable)), 200)
+	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", setting(project, "settings.review.automatic_cli"), wid, wc, worker, "writer-enable-cli", `{"scope":"project","value":"on","expected_revision":1}`)), 200)
 	settings := call("GET", "scheduling", rid, rc, "", "", "")
 	if settings["automatic_cli"] != true || settings["automatic_hosted"] != true || settings["authorizing_worker_id"] != worker {
 		t.Fatal(settings)

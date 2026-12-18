@@ -1,7 +1,6 @@
 package client_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,25 +17,12 @@ func TestWatchedBranchesClientKeepsOrderedSelectionAndProject(t *testing.T) {
 			handshake(w)
 			return
 		}
-		if r.Method == http.MethodPut {
-			var req client.ReplaceWatchedBranchesRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ExpectedRevision != 1 || !reflect.DeepEqual(req.Branches, branches) {
-				t.Errorf("unexpected ordinary watched branch selection: %+v, %v", req, err)
-			}
-		}
 		write(w, 200, want)
 	}))
 	defer svc.Close()
 	c := newClient(t, svc)
 	defer c.Close()
-	for _, call := range []func() (client.WatchedBranches, error){
-		func() (client.WatchedBranches, error) { return c.WatchedBranches(t.Context()) },
-		func() (client.WatchedBranches, error) {
-			return c.ReplaceWatchedBranches(t.Context(), "ordinary-branch-order", client.ReplaceWatchedBranchesRequest{ExpectedRevision: 1, Branches: branches})
-		},
-	} {
-		if got, err := call(); err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("watched branch selection changed: %+v, %v", got, err)
-		}
+	if got, err := c.WatchedBranches(t.Context()); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("watched branch selection changed: %+v, %v", got, err)
 	}
 }

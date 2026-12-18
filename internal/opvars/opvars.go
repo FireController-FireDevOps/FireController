@@ -126,13 +126,18 @@ func storageProject(scope, project string) string {
 // Register mounts the project-scoped routes. Reads use ordinary project read
 // permission; writes use administrative scope, and instance-wide writes also
 // require an instance administrator.
-func Register(mux apiroutes.Registrar, store *core.Store) {
+// Setting stores serve the registry settings kept in their own records.
+func Register(mux apiroutes.Registrar, store *core.Store, settingStores ...Store) {
 	base := "/api/v1/projects/{project_id}/vars"
 	apiroutes.Client(mux).HandleFunc("GET "+base, list(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}", read(store))
 	apiroutes.Private(mux).HandleFunc("PUT "+base+"/{key}", write(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store, false))
-	registerSettings(mux, store)
+	kept := stores{}
+	for _, s := range settingStores {
+		kept[s.Name] = s
+	}
+	registerSettings(mux, store, kept)
 }
 
 func respond(w http.ResponseWriter, v any, err error) {
@@ -457,6 +462,10 @@ func history(store *core.Store, typed bool) http.HandlerFunc {
 			}
 			if !descriptor.ValidScope(selected) {
 				core.WriteError(w, invalid())
+				return
+			}
+			if descriptor.Store != "" {
+				core.WriteError(w, core.Fail("setting_history_unavailable", "This setting is kept in its own revisioned record; read that record's history instead.", 409))
 				return
 			}
 			stored = descriptor.StorageKey()

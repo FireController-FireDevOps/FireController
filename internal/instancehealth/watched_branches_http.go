@@ -3,21 +3,11 @@ package instancehealth
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
-
-// WatchedBranchesRequest replaces a project's watched branches under an exact
-// revision guard (0 for a project never set). An empty list watches nothing.
-type WatchedBranchesRequest struct {
-	ExpectedRevision int64    `json:"expected_revision"`
-	Branches         []string `json:"branches"`
-}
 
 func readWatchedBranches(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -32,37 +22,5 @@ func readWatchedBranches(store *core.Store) http.HandlerFunc {
 			return err
 		})
 		respond(w, out, err)
-	}
-}
-
-func writeWatchedBranches(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var body WatchedBranchesRequest
-		if err := core.ReadJSONLimit(w, r, &body, 8192); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if body.ExpectedRevision < 0 || !core.ValidWatchedBranches(body.Branches) {
-			core.WriteError(w, core.Fail("validation_failed", "Give expected_revision and zero to ten distinct plain branch names, such as main and develop.", 400))
-			return
-		}
-		key, err := core.IdempotencyKey(r, "idempotency_key_required")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "project.watched_branches.replace", Target: scope.ProjectID, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			value, err := core.ReplaceWatchedBranches(ctx, tx, scope.ProjectID, scope.PrincipalID, body.ExpectedRevision, body.Branches, time.Now())
-			if err != nil {
-				return nil, err
-			}
-			return value, inbox.WithdrawUnwatchedContactRed(ctx, tx, scope.ProjectID)
-		})
-		respond(w, json.RawMessage(raw), err)
 	}
 }
