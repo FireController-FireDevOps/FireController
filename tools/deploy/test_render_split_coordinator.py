@@ -10,6 +10,21 @@ from split_test_fixture import TEMPLATE, OLD_ROOT
 import hashlib
 
 class RenderTest(unittest.TestCase):
+    def test_accepts_a_trailing_main_guard_with_reversed_operands(self):
+        raw = TEMPLATE.replace(b"__name__=='__main__'", b"'__main__'==__name__")
+        self.assertNotEqual(raw, TEMPLATE)
+        fresh = '/root/firecontroller-operations/release-fresh'
+        rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        self.assertEqual(ast.parse(rendered).body[-1].test.left.id, '__name__')
+
+    def test_keeps_a_distinct_lexical_sibling(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        sibling = OLD_ROOT + '-rollback'
+        raw = before + f"RELATED = Path({sibling!r})\n".encode() + b"if __name__=='__main__':" + after
+        fresh = '/root/firecontroller-operations/release-fresh'
+        rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        self.assertIn(f"RELATED = Path({sibling!r})", rendered)
+
     def test_exact_existing_functions_and_fresh_entry(self):
         raw=TEMPLATE
         fresh='/root/firecontroller-operations/release-prepared-proof-only'

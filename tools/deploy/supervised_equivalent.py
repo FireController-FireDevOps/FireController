@@ -82,8 +82,9 @@ def inventory(work, *, removed, database_removed=False):
             if not stat.S_ISDIR(s.st_mode) or any(p.iterdir()):
                 raise Refuse('nonempty sandbox mountpoint')
         elif p.name=='data':
-            expected=[] if removed or database_removed else ['firecontroller.sqlite']
-            if not stat.S_ISDIR(s.st_mode) or sorted(x.name for x in p.iterdir())!=expected:raise Refuse('unknown sandbox data')
+            expected = None if removed or database_removed else 'firecontroller.sqlite'
+            if not stat.S_ISDIR(s.st_mode) or not operation.directory_has_only(p, expected):
+                raise Refuse('unknown sandbox data')
         elif p.name=='migration-runner':
             if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1:raise Refuse('unsafe staged runner')
         elif p.name=='artifact.lease':

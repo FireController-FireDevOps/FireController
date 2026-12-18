@@ -17,22 +17,21 @@ retain_fixture() {
 }
 cleanup() {
     local status=$? probe
-    if [[ -L "$mount_path" || ( -e "$mount_path" && ! -d "$mount_path" ) ]]; then
+    # Absence and a lookup failure are indistinguishable here. Retain on either.
+    if [[ -L "$mount_path" || ! -d "$mount_path" ]]; then
         retain_fixture "$status"
     fi
-    if [[ -d "$mount_path" ]]; then
-        if mountpoint -q -- "$mount_path"; then
-            sudo umount -- "$mount_path" || retain_fixture "$status"
-        else
-            probe=$?
-            (( probe == 32 )) || retain_fixture "$status"
-        fi
-        if mountpoint -q -- "$mount_path"; then
-            retain_fixture "$status"
-        else
-            probe=$?
-            (( probe == 32 )) || retain_fixture "$status"
-        fi
+    if mountpoint -q -- "$mount_path"; then
+        sudo umount -- "$mount_path" || retain_fixture "$status"
+    else
+        probe=$?
+        (( probe == 32 )) || retain_fixture "$status"
+    fi
+    if mountpoint -q -- "$mount_path"; then
+        retain_fixture "$status"
+    else
+        probe=$?
+        (( probe == 32 )) || retain_fixture "$status"
     fi
     if ! rm -rf -- "$parent" && (( status == 0 )); then status=1; fi
     exit "$status"
