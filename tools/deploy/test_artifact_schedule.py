@@ -4,9 +4,10 @@ import json
 import os
 from pathlib import Path
 import time
+import sys
 import unittest
 
-from artifact_test_fixtures import temporary_root
+from artifact_test_fixtures import captured_report, temporary_root
 from unittest.mock import patch
 
 import artifact_operation as operation
@@ -75,19 +76,27 @@ class InspectorTests(unittest.TestCase):
                 collect.assert_not_called()
 
     def test_malformed_config_emits_a_refusal_report(self):
-        import subprocess
-        import sys
-        cases = ({"current_revision": None}, {"verified_rollback_revision": []},
-                 {"valid_until": 10**320}, {"valid_until": float("inf")})
-        for fields in cases:
+        cases = (
+            ({"current_revision": None}, "distinct current and verified rollback revisions required"),
+            ({"verified_rollback_revision": []}, "distinct current and verified rollback revisions required"),
+            ({"valid_until": 10**320}, "release custody configuration expired or unbounded"),
+            ({"valid_until": float("inf")}, "release custody configuration expired or unbounded"),
+        )
+        for fields, reason in cases:
             with self.subTest(fields=fields):
                 self.write(**fields)
-                process = subprocess.run(
-                    [sys.executable, inspector.__file__, "--config", str(self.config),
-                     "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5)
-                self.assertEqual(process.returncode, 1, process.stderr)
-                self.assertEqual(json.loads(process.stdout)["state"], "refused")
-                self.assertEqual(process.stderr, "")
+                with self.assertRaisesRegex(Refuse, reason):
+                    inspector.configuration(self.config, time.time())
+                args = ["artifact_schedule", "--config", str(self.config), "--lock-file", str(self.lease)]
+                with (captured_report() as report, patch.object(sys, "argv", args),
+                      patch.object(inspector, "require_entrypoint_stdio"),
+                      patch.object(inspector, "collect_locked") as collect):
+                    with self.assertRaises(SystemExit) as caught:
+                        inspector.main()
+                    self.assertEqual(caught.exception.code, 1)
+                    report.seek(0)
+                    self.assertEqual(json.load(report)["state"], "refused")
+                collect.assert_not_called()
 
     def test_malformed_enrollment_emits_a_refusal_report(self):
         import subprocess

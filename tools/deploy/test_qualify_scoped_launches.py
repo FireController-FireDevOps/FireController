@@ -86,7 +86,8 @@ class ScopeMatrixTests(unittest.TestCase):
             work = Path(scratch).resolve()
             lease = work / "original.lock"
             lease.touch(mode=0o600)
-            refusal = fixture.artifact_retention.Refuse("scoped failure output remains unresolved")
+            message = "scoped failure output remains unresolved"
+            refusal = fixture.ScopedFailureOutputUnresolved(message)
             with fixture.operation.open_lease(lease, readonly=True) as consumer:
                 with patch.object(fixture.supervised_failure, "qualify_failure") as native_observer:
                     custody = fixture.SupervisedPressureCustody(work, lease, consumer)
@@ -97,6 +98,9 @@ class ScopeMatrixTests(unittest.TestCase):
                     self.assertIs(custody.qualify_failure(work, lease, consumer, original, 45), proof)
                     native_observer.assert_called_once_with(work, lease, consumer, original, 45)
                     with patch.object(fixture.supervised_failure, "revalidate_qualified_failure") as revalidate:
+                        with self.assertRaisesRegex(RuntimeError, "custody not qualified"):
+                            custody.verify(fixture.artifact_retention.Refuse(message))
+                        revalidate.assert_not_called()
                         with fixture.operation.open_lease(lease, readonly=True) as rival:
                             fixture.fcntl.flock(rival, fixture.fcntl.LOCK_EX | fixture.fcntl.LOCK_NB)
                             with self.assertRaises(BlockingIOError):
@@ -128,6 +132,8 @@ class ScopeMatrixTests(unittest.TestCase):
             root = Path(scratch).resolve()
             work = root / "unit-wal-ok"
             work.mkdir()
+            marker = work / "retained.txt"
+            marker.write_bytes(b"fixture workspace marker")
             device = root.stat().st_dev
             valid = SimpleNamespace(target=root, device=(os.major(device), os.minor(device)),
                                     filesystem="ext4")
@@ -139,6 +145,8 @@ class ScopeMatrixTests(unittest.TestCase):
                     fixture.reclaim_case(root, work, supervised=True)
                 elevate.assert_not_called()
                 recursive.assert_not_called()
+            self.assertTrue(work.is_dir())
+            self.assertEqual(marker.read_bytes(), b"fixture workspace marker")
 
     def test_only_empty_known_systemd_scaffolding_uses_elevation(self):
         with TemporaryDirectory() as scratch:

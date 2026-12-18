@@ -190,8 +190,7 @@ def settle_success(work, intent, args, held):
     _, source_info = operation.checked_file(source, digest, limit, args.get('source_owner_uid'))
     if [source_info.st_dev, source_info.st_ino] != intent['source_identity']:
         raise Refuse('successful disposition source identity changed')
-    if any(Path(str(source) + suffix).exists() for suffix in ('-wal', '-shm', '-journal')):
-        raise Refuse('source sidecar')
+    failed_equivalent.require_no_source_sidecars(source, 'source sidecar')
     terminal = failed_equivalent.read_record(work / 'terminal.json')
     if (terminal.get('output_sha256') != digest or terminal.get('lease_identity') != identities[-1]
             or success_records(work) != intent['records']):
@@ -361,8 +360,7 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         current()
         _, source_info = operation.checked_file(source, started['source_sha256'], max_database_bytes, source_owner_uid)
         operation.checked_file(runner, started['runner_sha256'], 128*1024**2)
-        if any(Path(str(source)+suffix).exists() for suffix in ('-wal', '-shm', '-journal')):
-            raise Refuse('report source has SQLite sidecar')
+        failed_equivalent.require_no_source_sidecars(source, 'report source has SQLite sidecar')
         if {entry.name for entry in data.iterdir()} != {'firecontroller.sqlite'}:
             raise Refuse('unexpected report database inventory')
         out_sha, out_info = operation.checked_digest(data / 'firecontroller.sqlite', max_database_bytes, durable=True)
@@ -401,7 +399,9 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         else:
             operation.new_json(terminal_path, terminal)
         current()
-        if prepare_equivalent_disposition:
+        verify_prepared_disposition = os.path.lexists(work / SUCCESS_INTENT)
+        disposition_prepared = verify_prepared_disposition or prepare_equivalent_disposition
+        if disposition_prepared:
             _prepare_success_disposition(
                 work, source, data / 'firecontroller.sqlite', out_sha, terminal,
                 {'operation': operation_name, 'lease': lease, 'supervised': supervised,
@@ -409,10 +409,11 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
                  'runner': runner, 'runner_sha256': started['runner_sha256']},
                 held, report_pending=True, require_current=current,
                 output_identity=operation.file_identity(out_info),
-                source_identity=operation.file_identity(source_info))
+                source_identity=operation.file_identity(source_info),
+                require_existing=verify_prepared_disposition)
         current()
         finish_report_handoff(pending, pending_info)
-        retention = ('equivalent_disposition_prepared' if prepare_equivalent_disposition
+        retention = ('equivalent_disposition_prepared' if disposition_prepared
                      else 'explicit_disposition_required')
         return dict(state='passed', operation=operation_name, enrolled=False, retention=retention)
 
@@ -471,8 +472,7 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
             raise Refuse("failure inputs are not independent of workspace")
         _, source_info = operation.checked_file(source, started["source_sha256"], max_database_bytes, source_owner_uid)
         operation.checked_file(runner, started["runner_sha256"], 128 * 1024**2)
-        if any(Path(str(source)+suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
-            raise Refuse("failure source has SQLite sidecar")
+        failed_equivalent.require_no_source_sidecars(source, "failure source has SQLite sidecar")
         data = work / "data"
         with inspect_candidate(root, protected_root=policy["protected_root"],
                                max_bytes=policy["aggregate_bytes"]) as mount:
@@ -537,7 +537,8 @@ def recover_successful_disposition(*, root, budget_lease, source_lease, lease, o
 
 
 def _prepare_success_disposition(work, source, output, output_sha, terminal, args, held, *,
-                                report_pending=False, require_current=None, output_identity=None, source_identity=None):
+                                report_pending=False, require_current=None, output_identity=None, source_identity=None,
+                                require_existing=False):
     if report_pending and require_current is None:
         raise Refuse('original scoped report proof required for disposition preparation')
     # This invocation created the exact duplicate; retain the original and all proofs.
@@ -550,7 +551,9 @@ def _prepare_success_disposition(work, source, output, output_sha, terminal, arg
         raise Refuse('rehearsal consumer lease does not match completion')
     supervised = args.get('supervised') is True
     path = work / SUCCESS_INTENT
-    present = report_pending and (path.exists() or path.is_symlink())
+    present = report_pending and os.path.lexists(path)
+    if require_existing and not present:
+        raise Refuse('original prepared disposition is missing')
     success_inventory(work, supervised=supervised, removed=False,
                       intent_present=present, report_pending=report_pending)
     _, source_info = operation.checked_file(source, output_sha, args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))

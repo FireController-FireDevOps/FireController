@@ -89,8 +89,8 @@ def references_root(text, root):
                               and not (isinstance(shell, ast.Constant) and shell.value is False)
                               or any(kw.arg is None for kw in node.keywords)
                               or len(node.args) >= 9)
-                if shell_text and isinstance(arg, ast.JoinedStr):
-                    raise ValueError('successor shell command must not be dynamically formatted')
+                if shell_text and isinstance(arg, (ast.JoinedStr, ast.BinOp)):
+                    raise ValueError('successor shell command must not be dynamically formatted or computed')
                 if isinstance(arg, ast.Constant) and shell_text and isinstance(arg.value, str):
                     command_literals.add(arg)
                 # Shell scripts supplied to an absolute executable in argv.
@@ -101,8 +101,8 @@ def references_root(text, root):
                     for flag, script in zip(arg.elts, arg.elts[1:]):
                         if (isinstance(flag, ast.Constant) and isinstance(flag.value, str)
                                 and _SHELL_SWITCH.fullmatch(flag.value)):
-                            if isinstance(script, ast.JoinedStr):
-                                raise ValueError('successor shell command must not be dynamically formatted')
+                            if isinstance(script, (ast.JoinedStr, ast.BinOp)):
+                                raise ValueError('successor shell command must not be dynamically formatted or computed')
                             if isinstance(script, ast.Constant) and isinstance(script.value, str):
                                 command_literals.add(script)
     shell_tokens = {node: shell_operands(node.value) for node in command_literals}
