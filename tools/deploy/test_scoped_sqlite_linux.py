@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from scoped_sqlite_linux import ScopeRefused, observe_capacity_stop
+from scoped_sqlite_linux import LinuxFixtureTraceOS, ScopeRefused, observe_capacity_stop
 
 
 class FakeOS:
@@ -24,6 +24,27 @@ class FakeOS:
 
 
 class LinuxFixtureObserverTest(unittest.TestCase):
+    def test_wait_stop_observes_cancel_while_polling(self):
+        ops = LinuxFixtureTraceOS(42)
+        with (patch("scoped_sqlite_linux.os.waitpid", return_value=(0, 0)) as waitpid,
+              patch("scoped_sqlite_linux.time.sleep"),
+              patch("scoped_sqlite_linux.time.monotonic", return_value=1)):
+            check = unittest.mock.Mock(side_effect=[None, ScopeRefused("cancelled")])
+            with self.assertRaisesRegex(ScopeRefused, "cancelled"):
+                ops.wait_stop(2, check_cancelled=check)
+        self.assertEqual(waitpid.call_count, 1)
+        self.assertIsNone(ops.stopped)
+
+    def test_wait_stop_keeps_consumed_stop_for_cleanup_on_cancel(self):
+        ops = LinuxFixtureTraceOS(42)
+        status = ((signal.SIGTRAP | 0x80) << 8) | 0x7f
+        with (patch("scoped_sqlite_linux.os.waitpid", return_value=(42, status)),
+              patch("scoped_sqlite_linux.time.monotonic", return_value=1)):
+            check = unittest.mock.Mock(side_effect=[None, ScopeRefused("cancelled")])
+            with self.assertRaisesRegex(ScopeRefused, "cancelled"):
+                ops.wait_stop(2, check_cancelled=check)
+        self.assertEqual(ops.stopped, (signal.SIGTRAP | 0x80, 0))
+
     def test_only_exact_paired_kernel_write_is_emitted(self):
         fds = []
         def pin(fd):
