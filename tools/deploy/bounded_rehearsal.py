@@ -13,7 +13,7 @@ import time
 import rehearsal_operation as operation
 import failed_equivalent
 import supervised_equivalent
-from artifact_retention import Refuse, open_lease
+from artifact_retention import Refuse, open_lease, require_entrypoint_report
 
 
 MAX_RECEIPTS = 1024
@@ -681,6 +681,7 @@ def main():
                    help='with --settle-scoped-report, authorize later disposal of a verified byte-equivalent copy')
     p.add_argument('--storage-policy-file')
     options = vars(p.parse_args())
+    require_entrypoint_report()
     policy_file = options.pop('storage_policy_file')
     launch_keys = [name.replace('-', '_') for name in launch_inputs]
     settle_report = options.pop('settle_scoped_report')

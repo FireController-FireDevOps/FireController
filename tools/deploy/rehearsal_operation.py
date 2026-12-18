@@ -21,10 +21,11 @@ import tempfile
 import threading
 import time
 
-from artifact_retention import Refuse, lease_environment, open_lease, validate_lease
+from artifact_retention import Refuse, lease_environment, open_lease, require_entrypoint_report, validate_lease
 
 
 MAX_REPORT = 1024 * 1024
+DEFAULT_MAX_DATABASE_BYTES = 1024**3
 
 
 class KnownForegroundFailure(Refuse):
@@ -106,6 +107,15 @@ def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=Fa
 
 def checked_digest(path, limit, owner_uid=None, *, durable=False):
     digest, info, _ = verified_file(path, limit, owner_uid, durable=durable)
+    return digest, info
+
+
+def durable_failure_digest(path, limit):
+    """Make the exact failed database and its directory entry durable before evidence."""
+    digest, info = checked_digest(path, limit, durable=True)
+    sync_directory(path.parent)
+    if file_identity(path.lstat()) != file_identity(info):
+        raise Refuse("failed rehearsal database changed during sync")
     return digest, info
 
 
@@ -295,7 +305,7 @@ def _finish_scoped_report_owned(storage, pending, pending_stat, require_current,
 
 
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
-            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None, _before_scoped_disposition=None):
+            operation, *, timeout=180, max_database_bytes=DEFAULT_MAX_DATABASE_BYTES, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None, _before_scoped_disposition=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
         raise Refuse("explicit supervised observation mode required")
     if type(discard_passed_output) is not bool:
@@ -337,6 +347,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         open_lease(lease_path, readonly=scope) if _consumer is None else nullcontext(_consumer)
     ) as lock:
         validate_lease(lock)
+        if scope and not supervised:
+            scoped_launcher.check_foreground_lease_fd(lock.fileno())
         if scope and fcntl.fcntl(lock.fileno(), fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY:
             raise Refuse("scoped rehearsal requires read-only consumer lease")
         require_current_lease(lease_path, os.fstat(lock.fileno()), "consumer")
@@ -494,7 +506,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 require_current_lease(lease, lock_stat, "foreground")
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
-                output_sha, output_stat = checked_digest(copied, max_database_bytes)
+                output_sha, output_stat = durable_failure_digest(copied, max_database_bytes)
                 work_stat = work.lstat()
                 evidence = dict(identity, state="failed_foreground_reaped",
                     exit_code=code, finished_at=time.time(),
@@ -518,7 +530,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     work, Path(lease), lock, observed_supervisor, code)
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
-                output_sha, output_stat = checked_digest(copied, max_database_bytes)
+                output_sha, output_stat = durable_failure_digest(copied, max_database_bytes)
                 supervised_evidence = dict(identity,
                     state="qualified_supervised_failure_evidence_only", exit_code=code,
                     supervisor=supervisor_proof, output_sha256=output_sha,
@@ -661,6 +673,7 @@ def main():
                         help="discard only the new successful temporary database; preserve proofs and inputs")
     parser.add_argument("--storage-policy-file", required=True)
     args = vars(parser.parse_args())
+    require_entrypoint_report()
     from rehearsal_storage_contract import read_installer_policy
     args["storage_policy"] = read_installer_policy(args.pop("storage_policy_file"))
     print(json.dumps(execute(**args), sort_keys=True))

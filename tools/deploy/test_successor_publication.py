@@ -89,7 +89,7 @@ class SuccessorPublicationTests(unittest.TestCase):
               patch.object(sys, 'path', list(sys.path)), redirect_stdout(StringIO())):
             exec(compile((self.target / 'rehearse.py').read_bytes(), 'rehearse.py', 'exec'), {})
         expected = self.policy | {key: value for key, value in self.config.items() if key != 'mode'}
-        invoke.assert_called_once_with(**expected, supervised=True)
+        invoke.assert_called_once_with(**expected, supervised=True, max_database_bytes=1024**3)
 
     def test_second_fsync_failure_rolls_back_and_retry_succeeds(self):
         untouched = self.target / 'untouched'

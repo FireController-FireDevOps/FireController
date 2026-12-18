@@ -16,7 +16,7 @@ Before either mode, provision the existing owner-private regular `image-artifact
 
 ## Cost and recovery
 
-OCI verification reads complete content and is an admission-time check, not a polling or UI operation. Content reads use bounded subprocess timeouts and inherited lease descriptors with process-group cleanup. The size check occurs after capture; it is not a hard bound on stdout allocation. Preparation and admission still require appropriately bounded operator supervision and a qualified release slot.
+OCI verification reads complete content and is an admission-time check, not a polling or UI operation. Content reads use bounded subprocess timeouts and inherited lease descriptors with process-group cleanup. The reader checks each chunk against its per-read stdout limit before buffering and rejects oversized stderr (64 KiB). OCI metadata is limited to 4 MiB and terminal overlays to 64 MiB; retained layers are checked against exact descriptor sizes (at most 512 MiB each) and hashed without retaining the layer contents. These per-read limits do not bound the total time across image verification. Preparation and admission still require appropriately bounded operator supervision and a qualified release slot.
 
 Process-exit tests cover preparation-start, uncertain producer return, completed preparation and admission-start. They establish that a new process can use only completed preparation and cannot replay started work. They do not simulate host power loss or establish new automatic repair authority. Preserve interrupted operation evidence and reconcile explicitly rather than deleting markers.
 

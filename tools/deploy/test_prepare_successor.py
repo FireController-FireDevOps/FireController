@@ -18,6 +18,28 @@ class SuccessorPathTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported successor exec options'):
             prepare_successor.shell_operands("exec -a placeholder echo marker")
 
+    def test_renderer_refuses_incompatible_storage_before_preparing_package(self):
+        base = Path('/fixture').resolve()
+        policy = {name: str(base / name) for name in prepare_rehearsal.FIELDS}
+        policy.update(source_lease_uid=None, source_owner_uid=None)
+        config = dict(mode='bounded', operation='fixture', revision='b' * 40,
+                      source=str(base / 'source'), runner=str(base / 'runner'),
+                      source_sha256='a' * 64, runner_sha256='a' * 64)
+        limit = prepare_rehearsal.DEFAULT_MAX_DATABASE_BYTES
+        storage = dict(launcher=str(base / 'launcher'), protected_root=str(base / 'protected'))
+        with patch.object(prepare_rehearsal, 'validate_custody_paths'), \
+                patch.object(prepare_rehearsal, 'validate_supervised_paths'), \
+                patch.object(prepare_rehearsal, 'validate_policy', return_value=storage), \
+                patch.object(prepare_rehearsal, 'verify_failed_helpers') as verify:
+            storage['aggregate_bytes'] = limit + prepare_rehearsal.MAX_REPORT
+            with self.assertRaisesRegex(prepare_rehearsal.Refuse, 'cannot fit'):
+                prepare_rehearsal.render(config, policy, base)
+            verify.assert_not_called()
+            storage['aggregate_bytes'] = 2 * limit
+            rendered = prepare_rehearsal.render(config, policy, base)
+            self.assertIn(f'"max_database_bytes": {limit}', rendered)
+            verify.assert_called_once()
+
     def test_rehearsal_helper_manifest_is_bounded_and_not_reopened(self):
         package = Path('fixture-package')
         manifest = {'sha256': {}}

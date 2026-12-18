@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 import rehearsal_operation as operation
 from artifact_retention import Refuse, bounded_regular_file, open_lease
+from rehearsal_storage import StorageRefusal, parse_mounts
 
 
 def identity(path):
@@ -30,6 +31,15 @@ START_FIELDS={'version','kind','source_path','source_sha256','runner_path','runn
 FAIL_FIELDS=START_FIELDS|{'state','exit_code','finished_at','work_identity','output_identity','output_sha256'}
 
 
+def _finite_timestamp(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def validate_proof(proof, started):
     if (not isinstance(proof,dict) or set(proof)!=FAIL_FIELDS
             or not isinstance(started,dict) or set(started)!=START_FIELDS
@@ -38,7 +48,7 @@ def validate_proof(proof, started):
             or proof['kind']!='replayable-rehearsal-not-enrolled'
             or proof['state']!='failed_foreground_reaped'
             or type(proof['exit_code']) is not int or proof['exit_code']==0
-            or type(proof['finished_at']) not in (int,float) or not math.isfinite(proof['finished_at'])):
+            or not _finite_timestamp(proof['finished_at'])):
         raise Refuse('invalid complete failure identity')
     for name in ('source_sha256','runner_sha256','output_sha256'):
         if not isinstance(proof[name],str) or not re.fullmatch('[0-9a-f]{64}',proof[name]):raise Refuse('invalid failure digest')
@@ -60,6 +70,21 @@ def require_failure_artifacts(work, allowed, message):
 
 
 require_no_source_sidecars = operation.require_no_source_sidecars
+
+
+def require_unmounted_disposition_workspace(work):
+    directories = (work, work / 'data')
+    for directory in directories:
+        if directory.resolve() != directory or directory.is_mount():
+            raise Refuse('disposition workspace or data is mounted or noncanonical')
+    # is_mount() cannot identify a bind mount that leaves device/inode unchanged.
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+            mounts = parse_mounts(table)
+    except (OSError, StorageRefusal) as exc:
+        raise Refuse("cannot establish disposition mount inventory") from exc
+    if not mounts or any(mount.target in directories for mount in mounts):
+        raise Refuse("disposition workspace or data is mounted or unqualified")
 
 
 def require_bounded_report(work):
@@ -125,6 +150,7 @@ def dispose(args, failure, held_locks, *, _consumer=None):
     with lease_context as consumer:
         fcntl.flock(consumer,fcntl.LOCK_EX|fcntl.LOCK_NB)
         def validate():
+            require_unmounted_disposition_workspace(work)
             for path,fd in held_locks+[(args['lease'],consumer)]:
                 s=os.fstat(fd.fileno())
                 if identity(path)!=[s.st_dev,s.st_ino]:raise Refuse('custody lease replaced')
@@ -155,11 +181,13 @@ def dispose(args, failure, held_locks, *, _consumer=None):
         fd=os.open(output.parent,os.O_RDONLY|os.O_DIRECTORY)
         try:os.fsync(fd)
         finally:os.close(fd)
+        require_unmounted_disposition_workspace(work)
         operation.new_json(work/'failed-equivalent-disposal.json',dict(intent,state='failed_equivalent_output_removed'))
         return info.st_size
 
 
 def verify_disposed(work):
+    require_unmounted_disposition_workspace(work)
     receipt=read_record(work/'failed-equivalent-disposal.json')
     intent=read_record(work/'failed-disposal-intent.json')
     proof=read_record(work/'failure.json')

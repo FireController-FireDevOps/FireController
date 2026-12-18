@@ -42,6 +42,12 @@ def require_entrypoint_stdio():
     require_report_stream()
 
 
+def require_entrypoint_report():
+    """Check that a CLI can report a result before dispatching its work."""
+    require_descriptor(1, readable=False, purpose="writable stdout required for operation report")
+    require_report_stream()
+
+
 def require_report_stream():
     """Validate the text stream independently of standard descriptor 1."""
     # Validate the stream that actually carries the JSON report as well as FD 1.

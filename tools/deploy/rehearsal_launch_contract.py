@@ -3,11 +3,17 @@ from pathlib import Path
 import re
 
 
+def check_foreground_lease_fd(lease_fd):
+    # Match the packaged write-scope launcher's integer descriptor contract.
+    if type(lease_fd) is not int or not 3 <= lease_fd <= 1048575:
+        raise ValueError("foreground lease descriptor outside launcher range")
+
+
 def foreground(work, *, lease_fd):
     work = Path(work)
-    if (not work.is_absolute() or work.resolve() != work
-            or type(lease_fd) is not int or lease_fd < 3):
+    if not work.is_absolute() or work.resolve() != work:
         raise ValueError("canonical work and read-only leased descriptor required")
+    check_foreground_lease_fd(lease_fd)
     return [str(work / "write-scope"), str(work), str(lease_fd),
             str(work / "migration-runner"), "--data-dir", str(work / "data"),
             "--report", str(work / "output" / "rehearsal.json")]

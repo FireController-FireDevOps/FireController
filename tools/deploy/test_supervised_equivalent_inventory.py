@@ -17,14 +17,31 @@ class SupervisedInventoryTest(unittest.TestCase):
             data = work / "data"
             data.mkdir()
             with patch.object(Path, "is_mount", return_value=False), \
-                    patch.object(subject, "open", create=True):
-                with patch.object(subject, "parse_mounts", return_value=[SimpleNamespace(target=Path("/"))]):
+                    patch.object(subject.common, "open", create=True):
+                with patch.object(subject.common, "parse_mounts", return_value=[SimpleNamespace(target=Path("/"))]):
                     subject.require_unmounted_recovery_workspace(work)
                 for mount_points in ([work], [data], []):
                     with self.subTest(mount_points=mount_points), patch.object(
-                            subject, "parse_mounts", return_value=[SimpleNamespace(target=p) for p in mount_points]):
+                            subject.common, "parse_mounts", return_value=[SimpleNamespace(target=p) for p in mount_points]):
                         with self.assertRaisesRegex(Refuse, "mounted or unqualified"):
                             subject.require_unmounted_recovery_workspace(work)
+
+    def test_disposition_entry_points_refuse_before_inventory_or_receipt_read(self):
+        work = Path("/inert/operation")
+        with patch.object(subject.common, "require_unmounted_disposition_workspace",
+                          side_effect=Refuse("fixture mounted")) as guard, \
+                patch.object(subject.common, "read_record") as records:
+            with self.assertRaisesRegex(Refuse, "fixture mounted"):
+                subject.common.verify_disposed(work)
+            guard.assert_called_once_with(work)
+            records.assert_not_called()
+        with patch.object(subject, "require_unmounted_recovery_workspace",
+                          side_effect=Refuse("fixture mounted")) as guard, \
+                patch.object(Path, "is_dir") as inspect:
+            with self.assertRaisesRegex(Refuse, "fixture mounted"):
+                subject.inventory(work, removed=True)
+            guard.assert_called_once_with(work)
+            inspect.assert_not_called()
 
     def test_scaffold_checks_identity_mount_and_content(self):
         with TemporaryDirectory() as directory:

@@ -67,6 +67,7 @@ def verify_root_scaffold(work, path, info):
 
 
 def inventory(work, *, removed, database_removed=False):
+    require_unmounted_recovery_workspace(work)
     if not (work/'data').is_dir() or (work/'data').is_symlink():raise Refuse('missing sandbox data directory')
     allowed=RECORDS|EMPTY_DIRS|{'data','artifact.lease','rehearsal.json',INTENT,RECEIPT}
     if not removed:allowed.add('migration-runner')
@@ -144,19 +145,7 @@ def prepared_intent(work, intent, proof, held):
         raise Refuse('supervised workspace identity changed')
 
 
-def require_unmounted_recovery_workspace(work):
-    directories = (work, work / 'data')
-    for directory in directories:
-        if directory.resolve() != directory or directory.is_mount():
-            raise Refuse('supervised recovery workspace or data is mounted or noncanonical')
-    # is_mount() cannot identify a bind mount that leaves device/inode unchanged.
-    try:
-        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
-            mounts = parse_mounts(table)
-    except (OSError, StorageRefusal) as exc:
-        raise Refuse("cannot establish supervised recovery mount inventory") from exc
-    if not mounts or any(mount.target in directories for mount in mounts):
-        raise Refuse("supervised recovery workspace or data is mounted or unqualified")
+require_unmounted_recovery_workspace = common.require_unmounted_disposition_workspace
 
 
 def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
@@ -270,6 +259,7 @@ def dispose(args, failure, held_locks, *, _consumer=None):
         operation.checked_file(output,args['source_sha256'],args.get('max_database_bytes',1024**3))
         output.unlink();sync(work/'data')
         custody()
+        require_unmounted_recovery_workspace(work)
         if common.identity(runner_copy)!=intent['runner_identity']:raise Refuse('runner identity changed')
         operation.checked_file(runner_copy,args['runner_sha256'],128*1024**2)
         runner_copy.unlink();sync(work)

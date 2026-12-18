@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from artifact_retention import MAX_MANIFEST_BYTES, Refuse, bounded_regular_file
 from bounded_rehearsal import validate_custody_paths
-from rehearsal_operation import validate_supervised_paths
+from rehearsal_operation import DEFAULT_MAX_DATABASE_BYTES, MAX_REPORT, validate_supervised_paths
 from rehearsal_storage_contract import validate_policy
 
 FIELDS = {'root', 'budget_lease', 'source_lease', 'source_lease_uid', 'source_owner_uid', 'lease'}
@@ -86,6 +86,11 @@ def render(config, policy, package, *, checked_manifest=None):
                            source_lease=args['source_lease'], lease=args['lease'])
     validate_supervised_paths(Path(args['root']) / args['operation'], Path(args['lease']))
     storage = validate_policy(args.get("storage_policy"), args["runner_sha256"])
+    # This is a necessary, not sufficient, bound: runtime still verifies actual
+    # free space, executable sizes, filesystem overhead and protected reserve.
+    if storage["aggregate_bytes"] <= DEFAULT_MAX_DATABASE_BYTES + MAX_REPORT:
+        raise Refuse("storage policy cannot fit the generated database cap and report")
+    args["max_database_bytes"] = DEFAULT_MAX_DATABASE_BYTES
     for name in ("launcher", "protected_root"):
         canonical_path(storage[name], f"storage_policy.{name}")
     root = Path(args['root'])

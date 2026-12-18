@@ -26,27 +26,27 @@ CONTENT_CHUNK = 64 * 1024
 
 def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=None):
     """Read content under one deadline; stream descriptor checks without retaining bytes."""
-    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             start_new_session=True, pass_fds=tuple(fds))
-    deadline = time.monotonic() + timeout
-    size = 0
-    out = bytearray()
-    err = bytearray()
-    digest = hashlib.sha256() if expected_digest is not None else None
-
-    def remaining():
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise subprocess.TimeoutExpired(args, timeout)
-        return left
-
     def stop_group():
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 
+    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True, pass_fds=tuple(fds))
     try:
+        deadline = time.monotonic() + timeout
+        size = 0
+        out = bytearray()
+        err = bytearray()
+        digest = hashlib.sha256() if expected_digest is not None else None
+
+        def remaining():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(args, timeout)
+            return left
+
         with selectors.DefaultSelector() as streams:
             streams.register(child.stdout, selectors.EVENT_READ, True)
             streams.register(child.stderr, selectors.EVENT_READ, False)
