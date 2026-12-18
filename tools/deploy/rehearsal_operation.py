@@ -582,6 +582,13 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             wrapper.unlink()
             report_sha, semantic_sha = scoped_storage.resume_report_handoff(
                 work, revision, **pins, require_current=require_report_custody)
+            if _before_scoped_disposition is not None and output_sha == source_sha256:
+                canonical_report_stat = report.lstat()
+                if ((canonical_report_stat.st_dev, canonical_report_stat.st_ino) != tuple(pins["report_identity"])
+                        or canonical_report_stat.st_nlink != 1
+                        or checked_report(report, revision) != (report_sha, semantic_sha)
+                        or file_identity(report.lstat()) != file_identity(canonical_report_stat)):
+                    raise Refuse("scoped canonical report changed before disposition")
         else:
             report_sha, semantic_sha = checked_report(report, revision)
         terminal = dict(identity, state="passed", finished_at=finished_at,
@@ -602,7 +609,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                             or data.is_mount() or file_identity(data.lstat()) != file_identity(scoped_data_stat)
                             or file_identity((work / "terminal.json").lstat()) != file_identity(terminal_stat)
                             or file_identity(copied.lstat()) != file_identity(output_stat)
-                            or [report.lstat().st_dev, report.lstat().st_ino] != list(pins["report_identity"])):
+                            or file_identity(report.lstat()) != file_identity(canonical_report_stat)):
                         raise Refuse("scoped original disposition custody changed")
                 _before_scoped_disposition(work, source, copied, output_sha, terminal,
                                           source_stat, output_stat, require_equivalent_custody)

@@ -623,6 +623,7 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
                 report_pending=True, require_current=require_original_custody,
                 output_identity=operation.file_identity(output_stat),
                 source_identity=operation.file_identity(source_stat))
+            require_original_custody()
         try:
             result = operation.execute(**args, _consumer=consumer,
                                        _bounded_report_custody=original_custody,

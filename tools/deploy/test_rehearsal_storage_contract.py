@@ -317,6 +317,17 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(events, ["verify"])
         self.assertTrue(pending.exists())
 
+        events.clear()
+        def prepare_then_lose_custody():
+            events.append("prepared")
+            self._refuse_original_disposition()
+
+        with self.assertRaisesRegex(Refuse, "original disposition refused"):
+            op._finish_scoped_report_owned(Storage, pending, pending.stat(), require_current,
+                                           equivalent=True, prepare_disposition=prepare_then_lose_custody)
+        self.assertEqual(events, ["verify", "prepared"])
+        self.assertTrue(pending.exists())
+
     @staticmethod
     def _refuse_original_disposition():
         raise Refuse("original disposition refused")
