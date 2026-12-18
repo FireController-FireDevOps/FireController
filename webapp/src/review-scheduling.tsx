@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -90,6 +92,10 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
   );
 }
 
+// The PR a row's dialogs belong to, named in each dialog's header the way the
+// row heading names it.
+const DialogPull = createContext<string | undefined>(undefined);
+
 // Scrollbar locking is shared: only one dialog is normally open, but a quick
 // switch between two must not unlock the page under the second.
 let pageLocks = 0;
@@ -129,6 +135,7 @@ function SchedulingDetails({
   const ref = useRef<HTMLDetailsElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const locked = useRef(false);
+  const pull = useContext(DialogPull);
   useEffect(() => {
     const details = ref.current;
     const editor = editorRef.current;
@@ -193,8 +200,9 @@ function SchedulingDetails({
         ref={editorRef}
         popover="manual"
         role="dialog"
-        aria-label={accessibleLabel ?? label}
+        aria-label={pull ? `${accessibleLabel ?? label}: ${pull}` : (accessibleLabel ?? label)}
       >
+        {pull && <header className="review-dialog-pull">{pull}</header>}
         {children}
       </div>
     </details>
@@ -985,12 +993,15 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
  */
 export function ReviewPullScheduleBlock({
   number,
+  title,
   channels,
   progress,
   runCounts,
   merge,
 }: {
   number: number;
+  /** The PR title, named with its number in each dialog's header. */
+  title?: string;
   merge?: PullMergeControl;
   channels: RoundChannel[];
   progress?: ReviewRoundProgress[];
@@ -1011,33 +1022,35 @@ export function ReviewPullScheduleBlock({
       </section>
     );
   return (
-    <section className="review-pull-schedule" aria-label={`Scheduling for PR #${number}`}>
-      <h4 className="review-pull-schedule-title">Scheduling</h4>
-      <div className="review-pull-schedule-box">
-        {/* Subheadings keep each pair together now that the buttons stand apart; a lone pair needs none. */}
-        {channels.length > 0 && <p className="review-pull-schedule-group">Queue</p>}
-        <div className={merge ? 'review-split review-queue-controls' : 'review-split'}>
-          <ReviewPullPriorityControl number={number} />
-          <ReviewPullSchedulingControl number={number} />
-          {merge && <ReviewPullMergeControl {...merge} />}
-        </div>
-        {channels.length > 0 && <p className="review-pull-schedule-group">Review rounds</p>}
-        {channels.length > 0 && (
-          <div className={channels.length === 2 ? 'review-split review-rounds-split' : 'review-split'}>
-            {channels.length === 2 && <CloseReviewRounds number={number} progress={progress} />}
-            {channels.map((channel) => (
-              <ReviewRoundsControl
-                key={channel}
-                number={number}
-                channel={channel}
-                progress={progress?.find((item) => item.channel === channel)}
-                runs={runCounts?.[channel]}
-              />
-            ))}
+    <DialogPull.Provider value={title ? `#${number} ${title}` : `#${number}`}>
+      <section className="review-pull-schedule" aria-label={`Scheduling for PR #${number}`}>
+        <h4 className="review-pull-schedule-title">Scheduling</h4>
+        <div className="review-pull-schedule-box">
+          {/* Subheadings keep each pair together now that the buttons stand apart; a lone pair needs none. */}
+          {channels.length > 0 && <p className="review-pull-schedule-group">Queue</p>}
+          <div className={merge ? 'review-split review-queue-controls' : 'review-split'}>
+            <ReviewPullPriorityControl number={number} />
+            <ReviewPullSchedulingControl number={number} />
+            {merge && <ReviewPullMergeControl {...merge} />}
           </div>
-        )}
-      </div>
-    </section>
+          {channels.length > 0 && <p className="review-pull-schedule-group">Review rounds</p>}
+          {channels.length > 0 && (
+            <div className={channels.length === 2 ? 'review-split review-rounds-split' : 'review-split'}>
+              {channels.length === 2 && <CloseReviewRounds number={number} progress={progress} />}
+              {channels.map((channel) => (
+                <ReviewRoundsControl
+                  key={channel}
+                  number={number}
+                  channel={channel}
+                  progress={progress?.find((item) => item.channel === channel)}
+                  runs={runCounts?.[channel]}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </DialogPull.Provider>
   );
 }
 

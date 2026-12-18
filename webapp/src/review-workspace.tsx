@@ -1012,6 +1012,7 @@ export function ReviewQueueRow({
   const schedule = scheduling && pull.state === 'open' && (
     <ReviewPullScheduleBlock
       number={pull.number}
+      title={pull.title}
       channels={scheduleChannels}
       progress={roundsProgress}
       runCounts={pull.run_counts}

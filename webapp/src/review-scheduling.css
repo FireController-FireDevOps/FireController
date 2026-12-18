@@ -60,11 +60,20 @@
   padding: 18px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-radius: 10px;
+  border-radius: 0;
   box-shadow: 0 12px 40px #0003;
 }
 .review-scheduling-editor[popover]::backdrop {
   background: #1a1c2338;
+}
+/* Names the PR, as its row heading does, above the editor's own wording. */
+.review-dialog-pull {
+  margin: -2px 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
+  font-weight: 700;
+  font-size: 0.95rem;
+  line-height: 1.3;
 }
 html.review-dialog-open {
   overflow: hidden;
