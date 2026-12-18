@@ -103,9 +103,12 @@ class ScopedFailurePublicationTest(unittest.TestCase):
                       patch.object(storage, "_resume_failed_scaffold"),
                       patch.object(op, "new_json") as publish,
                       patch.object(op, "file_identity", return_value=(1, 2)),
-                      patch.object(Path, "lstat", side_effect=error if stage == "lstat" else None, return_value=stat),
+                      patch.object(Path, "lstat", side_effect=[stat, error] if stage == "lstat" else None,
+                                   return_value=stat),
                       patch.object(Path, "unlink", side_effect=error if stage == "unlink" else None),
-                      patch.object(op, "sync_directory", side_effect=error if stage == "sync" else None)):
+                      patch.object(op, "sync_directory", side_effect=[None, error] if stage == "sync" else None)):
+                    # The first lookup/sync protects the already checked intent;
+                    # inject at retirement, after completion publication.
                     self.assert_reaped_cause(error)
                     publish.assert_called_once_with(Path("/unit-operation/failure.json"), self.evidence)
 
@@ -130,5 +133,11 @@ class ScopedFailurePublicationTest(unittest.TestCase):
             publish.assert_not_called()
             read.assert_not_called()
             remove.assert_not_called()
-        with patch.object(storage, "SCOPED_FAILURE_RECORD_MAX_BYTES", size):
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(storage, "SCOPED_FAILURE_RECORD_MAX_BYTES", size)):
+            path = Path(directory) / "intent.json"
             storage._require_scoped_failure_record_size(pending)
+            op.new_json(path, pending)
+            _, _, raw = op.verified_file(path, size, retain_bytes=True)
+            self.assertEqual(len(raw), size)
+            self.assertEqual(json.loads(raw), pending)

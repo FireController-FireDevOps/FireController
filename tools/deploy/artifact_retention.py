@@ -50,16 +50,19 @@ def require_entrypoint_report():
 
 
 def check_report_pipe(fd):
-    """Notice an existing pipe error, not a guarantee of future delivery."""
-    if not hasattr(select, "poll") or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+    """Notice an existing pipe or socket error without probing future delivery."""
+    if not hasattr(select, "poll"):
+        return
+    mode = os.fstat(fd).st_mode
+    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
         return
     poller = select.poll()
     # Errors are delivered regardless of the registered event mask. A full,
-    # connected pipe is not an error; never wait or write a probe byte.
+    # connected stream is not an error; never wait or write a probe byte.
     poller.register(fd, 0)
     if any(event & (select.POLLERR | select.POLLHUP | select.POLLNVAL)
            for _, event in poller.poll(0)):
-        raise OSError("operation report pipe is unavailable")
+        raise OSError("operation report stream is unavailable")
 
 
 def require_report_stream():
@@ -536,13 +539,13 @@ def validated_entries(manifest):
     recovery_paths = {e.get("recovery_path") for e in entries}
     if set(paths) & recovery_paths:
         raise Refuse("recovery copies overlap deletion candidates")
-    enrolled = set(paths) | recovery_paths
-    for path in enrolled:
-        ancestor = path
-        while "/" in ancestor:
-            ancestor = ancestor.rsplit("/", 1)[0]
-            if ancestor in enrolled:
-                raise Refuse("an enrolled file path is an ancestor of another")
+    # A slash-terminated ancestor is a lexical prefix of every descendant.
+    # Its descendants sort immediately after it, even if sibling names share
+    # its stem. Check adjacency instead of repeatedly copying path prefixes.
+    enrolled = sorted(path + "/" for path in set(paths) | recovery_paths)
+    for i in range(1, len(enrolled)):
+        if enrolled[i].startswith(enrolled[i - 1]):
+            raise Refuse("an enrolled file path is an ancestor of another")
     return entries
 
 

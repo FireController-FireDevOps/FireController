@@ -315,7 +315,11 @@ def wait_scoped_cgroup_empty(process, groupfd, events, identity, invocation, dea
     poller = select.poll()
     poller.register(events, select.POLLPRI | select.POLLERR | select.POLLHUP)
     while time.monotonic() < deadline:
-        populated = pinned_populated(events)
+        try:
+            populated = pinned_populated(events)
+        except (OSError, RuntimeError, ValueError):
+            # A lost or unreadable pinned observation is never proof of emptiness.
+            return None
         if populated == 0:
             pinned = os.fstat(groupfd)
             return invocation, identity, [pinned.st_dev, pinned.st_ino], populated
