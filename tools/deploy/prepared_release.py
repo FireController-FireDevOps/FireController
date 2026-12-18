@@ -26,6 +26,10 @@ def validate_custody(fd, path):
 def custody(path):
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
     try:
+        if fd < 3:
+            original = fd
+            fd = fcntl.fcntl(original, fcntl.F_DUPFD_CLOEXEC, 3)
+            os.close(original)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         a, b = os.fstat(fd), os.stat(path, follow_symlinks=False)
         if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):

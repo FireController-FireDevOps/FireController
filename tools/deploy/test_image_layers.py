@@ -32,7 +32,7 @@ class ReplacementTests(unittest.TestCase):
         for i in range(count):
             desc, diff, packed = layer(data=str(i).encode())
             mf['layers'].append(desc); cfg['rootfs']['diff_ids'].append(diff)
-            cfg['history'].append({'created_by': PREFIX + str(i)})
+            cfg['history'].append({'created_by': PREFIX + format(i, '040x')})
             blobs[desc['digest']] = packed
         return mf, cfg, blobs
 
@@ -48,7 +48,11 @@ class ReplacementTests(unittest.TestCase):
 
     def test_unknown_or_empty_history_never_removed(self):
         for history in ({'created_by': 'other'}, {'created_by': PREFIX + 'x', 'empty_layer': True}):
-            mf, cfg, blobs = self.fixture(); cfg['history'][-1] = history
+            mf, cfg, blobs = self.fixture()
+            if history.get('empty_layer'):
+                cfg['history'].append(history)
+            else:
+                cfg['history'][-1] = history
             self.assertEqual(replacement_base(mf, cfg, blobs.__getitem__)[2], 0)
 
     def test_nonstring_history_is_an_unknown_boundary(self):
@@ -89,7 +93,7 @@ class ReplacementTests(unittest.TestCase):
     def test_producer_history_round_trip_and_legacy_terminal_chain(self):
         mf, cfg, blobs = self.fixture(3)
         cfg['history'][-1] = overlay_history('a' * 40)
-        cfg['history'][-2] = {'created_by': LEGACY_PREFIX + '7a788e57'}
+        cfg['history'][-2] = {'created_by': LEGACY_PREFIX + 'a' * 40}
         original = copy.deepcopy((mf, cfg, blobs))
         result, config, removed = replacement_base(mf, cfg, blobs.__getitem__)
         self.assertEqual(removed, 3)
@@ -101,7 +105,7 @@ class ReplacementTests(unittest.TestCase):
 
     def test_legacy_marker_never_replaces_unknown_boundary_or_mixed_layer(self):
         mf, cfg, blobs = self.fixture(3)
-        cfg['history'][-1] = {'created_by': LEGACY_PREFIX + '7a788e57'}
+        cfg['history'][-1] = {'created_by': LEGACY_PREFIX + 'a' * 40}
         cfg['history'][-2] = {'created_by': 'unknown producer'}
         result, config, removed = replacement_base(mf, cfg, blobs.__getitem__)
         self.assertEqual(removed, 1)
@@ -159,4 +163,13 @@ class ReplacementTests(unittest.TestCase):
         result, config, removed = replacement_base(mf, cfg, blobs.__getitem__)
         self.assertEqual((result, config, removed), (mf, cfg, 0))
 
-if __name__ == '__main__': unittest.main()
+    def test_unqualified_marker_and_misaligned_history_do_not_read_overlay(self):
+        mf, cfg, _ = self.fixture(1)
+        def unexpected(_):
+            self.fail('unqualified overlay content read')
+
+        cfg['history'][-1]['created_by'] = PREFIX + 'invalid'
+        self.assertEqual(replacement_base(mf, cfg, unexpected)[2], 0)
+        cfg['history'] = [overlay_history('a' * 40), {'empty_layer': True}]
+        with self.assertRaisesRegex(ValueError, 'history/layer'):
+            replacement_base(mf, cfg, unexpected)

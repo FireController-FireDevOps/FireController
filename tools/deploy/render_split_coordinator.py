@@ -31,7 +31,9 @@ def render(original, fresh_root, expected_sha256, old_root):
     if len(guards) != 1 or guards[0] is not statements[-1] or guards[0].orelse:
         raise ValueError('coordinator template must have a single trailing main entry')
     guard = guards[0]
-    prefix = '\n'.join(text.split('\n', guard.lineno - 1)[:guard.lineno - 1]) + '\n'
+    # Split only Python's physical line endings, retaining their exact bytes.
+    lines = re.findall(r'[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z', text)
+    prefix = ''.join(lines[:guard.lineno - 1])
     statements = statements[:-1]
     executable = [
         node for node in statements
@@ -41,8 +43,9 @@ def render(original, fresh_root, expected_sha256, old_root):
     ]
     binding = re.compile(
         r"""^R[ \t]*=[ \t]*Path\([ \t]*(?P<quote>['"])(?P<root>"""
-        + root_pattern + r""")(?P=quote)[ \t]*\)[ \t]*\r?$""", re.MULTILINE)
-    bindings = list(binding.finditer(prefix))
+        + root_pattern + r""")(?P=quote)[ \t]*\)[ \t]*(?:\r\n|\r|\n)?\Z""")
+    bindings = [(i, match) for i, line in enumerate(lines[:guard.lineno - 1])
+                if (match := binding.match(line))]
     root_targets = [
         node for stmt in statements for node in ast.walk(stmt)
         if (isinstance(node, ast.Name) and node.id == 'R'
@@ -57,15 +60,19 @@ def render(original, fresh_root, expected_sha256, old_root):
     ]
     if (len(bindings) != 1 or len(executable) != 1 or len(root_targets) != 1 or
             root_targets[0] not in executable[0].targets or
-            prefix.count('\n', 0, bindings[0].start()) + 1 != executable[0].lineno or
-            bindings[0]['root'] != old_root or prefix.count(old_root) != 1):
+            bindings[0][0] + 1 != executable[0].lineno or
+            bindings[0][1]['root'] != old_root or prefix.count(old_root) != 1):
         raise ValueError('coordinator template must bind the exact original operation root')
-    start, end = bindings[0].span('root')
+    line_number, match = bindings[0]
+    offset = sum(map(len, lines[:line_number]))
+    start, end = (offset + position for position in match.span('root'))
     # Preserve the exact reviewed call timeout/reaping, preimage and natural
     # window functions. Only operation root binding and reviewed entry change.
     prefix = prefix[:start] + fresh_root + prefix[end:]
-    loader = '''R, SOURCE, sys = (namespace[key] for key in ('R', 'SOURCE', 'sys'))
-import hashlib, json, types
+    loader = '''import hashlib, json, sys, types
+if len(sys.argv)!=2 or sys.argv[1] not in ('--prepare-reviewed-image','--admit-reviewed-operation'):
+ raise SystemExit('explicit split operation mode required')
+R, SOURCE = (namespace[key] for key in ('R', 'SOURCE'))
 review=json.loads((R/'execution-review.json').read_text())
 manifest_bytes=(R/'execution-hashes.json').read_bytes()
 hashes=json.loads(manifest_bytes)
@@ -108,8 +115,6 @@ for name,filename in module_paths.items():
 sys.modules['coordinator_split_adapter'].run(namespace,sys.argv[1],manifest_bytes)
 '''
     return prefix + '''if __name__=='__main__':
- if len(sys.argv)!=2 or sys.argv[1] not in ('--prepare-reviewed-image','--admit-reviewed-operation'):
-  raise SystemExit('explicit split operation mode required')
  # Loader state belongs to its own namespace, not the coordinator callbacks.
  exec(''' + repr(loader) + ", {'namespace': globals()})\n"
 

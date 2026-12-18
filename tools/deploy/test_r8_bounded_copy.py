@@ -27,15 +27,20 @@ class SourceCopyTest(unittest.TestCase):
             expected = runner.stat()
 
             class GrowingOutput(io.BytesIO):
+                grew = False
+
                 def write(self, chunk):
-                    with runner.open('ab') as original:
-                        original.write(b'x' * 8192)
+                    if not self.grew:
+                        self.grew = True
+                        with runner.open('ab') as original:
+                            original.write(b'x' * 8192)
                     return super().write(chunk)
 
             output = GrowingOutput()
             with self.assertRaisesRegex(operation.Refuse, 'verified input changed during copy'):
                 operation.copy_verified_input(runner, expected, output, 16384)
             self.assertEqual(output.getvalue(), b'good')
+            self.assertEqual(runner.stat().st_size, 4 + 8192)
 
     def test_exact_source_is_copied(self):
         with tempfile.TemporaryDirectory() as directory:
