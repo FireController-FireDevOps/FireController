@@ -38,10 +38,17 @@ def replacement_base(manifest, config, get_blob):
             or sum(not entry.get('empty_layer', False) for entry in history) != len(layers)):
         raise ValueError('history/layer identity mismatch')
     removed = 0
-    while layers and history:
-        entry = history[-1]
+    # OCI history rows marked empty_layer do not have a corresponding
+    # filesystem layer. Preserve those rows and stop at the first unverified
+    # filesystem layer, even when later metadata rows are present.
+    index = len(history) - 1
+    while layers and index >= 0:
+        entry = history[index]
+        if entry.get('empty_layer'):
+            index -= 1
+            continue
         created_by = entry.get('created_by')
-        if (entry.get('empty_layer') or not isinstance(created_by, str)
+        if (not isinstance(created_by, str)
                 or not any(re.fullmatch(re.escape(prefix) + r'[0-9a-f]{40}', created_by)
                            for prefix in (PREFIX, LEGACY_PREFIX))):
             break
@@ -73,6 +80,7 @@ def replacement_base(manifest, config, get_blob):
                 raise ValueError('invalid daemon overlay tar termination')
         layers.pop()
         diffs.pop()
-        history.pop()
+        del history[index]
+        index -= 1
         removed += 1
     return manifest, config, removed
