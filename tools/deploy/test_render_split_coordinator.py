@@ -22,7 +22,7 @@ class RenderTest(unittest.TestCase):
         load = result.index("exec(compile(verified_sources[filename]")
         self.assertLess(result.index("review=json.loads"), load)
         self.assertLess(result.index("execution manifest is incomplete"), load)
-        self.assertLess(result.index("hashlib.sha256(content).hexdigest()"), load)
+        self.assertLess(result.index("checked.hexdigest()!=digest"), load)
         self.assertNotIn("sys.path.insert(", result)
         main = result.split("if __name__=='__main__':", 1)[1]
         code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
