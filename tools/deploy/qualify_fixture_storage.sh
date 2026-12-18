@@ -56,6 +56,14 @@ lost_found="$mount_path/lost+found"
 [[ -d "$lost_found" && ! -L "$lost_found" ]]
 [[ "$(stat -c %u:%d "$lost_found")" == "0:$(stat -c %d "$mount_path")" ]]
 sudo rmdir -- "$lost_found"
+mkdir -m 700 "$parent/protected"
+if [[ ${QUALIFY_SCOPED_OBSERVED_SUCCESS_WITNESS:-0} == 1 ]]; then
+    timeout --foreground --signal=TERM --kill-after=5s 45s \
+        python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+        "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-observed-supervised-success
+    printf 'Original observed-v2 success handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
+    exit 0
+fi
 for kind in wal temp; do
     for check in under_limit sqlite_full; do
         operation="$mount_path/$kind-$check"
@@ -75,7 +83,6 @@ for kind in wal temp; do
 done
 printf 'BACKEND ONLY: exact revision %s, WAL/temp ENOSPC and outside control passed\n' "$EXPECTED_SHA"
 
-mkdir -m 700 "$parent/protected"
 python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
     "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner"
 printf 'Packaged launch and cleanup matrix passed at %s; oversized probe is not SQLite write proof\n' "$EXPECTED_SHA"

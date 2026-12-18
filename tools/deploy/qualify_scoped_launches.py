@@ -31,7 +31,8 @@ def digest(path):
 
 
 CASE_NAME = re.compile(
-    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|unit-scoped-failure-recovery|unit-scoped-success-witness"
+    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|unit-scoped-failure-recovery"
+    r"|unit-scoped-(?:observed-)?success-witness"
 )
 
 
@@ -346,22 +347,23 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
 def main():
     if not __debug__:
         raise SystemExit("fixture qualification requires Python assertions enabled")
-    recover_supervised = len(sys.argv) == 6 and sys.argv[5] == "--settle-supervised-failure"
-    witness_supervised = len(sys.argv) == 6 and sys.argv[5] == "--witness-supervised-success"
-    root, outside, wrapper, runner = map(Path, sys.argv[1:5])
-    if len(sys.argv) != (6 if recover_supervised or witness_supervised else 5):
+    if len(sys.argv) not in (5, 6):
         raise SystemExit("unexpected fixture qualification arguments")
+    root, outside, wrapper, runner = map(Path, sys.argv[1:5])
+    mode = sys.argv[5] if len(sys.argv) == 6 else None
     if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
             or os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() == 0):
         raise SystemExit("refusing non-disposable or privileged fixture")
-    if witness_supervised:
+    if mode in ("--witness-supervised-success", "--witness-observed-supervised-success"):
         from qualify_supervised_report_witness import qualify
-        qualify(root, outside, wrapper, runner)
-    elif recover_supervised:
+        qualify(root, outside, wrapper, runner, observed=mode == "--witness-observed-supervised-success")
+    elif mode == "--settle-supervised-failure":
         qualify_supervised_failure_recovery(root, outside, wrapper, runner)
-    else:
+    elif mode is None:
         run_matrix(root, outside, wrapper, runner)
+    else:
+        raise SystemExit("unexpected fixture qualification arguments")
 
 
 def run_matrix(root, outside, wrapper, runner):
