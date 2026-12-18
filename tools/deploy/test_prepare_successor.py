@@ -17,6 +17,8 @@ class SuccessorPathTests(unittest.TestCase):
 
         self.assertFalse(prepare_successor.references_root(source(argv), '/fixture/old'))
         self.assertTrue(prepare_successor.references_root(source(argv + ['/fixture/old/data']), '/fixture/old'))
+        terminated = ['bash', '-c', '--', 'sh -c "cat /fixture/old/data"']
+        self.assertTrue(prepare_successor.references_root(source(terminated), '/fixture/old'))
 
     def test_root_binding_distinguishes_literal_siblings_from_original_paths(self):
         original, fresh = "/fixture/op1", "/fixture/new"

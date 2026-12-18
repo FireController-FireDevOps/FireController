@@ -57,9 +57,11 @@ def shell_command_index(argv, index):
             if index + 1 < len(argv) and argv[index + 1] is not None and _SHELL_NAMED_OPTION.fullmatch(argv[index + 1]):
                 index += 1
         elif _SHELL_SWITCH.fullmatch(flag):
-            if index + 1 == len(argv):
+            # Bash consumes a `--` terminator before selecting the -c operand.
+            operand = index + 2 if index + 1 < len(argv) and argv[index + 1] == '--' else index + 1
+            if operand >= len(argv):
                 raise ValueError('successor shell command operand missing')
-            return index + 1
+            return operand
         index += 1
     return None
 

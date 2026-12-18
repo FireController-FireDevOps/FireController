@@ -94,7 +94,8 @@ func main() {
 		w.Close()
 		panic("runner could open evidence outside writable dirs")
 	}
-	if !errors.Is(e, syscall.EACCES) && !errors.Is(e, syscall.EPERM) {
+	// EROFS is a write denial too: a read-only mount refuses the open.
+	if !errors.Is(e, syscall.EACCES) && !errors.Is(e, syscall.EPERM) && !errors.Is(e, syscall.EROFS) {
 		panic(e)
 	}
 	database := filepath.Join(*data, "firecontroller.sqlite")
@@ -114,6 +115,7 @@ func main() {
 		panic("runner could open protected storage outside its rehearsal volume")
 	}
 	if !errors.Is(outsideErr, syscall.EACCES) && !errors.Is(outsideErr, syscall.EPERM) &&
+		!errors.Is(outsideErr, syscall.EROFS) &&
 		!(*lease != "" && errors.Is(outsideErr, syscall.ENOENT)) {
 		panic(outsideErr)
 	}
