@@ -979,7 +979,13 @@ class DeployQueue(unittest.TestCase):
             subprocess.run(git + ["commit", "-qm", "candidate", "--allow-empty"], check=True)
             source = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
 
+            def check_ci(selected):
+                self.assertEqual(selected, source)
+                worktrees = subprocess.check_output(git + ["worktree", "list", "--porcelain"], text=True)
+                self.assertEqual(sum(line.startswith("worktree ") for line in worktrees.splitlines()), 1)
+
             def phase(command, pinned_env, name):
+                require_ci.assert_called_once_with(source)
                 self.assertEqual(pinned_env[deploy.PINNED_ENV], source)
                 status = subprocess.check_output([sys.executable, str(lock_script), "status"], text=True)
                 self.assertEqual(status.startswith("held: "), name == "build")
@@ -996,13 +1002,16 @@ class DeployQueue(unittest.TestCase):
                     patch.object(deploy, "develop_after_wait", return_value=source), \
                     patch.object(deploy, "may_skip_rollout", return_value=True), \
                     patch.object(deploy, "read_live_source", side_effect=[source, None]), \
+                    patch.object(deploy, "require_develop_ci", side_effect=check_ci) as require_ci, \
                     patch.object(deploy, "run_phase", side_effect=phase) as run_phase, \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(deploy.run_pinned(a, OLD, [], queued), 0)
                 run_phase.assert_not_called()
+                require_ci.assert_not_called()
                 queued.assert_called_once()
                 queued.reset_mock()
                 self.assertEqual(deploy.run_pinned(a, OLD, [], queued), 0)
+            require_ci.assert_called_once_with(source)
             self.assertEqual(phases, ["build", "host"])
 
 
