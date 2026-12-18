@@ -103,7 +103,10 @@ function DeferredList({ number }: { number?: number }) {
       paging.reset();
     },
   });
-  const error = refresh.error ?? query.error;
+  const terminal = [refresh.error, query.error].find(
+    (candidate) => candidate instanceof ApiError && terminalBrowserSession(candidate),
+  );
+  const error = terminal ?? refresh.error ?? query.error;
   useEffect(() => {
     if (error) fail(error);
   }, [error, fail]);
@@ -132,7 +135,7 @@ function DeferredList({ number }: { number?: number }) {
       Retry
     </button>
   );
-  if (error instanceof ApiError && terminalBrowserSession(error)) return notice;
+  if (terminal) return notice;
   if (query.error && paging.number === 1 && !page) return <>{notice}{retry}</>;
   if (paging.number === 1 && (!page || page.total === 0)) return <>{notice}{reload}</>;
   return (

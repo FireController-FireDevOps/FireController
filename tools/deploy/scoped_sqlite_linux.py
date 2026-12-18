@@ -74,9 +74,9 @@ class LinuxFixtureTraceOS:
         self._ptrace(_PTRACE_DETACH, data=deliver)
         self.stopped = None
 
-    def require_interrupt_stop(self, deadline, check_identity=lambda: None):
+    def require_interrupt_stop(self, deadline, check_identity=lambda: None, *, check_cancelled=None):
         while True:
-            stop = self.wait_stop(deadline)
+            stop = self.wait_stop(deadline, check_cancelled=check_cancelled)
             if stop == _INTERRUPT_STOP:
                 return
             if stop != (signal.SIGURG, 0):

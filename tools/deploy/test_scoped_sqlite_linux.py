@@ -25,7 +25,8 @@ class FakeOS:
 
 class LinuxFixtureObserverTest(unittest.TestCase):
     def test_wait_stop_observes_cancel_while_polling(self):
-        ops = LinuxFixtureTraceOS(42)
+        ops = LinuxFixtureTraceOS.__new__(LinuxFixtureTraceOS)
+        ops.tid, ops.stopped = 42, None
         with (patch("scoped_sqlite_linux.os.waitpid", return_value=(0, 0)) as waitpid,
               patch("scoped_sqlite_linux.time.sleep"),
               patch("scoped_sqlite_linux.time.monotonic", return_value=1)):
@@ -36,7 +37,8 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         self.assertIsNone(ops.stopped)
 
     def test_wait_stop_keeps_consumed_stop_for_cleanup_on_cancel(self):
-        ops = LinuxFixtureTraceOS(42)
+        ops = LinuxFixtureTraceOS.__new__(LinuxFixtureTraceOS)
+        ops.tid, ops.stopped = 42, None
         status = ((signal.SIGTRAP | 0x80) << 8) | 0x7f
         with (patch("scoped_sqlite_linux.os.waitpid", return_value=(42, status)),
               patch("scoped_sqlite_linux.time.monotonic", return_value=1)):
@@ -44,6 +46,24 @@ class LinuxFixtureObserverTest(unittest.TestCase):
             with self.assertRaisesRegex(ScopeRefused, "cancelled"):
                 ops.wait_stop(2, check_cancelled=check)
         self.assertEqual(ops.stopped, (signal.SIGTRAP | 0x80, 0))
+
+    def test_initial_interrupt_stop_propagates_cancel_before_and_after_wait(self):
+        for reported_stop in (False, True):
+            with self.subTest(reported_stop=reported_stop):
+                ops = LinuxFixtureTraceOS.__new__(LinuxFixtureTraceOS)
+                ops.tid, ops.stopped = 42, None
+                status = (128 << 16) | (signal.SIGTRAP << 8) | 0x7f
+                result = (42, status) if reported_stop else (0, 0)
+                with (patch("scoped_sqlite_linux.os.waitpid", return_value=result) as waitpid,
+                      patch("scoped_sqlite_linux.time.sleep"),
+                      patch("scoped_sqlite_linux.time.monotonic", return_value=1),
+                      patch.object(ops, "_ptrace") as ptrace):
+                    check = unittest.mock.Mock(side_effect=[None, ScopeRefused("cancelled")])
+                    with self.assertRaisesRegex(ScopeRefused, "cancelled"):
+                        ops.require_interrupt_stop(2, check_cancelled=check)
+                    waitpid.assert_called_once()
+                    ptrace.assert_not_called()
+                    self.assertEqual(ops.stopped, (signal.SIGTRAP, 128) if reported_stop else None)
 
     def test_only_exact_paired_kernel_write_is_emitted(self):
         fds = []
@@ -120,7 +140,7 @@ class LinuxFixtureObserverTest(unittest.TestCase):
             def _ptrace(self, code, addr=0, data=0):
                 self.calls.append((code, addr, data))
 
-            def wait_stop(self, deadline):
+            def wait_stop(self, deadline, *, check_cancelled=None):
                 self.calls.append(("wait", deadline))
                 self.stopped = self.upcoming
                 return self.stopped
@@ -151,7 +171,7 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         preempted = FakeTrace(None)
         stops = iter(((signal.SIGURG, 0), (signal.SIGTRAP, 128)))
 
-        def next_stop(limit):
+        def next_stop(limit, *, check_cancelled=None):
             preempted.calls.append(("wait", limit))
             preempted.stopped = next(stops)
             return preempted.stopped

@@ -117,12 +117,16 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
         raise ScopeRefused("disposable foreground trace root differs")
     output = work / "output"
     proc = Path("/proc") / str(pid)
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN)
     while True:
         require_uncancelled()
         try:
             ready = _read_ready(output)
             break
         except FileNotFoundError:
+            if poller.poll(0):
+                raise ScopeRefused("disposable fixture exited before trace readiness") from None
             if time.monotonic() >= deadline:
                 raise ScopeRefused("disposable fixture never reached trace readiness") from None
             time.sleep(0.01)
@@ -141,8 +145,6 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
         before = os.fstat(stream.fileno())
         if executable != (before.st_dev, before.st_ino) or runner_sha != hashlib.file_digest(stream, "sha256").digest():
             raise ScopeRefused("disposable fixture executable differs")
-    poller = select.poll()
-    poller.register(pidfd, select.POLLIN)
 
     def matches_lease(path):
         try:
@@ -183,9 +185,10 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
     try:
         check_setup()
         ops.interrupt()
-        ops.require_interrupt_stop(setup_deadline, check_setup)
+        ops.require_interrupt_stop(setup_deadline, check_setup, check_cancelled=require_uncancelled)
         check_setup()
         before_arm()
+        check_setup()
 
         def verify_ready():
             if _read_ready(output) != ready:

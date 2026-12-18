@@ -89,9 +89,16 @@ class ForegroundHookTest(unittest.TestCase):
             close.assert_called_once_with(9)
 
     def test_owned_observer_cancels_during_readiness_without_attaching(self):
+        self.assert_readiness_refusal(exited=False)
+
+    def test_owned_observer_refuses_exited_child_without_waiting_or_attaching(self):
+        self.assert_readiness_refusal(exited=True)
+
+    def assert_readiness_refusal(self, *, exited):
         from unittest.mock import patch
         from scoped_sqlite_foreground import trace_owned_foreground
         from scoped_sqlite_linux import ScopeRefused
+        import select
         import time
 
         with tempfile.TemporaryDirectory() as temp:
@@ -112,15 +119,21 @@ class ForegroundHookTest(unittest.TestCase):
 
             with (patch("scoped_sqlite_observer._read_ready", side_effect=not_ready) as ready,
                   patch("scoped_sqlite_linux.LinuxFixtureTraceOS") as tracer,
-                  patch("scoped_sqlite_foreground.time.sleep")):
-                with self.assertRaisesRegex(ScopeRefused, "trace cancelled"):
+                  patch("select.poll") as poll,
+                  patch("scoped_sqlite_foreground.time.sleep") as sleep):
+                poll.return_value.poll.return_value = [(9, select.POLLIN)] if exited else []
+                expected = "exited before trace readiness" if exited else "trace cancelled"
+                with self.assertRaisesRegex(ScopeRefused, expected):
                     trace_owned_foreground(
                         7, 9, work, time.monotonic() + 5, lambda: ready_attempted,
                         root=root, lease=lease, runner=runner, kind="wal",
                         before_arm=lambda: self.fail("cancelled observer armed"),
                     )
                 ready.assert_called_once_with(work / "output")
+                poll.return_value.register.assert_called_once_with(9, select.POLLIN)
                 tracer.assert_not_called()
+                if exited:
+                    sleep.assert_not_called()
 
     def test_reaper_refusal_retains_observer_cause(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -270,6 +283,7 @@ class ForegroundHookTest(unittest.TestCase):
                 clock = 2
             with (patch.object(Path, "stat", stat), patch.object(Path, "iterdir", iterdir),
                   patch("scoped_sqlite_observer._read_ready", return_value=ready),
+                  patch("scoped_sqlite_observer._publish_ack") as publish_ack,
                   patch("scoped_sqlite_observer.time.monotonic_ns", side_effect=lambda: clock*10**9),
                   patch("scoped_sqlite_proc._birth", side_effect=birth),
                   patch("select.poll") as poll,
@@ -292,6 +306,7 @@ class ForegroundHookTest(unittest.TestCase):
                         7, 9, work, 10 if readiness_expiry else 1, lambda: False,
                         root=root, lease=lease, runner=runner, kind="wal", before_arm=before_arm,
                     )
+                publish_ack.assert_not_called()
                 self.assertFalse((work / "output" / "trace-armed").exists())
                 if expire_at_birth == 2:
                     tracer.assert_not_called()
