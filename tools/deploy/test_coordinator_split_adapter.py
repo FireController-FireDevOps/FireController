@@ -7,16 +7,16 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import unittest
 from unittest.mock import patch
 import coordinator_split_adapter as adapter
 from prepared_image_content import MAX_METADATA
 from test_image_layers import layer as build_layer
+from artifact_test_fixtures import temporary_directory
 
 class AdapterTest(unittest.TestCase):
     def test_existing_call_contract_prepare_defer_admit_and_content_loss(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with temporary_directory() as tmp:
             root=Path(tmp);lease=root/'release.lock';lease.touch(mode=0o600)
             (root/'image-artifact.lock').touch(mode=0o600)
             helpers=root/'release/tools/deploy';helpers.mkdir(parents=True)

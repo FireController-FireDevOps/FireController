@@ -2,17 +2,17 @@ from pathlib import Path
 from types import SimpleNamespace
 import subprocess
 import sys
-import tempfile
 import unittest
 
 from qualify_scoped_launches import CASE_NAME
 from scoped_sqlite_foreground import foreground_trace_hook
+from artifact_test_fixtures import temporary_directory
 
 
 class ForegroundHookTest(unittest.TestCase):
     def test_exact_child_and_reap_even_when_observer_refuses(self):
         for reject in (False, True):
-            with self.subTest(reject=reject), tempfile.TemporaryDirectory() as temp:
+            with self.subTest(reject=reject), temporary_directory() as temp:
                 calls = []
                 def reap(child, timeout, cancelled):
                     calls.append(("reap", child.pid, cancelled()))
@@ -76,7 +76,7 @@ class ForegroundHookTest(unittest.TestCase):
             return 1
 
         harness = SimpleNamespace(wait_foreground=reap)
-        with (tempfile.TemporaryDirectory() as temp,
+        with (temporary_directory() as temp,
               patch("scoped_sqlite_foreground.os.getpgid", return_value=7),
               patch("scoped_sqlite_foreground.os.pidfd_open", return_value=9),
               patch("scoped_sqlite_foreground.os.close") as close,
@@ -94,7 +94,7 @@ class ForegroundHookTest(unittest.TestCase):
         from scoped_sqlite_linux import ScopeRefused
         import time
 
-        with tempfile.TemporaryDirectory() as temp:
+        with temporary_directory() as temp:
             root = Path(temp)
             work = root / "work"
             work.mkdir()
@@ -123,7 +123,7 @@ class ForegroundHookTest(unittest.TestCase):
                 tracer.assert_not_called()
 
     def test_reaper_refusal_retains_observer_cause(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with temporary_directory() as temp:
             cause = ValueError("owned observer refused the original case")
             def reap(child, timeout, cancelled):
                 self.assertTrue(cancelled())
@@ -160,7 +160,7 @@ class ForegroundHookTest(unittest.TestCase):
         operation = SimpleNamespace(wait_foreground=reap)
         process = SimpleNamespace(pid=42)
         with (
-            tempfile.TemporaryDirectory() as temp,
+            temporary_directory() as temp,
             patch("scoped_sqlite_foreground.os.getpgid", return_value=42),
             patch("scoped_sqlite_foreground.os.pidfd_open", return_value=7),
             patch("scoped_sqlite_foreground.os.close") as close,
@@ -182,7 +182,7 @@ class ForegroundHookTest(unittest.TestCase):
              "deadline expired (stops=12, paired writes=3)"),
             (ValueError("private unexpected details"), "ValueError"),
         ):
-            with tempfile.TemporaryDirectory() as temp:
+            with temporary_directory() as temp:
                 seen = []
                 def reap(_child, _timeout, cancelled):
                     self.assertFalse(hasattr(failure, "__notes__"))
@@ -222,7 +222,7 @@ class ForegroundHookTest(unittest.TestCase):
         from scoped_sqlite_foreground import trace_owned_foreground
         from scoped_sqlite_linux import ScopeRefused
 
-        with tempfile.TemporaryDirectory() as temp:
+        with temporary_directory() as temp:
             root = Path(temp)
             work = root / "work"
             work.mkdir()

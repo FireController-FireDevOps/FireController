@@ -4,20 +4,18 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
 import artifact_schedule as schedule
 from artifact_retention import Refuse
+from artifact_test_fixtures import temporary_root
 
 
 class ScheduleTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        self.base = temporary_root(self)
         self.root = self.base / "artifacts"
         self.results = self.base / "results"
         self.root.mkdir(mode=0o700)

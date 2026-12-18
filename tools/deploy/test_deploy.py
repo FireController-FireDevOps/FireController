@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 import deploy
 import deploy_host as h
 import helper_generation as g
+from artifact_test_fixtures import temporary_root
 
 OLD = "b59eb13e2406075995b037ce594a03c9f760f4af"
 NEW = "a15c23296c72ff2cb43dfa500515ca6a90627799"
@@ -1064,9 +1065,7 @@ class DeploySettings(unittest.TestCase):
 
 class LocalClientRefresh(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.home = Path(self.temporary.name)
+        self.home = temporary_root(self)
         self.root = self.home / ".local/lib/firecontroller"
         self.root.mkdir(parents=True)
 
