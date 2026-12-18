@@ -10,6 +10,29 @@ import prepare_successor
 
 
 class SuccessorPathTests(unittest.TestCase):
+    def test_shell_command_parser_stops_at_first_command_operand(self):
+        argv = ['bash', '-o', 'pipefail', '-c', 'printf ok', 'label', '-c', 'if']
+        def source(arguments):
+            return f'subprocess.run({arguments!r})'
+
+        self.assertFalse(prepare_successor.references_root(source(argv), '/fixture/old'))
+        self.assertTrue(prepare_successor.references_root(source(argv + ['/fixture/old/data']), '/fixture/old'))
+
+    def test_root_binding_distinguishes_literal_siblings_from_original_paths(self):
+        original, fresh = "/fixture/op1", "/fixture/new"
+        prefix = f"from pathlib import Path\nR = Path({original!r})\n"
+        sibling = "/fixture/op10/status"
+        bound = prepare_successor.bind_successor_root(prefix + f"p = Path({sibling!r})\n",
+                                                     original, fresh)
+        self.assertIn(f"Path({sibling!r})", bound)
+        self.assertFalse(prepare_successor.references_root(bound, original))
+        self.assertTrue(prepare_successor.references_root(bound, fresh))
+        for path in (original, original + "/status", "path=" + original,
+                     "/fixture/op10/../op1/status"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "another literal"):
+                prepare_successor.bind_successor_root(prefix + f"p = Path({path!r})\n",
+                                                      original, fresh)
+
     def test_bare_exec_keeps_nested_literal_command_position(self):
         direct = prepare_successor.shell_operands("sh -c 'echo marker'")
         through_exec = prepare_successor.shell_operands("exec sh -c 'echo marker'")

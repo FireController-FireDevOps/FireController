@@ -3,8 +3,10 @@
 import argparse
 from collections import Counter
 import fcntl
+import io
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -73,7 +75,6 @@ def configuration(path, now):
             raise Refuse(message)
         c[field] = canonical_path(c[field], message)
     c["apply"] = False
-    c.pop("valid_until")
     return SimpleNamespace(**c)
 
 
@@ -88,7 +89,10 @@ def inspect(config, lock_path):
         raise Refuse("lease must have a canonical absolute path") from exc
     with lease as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = collect_locked(configuration(config, time.time()), lock)
+        custody = configuration(config, time.time())
+        result = collect_locked(custody, lock)
+        if not time.time() < custody.valid_until:
+            raise Refuse("release custody configuration expired during inspection")
     return {
         "mode": result["mode"],
         "dispositions": dict(Counter(row["state"] for row in result["files"])),
@@ -100,11 +104,28 @@ def inspect(config, lock_path):
     }
 
 
+def write_report(report):
+    line = report + "\n"
+    stream = sys.stdout
+    if isinstance(stream, io.StringIO):
+        stream.write(line)
+        return
+    # Avoid pending TextIOWrapper bytes (and an implicit shutdown retry) if
+    # writing the report fails. Use the same descriptor checked in preflight.
+    fd = stream.fileno()
+    remaining = memoryview(line.encode("utf-8"))
+    while remaining:
+        count = os.write(fd, remaining)
+        if count <= 0:
+            raise OSError("operation report write made no progress")
+        remaining = remaining[count:]
+
+
 def report_refusal(diagnostic=None):
     try:
         require_descriptor(1, readable=False, purpose="writable stdout required for operation report")
         require_report_stream()
-        print(REFUSAL_REPORT, flush=True)
+        write_report(REFUSAL_REPORT)
     except (OSError, ValueError):
         if diagnostic is not None and sys.stderr is not None:
             try:
@@ -142,7 +163,7 @@ def main():
         report_refusal()
         raise SystemExit(1)
     try:
-        print(json.dumps(result, sort_keys=True), flush=True)
+        write_report(json.dumps(result, sort_keys=True))
     except (OSError, ValueError):
         raise SystemExit(1) from None
     if result["headroom_alert"]:

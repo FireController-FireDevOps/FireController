@@ -207,9 +207,6 @@ func main() {
 				if marker == nil || !errors.As(insertErr, &sqliteErr) || sqliteErr.Code()&255 != 13 {
 					panic(insertErr)
 				}
-				// SQLite can release space on rollback. Independently witness
-				// the kernel limit on this same volume without trusting SQLite's
-				// error translation or risking any writes outside the volume.
 				if count == 257 {
 					// Only the independent tracer can establish a write errno.
 					sum(map[string]any{"state": "sqlite_full", "mode": mode,
@@ -217,11 +214,14 @@ func main() {
 						"blocked_parent_write": true, "blocked_outside_write": true}, marker)
 					os.Exit(45)
 				}
+				// This oversized-request control shows that the same volume
+				// reports insufficient space, not merely a separate quota limit.
+				// It does not establish the cause of SQLite's preceding error.
 				var fs syscall.Statfs_t
 				require(syscall.Statfs(*data, &fs))
 				hardErr := syscall.Fallocate(int(probe.Fd()), 0, 0, 48*1024*1024)
-				if hardErr != syscall.ENOSPC && hardErr != syscall.EDQUOT {
-					panic(fmt.Sprintf("kernel limit not witnessed: %v", hardErr))
+				if hardErr != syscall.ENOSPC {
+					panic(fmt.Sprintf("volume space limit not witnessed: %v", hardErr))
 				}
 				sum(map[string]any{"state": "sqlite_full", "main_bytes": st.Size(),
 					"wal_peak": peak, "blocked_parent_write": true, "blocked_outside_write": true, "mode": mode,
