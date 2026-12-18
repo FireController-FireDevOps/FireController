@@ -142,6 +142,12 @@ def prepared_intent(work, intent, proof, held):
         raise Refuse('supervised workspace identity changed')
 
 
+def require_unmounted_recovery_workspace(work):
+    for directory in (work, work / 'data'):
+        if directory.resolve() != directory or directory.is_mount():
+            raise Refuse('supervised recovery workspace or data is mounted or noncanonical')
+
+
 def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
                      source_lease_uid=None, source_owner_uid=None, max_database_bytes=1024**3):
     """Continue only the named v2 supervised disposition with a retained staged runner."""
@@ -157,6 +163,7 @@ def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
         info = work.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise Refuse('private supervised recovery workspace required')
+        require_unmounted_recovery_workspace(work)
         proof = common.read_record(work / 'supervised-failure.json')
         observed = validate_record(work, proof)
         intent = common.read_record(work / INTENT)
@@ -173,15 +180,18 @@ def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
         _, original_runner = operation.checked_file(runner, proof['runner_sha256'], 128*1024**2)
         inventory(work, removed=False, database_removed=True)
         runner_copy = work / 'migration-runner'
-        _, staged = operation.checked_file(runner_copy, proof['runner_sha256'], 128*1024**2)
-        staged_id = [staged.st_dev, staged.st_ino]
-        if (staged_id != intent['runner_identity'] or staged.st_size != intent['runner_bytes']
-                or staged.st_nlink != 1 or common.identity(runner_copy) != staged_id
-                or staged_id in ([original_db.st_dev, original_db.st_ino],
-                                 [original_runner.st_dev, original_runner.st_ino])
-                or [original_db.st_dev, original_db.st_ino] == proof['output_identity']
+        def require_staged_runner():
+            _, staged = operation.checked_file(runner_copy, proof['runner_sha256'], 128*1024**2)
+            staged_id = [staged.st_dev, staged.st_ino]
+            if (staged_id != intent['runner_identity'] or staged.st_size != intent['runner_bytes']
+                    or staged.st_nlink != 1 or common.identity(runner_copy) != staged_id
+                    or staged_id in ([original_db.st_dev, original_db.st_ino],
+                                     [original_runner.st_dev, original_runner.st_ino])):
+                raise Refuse('retained supervised runner changed')
+        if ([original_db.st_dev, original_db.st_ino] == proof['output_identity']
                 or original_db.st_size != intent['database_bytes']):
-            raise Refuse('retained supervised duplicate changed')
+            raise Refuse('protected supervised database changed')
+        require_staged_runner()
         if (common.read_record(work / INTENT) != intent
                 or common.read_record(work / 'supervised-failure.json') != proof):
             raise Refuse('retained supervised recovery evidence changed')
@@ -189,6 +199,9 @@ def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
         if supervisor.qualify_failure(work, lease, held[-1][1], observed, proof['exit_code']) != proof['supervisor']:
             raise Refuse('supervised terminal identity changed')
         sync(work / 'data')
+        require_unmounted_recovery_workspace(work)
+        prepared_intent(work, intent, proof, held)
+        require_staged_runner()
         runner_copy.unlink()
         sync(work)
         inventory(work, removed=True)

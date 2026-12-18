@@ -12,10 +12,22 @@ from unittest.mock import patch
 import bounded_rehearsal as bounded
 
 from artifact_retention import Refuse
-from supervised_equivalent import lease_bindings, prepared_intent
+from supervised_equivalent import lease_bindings, prepared_intent, require_unmounted_recovery_workspace
 
 
 class SupervisedContinuationTest(unittest.TestCase):
+    def test_refuses_mounted_workspace_and_data_without_mount_operations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory).resolve() / "operation"
+            data = work / "data"
+            data.mkdir(parents=True)
+            require_unmounted_recovery_workspace(work)
+            for mounted in (work, data):
+                with (self.subTest(mounted=mounted),
+                      patch.object(Path, "is_mount", autospec=True, side_effect=lambda path: path == mounted),
+                      self.assertRaisesRegex(Refuse, "mounted or noncanonical")):
+                    require_unmounted_recovery_workspace(work)
+
     def test_only_forward_intent_with_exact_original_lease_order_and_identity(self):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as files:
             root = Path(directory)
