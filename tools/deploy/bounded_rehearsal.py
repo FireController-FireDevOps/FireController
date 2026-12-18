@@ -43,7 +43,7 @@ def workspace_custody(root):
                 != (before.st_dev, before.st_ino, before.st_uid, before.st_mode)):
             raise Refuse('bounded rehearsal root changed during open')
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -256,17 +256,19 @@ def validate_custody_paths(root, *, budget_lease, source_lease, lease):
 
 
 @contextmanager
-def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease, readonly_consumer=False):
+def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease, readonly_consumer=False,
+                    return_root_fd=False):
     validate_custody_paths(root, budget_lease=budget_lease, source_lease=source_lease, lease=lease)
     budget, source_lock = Path(budget_lease), Path(source_lease)
-    with workspace_custody(root), ExitStack() as locks:
+    with workspace_custody(root) as root_fd, ExitStack() as locks:
         custody = locks.enter_context(open_lease(budget))
         fcntl.flock(custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
         source_custody = locks.enter_context(open_source_lease(source_lock, os.geteuid() if source_lease_uid is None else source_lease_uid))
         fcntl.flock(source_custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
         consumer = locks.enter_context(open_lease(lease, readonly=readonly_consumer))
         fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield [(budget, custody), (source_lock, source_custody), (Path(lease), consumer)]
+        held = [(budget, custody), (source_lock, source_custody), (Path(lease), consumer)]
+        yield (held, root_fd) if return_root_fd else held
 
 
 def report_custody(root, held):

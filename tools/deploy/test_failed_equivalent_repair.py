@@ -24,6 +24,13 @@ class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
     def settle(self):
         return repair.settle_absent(self.args,budget_lease=self.budget,source_lease=self.source_lock)
 
+    def test_supervised_request_refuses_before_opening_any_custody(self):
+        with patch.object(bounded, 'bounded_custody') as custody:
+            with self.assertRaisesRegex(Refuse, 'supervised failure'):
+                repair.settle_absent(dict(self.args, supervised=True),
+                                     budget_lease=self.budget, source_lease=self.source_lock)
+        custody.assert_not_called()
+
     def test_crash_after_unlink_settles_without_deleting_anything(self):
         self.run_crash('unlinked')
         work=self.root/'first'
