@@ -766,11 +766,25 @@ type daemonProcess struct {
 
 func startDaemon(t *testing.T, ctx context.Context, binary, data string, env []string, extra ...string) *daemonProcess {
 	t.Helper()
+	return startDaemonWithPhase(t, ctx, binary, data, env, "", extra...)
+}
+
+func startDaemonWithPhase(t *testing.T, ctx context.Context, binary, data string, env []string, phase string, extra ...string) *daemonProcess {
+	t.Helper()
+	started := time.Now()
+	logFailurePhase := func() {
+		if phase != "" {
+			t.Cleanup(func() {
+				t.Logf("packaged startup phase=%s last_boot_stage=%s", phase, readSanitizedBootStage(data, started))
+			})
+		}
+	}
 	args := append([]string{"--data-dir", data, "--listen", "127.0.0.1:0"}, extra...)
 	d := &daemonProcess{command: exec.CommandContext(ctx, binary, args...), output: &listeningOutput{record: make(chan listeningRecord, 1)}, stderr: &boundedOutput{}, done: make(chan struct{})}
 	d.command.Env, d.command.Stdout, d.command.Stderr = env, d.output, d.stderr
 	d.command.WaitDelay = time.Second
 	if err := d.command.Start(); err != nil {
+		logFailurePhase()
 		t.Fatal("packaged daemon could not start")
 	}
 	go func() { d.err = d.command.Wait(); close(d.done) }()
@@ -779,14 +793,17 @@ func startDaemon(t *testing.T, ctx context.Context, binary, data string, env []s
 	case record := <-d.output.record:
 		host, _, err := net.SplitHostPort(record.Address)
 		if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() || record.Event != "listening" || record.InstanceID == "" {
+			logFailurePhase()
 			t.Fatal("packaged daemon listening record was invalid")
 		}
 		d.instance, d.address = record.InstanceID, record.Address
 	case <-d.done:
 		// Report bounded fingerprints, never captured diagnostics or private values.
 		diagnostic := d.stderr.bytes()
+		logFailurePhase()
 		t.Fatalf("packaged daemon exited before readiness (exit=%d stderr_bytes=%d stderr_sha256=%x)", d.command.ProcessState.ExitCode(), len(diagnostic), sha256.Sum256(diagnostic))
 	case <-time.After(stepTimeout):
+		logFailurePhase()
 		t.Fatal("packaged daemon readiness exceeded five seconds")
 	}
 	return d

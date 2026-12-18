@@ -37,7 +37,7 @@ func TestPackagedPublicBrowserSmoke(t *testing.T) {
 	defer browserDeny.Close()
 	env := []string{"HOME=" + private, "USERPROFILE=" + private, "TMPDIR=" + private, "PATH=", "HTTP_PROXY=" + deny.URL, "HTTPS_PROXY=" + deny.URL, "NO_PROXY=127.0.0.1,localhost"}
 	data := filepath.Join(private, "data")
-	bootstrap := startDaemon(t, ctx, binary, data, env)
+	bootstrap := startDaemonWithPhase(t, ctx, binary, data, env, "public-bootstrap")
 	health(t, ctx, bootstrap.address)
 	adminFile := filepath.Join(data, "bootstrap-admin.token")
 	admin, err := os.ReadFile(adminFile)
@@ -46,7 +46,7 @@ func TestPackagedPublicBrowserSmoke(t *testing.T) {
 	}
 	bootstrap.stop(t)
 	project, worker, otherWorker, _ := seedAccess(t, ctx, data, bootstrap.instance, strings.TrimSpace(string(admin)), private)
-	daemon := startDaemon(t, ctx, binary, data, env)
+	daemon := startDaemonWithPhase(t, ctx, binary, data, env, "public-restart")
 	if daemon.instance != bootstrap.instance {
 		t.Fatal("public browser fixture identity changed")
 	}
