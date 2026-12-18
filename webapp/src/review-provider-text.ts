@@ -318,6 +318,13 @@ function technicalHeading(value: string): boolean {
   );
 }
 
+// A section label is a heading or a bare provider label. A plain line that
+// ends like a sentence ("Learn more.") is prose and keeps what follows it.
+function technicalLabel(value: string): boolean {
+  if (!technicalHeading(value)) return false;
+  return /^ {0,3}#{1,6}(?:[ \t]|$)/u.test(value) || !/[.!?][*_`]*[ \t]*$/u.test(value);
+}
+
 interface ProviderTag {
   name: string;
   start: number;
@@ -604,7 +611,7 @@ function cleanedLines(text: string, title: string, compact: boolean, restore: (v
         if (container !== technical.container || level === undefined || level > technical.level) continue;
         technical = undefined;
       }
-      if (!codeIndent.test(scan.body) && technicalHeading(scan.body)) {
+      if (!codeIndent.test(scan.body) && technicalLabel(scan.body)) {
         technical = { container, level: level ?? 7 };
         continue;
       }

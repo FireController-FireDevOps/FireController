@@ -38,12 +38,13 @@ const session = {
       reads.list++;
       if (scenario === 'continuation') {
         cursors.push(cursor ?? null);
+        if (!cursor && window.firstPageGate) await window.firstPageGate;
         if (cursor && !failedContinuation) {
           failedContinuation = true;
           throw new ApiError('store_unavailable', 'fixture continuation fails once', 503);
         }
         return {
-          items: [{ ...item(), id: cursor ? 'route-second' : 'route-first', title: cursor ? 'Second route' : 'First route' }],
+          items: [{ ...item(), id: cursor ? 'route-second' : 'route-first', title: cursor ? 'Second route' : (window.firstPageTitle ?? 'First route') }],
           counts: { open: 2, fixed: 0, rejected: 0, resolved: 0 },
           cursor: cursor ? undefined : 'second-page',
           has_more: !cursor,
@@ -211,11 +212,19 @@ test('refresh on a later page rereads earlier pages instead of reusing the old s
     await panel.getByRole('button', { name: 'Next routed findings' }).click();
     await panel.getByRole('button', { name: 'Retry routed findings' }).click();
     await panel.getByRole('button', { name: 'Second route' }).waitFor();
+    await page.evaluate(() => {
+      window.firstPageTitle = 'Refreshed first route';
+      window.firstPageGate = new Promise((resolve) => { window.releaseFirstPage = resolve; });
+    });
     await panel.getByRole('button', { name: 'Refresh routed findings', exact: true }).click();
     await page.waitForFunction(() => window.fixtureCursors.length === 4);
     await panel.getByRole('button', { name: 'Previous routed findings' }).click();
-    await panel.getByRole('button', { name: 'First route' }).waitFor();
     await page.waitForFunction(() => window.fixtureCursors.length === 5);
+    // The old page-1 snapshot must not show while its fresh read is held.
+    await panel.getByText('Checking routed findings…').waitFor();
+    assert.equal(await panel.getByRole('button', { name: 'First route', exact: true }).count(), 0);
+    await page.evaluate(() => window.releaseFirstPage());
+    await panel.getByRole('button', { name: 'Refreshed first route' }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCursors),
       [null, 'second-page', 'second-page', 'second-page', null]);
   });
