@@ -18,12 +18,13 @@ interface Outline {
   code: { start: number; end: number; startLine: number; endLine: number; block: boolean }[];
   html: { start: number; end: number; root: boolean }[];
   containers: Container[];
+  liveMarkers: Set<number>;
   // A heading or paragraph that starts on a line: its first source offset and level.
   blocks: Map<number, { start: number; level: number | undefined }>;
 }
 
 function outline(text: string, htmlBlocks = false): Outline {
-  const result: Outline = { code: [], html: [], containers: [], blocks: new Map() };
+  const result: Outline = { code: [], html: [], containers: [], liveMarkers: new Set(), blocks: new Map() };
   const visit = (node: Nodes, root: boolean) => {
     const position = node.position;
     if (!position || position.start.offset === undefined || position.end.offset === undefined) return;
@@ -43,6 +44,9 @@ function outline(text: string, htmlBlocks = false): Outline {
         return;
       case 'heading':
       case 'paragraph':
+        if (node.type === 'heading' && range.endLine > range.startLine) {
+          result.liveMarkers.add(range.endLine);
+        }
         if (!result.blocks.has(range.startLine)) {
           result.blocks.set(range.startLine, {
             start: range.start,
@@ -52,6 +56,9 @@ function outline(text: string, htmlBlocks = false): Outline {
         break;
       case 'blockquote':
       case 'listItem':
+        if (node.type === 'listItem' && node.children[0]?.position?.start.line === range.startLine + 1) {
+          result.liveMarkers.add(range.startLine);
+        }
         result.containers.push(range);
         root = false;
         break;
@@ -78,27 +85,15 @@ function lineStart(text: string, offset: number): number {
 // Only quote and list markers precede the offset on its line.
 const markerPrefix = /^[ \t]*(?:(?:>|[-+*]|\d{1,9}[.)])[ \t]*)*$/u;
 
-// Match the same angle-delimited spans as /<[^>]*>/gu, but do not
-// retry the search for a closing bracket after reaching the end.
-function stripAngleSpans(value: string): string {
+// Remove actual HTML tags, not ordinary comparison expressions or autolinks.
+function stripHeadingTags(value: string): string {
   const parts: string[] = [];
-  let start = 0,
-    scan = 0;
-  while (scan < value.length) {
-    const open = value.indexOf('<', scan);
-    if (open < 0) break;
-    let slash = open;
-    while (slash > 0 && value[slash - 1] === '\\') slash--;
-    if ((open - slash) % 2) {
-      scan = open + 1;
-      continue;
-    }
-    const close = value.indexOf('>', open + 1);
-    if (close < 0) break;
-    parts.push(value.slice(start, open));
-    start = scan = close + 1;
+  let from = 0;
+  for (const tag of providerTags(value)) {
+    parts.push(value.slice(from, tag.start));
+    from = tag.end;
   }
-  parts.push(value.slice(start));
+  parts.push(value.slice(from));
   return parts.join('');
 }
 
@@ -112,7 +107,7 @@ function stripTrailingHeadingPunctuation(value: string): string {
 
 function headingText(value: string, preserveCode = false): string {
   return stripTrailingHeadingPunctuation(
-    stripAngleSpans(
+    stripHeadingTags(
       value
         .trim()
         .replace(/^(?:>[ \t]*)+/u, '')
@@ -249,7 +244,11 @@ function removeComments(text: string): { text: string; restore: (value: string) 
       if (node.root) {
         edits.add(node.start, end, `\uE002${base}:${literals.length}\uE003`);
         literals.push(text.slice(node.start, end));
-      } else edits.add(node.start, end);
+      } else {
+        const start = lineStart(text, node.start);
+        const marker = text.slice(start, node.start);
+        edits.add(markerOnlyLine(marker) ? start : node.start, end);
+      }
       continue;
     }
     for (let from = 0; ;) {
@@ -343,7 +342,9 @@ function cleanHTML(text: string, compact: boolean): string {
       const end = close >= 0 ? tags[close].end : limit;
       const start = lineStart(text, tag.start);
       const markerOnly = container(tag.start) !== undefined && markerPrefix.test(text.slice(start, tag.start));
-      edits.add(markerOnly ? start : tag.start, end, '\n\n');
+      const prefix = markerOnly ? text.slice(start, tag.start) : '';
+      const separator = emptyQuote.test(prefix) ? prefix.trimEnd() + (text[end] === '\n' ? '' : '\n') : '\n\n';
+      edits.add(markerOnly ? start : tag.start, end, separator);
     }
     // Code blocks stay in the full text only. Their quote and list markers
     // stay, so the container still holds the lines after the block.
@@ -497,7 +498,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     const metadata = providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
-    if (markerOnlyLine(line)) {
+    if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
       result.push({ line: '', code: false });
       continue;
     }
