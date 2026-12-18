@@ -36,6 +36,7 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
     original_popen, original_wait, original_unlink = subprocess.Popen, supervisor.wait_scoped_cgroup_empty, Path.unlink
     launches = 0
     cuts = 0
+    rendezvous_error = None
     ready = work / "output" / "witness-ready"
     release = ready.with_name("witness-release")
     staged = ready.with_name("rehearsal.json")
@@ -56,13 +57,18 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
         return original_popen(["/usr/bin/sudo", "-n", "--", *command], *pos, **kw)
 
     def release_fixture(process, groupfd, events, identity, invocation, deadline):
-        give_up = min(deadline, time.monotonic() + 8)
-        while not ready.exists():
-            if process.poll() is not None or time.monotonic() >= give_up:
+        nonlocal rendezvous_error
+        try:
+            give_up = min(deadline, time.monotonic() + 8)
+            while not ready.exists():
+                if process.poll() is not None or time.monotonic() >= give_up:
+                    raise RuntimeError("original producer never reached fixture rendezvous")
+                time.sleep(.025)
+            if time.monotonic() >= give_up:
                 raise RuntimeError("original producer never reached fixture rendezvous")
-            time.sleep(.025)
-        if time.monotonic() >= give_up:
-            raise RuntimeError("original producer never reached fixture rendezvous")
+        except RuntimeError as exc:
+            rendezvous_error = exc
+            raise
         with release.open("xb") as handle:
             handle.write(b"release")
         return original_wait(process, groupfd, events, identity, invocation, deadline)
@@ -80,8 +86,10 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
     with patch.object(subprocess, "Popen", side_effect=launch), patch.object(supervisor, "wait_scoped_cgroup_empty", side_effect=release_fixture), patch.object(Path, "unlink", interrupt_staged):
         try:
             bounded.execute(**args)
-        except bounded.Refuse:
+        except bounded.Refuse as exc:
             if cuts != 1:
+                if rendezvous_error is not None:
+                    raise RuntimeError(f"fixture handoff failed: {rendezvous_error}") from exc
                 raise
         else:
             raise RuntimeError("fixture did not interrupt the report handoff")

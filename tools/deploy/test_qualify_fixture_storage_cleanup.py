@@ -26,13 +26,15 @@ sudo() {
     return 1
 }
 rm() { printf '%s\n' 'stub remove'; }
-cleanup
+trap cleanup EXIT
+exit "$qualification_status"
 '''
         with tempfile.TemporaryDirectory() as root:
             volume = Path(root) / 'volume'
             volume.mkdir()
             cases = (
                 ('already unmounted', '32', 'no', '32', 0, ['stub remove']),
+                ('qualification already failed', '32', 'no', '32', 7, ['stub remove']),
                 ('mounted and can unmount', '0', 'yes', '32', 0, ['stub unmount', 'stub remove']),
                 ('mounted and unmount fails', '0', 'no', '32', 1, ['stub unmount']),
                 ('mount state unknown', '1', 'no', '32', 1, []),
@@ -45,7 +47,8 @@ cleanup
                         [shutil.which('bash'), '-c', helpers + stubs],
                         env={'LC_ALL': 'C', 'PATH': '', 'parent': root, 'mount_path': str(volume),
                              'mount_status': status, 'allow_unmount': allowed,
-                             'post_unmount_status': post_status},
+                             'post_unmount_status': post_status,
+                             'qualification_status': '7' if label == 'qualification already failed' else '0'},
                         text=True, capture_output=True, check=False, timeout=3,
                     )
                     self.assertEqual((result.returncode, result.stdout.splitlines()), (code, calls))
