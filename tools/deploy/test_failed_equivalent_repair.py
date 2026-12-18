@@ -32,12 +32,18 @@ class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
         before={p:p.read_bytes() for p in work.iterdir() if p.is_file()}
         lease = Path(self.args['lease'])
         lease.chmod(0o400)
-        with patch.object(repair, 'open_lease', wraps=repair.open_lease) as open_custody:
+        with patch.object(bounded, 'open_lease', wraps=bounded.open_lease) as open_custody:
             result = self.settle()
         open_custody.assert_any_call(self.args['lease'], readonly=True)
         self.assertTrue(result['failure_preserved'])
         self.assertEqual({p:p.read_bytes() for p in before},before)
         self.assertEqual(self.source.read_bytes(),self.original)
+        receipt = work / 'failed-equivalent-disposal.json'
+        retained_inode = receipt.stat().st_ino
+        with patch.object(operation, 'new_json') as publish:
+            self.assertEqual(self.settle(), result)
+        publish.assert_not_called()
+        self.assertEqual(receipt.stat().st_ino, retained_inode)
         bounded.admit(self.root)
 
     def test_crash_before_unlink_retains_output_and_fences(self):

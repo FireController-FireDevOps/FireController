@@ -14,6 +14,12 @@ below before adopting this mode.
 
 The option does not make a failed rehearsal pass. A completed disposition retains its original failure, canonical source, original runner, start/supervisor/failure proof, durable disposition intent and receipt. Only the two freshly created, byte-identical database and runner copies can be removed. Unknown service outcomes, changed custody, unique output, sidecars or unexpected sandbox artifacts are retained. Historical failed operations are never enrolled.
 
+Foreground explicit absent-output repair uses the same workspace lock and all three original
+lease identities recorded in a version-2 intent. An exact existing final receipt is checked and
+synchronized without replacement; a conflicting receipt is refused. Interrupted version-1
+intents do not bind the original budget and source leases and remain fenced. Already completed,
+valid version-1 receipts remain readable during ordinary admission.
+
 ## Interrupted successful duplicate disposition
 
 A new bounded rehearsal never finishes a previous operation's interrupted cleanup.
