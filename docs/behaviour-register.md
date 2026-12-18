@@ -291,3 +291,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** [Delivery](browser-experience.md#default-delivery-homepage) shows worker and job lanes. Review queue opens the standalone queue. Both use the shared project shell, merge-head hero and notices. Existing queue fragments on Delivery redirect to the matching queue position.
 - **Origin.** Ben, 14 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke` checks navigation and absence of worker lanes on queue reload. The review archive browser fixture checks legacy fragments.
+
+### Routed findings reach the receiving PR's worker
+
+- **Rule.** A finding routed to a PR sends that PR's review worker an inbox message when it is routed and again when it is accepted without a fix, even when that PR's own review lanes are closed and even when the worker made the change itself. See [PR inbox notifications](review-notifications.md#following-and-delivery).
+- **Origin.** Ben, 18 Dec 2026 (PR #206 showed an incoming finding after its Hosted rounds were used up, and nothing told its fixer).
+- **Pinned by.** `TestIncomingRouteNotifiesReceivingPRWorker`.

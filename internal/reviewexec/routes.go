@@ -346,6 +346,9 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		if err = persistFindingRoute(ctx, tx, scope, route, 0, "routed"); err != nil {
 			return nil, err
 		}
+		if err = notifyIncomingRoute(ctx, tx, scope, route); err != nil {
+			return nil, err
+		}
 		f.Disposition, f.Reason, f.ActorID, f.DecidedAt, f.RouteID = "routed", request.Reason, scope.PrincipalID, at, route.ID
 		if _, err = e.persistFindingDecision(ctx, tx, scope, evidence, state, wasAwaitingDecision, "routed", request.Finding, request, at, &queued); err != nil {
 			return nil, err
@@ -388,6 +391,9 @@ func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		route.Revision++
 		route.UpdatedAt = at
 		if err = persistFindingRoute(ctx, tx, scope, route, expected, kind); err != nil {
+			return nil, err
+		}
+		if err = notifyIncomingRoute(ctx, tx, scope, route); err != nil {
 			return nil, err
 		}
 		if e.publishAdjudication != nil {
