@@ -31,7 +31,7 @@ Ordinary explicit PR work automatically follows review-ready and PR merge/close 
 
 ## Fixing related findings
 
-Review rounds can keep growing when related findings are fixed one at a time: the next round finds the neighbouring case, or a case the last fix created. When findings look related, or one stems from an earlier fix (including fixes from earlier rounds on the same PR), consider fixing the shared cause with the smallest change that covers the whole class, plus one test for the class, rather than patching each case. This is not a reason to refactor inside a reviewed PR. When you defer a known gap, listing it in the PR description under a short "Known gaps" heading lets later rounds and reviewers see it and stop re-raising it.
+Review rounds can keep growing when related findings are fixed one at a time: the next round finds the neighbouring case, or a case the last fix created. When findings look related, or one stems from an earlier fix (including fixes from earlier rounds on the same PR), consider fixing the shared cause with the smallest change that covers the whole class, plus one test for the class, rather than patching each case. This is not a reason to refactor inside a reviewed PR. Record a known gap you will not fix now as `deferred`, or route it to the PR that should fix it, so it stays on record instead of being found again.
 
 ## Stack updates
 

@@ -4,4 +4,4 @@ package reviewguidance
 
 // FixTheClass is shown wherever a worker decides or fixes review findings,
 // so one-case-at-a-time fixes stop feeding the next round.
-const FixTheClass = "When findings look related, or one stems from an earlier fix, consider fixing the shared cause with the smallest change that covers the whole class, plus a test for the class. Listing deferred gaps in the PR description helps later rounds stop re-raising them."
+const FixTheClass = "When findings look related, or one stems from an earlier fix, consider fixing the shared cause with the smallest change that covers the whole class, plus a test for the class. Record known gaps you will not fix now as deferred, or route them to the PR that should fix them."
