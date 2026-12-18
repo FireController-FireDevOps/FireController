@@ -1,4 +1,6 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+import ast
+import inspect
 import hashlib
 import fcntl
 import json
@@ -33,9 +35,6 @@ class AdapterTest(unittest.TestCase):
             blobs={};events=[];ready=[False]
             attempt = []
             generation=[1]; touch_next_window=[False]; advance_on_final_read=[False]
-            change_at_final_window = [False]
-            close_at_final_window = [False]
-            mutate_at_third_window = [False]
             def blob(raw):
                 digest='sha256:'+hashlib.sha256(raw).hexdigest();blobs[digest]=raw
                 return {'digest':digest,'size':len(raw)}
@@ -60,16 +59,7 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(args,['systemctl','is-active','firecontroller-offsite-batch.timer'])
                 return subprocess.CompletedProcess(args,0,'active\n','')
             def window():
-                # The final window guards the rollout after a new OCI read.
-                if change_at_final_window[0] and 'window' in attempt:
-                    if 'content' in attempt[attempt.index('window') + 1:]:
-                        generation[0] += 1
-                        change_at_final_window[0] = False
                 attempt.append('window')
-                if mutate_at_third_window[0] and attempt.count('window') == 3:
-                    generation[0] += 1
-                if close_at_final_window[0] and attempt.count('window') == 4:
-                    raise ValueError('last window closed')
                 if touch_next_window[0]:
                     advance_on_final_read[0] = True
                     touch_next_window[0] = False
@@ -189,34 +179,86 @@ class AdapterTest(unittest.TestCase):
                 self.assertFalse((root/'admission-started.json').exists())
                 self.assertNotIn('rollout', attempt)
                 generation[0] = 1
-                # Change the deployment at the final window after OCI re-verification.
-                change_at_final_window[0] = True
-                with self.assertRaisesRegex(ValueError, 'admission observation changed'):
-                    start_attempt()
-                assert_order('content', 'preimage', 'window', 'content', 'preimage', 'window', 'preimage')
-                self.assertFalse((root/'admission-started.json').exists())
-                self.assertNotIn('rollout', attempt)
-                generation[0] = 1
-                close_at_final_window[0] = True
-                with self.assertRaisesRegex(ValueError, 'last window closed'):
-                    start_attempt()
-                self.assertEqual(attempt.count('window'), 4)
-                self.assertEqual(attempt[-3:], ['preimage', 'preimage', 'window'])
-                self.assertFalse((root/'admission-started.json').exists())
-                self.assertNotIn('rollout', attempt)
-                close_at_final_window[0] = False
-                mutate_at_third_window[0] = True
-                with self.assertRaisesRegex(ValueError, 'admission observation changed'):
-                    start_attempt()
-                self.assertFalse((root/'admission-started.json').exists())
-                self.assertNotIn('rollout', attempt)
-                mutate_at_third_window[0] = False
-                generation[0] = 1
                 start_attempt()
-                assert_order('content', 'preimage', 'window', 'content', 'preimage',
-                             'window', 'preimage', 'window', 'preimage', 'preimage', 'window', 'rollout')
+                assert_order('content', 'preimage', 'window', 'content', 'preimage', 'rollout')
                 with self.assertRaises(FileExistsError):
                     start_attempt()
                 self.assertEqual(events.count('image'),1);self.assertEqual(events.count('rollout'),1)
+
+class AdapterBoundaryContractTest(unittest.TestCase):
+    def test_artifact_env_update_is_inside_cleanup_scope(self):
+        tree = ast.parse(inspect.getsource(adapter.run))
+        build = next(node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef) and node.name == 'build')
+        update = ast.parse('os.environ.update(inherited)').body[0]
+        guarded = [stmt for stmt in build.body if isinstance(stmt, ast.Try)
+                   and any(ast.dump(node) == ast.dump(update) for node in stmt.body)]
+        self.assertEqual(len(guarded), 1)
+        self.assertTrue(guarded[0].finalbody)
+
+    def test_final_boundary_refusals_leave_preparation_reusable(self):
+        p = adapter.prepared_release
+        identity = {'source': 'inert'}
+        receipt = {'identity': identity, 'preimage': {'generation': 1}, 'manifest_sha256': '0' * 64}
+        completed = {'receipt_sha256': hashlib.sha256(p.encode_receipt(receipt)).hexdigest()}
+
+        def exercise(mode, final_window=None):
+            trace = []
+            generation = 1
+
+            def read_receipt(path):
+                return completed if path.name == 'preparation-complete.json' else receipt
+
+            def observe(_fd):
+                trace.append('preimage')
+                return {'generation': generation}
+
+            def window():
+                nonlocal generation
+                # Discover the final window from the good callback trace, not
+                # from a pinned observation count in the production helper.
+                is_final = len(trace) == final_window
+                trace.append('window')
+                if is_final and mode == 'closed':
+                    raise ValueError('inert window closed')
+                if is_final and mode == 'changed':
+                    generation += 1
+
+            def fence(path, _value):
+                self.assertEqual(path.name, 'admission-started.json')
+                trace.append('fence')
+
+            with (
+                patch.object(p, 'custody', return_value=nullcontext(7)),
+                patch.object(p, 'validate_custody'),
+                patch.object(p, 'refuse_existing_start'),
+                patch.object(p, 'read_receipt', side_effect=read_receipt),
+                patch.object(p, 'manifest_hash', return_value=receipt['manifest_sha256']),
+                patch.object(p, 'durable_new', side_effect=fence),
+            ):
+                def invoke():
+                    return p.admit(Path('inert'), 'inert-lock', identity, observe, window,
+                                   lambda fd: trace.append('rollout'), observe_preimage=observe)
+
+                if mode in {'closed', 'changed'}:
+                    reason = 'inert window closed' if mode == 'closed' else 'admission observation changed'
+                    with self.assertRaisesRegex(ValueError, reason):
+                        invoke()
+                else:
+                    invoke()
+            return trace
+
+        reference = exercise('open')
+        final_window = max(index for index, event in enumerate(reference) if event == 'window')
+        self.assertIn('preimage', reference[final_window + 1:reference.index('fence')])
+        for mode in ('closed', 'changed'):
+            with self.subTest(mode=mode):
+                refused = exercise(mode, final_window)
+                self.assertIn('window', refused)
+                self.assertNotIn('fence', refused)
+                self.assertNotIn('rollout', refused)
+        self.assertEqual(receipt['preimage'], {'generation': 1})
+        self.assertEqual(exercise('open')[-2:], ['fence', 'rollout'])
+
 
 if __name__=='__main__':unittest.main()

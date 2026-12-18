@@ -171,8 +171,8 @@ def run(namespace, mode, manifest_bytes):
         validate_lease(artifact)
         inherited=lease_environment(artifact,exclusive=True)
         previous={key:os.environ.get(key) for key in inherited}
-        os.environ.update(inherited)
         try:
+            os.environ.update(inherited)
             result=call(['python3','-I',str(root/'image.py')],timeout=180,check=False,fds=(fd,artifact.fileno()))
         finally:
             for key,value in previous.items():

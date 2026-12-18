@@ -238,6 +238,9 @@ def require_pinned_root(path, fd):
         if (not all(stat.S_ISDIR(info.st_mode) for info in (opened, observed, current))
                 or identity(opened) != identity(observed) or identity(observed) != identity(current)):
             raise Refuse("rehearsal mount changed after admission")
+        if any(info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+               for info in (opened, observed, current)):
+            raise Refuse("operator-owned private rehearsal root required")
         mount_id = _opened_mount_identity(fd)
         if _opened_mount_identity(current_fd) != mount_id:
             raise Refuse("rehearsal mount changed after admission")
@@ -292,7 +295,7 @@ def _failed_scaffold_identity(path, *, directory, check_empty=True):
         if (not stat.S_ISDIR(info.st_mode) or path.is_mount()
                 or info.st_uid != os.geteuid() or info.st_mode & 0o022):
             raise Refuse("scoped failure output remains unresolved")
-        if check_empty and any(path.iterdir()):
+        if check_empty and not _exact_scoped_inventory(path):
             if path.name == "output":
                 raise ScopedFailureOutputUnresolved("scoped failure output remains unresolved")
             raise Refuse("scoped failure output remains unresolved")
