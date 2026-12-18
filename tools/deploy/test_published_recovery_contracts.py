@@ -140,6 +140,111 @@ class PublishedRecoveryContracts(unittest.TestCase):
                 io.new_json.assert_not_called()
                 io.execute.assert_not_called()
 
+    def test_persisted_report_checkpoints_recover_without_launch(self):
+        work, data = self.work, self.data
+        output = work / "output"
+        staged, canonical = output / "rehearsal.json", work / "rehearsal.json"
+        pending, terminal = work / "report-handoff-intent.json", work / "terminal.json"
+        lease = self.path("/inert/lease")
+        source, runner = self.path("/inputs/source"), self.path("/inputs/runner")
+        held = [(lease, NS(fileno=lambda: 100))]
+        owner = {"leases": [[str(lease), 4, 1]]}
+        report_hashes = ("report-hash", "logical-hash")
+        digest = "a" * 64
+        started = dict.fromkeys(bounded.failed_equivalent.START_FIELDS)
+        started.update(root=str(self.root), operation=work.name, source_path=str(source),
+                       runner_path=str(runner), source_sha256=digest, source_revision="b" * 40,
+                       runner_sha256="c" * 64, lease_identity=[4, 1])
+        result = dict(mode="foreground", exit_code=0, finished_at=1,
+                      bounded_custody=owner, mount_identity=77, data_identity=[4, 3],
+                      output_sha256=digest, output_identity=[4, 9])
+        intent = dict(state="scoped_report_handoff_pending", revision=started["source_revision"],
+                      operation=started, result=result,
+                      report=dict(work_identity=[4, 2], output_identity=[4, 8],
+                                  report_identity=[4, 5], report_hashes=list(report_hashes)))
+        ordinary_terminal = dict(started, state="passed", finished_at=1, output_sha256=digest,
+                                 report_sha256=report_hashes[0], logical_tables_sha256=report_hashes[1],
+                                 byte_equivalent_recovery=False)
+        for has_output, has_staged, has_canonical, has_terminal in (
+            (True, True, False, False), (True, True, True, False),
+            (True, False, True, False), (False, False, True, False),
+            (False, False, True, True),
+        ):
+            with self.subTest(output=has_output, staged=has_staged, canonical=has_canonical,
+                              terminal=has_terminal), ExitStack() as stack:
+                self.nodes = {work: inode(2, directory=True), data: inode(3, directory=True),
+                              pending: inode(4), source: inode(10), runner: inode(11),
+                              data / "firecontroller.sqlite": inode(9)}
+                self.children = {data: [data / "firecontroller.sqlite"]}
+                records = {pending: intent, work / "started.json": started}
+                if has_output:
+                    self.nodes[output] = inode(8, directory=True)
+                    self.children[output] = [staged] if has_staged else []
+                for path, present in ((staged, has_staged), (canonical, has_canonical)):
+                    if present:
+                        self.nodes[path] = inode(5, links=int(has_staged) + int(has_canonical))
+                if has_terminal:
+                    self.nodes[terminal], records[terminal] = inode(6), ordinary_terminal
+
+                def link_report(old, new, *, follow_symlinks):
+                    self.assertEqual((old, new, follow_symlinks), (staged, canonical, False))
+                    self.assertNotIn(new, self.nodes)
+                    self.nodes[old] = self.nodes[new] = inode(5, links=2)
+
+                def unlink_fixture(path):
+                    self.assertIn(path, (staged, pending))
+                    self.nodes.pop(path)
+                    if path == staged:
+                        self.children[output].remove(staged)
+                        self.nodes[canonical] = inode(5)
+                    else:
+                        records.pop(pending)
+
+                def remove_empty_output(path):
+                    self.assertEqual(path, output)
+                    self.assertEqual(self.children.pop(path), [])
+                    self.nodes.pop(path)
+
+                def publish_receipt(path, value):
+                    self.assertEqual((path, value), (terminal, ordinary_terminal))
+                    self.assertNotIn(path, self.nodes)
+                    self.nodes[path], records[path] = inode(6), value
+
+                io = NS(file_identity=identity, checked_file=Mock(side_effect=lambda p, h, *a: (h, self.nodes[p])),
+                        checked_digest=Mock(return_value=(digest, inode(9))), checked_report=Mock(return_value=report_hashes),
+                        sync_directory=Mock(), execute=Mock(), new_json=Mock(side_effect=publish_receipt))
+                link = Mock(side_effect=link_report)
+                for module, replacements in (
+                    (bounded, dict(Path=self.path, operation=io,
+                                   os=NS(geteuid=lambda: 7, fstat=lambda _: inode(1),
+                                         path=NS(lexists=lambda p: p in self.nodes)),
+                                   bounded_custody=lambda *a, **k: nullcontext(held),
+                                   report_custody=lambda *a: owner,
+                                   _lexical_recovery_custody=lambda value: value)),
+                    (bounded.failed_equivalent, dict(read_record=lambda p: records[p],
+                                                   identity=lambda p: [4, 1 if p == lease else p.lstat().st_ino],
+                                                   require_no_source_sidecars=Mock())),
+                    (storage, dict(Path=self.path, os=NS(link=link), report_mount_identity=lambda _: 77)),
+                    (self.path, dict(unlink=lambda p: unlink_fixture(p))),
+                ):
+                    for key, value in replacements.items():
+                        stack.enter_context(patch.object(module, key, value))
+                stack.enter_context(patch.object(self.path, "rmdir", remove_empty_output, create=True))
+                stack.enter_context(patch.dict("sys.modules", {"rehearsal_operation": io}))
+                unchanged = [self.nodes[p] for p in (source, runner, data / "firecontroller.sqlite")]
+                actual = bounded.recover_scoped_report(
+                    root=self.root, budget_lease=lease, source_lease=lease,
+                    lease=lease, operation_name=work.name)
+                self.assertEqual(actual, dict(state="passed", operation=work.name, enrolled=False,
+                                              retention="explicit_disposition_required"))
+                self.assertEqual(records[terminal], ordinary_terminal)
+                self.assertEqual([self.nodes[p] for p in (source, runner, data / "firecontroller.sqlite")], unchanged)
+                self.assertEqual((self.nodes[canonical].st_ino, self.nodes[canonical].st_nlink), (5, 1))
+                self.assertFalse(any(p in self.nodes for p in (output, staged, pending)))
+                self.assertEqual(link.call_count, int(not has_canonical))
+                self.assertEqual(io.new_json.call_count, int(not has_terminal))
+                io.execute.assert_not_called()
+
     def test_already_published_failure_preserves_matching_result_and_original_owner(self):
         for state, name in (("failed_foreground_reaped", "failure.json"),
                             ("qualified_supervised_failure_evidence_only", "supervised-failure.json")):
