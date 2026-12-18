@@ -2,6 +2,7 @@
 import ast
 import hashlib
 from pathlib import Path
+import posixpath
 import re
 
 
@@ -27,7 +28,14 @@ def _other_root_literal(node, root_literal, old_root, sibling_literals):
     value = node.value
     if isinstance(value, bytes):
         value = value.decode('latin1')
-    if not isinstance(value, str) or old_root not in value:
+    if not isinstance(value, str):
+        return False
+    if value.startswith('/'):
+        path = Path(posixpath.normpath('/' + value.lstrip('/')))
+        original = Path(old_root)
+        if path == original or original in path.parents:
+            return True
+    if old_root not in value:
         return False
     # Permit only a complete, unambiguous canonical sibling literal, not
     # arbitrary prose or a mixed string that might still use the old root.
@@ -52,11 +60,12 @@ def render(original, fresh_root, expected_sha256, old_root):
         if not isinstance(node, ast.If) or not isinstance(node.test, ast.Compare):
             continue
         condition = node.test
-        if (isinstance(condition.left, ast.Name) and condition.left.id == '__name__'
-                and len(condition.ops) == 1 and isinstance(condition.ops[0], ast.Eq)
-                and isinstance(condition.comparators[0], ast.Constant)
-                and condition.comparators[0].value == '__main__'):
-            guards.append(node)
+        if len(condition.ops) == 1 and isinstance(condition.ops[0], ast.Eq):
+            left, right = condition.left, condition.comparators[0]
+            if any(isinstance(name, ast.Name) and name.id == '__name__'
+                   and isinstance(value, ast.Constant) and value.value == '__main__'
+                   for name, value in ((left, right), (right, left))):
+                guards.append(node)
     if len(guards) != 1 or guards[0] is not statements[-1] or guards[0].orelse:
         raise ValueError('coordinator template must have a single trailing main entry')
     guard = guards[0]

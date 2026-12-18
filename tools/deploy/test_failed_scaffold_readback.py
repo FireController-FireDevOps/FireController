@@ -42,7 +42,9 @@ class FailedScaffoldReadbackTest(unittest.TestCase):
                 patch.object(type(work), "is_symlink", create=True, return_value=False), \
                 patch.object(type(work), "lstat", create=True, return_value=info), \
                 patch.object(type(work), "iterdir", create=True, new=children), \
-                patch.object(supervised.os, "geteuid", create=True, return_value=7):
+                patch.object(supervised.os, "geteuid", create=True, return_value=7), \
+                patch.object(supervised.operation, "directory_has_only",
+                             side_effect=lambda path, expected: path == data and expected is None):
             for target in (scaffold, scaffold / "child"):
                 with self.subTest(target=target), patch.object(
                         supervised, "require_unmounted_recovery_workspace",

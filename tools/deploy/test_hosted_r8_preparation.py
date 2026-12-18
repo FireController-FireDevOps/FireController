@@ -2,8 +2,8 @@ import gzip
 import hashlib
 import os
 from pathlib import Path
+import tarfile
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -70,11 +70,11 @@ class HostedPreparationTests(unittest.TestCase):
         raw = gzip.compress(plain)
         diff = 'sha256:' + hashlib.sha256(plain).hexdigest()
         mock_archive = Mock()
-        mock_archive.next.return_value = SimpleNamespace(
-            name='fcd', isreg=lambda: True, type=prepared_image_content.tarfile.REGTYPE, mode=0o555,
-            offset=0, offset_data=prepared_image_content.tarfile.BLOCKSIZE, pax_headers={}, sparse=None,
-            uid=0, gid=0, uname='', gname='', linkname='', devmajor=0, devminor=0,
-            size=prepared_image_content.MAX_OVERLAY + 1)
+        member = tarfile.TarInfo('fcd')
+        member.mode = 0o555
+        member.offset_data = tarfile.BLOCKSIZE
+        member.size = prepared_image_content.MAX_OVERLAY + 1
+        mock_archive.next.return_value = member
         with patch.object(prepared_image_content.tarfile, 'open', return_value=None) as opened:
             # Replace the context manager's yielded archive without writing a tar.
             from contextlib import nullcontext

@@ -32,8 +32,9 @@ def verify_volume_pressure_witness(witness, mode, max_database_bytes):
     assert witness["mode"] == mode and witness["blocked_parent_write"] is True, witness
     assert witness["blocked_outside_write"] is True, witness
     assert 0 < witness["main_bytes"] < max_database_bytes, witness
-    # Quota exhaustion alone does not qualify this volume-space control.
-    # This control still does not prove causality for the preceding SQLite error.
+    # Require the runner's independent oversized-allocation marker. The probe
+    # requests 48 MiB on a 32 MiB fixture image; ENOSPC is expected even if
+    # empty. This checks marker consistency, not fullness or SQLite causality.
     assert witness["kernel_errno"] == errno.ENOSPC, witness
     if mode == "wal":
         assert witness["wal_peak"] > 0, witness

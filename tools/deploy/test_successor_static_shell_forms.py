@@ -1,10 +1,17 @@
 """Static parse assertions only: no fixture command is executed."""
 import unittest
 
-from prepare_successor import _require_supported_redirection, references_root, shell_operands
+from prepare_successor import references_root, shell_command_index, shell_operands
 
 
 class SuccessorStaticShellFormsTests(unittest.TestCase):
+    def test_command_operand_keeps_supported_boundaries(self):
+        self.assertEqual(shell_command_index(['-c', 'printf ready'], 0), 1)
+        self.assertEqual(shell_command_index(['-c', '--', 'printf ready'], 0), 2)
+        self.assertEqual(shell_command_index(['-c', 'printf ready', '-x'], 0), 1)
+        with self.assertRaisesRegex(ValueError, 'options after command switch'):
+            shell_command_index(['-c', '-x', 'printf ready'], 0)
+
     def test_literal_shell_wrappers_preserve_nested_quoted_path(self):
         source = r"""subprocess.run("sh -c 'printf %s \"/srv/work area/summary\"'", shell=True)"""
         self.assertTrue(references_root(source, '/srv/work area'))
@@ -19,13 +26,15 @@ class SuccessorStaticShellFormsTests(unittest.TestCase):
         self.assertTrue(references_root(source, '/fixture/work'))
 
     def test_redirection_punctuation_is_refused_at_command_position(self):
-        for token, following, command_position in (
-            ('>', 'literal', True), ('<', 'literal', True),
-            ('2', '>>', True), ('&>', 'literal', True), (';>', 'literal', False),
+        for command in (
+            '> /fixture/report printf ready',
+            '< /fixture/input printf ready',
+            '2>> /fixture/report printf ready',
+            '&> /fixture/report printf ready',
+            'printf ready;> /fixture/report',
         ):
-            with self.subTest(token=token, following=following, command_position=command_position):
-                with self.assertRaisesRegex(ValueError, 'redirection'):
-                    _require_supported_redirection(token, following, command_position)
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'redirection'):
+                shell_operands(command)
 
     def test_literal_commands_and_trailing_redirection_remain_supported(self):
         for command, operand in (

@@ -213,7 +213,11 @@ class InspectorTests(unittest.TestCase):
                     if path == needle:
                         raise injected
                     return resolve(path, *args, **kwargs)
-                with patch.object(Path, "resolve", broken), self.assertRaises(Refuse) as refused:
+                reason = (
+                    "lease must have a canonical absolute path" if field == "lease"
+                    else "collector paths must be canonical and absolute"
+                )
+                with patch.object(Path, "resolve", broken), self.assertRaisesRegex(Refuse, reason) as refused:
                     inspector.inspect(self.config, self.lease)
                 self.assertIs(refused.exception.__cause__, injected)
 
@@ -249,7 +253,7 @@ class InspectorTests(unittest.TestCase):
 
     def test_ambiguous_duplicate_apply_flag_fails_closed(self):
         self.write(apply=False)
-        self.config.write_text('{"apply": true, ' + self.config.read_text()[1:])
+        self.config.write_text('{"apply": false, ' + self.config.read_text()[1:])
         with patch.object(inspector, "collect_locked") as collect, self.assertRaisesRegex(Refuse, "duplicate collector configuration field"):
             inspector.inspect(self.config, self.lease)
         collect.assert_not_called()

@@ -15,9 +15,12 @@ class FixtureCleanupTests(unittest.TestCase):
         # the trap, mount, storage qualification, and all real external calls.
         helpers = script[script.index('retain_fixture() {'):script.index('trap cleanup EXIT')]
         stubs = r'''
-mountpoint() { return "$mount_status"; }
+mountpoint() {
+    [[ "$#" == 3 && "$1" == -q && "$2" == -- && "$3" == "$mount_path" ]] || exit 98
+    return "$mount_status"
+}
 sudo() {
-    [[ "$1" == umount ]] || exit 99
+    [[ "$#" == 3 && "$1" == umount && "$2" == -- && "$3" == "$mount_path" ]] || exit 98
     printf '%s\n' 'stub unmount'
     if [[ "$allow_unmount" == yes ]]; then
         mount_status=$post_unmount_status
@@ -25,14 +28,19 @@ sudo() {
     fi
     return 1
 }
-rm() { printf '%s\n' 'stub remove'; }
-cleanup
+rm() {
+    [[ "$#" == 3 && "$1" == -rf && "$2" == -- && "$3" == "$parent" ]] || exit 98
+    printf '%s\n' 'stub remove'
+}
+trap cleanup EXIT
+exit "$qualification_status"
 '''
         with tempfile.TemporaryDirectory() as root:
             volume = Path(root) / 'volume'
             volume.mkdir()
             cases = (
                 ('already unmounted', '32', 'no', '32', 0, ['stub remove']),
+                ('qualification already failed', '32', 'no', '32', 7, ['stub remove']),
                 ('mounted and can unmount', '0', 'yes', '32', 0, ['stub unmount', 'stub remove']),
                 ('mounted and unmount fails', '0', 'no', '32', 1, ['stub unmount']),
                 ('mount state unknown', '1', 'no', '32', 1, []),
@@ -45,7 +53,8 @@ cleanup
                         [shutil.which('bash'), '-c', helpers + stubs],
                         env={'LC_ALL': 'C', 'PATH': '', 'parent': root, 'mount_path': str(volume),
                              'mount_status': status, 'allow_unmount': allowed,
-                             'post_unmount_status': post_status},
+                             'post_unmount_status': post_status,
+                             'qualification_status': '7' if label == 'qualification already failed' else '0'},
                         text=True, capture_output=True, check=False, timeout=3,
                     )
                     self.assertEqual((result.returncode, result.stdout.splitlines()), (code, calls))

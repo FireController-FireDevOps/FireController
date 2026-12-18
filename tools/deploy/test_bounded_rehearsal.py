@@ -20,6 +20,51 @@ from artifact_test_fixtures import captured_report
 
 
 class BoundedProofChecks(unittest.TestCase):
+    def test_source_lease_setup_transfers_or_closes_only_its_owned_descriptor(self):
+        from types import SimpleNamespace
+        import stat
+
+        path = Mock()
+        path.is_absolute.return_value = True
+        path.resolve.return_value = path
+        identity = SimpleNamespace(st_dev=1, st_ino=2, st_uid=3, st_mode=stat.S_IFREG | 0o600)
+        changed = SimpleNamespace(**{**vars(identity), "st_ino": 4})
+        path.lstat.return_value = identity
+        for observed, file_error, expected in (
+            (OSError("fixture stat unavailable"), None, OSError),
+            (identity, OSError("fixture wrapping unavailable"), OSError),
+            (changed, None, Refuse),
+            (identity, None, None),
+        ):
+            with (self.subTest(expected=expected), patch.object(bounded, "Path", return_value=path),
+                  patch.object(bounded, "os") as fake):
+                fake.open.return_value = 17
+                fake.fstat.side_effect = observed if isinstance(observed, OSError) else None
+                fake.fstat.return_value = observed
+                fake.fdopen.side_effect = file_error
+                if expected is None:
+                    self.assertIs(bounded.open_source_lease("/fixture/source", 3), fake.fdopen.return_value)
+                    fake.fdopen.assert_called_once_with(17, "r+")
+                    fake.close.assert_not_called()
+                else:
+                    with self.assertRaises(expected):
+                        bounded.open_source_lease("/fixture/source", 3)
+                    fake.close.assert_called_once_with(17)
+
+    def test_directory_inventory_checks_at_most_two_names(self):
+        from types import SimpleNamespace
+
+        entries = Mock()
+        iterator = Mock()
+        iterator.__next__ = Mock(side_effect=[
+            SimpleNamespace(name='fixture'), SimpleNamespace(name='extra'), AssertionError('extra read'),
+        ])
+        entries.__enter__ = Mock(return_value=iterator)
+        entries.__exit__ = Mock(return_value=False)
+        with patch.object(bounded.operation.os, 'scandir', return_value=entries):
+            self.assertFalse(bounded.operation.directory_has_only('/inert', 'fixture'))
+        self.assertEqual(iterator.__next__.call_count, 2)
+
     def test_settlement_requires_the_exact_stored_intent(self):
         from pathlib import PurePosixPath
 
@@ -271,7 +316,14 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             evidence = dict(started, state="failed_foreground_reaped", exit_code=42,
                 finished_at=time.time(), work_identity=bounded.failed_equivalent.identity(work),
                 output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database))
-            current = None
+            def current():
+                self.assertEqual(
+                    bounded_failure_provenance(
+                        self.root, data, fd, bounded.report_custody(self.root, held), held[-1][1],
+                    ),
+                    proof,
+                )
+
             if supervised:
                 binding = dict(version=1, unit=unit, work=str(work), work_identity=supervisor.ident(work),
                                lease=str(self.lease), lease_identity=supervisor.ident(self.lease), command_sha256="c"*64)
@@ -299,6 +351,8 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 return unlink(target, *args, **kwargs)
             with patch.object(Path, "unlink", interrupted), patch.object(supervisor, "properties", return_value=manager), self.assertRaisesRegex(Refuse, "scoped failure cleanup remains unresolved"):
                 publish_scoped_launch_failure(work, sha, evidence, recovery=proof, require_current=current)
+        self.assertTrue((work / "scoped-failure-intent.json").is_file())
+        self.assertTrue(launcher.is_file())
         self.assertFalse((work / "output").exists())
         cli = ["bounded_rehearsal.py", "--settle-scoped-failure", "--operation", "first",
                "--root", str(self.root), "--source-lease", str(self.source_lock),
@@ -388,18 +442,28 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
     def test_disposal_checks_original_leases_before_unlink(self):
         self.set_runner(self.code.replace(" db.execute('PRAGMA user_version=7')", ' pass'))
         identity = bounded.failed_equivalent.identity
+        execute = bounded.operation.execute
         for number, path in enumerate((self.lease, self.budget, self.source_lock)):
             name = f'op{number}'
             with self.subTest(path=path):
                 root = self.root / name
                 root.mkdir(mode=0o700)
-                # Admission and report custody pin the leases before launch; only
-                # the disposal check, once terminal.json exists, sees the swap.
-                def swapped(candidate, path=path, terminal=root / 'first/terminal.json'):
-                    return [-1, -1] if candidate == path and terminal.exists() else identity(candidate)
-                with patch.object(bounded.failed_equivalent, 'identity', side_effect=swapped):
-                    with self.assertRaisesRegex(Refuse, 'custody lease replaced'):
-                        self.bounded(root=root, operation='first')
+                finished = False
+
+                def run(*args, **kwargs):
+                    nonlocal finished
+                    result = execute(*args, **kwargs)
+                    finished = True
+                    return result
+
+                def read_identity(candidate):
+                    return [-1, -1] if finished and candidate == path else identity(candidate)
+
+                with (patch.object(bounded.operation, 'execute', side_effect=run),
+                      patch.object(bounded.failed_equivalent, 'identity', side_effect=read_identity),
+                      self.assertRaisesRegex(Refuse, 'custody lease replaced')):
+                    self.bounded(root=root, operation='first')
+                self.assertTrue(finished)
                 self.assertTrue((root / 'first/data/firecontroller.sqlite').exists())
                 self.assertFalse((root / 'first/equivalent-output-disposal.json').exists())
 
@@ -513,7 +577,8 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 observed = bounded.operation.os.fstat(fd)
                 if (info.st_dev, info.st_ino, info.st_size) == (observed.st_dev, observed.st_ino, limit + 1):
                     source.read = Mock(side_effect=AssertionError('oversized output reached a read'))
-                    opened.append(source.read)
+                    source.readinto = Mock(side_effect=AssertionError('oversized output reached a readinto'))
+                    opened.extend((source.read, source.readinto))
             return source
 
         def watched_read(fd, *args, **kwargs):

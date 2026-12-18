@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bound schema-rehearsal disk output; never silently discard migrated state."""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 import argparse
 import fcntl
 import json
@@ -95,6 +95,8 @@ def admit(root, *, reserve_new=False):
             if success_records(work) != record.get('records'):
                 raise Refuse('retained rehearsal proof changed')
             operation.sync_directory(work)
+            if success_records(work) != record.get('records'):
+                raise Refuse('retained rehearsal proof changed')
     return root
 
 
@@ -113,16 +115,16 @@ def success_inventory(work, *, supervised, removed, receipt_present=False, inten
     if intent_present:
         records.add(SUCCESS_INTENT)
     empty_dirs = supervised_equivalent.EMPTY_DIRS if supervised else {'tmp'}
-    expected_data = set() if removed else {'firecontroller.sqlite'}
+    expected_data = None if removed else 'firecontroller.sqlite'
     found_records = set()
     for p in work.iterdir():
         info = p.lstat()
         if info.st_uid != os.geteuid() or stat.S_ISLNK(info.st_mode):
             raise Refuse('unexpected retained rehearsal artifact')
         if p.name in empty_dirs or p.name == 'data':
-            contents = expected_data if p.name == 'data' else set()
+            contents = expected_data if p.name == 'data' else None
             if (not stat.S_ISDIR(info.st_mode) or p.is_mount()
-                    or {child.name for child in p.iterdir()} != contents):
+                    or not operation.directory_has_only(p, contents)):
                 raise Refuse('unresolved rehearsal directory')
         elif p.name in records:
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > operation.MAX_REPORT:
@@ -150,11 +152,16 @@ def open_source_lease(path, uid):
     if not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_mode & 0o077:
         raise Refuse('unexpected source lease ownership or mode')
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
-    opened = os.fstat(fd)
-    if (before.st_dev, before.st_ino, before.st_uid, before.st_mode) != (opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode):
-        os.close(fd)
-        raise Refuse('source lease changed during open')
-    return os.fdopen(fd, 'r+')
+    try:
+        opened = os.fstat(fd)
+        if (before.st_dev, before.st_ino, before.st_uid, before.st_mode) != (opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode):
+            raise Refuse('source lease changed during open')
+        return os.fdopen(fd, 'r+')
+    except BaseException:
+        # No ExitStack owns this descriptor until fdopen returns successfully.
+        with suppress(OSError):
+            os.close(fd)
+        raise
 
 
 def success_records(work):
@@ -417,7 +424,7 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         _, source_info = operation.checked_file(source, started['source_sha256'], max_database_bytes, source_owner_uid)
         operation.checked_file(runner, started['runner_sha256'], 128*1024**2)
         failed_equivalent.require_no_source_sidecars(source, 'report source has SQLite sidecar')
-        if {entry.name for entry in data.iterdir()} != {'firecontroller.sqlite'}:
+        if not operation.directory_has_only(data, 'firecontroller.sqlite'):
             raise Refuse('unexpected report database inventory')
         out_sha, out_info = operation.checked_digest(data / 'firecontroller.sqlite', max_database_bytes, durable=True)
         if (out_sha != result.get('output_sha256') or out_info.st_nlink != 1
@@ -450,7 +457,7 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         def current_with_report():
             current()
             require_canonical_report(work, started['source_revision'], report)
-            if ({entry.name for entry in data.iterdir()} != {'firecontroller.sqlite'}
+            if (not operation.directory_has_only(data, 'firecontroller.sqlite')
                     or operation.file_identity((data / 'firecontroller.sqlite').lstat())
                     != operation.file_identity(out_info)):
                 raise Refuse('report database custody changed')

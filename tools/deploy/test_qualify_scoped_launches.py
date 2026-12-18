@@ -25,6 +25,38 @@ class ScopeMatrixTests(unittest.TestCase):
                     fixture.verify_volume_pressure_witness(
                         dict(witness, kernel_errno=errno.EDQUOT), mode, 8192)
 
+    def test_rendezvous_failure_survives_supervisor_refusal(self):
+        import qualify_supervised_report_witness as witness_fixture
+
+        for observed in (False, True):
+            with self.subTest(observed=observed), TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                outside = root/'outside'
+                outside.mkdir()
+                wrapper, runner = root/'wrapper', root/'runner'
+                wrapper.touch()
+                runner.touch()
+                fixture_refusal = witness_fixture.bounded.Refuse("supervisor declined witness")
+                caught = []
+
+                def simulated_execute(**_kwargs):
+                    ended = SimpleNamespace(poll=lambda: 1)
+                    try:
+                        witness_fixture.supervisor.wait_scoped_cgroup_empty(
+                            ended, None, None, None, None, float("inf"))
+                    except RuntimeError as exc:
+                        caught.append(str(exc))
+                    raise fixture_refusal
+
+                with (
+                    patch.object(witness_fixture.sqlite3, "connect"),
+                    patch.object(witness_fixture.bounded, "execute", side_effect=simulated_execute),
+                    self.assertRaisesRegex(RuntimeError, "original producer never reached fixture rendezvous") as raised,
+                ):
+                    witness_fixture.qualify(root, outside, wrapper, runner, observed=observed)
+                self.assertEqual(caught, ["original producer never reached fixture rendezvous"])
+                self.assertIs(raised.exception.__cause__, fixture_refusal)
+
     def test_public_entrypoint_refuses_optimized_interpreter_before_work(self):
         result = subprocess.run(
             [sys.executable, "-B", "-O", fixture.__file__],
