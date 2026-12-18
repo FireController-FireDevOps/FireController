@@ -40,7 +40,12 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
     def test_scoped_report_retires_original_launcher_before_first_link(self):
         self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(True, before_launcher=True)
 
-    def assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self, supervised, before_launcher=False):
+    def test_scoped_report_explicitly_prepares_equivalent_disposition_without_removing_output(self):
+        self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(
+            False, prepare_disposition=True)
+
+    def assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(
+            self, supervised, before_launcher=False, prepare_disposition=False):
         from rehearsal_storage_contract import prepare_report_handoff, report_mount_identity, resume_report_handoff
         import supervised_failure as supervisor
         op = bounded.operation
@@ -95,6 +100,8 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             self.assertEqual(canonical.stat().st_ino, original_inode)
         cli = ['bounded_rehearsal.py', '--settle-scoped-report', '--operation', 'first', '--root', str(self.root),
                '--source-lease', str(self.source_lock), '--budget-lease', str(self.budget), '--lease', str(self.lease)]
+        if prepare_disposition:
+            cli.insert(1, '--prepare-equivalent-disposition')
         with patch.object(sys, 'argv', cli), patch.object(op, 'execute') as rerun:
             wrong_lock = self.base / 'wrong-lock'
             wrong_lock.touch(mode=0o600)
@@ -127,6 +134,11 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             self.assertEqual(canonical.stat().st_ino, original_inode)
             self.assertFalse((work / 'write-scope').exists())
             self.assertTrue(database.exists())
+            self.assertEqual((work / bounded.SUCCESS_INTENT).exists(), prepare_disposition)
+            self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
+            if prepare_disposition:
+                self.assertEqual(json.loads(printed.getvalue())['retention'],
+                                 'equivalent_disposition_prepared')
             receipt = (work / 'terminal.json').read_bytes()
             with self.assertRaises(FileNotFoundError):
                 bounded.main()
