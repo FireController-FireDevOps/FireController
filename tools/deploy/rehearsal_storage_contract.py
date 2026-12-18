@@ -122,6 +122,13 @@ def finish_report_handoff(pending, expected):
     operation.sync_directory(pending.parent)
 
 
+def _sync_handoff_boundary(work, sync_directory, require_current):
+    """Persist the owning directory entry between live custody checks."""
+    require_current()
+    sync_directory(work)
+    require_current()
+
+
 def resume_report_handoff(work, revision, *, work_identity, output_identity,
                           report_identity, report_hashes, require_current, before_publish=None):
     """Resume only from independent durable owner pins and present custody.
@@ -171,6 +178,9 @@ def resume_report_handoff(work, revision, *, work_identity, output_identity,
 
     try:
         has_output, has_staged, has_canonical = observe()
+        _sync_handoff_boundary(work, operation.sync_directory, require_current)
+        if observe() != (has_output, has_staged, has_canonical):
+            raise Refuse("report handoff changed during durability check")
         if before_publish is not None:
             before_publish()
             if observe() != (has_output, has_staged, has_canonical):
@@ -228,6 +238,9 @@ def require_pinned_root(path, fd):
         if (not all(stat.S_ISDIR(info.st_mode) for info in (opened, observed, current))
                 or identity(opened) != identity(observed) or identity(observed) != identity(current)):
             raise Refuse("rehearsal mount changed after admission")
+        if any(info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+               for info in (opened, observed, current)):
+            raise Refuse("operator-owned private rehearsal root required")
         mount_id = _opened_mount_identity(fd)
         if _opened_mount_identity(current_fd) != mount_id:
             raise Refuse("rehearsal mount changed after admission")
@@ -282,7 +295,7 @@ def _failed_scaffold_identity(path, *, directory, check_empty=True):
         if (not stat.S_ISDIR(info.st_mode) or path.is_mount()
                 or info.st_uid != os.geteuid() or info.st_mode & 0o022):
             raise Refuse("scoped failure output remains unresolved")
-        if check_empty and any(path.iterdir()):
+        if check_empty and not _exact_scoped_inventory(path):
             if path.name == "output":
                 raise ScopedFailureOutputUnresolved("scoped failure output remains unresolved")
             raise Refuse("scoped failure output remains unresolved")
@@ -466,6 +479,9 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
                     or any((work / name).exists() or (work / name).is_symlink()
                            for name in ("output", "write-scope"))):
                 raise Refuse("conflicting scoped failure completion")
+        _sync_handoff_boundary(work, operation.sync_directory, check)
+        if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
+            raise Refuse("scoped failure intent changed during durability check")
         if require_current is None:
             _resume_failed_scaffold(work, intent["scaffold"], launcher_sha256)
         else:

@@ -61,6 +61,8 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
             if process.poll() is not None or time.monotonic() >= give_up:
                 raise RuntimeError("original producer never reached fixture rendezvous")
             time.sleep(.025)
+        if time.monotonic() >= give_up:
+            raise RuntimeError("original producer never reached fixture rendezvous")
         with release.open("xb") as handle:
             handle.write(b"release")
         return original_wait(process, groupfd, events, identity, invocation, deadline)
@@ -100,7 +102,10 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
                         budget_lease=budget, lease=lease, max_database_bytes=args["max_database_bytes"])
     # Production recovery uses retained proof only, including if the transient
     # unit has been collected. Launching or observing any supervisor is a bug.
-    with patch.object(subprocess, "Popen", side_effect=AssertionError("report recovery must not call a supervisor")):
+    with (
+        patch.object(subprocess, "Popen", side_effect=AssertionError("report recovery must not call a supervisor")),
+        patch.object(supervisor, "observe_manager", side_effect=AssertionError("report recovery must not observe a supervisor")),
+    ):
         result = bounded.recover_scoped_report(**recover_args)
         final = canonical.stat()
         terminal = bounded.failed_equivalent.read_record(work / "terminal.json")
@@ -126,6 +131,6 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
                 raise RuntimeError("rejected report replay changed the settled report or receipt")
     reclaim_case(root, work, supervised=True)
     if observed:
-        print("Original observed-v2 success and exact report crash recovery qualified without relaunch", flush=True)
+        print("Original observed-v2 success and exact report recovery after an injected handoff interruption qualified without relaunch", flush=True)
     else:
-        print("Original supervised success and exact report crash recovery qualified without relaunch", flush=True)
+        print("Original supervised success and exact report recovery after an injected handoff interruption qualified without relaunch", flush=True)

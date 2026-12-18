@@ -26,6 +26,10 @@ def validate_custody(fd, path):
 def custody(path):
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
     try:
+        if fd < 3:
+            original = fd
+            fd = fcntl.fcntl(original, fcntl.F_DUPFD_CLOEXEC, 3)
+            os.close(original)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         a, b = os.fstat(fd), os.stat(path, follow_symlinks=False)
         if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
@@ -179,6 +183,11 @@ def admit(root, release_lease, identity, verify, window, rollout, *, observe_pre
         # A slow final preimage read can consume the natural window. Do not
         # consume the prepared operation unless the window is still open.
         window()
+        validate_custody(fd, release_lease)
+        # The final window observation can itself outlast the verified
+        # preimage. Refresh it before making this operation single-use.
+        if observe_preimage(fd) != receipt['preimage']:
+            raise ValueError('admission observation changed')
         validate_custody(fd, release_lease)
         durable_new(root / 'admission-started.json', {'identity': identity})
         validate_custody(fd, release_lease)

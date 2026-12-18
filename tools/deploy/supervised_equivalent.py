@@ -46,16 +46,16 @@ def validate_record(work, proof):
     return observed
 
 
-def verify_root_scaffold(work, path, info):
+def verify_root_scaffold(work, path, info, *, mounts=None):
     """Recognize only the inert systemd scaffold; never remove it here."""
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
             or info.st_dev != work.lstat().st_dev):
         raise Refuse("unexpected systemd root scaffold")
     try:
-        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
-            mounts = parse_mounts(table)
-        if not mounts or any(m.target == path or path in m.target.parents for m in mounts):
-            raise Refuse("cannot verify unmounted systemd root scaffold")
+        if mounts is None:
+            with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+                mounts = parse_mounts(table)
+        common.reject_mounted_scaffold(path, mounts)
         if any(path.iterdir()):
             raise Refuse("nonempty systemd root scaffold")
         current = path.lstat()
@@ -67,18 +67,20 @@ def verify_root_scaffold(work, path, info):
 
 
 def inventory(work, *, removed, database_removed=False):
-    require_unmounted_recovery_workspace(work)
+    mounts = require_unmounted_recovery_workspace(work)
     if not (work/'data').is_dir() or (work/'data').is_symlink():raise Refuse('missing sandbox data directory')
     allowed=RECORDS|EMPTY_DIRS|{'data','artifact.lease','rehearsal.json',INTENT,RECEIPT}
     if not removed:allowed.add('migration-runner')
     for p in work.iterdir():
         s=p.lstat()
         if p.name=='root' and s.st_uid==0:
-            verify_root_scaffold(work,p,s)
+            verify_root_scaffold(work, p, s, mounts=mounts)
             continue
         if p.name not in allowed or stat.S_ISLNK(s.st_mode) or s.st_uid!=os.geteuid():raise Refuse('unknown sandbox artifact')
         if p.name in EMPTY_DIRS:
-            if not stat.S_ISDIR(s.st_mode) or any(p.iterdir()):raise Refuse('nonempty sandbox mountpoint')
+            common.reject_mounted_scaffold(p, mounts)
+            if not stat.S_ISDIR(s.st_mode) or any(p.iterdir()):
+                raise Refuse('nonempty sandbox mountpoint')
         elif p.name=='data':
             expected=[] if removed or database_removed else ['firecontroller.sqlite']
             if not stat.S_ISDIR(s.st_mode) or sorted(x.name for x in p.iterdir())!=expected:raise Refuse('unknown sandbox data')

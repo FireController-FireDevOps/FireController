@@ -7,6 +7,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import stat
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -38,8 +39,10 @@ class EntrypointContracts(unittest.TestCase):
         stdout.writable.return_value = True
         stdout.fileno.return_value = 7
         with (patch.object(retention.fcntl, "fcntl", return_value=retention.os.O_WRONLY) as flags,
+              patch.object(retention.os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG)) as stream_stat,
               patch.object(sys, "stdout", stdout)):
             retention.require_entrypoint_report()
+            stream_stat.assert_called_once_with(stdout.fileno.return_value)
             self.assertEqual([call.args[0] for call in flags.call_args_list], [1, 7])
             flags.side_effect = [retention.os.O_WRONLY, retention.os.O_RDONLY]
             with self.assertRaisesRegex(retention.Refuse, "writable stdout"):

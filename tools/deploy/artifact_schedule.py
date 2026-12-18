@@ -49,7 +49,6 @@ def configuration(path, now):
             raise Refuse("collector paths must be canonical and absolute")
     c["root"], c["manifest"] = Path(c["root"]), Path(c["manifest"])
     c["apply"] = False
-    c.pop("valid_until")
     return SimpleNamespace(**c)
 
 
@@ -109,6 +108,8 @@ def execute(config, lock_path, results):
             validate_result_store(results)
             safe_to_save = True
             detail = collect_locked(a, lock)
+            if not time.time() < a.valid_until:
+                raise Refuse("release custody configuration expired during collection")
             result.update({"state": "complete", "mode": detail["mode"], "files_removed": sum(f["state"] == "removed" for f in detail["files"]),
                            "files_eligible": sum(f["state"] == "eligible" for f in detail["files"]), "verified_bytes": detail["verified_bytes"],
                            "removed_attributed_allocated_bytes": detail["removed_attributed_allocated_bytes"]})

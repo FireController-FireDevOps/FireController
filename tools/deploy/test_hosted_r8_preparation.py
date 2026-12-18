@@ -71,7 +71,9 @@ class HostedPreparationTests(unittest.TestCase):
         diff = 'sha256:' + hashlib.sha256(plain).hexdigest()
         mock_archive = Mock()
         mock_archive.next.return_value = SimpleNamespace(
-            name='fcd', isreg=lambda: True, mode=0o555,
+            name='fcd', isreg=lambda: True, type=prepared_image_content.tarfile.REGTYPE, mode=0o555,
+            offset=0, offset_data=prepared_image_content.tarfile.BLOCKSIZE, pax_headers={}, sparse=None,
+            uid=0, gid=0, uname='', gname='', linkname='', devmajor=0, devminor=0,
             size=prepared_image_content.MAX_OVERLAY + 1)
         with patch.object(prepared_image_content.tarfile, 'open', return_value=None) as opened:
             # Replace the context manager's yielded archive without writing a tar.

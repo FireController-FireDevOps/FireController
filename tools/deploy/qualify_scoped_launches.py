@@ -27,6 +27,18 @@ REVISION = "a" * 40
 MODE_LIMIT = 48 * 1024**2
 
 
+def verify_volume_pressure_witness(witness, mode, max_database_bytes):
+    assert witness["state"] == "sqlite_full", witness
+    assert witness["mode"] == mode and witness["blocked_parent_write"] is True, witness
+    assert witness["blocked_outside_write"] is True, witness
+    assert 0 < witness["main_bytes"] < max_database_bytes, witness
+    # Quota exhaustion alone does not qualify this volume-space control.
+    # This control still does not prove causality for the preceding SQLite error.
+    assert witness["kernel_errno"] == errno.ENOSPC, witness
+    if mode == "wal":
+        assert witness["wal_peak"] > 0, witness
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -283,13 +295,7 @@ def _launch_supervised_pressure(root, outside, wrapper, runner, *, supervised, k
                 if pressure_refusal is not None:
                     raise RuntimeError("packaged pressure witness missing or invalid") from pressure_refusal
                 raise
-            assert witness["state"] == "sqlite_full", witness
-            assert witness["mode"] == kind and witness["blocked_parent_write"] is True, witness
-            assert witness["blocked_outside_write"] is True, witness
-            assert 0 < witness["main_bytes"] < args["max_database_bytes"], witness
-            assert witness["kernel_errno"] in (errno.ENOSPC, errno.EDQUOT), witness
-            if kind == "wal":
-                assert witness["wal_peak"] > 0, witness
+            verify_volume_pressure_witness(witness, kind, args["max_database_bytes"])
         else:
             terminal = json.loads((work / "terminal.json").read_text())
             report = work / "rehearsal.json"

@@ -4,11 +4,14 @@ import argparse
 from contextlib import ExitStack
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
 from pathlib import Path
 import re
+import select
+import socket
 import stat
 import sys
 import time
@@ -48,6 +51,46 @@ def require_entrypoint_report():
     require_report_stream()
 
 
+def check_report_pipe(fd):
+    """Notice an existing pipe or socket error without probing future delivery."""
+    if not hasattr(select, "poll"):
+        return
+    mode = os.fstat(fd).st_mode
+    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+        return
+    poller = select.poll()
+    # Errors are delivered regardless of the registered event mask. A full,
+    # connected stream is not an error; never wait or write a probe byte.
+    poller.register(fd, 0)
+    if any(event & (select.POLLERR | select.POLLHUP | select.POLLNVAL)
+           for _, event in poller.poll(0)):
+        raise OSError("operation report stream is unavailable")
+    if stat.S_ISSOCK(mode):
+        check_unix_report_peer(fd)
+
+
+def check_unix_report_peer(fd):
+    """Check current write viability without sending payload or owning fd."""
+    # Linux supports nonblocking, SIGPIPE-suppressed sends without changing
+    # the shared open description. Keep poll-only preflight elsewhere.
+    if not hasattr(socket, "MSG_DONTWAIT") or not hasattr(socket, "MSG_NOSIGNAL"):
+        return
+    # Wrapping an fd under a configured global default timeout can flip
+    # its shared blocking mode. Do not attach in that case.
+    if socket.getdefaulttimeout() is not None:
+        raise OSError("cannot check report socket without changing its mode")
+    stream = socket.socket(fileno=fd)
+    try:
+        if stream.family != socket.AF_UNIX or stream.type != socket.SOCK_STREAM:
+            return
+        try:
+            stream.send(b"", socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
+        except BlockingIOError:
+            pass  # Backpressure does not establish peer disconnection.
+    finally:
+        stream.detach()
+
+
 def require_report_stream():
     """Validate the text stream independently of standard descriptor 1."""
     # Validate the stream that actually carries the JSON report as well as FD 1.
@@ -56,6 +99,7 @@ def require_report_stream():
         if sys.stdout is None or not sys.stdout.writable():
             raise OSError("stdout unavailable")
         fd = sys.stdout.fileno()
+        check_report_pipe(fd)
     except (OSError, ValueError) as exc:
         raise Refuse("writable stdout required for operation report") from exc
     if fd != 1:
@@ -352,11 +396,12 @@ def mount_inventory():
 
 
 class ActivePaths(list):
-    """Path, file identity and working-directory identity references."""
-    def __init__(self, paths, file_ids, cwd_ids=()):
+    """Path, file, working-directory and open-directory identity references."""
+    def __init__(self, paths, file_ids, cwd_ids=(), directory_fd_ids=()):
         super().__init__(paths)
         self.file_ids = frozenset(file_ids)
         self.cwd_ids = frozenset(cwd_ids)
+        self.directory_fd_ids = frozenset(directory_fd_ids)
 
 
 def mapping_file_ids(proc):
@@ -390,6 +435,7 @@ def active_paths(root=None):
     result = {}
     file_ids = set()
     cwd_ids = set()
+    directory_fd_ids = set()
 
     def process_entries(proc):
         yield proc / "cwd"
@@ -427,6 +473,8 @@ def active_paths(root=None):
                             cwd_ids.add(identity)
                         elif stat.S_ISREG(info.st_mode):
                             file_ids.add(identity)
+                        elif item.parent.name == "fd" and stat.S_ISDIR(info.st_mode):
+                            directory_fd_ids.add(identity)
                 except FileNotFoundError:
                     pass  # Thread exited, descriptor closed, or no kernel link.
             if fallback_maps:
@@ -444,7 +492,7 @@ def active_paths(root=None):
         # The backing mount and its ancestors hold storage, not an active consumer.
         if root is None or not Path(root).is_relative_to(mount):
             result[mount] = None
-    return ActivePaths(result, file_ids, cwd_ids)
+    return ActivePaths(result, file_ids, cwd_ids, directory_fd_ids)
 
 
 class ReferenceIndex:
@@ -452,7 +500,9 @@ class ReferenceIndex:
 
     def __init__(self, references):
         self.file_ids = frozenset(getattr(references, "file_ids", ()))
-        self.cwd_ids = frozenset(getattr(references, "cwd_ids", ()))
+        self.directory_ids = frozenset(getattr(references, "cwd_ids", ())) | frozenset(
+            getattr(references, "directory_fd_ids", ())
+        )
         # Exclude the literal filesystem root, not unrelated procfs spellings.
         self.exact = frozenset(ref for ref in references if ref != "/")
         self.ancestors = frozenset(ref.rstrip("/") for ref in self.exact)
@@ -471,7 +521,7 @@ class ReferenceIndex:
             path = path.rsplit("/", 1)[0]
             if path in self.ancestors:
                 return True
-        if self.cwd_ids:
+        if self.directory_ids:
             for parent in candidate.parents:
                 if not parent.is_absolute() or parent == Path(parent.anchor):
                     continue
@@ -481,7 +531,7 @@ class ReferenceIndex:
                     raise Refuse("cannot establish artifact ancestor identity") from exc
                 if not stat.S_ISDIR(info.st_mode):
                     raise Refuse("cannot establish artifact ancestor directory")
-                if (info.st_dev, info.st_ino) in self.cwd_ids:
+                if (info.st_dev, info.st_ino) in self.directory_ids:
                     return True
         return False
 
@@ -521,7 +571,23 @@ def validated_entries(manifest):
     recovery_paths = {e.get("recovery_path") for e in entries}
     if set(paths) & recovery_paths:
         raise Refuse("recovery copies overlap deletion candidates")
+    # A slash-terminated ancestor is a lexical prefix of every descendant.
+    # Its descendants sort immediately after it, even if sibling names share
+    # its stem. Check adjacency instead of repeatedly copying path prefixes.
+    enrolled = sorted(path + "/" for path in set(paths) | recovery_paths)
+    for i in range(1, len(enrolled)):
+        if enrolled[i].startswith(enrolled[i - 1]):
+            raise Refuse("an enrolled file path is an ancestor of another")
     return entries
+
+
+def still_names_verified_file(root, relative, verified):
+    """Read-only pathname observation, never a persistent custody guarantee."""
+    try:
+        _, observed = regular(root, relative)
+    except (FileNotFoundError, NotADirectoryError, Refuse):
+        return False
+    return file_version(observed) == file_version(verified)
 
 
 def run(root, manifest, current, rollback, references, *, apply=False,
@@ -604,12 +670,8 @@ def run(root, manifest, current, rollback, references, *, apply=False,
             raise Refuse("enrolled artifact identity changed during verification")
         if not apply:
             # This is a point-in-time pathname observation, not removal authority.
-            try:
-                observed = path.lstat()
-            except FileNotFoundError:
-                observed = None
-            if (observed is None or not stat.S_ISREG(observed.st_mode)
-                    or file_version(observed) != file_version(verified_stat)):
+            if not (still_names_verified_file(root, e["path"], verified_stat)
+                    and still_names_verified_file(root, e["recovery_path"], verified_recovery_stat)):
                 item["reason"] = "changed_during_verification"
                 continue
         item["state"] = "eligible"
@@ -654,6 +716,23 @@ def run(root, manifest, current, rollback, references, *, apply=False,
     return result
 
 
+def write_collector_report(result):
+    line = json.dumps(result, sort_keys=True) + "\n"
+    stream = sys.stdout
+    if isinstance(stream, io.StringIO):
+        stream.write(line)
+        return
+    # Write synchronously to the preflight-checked descriptor so an error
+    # cannot be deferred to interpreter shutdown or retried by buffering.
+    fd = stream.fileno()
+    pending = memoryview(line.encode("utf-8"))
+    while pending:
+        count = os.write(fd, pending)
+        if count <= 0:
+            raise OSError("operation report write made no progress")
+        pending = pending[count:]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", type=Path, required=True)
@@ -674,7 +753,10 @@ def main():
     with open_lease(a.lock_file) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = collect_locked(a, lock)
-    print(json.dumps(result, sort_keys=True))
+    try:
+        write_collector_report(result)
+    except (OSError, ValueError):
+        raise SystemExit(1) from None
     if result.get("removal_failed") or result.get("headroom_unavailable"):
         raise SystemExit(1)
 

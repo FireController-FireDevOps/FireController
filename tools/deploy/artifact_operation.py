@@ -89,6 +89,18 @@ def enrolled_source_identities(root, entries, lock_stat, manifest_stat):
     return identities
 
 
+def require_unused_receipt_paths(receipt, witness):
+    """A lookup failure other than proven absence must not start a producer."""
+    for candidate in (receipt, witness):
+        try:
+            os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise Refuse("cannot establish an unused terminal receipt path") from exc
+        raise Refuse("terminal receipt already exists")
+
+
 def execute(root, lock_path, command, manifest_path=None, consumer=False, producer_only=False):
     if consumer and producer_only:
         raise Refuse("consumer and unenrolled producer modes are exclusive")
@@ -121,9 +133,7 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             if any(entry[key].split("/", 1)[0] in (receipt_path.name, witness_path.name)
                    for entry in entries for key in ("path", "recovery_path")):
                 raise Refuse("receipt metadata overlaps enrollment")
-            if (receipt_path.exists() or receipt_path.is_symlink()
-                    or witness_path.exists() or witness_path.is_symlink()):
-                raise Refuse("terminal receipt already exists")
+            require_unused_receipt_paths(receipt_path, witness_path)
             enrolled_source_identities(root, entries, lock_stat, manifest_stat)
         env = dict(os.environ, **lease_environment(lock, exclusive=not consumer))
         process = subprocess.Popen(command, cwd=root, start_new_session=True,

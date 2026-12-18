@@ -1,5 +1,4 @@
 import ast
-import types
 import json
 import sys
 import tempfile
@@ -18,17 +17,36 @@ class RenderTest(unittest.TestCase):
         original=raw.decode().split("if __name__=='__main__':",1)[0]
         self.assertEqual(result.split("if __name__=='__main__':",1)[0],original.replace(OLD_ROOT,fresh))
         self.assertNotIn(OLD_ROOT,result)
-        # The fixture execution test covers rejection before module loading
-        # and verifies the exact adapter call for an admitted entrypoint.
-        main = result.split("if __name__=='__main__':", 1)[1]
-        code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
-        with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
-            exec(code, {'sys': types.SimpleNamespace(argv=['script'])})
-        with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
-            exec(code, {'sys': types.SimpleNamespace(argv=['script', '--unsupported'])})
+        # Verify the generated guard against its real sys.argv source.
+        # Do not execute the generated entrypoint in this contract test.
+        bootstrap = ast.parse(result).body[-1].body[0].value
+        self.assertEqual(bootstrap.func.id, 'exec')
+        loader = ast.parse(bootstrap.args[0].value)
+        actual_guard = loader.body[1]
+        expected_guard = ast.parse(
+            "if len(sys.argv) != 2 or sys.argv[1] not in "
+            "('--prepare-reviewed-image', '--admit-reviewed-operation'):\n"
+            "    raise SystemExit('explicit split operation mode required')"
+        ).body[0]
+        self.assertEqual(ast.dump(actual_guard), ast.dump(expected_guard))
         for invalid in [OLD_ROOT,fresh+'/../old','/tmp/operation']:
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
+
+    def test_reviewed_template_encoding_and_newlines_preserve_exact_digest_requirement(self):
+        fresh = '/root/firecontroller-operations/release-fresh'
+        original_digest = hashlib.sha256(TEMPLATE).hexdigest()
+        for bom, newline in ((b'', b'\r'), (b'', b'\r\n'), (b'\xef\xbb\xbf', b'\n'),
+                             (b'\xef\xbb\xbf', b'\r\n')):
+            with self.subTest(bom=bom, newline=newline):
+                raw = bom + TEMPLATE.replace(b'\n', newline)
+                with self.assertRaisesRegex(ValueError, 'unqualified coordinator template'):
+                    render(raw, fresh, original_digest, OLD_ROOT)
+                rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+                ast.parse(rendered)
+                original_prefix = raw.decode('utf-8-sig').split("if __name__=='__main__':", 1)[0]
+                self.assertEqual(rendered.split("if __name__=='__main__':", 1)[0],
+                                 original_prefix.replace(OLD_ROOT, fresh))
 
     def test_preserves_typed_bindings_and_helper_expressions_without_evaluation(self):
         before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
@@ -42,6 +60,36 @@ class RenderTest(unittest.TestCase):
         ast.parse(rendered)
         retained = rendered.split("if __name__=='__main__':", 1)[0]
         self.assertEqual(retained, (before + addition).decode().replace(OLD_ROOT, fresh))
+
+    def test_comments_and_canonical_sibling_paths_are_not_old_root_references(self):
+        prefix, entry = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        addition = f'# Reviewed from {OLD_ROOT}\nBACKUP=Path({(OLD_ROOT + "-rollback")!r})\n'.encode()
+        template = prefix + addition + b"if __name__=='__main__':" + entry
+        rendered = render(template, '/root/firecontroller-operations/release-fresh',
+                          hashlib.sha256(template).hexdigest(), OLD_ROOT)
+        self.assertIn(addition.decode(), rendered)
+
+    def test_other_old_root_references_are_still_refused(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        for reference in (f'Path({OLD_ROOT!r})', f'{(OLD_ROOT + "/resource")!r}',
+                          f'{OLD_ROOT.encode()!r}', f'f"{OLD_ROOT}{{dynamic}}"',
+                          f'f"{OLD_ROOT}-sibling{{dynamic}}"',
+                          f'Path({(OLD_ROOT + "-sibling/../" + Path(OLD_ROOT).name)!r})'):
+            with self.subTest(reference=reference):
+                template = before + f'OTHER={reference}\n'.encode() + b"if __name__=='__main__':" + after
+                with self.assertRaisesRegex(ValueError, 'another reference to the original operation root'):
+                    render(template, '/root/firecontroller-operations/release-fresh',
+                           hashlib.sha256(template).hexdigest(), OLD_ROOT)
+
+    def test_reviewed_bindings_cannot_shadow_bootstrap(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        for declaration in (b'globals = {}', b'import math as exec', b'__builtins__ = {}',
+                            b'def setup():\n    global globals\n    globals = {}'):
+            with self.subTest(declaration=declaration):
+                template = before + declaration + b"\nif __name__=='__main__':" + after
+                with self.assertRaisesRegex(ValueError, 'shadows split loader bootstrap'):
+                    render(template, '/root/firecontroller-operations/release-fresh',
+                           hashlib.sha256(template).hexdigest(), OLD_ROOT)
 
     def test_helper_global_root_declaration_remains_refused(self):
         raw = TEMPLATE.replace(b"if __name__=='__main__':",
@@ -110,15 +158,15 @@ class RenderTest(unittest.TestCase):
             (root / 'execution-review.json').write_text(json.dumps(
                 dict(state='independently_reviewed', source='fixture', hashes=hashes)))
             names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
-            fake_sys = types.SimpleNamespace(argv=['script', '--prepare-reviewed-image'], modules=sys.modules)
             code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
             for tampered in (False, 'file', 'manifest', 'incomplete'):
-                with self.subTest(tampered=tampered), patch.dict(sys.modules):
+                with (self.subTest(tampered=tampered), patch.dict(sys.modules),
+                      patch.object(sys, 'argv', ['script', '--prepare-reviewed-image'])):
                     for name in names:
                         sys.modules.pop(name, None)
                     for marker in load_markers.values():
                         marker.unlink(missing_ok=True)
-                    context = dict(R=root, SOURCE='fixture', sys=fake_sys, target='firecontroller')
+                    context = dict(R=root, SOURCE='fixture', target='firecontroller')
                     exec('def preimage(): return target', context)
                     if tampered == 'incomplete':
                         current = {k:v for k,v in hashes.items() if k != 'rollout.py'}

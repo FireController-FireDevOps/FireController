@@ -50,7 +50,9 @@ class ReadOnlyEntrypointTests(unittest.TestCase):
             # isolated; actual lock, receipt and eligibility remain real.
             launcher = f"""
 import os
+import runpy
 import sys
+import time
 
 def defend(event, _args):
     if event in ('subprocess.Popen', 'os.exec', 'os.system', 'os.posix_spawn',
@@ -62,14 +64,24 @@ sys.addaudithook(defend)
 sys.path.insert(0, {str(entry.parent)!r})
 import artifact_retention
 artifact_retention.active_paths = lambda root: []
-import artifact_inspect
-artifact_inspect.main()
+time.time = lambda: {settings["valid_until"] - 1!r}
+if os.environ.get("FC_TEST_INSPECTION_EXPIRES") == "1":
+    collect = artifact_retention.collect_locked
+
+    def collect_then_expire(custody, lock):
+        result = collect(custody, lock)
+        time.time = lambda: {settings["valid_until"]!r}
+        return result
+
+    artifact_retention.collect_locked = collect_then_expire
+runpy.run_path({str(entry)!r}, run_name="__main__")
 """
             opts = ["--config", str(config), "--lock-file", str(lease)]
             isolated = [sys.executable, "-B", "-c", launcher] + opts
 
-            def run(expected_code, *extra):
-                result = subprocess.run([*isolated, *extra], capture_output=True, text=True, timeout=5)
+            def run(expected_code, *extra, expires=False):
+                env = os.environ | {"FC_TEST_INSPECTION_EXPIRES": "1" if expires else "0"}
+                result = subprocess.run([*isolated, *extra], capture_output=True, text=True, timeout=5, env=env)
                 self.assertNotIn("unexpected inspector child launch", result.stderr)
                 self.assertEqual(result.returncode, expected_code, result.stderr)
                 return result
@@ -78,13 +90,18 @@ artifact_inspect.main()
             dry = run(0)
             self.assertEqual(json.loads(dry.stdout)["dispositions"], {"eligible": 1})
             self.assertEqual(snapshot(root), before_dry)
+            expired = run(1, expires=True)
+            self.assertEqual(json.loads(expired.stdout)["state"], "refused")
+            self.assertEqual(snapshot(root), before_dry)
             config.write_text(json.dumps(settings | {"apply": True}))
             before = snapshot(root)
             outcome = run(1)
             self.assertEqual(json.loads(outcome.stdout)["state"], "refused")
             self.assertNotIn(os.fspath(root), outcome.stdout + outcome.stderr)
             self.assertEqual(snapshot(root), before)
+            config.write_text(json.dumps(settings))
+            before = snapshot(root)
             for flag in ("--results", "--apply"):
                 extra = [flag, str(root / "should-not-exist")] if flag == "--results" else [flag]
-                run(1, *extra)
+                self.assertEqual(json.loads(run(1, *extra).stdout)["state"], "refused")
                 self.assertEqual(snapshot(root), before)

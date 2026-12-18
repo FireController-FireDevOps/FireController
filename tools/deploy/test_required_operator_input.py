@@ -31,6 +31,37 @@ class RequiredOperatorInputTest(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 1)
         self.assertIn("writable stdout", stderr.getvalue())
 
+    def test_inspector_argument_status_is_distinct_from_headroom_status(self):
+        valid = ["inspection", "--config", "/unused", "--lock-file", "/unused"]
+        for argv, status, output in ((valid[:3], 1, "Invalid enrollment inspection arguments."),
+                                     (valid + ["--unrecognized"], 1, "Invalid enrollment inspection arguments."),
+                                     (["inspection", "--help"], 0, "--lock-file")):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (self.subTest(argv=argv), patch("sys.argv", argv),
+                  patch("sys.stdout", stdout), patch("sys.stderr", stderr),
+                  patch.object(artifact_inspect, "inspect") as inspect,
+                  patch.object(artifact_inspect, "require_entrypoint_stdio") as check,
+                  self.assertRaises(SystemExit) as stopped):
+                artifact_inspect.main()
+            inspect.assert_not_called()
+            check.assert_not_called()
+            self.assertEqual(stopped.exception.code, status)
+            self.assertIn(output, stderr.getvalue() if status else stdout.getvalue())
+
+        for alert in (False, True):
+            stdout = io.StringIO()
+            with (self.subTest(headroom_alert=alert), patch("sys.argv", valid),
+                  patch("sys.stdout", stdout), patch.object(artifact_inspect, "require_entrypoint_stdio"),
+                  patch.object(artifact_inspect, "inspect", return_value={"headroom_alert": alert}) as inspect):
+                if alert:
+                    with self.assertRaises(SystemExit) as stopped:
+                        artifact_inspect.main()
+                    self.assertEqual(stopped.exception.code, 2)
+                else:
+                    self.assertIsNone(artifact_inspect.main())
+                inspect.assert_called_once()
+                self.assertEqual(stdout.getvalue(), '{"headroom_alert": ' + str(alert).lower() + '}\n')
+
     def test_operation_modes_refuse_before_dispatch(self):
         for mode in ([], ["--producer-only"], ["--consumer"]):
             argv = ["operation", "--root", "/unused", "--lock-file", "/unused",

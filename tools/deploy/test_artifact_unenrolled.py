@@ -123,8 +123,19 @@ except Refuse as exc:
 subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fixture').touch()"],
                check=True, **options)
 """
-        with self.assertRaisesRegex(Refuse, "operation failed"):
-            operation.execute(self.root, self.lock, [sys.executable, "-c", child], consumer=True)
+        children = []
+        popen = subprocess.Popen
+
+        def record_child(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            children.append(process)
+            return process
+
+        with patch.object(operation.subprocess, "Popen", side_effect=record_child):
+            with self.assertRaisesRegex(Refuse, "operation failed"):
+                operation.execute(self.root, self.lock, [sys.executable, "-c", child], consumer=True)
+        self.assertEqual([process.returncode for process in children], [3],
+                         "the child must reject the READ lease, not fail for an unrelated reason")
         self.assertFalse((self.root/"local-fixture").exists())
         self.assertEqual(operation.execute(self.root, self.lock,
             [sys.executable, "-c", child], producer_only=True)["state"], "producer_finished_unenrolled")
@@ -177,8 +188,10 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             self.assertTrue(ready.exists())
             self.assertTrue((self.root/"middle-closed").exists())
             self.assertEqual(json.loads(ready.read_text()), [self.lock.stat().st_dev,self.lock.stat().st_ino])
+            self.assertIsNone(wrapper.poll(), "wrapper exited before the fixture killed it")
             wrapper.kill()
-            wrapper.wait(timeout=3)
+            self.assertEqual(wrapper.wait(timeout=3), -signal.SIGKILL,
+                             "wrapper must exit because it was killed")
             with open_lease(self.lock) as lease:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)

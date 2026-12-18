@@ -80,7 +80,7 @@ case "$phase" in
                 rm -r -- "$operation"
             done
         done
-        printf 'BACKEND ONLY: exact revision %s, WAL/temp ENOSPC and outside control passed\n' "$EXPECTED_SHA"
+        printf 'BACKEND ONLY: exact revision %s, WAL/temp ENOSPC or EDQUOT and outside control passed\n' "$EXPECTED_SHA"
 
         CGO_ENABLED=0 go test ./tools/deploy/fixtures/scoped_report_runner \
             -run '^TestScopedFixtureLogicalFullLeavesFreeSpace$' -count=1

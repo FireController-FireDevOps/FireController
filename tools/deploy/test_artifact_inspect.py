@@ -17,39 +17,6 @@ import artifact_inspect as inspector
 from artifact_retention import Refuse
 
 
-class InspectorArgumentTests(unittest.TestCase):
-    def test_inspector_argument_status_is_distinct_from_headroom_status(self):
-        valid = ["inspection", "--config", "/unused", "--lock-file", "/unused"]
-        for argv, status, output in ((valid[:3], 1, "required"),
-                                     (valid + ["--unrecognized"], 1, "unrecognized arguments"),
-                                     (["inspection", "--help"], 0, "--lock-file")):
-            stdout, stderr = io.StringIO(), io.StringIO()
-            with (self.subTest(argv=argv), patch("sys.argv", argv),
-                  patch("sys.stdout", stdout), patch("sys.stderr", stderr),
-                  patch.object(inspector, "inspect") as inspect,
-                  patch.object(inspector, "require_entrypoint_stdio") as check,
-                  self.assertRaises(SystemExit) as stopped):
-                inspector.main()
-            inspect.assert_not_called()
-            check.assert_not_called()
-            self.assertEqual(stopped.exception.code, status)
-            self.assertIn(output, stderr.getvalue() if status else stdout.getvalue())
-
-        for alert in (False, True):
-            stdout = io.StringIO()
-            with (self.subTest(headroom_alert=alert), patch("sys.argv", valid),
-                  patch("sys.stdout", stdout), patch.object(inspector, "require_entrypoint_stdio"),
-                  patch.object(inspector, "inspect", return_value={"headroom_alert": alert}) as inspect):
-                if alert:
-                    with self.assertRaises(SystemExit) as stopped:
-                        inspector.main()
-                    self.assertEqual(stopped.exception.code, 2)
-                else:
-                    self.assertIsNone(inspector.main())
-                inspect.assert_called_once()
-                self.assertEqual(stdout.getvalue(), '{"headroom_alert": ' + str(alert).lower() + '}\n')
-
-
 class InspectorTests(unittest.TestCase):
     def setUp(self):
         self.root = temporary_root(self)
