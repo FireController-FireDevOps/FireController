@@ -15,6 +15,37 @@ import prepared_release
 
 
 class ArtifactReviewBoundsTests(unittest.TestCase):
+    def test_report_preflight_does_not_dispatch_nonblocking_output(self):
+        stream = Mock()
+        stream.fileno.return_value = 19
+        with (
+            patch.object(sys, "stdout", stream),
+            patch.object(artifact_retention.os, "get_blocking", return_value=False) as blocking,
+            patch.object(artifact_retention, "check_report_pipe") as pipe,
+            patch.object(artifact_retention, "require_descriptor") as descriptor,
+            self.assertRaisesRegex(artifact_retention.Refuse, "writable stdout required"),
+        ):
+            artifact_retention.require_entrypoint_report()
+        blocking.assert_called_once_with(19)
+        descriptor.assert_called_once_with(
+            1, readable=False, purpose="writable stdout required for operation report")
+        pipe.assert_not_called()
+        stream.write.assert_not_called()
+
+    def test_report_preflight_preserves_blocking_output(self):
+        stream = Mock()
+        stream.fileno.return_value = 19
+        with (
+            patch.object(sys, "stdout", stream),
+            patch.object(artifact_retention.os, "get_blocking", return_value=True),
+            patch.object(artifact_retention, "check_report_pipe") as pipe,
+            patch.object(artifact_retention, "require_descriptor") as descriptor,
+        ):
+            artifact_retention.require_entrypoint_report()
+        pipe.assert_called_once_with(19)
+        self.assertEqual([call.args[0] for call in descriptor.call_args_list], [1, 19])
+        stream.write.assert_not_called()
+
     def test_report_preflight_checks_disconnect_without_waiting(self):
         for kind in (stat.S_IFSOCK, stat.S_IFIFO):
             with self.subTest(kind=kind):
@@ -111,7 +142,7 @@ class ArtifactReviewBoundsTests(unittest.TestCase):
                 ):
                     artifact_retention.main()
                 self.assertEqual(stopped.exception.code, 1)
-                self.assertEqual(write.call_count, 2)
+                self.assertEqual([call.args[0] for call in write.call_args_list], [19, 19])
                 first, rest = [bytes(call.args[1]) for call in write.call_args_list]
                 self.assertEqual(first[2:], rest)
                 stream.write.assert_not_called()
