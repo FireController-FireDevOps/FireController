@@ -6,11 +6,11 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
 
+from artifact_test_fixtures import temporary_directory
 from scoped_sqlite_strace import decode_capacity_write
 from scoped_sqlite_trace import require_capacity_write
 
@@ -84,6 +84,25 @@ class ScopedSqliteStraceTest(unittest.TestCase):
         self.assertIsNone(decode(line.replace("pwrite64", "fallocate")))
         self.assertIsNone(decode(line.split(" = ", 1)[0]))
 
+    def test_terminal_capacity_errno_alone_dispatches_observation(self):
+        prefix = '41 10.000000035 pwrite64(9</fixture/test-wal>, "record", 6, 0)'
+        seen = []
+
+        def descriptor(pid, fd, stamp, path):
+            seen.append((pid, fd, stamp, path))
+            return 2, 3, 4
+
+        def decode(result):
+            return decode_capacity_write(prefix + " = " + result, trace_to_monotonic=lambda ns: ns,
+                                         observe_descriptor=descriptor)
+
+        self.assertIsNone(decode("-1 EIO (I/O error)"))
+        self.assertIsNone(decode("6"))
+        self.assertEqual(seen, [])
+        self.assertEqual(decode("-1 ENOSPC (No space left on device)").error, errno.ENOSPC)
+        self.assertEqual(decode("-1 EDQUOT (Disk quota exceeded)").error, errno.EDQUOT)
+        self.assertEqual(len(seen), 2)
+
     def test_numeric_bounds_refuse_before_scope_callbacks(self):
         line = ('{pid} {seconds}.000000035 pwrite64({fd}</fixture/test-wal>, '
                 '"x", 1, 0) = -1 ENOSPC (No space left on device)')
@@ -116,7 +135,7 @@ class ScopedSqliteStraceTest(unittest.TestCase):
         self.assertEqual(parsed.event_ns, (2**63 - 1) * 10**9 + 35)
 
     def test_real_logical_sqlite_full_leaves_free_space(self):
-        with tempfile.TemporaryDirectory() as scratch:
+        with temporary_directory() as scratch:
             self.assertGreater(shutil.disk_usage(scratch).free, 2**20)
             with sqlite3.connect(Path(scratch) / "limit.sqlite") as db:
                 db.execute("CREATE TABLE t (body BLOB)")
@@ -153,7 +172,7 @@ with sqlite3.connect(sys.argv[1]) as db:
 birth = int(Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19])
 print(json.dumps([os.getpid(), birth, code]))
 """
-        with tempfile.TemporaryDirectory() as scratch:
+        with temporary_directory() as scratch:
             self.assertGreater(shutil.disk_usage(scratch).free, 2**20)
             target = Path(scratch) / "limit.sqlite"
             trace = Path(scratch) / "logical-full.strace"

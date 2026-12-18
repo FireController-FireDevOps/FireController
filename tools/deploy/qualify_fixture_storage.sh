@@ -85,7 +85,9 @@ case "$phase" in
             -run '^TestScopedFixtureLogicalFullLeavesFreeSpace$' -count=1
         (
             cd tools/deploy
-            FC_SCOPED_REQUIRE_LOGICAL_FULL_TRACE=1 python3 -B -m unittest test_scoped_sqlite_strace.ScopedSqliteStraceTest.test_trace_of_real_logical_sqlite_full_does_not_qualify
+            FC_SCOPED_REQUIRE_LOGICAL_FULL_TRACE=1 python3 -B -m unittest \
+                test_scoped_sqlite_strace.ScopedSqliteStraceTest.test_native_microsecond_capacity_write_reaches_descriptor_observer \
+                test_scoped_sqlite_strace.ScopedSqliteStraceTest.test_trace_of_real_logical_sqlite_full_does_not_qualify
         )
         python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
             "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner"
