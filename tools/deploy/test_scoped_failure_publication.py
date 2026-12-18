@@ -3,13 +3,13 @@
 import errno
 import json
 from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import rehearsal_operation as op
 import rehearsal_storage_contract as storage
 from artifact_retention import Refuse
+from artifact_test_fixtures import temporary_directory
 
 
 class ScopedFailurePublicationTest(unittest.TestCase):
@@ -92,7 +92,7 @@ class ScopedFailurePublicationTest(unittest.TestCase):
             "scaffold": {},
         }
         for stage in ("lstat", "unlink", "sync"):
-            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as root:
+            with self.subTest(stage=stage), temporary_directory() as root:
                 error = OSError(errno.EIO, "inert intent retirement unavailable")
                 stat = Path(root).stat()
                 stat = Mock(st_nlink=1, st_dev=stat.st_dev, st_ino=stat.st_ino, st_mode=stat.st_mode,
@@ -133,7 +133,7 @@ class ScopedFailurePublicationTest(unittest.TestCase):
             publish.assert_not_called()
             read.assert_not_called()
             remove.assert_not_called()
-        with (tempfile.TemporaryDirectory() as directory,
+        with (temporary_directory() as directory,
               patch.object(storage, "SCOPED_FAILURE_RECORD_MAX_BYTES", size)):
             path = Path(directory) / "intent.json"
             storage._require_scoped_failure_record_size(pending)
