@@ -824,8 +824,9 @@ describe('truthful stored review presentation', () => {
     ['blocked', 'github_behind', 'conflicting', 'Behind'],
     ['blocked', 'github_dirty', 'conflicting', 'Conflicts'],
     ['blocked', 'github_draft', 'conflicting', 'Draft'],
-    ['pending', 'github_unstable', 'pending', 'Optional checks'],
-    ['pending', 'github_has_hooks', 'pending', 'Hooks'],
+    // GitHub merges these now and the merge control offers Merge, so the pill reads Ready.
+    ['pending', 'github_unstable', 'mergeable', 'Ready'],
+    ['pending', 'github_has_hooks', 'mergeable', 'Ready'],
     ['unknown', 'merge_state_unknown', 'unknown', 'Unknown'],
   ] as const)('renders native merge state %s/%s separately from required CI', (state, reason, colour, label) => {
     for (const ci_state of ['success', 'pending', 'failure', 'unknown', 'not_required'] as const) {
@@ -840,7 +841,7 @@ describe('truthful stored review presentation', () => {
       expect(html).toContain(`review-mergeability review-fact-${colour}`);
       expect(html).toContain(`Merge: ${label}`);
       if (reason === 'github_unstable') expect(html).toContain('A check that isn’t required is pending or failing.');
-      if (reason === 'github_has_hooks') expect(html).toContain('Waiting for GitHub’s merge hooks.');
+      if (reason === 'github_has_hooks') expect(html).toContain('Its merge hooks are still running.');
     }
   });
 
@@ -1073,6 +1074,12 @@ describe('truthful stored review presentation', () => {
     const open = markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} status={front} />);
     expect(open).toContain('>Merge: After reviews</span>');
     expect(open).not.toContain('>Merge: Ready</span>');
+    const optional = {
+      ...moved,
+      parent_base_moved: undefined,
+      merge_status: { state: 'pending' as const, reason: 'github_unstable' },
+    };
+    expect(markup(<ReviewPullFacts pull={optional} status={front} />)).toContain('>Merge: After reviews</span>');
     const closedLanes = { kind: 'closed' as const, text: 'Review closed', description: '' };
     expect(
       markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} status={closedLanes} />),

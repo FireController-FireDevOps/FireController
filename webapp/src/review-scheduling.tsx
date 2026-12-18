@@ -887,6 +887,14 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
   );
 }
 
+/**
+ * GitHub treats Optional checks (UNSTABLE) and Hooks as mergeable now and
+ * refuses to arm auto-merge there, so those states offer Merge. The merge pill
+ * reads the same test, so it says Ready whenever the control offers Merge.
+ */
+export function githubMergeableNow(status: ReviewPullSummary['merge_status']): boolean {
+  return status?.state === 'ready' || status?.reason === 'github_unstable' || status?.reason === 'github_has_hooks';
+}
 /** The merge control stays off until the PR's review closes; the merge pill says so too. */
 export const reviewsOpenMergeHold = 'Reviews must be closed before using this control.';
 
@@ -912,12 +920,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
     refresh,
   );
   const armed = Boolean(pull.merge_status?.auto_merge);
-  // GitHub treats Optional checks (UNSTABLE) and Hooks as mergeable now and
-  // refuses to arm auto-merge there, so those states offer Merge.
-  const mergeableNow =
-    pull.merge_status?.state === 'ready' ||
-    pull.merge_status?.reason === 'github_unstable' ||
-    pull.merge_status?.reason === 'github_has_hooks';
+  const mergeableNow = githubMergeableNow(pull.merge_status);
   const intent = armed ? 'disable' : mergeableNow ? 'merge' : 'enable';
   const unavailableReason =
     !action.retained && pull.merge_status?.unavailable_action === intent

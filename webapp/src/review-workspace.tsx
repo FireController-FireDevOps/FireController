@@ -12,6 +12,7 @@ import { ReviewAttemptBadge, ReviewLaneDetailsBadge } from './review-attempt-bad
 import { useReviewPillCapacity } from './review-pill-capacity';
 import { useReloadWindow, validQueueWindow, type QueueWindow } from './reload-window';
 import {
+  githubMergeableNow,
   reviewsOpenMergeHold,
   ReviewSchedulingBar,
   ReviewPullScheduleBlock,
@@ -622,13 +623,15 @@ export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): 
 }
 /**
  * `reviewClosed` is the same fact the queue merge control is gated on. When it
- * is known to be false, a GitHub-ready PR shows **After reviews** rather than
- * Ready, because FireController's merge control is still off.
+ * is known to be false, a PR GitHub could merge now shows **After reviews**
+ * rather than Ready, because FireController's merge control is still off.
  */
 export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSummary; reviewClosed?: boolean }) {
   if (pull.state === 'merged' || pull.state === 'closed') return null;
   const status = pull.merge_status ?? { state: 'unknown' as const, reason: 'merge_state_unknown' };
-  if (pull.parent_base_moved && status.state === 'ready')
+  // Merge now is the same test the queue merge control uses to offer Merge.
+  const mergeableNow = githubMergeableNow(status);
+  if (pull.parent_base_moved && mergeableNow)
     return (
       <span
         title="Merge: Waiting. Waiting for verified checks on the updated comparison."
@@ -643,8 +646,6 @@ export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSumm
     github_dirty: 'Conflicts',
     github_draft: 'Draft',
     draft: 'Draft',
-    github_unstable: 'Optional checks',
-    github_has_hooks: 'Hooks',
   };
   const states = { ready: 'Ready', blocked: 'Blocked', pending: 'Waiting', unknown: 'Unknown' };
   const colours = { ready: 'mergeable', blocked: 'conflicting', pending: 'pending', unknown: 'unknown' };
@@ -652,9 +653,7 @@ export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSumm
   // Auto-merge renames the pill only; its width share stays the same.
   const autoMerge = status.auto_merge;
   const prefix = autoMerge ? 'Auto-merge' : 'Merge';
-  // Only a plain Ready contradicts the switched-off control; a named GitHub
-  // reason such as Hooks or Optional checks already reads as not ready.
-  if (reviewClosed === false && status.state === 'ready' && !labels[status.reason])
+  if (reviewClosed === false && mergeableNow)
     return (
       <span
         title={`${prefix}: After reviews. GitHub allows the merge. ${reviewsOpenMergeHold}`}
@@ -664,12 +663,15 @@ export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSumm
         {prefix}: After reviews
       </span>
     );
-  const text = `${prefix}: ${labels[status.reason] ?? states[status.state]}`;
+  // Optional checks and Hooks still let GitHub merge now: the pill reads Ready
+  // like the control, and the tooltip keeps GitHub's reason.
+  const shown = mergeableNow ? 'ready' : status.state;
+  const text = `${prefix}: ${mergeableNow ? states.ready : (labels[status.reason] ?? states[status.state])}`;
   const reasons: Record<string, string> = {
     github_blocked: 'Open the PR on GitHub to see what’s blocking the merge.',
     github_behind: 'This PR needs changes from its base branch.',
     github_unstable: 'GitHub allows the merge. A check that isn’t required is pending or failing.',
-    github_has_hooks: 'Waiting for GitHub’s merge hooks.',
+    github_has_hooks: 'GitHub allows the merge. Its merge hooks are still running.',
   };
   return (
     <span
@@ -680,8 +682,8 @@ export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSumm
       ]
         .filter(Boolean)
         .join('. ')}
-      data-tone={tones[status.state]}
-      className={`badge review-fact-pill review-mergeability review-fact-${colours[status.state]}`}
+      data-tone={tones[shown]}
+      className={`badge review-fact-pill review-mergeability review-fact-${colours[shown]}`}
     >
       {text}
     </span>

@@ -12,7 +12,7 @@
 
 ## Review queue, CI pending, merge hooks
   heading: +01 | #2 Change 2
-  strip: Review queue | Based on develop | CI pending {working} | Merge: Hooks {waiting}
+  strip: Review queue | Based on develop | CI pending {working} | Merge: After reviews {waiting}
   Hosted CodeRabbit [muted]: 0 runs | 3rd in Hosted queue · 14m | 1 to 3 further reviews · Clean streak 0/2
   CLI CodeRabbit [muted]: 0 runs | 3rd in CLI queue · 14m | 1 to 3 further reviews · Clean streak 0/2
 
