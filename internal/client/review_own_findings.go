@@ -3,6 +3,8 @@ package client
 import (
 	"fmt"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewguidance"
 )
 
 // OwnFindingRef names one of the PR's own accepted findings with no fix yet.
@@ -44,7 +46,7 @@ func OwnPendingFixesAction(number, pending int64, items []OwnFindingRef) string 
 	if int64(len(items)) < pending {
 		more = fmt.Sprintf(" (first %d listed)", len(items))
 	}
-	return fmt.Sprintf("%d accepted %s no fix recorded on PR #%d: %s%s. This PR is not done until each is fixed. Read each with reviews adjudication EVIDENCE_ID (MCP review_adjudication_read), then record the fix with reviews fix (review_finding_fix) or reviews operational-fix (review_finding_operational_fix); reviews operations --pr %d (review_operations_list) lists completed results still needing fixes.", pending, noun, number, strings.Join(named, ", "), more, number)
+	return fmt.Sprintf("%d accepted %s no fix recorded on PR #%d: %s%s. This PR is not done until each is fixed. Read each with reviews adjudication EVIDENCE_ID (MCP review_adjudication_read), then record the fix with reviews fix (review_finding_fix) or reviews operational-fix (review_finding_operational_fix); reviews operations --pr %d (review_operations_list) lists completed results still needing fixes. %s", pending, noun, number, strings.Join(named, ", "), more, number, reviewguidance.FixTheClass)
 }
 
 // OwnUndecidedFindingsAction tells the PR's worker that its own review
@@ -66,5 +68,5 @@ func OwnUndecidedFindingsAction(number, pending int64, items []OwnFindingRef) st
 	if int64(len(items)) < pending {
 		more = fmt.Sprintf(" (first %d listed)", len(items))
 	}
-	return fmt.Sprintf("%d of PR #%d's own review %s no decision yet: %s%s. This PR is not done until each is decided (and fixed if accepted); an undecided review never finalizes. Read each with reviews evidence EVIDENCE_ID (MCP review_evidence_read), then decide with reviews decide / decide-batch (review_finding_decide / review_findings_decide).", pending, number, noun, strings.Join(named, ", "), more)
+	return fmt.Sprintf("%d of PR #%d's own review %s no decision yet: %s%s. This PR is not done until each is decided (and fixed if accepted); an undecided review never finalizes. Read each with reviews evidence EVIDENCE_ID (MCP review_evidence_read), then decide with reviews decide / decide-batch (review_finding_decide / review_findings_decide). %s", pending, number, noun, strings.Join(named, ", "), more, reviewguidance.FixTheClass)
 }

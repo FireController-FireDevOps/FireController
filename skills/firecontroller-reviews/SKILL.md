@@ -29,6 +29,14 @@ For exact argument schemas, prefer discovered MCP tools or local operation help.
 
 Ordinary explicit PR work automatically follows review-ready and PR merge/close inbox notices. Use a review-ready notice’s original evidence handle (the listed `attention.evidence_id`, never an ID copied from a cut preview) to inspect the result; it does not mean adjudication or fixes are complete. For deliberate follow/unfollow preferences, read [PR inbox notifications](../../docs/review-notifications.md); preferences belong only to the bound worker and an explicit mute survives later work. Notifications grant no ownership or permission to merge.
 
+## Fix the class, not the instance
+
+Review rounds keep growing when each finding is fixed on its own: the next round finds the neighbouring case, or a case the last fix created. Before fixing a round's findings:
+
+- Group them. Ask whether a finding repeats an earlier or sibling finding, or was caused by an earlier fix. Check earlier rounds' findings on the same PR.
+- For a group, fix the shared cause once (one guard, one helper, one state table) rather than patching each case, and add one test that covers the whole class, not just the reported line.
+- When you defer a known gap, also list it in the PR description under a short "Known gaps" heading, so later rounds and reviewers see it and stop re-raising it.
+
 ## Stack updates
 
 After a review fix, push only the PR you changed. Leave descendants on the recorded `parent_moved` hold rather than rebasing or pushing them after each fix. Restack the needed descendants once, as one batch, when the next PR is due for merge or its review requires the parent change. Each PR must pass required CI on its own new head before handoff. This avoids rerunning full CI across the stack after every fix.
