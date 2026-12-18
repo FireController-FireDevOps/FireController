@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/gitref"
 )
 
 type ActionsHeadRun struct {
@@ -93,7 +93,7 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			branch := ""
 			if raw.HeadBranch != nil {
 				branch = *raw.HeadBranch
-				if branch != "" && !core.ValidBranchName(branch) {
+				if branch != "" && !gitref.ValidBranchName(branch) {
 					return nil, invalidResponse(false, http.StatusOK)
 				}
 			}

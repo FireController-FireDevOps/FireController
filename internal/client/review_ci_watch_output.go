@@ -87,6 +87,12 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 	if item.WaitingForChange {
 		return "waiting_for_change", &ReviewOperationDiagnostic{"Required CI still has the failure identified by after_observation_key. No changed result was observed before this response; the failed checks remain observed facts.", "Retain the original source comparison when rearming. A changed failure or a pass will return normally; this never reruns CI."}
 	}
+	if job := item.MainJob; job != nil && job.Status == "running" {
+		return "main_job_running", &ReviewOperationDiagnostic{
+			"The exact named job is running in the shown run and attempt. This does not establish that required CI passed.",
+			"To wait for the required verdict, keep the original comparison pins and omit return_on_start.",
+		}
+	}
 	if item.State != "pending" {
 		return "", nil
 	}

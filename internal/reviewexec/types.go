@@ -115,6 +115,7 @@ type Attempt struct {
 }
 
 type Engine struct {
+	namedCIWatches             *namedCIWatchRuntime
 	actionsDiagnosticMu        sync.Mutex
 	actionsDiagnosticQueue     chan *actionsDiagnosticRequest
 	actionsDiagnosticActive    bool

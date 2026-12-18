@@ -108,13 +108,22 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var body any
 	switch {
+	case r.URL.Path == "/user":
+		id, kind := 112, "User"
+		if f.mode == "named_wait_reader_mismatch" || f.mode == "named_wait_reader_moves" && call > 1 {
+			id = 113
+		}
+		if f.mode == "named_wait_reader_wrong_kind" {
+			kind = "Bot"
+		}
+		body = map[string]any{"id": id, "login": "synthetic-reader", "type": kind}
 	case r.URL.Path == "/repos/owner/repo/branches/main/protection":
 		checks := []map[string]any{{"context": "build", "app_id": 10}}
 		if f.mode == "empty" || f.mode == "empty_moved" {
 			body = map[string]any{"required_status_checks": nil}
 			break
 		}
-		if f.mode == "move_authority" && call > 1 {
+		if f.mode == "move_authority" && call > 1 || f.mode == "named_wait_second_authority_moves" && call == 4 {
 			checks[0]["context"] = "changed-required-context"
 		}
 		if f.mode == "move_status_order" {

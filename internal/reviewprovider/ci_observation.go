@@ -42,9 +42,10 @@ type CIObservation struct {
 	Attempts          []ActionsAttempt       `json:"attempts"`
 	TestMergeResults  *CIResultInventory     `json:"test_merge_results,omitempty"`
 	// Optional attention proof is ephemeral and never joins required CI credit.
-	WorkflowAttempts    []ActionsAttempt      `json:"-"`
-	WorkflowActions     *ActionsHeadInventory `json:"-"`
-	WorkflowHeadActions *ActionsHeadInventory `json:"-"`
+	WorkflowAttempts    []ActionsAttempt       `json:"-"`
+	WorkflowActions     *ActionsHeadInventory  `json:"-"`
+	WorkflowHeadActions *ActionsHeadInventory  `json:"-"`
+	MainJobs            []CIMainJobObservation `json:"-"`
 }
 
 // ObserveRequiredCI performs bounded read-only collection for one exact target.
@@ -62,7 +63,11 @@ func (g *GitHub) ObserveCIGate(ctx context.Context, target CITarget, gateRef str
 	return g.observeCI(ctx, target, gateRef)
 }
 
-func (g *GitHub) observeCI(ctx context.Context, target CITarget, gateRef string) (out CIObservation, err error) {
+func (g *GitHub) observeCI(ctx context.Context, target CITarget, gateRef string) (CIObservation, error) {
+	return g.observeCIWithInitialAuthority(ctx, target, gateRef, nil, time.Time{})
+}
+
+func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITarget, gateRef string, initial *RequiredCheckAuthority, started time.Time) (out CIObservation, err error) {
 	if ctx == nil || !validRepositorySelector(target.Repository) || target.RepositoryID <= 0 || !validPullNumber(target.PullNumber) || !lowerCISHA(target.HeadSHA) || !lowerCISHA(target.BaseSHA) || !validRequiredBranch(target.BaseRef) || !validRequiredBranch(gateRef) {
 		return CIObservation{}, invalidSelector()
 	}
@@ -76,7 +81,15 @@ func (g *GitHub) observeCI(ctx context.Context, target CITarget, gateRef string)
 	}()
 	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
 	defer cancel()
-	out.Authority, err = g.RequiredCheckAuthority(ctx, target.Repository, gateRef)
+	if !started.IsZero() {
+		out.StartedAt = started
+	}
+	if initial == nil {
+		out.Authority, err = g.RequiredCheckAuthority(ctx, target.Repository, gateRef)
+	} else {
+		out.Authority = *initial
+		out.Authority.Checks = slices.Clone(initial.Checks)
+	}
 	if err != nil || out.Authority.State != "complete" || out.Authority.Checks == nil {
 		return out, err
 	}
