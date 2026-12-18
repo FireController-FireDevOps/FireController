@@ -46,14 +46,11 @@ Apply requires both the adjacent `<receipt>.committed` witness and the separatel
 2. Under the existing exclusive lease, prepare a new immutable enrollment manifest before starting the operation. Bind the exact planned relative source/recovery paths, expected recovery SHA-256, full source revision, expiry, supported kind in each entry. The top-level manifest has integer `version: 1`, an `artifacts` array of these entries, and a new unique `workflow_receipt` filename. The producer must reproduce the planned bytes. Do not invent terminal receipts for old or failed operations. Close the manifest and release the lease before invoking the wrapper; it takes its own exclusive lease.
 3. Execute that actual foreground copy operation through `artifact_operation.py --manifest ...` under the same lease. Retain the JSON output and its observed successful process exit. Failed commands and surviving process-group descendants do not create a receipt; a later publication failure can leave receipt files but never a successful handoff. Every subsequent local consumer uses `--consumer` and preserves the inherited descriptor through all descendants. Commands that escape this contract cannot be enrolled.
 4. While holding the lease, point the collector's private configuration at this completed enrollment and freshly verified protected revisions. Keep `apply: false` first. Finish writing and close the private configuration, then release the configuration lease before invoking the inspector. The inspector obtains its own lease before reading that configuration. Verify the exact candidates, retained current/rollback files, independent recovery copies and active-reference exclusions. The collector itself rechecks receipt/hash/protection evidence every time.
-5. After the responsible deployment owner separately qualifies and authorizes that exact enrollment, the manual collector can apply its own guarded operation. The read-only inspector never applies collections. A later operation needs its own bound enrollment/receipt; selecting it does not retire earlier unique records.
+5. Before authorizing apply, the responsible deployment owner must verify persistent backing for every recovery path, including any nested mounts along that path. A matching hash and successful sync do not make volatile backing durable. If any recovery backing is volatile or unknown, keep that enrollment dry-run only. After the owner qualifies and authorizes the exact enrollment, the manual collector can apply its own guarded operation. The read-only inspector never applies collections. A later operation needs its own bound enrollment/receipt; selecting it does not retire earlier unique records.
 
-Standard output is one compact JSON report containing counts by disposition and reason, byte totals, and the headroom alert, never private filenames or exception text. A successful inspection exits 0, or 2 if the headroom alert is set. Lock contention, invalid custody, or invalid input (including arguments) exits 1 and emits generic refusal JSON if stdout is usable. A dry-run eligibility result observes both verified pathnames without guaranteeing future custody. Report preflight can detect an already disconnected pipe but does not guarantee later delivery. Pairs are verified in manifest order. A pair deferred with `verification_budget` will be deferred again with the same inputs; use a larger `max_verify_bytes` (the inspector allows up to 1 GiB) or a separately authorized enrollment for a smaller set. The inspector writes no result files and does not rotate or retain reports. For per-file dispositions, invoke the separate `artifact_retention.py` collector in its default dry-run mode.
+Standard output is one compact JSON report containing counts by disposition and reason, byte totals, and the headroom alert, never private filenames or exception text. A successful inspection exits 0, or 2 if the headroom alert is set. Lock contention, invalid custody, or invalid input (including arguments) exits 1 and emits generic refusal JSON if stdout is usable. A dry-run eligibility result observes both verified pathnames without guaranteeing future custody. Report preflight can detect an already disconnected pipe or socket but does not guarantee later delivery. Pairs are verified in manifest order. A pair deferred with `verification_budget` will be deferred again with the same inputs; use a larger `max_verify_bytes` (the inspector allows up to 1 GiB) or a separately authorized enrollment for a smaller set. The inspector writes no result files and does not rotate or retain reports. For per-file dispositions, invoke the separate `artifact_retention.py` collector in its default dry-run mode.
 
-Run inspection and collection from a working directory outside the enrolled tree and not an
-ancestor of it (for example, a separate operator directory). A current working directory
-that contains an enrolled file counts as an active reference. If every eligible copy is
-reported as active, check both your working directory and other processes with such references.
+Run inspection and collection from a working directory outside the enrolled tree and not an ancestor of it (for example, a separate operator directory). A current working directory that contains an enrolled file counts as an active reference. If every eligible copy is reported as active, check both your working directory and other processes with such references.
 
 Production integration is not part of this package. A later integration must qualify the actual audited copy/consumer callsites, protected release custody, a dry-run and separately authorized exact enrollment.
 
@@ -78,15 +75,7 @@ initializers. Logical row preservation does not establish byte equality with the
 pre-rehearsal recovery file. A terminal copy receipt and successful consumer exit do
 not override the collector's independent source/recovery hash comparison.
 
-The SQLite consumer regression runs a real schema change on a copied database,
-preserves the original row, and verifies that fresh replay yields the same logical
-proof. It preserves the source and outputs and does not invoke the collector. The
-collector's separate source/recovery hash check rejects changed output. Do not enroll
-changed rehearsal output using its pre-rehearsal hash,
-refresh that hash to hide the mismatch, or claim the remote rehearsal participates in
-the local lease workflow. Actual adoption requires a repository-owned, audited local
-call site and a separately verified equivalent recovery artifact, or a separately
-reviewed disposal policy for changed derived data. Neither is supplied by this proof.
+The SQLite consumer regression runs a real schema change on a copied database, preserves the original row, and verifies that fresh replay yields the same logical proof. It preserves the source and outputs and does not invoke the collector. The collector's separate source/recovery hash check rejects changed output. Do not enroll changed rehearsal output using its pre-rehearsal hash, refresh that hash to hide the mismatch, or claim the remote rehearsal participates in the local lease workflow. Actual adoption requires a repository-owned, audited local call site and a separately verified equivalent recovery artifact, or a separately reviewed disposal policy for changed derived data. Neither is supplied by this proof.
 
 ### Host-local rehearsal provenance prototype
 
@@ -121,14 +110,7 @@ unit or establish actual mount/network namespaces, cgroup custody or the remote 
 The deployment owner must qualify those properties for the exact runtime package before
 adoption. The local receipts are rehearsal provenance, not disposal authority.
 
-The helper validates the supplied runner's report, including its size and declared
-table proofs. It does not implement the runner's logical digest or enforce limits
-on the runner's SQLite page cache or scratch files. A replacement runner must define
-and version its logical proof, preserve duplicate multiplicities and table/column
-identity, and fail closed on cancellation, scratch I/O errors and unsupported data.
-Qualify its peak memory and scratch usage under the existing isolation limits before
-adoption. Do not compare proofs across incompatible runners, enlarge the 512 MiB
-service limit or infer artifact-collection authority from a rehearsal report.
+The helper validates the supplied runner's report, including its size and declared table proofs. It does not implement the runner's logical digest or enforce limits on the runner's SQLite page cache or scratch files. A replacement runner must define and version its logical proof, preserve duplicate multiplicities and table/column identity, and fail closed on cancellation, scratch I/O errors and unsupported data. Qualify its peak memory and scratch usage under the existing isolation limits before adoption. Do not compare proofs across incompatible runners, enlarge the 512 MiB service limit or infer artifact-collection authority from a rehearsal report.
 
 ### Disposable successful rehearsal outputs
 

@@ -155,7 +155,13 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 data_identity=bounded.failed_equivalent.identity(data),
                 output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database), **result), lambda: None)
             if not before_launcher:
-                with patch.object(op, 'sync_directory', side_effect=OSError('interrupted publication')):
+                canonical = work / 'rehearsal.json'
+                with patch.object(op, 'sync_directory', side_effect=OSError('interrupted before link')):
+                    with self.assertRaisesRegex(Refuse, 'handoff remains incomplete'):
+                        resume_report_handoff(work, self.args['revision'], **pins, require_current=lambda: None)
+                self.assertTrue(staged.exists())
+                self.assertFalse(canonical.exists())
+                with patch.object(op, 'sync_directory', side_effect=[None, OSError('interrupted after link')]):
                     with self.assertRaisesRegex(Refuse, 'handoff remains incomplete'):
                         resume_report_handoff(work, self.args['revision'], **pins, require_current=lambda: None)
         canonical = work / 'rehearsal.json'
@@ -203,7 +209,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             self.assertEqual((work / bounded.SUCCESS_INTENT).exists(), prepare_disposition)
             self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
             if prepare_disposition:
-                self.assertEqual(json.loads(printed.getvalue())['retention'],
+                self.assertEqual(report['retention'],
                                  'equivalent_disposition_prepared')
             receipt = (work / 'terminal.json').read_bytes()
             with self.assertRaises(FileNotFoundError):

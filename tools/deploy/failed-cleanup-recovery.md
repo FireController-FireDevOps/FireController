@@ -40,6 +40,8 @@ A new bounded rehearsal never finishes a previous operation's interrupted cleanu
 
 To finish only the original, verified duplicate removal, invoke `bounded_rehearsal.py --settle-success --operation ORIGINAL` with that operation's original `--root`, `--budget-lease`, `--source-lease`, and `--lease` paths (and applicable original UID options). Do not pass new runner or source inputs. Recovery uses the retained intent and rechecks the lease identities, original source, retained proof, and any remaining duplicate identities. It also rechecks the original runner when the intent records a staged runner copy. A foreground intent has no staged runner identity, so settlement does not recheck its original runner. Recovery does not run a rehearsal, adopt a different workspace, or authorize disposal of unique artifacts.
 
+If both a successful-disposition intent and `report-handoff-intent.json` remain, use the original custody and the supported `--settle-scoped-report` path first. It verifies the already-prepared disposition without a preparation flag. Continue with `--settle-success` only after the report handoff retires. If the required original supervisor witness is missing, leave the operation fenced; do not substitute the duplicate-settlement path.
+
 Bounded admission and explicit recovery both take the workspace directory lock before their receipt checks and hold it until they finish; the three separate leases still govern their original custody domains.
 
 ## Interrupted operation

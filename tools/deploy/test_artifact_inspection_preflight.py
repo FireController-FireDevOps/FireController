@@ -1,5 +1,6 @@
 """Inert path, argument and report preflight contract checks."""
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 import io
 import json
 from pathlib import Path
@@ -55,7 +56,7 @@ class ArtifactInspectionPreflightTests(unittest.TestCase):
                     self.assertEqual(result["files"][0]["reason"], "changed_during_verification")
 
     def test_invalid_args_emit_generic_refusal_and_never_dispatch(self):
-        for argv, stdout_usable, code in ((["--unknown-secret"], True, 1),
+        for argv, stdout_usable, code in ((["--config", "unused", "--lock-file", "unused", "--unknown-secret"], True, 1),
                                            ([], False, 1), (["--help"], True, 0)):
             with self.subTest(argv=argv):
                 stdout, stderr = io.StringIO(), io.StringIO()
@@ -69,6 +70,7 @@ class ArtifactInspectionPreflightTests(unittest.TestCase):
                 if code == 1:
                     self.assertNotIn("unknown-secret", stderr.getvalue())
                     self.assertIn("usage:", stderr.getvalue())
+                    self.assertIn("Invalid enrollment inspection arguments.", stderr.getvalue())
                     self.assertEqual(stdout.getvalue(), inspector.REFUSAL_REPORT + "\n" if stdout_usable else "")
                 else:
                     self.assertIn("usage:", stdout.getvalue())
@@ -82,6 +84,27 @@ class ArtifactInspectionPreflightTests(unittest.TestCase):
             inspector.main()
         self.assertEqual(exit.exception.code, 2)
         self.assertEqual(json.loads(output.getvalue()), {"headroom_alert": True})
+
+    def test_report_write_failure_exits_one_without_buffered_output(self):
+        valid = ["inspector", "--config", "x", "--lock-file", "y"]
+        for args in (valid, valid + ["--unsupported"]):
+            with self.subTest(args=args):
+                stream = Mock()
+                stream.fileno.return_value = 19
+                with patch.object(sys, "argv", args), patch.object(sys, "stdout", stream), \
+                     redirect_stderr(io.StringIO()), patch.object(inspector, "require_entrypoint_stdio"), \
+                     patch.object(inspector, "require_descriptor"), patch.object(inspector, "require_report_stream"), \
+                     patch.object(inspector, "inspect", return_value={"headroom_alert": True}), \
+                     patch.object(inspector.os, "write", side_effect=[2, OSError(errno.EFBIG, "fixture")]) as write, \
+                     self.assertRaises(SystemExit) as exit:
+                    inspector.main()
+                self.assertEqual(exit.exception.code, 1)
+                self.assertEqual(write.call_count, 2)
+                original, rest = [bytes(call.args[1]) for call in write.call_args_list]
+                self.assertEqual(rest, original[2:])
+                self.assertEqual(write.call_args.args[0], 19)
+                stream.write.assert_not_called()
+                stream.flush.assert_not_called()
 
     def test_report_pipe_preflight_inspects_only_existing_error(self):
         poller = Mock()

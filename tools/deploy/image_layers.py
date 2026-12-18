@@ -32,12 +32,18 @@ def replacement_base(manifest, config, get_blob):
     if layers and history == []:
         # Keep positions without claiming provenance for unannotated layers.
         history = config['history'] = [{} for _ in layers]
+    if (not isinstance(history, list)
+            or any(not isinstance(entry, dict) or type(entry.get('empty_layer', False)) is not bool
+                   for entry in history)
+            or sum(not entry.get('empty_layer', False) for entry in history) != len(layers)):
+        raise ValueError('history/layer identity mismatch')
     removed = 0
     while layers and history:
         entry = history[-1]
         created_by = entry.get('created_by')
         if (entry.get('empty_layer') or not isinstance(created_by, str)
-                or not created_by.startswith((PREFIX, LEGACY_PREFIX))):
+                or not any(re.fullmatch(re.escape(prefix) + r'[0-9a-f]{40}', created_by)
+                           for prefix in (PREFIX, LEGACY_PREFIX))):
             break
         layer = layers[-1]
         if layer.get('mediaType') != 'application/vnd.oci.image.layer.v1.tar+gzip':
