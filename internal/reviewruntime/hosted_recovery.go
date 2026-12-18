@@ -147,7 +147,9 @@ type hostedPullReader interface {
 }
 
 // hostedTriggerSuperseded verifies source movement after the grace. The
-// caller must separately prove the original provider check stopped.
+// caller must separately prove the original provider check stopped, and pass
+// this pass's fresh read time: a reused unchanged capture keeps its first
+// observation time, which never ages past the grace (FireController #203).
 func hostedTriggerSuperseded(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, observedAt time.Time) bool {
 	pulls, ok := reader.(hostedPullReader)
 	if !ok || trigger.CreatedAt.IsZero() || observedAt.Sub(trigger.CreatedAt) < hostedSupersededGrace {
@@ -357,7 +359,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 				result.State, result.Reason = "cancelled", reviewexec.HostedEndedWithoutResultReason
 				return result, nil
 			}
-			if settle && stopped && attempt.State == "active" && captured.Reason == "publication_not_proven" && hostedTriggerSuperseded(ctx, reader, repository.FullName, anchor, trigger, retained.Snapshot.ObservedAt) {
+			if settle && stopped && attempt.State == "active" && captured.Reason == "publication_not_proven" && hostedTriggerSuperseded(ctx, reader, repository.FullName, anchor, trigger, snapshot.ObservedAt) {
 				result.State, result.Reason = "failed", "target_superseded"
 				_, err = engine.Advance(ctx, project, attempt.ID, attempt.Revision, result.State, result.Reason, externalID)
 				return result, err

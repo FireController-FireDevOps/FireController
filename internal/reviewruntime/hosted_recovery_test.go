@@ -583,3 +583,38 @@ func TestRecoverHostedUnpublishedTriggerSupersededByNewHead(t *testing.T) {
 		})
 	}
 }
+
+// Unchanged PR source reuses the first capture with its old observation time.
+// The grace must age by the fresh read, or a stopped run whose capture was
+// first retained inside the grace never releases its lane (FireController #203).
+func TestRecoverHostedSupersededAfterReusedCapture(t *testing.T) {
+	f, captures, attempt, base := recoveryRuntimeFixture(t, "active")
+	base.record.Snapshot.Reviews = []reviewprovider.HostedReview{}
+	base.record.Snapshot.ReviewComments = []reviewprovider.ReviewComment{}
+	triggered := time.Now().UTC().Add(-90 * time.Minute).Truncate(time.Second)
+	trigger := &base.record.Snapshot.IssueComments[0]
+	trigger.CreatedAt, trigger.UpdatedAt = triggered, triggered
+	admitted := triggered.Add(-time.Second).Format(time.RFC3339Nano)
+	prepared := triggered.Add(-2 * time.Second).Format(time.RFC3339Nano)
+	if _, err := f.store.DB().Exec(`UPDATE review_execution_transitions SET created_at=CASE revision WHEN 1 THEN ? WHEN 2 THEN ? ELSE ? END WHERE attempt_id=?`, prepared, admitted, triggered.Format(time.RFC3339Nano), attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`UPDATE review_operations SET created_at=?,updated_at=? WHERE id=?`, prepared, triggered.Format(time.RFC3339Nano), attempt.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	grace := hostedSupersededGrace
+	t.Cleanup(func() { hostedSupersededGrace = grace })
+	hostedSupersededGrace = 24 * time.Hour
+	reader := &hostedSupersedeReader{hostedRecoveryReader: base, pull: reviewprovider.Pull{Number: 2, State: "open", HeadSHA: strings.Repeat("7", 40)}, check: "stopped"}
+	first, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+	if err != nil || first.State != "active" {
+		t.Fatalf("inside the grace: %+v %v", first, err)
+	}
+	// The retained capture is now inside the grace; the fresh read is past it.
+	hostedSupersededGrace = time.Since(triggered) + 500*time.Millisecond
+	time.Sleep(time.Second)
+	got, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+	if err != nil || got.State != "failed" || got.Reason != "target_superseded" || recoveryRuntimeCount(t, f, "review_execution_reservations") != 0 {
+		t.Fatalf("reused capture kept a stopped superseded run waiting: %+v %v", got, err)
+	}
+}
