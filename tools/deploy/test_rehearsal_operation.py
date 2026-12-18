@@ -171,7 +171,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                 self.run_operation()
         self.assertTrue(launch.call_args.kwargs['start_new_session'])
         self.assertEqual(observe.call_count, 2)
-        reap.assert_called_once_with(child.pid, 0)
+        reap.assert_called_once_with(child.pid, os.WNOHANG)
         child.wait.assert_not_called()
         work=self.root/'first'
         self.assertFalse((work/'terminal.json').exists())
@@ -216,7 +216,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             with self.assertRaisesRegex(Refuse, 'foreground rehearsal cancelled'):
                 self.run_operation(operation=operation_name + "-case")
         kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
-        reap.assert_called_once_with(child.pid, 0)
+        reap.assert_called_once_with(child.pid, os.WNOHANG)
         self.assertEqual(signal.getsignal(signum), previous)
         work = self.root / (operation_name + '-case')
         self.assertFalse((work / 'terminal.json').exists())
@@ -733,6 +733,24 @@ subprocess.Popen(
             with self.subTest(extra=extra), self.assertRaises(Refuse):
                 self.run_operation(operation='output'+str(index))
             self.assertFalse((self.root/('output'+str(index))/'terminal.json').exists())
+
+
+class ForegroundOwnerWaitTests(unittest.TestCase):
+    def test_cancellation_with_no_terminal_owner_status_retains_refusal(self):
+        child = Mock(pid=123, args=["fixture"], returncode=None)
+        notify = Mock()
+        with (patch.object(operation.os, "waitid", return_value=None),
+              patch.object(operation.os, "killpg"),
+              patch.object(operation.os, "waitpid", side_effect=[(0, 0), (0, 0)]) as reap,
+              patch.object(operation.time, "monotonic", side_effect=[0, 1, 1.25, 2]),
+              patch.object(operation.time, "sleep") as sleep):
+            with self.assertRaisesRegex(Refuse, "owner reap unconfirmed"):
+                operation.wait_foreground(child, 5, lambda: True)
+            operation.notify_failed_foreground_reap(child, notify)
+        self.assertEqual([call.args for call in reap.call_args_list], [(child.pid, os.WNOHANG)] * 2)
+        sleep.assert_called_once_with(.01)
+        self.assertIsNone(child.returncode)
+        notify.assert_not_called()
 
 
 class FixtureWorkspaceCleanupTests(unittest.TestCase):
