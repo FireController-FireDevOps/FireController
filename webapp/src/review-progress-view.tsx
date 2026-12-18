@@ -131,6 +131,19 @@ function laneSummary(value: ReviewRoundProgress, queued: boolean, showingFixes: 
   return { stopped: !!stopReason && roundProgressStop(value) !== 'closed', lead, leadDetail, rest, awaitingResult };
 }
 
+export type ReviewProgressViewProps = {
+  /** The previous head's box, kept dimmed until this head's progress loads. */
+  stale?: boolean;
+  value?: ReviewRoundProgress;
+  queued?: boolean;
+  status?: ReactNode;
+  tone?: ReviewLaneTone;
+  history?: string;
+  fixesDue?: number;
+  adjudication?: string;
+  /** Queue and wait details that follow the round allowance on line 2. */
+  after?: { text: string; detail: string }[];
+};
 /**
  * One lane state box: line 1 is the lane status, line 2 the round summary.
  * Both come from the same retained progress, so a stopped lane can never say
@@ -145,17 +158,8 @@ export function ReviewProgressView({
   fixesDue,
   adjudication,
   after = [],
-}: {
-  value?: ReviewRoundProgress;
-  queued?: boolean;
-  status?: ReactNode;
-  tone?: ReviewLaneTone;
-  history?: string;
-  fixesDue?: number;
-  adjudication?: string;
-  /** Queue and wait details that follow the round allowance on line 2. */
-  after?: { text: string; detail: string }[];
-}) {
+  stale = false,
+}: ReviewProgressViewProps) {
   const showingFixes = fixesDue !== undefined && fixesDue > 0;
   const explicitStatus = adjudication ? (
     <span>{adjudication}</span>
@@ -185,7 +189,8 @@ export function ReviewProgressView({
   const resolvedTone = tone ?? (summary?.stopped ? 'ok' : 'muted');
   return (
     <div
-      className={`review-current-progress review-lane-state review-lane-state-${resolvedTone}`}
+      className={`review-current-progress review-lane-state review-lane-state-${resolvedTone}${stale ? ' review-lane-state-stale' : ''}`}
+      aria-busy={stale || undefined}
       aria-label={value?.configured ? `Current ${value.channel} round limits` : undefined}
     >
       <span className="review-lane-state-label review-progress-state">

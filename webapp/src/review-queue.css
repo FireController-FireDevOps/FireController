@@ -307,6 +307,11 @@
   .review-recent-rounds > .review-round-pill:nth-child(n) {
     display: flex;
   }
+  /* Ben (18 Dec 2026): phones show the latest 3 tiles in one row; the run
+     count and Review history cover the rest. */
+  .review-lane .review-recent-rounds > .review-round-pill:nth-last-child(n + 4) {
+    display: none;
+  }
 }
 
 .review-queue-tools {
@@ -658,4 +663,9 @@
   line-height: 1.3;
   letter-spacing: 0.01em;
   white-space: nowrap;
+}
+
+/* A new commit keeps the previous head's lane box, dimmed, until its own progress loads. */
+.review-lane-state-stale {
+  opacity: 0.5;
 }

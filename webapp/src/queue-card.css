@@ -466,6 +466,13 @@
   .review-pull-facts > :is(.badge, .review-merged-age):first-child:nth-last-child(1 of .badge, .review-merged-age) {
     border-radius: 6px;
   }
+  .review-pull-facts > .review-ci:not(.review-ci-timed) {
+    white-space: nowrap;
+  }
+  .review-pull-facts > .review-ci > :is(.review-ci-required, .review-detail-soft),
+  .review-pull-facts > .review-ci > .review-detail-gap:has(+ .review-detail-soft) {
+    display: none;
+  }
   .review-pull-facts > .review-ci-timed {
     display: inline-grid;
     grid-template-columns: auto minmax(0, 1fr);

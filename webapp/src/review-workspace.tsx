@@ -71,7 +71,12 @@ import { githubThreadContext } from './review-source-readiness';
 import { DetailGap, DetailJoin, DetailParts } from './detail-separator';
 import './review-queue.css';
 import './review-history.css';
-import { useReviewProgress, ReviewProgressView, type ReviewLaneTone } from './review-progress-view';
+import {
+  useReviewProgress,
+  ReviewProgressView,
+  type ReviewLaneTone,
+  type ReviewProgressViewProps,
+} from './review-progress-view';
 import {
   roundProgressStop,
   roundProgressHasMore,
@@ -845,7 +850,15 @@ export function ReviewPullFacts({ pull, status }: { pull: ReviewPullSummary; sta
             </>
           ) : (
             <>
-              {ci.label}
+              {/* Ben (18 Dec 2026): phones drop "Required " and the scope so the pill never wraps; the hover detail keeps both. */}
+              {ci.label.startsWith('Required ') ? (
+                <>
+                  <span className="review-ci-required">Required </span>
+                  {ci.label.slice('Required '.length)}
+                </>
+              ) : (
+                ci.label
+              )}
               {failedChecks ? (
                 <>
                   <DetailGap />
@@ -2611,6 +2624,24 @@ function ReviewLane({
     .reverse();
   const placeholders = previewPending ? Math.max(0, Math.min(currentTotal, slots) - visiblePills.length) : 0;
   const completedTotal = returned?.outcome === 'completed' ? currentTotal : total;
+  const currentBox: ReviewProgressViewProps = {
+    value: progress,
+    queued: queued || checking,
+    status: currentStatus || undefined,
+    tone: currentObligation ? 'waiting' : laneTone,
+    history: lastStopDetail,
+    fixesDue,
+    adjudication: ownAdjudication,
+    after,
+  };
+  // Ben (18 Dec 2026): after a new commit, the previous head's progress box
+  // stays, dimmed, until this head's progress arrives, so the row keeps its height.
+  const keptBox = useRef<{ head: string; box: ReviewProgressViewProps } | undefined>(undefined);
+  const staleBox = !historical && !progress && keptBox.current?.head !== head ? keptBox.current?.box : undefined;
+  useLayoutEffect(() => {
+    if (progress && !historical) keptBox.current = { head, box: currentBox };
+  });
+  const progressBox = staleBox ? { ...staleBox, stale: true } : currentBox;
   return (
     <ReviewLaneDisplay
       laneRef={laneRef}
@@ -2626,16 +2657,7 @@ function ReviewLane({
       metadata={`${completedTotal} ${completedTotal === 1 ? 'run' : 'runs'}`}
       metadataTitle="Past reviews stay in history when the PR changes."
     >
-      <ReviewProgressView
-        value={progress}
-        queued={queued || checking}
-        status={currentStatus || undefined}
-        tone={currentObligation ? 'waiting' : laneTone}
-        history={lastStopDetail}
-        fixesDue={fixesDue}
-        adjudication={ownAdjudication}
-        after={after}
-      />
+      <ReviewProgressView {...progressBox} />
       {/* One body row, so the tiles of lanes side by side start on the same line. */}
       <div className="review-lane-body">
         {placeholders > 0 && announcePreviewLoading && (

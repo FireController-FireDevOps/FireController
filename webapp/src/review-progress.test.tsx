@@ -201,6 +201,10 @@ describe('current round progress', () => {
     expect(html).toContain('Clean streak 0/1');
     expect(html).not.toMatch(/Ready|Idle|run recorded|coverage/i);
     expect(renderToStaticMarkup(<ReviewProgressView value={absent} />)).toBe('');
+    // A previous head's box stays, dimmed and busy, until this head's progress loads.
+    expect(renderToStaticMarkup(<ReviewProgressView value={current} stale />)).toMatch(
+      /class="[^"]*review-lane-state-stale" aria-busy="true"/u,
+    );
     expect(roundProgressState({ ...current, closed: true })).toBe('No reviews remaining');
     expect(roundProgressState({ ...current, tapered: true, dry: 1 })).toBe('No reviews remaining');
     expect(roundProgressState({ ...current, used: 5 })).toBe('No reviews remaining');

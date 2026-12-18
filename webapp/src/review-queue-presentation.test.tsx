@@ -1531,7 +1531,7 @@ describe('queue card strip and lane labels', () => {
       '<span class="review-detail-gap">, </span>12 files<span class="review-detail-gap">, </span><span class="review-detail-soft">',
     );
     expect(html).toContain(
-      'Required CI: Success<span class="review-detail-gap">, </span><span class="review-detail-soft">main</span>',
+      '<span class="review-ci-required">Required </span>CI: Success<span class="review-detail-gap">, </span><span class="review-detail-soft">main</span>',
     );
     // No visible text node carries a raw separator; titles keep the full text.
     expect([...html.matchAll(/>([^<]*)</gu)].some(([, text]) => /\S · \S/u.test(text))).toBe(false);
