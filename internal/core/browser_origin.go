@@ -44,12 +44,14 @@ func BrowserSessionOrigin(r *http.Request, required bool) error {
 func browserMutationAllowed(r *http.Request, project string) bool {
 	base := "/api/v1/projects/" + project + "/"
 	if r.Method == http.MethodPut {
-		switch r.URL.Path {
-		case base + "presentation", base + "settings/" + settingsmodel.AutoRestack,
-			base + "settings/" + settingsmodel.HostedDispatch, base + "settings/" + settingsmodel.CLIDispatch:
+		if r.URL.Path == base+"presentation" {
 			return true
 		}
-		return false
+		// Any shared project-scope setting; its handler checks the authority
+		// the descriptor names. Worker-specific settings stay off cookies.
+		key, found := strings.CutPrefix(r.URL.Path, base+"settings/")
+		desc, known := settingsmodel.Lookup(key)
+		return found && known && desc.WorkerID == "" && desc.ValidScope("project")
 	}
 	if r.Method != http.MethodPost {
 		return false

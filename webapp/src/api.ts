@@ -468,7 +468,7 @@ function withQuery(path: string, query: URLSearchParams): string {
 function validSettingKey(value: unknown): value is string {
   return (
     value === 'settings.contact.feed' ||
-    (typeof value === 'string' && /^settings\.(?:review|jobs|workers)\.[a-z0-9_]{1,48}$/.test(value))
+    (typeof value === 'string' && /^settings\.[a-z]{1,16}\.[a-z0-9_]{1,48}$/.test(value))
   );
 }
 

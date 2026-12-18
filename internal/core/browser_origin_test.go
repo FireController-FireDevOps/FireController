@@ -81,6 +81,11 @@ func TestQueueSortingBrowserRouteIsNarrow(t *testing.T) {
 		allowed      bool
 	}{
 		{http.MethodPost, "reviews/queue-sorting", true},
+		{http.MethodPut, "settings/settings.review.summary_posts", true},
+		{http.MethodPut, "settings/settings.inbox.reminder_first_seconds", true},
+		{http.MethodPut, "settings/settings.review.cli_slots", false},
+		{http.MethodPut, "settings/settings.wake.routine_interval_seconds.worker_0123456789abcdef0123456789abcdef", false},
+		{http.MethodPut, "settings/settings.unknown", false},
 		{http.MethodPost, "reviews/queue-priority", true},
 		{http.MethodPost, "reviews/queue-sorting/history", false},
 		{http.MethodPut, "reviews/queue-priority", false},
