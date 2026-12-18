@@ -23,15 +23,32 @@ MAX_TERMINAL_RECEIPT_BYTES = 128 * 1024
 MAX_EXPIRY_TIMESTAMP = 253402300799  # 9999-12-31T23:59:59Z
 
 
-def require_writable_stdout():
+def require_descriptor(fd, *, readable, purpose):
+    """Check access without consuming input, emitting output, or taking ownership."""
+    allowed = (os.O_RDONLY, os.O_RDWR) if readable else (os.O_WRONLY, os.O_RDWR)
+    try:
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        if flags & getattr(os, "O_PATH", 0) or flags & os.O_ACCMODE not in allowed:
+            raise OSError("standard descriptor has incorrect access mode")
+    except (OSError, ValueError) as exc:
+        raise Refuse(purpose) from exc
+
+
+def require_entrypoint_stdio():
+    """Refuse before an open can recycle a missing standard descriptor."""
+    require_descriptor(0, readable=True, purpose="readable stdin required")
+    require_descriptor(1, readable=False, purpose="writable stdout required for operation report")
+    require_descriptor(2, readable=False, purpose="writable stderr required for operation output")
+    # Validate the stream that actually carries the JSON report as well as FD 1.
+    # The two descriptors may differ under a supported in-process capture.
     try:
         if sys.stdout is None or not sys.stdout.writable():
             raise OSError("stdout unavailable")
-        flags = fcntl.fcntl(sys.stdout.fileno(), fcntl.F_GETFL)
-        if flags & os.O_ACCMODE == os.O_RDONLY:
-            raise OSError("stdout descriptor is read-only")
+        fd = sys.stdout.fileno()
     except (OSError, ValueError) as exc:
         raise Refuse("writable stdout required for operation report") from exc
+    if fd != 1:
+        require_descriptor(fd, readable=False, purpose="writable stdout required for operation report")
 
 
 def bounded_regular_file(path, limit, *, private_mask=None):
@@ -160,7 +177,17 @@ def open_lease(path, *, readonly=False):
     if not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid() or before.st_mode & 0o022:
         raise Refuse("unsafe existing lease")
     fd = os.open(path, (os.O_RDONLY if readonly else os.O_RDWR) | os.O_NOFOLLOW | os.O_NONBLOCK)
-    lease = os.fdopen(fd, "r" if readonly else "r+")
+    if fd < 3:
+        # Do not export a lease as a standard stream. Duplication keeps the
+        # same open file description (and thus the same flock), not a reopen.
+        with ExitStack() as standard_descriptor:
+            standard_descriptor.callback(os.close, fd)
+            fd = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    try:
+        lease = os.fdopen(fd, "r" if readonly else "r+")
+    except BaseException:
+        os.close(fd)
+        raise
     try:
         validate_lease(lease)
         opened = os.fstat(fd)
@@ -220,36 +247,36 @@ def digest(path, expected, *, durable_root=None):
                 directories.append((component, child))
         directory = directories[-1][1] if directories else None
         fd = os.open(path.name if directories else path, flags, dir_fd=directory)
-        with os.fdopen(fd, "rb"):
-            before = os.fstat(fd)
-            if not stat.S_ISREG(before.st_mode):
-                raise Refuse("artifact must be a regular file")
-            if file_version(before) != file_version(expected):
-                raise Refuse("artifact changed since enrollment selection")
-            h = hashlib.sha256()
-            remaining = expected.st_size
-            while remaining:
-                block = os.read(fd, min(65536, remaining))
-                if not block:
-                    raise Refuse("artifact shortened during verification")
-                remaining -= len(block)
-                h.update(block)
-            if file_version(os.fstat(fd)) != file_version(expected):
-                raise Refuse("artifact changed during verification")
-            if directories:
-                os.fsync(fd)
-                # Persist every path component, starting at the file's
-                # containing directory and ending at the enrollment root.
-                for _, ancestor_fd in reversed(directories):
-                    os.fsync(ancestor_fd)
-                if (file_version(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != file_version(before)
-                        or not os.path.samestat(os.fstat(root_fd), durable_root.lstat())
-                        or any(not os.path.samestat(os.fstat(child_fd),
-                                  os.stat(component, dir_fd=parent_fd, follow_symlinks=False))
-                               for (_, parent_fd), (component, child_fd)
-                               in zip(directories, directories[1:]))):
-                    raise Refuse("recovery copy changed during durability proof")
-            after = os.fstat(fd)
+        opened.callback(os.close, fd)
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise Refuse("artifact must be a regular file")
+        if file_version(before) != file_version(expected):
+            raise Refuse("artifact changed since enrollment selection")
+        h = hashlib.sha256()
+        remaining = expected.st_size
+        while remaining:
+            block = os.read(fd, min(65536, remaining))
+            if not block:
+                raise Refuse("artifact shortened during verification")
+            remaining -= len(block)
+            h.update(block)
+        if file_version(os.fstat(fd)) != file_version(expected):
+            raise Refuse("artifact changed during verification")
+        if directories:
+            os.fsync(fd)
+            # Persist every path component, starting at the file's
+            # containing directory and ending at the enrollment root.
+            for _, ancestor_fd in reversed(directories):
+                os.fsync(ancestor_fd)
+            if (file_version(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != file_version(before)
+                    or not os.path.samestat(os.fstat(root_fd), durable_root.lstat())
+                    or any(not os.path.samestat(os.fstat(child_fd),
+                              os.stat(component, dir_fd=parent_fd, follow_symlinks=False))
+                           for (_, parent_fd), (component, child_fd)
+                           in zip(directories, directories[1:]))):
+                raise Refuse("recovery copy changed during durability proof")
+        after = os.fstat(fd)
         if file_version(before) != file_version(after):
             raise Refuse("artifact changed during verification")
     return h.hexdigest(), after
@@ -523,6 +550,9 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         result["verified_bytes"] += cost
         source_hash, verified_stat = digest(path, source_stat)
         try:
+            # Syncing the exact recovery identity is not an independent
+            # attestation of persistent mount backing. Extending apply to
+            # unqualified recovery storage requires a separate owner proof.
             recovery_hash, verified_recovery_stat = digest(recovery, recovery_stat, durable_root=root if apply else None)
         except OSError as exc:
             if not apply:
@@ -596,7 +626,7 @@ def main():
     a = p.parse_args()
     if a.max_verify_bytes <= 0 or a.min_free_bytes < 0:
         p.error("invalid byte budget")
-    require_writable_stdout()
+    require_entrypoint_stdio()
     # Use an existing operator-owned lock; never silently create a different lock.
     with open_lease(a.lock_file) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

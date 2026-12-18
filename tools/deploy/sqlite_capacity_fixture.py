@@ -4,10 +4,13 @@ Invoke inside the qualified launcher with an empty dedicated fixture directory.
 CI records syscall errno separately; SQLITE_FULL alone is not counted as proof.
 """
 import argparse
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
 import sqlite3
+
+from rehearsal_storage import StorageRefusal, opened_mount_id
 
 
 CHUNK = 256 * 1024
@@ -74,6 +77,38 @@ def run(directory, kind, total_bytes, emit):
         connection.close()
 
 
+@contextmanager
+def fixture_temp_directory(data, root_fd):
+    """Bind both data and temp to the exact inspected disposable mount."""
+    tmp = data.parent / "tmp"
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    with ExitStack() as descriptors:
+        root_mount = opened_mount_id(root_fd)
+        for path in (data, tmp):
+            fd = os.open(path, flags)
+            descriptors.callback(os.close, fd)
+            pinned = os.fstat(fd)
+            if opened_mount_id(fd) != root_mount:
+                raise StorageRefusal("fixture data and temp must be on the inspected mount")
+            if not os.access(".", os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True):
+                raise StorageRefusal("fixture data and temp directories must be writable")
+            live = path.lstat()
+            if (live.st_dev, live.st_ino) != (pinned.st_dev, pinned.st_ino):
+                raise StorageRefusal("fixture directory changed during admission")
+        names = ("SQLITE_TMPDIR", "TMPDIR")
+        previous = {name: os.environ.get(name) for name in names}
+        try:
+            for name in names:
+                os.environ[name] = str(tmp)
+            yield
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -88,9 +123,14 @@ def main():
         parser.error("canonical per-operation data directory required")
     # The exact job supplies a separately mounted, <= 48 MiB filesystem;
     # this independent metadata check is not the cap or an enforcement claim.
-    with inspect_candidate(args.directory.parent.parent, protected_root="/", max_bytes=48 * 1024**2):
-        return 0 if run(args.directory, args.mode, args.bytes,
-                        lambda result: print(json.dumps(result, sort_keys=True))) == args.expect else 1
+    with inspect_candidate(
+        args.directory.parent.parent, protected_root="/", max_bytes=48 * 1024**2
+    ) as root_fd:
+        scope = fixture_temp_directory(args.directory, root_fd) if args.mode == "temp" else nullcontext()
+        with scope:
+            result = run(args.directory, args.mode, args.bytes,
+                         lambda value: print(json.dumps(value, sort_keys=True)))
+        return 0 if result == args.expect else 1
 
 
 if __name__ == "__main__":

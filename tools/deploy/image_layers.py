@@ -54,6 +54,14 @@ def replacement_base(manifest, config, get_blob):
             entries = archive.getmembers()
             if len(entries) != 1 or entries[0].name != 'fcd' or not entries[0].isreg() or entries[0].mode != 0o555 or not 1 <= entries[0].size <= MAX_OVERLAY:
                 raise ValueError('daemon overlay is not exclusively the replaced binary')
+            # Match the independent prepared-image reader without importing
+            # its operation-scoped module into the standalone producer.
+            member_end = entries[0].offset_data + entries[0].size
+            block = tarfile.BLOCKSIZE
+            padded_end = (member_end + block - 1) // block * block
+            if (len(plain) % block or len(plain) < padded_end + 2 * block
+                    or plain.count(0, member_end) != len(plain) - member_end):
+                raise ValueError('invalid daemon overlay tar termination')
         layers.pop()
         diffs.pop()
         history.pop()

@@ -1,5 +1,5 @@
 """Observe a fresh producer-owned service; no unit or artifact cleanup."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 import hashlib
 import json
@@ -147,6 +147,17 @@ def observe_manager():
         sd.sd_bus_unref(bus)
 
 
+@contextmanager
+def observe_optional_manager():
+    with ExitStack() as stack:
+        try:
+            observation = stack.enter_context(observe_manager())
+        except OSError:
+            # Only original, normal live completion remains possible.
+            observation = (None, None)
+        yield observation
+
+
 def pinned_populated(fd):
     fields = dict(line.split() for line in os.pread(fd, 1024, 0).splitlines())
     if fields.get(b"populated") not in (b"0", b"1"):
@@ -238,7 +249,7 @@ def run_scoped_report(work, lease, lease_stat, command):
     if properties(unit)["LoadState"] != "not-found":
         raise Refuse("scoped supervisor unit already exists")
     deadline = time.monotonic() + 210
-    with observe_manager() as (owner, current_manager), tempfile.TemporaryFile(dir=work) as receipt:
+    with observe_optional_manager() as (owner, current_manager), tempfile.TemporaryFile(dir=work) as receipt:
         process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=receipt,
             env=dict(os.environ, LC_ALL="C", LANG="C", SYSTEMD_COLORS="off", SYSTEMD_LOG_COLOR="0",
                      SYSTEMD_LOG_TARGET="console", SYSTEMD_LOG_LEVEL="info",
@@ -249,7 +260,7 @@ def run_scoped_report(work, lease, lease_stat, command):
             # A fast or already-vanished process cannot qualify. The producer
             # does not infer an empty cgroup from a later missing name.
             pin_deadline = min(deadline, time.monotonic() + 10)
-            while process.poll() is None and time.monotonic() < pin_deadline:
+            while owner is not None and process.poll() is None and time.monotonic() < pin_deadline:
                 live = properties(unit)
                 invocation = live["InvocationID"]
                 if live["ActiveState"] == "active" and live["ControlGroup"] == group and invocation and invocation != "0" * 32:

@@ -3,9 +3,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 import unittest
+
+from artifact_test_fixtures import temporary_root
 from unittest.mock import patch
 
 import artifact_operation as operation
@@ -16,9 +17,7 @@ from artifact_retention import Refuse
 
 class InspectorTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = temporary_root(self)
         self.config = self.root / "config.json"
         self.lease = self.root / "lease"
         self.lease.touch(mode=0o600)

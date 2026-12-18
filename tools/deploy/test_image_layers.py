@@ -8,7 +8,7 @@ import unittest
 from image_layers import replacement_base, PREFIX, LEGACY_PREFIX, overlay_history
 
 
-def layer(name='fcd', data=b'daemon', extra=False):
+def layer(name='fcd', data=b'daemon', extra=False, *, blocks=None):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode='w') as archive:
         entry = tarfile.TarInfo(name); entry.size = len(data); entry.mode = 0o555
@@ -16,7 +16,10 @@ def layer(name='fcd', data=b'daemon', extra=False):
         if extra:
             entry = tarfile.TarInfo('other'); entry.size = 1
             archive.addfile(entry, io.BytesIO(b'x'))
-    plain = out.getvalue(); packed = gzip.compress(plain, mtime=0)
+    plain = out.getvalue()
+    if blocks is not None:
+        plain = plain[:blocks * tarfile.BLOCKSIZE]
+    packed = gzip.compress(plain, mtime=0)
     digest = 'sha256:' + hashlib.sha256(packed).hexdigest()
     return {'mediaType': 'application/vnd.oci.image.layer.v1.tar+gzip', 'digest': digest, 'size': len(packed)}, 'sha256:' + hashlib.sha256(plain).hexdigest(), packed
 
@@ -64,6 +67,17 @@ class ReplacementTests(unittest.TestCase):
         with self.assertRaises(ValueError): replacement_base(mf, cfg, blobs.__getitem__)
         mf, cfg, blobs = self.fixture(); cfg['rootfs']['diff_ids'][-1] = 'sha256:wrong'
         with self.assertRaises(ValueError): replacement_base(mf, cfg, blobs.__getitem__)
+
+    def test_rejects_overlay_missing_second_end_block_before_replacement(self):
+        mf, cfg, blobs = self.fixture(1)
+        desc, diff, packed = layer(blocks=3)  # header, payload, one end block
+        mf['layers'][-1] = desc
+        cfg['rootfs']['diff_ids'][-1] = diff
+        blobs[desc['digest']] = packed
+        original = copy.deepcopy((mf, cfg))
+        with self.assertRaisesRegex(ValueError, 'tar termination'):
+            replacement_base(mf, cfg, blobs.__getitem__)
+        self.assertEqual((mf, cfg), original)
 
     def test_mixed_content_must_not_be_lost(self):
         for name, extra in [('other', False), ('fcd', True)]:
