@@ -114,7 +114,7 @@ function page(): ReviewRoutedFindingsPage {
 }
 
 describe('routed findings API boundary', () => {
-  it('decodes canonical current route detail without rewriting source or receiving proof and makes one scoped GET', async () => {
+  it.each([at, '2026-11-01T1:00:00Z', '2026-11-01T01:00:00,1Z'])('decodes retained current route detail without rewriting source or receiving proof and makes one scoped GET (%s)', async (retainedAt) => {
     const api = await connected();
     for (const state of ['unadjudicated', 'accepted', 'rejected', 'fixed'] as const) {
       const value = detail();
@@ -124,14 +124,14 @@ describe('routed findings API boundary', () => {
           revision: 2,
           reason: 'Explicit receiving decision',
           actor_id: '_retained_receiver',
-          decided_at: at,
+          decided_at: retainedAt,
         });
       if (state === 'fixed')
         Object.assign(value.route, {
           revision: 3,
           fix_sha: 'f'.repeat(40),
           proof_note: 'Focused **proof** preserved.',
-          fixed_at: at,
+          fixed_at: retainedAt,
         });
       const fetch = vi.fn(async () => json(value));
       vi.stubGlobal('fetch', fetch);
