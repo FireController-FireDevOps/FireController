@@ -656,13 +656,15 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             wrapper.unlink()
             report_sha, semantic_sha = scoped_storage.resume_report_handoff(
                 work, revision, **pins, require_current=require_report_custody)
-            if _before_scoped_disposition is not None and output_sha == source_sha256:
+            def require_canonical_report():
+                require_report_custody()
                 canonical_report_stat = report.lstat()
                 if ((canonical_report_stat.st_dev, canonical_report_stat.st_ino) != tuple(pins["report_identity"])
                         or canonical_report_stat.st_nlink != 1
                         or checked_report(report, revision) != (report_sha, semantic_sha)
                         or file_identity(report.lstat()) != file_identity(canonical_report_stat)):
-                    raise Refuse("scoped canonical report changed before disposition")
+                    raise Refuse("scoped canonical report changed before publication or settlement")
+                return canonical_report_stat
         else:
             report_sha, semantic_sha = checked_report(report, revision)
         terminal = dict(identity, state="passed", finished_at=finished_at,
@@ -672,6 +674,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         sync_directory(data)
         sync_directory(work)
         require_current_lease(lease, lock_stat, mode)
+        if scope:
+            canonical_report_stat = require_canonical_report()
         new_json(work / "terminal.json", terminal)
         if scope:
             terminal_stat = (work / "terminal.json").lstat()
@@ -689,7 +693,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                                           source_stat, output_stat, require_equivalent_custody)
 
             _finish_scoped_report_owned(
-                scoped_storage, pending_report, pending_stat, require_report_custody,
+                scoped_storage, pending_report, pending_stat, require_canonical_report,
                 equivalent=output_sha == source_sha256,
                 prepare_disposition=prepare_disposition if _before_scoped_disposition is not None else None)
         if discard_passed_output:
