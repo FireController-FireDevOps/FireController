@@ -46,13 +46,43 @@
   border-radius: 6px;
   box-shadow: 0 5px 18px #0002;
 }
+/* Every editor opens as one centered dialog over a dimmed page, wherever its
+   button sits. Phones get the full width so the editor fits without an inner
+   scrollbar; it scrolls only when it is taller than the screen. */
 .review-scheduling-editor[popover]:popover-open {
   position: fixed;
-  inset: auto;
+  inset: 0;
   box-sizing: border-box;
-  margin: 0;
+  width: min(380px, calc(100vw - 32px));
+  height: fit-content;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 18px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px #0003;
+}
+.review-scheduling-editor[popover]::backdrop {
+  background: #1a1c2338;
+}
+html.review-dialog-open {
+  overflow: hidden;
+}
+@media (max-width: 650px) {
+  .review-scheduling-editor[popover]:popover-open {
+    width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 16px;
+    font-size: 1rem;
+  }
+  .review-scheduling-editor[popover]:popover-open p {
+    font-size: 0.9rem;
+  }
+  .review-scheduling-editor[popover]:popover-open button {
+    font-size: 0.95rem;
+    min-height: 40px;
+  }
 }
 .review-scheduling-editor form {
   display: grid;

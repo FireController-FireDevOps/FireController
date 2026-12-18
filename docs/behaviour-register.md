@@ -303,3 +303,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** After a new commit, each lane keeps the previous head's progress box, dimmed, until the new head's progress arrives. On phones the CI pill drops "Required" and the branch (the hover detail keeps both), and each lane shows only its latest 3 review tiles; the run count and Review history cover the rest. Scroll anchoring stays on.
 - **Origin.** Ben, 18 Dec 2026 (PR rows jumped on mobile when lane boxes, CI wording and a fourth tile came and went).
 - **Pinned by.** `review-progress.test.tsx` (stale box) and the queue strip test in `review-queue-presentation.test.tsx` (CI wording markup). The 3-tile cut is CSS in `review-queue.css`, checked at 390 px with the row-shift fixture replay.
+
+### Edit popups open as a centered dialog
+
+- **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause reviews, Close, Hosted, CLI, Scheduling) opens as one centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
+- **Origin.** Ben, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
+- **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.

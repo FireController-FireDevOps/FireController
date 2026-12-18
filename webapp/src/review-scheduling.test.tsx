@@ -84,6 +84,11 @@ describe('compact review scheduling controls', () => {
         html.includes('<summary title="Allow new Hosted and CLI reviews to start again.">Resume reviews</summary>'),
       ).toBe(writes);
       expect(html.includes('Authorizing worker')).toBe(writes);
+      // Every editor opens as the same centered dialog, wherever its button sits.
+      expect(html.includes('<div class="review-scheduling-editor" popover="manual" role="dialog"')).toBe(writes);
+      expect(html.match(/class="review-scheduling-editor"/g)?.length ?? 0).toBe(
+        html.match(/class="review-scheduling-editor" popover="manual" role="dialog"/g)?.length ?? 0,
+      );
       for (const read of [f.api.reviewScheduling, f.api.pullScheduling, f.api.workers])
         expect(read).not.toHaveBeenCalled();
     } finally {

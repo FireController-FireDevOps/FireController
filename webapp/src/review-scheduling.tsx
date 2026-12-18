@@ -90,29 +90,61 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
   );
 }
 
+// Scrollbar locking is shared: only one dialog is normally open, but a quick
+// switch between two must not unlock the page under the second.
+let pageLocks = 0;
+function lockPage() {
+  const root = document.documentElement;
+  if (pageLocks++ === 0) {
+    const gutter = window.innerWidth - root.clientWidth;
+    root.classList.add('review-dialog-open');
+    if (gutter > 0) root.style.paddingRight = `${gutter}px`;
+  }
+}
+function unlockPage() {
+  if (pageLocks === 0) return;
+  if (--pageLocks === 0) {
+    document.documentElement.classList.remove('review-dialog-open');
+    document.documentElement.style.paddingRight = '';
+  }
+}
+
+/**
+ * A summary button whose editor opens as a centered dialog over a dimmed,
+ * locked page, so it looks and opens the same wherever the button sits.
+ */
 function SchedulingDetails({
   label,
   accessibleLabel,
   help,
   children,
   onOpen,
-  viewport = false,
 }: {
   label: string;
   accessibleLabel?: string;
   help?: string;
   children: ReactNode;
   onOpen?(): void;
-  viewport?: boolean;
 }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
-  const place = useRef<() => void>(() => {});
+  const locked = useRef(false);
   useEffect(() => {
     const details = ref.current;
+    const editor = editorRef.current;
     if (!details) return;
-    const outside = (event: Event) => {
-      if (event.target instanceof Node && !details.contains(event.target)) details.open = false;
+    const outside = (event: PointerEvent) => {
+      if (!details.open || !(event.target instanceof Node)) return;
+      // A press on the dimmed backdrop targets the dialog itself.
+      if (event.target === editor) {
+        const box = editor.getBoundingClientRect();
+        const inside =
+          event.clientX >= box.left &&
+          event.clientX <= box.right &&
+          event.clientY >= box.top &&
+          event.clientY <= box.bottom;
+        if (!inside) details.open = false;
+      } else if (!details.contains(event.target)) details.open = false;
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && details.open) {
@@ -120,41 +152,17 @@ function SchedulingDetails({
         details.querySelector('summary')?.focus();
       }
     };
-    const editor = editorRef.current;
-    const summary = details.querySelector('summary');
-    const position = () => {
-      if (!viewport || !editor || !summary || !details.open || !editor.matches(':popover-open')) return;
-      const anchor = summary.getBoundingClientRect();
-      const width = document.documentElement.clientWidth;
-      const height = document.documentElement.clientHeight;
-      const gap = 6,
-        margin = 8;
-      const below = Math.max(0, height - Math.max(margin, anchor.bottom + gap) - margin);
-      const above = Math.max(0, Math.min(height - margin, anchor.top - gap) - margin);
-      const naturalHeight = editor.scrollHeight + editor.offsetHeight - editor.clientHeight;
-      const flip = naturalHeight > below && above > below;
-      editor.style.maxHeight = `${flip ? above : below}px`;
-      const rect = editor.getBoundingClientRect();
-      editor.style.top = `${flip ? Math.min(height - margin, anchor.top - gap) - rect.height : Math.max(margin, anchor.bottom + gap)}px`;
-      editor.style.left = `${Math.max(margin, Math.min(anchor.left, width - margin - rect.width))}px`;
-    };
-    place.current = position;
-    if (viewport) {
-      window.addEventListener('resize', position);
-      document.addEventListener('scroll', position, true);
-    }
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', escape);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('keydown', escape);
-      if (viewport) {
-        window.removeEventListener('resize', position);
-        document.removeEventListener('scroll', position, true);
+      if (locked.current) {
+        locked.current = false;
+        unlockPage();
       }
-      place.current = () => {};
     };
-  }, [viewport]);
+  }, []);
   return (
     <details
       className="review-scheduling-menu"
@@ -162,30 +170,31 @@ function SchedulingDetails({
       onToggle={(event) => {
         const editor = editorRef.current;
         if (event.currentTarget.open) {
-          if (viewport && editor?.showPopover) {
-            editor.showPopover();
-            place.current();
-          } else if (editor) {
-            editor.style.transform = '';
-            const bounds = editor.getBoundingClientRect();
-            const offset =
-              bounds.left < 8
-                ? 8 - bounds.left
-                : bounds.right > window.innerWidth - 8
-                  ? window.innerWidth - 8 - bounds.right
-                  : 0;
-            editor.style.transform = `translateX(${offset}px)`;
+          if (editor?.showPopover && !editor.matches(':popover-open')) editor.showPopover();
+          if (!locked.current) {
+            locked.current = true;
+            lockPage();
           }
           onOpen?.();
-        } else if (viewport && editor?.hidePopover) {
-          editor.hidePopover();
+        } else {
+          if (editor?.hidePopover && editor.matches(':popover-open')) editor.hidePopover();
+          if (locked.current) {
+            locked.current = false;
+            unlockPage();
+          }
         }
       }}
     >
       <summary aria-label={accessibleLabel} title={help}>
         {label}
       </summary>
-      <div className="review-scheduling-editor" ref={editorRef} popover={viewport ? 'manual' : undefined}>
+      <div
+        className="review-scheduling-editor"
+        ref={editorRef}
+        popover="manual"
+        role="dialog"
+        aria-label={accessibleLabel ?? label}
+      >
         {children}
       </div>
     </details>
@@ -709,7 +718,6 @@ export function ReviewRoundsControl({
       label={name}
       accessibleLabel={`${name} rounds`}
       help={`Manage ${name} round limits and the clean-streak target.`}
-      viewport
       onOpen={() => {
         setEditEpoch((epoch) => epoch + 1);
         action.clearNotice();
@@ -843,7 +851,6 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
       label="Close"
       accessibleLabel="Close reviews"
       help="Close both review lanes. Reviews already running can finish."
-      viewport
       onOpen={() => actions.forEach((action) => action.clearNotice())}
     >
       <form
