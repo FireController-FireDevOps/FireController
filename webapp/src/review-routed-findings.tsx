@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
@@ -388,8 +388,10 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
 function RoutedFindingsList({ number }: { number?: number }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging(JSON.stringify([key, number ?? 'attention']));
+  const queryClient = useQueryClient();
+  const viewKey = [...key, 'reviews', 'current', 'routed-findings', number ?? 'attention'];
   const query = useQuery({
-    queryKey: [...key, 'reviews', 'current', 'routed-findings', number ?? 'attention', paging.cursor],
+    queryKey: [...viewKey, paging.cursor],
     queryFn: ({ signal }) =>
       session.api.reviewRoutedFindings(
         {
@@ -406,8 +408,10 @@ function RoutedFindingsList({ number }: { number?: number }) {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
   const page = query.data;
+  // Refresh marks every cached page of this view stale, so Previous never
+  // shows a page from the old snapshot; the current cursor reloads in place.
   const refresh = () => {
-    void query.refetch();
+    void queryClient.invalidateQueries({ queryKey: viewKey });
   };
   // The project home hides a checked-empty attention list.
   if (
