@@ -22,11 +22,11 @@ def has_expected_write(lines, operation, mode, *, full):
         return re.compile(
             rf"^\s*(?:(?P<pid>[0-9]+)\s+)?(?:{operations})\("
             rf"(?P<fd>[0-9]+)<(?P<path>{expected}){annotation_end}"
-            rf"(?:,.*)?\)\s+=\s+{result}"
+            rf"(?:,.*)?\)\s+=\s+{result}\s*$"
         )
 
-    success = expression(writes, r"[1-9][0-9]*(?: |$)")
-    exhaustion = expression(writes + r"|fsync|fdatasync|fallocate", r"-1 (?:ENOSPC|EDQUOT)(?: |$)")
+    success = expression(writes, r"[1-9][0-9]*")
+    exhaustion = expression(writes + r"|fsync|fdatasync|fallocate", r"-1 (?:ENOSPC|EDQUOT)(?: \([^()\r\n]*\))?")
     def descriptor(match):
         return match["pid"], match["fd"], match["path"]
 

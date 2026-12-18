@@ -262,6 +262,8 @@ def dispose(args, failure, held_locks, *, _consumer=None):
         require_unmounted_recovery_workspace(work)
         if common.identity(runner_copy)!=intent['runner_identity']:raise Refuse('runner identity changed')
         operation.checked_file(runner_copy,args['runner_sha256'],128*1024**2)
+        if supervisor.qualify_failure(work, Path(args['lease']), consumer, observed, proof['exit_code']) != proof['supervisor']:
+            raise Refuse('supervised terminal identity changed')
         runner_copy.unlink();sync(work)
         inventory(work,removed=True)
         operation.new_json(work/RECEIPT,dict(intent,state='verified_supervised_equivalents_removed'))

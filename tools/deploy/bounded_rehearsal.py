@@ -490,8 +490,6 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
                         or failed_equivalent.read_record(work / "started.json") != started):
                     raise Refuse("failure recovery custody changed")
             current()
-            if {entry.name for entry in data.iterdir()} != {"firecontroller.sqlite"}:
-                raise Refuse("unexpected scoped failed database inventory")
             out_sha, out = operation.checked_digest(data / "firecontroller.sqlite", max_database_bytes)
             if (out_sha != evidence.get("output_sha256") or out.st_nlink != 1
                     or [out.st_dev, out.st_ino] != evidence.get("output_identity")

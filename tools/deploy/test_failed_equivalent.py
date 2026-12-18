@@ -23,6 +23,24 @@ class FailureTimestampTests(unittest.TestCase):
         finite.assert_called_once_with(100)
 
 
+    def test_start_version_must_be_an_integer_even_when_equal(self):
+        from failed_equivalent import START_FIELDS, validate_proof
+
+        started = dict.fromkeys(START_FIELDS)
+        started.update(version=1, kind="replayable-rehearsal-not-enrolled",
+                       source_sha256="a" * 64, runner_sha256="b" * 64,
+                       source_revision="c" * 40, operation="fixture", root="/fixture",
+                       source_path="/fixture/source", runner_path="/fixture/runner",
+                       lease_identity=[1, 4])
+        proof = dict(started, state="failed_foreground_reaped", exit_code=45,
+                     finished_at=100, work_identity=[1, 2], output_identity=[1, 3],
+                     output_sha256="d" * 64)
+        validate_proof(proof, started)
+        for value in (True, 1.0):
+            with self.subTest(value=value), self.assertRaisesRegex(Refuse, "invalid complete failure identity"):
+                validate_proof(proof, dict(started, version=value))
+
+
 class FailedEquivalentTests(BoundedFixture, unittest.TestCase):
     def test_bounded_record_accepts_escaped_unicode_producer_paths(self):
         from failed_equivalent import read_record

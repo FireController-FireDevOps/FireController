@@ -9,6 +9,7 @@ import coordinator_split_adapter as adapter
 class ReaderSetupCleanupTests(unittest.TestCase):
     def test_early_setup_failure_runs_existing_owned_cleanup(self):
         child = MagicMock()
+        child.pid = 4321
         error = RuntimeError("fixture setup failed")
         # Replace the module's OS and subprocess boundaries. Nothing is launched
         # or signaled; the test only records calls to the existing cleanup.
@@ -20,8 +21,11 @@ class ReaderSetupCleanupTests(unittest.TestCase):
               self.assertRaises(RuntimeError) as caught):
             adapter.read_blob(["inert-fixture"], ())
         self.assertIs(caught.exception, error)
-        subprocess.Popen.assert_called_once()
-        backend.killpg.assert_called_once()
+        subprocess.Popen.assert_called_once_with(
+            ['inert-fixture'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True, pass_fds=(),
+        )
+        backend.killpg.assert_called_once_with(child.pid, adapter.signal.SIGKILL)
         child.wait.assert_called_once_with(timeout=5)
         child.stdout.close.assert_called_once()
         child.stderr.close.assert_called_once()

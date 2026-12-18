@@ -54,7 +54,8 @@ def admit(policy, runner_sha256, work_root):
     with ExitStack() as custody:
         try:
             fd = custody.enter_context(inspect_candidate(
-                root, protected_root=policy["protected_root"], max_bytes=policy["aggregate_bytes"]))
+                root, protected_root=policy["protected_root"], max_bytes=policy["aggregate_bytes"],
+                require_exec=True))
         except (OSError, StorageRefusal) as exc:
             raise Refuse(f"unqualified rehearsal volume: {exc}") from exc
         yield fd, launcher, info
@@ -366,6 +367,8 @@ def bounded_failure_provenance(root, data, mount_fd, custody, consumer):
             or data.is_mount() or data_info.st_dev != root_info.st_dev
             or data_info.st_uid != os.geteuid() or data_info.st_mode & 0o077):
         raise Refuse("bounded failure custody differs")
+    if {entry.name for entry in data.iterdir()} != {"firecontroller.sqlite"}:
+        raise Refuse("unexpected scoped failed database inventory")
     identities = []
     for lease in custody["leases"]:
         if not isinstance(lease, list) or len(lease) != 3 or not isinstance(lease[0], str):

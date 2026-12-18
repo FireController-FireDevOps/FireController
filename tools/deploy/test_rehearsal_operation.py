@@ -21,7 +21,9 @@ from artifact_retention import Refuse
 
 class RehearsalFixture:
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp(dir=Path("/tmp").resolve()))
+        parent = Path(os.environ.get("TMPDIR") or "/tmp").resolve(strict=True)
+        operation.validate_supervised_paths(parent, parent)
+        self.base = Path(tempfile.mkdtemp(prefix="fc-rehearsal-", dir=parent))
         self._fixture_custody_ended = True
         self.addCleanup(self.remove_fixture_workspace)
         self.root = self.base / "operations"
@@ -359,11 +361,22 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         valid=self.base/'output'
         valid.write_bytes(b'bytes')
         self.assertEqual(operation.checked_digest(valid,5)[0],hashlib.sha256(b'bytes').hexdigest())
-        with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
-            operation.checked_digest(valid,4)
-        with patch.object(operation.os,'fstat',return_value=Mock(st_mode=stat.S_IFDIR)):
-            with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
-                operation.checked_digest(valid,5)
+        original_fdopen = operation.os.fdopen
+        read_spy = Mock()
+
+        @contextmanager
+        def observed_fdopen(*args, **kwargs):
+            with original_fdopen(*args, **kwargs) as source:
+                yield Mock(wraps=source, read=read_spy)
+
+        with patch.object(operation.os, 'fdopen', side_effect=observed_fdopen):
+            with self.assertRaisesRegex(Refuse, 'unsafe or oversized'):
+                operation.checked_digest(valid, 4)
+            read_spy.assert_not_called()
+            with patch.object(operation.os, 'fstat', return_value=Mock(st_mode=stat.S_IFDIR)):
+                with self.assertRaisesRegex(Refuse, 'unsafe or oversized'):
+                    operation.checked_digest(valid, 5)
+            read_spy.assert_not_called()
 
     def test_supervisor_timeout_retains_refusal_when_client_lease_busy(self):
         with self.lease.open() as service:

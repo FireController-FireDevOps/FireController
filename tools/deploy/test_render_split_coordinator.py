@@ -24,6 +24,8 @@ class RenderTest(unittest.TestCase):
         code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
         with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
             exec(code, {'sys': types.SimpleNamespace(argv=['script'])})
+        with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
+            exec(code, {'sys': types.SimpleNamespace(argv=['script', '--unsupported'])})
         for invalid in [OLD_ROOT,fresh+'/../old','/tmp/operation']:
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
@@ -108,7 +110,7 @@ class RenderTest(unittest.TestCase):
             (root / 'execution-review.json').write_text(json.dumps(
                 dict(state='independently_reviewed', source='fixture', hashes=hashes)))
             names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
-            fake_sys = types.SimpleNamespace(argv=['script', 'fixture'], modules=sys.modules)
+            fake_sys = types.SimpleNamespace(argv=['script', '--prepare-reviewed-image'], modules=sys.modules)
             code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
             for tampered in (False, 'file', 'manifest', 'incomplete'):
                 with self.subTest(tampered=tampered), patch.dict(sys.modules):
@@ -116,7 +118,8 @@ class RenderTest(unittest.TestCase):
                         sys.modules.pop(name, None)
                     for marker in load_markers.values():
                         marker.unlink(missing_ok=True)
-                    context = dict(R=root, SOURCE='fixture', sys=fake_sys, json=json, hashlib=hashlib)
+                    context = dict(R=root, SOURCE='fixture', sys=fake_sys, target='firecontroller')
+                    exec('def preimage(): return target', context)
                     if tampered == 'incomplete':
                         current = {k:v for k,v in hashes.items() if k != 'rollout.py'}
                         (root / 'rollout.py').write_bytes(files['rollout.py'])
@@ -140,7 +143,8 @@ class RenderTest(unittest.TestCase):
                         self.assertFalse(any(marker.exists() for marker in load_markers.values()))
                     else:
                         exec(code, context)
-                        self.assertEqual(context['received'], ('verified source', 'fixture', manifest_bytes))
+                        self.assertEqual(context['preimage'](), 'firecontroller')
+                        self.assertEqual(context['received'], ('verified source', '--prepare-reviewed-image', manifest_bytes))
                         self.assertEqual(Path(sys.modules['artifact_retention'].__file__),
                                          root / 'release/tools/deploy/artifact_retention.py')
                         self.assertTrue(all(marker.exists() for marker in load_markers.values()))

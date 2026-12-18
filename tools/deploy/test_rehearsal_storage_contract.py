@@ -229,6 +229,7 @@ class ReportTests(unittest.TestCase):
         (self.root / "tmp").mkdir()
         self.staged.unlink()
         data = self.root / "data"
+        (data / "firecontroller.sqlite").write_bytes(b"fixture")
         launcher = self.root / "write-scope"
         launcher.write_bytes(b"fixture scoped launcher")
         sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
@@ -245,6 +246,11 @@ class ReportTests(unittest.TestCase):
             try:
                 with leases[-1].open("rb") as consumer:
                     recovery = bounded_failure_provenance(self.root, data, fd, custody, consumer)
+                    unrelated = data / "unrecognized-state"
+                    unrelated.write_bytes(b"retain")
+                    with self.assertRaisesRegex(Refuse, "unexpected scoped failed database inventory"):
+                        bounded_failure_provenance(self.root, data, fd, custody, consumer)
+                    self.assertEqual(unrelated.read_bytes(), b"retain")
                 self.assertEqual(recovery["data_identity"], [data.stat().st_dev, data.stat().st_ino])
                 self.assertEqual(recovery["version"], 1)
                 self.assertEqual(len(recovery["mount_identity"]), 3)
@@ -302,6 +308,26 @@ class ReportTests(unittest.TestCase):
         op.new_json(self.root / "terminal.json", {"state": "passed", "report_sha256": hashes[0]})
         finish_report_handoff(pending, pending_info)
         self.assertFalse(pending.exists())
+
+    def test_report_intent_is_not_written_after_mocked_directory_sync_refusal(self):
+        output, data = self.staged.parent, self.root / "data"
+        info = data.stat()
+        result = {"mode": "foreground", "exit_code": 0, "data_identity": [info.st_dev, info.st_ino]}
+        staged = self.staged.read_bytes()
+        for refused, order in ((output, [output]), (data, [output, data])):
+            with self.subTest(refused=refused):
+                def sync_fixture(path):
+                    if path == refused:
+                        raise OSError("inert directory sync refusal")
+                with (patch.object(op, "sync_directory", side_effect=sync_fixture) as sync,
+                      patch.object(op, "new_json") as write):
+                    with self.assertRaisesRegex(OSError, "inert directory sync refusal"):
+                        prepare_report_handoff(self.root, self.revision, {"operation": "fixture"},
+                                               result, lambda: None)
+                self.assertEqual([call.args[0] for call in sync.call_args_list], order)
+                write.assert_not_called()
+                self.assertFalse(self.target.exists())
+                self.assertEqual(self.staged.read_bytes(), staged)
 
     def _assert_report_handoff_recovers(self, cut):
         output = self.staged.parent

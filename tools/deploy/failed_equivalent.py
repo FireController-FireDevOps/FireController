@@ -45,6 +45,7 @@ def validate_proof(proof, started):
             or not isinstance(started,dict) or set(started)!=START_FIELDS
             or started!={k:proof[k] for k in START_FIELDS}
             or type(proof['version']) is not int or proof['version']!=1
+            or type(started['version']) is not int or started['version']!=1
             or proof['kind']!='replayable-rehearsal-not-enrolled'
             or proof['state']!='failed_foreground_reaped'
             or type(proof['exit_code']) is not int or proof['exit_code']==0

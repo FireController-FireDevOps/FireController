@@ -11,6 +11,9 @@ class BackendTraceTest(unittest.TestCase):
         wal = '17 pwrite64(4</fixture/volume/wal-full/data/proof.sqlite3-wal>, "x", 1, 0) = 1'
         unrelated = '17 write(5</fixture/volume/wal-full/data/unrelated>, "x", 1) = -1 ENOSPC (full)'
         full = wal.replace("= 1", "= -1 ENOSPC (full)")
+        unrelated_write = unrelated.replace("= -1 ENOSPC (full)", "= 1")
+        self.assertFalse(has_expected_write([unrelated_write], self.operation, "wal", full=False))
+        self.assertFalse(has_expected_write([unrelated_write, unrelated], self.operation, "wal", full=True))
         self.assertTrue(has_expected_write([wal], self.operation, "wal", full=False))
         self.assertFalse(has_expected_write([wal, unrelated], self.operation, "wal", full=True))
         self.assertFalse(has_expected_write([full], self.operation, "wal", full=True))
