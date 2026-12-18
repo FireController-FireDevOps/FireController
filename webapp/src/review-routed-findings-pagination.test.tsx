@@ -1,3 +1,4 @@
+import { Children, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
@@ -7,11 +8,12 @@ const fixture = vi.hoisted(() => ({
   query: { error: null as ApiError | null, isFetching: false, refetch: vi.fn() },
   paging: { cursor: 'continuation-token', number: 2, previous: vi.fn(), next: vi.fn() },
   fail: vi.fn(),
+  removeQueries: vi.fn(),
 }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => fixture.query,
-  useQueryClient: () => ({ removeQueries: vi.fn() }),
+  useQueryClient: () => ({ removeQueries: fixture.removeQueries }),
 }));
 vi.mock('react', async (load) => ({
   ...(await load<typeof import('react')>()),
@@ -23,12 +25,21 @@ vi.mock('./workspace', async (load) => ({
   useWorkspace: () => ({ session: {}, key: [], fail: fixture.fail }),
 }));
 
+function findRetry(element: ReactNode): (() => void) | undefined {
+  if (Array.isArray(element)) return element.map(findRetry).find(Boolean);
+  if (!isValidElement<{ retry?: () => void; children?: ReactNode }>(element)) return;
+  if (element.props.retry) return element.props.retry;
+  return Children.toArray(element.props.children).map(findRetry).find(Boolean);
+}
+
 describe('Routed findings continuation error', () => {
   beforeEach(() => {
     fixture.query.error = null;
     fixture.query.isFetching = false;
     fixture.paging.number = 2;
     fixture.fail.mockClear();
+    fixture.removeQueries.mockClear();
+    fixture.query.refetch.mockClear();
   });
 
   it('keeps Previous and offers retry after a nonterminal continuation failure', () => {
@@ -39,6 +50,17 @@ describe('Routed findings continuation error', () => {
     expect(html).toContain('aria-label="Previous routed findings">Previous');
     expect(html).toContain('aria-label="Next routed findings" disabled=""');
     expect(html).toContain('>Retry routed findings</button>');
+  });
+
+  it('retries a failed continuation without evicting cached pages', () => {
+    fixture.query.error = new ApiError('store_unavailable', 'later', 503);
+    const view = ReviewRoutedFindings({ number: 42 });
+    const renderList = view.type as (props: { number: number }) => ReactNode;
+    const retry = findRetry(renderList({ number: 42 }));
+    expect(retry).toBeDefined();
+    retry?.();
+    expect(fixture.query.refetch).toHaveBeenCalledOnce();
+    expect(fixture.removeQueries).not.toHaveBeenCalled();
   });
 
   it('disables pager and retry during a continuation refetch', () => {

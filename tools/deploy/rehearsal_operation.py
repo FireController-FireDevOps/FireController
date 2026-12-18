@@ -6,7 +6,7 @@ Explicit disposable mode removes only this successful invocation's temporary DB.
 The trusted foreground runner must preserve the lease in every descendant.
 """
 import argparse
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import fcntl
 import hashlib
 import json
@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 
-from artifact_retention import Refuse, lease_environment, open_lease, require_entrypoint_report, validate_lease, write_report
+from artifact_retention import Refuse, bounded_json, lease_environment, open_lease, require_entrypoint_report, validate_lease, write_report
 
 
 MAX_REPORT = 1024 * 1024
@@ -97,11 +97,17 @@ def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=Fa
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         raise Refuse("unable to open rehearsal file safely") from exc
-    with os.fdopen(fd, "rb") as source:
-        before = os.fstat(source.fileno())
+    try:
+        before = os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != (os.geteuid() if owner_uid is None else owner_uid)
                 or before.st_mode & 0o022 or before.st_size > limit):
             raise Refuse("unsafe or oversized input")
+        source = os.fdopen(fd, "rb")
+    except BaseException:
+        with suppress(OSError):
+            os.close(fd)
+        raise
+    with source:
         checksum = hashlib.sha256()
         remaining = limit
         body = bytearray() if retain_bytes else None
@@ -174,7 +180,7 @@ def unique_report_fields(pairs):
 
 def checked_report(path, revision):
     digest, _, body = verified_file(path, MAX_REPORT, durable=True, retain_bytes=True)
-    report = json.loads(body, object_pairs_hook=unique_report_fields)
+    report = bounded_json(body, object_pairs_hook=unique_report_fields)
     expected = {"state": "passed", "source_revision": revision,
                 "harness": "candidate-specific-schema-init-v1",
                 "existing_table_counts_unchanged": True,
@@ -330,6 +336,16 @@ def notify_failed_foreground_reap(process, notify):
     except Exception:
         # Keep ballast on uncertain custody and do not replace the wait error.
         return
+
+
+def read_reaped_scoped_failure_provenance(evidence, read, *args):
+    """Report the reaped exit even if its separate recovery proof is unavailable."""
+    try:
+        return read(*args)
+    except OSError as error:
+        reaped = KnownForegroundFailure(evidence)
+        reaped.__cause__ = error
+        raise Refuse("scoped failure recovery provenance unavailable") from reaped
 
 
 def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery, *, require_current=None):
@@ -587,7 +603,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 if scope:
                     recovery = None
                     if _bounded_report_custody is not None:
-                        recovery = scoped_storage.bounded_failure_provenance(
+                        recovery = read_reaped_scoped_failure_provenance(
+                            evidence, scoped_storage.bounded_failure_provenance,
                             root, data, storage[0], _bounded_report_custody, lock)
 
                     def check():

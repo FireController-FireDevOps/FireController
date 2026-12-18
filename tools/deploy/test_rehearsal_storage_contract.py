@@ -112,13 +112,14 @@ class ReportTests(unittest.TestCase):
         sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
         with self.assertRaises(Refuse) as caught:
             retire_failed_launch_scaffold(self.root, sha)
+        self.assertEqual(str(caught.exception), "scoped failure output remains unresolved")
         self.assertNotIsInstance(caught.exception, ScopedFailureOutputUnresolved)
         self.assertTrue(spare.is_file())
         self.assertTrue(self.staged.is_file())
         self.assertTrue(launcher.is_file())
 
         spare.unlink()
-        with self.assertRaises(ScopedFailureOutputUnresolved):
+        with self.assertRaisesRegex(ScopedFailureOutputUnresolved, "scoped failure output remains unresolved"):
             retire_failed_launch_scaffold(self.root, sha)
 
     def test_scoped_failure_only_retires_empty_exact_scaffold(self):

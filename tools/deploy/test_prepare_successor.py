@@ -10,6 +10,12 @@ import prepare_successor
 
 
 class SuccessorPathTests(unittest.TestCase):
+    def test_literal_shell_command_requires_text(self):
+        self.assertFalse(prepare_successor.references_root(
+            'os.system("echo healthy")', '/fixture/retired'))
+        with self.assertRaisesRegex(ValueError, 'shell command must be a text literal'):
+            prepare_successor.references_root('os.system(b"echo healthy")', '/fixture/retired')
+
     def test_shell_command_parser_stops_at_first_command_operand(self):
         argv = ['bash', '-o', 'pipefail', '-c', 'printf ok', 'label', '-c', 'if']
         def source(arguments):

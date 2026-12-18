@@ -5,7 +5,7 @@ os._exit right after the Nth fsync, link, rename, replace, unlink or rmdir, for
 every N the uninterrupted run reaches. The survivor must then match the
 checkpoint table in failed-cleanup-recovery.md: the source is untouched,
 admission and the documented settle command either finish or refuse (never
-crash), an output is removed only under a durable intent, and a removed output
+crash), an output is removed only under a published intent, and a removed output
 can always be settled to a receipt that admission accepts.
 
 Supervised flows need root and systemd; their crash points are covered by the
@@ -13,6 +13,7 @@ root-only interruption tests.
 """
 import json
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -31,16 +32,71 @@ FAILING_RUNNER = "from pathlib import Path; Path('tmp').mkdir(); raise SystemExi
 DURABLE_STEPS = ("fsync", "link", "rename", "replace", "unlink", "rmdir")
 
 
+def descriptor_identity(fd):
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
+
+
+def staged_intent_bytes(fd):
+    """Read a bounded snapshot of an anonymous write-only staging inode."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > operation.MAX_REPORT:
+        return None
+    reader = os.open(f'/proc/self/fd/{fd}', os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        result = os.pread(reader, operation.MAX_REPORT + 1, 0)
+        if len(result) != info.st_size:
+            return None
+        return result
+    finally:
+        os.close(reader)
+
+
+def intent_synced_before_unlink(events):
+    for index, event in enumerate(events):
+        if event[0] == 'output-unlink':
+            return False
+        if event[0] != 'intent-link':
+            continue
+        _, staged, parent, published = event
+        if not published or ('staged-fsync', staged, published) not in events[:index]:
+            return False
+        later = events[index + 1:]
+        if ('output-unlink',) not in later:
+            return False
+        return ('fsync', parent) in later[:later.index(('output-unlink',))]
+    return False
+
+
 def crash_child(record, crash_at, count_file):
     """Run execute, dying right after durable step crash_at (0: never)."""
     args = json.loads(Path(record).read_text())
     steps = [0]
+    events = []
+    trace_intent = crash_at == 0 and args.get('discard_failed_equivalent')
+    output = Path(args["root"]) / args["operation"] / "data/firecontroller.sqlite"
 
     def wrap(name):
         original = getattr(os, name)
 
         def step(*a, **kw):
             result = original(*a, **kw)
+            # Only record ordering on the uninterrupted failure run, after
+            # the observed call completed. Inode identity avoids FD reuse.
+            if trace_intent:
+                if name == 'fsync':
+                    info = os.fstat(a[0])
+                    identity = info.st_dev, info.st_ino
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+                        events.append(('staged-fsync', identity, staged_intent_bytes(a[0])))
+                    else:
+                        events.append(('fsync', identity))
+                elif name == 'link' and a[1] == 'failed-disposal-intent.json':
+                    fd = int(a[0].removeprefix('/proc/self/fd/'))
+                    events.append(('intent-link', descriptor_identity(fd),
+                                   descriptor_identity(kw['dst_dir_fd']), staged_intent_bytes(fd)))
+                elif name == 'unlink' and Path(a[0]) == output:
+                    events.append(('output-unlink',))
             steps[0] += 1
             if steps[0] == crash_at:
                 os._exit(CRASHED)
@@ -55,7 +111,32 @@ def crash_child(record, crash_at, count_file):
     except Refuse as refusal:
         outcome = str(refusal)  # A refused rehearsal still leaves a survivor to check.
     finally:
+        if trace_intent:
+            if not intent_synced_before_unlink(events):
+                raise AssertionError("intent file sync, link and parent directory sync must precede output unlink")
         Path(count_file).write_text(json.dumps([steps[0], outcome]))
+
+
+class IntentOrderingTests(unittest.TestCase):
+    def test_only_synced_exact_intent_and_parent_before_unlink_qualify(self):
+        staged, parent, unrelated = (1, 1), (1, 2), (1, 3)
+        published = b'{"fixture": true}'
+        file_sync = ('staged-fsync', staged, published)
+        link = ('intent-link', staged, parent, published)
+        parent_sync = ('fsync', parent)
+        unlink = ('output-unlink',)
+        self.assertTrue(intent_synced_before_unlink([file_sync, link, parent_sync, unlink]))
+        for trace in (
+            [('staged-fsync', staged, b''), link, parent_sync, unlink],
+            [('staged-fsync', staged, b'{"fixture": false}'), link, parent_sync, unlink],
+            [link, file_sync, parent_sync, unlink],
+            [file_sync, parent_sync, link, unlink],
+            [file_sync, link, ('fsync', unrelated), unlink, parent_sync],
+            [file_sync, link, parent_sync],
+            [unlink, file_sync, link, parent_sync, unlink],
+        ):
+            with self.subTest(trace=trace):
+                self.assertFalse(intent_synced_before_unlink(trace))
 
 
 class CrashInjectionTests(BoundedFixture, unittest.TestCase):
@@ -128,9 +209,9 @@ class CrashInjectionTests(BoundedFixture, unittest.TestCase):
             else:
                 self.seen.add('output kept')
             return
-        # The output is gone: only a durable intent may have authorized that,
-        # and the documented settle command must reach an admissible receipt.
-        self.assertTrue(intent.exists(), 'output removed without a durable intent')
+        # This process survivor proves visibility, not persistence. The
+        # uninterrupted child checks syscall ordering separately.
+        self.assertTrue(intent.exists(), 'output removed without a published intent')
         failed.read_record(intent)
         if self.admitted():
             self.seen.add('removed and admitted')
@@ -141,8 +222,24 @@ class CrashInjectionTests(BoundedFixture, unittest.TestCase):
         bounded.admit(self.root)
 
     def check_passed(self):
-        if self.admitted():
-            self.assertTrue((self.root / 'first/terminal.json').exists())
+        work = self.root / 'first'
+        report = work / 'rehearsal.json'
+        terminal = work / 'terminal.json'
+        self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
+        admitted = self.admitted()
+        if admitted:
+            self.assertTrue(terminal.is_file())
+        if not report.exists() and not terminal.exists():
+            return
+        # This runner migrates its private copy, so byte-equivalent disposal
+        # stays unavailable even when the terminal receipt is already visible.
+        output = work / 'data/firecontroller.sqlite'
+        self.assertTrue(output.is_file())
+        self.assertNotEqual(output.read_bytes(), self.original)
+        self.assertFalse(admitted)
+        if terminal.exists():
+            receipt = json.loads(terminal.read_text())
+            self.assertEqual(receipt['output_sha256'], self.hash(output))
 
     def test_passed_rehearsal_survives_every_crash_point(self):
         self.each_crash_point(self.check_passed, self.code)

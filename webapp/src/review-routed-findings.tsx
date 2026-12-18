@@ -421,7 +421,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
         <>
           <ReadFailure
             error={query.error}
-            retry={refresh}
+            retry={() => void query.refetch()}
             busy={query.isFetching}
           />
           {paging.number > 1 && !isTerminalReadFailure(query.error) && (

@@ -16,7 +16,7 @@ import fcntl
 import signal
 
 import prepared_release
-from prepared_image_content import MAX_CONTENT, verify_content
+from prepared_image_content import DIGEST, MAX_CONTENT, verify_content
 
 
 
@@ -111,6 +111,12 @@ def run(namespace, mode, manifest_bytes):
          'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
          'canonical-proof.json','release/bin/fcd'} <= set(hashes):
         raise ValueError('execution manifest is incomplete')
+    prior_image = namespace.get('IMAGE')
+    if not isinstance(prior_image, str):
+        raise ValueError('coordinator requires a digest-pinned prior IMAGE binding')
+    reference, separator, digest = prior_image.rpartition('@')
+    if not reference or not separator or not DIGEST.fullmatch(digest):
+        raise ValueError('coordinator requires a digest-pinned prior IMAGE binding')
     identity={'source':source,'inputs_sha256':hashlib.sha256(manifest_bytes).hexdigest()}
     artifact_held=[None]
 
@@ -163,7 +169,7 @@ def run(namespace, mode, manifest_bytes):
             get_blob(value, size, expected_digest=value)
 
         binary=hashes['release/bin/fcd']
-        return verify_content(report,source,binary,namespace['IMAGE'],digest.hexdigest(),get_blob,
+        return verify_content(report,source,binary,prior_image,digest.hexdigest(),get_blob,
                               read_bounded=get_blob,verify_retained=verify_retained)
 
     def build(fd):

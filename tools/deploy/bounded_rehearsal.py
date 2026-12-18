@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bound schema-rehearsal disk output; never silently discard migrated state."""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 import argparse
 import fcntl
 import json
@@ -152,11 +152,16 @@ def open_source_lease(path, uid):
     if not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_mode & 0o077:
         raise Refuse('unexpected source lease ownership or mode')
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
-    opened = os.fstat(fd)
-    if (before.st_dev, before.st_ino, before.st_uid, before.st_mode) != (opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode):
-        os.close(fd)
-        raise Refuse('source lease changed during open')
-    return os.fdopen(fd, 'r+')
+    try:
+        opened = os.fstat(fd)
+        if (before.st_dev, before.st_ino, before.st_uid, before.st_mode) != (opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode):
+            raise Refuse('source lease changed during open')
+        return os.fdopen(fd, 'r+')
+    except BaseException:
+        # No ExitStack owns this descriptor until fdopen returns successfully.
+        with suppress(OSError):
+            os.close(fd)
+        raise
 
 
 def success_records(work):

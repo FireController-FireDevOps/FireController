@@ -9,6 +9,9 @@ import hashlib
 import io
 import tarfile
 import unittest
+from unittest.mock import patch
+
+import image_layers
 
 from image_layers import PREFIX, replacement_base
 from prepared_image_content import verify_binary_layer
@@ -28,11 +31,9 @@ def overlay(edit=None, *, extra_before=False, extra_after=False, tar_format=tarf
         if extra_after:
             other = tarfile.TarInfo('other'); other.size = 1; other.mode = 0o555
             archive.addfile(other, io.BytesIO(b'x'))
-    plain = out.getvalue()
-    if end_blocks != 2:
-        data_end = len(plain.rstrip(b'\0'))
-        padded = (data_end + tarfile.BLOCKSIZE - 1) // tarfile.BLOCKSIZE * tarfile.BLOCKSIZE
-        plain = plain[:padded + end_blocks * tarfile.BLOCKSIZE]
+        data_end = out.tell()
+    plain = out.getvalue()[:data_end + end_blocks * tarfile.BLOCKSIZE]
+    assert len(plain) == data_end + end_blocks * tarfile.BLOCKSIZE
     packed = gzip.compress(plain, mtime=0)
     layer = {'mediaType': 'application/vnd.oci.image.layer.v1.tar+gzip',
              'digest': 'sha256:' + hashlib.sha256(packed).hexdigest(), 'size': len(packed)}
@@ -63,13 +64,16 @@ CASES = {
 ACCEPTED = {'qualified', 'extra zero block'}
 
 
-def producer_accepts(layer, diff, packed):
+def producer_removals(layer, diff, packed):
     base = {'mediaType': layer['mediaType'], 'digest': 'sha256:' + '0' * 64, 'size': 1}
     manifest = {'layers': [base, layer]}
     config = {'rootfs': {'diff_ids': ['sha256:' + '1' * 64, diff]},
               'history': [{'created_by': 'base'}, {'created_by': PREFIX + '2' * 40}]}
+    return replacement_base(manifest, config, {layer['digest']: packed}.__getitem__)[2]
+
+def producer_accepts(layer, diff, packed):
     try:
-        return replacement_base(manifest, config, {layer['digest']: packed}.__getitem__)[2] == 1
+        return producer_removals(layer, diff, packed) == 1
     except ValueError:
         return False
 
@@ -83,6 +87,16 @@ def verifier_accepts(layer, diff, packed):
 
 
 class OverlayRuleParityTests(unittest.TestCase):
+    def test_producer_reports_decoder_failure_as_value_error(self):
+        layer, diff, packed = overlay()
+        for failure in (gzip.BadGzipFile("inert"), EOFError("inert"), OSError("inert")):
+            with self.subTest(error=type(failure).__name__):
+                with patch.object(image_layers.gzip, "GzipFile", side_effect=failure) as decoder:
+                    with self.assertRaisesRegex(ValueError, "cannot decode daemon overlay") as caught:
+                        producer_removals(layer, diff, packed)
+                    self.assertIs(caught.exception.__cause__, failure)
+                    decoder.assert_called_once()
+
     def test_producer_and_verifier_agree_on_every_overlay(self):
         for case, options in CASES.items():
             with self.subTest(case=case):

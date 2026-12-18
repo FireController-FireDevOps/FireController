@@ -940,7 +940,8 @@ class ThreadReferenceTests(unittest.TestCase):
 
             def read_link(path):
                 if path == task / "cwd":
-                    return str(holding)
+                    # The pathname alone is unrelated: retention requires the collected cwd identity.
+                    return "/inert/thread-cwd-alias"
                 if path == proc / "cwd":
                     return "/unrelated"
                 raise FileNotFoundError(path)
