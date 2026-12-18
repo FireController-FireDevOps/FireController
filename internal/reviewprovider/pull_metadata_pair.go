@@ -145,7 +145,7 @@ func unavailableMergeAction(p metadataPairPull, viewerPermission string) string 
 		if p.CanDisable != nil && !*p.CanDisable {
 			return "disable"
 		}
-	case p.MergeState == "CLEAN" && !p.Draft:
+	case (p.MergeState == "CLEAN" || p.MergeState == "UNSTABLE" || p.MergeState == "HAS_HOOKS") && !p.Draft:
 		switch viewerPermission {
 		case "READ", "TRIAGE", "TRIAGE_PLUS", "MODERATE":
 			return "merge"

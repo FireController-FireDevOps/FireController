@@ -229,6 +229,10 @@ describe('per-card Scheduling block', () => {
     expect(render(true, { ...pull, merge_status: { state: 'ready', reason: 'github_clean' } })).toContain(
       '>Merge</button>',
     );
+    // GitHub refuses to arm auto-merge when only optional checks fail.
+    expect(render(true, { ...pull, merge_status: { state: 'pending', reason: 'github_unstable' } })).toContain(
+      '>Merge</button>',
+    );
     expect(
       render(true, {
         ...pull,

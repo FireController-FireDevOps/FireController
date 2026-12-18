@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"unicode"
 )
 
 const pullMergeTargetQuery = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed pullRequest(number:$number){id ` + metadataPairFields + `}}}`
@@ -133,16 +134,45 @@ func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables m
 				return providerError("provider_unauthorized", "GitHub rejected authorization.", http.StatusForbidden, 0, false)
 			}
 			message := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e.Message)), ".")
+			// GitHub sometimes doubles the subject: "Pull request Pull request is in …".
+			message = strings.Replace(message, "pull request pull request ", "pull request ", 1)
+			// GitHub arms auto-merge only while a requirement is outstanding.
+			// UNSTABLE (a non-required check failing or pending) and HAS_HOOKS
+			// already meet every requirement, so GitHub refuses like CLEAN.
 			if mutation && e.Type == "UNPROCESSABLE" && (message == "pull request is in clean status" ||
-				message == "pull request pull request is in clean status" || message == "pull request is already mergeable") {
+				message == "pull request is in unstable status" || message == "pull request is in has_hooks status" ||
+				message == "pull request is already mergeable") {
 				return providerError("github_merge_clean", "GitHub reports that this pull request is ready to merge.", http.StatusConflict, 0, false)
 			}
 		}
-		return providerError("github_merge_refused", "GitHub refused the merge action. Check the pull request on GitHub.", http.StatusConflict, 0, false)
+		return providerError("github_merge_refused", "GitHub refused the merge action: "+githubRefusalText(response.Errors), http.StatusConflict, 0, false)
 	}
 	data, err := json.Marshal(response.Data)
 	if err != nil || response.Data == nil || decodeProviderJSON(data, result) != nil {
 		return invalidResponse(mutation, http.StatusOK)
 	}
 	return nil
+}
+
+// githubRefusalText carries GitHub's own wording to the person, bounded and
+// reduced to printable text.
+func githubRefusalText(errs []struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}) string {
+	parts := make([]string, 0, len(errs))
+	for _, e := range errs {
+		text := strings.Join(strings.FieldsFunc(e.Message, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }), " ")
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	text := strings.Join(parts, "; ")
+	if text == "" {
+		return "no reason given."
+	}
+	if runes := []rune(text); len(runes) > 300 {
+		text = string(runes[:300]) + "…"
+	}
+	return text
 }

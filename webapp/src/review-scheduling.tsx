@@ -894,7 +894,13 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
     refresh,
   );
   const armed = Boolean(pull.merge_status?.auto_merge);
-  const intent = armed ? 'disable' : pull.merge_status?.state === 'ready' ? 'merge' : 'enable';
+  // GitHub treats Optional checks (UNSTABLE) and Hooks as mergeable now and
+  // refuses to arm auto-merge there, so those states offer Merge.
+  const mergeableNow =
+    pull.merge_status?.state === 'ready' ||
+    pull.merge_status?.reason === 'github_unstable' ||
+    pull.merge_status?.reason === 'github_has_hooks';
+  const intent = armed ? 'disable' : mergeableNow ? 'merge' : 'enable';
   const unavailableReason =
     !action.retained && pull.merge_status?.unavailable_action === intent
       ? {

@@ -28,7 +28,8 @@ func (f *pullMergeFixture) ChangePullMerge(_ context.Context, _ reviewprovider.P
 	if f.refusal != nil {
 		err := f.refusal
 		f.refusal = nil
-		f.target.Pull.MergeStateStatus = "CLEAN"
+		// Only non-required checks fail: GitHub calls this mergeable now.
+		f.target.Pull.MergeStateStatus = "UNSTABLE"
 		return reviewprovider.Pull{}, err
 	}
 	pull := &f.target.Pull
@@ -138,10 +139,12 @@ func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
 	if !strings.Contains(refused.Body.String(), `"unavailable_action":"enable"`) {
 		t.Fatal("confirmed refusal unavailable to the browser", refused.Body.String())
 	}
+	provider.refusal = &reviewprovider.Error{Code: "github_merge_refused", Message: "GitHub refused the merge action: Auto merge is not allowed for this repository"}
+	action("enable", "refused", "Auto merge is not allowed for this repository", 409)
 	provider.target.Pull.MergeStateStatus = "BLOCKED"
 	provider.refusal = &reviewprovider.Error{Code: "github_merge_clean"}
 	action("enable", "clean-race", "merged", 200)
-	if !slices.Equal(provider.actions, []string{"enable", "disable", "enable", "enable", "merge"}) {
+	if !slices.Equal(provider.actions, []string{"enable", "disable", "enable", "enable", "enable", "merge"}) {
 		t.Fatalf("unexpected provider writes: %v", provider.actions)
 	}
 	result := f.request(http.MethodGet, path+"?include_merge_status=true", f.reader, "", "")

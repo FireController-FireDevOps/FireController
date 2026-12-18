@@ -20,7 +20,8 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 		{name: "rebase only", action: "merge", mutation: "mergePullRequest", method: "REBASE", rebase: true},
 		{name: "disarm", action: "disable", mutation: "disablePullRequestAutoMerge"},
 		{name: "already clean", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request Pull request is in clean status", code: "github_merge_clean"},
-		{name: "different refusal", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "PR is in unstable status", code: "github_merge_refused"},
+		{name: "optional checks failing", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request Pull request is in unstable status", code: "github_merge_clean"},
+		{name: "different refusal", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Auto merge is not allowed for this repository", code: "github_merge_refused"},
 		{name: "partial result cannot trigger fallback", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request is in clean status", code: "provider_invalid_response", partial: true},
 		{name: "no allowed method", action: "merge", code: "github_merge_no_method"},
 	} {
@@ -77,6 +78,9 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 			var providerErr *Error
 			if tc.code == "" && err != nil || tc.code != "" && (!errors.As(err, &providerErr) || providerErr.Code != tc.code || providerErr.OutcomeUnknown != tc.partial) {
 				t.Fatalf("action error=%+v, want code %q", err, tc.code)
+			}
+			if tc.code == "github_merge_refused" && !strings.HasSuffix(providerErr.Message, ": "+tc.refusal) {
+				t.Fatalf("refusal lost GitHub's reason: %q", providerErr.Message)
 			}
 			wantWrites := int64(1)
 			if tc.mutation == "" {

@@ -282,8 +282,15 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 	}
 }
 
+// pullMergeClean reports GitHub's own "mergeable now" states. UNSTABLE means
+// only non-required checks are failing or pending and HAS_HOOKS only adds
+// pre-receive hooks; GitHub refuses to arm auto-merge in both, as for CLEAN.
 func pullMergeClean(pull reviewprovider.Pull) bool {
-	return pull.MergeStateStatus == "CLEAN" && pull.Mergeability == "mergeable" && (pull.IsDraft == nil || !*pull.IsDraft)
+	switch pull.MergeStateStatus {
+	case "CLEAN", "UNSTABLE", "HAS_HOOKS":
+		return pull.Mergeability == "mergeable" && (pull.IsDraft == nil || !*pull.IsDraft)
+	}
+	return false
 }
 
 func pullMatchesMergeRequest(pull reviewprovider.Pull, input pullMergeRequest) bool {
@@ -312,6 +319,9 @@ func pullMergeProviderError(err error, mutation bool) error {
 	case failure.Code == "provider_unauthorized":
 		return core.Fail("github_merge_permission", "The configured GitHub credential does not have permission for this action.", http.StatusForbidden)
 	case failure.Code == "github_merge_no_method":
+		return core.Fail(failure.Code, failure.Message, http.StatusConflict)
+	case failure.Code == "github_merge_refused":
+		// Carries GitHub's own reason so the person can act on it.
 		return core.Fail(failure.Code, failure.Message, http.StatusConflict)
 	default:
 		return core.Fail("github_merge_refused", "GitHub did not accept this action. Check the PR and repository merge settings on GitHub.", http.StatusConflict)
