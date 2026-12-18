@@ -341,14 +341,20 @@ func bodyOnlyReview(body string) bool {
 	if !ok {
 		return false
 	}
-	outside := 0
+	outside, additional := 0, 0
 	for _, line := range strings.Split(body, "\n") {
-		if fallbackOutsideTheDiff.MatchString(strings.TrimSuffix(line, "\r")) {
+		line = strings.TrimSuffix(line, "\r")
+		if fallbackOutsideTheDiff.MatchString(line) {
 			outside++
 		}
+		if fallbackCompactAdditional.MatchString(line) {
+			additional++
+		}
 	}
-	if outside > 1 || outside == 0 && strings.Contains(body, "cr-comment") {
+	// Body items carry cr-comment markers only inside a declared Outside the
+	// diff or compact Additional comments group.
+	if outside > 1 || additional > 1 || outside == 0 && additional == 0 && strings.Contains(body, "cr-comment") {
 		return false
 	}
-	return len(rows) > 0 || outside == 1
+	return len(rows) > 0 || outside == 1 || additional == 1
 }

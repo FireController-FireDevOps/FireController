@@ -43,6 +43,11 @@ var fallbackActionableInline = regexp.MustCompile(`^<li><!-- actionable-inline:[
 // fallbackOutsideTheDiff heads the actionable layout's outside-diff section
 // (FireController #162, 12 Dec 2026). Each item is one "<details open>" block
 // whose location line sits above its agent prompt.
+// fallbackCompactAdditional is the compact "Additional comments · N" group
+// CodeRabbit lists under "#### Inline Comments" (FireMUD #3580). Its items are
+// full review-body findings with a cr-comment marker and no attached comment.
+var fallbackCompactAdditional = regexp.MustCompile(`^<summary>&nbsp;&nbsp;<sub><picture>[^\n]*<img [^<>]*alt="Additional comments"[^<>]*></picture></sub> · ([1-9][0-9]{0,2})</summary>$`)
+var fallbackItemSeverity = regexp.MustCompile(` · <strong>(Critical|Major|Minor|Trivial)</strong> · `)
 var fallbackOutsideTheDiff = regexp.MustCompile(`^### Outside the diff \(([1-9][0-9]{0,2})\)$`)
 var fallbackCounts = map[string]*regexp.Regexp{"outside_diff": findingOutsideHeader, "minor": findingMinorHeader, "additional": findingAdditionalHeader, "duplicate": findingDuplicateHeader}
 
@@ -122,6 +127,10 @@ func (f *summaryFallback) heading(i int) {
 		n, _ := strconv.Atoi(m[1])
 		f.declared["outside_diff"] += n
 	}
+	if m := fallbackCompactAdditional.FindStringSubmatch(text); m != nil && f.actionableLayout && f.lines[i].quote == 0 {
+		n, _ := strconv.Atoi(m[1])
+		f.declared["additional"] += n
+	}
 	for category, header := range fallbackCounts {
 		if m := header.FindStringSubmatch(text); m != nil {
 			n, _ := strconv.Atoi(m[1])
@@ -141,7 +150,7 @@ func (f *summaryFallback) heading(i int) {
 		kind = "duplicate"
 	case strings.Contains(label, "minor comments"):
 		kind = "minor"
-	case strings.Contains(label, "additional comments"):
+	case strings.Contains(label, "additional comments") || strings.Contains(text, `alt="Additional comments"`):
 		kind = "additional"
 	}
 	if kind != "" {
@@ -248,6 +257,12 @@ func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
 		finding.Kind = "outside_diff"
 		f.actionableItem = false
 		f.actionableSeen++
+	}
+	if finding.Severity == "" {
+		// A compact item names its severity in its location line.
+		if m := fallbackItemSeverity.FindStringSubmatch(text); m != nil {
+			finding.Severity = findingSeverity(m[1])
+		}
 	}
 	loc := fallbackHTMLLocation.FindStringSubmatch(text)
 	if loc == nil {

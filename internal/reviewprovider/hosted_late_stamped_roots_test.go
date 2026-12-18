@@ -37,3 +37,32 @@ func TestHostedRootsStampedAfterSubmissionBelongToTheirReview(t *testing.T) {
 		}
 	}
 }
+
+// CodeRabbit can list a body-only "Additional comments · N" group under
+// "#### Inline Comments" beside grouped architecture rows, with no inline
+// comment attached (FireMUD #3580). All four findings import, the additional
+// item with the severity its location line names.
+func TestHostedCompactAdditionalGroupImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/coderabbit-hosted-compact-additional.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c realHostedCapture
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ExtractHostedFindings(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+	if err != nil || !got.Complete || got.Publication.State != "attributed" || len(got.Findings) != 4 {
+		t.Fatalf("complete=%v reason=%s/%s findings=%d err=%v", got.Complete, got.Reason, got.Publication.Reason, len(got.Findings), err)
+	}
+	kinds := map[string]int{}
+	for _, f := range got.Findings {
+		kinds[f.Kind]++
+		if f.Kind == "additional" && (f.Severity == "" || f.Severity == "unknown" || f.Path == "") {
+			t.Fatalf("additional item lost its severity or location: %+v", f)
+		}
+	}
+	if kinds["architecture"] != 3 || kinds["additional"] != 1 {
+		t.Fatalf("kinds %v", kinds)
+	}
+}
