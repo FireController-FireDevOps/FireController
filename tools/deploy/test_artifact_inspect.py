@@ -275,7 +275,7 @@ class InspectorTests(unittest.TestCase):
                 # The interpreter may cache stdlib imports before the script
                 # can set its guard; it must not cache the local helper.
                 self.assertEqual(list(cache.rglob("artifact_retention*.pyc")), [])
-                self.assertEqual(sorted(p.name for p in tools.iterdir()), ["artifact_retention.py", "artifact_inspect.py"])
+                self.assertEqual(sorted(p.name for p in tools.iterdir()), ["artifact_inspect.py", "artifact_retention.py"])
 
     def test_ambiguous_duplicate_apply_flag_fails_closed(self):
         self.write(apply=False)
