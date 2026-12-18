@@ -244,6 +244,7 @@ export type SettingDescriptor = {
   default: string;
   values: string[];
   scopes: SettingScope[];
+  write_authority?: Partial<Record<SettingScope, string>>;
 };
 type SettingScopeValue = { value?: string; revision: number };
 export type SettingDetail = {
@@ -1712,7 +1713,7 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<SettingReceipt> {
     if (
-      !id(worker) ||
+      (worker !== '' && !id(worker)) ||
       !validSettingDescriptor(descriptor) ||
       !descriptor.scopes.includes('project') ||
       (value !== null && !validSettingValue(descriptor, value)) ||

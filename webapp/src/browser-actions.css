@@ -109,6 +109,10 @@
   align-items: end;
   margin-top: 0;
 }
+.operator-setting-scopes,
+.operator-setting-history li {
+  white-space: pre-wrap;
+}
 .operator-setting-history {
   max-width: 38rem;
   overflow-wrap: anywhere;

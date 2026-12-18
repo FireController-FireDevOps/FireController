@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError, validSettingValue } from './api';
-import type { SettingDescriptor, SettingDetail, SettingScope } from './api';
+import type { BrowserCapabilities, SettingDescriptor, SettingDetail, SettingScope } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
@@ -102,7 +102,7 @@ export function DispatchHoldNotice() {
 }
 
 export function ReviewOperatorSettings() {
-  const { session, key, home } = useWorkspace();
+  const { session, key } = useWorkspace();
   const catalog = useQuery({
     queryKey: [...key, 'operator-settings', 'catalog'],
     queryFn: ({ signal }) => session.api.settings(signalFor(session, signal)),
@@ -111,11 +111,6 @@ export function ReviewOperatorSettings() {
   return (
     <section className="panel operator-settings" aria-label="Operator settings">
       <h3>Operator settings</h3>
-      {session.api.browserCapabilities.can_edit_presentation && (!session.worker || session.worker.retired) && (
-        <p className="field-note">
-          Choose an active worker in <Link to={`${home}/inbox`}>Inbox</Link> to edit these settings.
-        </p>
-      )}
       <ReadState error={catalog.error} loading={catalog.isPending} empty={catalog.data?.length === 0}>
         {groups.map(([, group]) => {
           const rows = catalog.data?.filter((descriptor) => groupOf(descriptor.key) === group) ?? [];
@@ -163,17 +158,30 @@ function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   );
 }
 
+// editRefusal says why this sign-in cannot change the project value, using the
+// write authority the descriptor names; undefined means it can.
+export function editRefusal(descriptor: SettingDescriptor, capabilities: BrowserCapabilities): string | undefined {
+  if (!descriptor.scopes.includes('project'))
+    return `Instance-wide: an instance administrator changes it with fc settings set ${descriptor.key}.`;
+  if (!capabilities.allow_writes) return "You can't change this: your sign-in can only read this project.";
+  if (
+    (descriptor.write_authority?.project ?? 'project_admin') !== 'project_write' &&
+    !capabilities.can_edit_presentation
+  )
+    return "You can't change this: it needs a project manager, and your sign-in can write but not manage this project.";
+  return undefined;
+}
+
 type SettingInput = { worker: string; value: string | null; revision: number };
 
 function SettingControls({ detail, title, reload }: { detail: SettingDetail; title: string; reload(): Promise<void> }) {
   const { session, key } = useWorkspace();
   const cache = useQueryClient();
-  const worker = session.worker?.id ?? '';
-  const canEdit =
-    worker &&
-    !session.worker?.retired &&
-    session.api.browserCapabilities.can_edit_presentation &&
-    detail.descriptor.scopes.includes('project');
+  // A selected active worker is sent along (some settings record it), but the
+  // server checks the authority each descriptor names, not the worker.
+  const worker = session.worker && !session.worker.retired ? session.worker.id : '';
+  const refusal = editRefusal(detail.descriptor, session.api.browserCapabilities);
+  const canEdit = refusal === undefined;
   const [draft, setDraft] = useState<{ value: string; revision: number }>();
   const [history, setHistory] = useState(false);
   const action = useBrowserAction(
@@ -205,13 +213,13 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
         {detail.scope !== 'default' && ` Default ${detail.descriptor.default}.`}
         {detail.vetoed && ' The instance setting overrides this project.'}
       </p>
-      <p className="field-note">
+      <p className="field-note operator-setting-scopes">
         {detail.descriptor.scopes.includes('instance') &&
-          `Instance ${detail.instance.value ?? 'inherited'} · revision ${detail.instance.revision}. `}
-        {detail.descriptor.scopes.includes('project')
-          ? `Project ${detail.project.value ?? 'inherited'} · revision ${detail.project.revision}.`
-          : `Instance-wide: an instance administrator changes it with fc settings set ${detail.descriptor.key}.`}
+          `Instance ${detail.instance.value ?? 'inherited'}  revision ${detail.instance.revision}. `}
+        {detail.descriptor.scopes.includes('project') &&
+          `Project ${detail.project.value ?? 'inherited'}  revision ${detail.project.revision}.`}
       </p>
+      {refusal && <p className="field-note">{refusal}</p>}
       {canEdit && (
         <div className="recipient-actions">
           <label>
@@ -333,8 +341,9 @@ function SettingHistory({ name, title, scopes }: { name: string; title: string; 
         <ul>
           {history.data?.items.map((entry) => (
             <li key={entry.revision}>
-              Revision {entry.revision} · {entry.value ?? 'Reset'} ·{' '}
-              <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time> · {entry.actor_id}
+              {`Revision ${entry.revision}  ${entry.value ?? 'Reset'}  `}
+              <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time>
+              {`  ${entry.actor_id}`}
             </li>
           ))}
         </ul>
