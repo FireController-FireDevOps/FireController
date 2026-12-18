@@ -875,8 +875,19 @@ export function ReviewQueuePage({ entry, finished }: {entry: string; finished: b
     {!finished && head !== undefined && <button type="button" disabled={seekHead || query.isFetching} onClick={jumpToHead}>Jump to active head</button>}</div></div><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{page && (page.configured ? <><ReviewProvenance value={page} /><section className="panel"><ul className="review-queue" ref={queueList}>{page.items.map(pull => {
     const group = groupsByPull.get(pull.number);
     return <li id={`review-queue-pr-${pull.number}`} tabIndex={-1} key={pull.number} className={pull.state === 'merged' || pull.state === 'closed' ? 'review-merged-row' : undefined}><div className="review-pull-heading"><span className="review-number">#{pull.number}</span><h3><Link to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>{pull.title}</Link></h3>{group && <span className="review-group-label">{group}</span>}</div><PullFacts pull={pull} /><p className="review-head">Observed head: <code>{pull.head_sha || 'Unknown'}</code></p><ReviewRunsView number={pull.number} snapshot={page.snapshot_id} head={pull.head_sha} attempts={pull.latest_attempts} expected={pull.run_count} /><Link className="detail-link" to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>Read PR #{pull.number} history →</Link></li>;
-  })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section></> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}{page && !finished && <ReviewRoutedFindings />}</ReadState></>;
+  })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section></> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}</ReadState>{!finished && !terminal(query.error) && <ReviewRoutedFindings />}</>;
 }
+export function archiveReadErrors(error: unknown, hasPage: boolean) {
+  return hasPage && !terminal(error)
+    ? { blocking: undefined, refresh: error }
+    : { blocking: error, refresh: undefined };
+}
+
+function ArchiveRefreshNotice({ error, retry, busy }: { error: unknown; retry(): void; busy: boolean }) {
+  if (!error) return null;
+  return <div className="notice"><p role="status">Refresh failed. Showing already loaded history.</p><button type="button" disabled={busy} onClick={retry}>Retry refresh</button></div>;
+}
+
 const roundArchiveIdentity = (value: ReviewRunSummary) => value.id;
 function ReviewAttempts({ number, snapshot, head, total }: { number:number; snapshot:string; head:string; total:number }) {
   const { session, key } = useWorkspace();
@@ -884,13 +895,18 @@ function ReviewAttempts({ number, snapshot, head, total }: { number:number; snap
   const [selectedAttempt, setSelectedAttempt] = useState('');
   const read = useCallback((cursor: string, signal: AbortSignal) => session.api.reviewAttempts(number, { snapshot, limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), [session, number, snapshot]);
   const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'attempts'], queryFn: ({ signal }) => read('', signal), enabled: expanded, staleTime: Infinity });
-  const archive = useReviewArchive(read, attemptArchiveIdentity, expanded ? query.data : undefined);
+  const archive = useReviewArchive(read, attemptArchiveIdentity, query.data);
+  const errors = archiveReadErrors(query.error, !!query.data);
   return <section className="panel review-attempts"><details onToggle={event => {
     const open = event.currentTarget.open;
     setExpanded(open);
-    if (!open) setSelectedAttempt('');
+    if (!open) {
+      archive.cancel();
+      setSelectedAttempt('');
+    }
   }}><summary>Attempts ({total})</summary>{expanded && <>
-    <ReadState error={query.error} loading={query.isPending} empty={!archive.items.length}>
+    <ArchiveRefreshNotice error={errors.refresh} retry={() => { void query.refetch(); }} busy={query.isFetching} />
+    <ReadState error={errors.blocking} loading={query.isPending} empty={!archive.items.length}>
       <ul>{archive.items.map(attempt => <li key={attemptArchiveIdentity(attempt)}>
         <div><span className="review-channel">{attempt.channel}</span><ReviewAttemptState attempt={attempt} head={head} /></div>
         <div><small>Started</small>{attempt.started_at ? time(attempt.started_at) : 'Unknown'}</div>
@@ -966,7 +982,8 @@ export function HostedAttemptDetails({ number, attempts }: {number:number; attem
 export function ReviewPullView() {
   const { number: rawNumber = '' } = useParams();
   const number = /^[1-9][0-9]*$/u.test(rawNumber) ? Number(rawNumber) : NaN;
-  const validNumber = Number.isSafeInteger(number) && number > 0;
+  // Match the API's positive int32 PR-number range.
+  const validNumber = Number.isSafeInteger(number) && number > 0 && number <= 2147483647;
   const snapshot = useReviewSnapshot();
   const { session, key, home } = useWorkspace();
   const query = useQuery({ queryKey: [...key, 'reviews', snapshot ?? 'current', 'pull', number], queryFn: ({ signal }) => session.api.reviewPull(number, snapshot, signalFor(session, signal)), enabled: validNumber, staleTime: Infinity });
@@ -1004,11 +1021,12 @@ function ReviewRunsView({ number, snapshot, head, attempts, expected, detail = f
   const read = useCallback((cursor: string, signal: AbortSignal) => session.api.reviewRuns(number, { snapshot, limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), [session, number, snapshot]);
   const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'runs', 100, 'source-newest-first'], queryFn: ({ signal }) => read('', signal), enabled: expected > 0, staleTime: Infinity });
   const archive = useReviewArchive(read, roundArchiveIdentity, detail ? query.data : undefined);
+  const errors = archiveReadErrors(query.error, !!query.data);
   // Retain producer order with the newest pill on the right, even after appending older evidence.
   const runs = [...(detail ? archive.items : query.data?.items ?? [])].reverse();
-  const lane = (channel: string, title: string) => <ReviewLane key={channel} channel={channel} title={title} runs={runs} attempts={attempts} snapshot={snapshot} head={head} loading={expected > 0 && query.isPending} failed={!!query.error} partial={Boolean(query.data && (runs.length !== expected || (detail ? archive.hasMore : query.data.has_more)))} />;
+  const lane = (channel: string, title: string) => <ReviewLane key={channel} channel={channel} title={title} runs={runs} attempts={attempts} snapshot={snapshot} head={head} loading={expected > 0 && query.isPending} failed={!!errors.blocking} partial={Boolean(query.data && (runs.length !== expected || (detail ? archive.hasMore : query.data.has_more)))} />;
   const otherChannels = [['manual', 'Manual reviews'], ['subagent', 'Subagent reviews']].filter(([channel]) => runs.some(run => run.channel === channel) || attempts.some(attempt => attempt.channel === channel));
-  return <section className={detail ? 'panel review-history' : 'review-history'} data-review-rounds-pending={!detail && expected > 0 && query.isPending ? 'true' : undefined} aria-label={`PR #${number} review rounds`}>{detail && <div className="section-heading"><h3>Review rounds</h3><span className="small-label">Retained rounds · oldest to newest per channel on this page</span></div>}{query.error && <ReadState error={query.error} loading={false} empty={false}>{null}</ReadState>}<div className="review-lanes">{lane('hosted', 'Hosted CodeRabbit')}{lane('cli', 'CLI CodeRabbit')}</div>{otherChannels.length > 0 && <section className="review-other-history"><h4>Other retained reviews</h4><div className="review-lanes">{otherChannels.map(([channel, title]) => lane(channel, title))}</div></section>}{detail && <ReviewArchiveMore {...archive} label="rounds" />}{!detail && query.data && (query.data.has_more || runs.length !== expected) && <p className="notice">This retained round list is incomplete. The visible rounds do not represent the full history.</p>}</section>;
+  return <section className={detail ? 'panel review-history' : 'review-history'} data-review-rounds-pending={!detail && expected > 0 && query.isPending ? 'true' : undefined} aria-label={`PR #${number} review rounds`}>{detail && <div className="section-heading"><h3>Review rounds</h3><span className="small-label">Retained rounds · oldest to newest per channel on this page</span></div>}{Boolean(errors.blocking) && <ReadState error={errors.blocking} loading={false} empty={false}>{null}</ReadState>}<ArchiveRefreshNotice error={errors.refresh} retry={() => { void query.refetch(); }} busy={query.isFetching} /><div className="review-lanes">{lane('hosted', 'Hosted CodeRabbit')}{lane('cli', 'CLI CodeRabbit')}</div>{otherChannels.length > 0 && <section className="review-other-history"><h4>Other retained reviews</h4><div className="review-lanes">{otherChannels.map(([channel, title]) => lane(channel, title))}</div></section>}{detail && <ReviewArchiveMore {...archive} label="rounds" />}{!detail && query.data && (query.data.has_more || runs.length !== expected) && <p className="notice">This retained round list is incomplete. The visible rounds do not represent the full history.</p>}</section>;
 }
 export function FindingView({ finding }: { finding: ReviewFinding }) {
   const { session } = useWorkspace();

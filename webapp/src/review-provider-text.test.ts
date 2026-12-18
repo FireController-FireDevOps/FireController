@@ -547,3 +547,13 @@ it('ends compact technical sections at their Markdown container boundary', () =>
   const list = '- ## Diagnostics\n  Tool output.\n- Public sibling.';
   expect(reviewProviderText(list, 'Title').rationale).toBe('- Public sibling.');
 });
+
+it('retains list continuation across blank lines in literal fenced content', () => {
+  const detail = '- - ~~~html\n    <strong>Literal markup</strong>\n\n    <small>Still literal</small>\n    ~~~\n\nPublic impact.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: 'Public impact.' });
+});
+
+it('ends a quote on a blank line without a quote marker but keeps the parent list', () => {
+  const detail = '- > ## Diagnostics\n  > Private tool output.\n\n  Public item prose.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: 'Public item prose.' });
+});
