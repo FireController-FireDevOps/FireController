@@ -48,7 +48,7 @@ for kind in wal temp; do
         if [[ "$check" == sqlite_full ]]; then size=67108864; else size=2097152; fi
         trace="$parent/$kind-$check.strace"
         env TMPDIR="$operation/tmp" SQLITE_TMPDIR="$operation/tmp" strace -f -yy \
-            -e trace=pwrite64,pwritev,write,fsync,fdatasync,fallocate -o "$trace" \
+            -e trace=pwrite64,pwritev,write,fsync,fdatasync,fallocate,close -o "$trace" \
             python3 tools/deploy/sqlite_capacity_fixture.py "$operation/data" "$kind" "$size" "$check"
         python3 tools/deploy/verify_backend_sqlite_trace.py "$trace" "$operation" "$kind" "$check"
         if [[ "$check" == sqlite_full ]]; then
