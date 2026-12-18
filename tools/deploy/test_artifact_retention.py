@@ -333,7 +333,7 @@ class RetentionTests(unittest.TestCase):
 
     def test_changed_recovery_refuses_before_delete(self):
         (self.root / "safe").write_text("different")
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "equivalent-copy hash verification failed"):
             self.run_gc(apply=True)
         self.assertTrue((self.root / "old").exists())
 
@@ -346,7 +346,7 @@ class RetentionTests(unittest.TestCase):
         link = self.root / "link"
         link.symlink_to(distinct_source)
         self.entry["path"] = link.name
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "symlink artifact path"):
             self.run_gc(apply=True)
         self.assertTrue(link.is_symlink())
         self.assertEqual(distinct_source.read_bytes(), b"reproducible")
@@ -355,12 +355,12 @@ class RetentionTests(unittest.TestCase):
     def test_traversal_refused(self):
         for value in ("../outside", "/tmp/outside"):
             self.entry["path"] = value
-            with self.assertRaises(r.Refuse):
+            with self.assertRaisesRegex(r.Refuse, "non-canonical relative artifact path"):
                 self.run_gc(apply=True)
 
     def test_recovery_cannot_be_deletion_candidate(self):
         self.entry["recovery_path"] = "old"
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "recovery copies overlap deletion candidates"):
             self.run_gc(apply=True)
 
     def test_budget_and_low_headroom_alert(self):
@@ -498,7 +498,8 @@ class RetentionTests(unittest.TestCase):
             for invalid in invalid_values:
                 with self.subTest(field=field, value=invalid), patch.object(r, "regular") as regular:
                     manifest = {"version": 1, "artifacts": [dict(self.entry, **{field: invalid})]}
-                    with self.assertRaises(r.Refuse):
+                    with self.assertRaisesRegex(r.Refuse, {"expires_at": "finite enrollment expiry",
+                                                     "sha256": "valid SHA-256 enrollment digest"}[field]):
                         r.run(self.root, manifest, "1" * 40, "2" * 40, [], now=20)
                     regular.assert_not_called()
         boundary = dict(self.entry, expires_at=r.MAX_EXPIRY_TIMESTAMP)
@@ -507,18 +508,18 @@ class RetentionTests(unittest.TestCase):
     def test_aliases_cannot_delete_only_copy(self):
         for alias in ("./old", "old/", "folder//old", "folder/../old"):
             self.entry["recovery_path"] = alias
-            with self.assertRaises(r.Refuse):
+            with self.assertRaisesRegex(r.Refuse, "non-canonical relative artifact path"):
                 self.run_gc(apply=True)
             self.assertTrue((self.root / "old").exists())
 
     def test_invalid_revision_and_nonfinite_expiry(self):
         for value in (None, "", "xyz", 123, int("1" * 40)):
             self.entry["revision"] = value
-            with self.assertRaises(r.Refuse):
+            with self.assertRaisesRegex(r.Refuse, "enrollment revision is required"):
                 self.run_gc(apply=True)
         self.entry["revision"] = "3" * 40
         self.entry["expires_at"] = float("nan")
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "finite enrollment expiry within the Unix timestamp bounds is required"):
             self.run_gc(apply=True)
 
     def test_cross_entry_recovery_alias_refused(self):
@@ -590,7 +591,7 @@ class RetentionTests(unittest.TestCase):
     def test_recovery_inode_alias_refused(self):
         (self.root / "safe").unlink()
         os.link(self.root / "old", self.root / "safe")
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "recovery copy aliases a deletion candidate"):
             self.run_gc(apply=True)
         self.assertTrue((self.root / "old").exists())
 
@@ -598,7 +599,7 @@ class RetentionTests(unittest.TestCase):
         os.link(self.root / "safe", self.root / "second")
         (self.root / "third").write_bytes(b"reproducible")
         second = dict(self.entry, path="second", recovery_path="third")
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "recovery copy aliases a deletion candidate"):
             r.run(self.root, {"version": 1, "artifacts": [self.entry, second]},
                   "1" * 40, "2" * 40, [], now=20, apply=True)
         self.assertTrue((self.root / "old").exists())
@@ -606,7 +607,7 @@ class RetentionTests(unittest.TestCase):
     def test_current_source_alias_refused(self):
         os.link(self.root / "old", self.root / "current")
         second = dict(self.entry, path="current", revision="1" * 40)
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "enrolled sources alias the same file"):
             r.run(self.root, {"version": 1, "artifacts": [self.entry, second]},
                   "1" * 40, "2" * 40, [], now=20, apply=True)
         self.assertTrue((self.root / "old").exists())
@@ -623,24 +624,24 @@ class LeaseSafetyTests(unittest.TestCase):
         with r.open_lease(self.lock) as lease:
             r.validate_lease(lease)
         self.lock.chmod(0o620)
-        with self.assertRaises(r.Refuse):r.open_lease(self.lock)
+        with self.assertRaisesRegex(r.Refuse, "unsafe existing lease"):r.open_lease(self.lock)
         self.lock.chmod(0o600)
-        with patch.object(r.os,"geteuid",return_value=os.geteuid()+1),self.assertRaises(r.Refuse):r.open_lease(self.lock)
+        with patch.object(r.os,"geteuid",return_value=os.geteuid()+1),self.assertRaisesRegex(r.Refuse, "unsafe existing lease"):r.open_lease(self.lock)
         fifo=self.root/"fifo";os.mkfifo(fifo,0o600)
-        with self.assertRaises(r.Refuse):r.open_lease(fifo)
-        with self.assertRaises(r.Refuse):r.open_lease(self.root)
+        with self.assertRaisesRegex(r.Refuse, "unsafe existing lease"):r.open_lease(fifo)
+        with self.assertRaisesRegex(r.Refuse, "unsafe existing lease"):r.open_lease(self.root)
 
     def test_symlink_leaf_and_ancestor_refused(self):
         link=self.root/"link";link.symlink_to(self.lock)
-        with self.assertRaises(r.Refuse):r.open_lease(link)
+        with self.assertRaisesRegex(r.Refuse, "lease must have a canonical absolute path"):r.open_lease(link)
         directory=self.root/"alias";directory.symlink_to(self.root,target_is_directory=True)
-        with self.assertRaises(r.Refuse):r.open_lease(directory/"lease")
+        with self.assertRaisesRegex(r.Refuse, "lease must have a canonical absolute path"):r.open_lease(directory/"lease")
 
     def test_collect_locked_revalidates_lease_before_any_manifest(self):
         from types import SimpleNamespace
         with self.lock.open("r+") as lease:
             self.lock.chmod(0o666)
-            with self.assertRaises(r.Refuse):r.collect_locked(SimpleNamespace(),lease)
+            with self.assertRaisesRegex(r.Refuse, "lease must be a private operator-owned regular file"):r.collect_locked(SimpleNamespace(),lease)
 
     def test_manifest_structure_checked_before_receipt_or_artifact_walk(self):
         from types import SimpleNamespace
@@ -666,11 +667,11 @@ class LeaseSafetyTests(unittest.TestCase):
                 regular.assert_not_called()
 
     def test_bounded_metadata_rejects_directory_and_explicit_size_limit(self):
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "unsafe or oversized metadata file"):
             r.bounded_regular_file(self.root, 1024)
         manifest = self.root / "manifest.json"
         manifest.write_bytes(b"{}")
-        with self.assertRaises(r.Refuse):
+        with self.assertRaisesRegex(r.Refuse, "unsafe or oversized metadata file"):
             r.bounded_regular_file(manifest, 1)
         content, identity = r.bounded_regular_file(manifest, 2)
         self.assertEqual(content, b"{}")
@@ -825,7 +826,7 @@ sys.stdin.buffer.read(1)
         with tempfile.TemporaryDirectory() as directory:
             proc = Path(directory) / "123"
             proc.mkdir()
-            with self.assertRaises(r.Refuse):
+            with self.assertRaisesRegex(r.Refuse, "mapping inventory unavailable for a live process"):
                 list(r.mapping_links(proc))
             proc.rmdir()
             self.assertEqual(r.mapping_links(proc), [])

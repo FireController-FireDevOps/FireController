@@ -68,11 +68,14 @@ class InspectorTests(unittest.TestCase):
                 self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, before)
 
     def test_apply_and_unproven_custody_never_reach_collection(self):
-        for fields in ({"apply": True}, {"apply": "false"}, {"valid_until": 0}, {"max_verify_bytes": 0},
-                       {"result_directory": str(self.root)}):
+        for fields, reason in (({"apply": True}, "enrollment inspection never applies changes"),
+                               ({"apply": "false"}, "invalid collection mode"),
+                               ({"valid_until": 0}, "release custody configuration expired or unbounded"),
+                               ({"max_verify_bytes": 0}, "invalid collector budget"),
+                               ({"result_directory": str(self.root)}, "invalid collector configuration")):
             with self.subTest(fields=fields):
                 self.write(**fields)
-                with patch.object(inspector, "collect_locked") as collect, self.assertRaises(Refuse):
+                with patch.object(inspector, "collect_locked") as collect, self.assertRaisesRegex(Refuse, reason):
                     inspector.inspect(self.config, self.lease)
                 collect.assert_not_called()
 
@@ -247,7 +250,7 @@ class InspectorTests(unittest.TestCase):
     def test_ambiguous_duplicate_apply_flag_fails_closed(self):
         self.write(apply=False)
         self.config.write_text('{"apply": true, ' + self.config.read_text()[1:])
-        with patch.object(inspector, "collect_locked") as collect, self.assertRaises(Refuse):
+        with patch.object(inspector, "collect_locked") as collect, self.assertRaisesRegex(Refuse, "duplicate collector configuration field"):
             inspector.inspect(self.config, self.lease)
         collect.assert_not_called()
 

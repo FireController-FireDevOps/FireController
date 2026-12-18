@@ -46,7 +46,7 @@ class UnenrolledProducerTests(unittest.TestCase):
     def test_required_handoff_rejects_missing_or_invalid_descriptor_metadata(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(operation.lease_subprocess_options(), {})
-            with self.assertRaises(Refuse):
+            with self.assertRaisesRegex(Refuse, "valid inherited artifact lease required"):
                 operation.lease_subprocess_options(required=True)
         with open_lease(self.lock) as lease:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -54,10 +54,13 @@ class UnenrolledProducerTests(unittest.TestCase):
             with patch.dict(os.environ, hints, clear=True):
                 self.assertEqual(operation.lease_subprocess_options(required=True),
                                  {"pass_fds": (lease.fileno(),)})
-            for raw in ('1', '-1', 'garbage', '9999999999'):
+            for raw, reason in (('1', 'valid inherited artifact lease required'),
+                                ('-1', 'valid inherited artifact lease required'),
+                                ('garbage', 'valid inherited artifact lease required'),
+                                ('9999999999', 'unavailable inherited artifact lease')):
                 with self.subTest(raw=raw), patch.dict(os.environ,
                         dict(hints, FC_ARTIFACT_LEASE_FD=raw), clear=True):
-                    with self.assertRaises(Refuse):
+                    with self.assertRaisesRegex(Refuse, reason):
                         operation.lease_subprocess_options(required=True)
 
     def test_required_handoff_rejects_closed_descriptor_with_same_metadata(self):
@@ -142,7 +145,7 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
         self.assertTrue((self.root/"local-fixture").is_file())
 
     def test_failed_producer_preserves_original_archive_without_receipt(self):
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "operation failed; no terminal receipt issued"):
             operation.execute(self.root, self.lock,
                 [sys.executable, '-c', "from pathlib import Path; Path('image.tar').write_bytes(b'partial'); raise SystemExit(3)"],
                 producer_only=True)

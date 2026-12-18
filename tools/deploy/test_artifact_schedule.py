@@ -85,11 +85,12 @@ raise AssertionError('FIFO was not refused')
         self.assertLess((self.results/"latest.json").stat().st_size,4096)
 
     def test_scheduled_apply_refuses_before_collection(self):
-        for apply in (True, "true"):
+        for apply, reason in ((True, "scheduled apply has no producer success attestation"),
+                              ("true", "invalid collection mode")):
             with self.subTest(apply=apply):
                 self.data["apply"] = apply
                 self.write()
-                with patch.object(schedule, "collect_locked") as collect, self.assertRaises(Refuse):
+                with patch.object(schedule, "collect_locked") as collect, self.assertRaisesRegex(Refuse, reason):
                     self.execute()
                 collect.assert_not_called()
 
@@ -112,7 +113,7 @@ raise AssertionError('FIFO was not refused')
 
     def test_duplicate_apply_setting_refuses_before_collection(self):
         self.config.write_text('{"apply": false, "apply": true, ' + self.config.read_text()[1:])
-        with patch.object(schedule, "collect_locked") as collect, self.assertRaises(Refuse):
+        with patch.object(schedule, "collect_locked") as collect, self.assertRaisesRegex(Refuse, "duplicate collector configuration field"):
             self.execute()
         collect.assert_not_called()
         self.assertEqual(list(self.results.iterdir()), [])
@@ -120,7 +121,7 @@ raise AssertionError('FIFO was not refused')
     def test_expiry_unknown_fields_and_budget_fail_closed(self):
         for change in ({"valid_until":time.time()-1},{"valid_until":float('nan')},{"valid_until":time.time()+90000},{"max_verify_bytes":2**30+1},{"max_verify_bytes":True},{"purge":True}):
             original=self.data.copy();self.data.update(change);self.write()
-            with self.subTest(change=change),patch.object(schedule,"collect_locked") as collect,self.assertRaises(Refuse):
+            with self.subTest(change=change),patch.object(schedule,"collect_locked") as collect,self.assertRaisesRegex(Refuse, {"valid_until":"release custody configuration expired or unbounded","max_verify_bytes":"invalid collector budget","purge":"invalid collector configuration"}[next(iter(change))]):
                 self.execute()
             collect.assert_not_called();self.data=original
 
@@ -131,7 +132,7 @@ raise AssertionError('FIFO was not refused')
         self.assertEqual((self.results/"latest.json").stat().st_mode & 0o777,0o600)
 
     def test_collector_failure_saves_no_sensitive_error(self):
-        with patch.object(schedule,"collect_locked",side_effect=Refuse("SECRET/private/path")),self.assertRaises(Refuse):
+        with patch.object(schedule,"collect_locked",side_effect=Refuse("SECRET/private/path")),self.assertRaisesRegex(Refuse, "SECRET/private/path"):
             self.execute()
         body=(self.results/"latest.json").read_text()
         self.assertNotIn("SECRET",body)
@@ -139,7 +140,7 @@ raise AssertionError('FIFO was not refused')
 
     def test_results_in_enrollment_never_written(self):
         self.data["root"]=str(self.base);self.write()
-        with patch.object(schedule,"collect_locked") as collect,self.assertRaises(Refuse):self.execute()
+        with patch.object(schedule,"collect_locked") as collect,self.assertRaisesRegex(Refuse, "result directory must be outside enrolled root"):self.execute()
         collect.assert_not_called()
         self.assertEqual(list(self.results.iterdir()),[])
 
@@ -172,7 +173,7 @@ raise AssertionError('FIFO was not refused')
 
     def test_unfinished_result_blocks_before_collection(self):
         (self.results/"pending.json").write_text("unfinished")
-        with patch.object(schedule,"collect_locked") as collect,self.assertRaises(Refuse):self.execute()
+        with patch.object(schedule,"collect_locked") as collect,self.assertRaisesRegex(Refuse, "unfinished collector result requires inspection"):self.execute()
         collect.assert_not_called()
 
     def test_real_copy_consumer_lease_then_exact_redundant_copy_dry_run(self):

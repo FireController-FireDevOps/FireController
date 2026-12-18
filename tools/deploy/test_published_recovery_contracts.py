@@ -129,7 +129,8 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     prepare.assert_called_once()
                     self.retire.assert_called_once_with(pending)
                 else:
-                    with self.assertRaises(bounded.Refuse):
+                    with self.assertRaisesRegex(bounded.Refuse, "report terminal receipt differs" if outcome == "different-terminal"
+                                                else "inert disposition mismatch"):
                         bounded.recover_scoped_report(**args)
                     self.retire.assert_not_called()
                     if outcome == "different-terminal":
@@ -281,7 +282,8 @@ class PublishedRecoveryContracts(unittest.TestCase):
                         self.assertEqual(operation.sync_directory.call_args_list,
                                          [call(self.work), call(self.work)])
                     else:
-                        with self.assertRaises(storage.Refuse):
+                        with self.assertRaisesRegex(storage.Refuse, "conflicting scoped failure completion" if outcome == "different-record"
+                                                else "original fixture owner unavailable"):
                             storage.publish_scoped_launch_failure(self.work, launcher, evidence, **args)
                         self.retire.assert_not_called()
                         operation.sync_directory.assert_not_called()

@@ -174,7 +174,7 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(result["state"], "terminal")
         self.assertEqual(result["manifest_sha256"], hashlib.sha256(self.manifest.read_bytes()).hexdigest())
         self.assertEqual(result["lock_identity"], [self.lock.stat().st_dev, self.lock.stat().st_ino])
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "terminal receipt already exists"):
             self.execute()
 
     def test_producer_refuses_aliased_enrollment_before_dispatch(self):
@@ -239,7 +239,8 @@ class OperationTests(unittest.TestCase):
             with self.subTest(field=field, value=value):
                 self.manifest.write_text(json.dumps({"version": 1, "workflow_receipt":
                     "terminal.json", "artifacts": [dict(row, **{field: value})]}))
-                with patch.object(operation.subprocess, "Popen") as launch, self.assertRaises(Refuse):
+                with patch.object(operation.subprocess, "Popen") as launch, self.assertRaisesRegex(Refuse, "non-canonical relative artifact path" if "\0" in value
+                                        else "receipt metadata overlaps enrollment"):
                     self.execute()
                 launch.assert_not_called()
         row.update(path="other/terminal.json/output", recovery_path="other/terminal.json.committed/output")
@@ -282,7 +283,7 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(original.read_bytes(), b"fixture")
 
     def test_failure_never_issues_receipt(self):
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "operation failed; no terminal receipt issued"):
             self.execute("raise SystemExit(1)")
         self.assertFalse((self.root / "terminal.json").exists())
 
@@ -307,7 +308,7 @@ class OperationTests(unittest.TestCase):
         self.assertFalse((self.root / "terminal.json").exists())
 
     def test_manifest_mutation_refused(self):
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "enrollment changed during operation"):
             self.execute("from pathlib import Path; Path('manifest.json').write_text('{}')")
         self.assertFalse((self.root / "terminal.json").exists())
 
@@ -321,18 +322,18 @@ class OperationTests(unittest.TestCase):
 
     def test_non_file_manifest_refused_before_launch(self):
         from unittest.mock import patch
-        with patch.object(operation.subprocess, "Popen") as launch, self.assertRaises(Refuse):
+        with patch.object(operation.subprocess, "Popen") as launch, self.assertRaisesRegex(Refuse, "unsafe or oversized metadata file"):
             self.execute(manifest=self.root)
         launch.assert_not_called()
 
     def test_non_file_manifest_at_completion_never_issues_receipt(self):
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "unsafe or oversized metadata file"):
             self.execute("from pathlib import Path; p=Path('manifest.json'); p.unlink(); p.mkdir()")
         self.assertFalse((self.root / "terminal.json").exists())
 
     def test_symlink_receipt_refused(self):
         (self.root / "terminal.json").symlink_to(self.root / "absent")
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "terminal receipt already exists"):
             self.execute()
 
     def test_missing_worker_ready_still_releases_fixture_lease(self):
