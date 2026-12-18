@@ -36,7 +36,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 	}
 	finished := make(chan struct{})
 	stop := context.AfterFunc(r.Context(), func() { defer close(finished); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
-	err = core.ReadJSONLimit(w, r, &input, 4096)
+	err = core.ReadJSONLimitWithTimeout(w, r, &input, 4096)
 	if !stop() {
 		<-finished
 	}

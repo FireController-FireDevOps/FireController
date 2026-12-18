@@ -10,7 +10,17 @@ type MarkdownContainer = { kind: 'quote' } | { kind: 'list'; width: number };
 const quoteMarker = /^ {0,3}>/u;
 const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+|$)/u;
 const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
-const codeIndent = /^(?: {4}| {0,3}\t)/u;
+const equalsSetextUnderline = /^ {0,3}=+[ \t]*$/u;
+
+function hasCodeIndent(line: string, column: number) {
+  let width = 0;
+  for (let offset = 0; width < 4; offset++) {
+    if (line[offset] === ' ') width++;
+    else if (line[offset] === '\t') width += 4 - ((column + width) % 4);
+    else return false;
+  }
+  return true;
+}
 
 function stripIndent(line: string, wanted: number, column: number) {
   let width = 0,
@@ -86,7 +96,7 @@ function scanMarkdownLine(line: string, previous: MarkdownContainer[]) {
       break;
     }
   }
-  return { body, containers, matched, firstLineListCode };
+  return { body, column, containers, matched, firstLineListCode };
 }
 
 function protectCode(source: string) {
@@ -114,7 +124,7 @@ function protectCode(source: string) {
   for (let i = 0; i < lines.length; i++) {
     const scan = scanMarkdownLine(lines[i], containers);
     containers = scan.containers;
-    const { body, firstLineListCode } = scan;
+    const { body, column, firstLineListCode } = scan;
     const current = containers.at(-1);
     if (current !== previous) inlineBoundaries.add(blocks.length);
     // Scan block comments in the same quote/list context as fenced code.
@@ -145,27 +155,31 @@ function protectCode(source: string) {
     // Leave such a line for inline-code protection instead of consuming
     // the remaining paragraphs as part of an unfinished fence.
     if (!opening || (opening[1][0] === '`' && body.slice(opening[0].length).includes('`'))) {
-      const codeAtBoundary = (boundary || current !== previous) && body.trim() && codeIndent.test(body);
+      const codeAtBoundary = (boundary || current !== previous) && body.trim() && hasCodeIndent(body, column);
       if (firstLineListCode || codeAtBoundary) {
         // Indented code starts at a block boundary, not in a running paragraph.
         // Keep intervening blanks only when the same block resumes.
         let end = i;
         for (let j = i + 1; j < lines.length; j++) {
           const next = continueMarkdownLine(lines[j], containers);
-          if (next.matched < containers.length || (next.body.trim() && !codeIndent.test(next.body))) break;
+          if (next.matched < containers.length || (next.body.trim() && !hasCodeIndent(next.body, next.column))) break;
           if (next.body.trim()) end = j;
         }
         blocks.push(protect(lines.slice(i, end + 1).join('\n'), true));
         i = end;
         boundary = true;
       } else {
+        // A same-container running paragraph is the title of an equals Setext heading.
+        // Keep its inline lines together, but stop before the following block.
+        const setext: boolean = !boundary && current === previous && equalsSetextUnderline.test(body);
         const blockBoundary = heading.test(body) || thematicBreak.test(body);
         if (blockBoundary) {
           inlineBoundaries.add(blocks.length);
           inlineBoundaries.add(blocks.length + 1);
         }
         blocks.push(lines[i]);
-        boundary = body.trim() === '' || blockBoundary;
+        if (setext) inlineBoundaries.add(blocks.length);
+        boundary = body.trim() === '' || blockBoundary || setext;
       }
       previous = current;
       continue;
@@ -629,7 +643,7 @@ function cleanedLines(text: string, title: string, compact: boolean, restore: (v
         if (container !== technical.container || level === undefined || level > technical.level) continue;
         technical = undefined;
       }
-      if (!codeIndent.test(scan.body) && technicalLabel(scan.body)) {
+      if (!hasCodeIndent(scan.body, scan.column) && technicalLabel(scan.body)) {
         technical = { container, level: level ?? 7 };
         continue;
       }

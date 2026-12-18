@@ -188,6 +188,11 @@ func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id
 	observationCtx, cancelObservation := clock.withDeadline(waitCtx, deadline)
 	defer cancelObservation()
 	for {
+		// A notification can win the select at the deadline, before the
+		// observation context's timer has propagated its cancellation.
+		if !clock.now().Before(deadline) || observationCtx.Err() != nil {
+			return readAfterExpiry()
+		}
 		value, finished, err := read(observationCtx, deadline)
 		if err := stopped(); err != nil {
 			return Operation{}, false, err

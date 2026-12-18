@@ -445,6 +445,9 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1}, nil
 	}
+	if response.StatusCode == http.StatusPartialContent {
+		return scanTerminalJobLogExcerpt(response.Body, response.Header.Get("Content-Range"), from)
+	}
 	if response.StatusCode == http.StatusOK {
 		start = 0 // no range support: scan from the start, keeping exact offsets
 	}
@@ -453,11 +456,29 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
 	out.ResumeOffset = -1
-	if response.StatusCode == http.StatusPartialContent {
-		out.TotalBytes = total
-	}
 	if err != nil {
 		out.ResumeOffset = end
+	}
+	return out, nil
+}
+
+// scanTerminalJobLogExcerpt admits one complete suffix only. A shorter range
+// cannot prove log EOF, and this adapter has no representation-bound cursor.
+func scanTerminalJobLogExcerpt(body io.Reader, frame string, requestedStart int64) (ActionsJobLog, error) {
+	start, total, ok := contentRange(frame)
+	spec, _, hasSize := strings.Cut(frame, "/")
+	_, last, hasEnd := strings.Cut(spec, "-")
+	lastByte, endErr := strconv.ParseInt(last, 10, 64)
+	if !ok || !hasSize || !hasEnd || endErr != nil || start != requestedStart ||
+		start >= total || lastByte != total-1 || total-start > jobLogStreamLimit {
+		return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
+	}
+	// Continue to actual EOF, allowing only one bounded extra byte to
+	// distinguish an oversized body from an exact framing witness.
+	bound := &io.LimitedReader{R: body, N: total - start + 1}
+	out, end, err := scanJobLog(bound, start, -1, false, false)
+	if err != nil || bound.N != 1 || end != total || out.Truncated {
+		return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
 	}
 	return out, nil
 }

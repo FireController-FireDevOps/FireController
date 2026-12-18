@@ -563,3 +563,26 @@ it('ends compact technical sections at their Markdown container boundary', () =>
   const list = '- ## Diagnostics\n  Tool output.\n- Public sibling.';
   expect(reviewProviderText(list, 'Title').rationale).toBe('- Public sibling.');
 });
+
+it('keeps literal indented code after an equals Setext heading', () => {
+  const detail = 'Example\n=======\n    <strong>Literal text</strong>\n\nPublic rationale.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({
+    full: detail,
+    rationale: 'Example\n=======\n\nPublic rationale.',
+  });
+  const paragraph = 'Example\n    <strong>Ordinary continuation</strong>';
+  expect(reviewProviderText(paragraph, 'Unrelated').full).toBe('Example\n    **Ordinary continuation**');
+});
+
+it('does not match inline delimiters across an equals Setext heading', () => {
+  const detail = 'Example with an unmatched `\n=======\n<strong>Impact</strong>` remains visible.';
+  const expected = 'Example with an unmatched `\n=======\n**Impact**` remains visible.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({ full: expected, rationale: expected });
+});
+
+it('measures quoted indented code from the current column', () => {
+  const prose = '> \tPublic rationale.';
+  expect(reviewProviderText(prose, 'Unrelated').rationale).toContain('Public rationale.');
+  const code = '>\t  <strong>Literal code</strong>';
+  expect(reviewProviderText(code, 'Unrelated')).toEqual({ full: code, rationale: '' });
+});
