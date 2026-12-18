@@ -478,7 +478,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
         <ReviewDeferredFindings number={number} />
       ) : query.error ? (
         <>
-          <ReadFailure error={query.error} retry={refresh} busy={query.isFetching} />
+          <ReadFailure error={query.error} retry={() => void query.refetch()} busy={query.isFetching} />
           {paging.number > 1 && !isTerminalReadFailure(query.error) && (
             <Pager paging={paging} label="routed findings" busy={query.isFetching} />
           )}

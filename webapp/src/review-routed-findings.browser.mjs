@@ -22,7 +22,7 @@ const reads = window.fixtureReads = { list: 0, detail: 0 };
 const scenario = location.hash.slice(1);
 let receiver = 12;
 let visible = !scenario.startsWith('empty-');
-let failedContinuation = false;
+let failuresRemaining = scenario === 'continuation-retry-fails' ? 2 : 1;
 window.showRouteFixture = () => { visible = true; };
 const cursors = window.fixtureCursors = [];
 window.rerouteFixture = () => { receiver = 17; };
@@ -36,12 +36,12 @@ const session = {
   api: {
     reviewRoutedFindings: async ({ cursor }) => {
       reads.list++;
-      if (scenario === 'continuation') {
+      if (scenario === 'continuation' || scenario === 'continuation-retry-fails') {
         cursors.push(cursor ?? null);
         if (!cursor && window.firstPageGate) await window.firstPageGate;
-        if (cursor && !failedContinuation) {
-          failedContinuation = true;
-          throw new ApiError('store_unavailable', 'fixture continuation fails once', 503);
+        if (cursor && failuresRemaining > 0) {
+          failuresRemaining--;
+          throw new ApiError('store_unavailable', 'fixture continuation unavailable', 503);
         }
         return {
           items: [{ ...item(), id: cursor ? 'route-second' : 'route-first', title: cursor ? 'Second route' : (window.firstPageTitle ?? 'First route') }],
@@ -196,6 +196,21 @@ for (const recovery of ['retry', 'previous']) {
     });
   });
 }
+
+test('a second continuation failure leaves the previously loaded page cached', async () => {
+  await withRoutedFixture('continuation-retry-fails', async (page) => {
+    const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+    await panel.getByRole('button', { name: 'First route' }).waitFor();
+    await panel.getByRole('button', { name: 'Next routed findings' }).click();
+    const retry = panel.getByRole('button', { name: 'Retry routed findings' });
+    await retry.click();
+    await page.waitForFunction(() => window.fixtureCursors.length === 3);
+    await panel.getByRole('button', { name: 'Previous routed findings' }).click();
+    await panel.getByRole('button', { name: 'First route' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixtureCursors), [null, 'second-page', 'second-page']);
+    assert.equal(await panel.getByRole('alert').count(), 0);
+  });
+});
 
 test('refresh on a later page rereads earlier pages instead of reusing the old snapshot', async () => {
   await withRoutedFixture('continuation', async (page) => {

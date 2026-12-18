@@ -125,6 +125,12 @@ function time(value: string): string {
 function terminal(error: unknown): boolean {
   return error instanceof ApiError && terminalBrowserSession(error);
 }
+// An explicit snapshot, even one spelled "current", must never reuse the warm
+// current-view cache: the server may reject it. The current view keeps the
+// plain 'current' key that live updates invalidate.
+function reviewSnapshotKey(snapshot: string | undefined) {
+  return snapshot === undefined ? 'current' : ['snapshot', snapshot];
+}
 function useReviewSnapshot(): string | undefined {
   const [params] = useSearchParams();
   const values = params.getAll('snapshot');
@@ -1672,7 +1678,7 @@ export function ReviewPullView() {
   const snapshot = useReviewSnapshot();
   const { session, key, home } = useWorkspace();
   const query = useQuery({
-    queryKey: [...key, 'reviews', snapshot ?? 'current', 'pull', validNumber ? number : 'invalid'],
+    queryKey: [...key, 'reviews', reviewSnapshotKey(snapshot), 'pull', validNumber ? number : 'invalid'],
     queryFn: ({ signal }) => session.api.reviewPull(number, snapshot, signalFor(session, signal)),
     enabled: validNumber,
     staleTime: Infinity,
@@ -3534,14 +3540,20 @@ export function ReviewRunView() {
   const snapshot = useReviewSnapshot();
   const { session, key, home } = useWorkspace();
   const query = useQuery({
-    queryKey: [...key, 'reviews', snapshot ?? 'current', 'run', runId],
+    queryKey: [...key, 'reviews', reviewSnapshotKey(snapshot), 'run', runId],
     queryFn: ({ signal }) => session.api.reviewRun(runId, snapshot, signalFor(session, signal)),
     staleTime: Infinity,
   });
   const value = query.data;
   const start = value && reviewStart(value.run);
   const pull = useQuery({
-    queryKey: [...key, 'reviews', value?.snapshot_id ?? snapshot ?? 'current', 'pull', value?.pull_number ?? 'unknown'],
+    queryKey: [
+      ...key,
+      'reviews',
+      reviewSnapshotKey(value?.snapshot_id ?? snapshot),
+      'pull',
+      value?.pull_number ?? 'unknown',
+    ],
     queryFn: ({ signal }) => session.api.reviewPull(value!.pull_number, value!.snapshot_id, signalFor(session, signal)),
     enabled: !!value,
     staleTime: Infinity,
