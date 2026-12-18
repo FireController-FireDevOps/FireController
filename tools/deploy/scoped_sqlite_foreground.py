@@ -183,7 +183,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
     try:
         check_setup()
         ops.interrupt()
-        ops.require_interrupt_stop(setup_deadline, check_setup)
+        ops.require_interrupt_stop(setup_deadline, check_setup, check_cancelled=require_uncancelled)
         check_setup()
         before_arm()
 

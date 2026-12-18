@@ -59,7 +59,7 @@ Do not reset a failed systemd unit merely to make a dashboard green. Terminal-un
 
 The local suite exercises fresh foreground failure disposition and interruption recovery. Its child-process crash cases stop after publishing the disposition intent or after unlinking the temporary database, in both cases before writing the disposal receipt. They do not exercise interruption during receipt writing or synchronization. The supervised handoff tests model dispatch; they are not proof of real systemd execution, RootDirectory mounts, service cgroup termination or complete platform cleanup. The separate [hosted qualification workflow](../../.github/workflows/rehearsal-storage-proof.yml) mounts disposable ext4 on a Linux runner and exercises real supervised fixture launches, including scoped failure and observed-success report recovery. It does not qualify the production runner or storage; qualify those separately before use.
 
-Run the checked-in helper tests from the repository root:
+Run the checked-in helper tests from the repository root with Python 3.11 or later. This is the local test-suite minimum, not a substitute for qualifying the deployed host and its interpreter with the exact package:
 
     python3 -m unittest discover -s tools/deploy -p 'test_*.py'
 
