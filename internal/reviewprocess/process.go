@@ -291,7 +291,11 @@ func (r *Runner) Review(ctx context.Context, workspace reviewworkspace.Workspace
 
 // ReviewWithStart reports successful OS process creation before waiting. The
 // callback is evidence only, not evidence that provider review work began.
-func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.Workspace, onStart func(time.Time)) (Capture, error) {
+//
+// An optional instructions file is passed to the CLI as extra reviewer
+// instructions (its -c option); it must be an absolute path outside the
+// workspace.
+func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.Workspace, onStart func(time.Time), instructions ...string) (Capture, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return Capture{}, processError("process_failed", false)
 	}
@@ -317,7 +321,11 @@ func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.
 	if commandCtx.Err() != nil {
 		return Capture{}, processError("process_failed", false)
 	}
-	result := r.run(commandCtx, workspace.Directory, []string{"review", "--agent", "--committed", "--base", workspace.ComparisonRef}, maxReviewOutput, maxErrorOutput, onStart)
+	args := []string{"review", "--agent", "--committed", "--base", workspace.ComparisonRef}
+	if len(instructions) == 1 && filepath.IsAbs(instructions[0]) && !strings.HasPrefix(filepath.Clean(instructions[0])+string(filepath.Separator), filepath.Clean(workspace.Directory)+string(filepath.Separator)) {
+		args = append(args, "-c", instructions[0])
+	}
+	result := r.run(commandCtx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, onStart)
 	if err := r.manager.Verify(ctx, workspace); err != nil {
 		if ctx.Err() != nil {
 			return result.capture, processError("process_failed", result.capture.Started)

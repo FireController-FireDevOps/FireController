@@ -116,6 +116,7 @@ type arguments struct {
 	roleSet                    client.SetProjectRoleRequest
 	reviewRoute                client.ReviewRouteRequest
 	reviewRouteDecision        client.ReviewRouteDecisionRequest
+	reviewRouteEntry           client.ReviewRouteEntryRequest
 	reviewRouteFix             client.ReviewRouteFixRequest
 	reviewDecision             client.ReviewDecisionRequest
 	reviewFix                  client.ReviewFixRequest
@@ -224,7 +225,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			panic("mcpadapter: mismatched read-only annotation for " + tool.name)
 		}
 		openWorld := tool.name == "worker_spawn" || tool.name == "health_test_push" || tool.name == "review_pull_scheduling_update" || existingManagementExternal(tool.name) || checkpointWrite(tool.name) || tool.name == "review_start" || tool.name == "review_request" || tool.name == "review_source_refresh" || tool.name == "actions_liveness_read" || tool.name == "actions_run_read" || tool.name == "actions_job_log_read" || tool.name == "wait_for_ci"
-		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
+		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_create" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		destructive = destructive || tool.name == "review_queue_reorder" || tool.name == "review_finding_correct_fix"
 		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			defer func() { updates.Apply(response) }()
@@ -496,6 +497,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.ReviewFindingRoute(ctx, args.id)
 				case "review_routes_list":
 					value, err = service.ReviewFindingRoutes(ctx, args.pullNumber, options)
+				case "review_route_create":
+					value, err = service.CreateReviewRouteEntry(ctx, args.key, args.reviewRouteEntry)
 				case "review_route_decide":
 					value, err = service.DecideReviewFindingRoute(ctx, args.key, args.id, args.reviewRouteDecision)
 				case "review_route_fix":

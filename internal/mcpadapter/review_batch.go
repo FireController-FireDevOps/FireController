@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewguidance"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -58,7 +59,7 @@ func reviewBatchDefinitions() []definition {
 		return object(map[string]any{"evidence_id": id, "idempotency_key": id, "expected_revision": revision, "items": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": item}}, "evidence_id", "idempotency_key", "expected_revision", "items")
 	}
 	return []definition{
-		{"review_findings_decide", "Atomically decide 1–100 explicitly selected unique native findings with one revision and idempotency key. Every disposition/reason is explicit; routed source corrections retain route guards. One compact receipt, no implicit finalization, provider work or retry.", fields(decision)},
-		{"review_findings_fix", "Atomically record fix proof for 1–100 explicitly selected unique accepted native findings with one revision/key and expected_sha equal to each finding's currently stored fix_sha (empty for the first fix). fix_sha names the new fix commit. One compact receipt; retains source counts and receiving-route authority. No implicit finalization, provider work or retry.", fields(fix)},
+		{"review_findings_decide", "Atomically decide 1–100 explicitly selected unique native findings with one revision and idempotency key. Every disposition/reason is explicit; routed source corrections retain route guards. One compact receipt, no implicit finalization, provider work or retry. " + reviewguidance.FixTheClass, fields(decision)},
+		{"review_findings_fix", "Atomically record fix proof for 1–100 explicitly selected unique accepted native findings with one revision/key and expected_sha equal to each finding's currently stored fix_sha (empty for the first fix). fix_sha names the new fix commit. One compact receipt; retains source counts and receiving-route authority. No implicit finalization, provider work or retry. " + reviewguidance.FixTheClass, fields(fix)},
 	}
 }

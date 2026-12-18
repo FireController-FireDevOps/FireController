@@ -68,6 +68,20 @@ func (e *Engine) readFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if entry, err := e.routeIsEntry(r.Context(), scope, id); err != nil {
+		core.WriteError(w, err)
+		return
+	} else if entry {
+		value, err := e.ReadRouteEntry(r.Context(), scope, id)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, struct {
+			Entry RouteEntry `json:"entry"`
+		}{value})
+		return
+	}
 	value, err := e.ReadFindingRoute(r.Context(), scope, id)
 	if err != nil {
 		core.WriteError(w, err)
@@ -170,6 +184,46 @@ func (e *Engine) fixFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value, err := e.RecordFindingRouteFix(r.Context(), scope, key, id, FindingRouteFixRequest{ExpectedRevision: wire.ExpectedRevision, ExpectedSHA: wire.ExpectedSHA, FixSHA: *wire.FixSHA, ProofNote: *wire.ProofNote})
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, value)
+}
+
+func (e *Engine) createRouteEntryHTTP(w http.ResponseWriter, r *http.Request) {
+	scope, err := apiroutes.Authorize(e.store, r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var wire struct {
+		RouteID          string  `json:"route_id,omitempty"`
+		ExpectedRevision int64   `json:"expected_revision,omitempty"`
+		Title            string  `json:"title,omitempty"`
+		Detail           string  `json:"detail,omitempty"`
+		OriginPullNumber int64   `json:"origin_pull_number,omitempty"`
+		TargetPullNumber *int64  `json:"target_pull_number"`
+		Reason           *string `json:"reason"`
+	}
+	if err := core.ReadJSON(w, r, &wire); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if wire.TargetPullNumber == nil || wire.Reason == nil {
+		core.WriteError(w, invalid())
+		return
+	}
+	key, err := core.IdempotencyKey(r, "idempotency_key_required")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	value, err := e.CreateRouteEntry(r.Context(), scope, key, RouteEntryRequest{Unassigned: *wire.TargetPullNumber == 0, RouteID: wire.RouteID, ExpectedRevision: wire.ExpectedRevision, Title: wire.Title, Detail: wire.Detail, OriginPullNumber: wire.OriginPullNumber, TargetPullNumber: *wire.TargetPullNumber, Reason: *wire.Reason})
 	if err != nil {
 		core.WriteError(w, err)
 		return

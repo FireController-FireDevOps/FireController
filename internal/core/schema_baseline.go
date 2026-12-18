@@ -889,6 +889,8 @@ var baselineSchema = []string{
  route_id TEXT NOT NULL,
  PRIMARY KEY(project_id,target_pull_number,route_id)
 )`,
+	routeEntriesTableSQL,
+	routeEntryRevisionsTableSQL,
 	`CREATE TABLE review_round_operation_bindings(
  operation_id TEXT NOT NULL PRIMARY KEY REFERENCES review_operations(id),project_id TEXT NOT NULL,pull_number INTEGER NOT NULL,channel TEXT NOT NULL,epoch INTEGER NOT NULL,grant_revision INTEGER NOT NULL,
  UNIQUE(operation_id,project_id,pull_number,channel,epoch),FOREIGN KEY(project_id,pull_number,channel,grant_revision,epoch) REFERENCES review_round_changes(project_id,pull_number,channel,revision,epoch))`,
@@ -1108,6 +1110,7 @@ var baselineSchema = []string{
 	`CREATE INDEX review_applicability_target ON review_applicability(project_id,pull_number,channel,repository_id,candidate_sha,base_sha,parent_sha,parent_pull_number,base_ref,evidence_id)`,
 	`CREATE INDEX review_route_policy_facts_pending ON review_route_policy_facts(project_id,target_pull_number,active,pending,route_id)`,
 	`CREATE INDEX review_route_policy_invalidations_route ON review_route_policy_invalidations(route_id)`,
+	routeEntriesPendingIndexSQL,
 	`CREATE INDEX review_round_bindings_scope ON review_round_operation_bindings(project_id,pull_number,channel,epoch,operation_id)`,
 	`CREATE INDEX review_round_operations_scope ON review_operations(project_id,pull_number,channel,state,id)`,
 	`CREATE INDEX review_round_external_members_batch ON review_round_external_members(batch_id,run_id)`,
@@ -1327,7 +1330,7 @@ var baselineDomainVersions = map[string]int{
 	"review_retention_indexes":          1,
 	"review_round_adoption":             1,
 	"review_rounds":                     6,
-	"review_route_policy":               2,
+	"review_route_policy":               3,
 	"review_scheduling":                 2,
 	"review_selection":                  1,
 	"review_selection_decision_history": 1,
@@ -1337,6 +1340,18 @@ var baselineDomainVersions = map[string]int{
 	"reviews":                           14,
 	"worker_retirements":                1,
 }
+
+// Route entries are routed work with no review finding behind it: a known gap
+// or outstanding item a worker records on a PR or leaves unassigned.
+const (
+	routeEntriesTableSQL        = `CREATE TABLE review_route_entries(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),origin_pull_number INTEGER NOT NULL CHECK(origin_pull_number>=0),target_pull_number INTEGER NOT NULL CHECK(target_pull_number>=0),revision INTEGER NOT NULL CHECK(revision>0),pending INTEGER NOT NULL CHECK(pending IN (0,1)),created_at TEXT NOT NULL,body_json TEXT NOT NULL)`
+	routeEntryRevisionsTableSQL = `CREATE TABLE review_route_entry_revisions(entry_id TEXT NOT NULL REFERENCES review_route_entries(id),project_id TEXT NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),actor_id TEXT NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(entry_id,revision))`
+	routeEntriesPendingIndexSQL = `CREATE INDEX review_route_entries_target ON review_route_entries(project_id,target_pull_number,pending,created_at,id)`
+)
+
+// RouteEntriesStep upgrades review_route_policy v2 to v3 by adding route
+// entries. Remove it after it is live.
+var RouteEntriesStep = []string{routeEntriesTableSQL, routeEntryRevisionsTableSQL, routeEntriesPendingIndexSQL}
 
 // InboxMessageKindStep upgrades inbox v8 to v9. Existing messages take report
 // defaults. The additions leave message IDs, reply links and receipts intact.

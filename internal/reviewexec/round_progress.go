@@ -271,9 +271,10 @@ func readIncomingRouteProgress(ctx context.Context, tx *sql.Tx, project string, 
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT p.value,
-  (SELECT count(*) FROM review_route_policy_facts f WHERE f.project_id=? AND f.target_pull_number=p.value AND f.active=1 AND f.pending=1),
-  EXISTS(SELECT 1 FROM review_route_policy_invalidations i WHERE i.project_id=? AND i.target_pull_number=p.value)
- FROM json_each(?) p`, project, project, string(body))
+  (SELECT count(*) FROM review_route_policy_facts f WHERE f.project_id=?1 AND f.target_pull_number=p.value AND f.active=1 AND f.pending=1)
+   + (SELECT count(*) FROM review_route_entries e WHERE e.project_id=?1 AND e.target_pull_number=p.value AND e.pending=1),
+  EXISTS(SELECT 1 FROM review_route_policy_invalidations i WHERE i.project_id=?1 AND i.target_pull_number=p.value)
+ FROM json_each(?2) p`, project, string(body))
 	if err != nil {
 		return nil, err
 	}

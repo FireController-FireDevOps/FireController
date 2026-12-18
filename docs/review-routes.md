@@ -26,6 +26,16 @@ Combined readiness separately reports unassigned_routes_pending as a warning, no
 
 Unassigned is deliberate, not a fallback for malformed or unknown metadata. Imported/carried routes with an exact explicit unassigned marker likewise remain open and visible while allowing source reviews; raw readiness counts retain that work. Unknown or conflicting carried markers remain protective holds.
 
+## Route entries
+
+A route entry is routed work with no review finding behind it: a known gap or outstanding item that a worker records so it is tracked instead of being found again by a later review round. It holds a title, optional Markdown detail (up to 16 KiB), the PR where it was found (optional), the receiving PR or explicit unassigned target 0, the routing reason and the recording worker. It lives in the same route ID space (`review_route_…`) and takes the same receiving lifecycle as a routed finding: `review_route_decide` / `reviews route-decide` records accepted, rejected or deferred, and `review_route_fix` / `reviews route-fix` records guarded fix proof.
+
+Create one with `POST /api/v1/projects/{project_id}/reviews/route-entries` (`title`, optional `detail` and `origin_pull_number`, required `target_pull_number` and `reason`, explicit idempotency key), CLI `reviews route-add` or MCP `review_route_create`. A positive target must be an enrolled PR different from the origin. The same call with `route_id` and `expected_revision` instead of a title moves an unfixed entry to another target and clears its receiving decision; an entry with fix proof cannot move. Every change keeps a full revision history. Creation and moves post nothing to GitHub, send no message and start no review.
+
+An open entry (undecided, or accepted without fix proof) counts in its target's `incoming_routes_pending`, so it shows in CI and review waits and the queue badge and holds readiness like an open incoming route. Unassigned open entries count in their origin PR's `unassigned_routes_pending`. Incoming route lists include entries with `entry: true` and a `title` instead of a source finding, and a route read of an entry returns `{"entry": …}`. Deferred entries appear in the deferred findings list with source `route_entry`.
+
+Before each CLI review, the controller passes the PR's open and deferred entries (found on or aimed at it) and its deferred or routed-away findings to CodeRabbit as extra instructions (`-c`), asking it not to report them again unless the change makes one worse. The file is private and temporary; Hosted reviews are unchanged.
+
 ## Browser inspection
 
 PR history shows incoming and outgoing routed findings together, with Open, Fixed and Rejected counts for the complete selection rather than just its current page. Open includes undecided findings and accepted findings without recorded fix proof. Retained imported records with an explicit resolution remain Resolved; free-text resolution reasons do not establish a fixed or rejected classification. Related PR links, routing reasons, source findings, receiving decisions and fix proof remain available without loading every detail when the page opens.

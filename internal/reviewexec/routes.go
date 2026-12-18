@@ -75,6 +75,9 @@ type FindingRouteSummary struct {
 	Disposition      string `json:"disposition"`
 	HasFix           bool   `json:"has_fix"`
 	CreatedAt        string `json:"created_at"`
+	// Entry marks a route entry: it has a title and no source finding.
+	Entry bool   `json:"entry,omitempty"`
+	Title string `json:"title,omitempty"`
 }
 type FindingRoutesPage struct {
 	ProjectID  string                `json:"project_id"`
@@ -409,6 +412,17 @@ func (e *Engine) DecideFindingRoute(ctx context.Context, scope core.Scope, key, 
 	}
 	expected := *request.ExpectedRevision
 	request.ExpectedRevision = &expected
+	if entry, err := e.routeIsEntry(ctx, scope, id); err != nil {
+		return nil, err
+	} else if entry {
+		return e.mutateRouteEntry(ctx, scope, key, id, "adjudicated", expected, request, func(r *RouteEntry, at string) error {
+			if r.FixSHA != "" && request.Disposition != "accepted" {
+				return conflict()
+			}
+			r.Disposition, r.Reason, r.ActorID, r.DecidedAt = request.Disposition, request.Reason, scope.PrincipalID, at
+			return nil
+		})
+	}
 	return e.mutateFindingRoute(ctx, scope, key, id, "adjudicated", expected, request, func(r *ReviewRoute, at string) error {
 		if r.FixSHA != "" && request.Disposition != "accepted" {
 			return conflict()
@@ -423,6 +437,17 @@ func (e *Engine) RecordFindingRouteFix(ctx context.Context, scope core.Scope, ke
 	}
 	expected, expectedSHA := *request.ExpectedRevision, *request.ExpectedSHA
 	request.ExpectedRevision, request.ExpectedSHA = &expected, &expectedSHA
+	if entry, err := e.routeIsEntry(ctx, scope, id); err != nil {
+		return nil, err
+	} else if entry {
+		return e.mutateRouteEntry(ctx, scope, key, id, "fix_recorded", expected, request, func(r *RouteEntry, at string) error {
+			if r.Disposition != "accepted" || r.FixSHA != expectedSHA {
+				return conflict()
+			}
+			r.FixSHA, r.ProofNote, r.FixedAt = request.FixSHA, request.ProofNote, at
+			return nil
+		})
+	}
 	return e.mutateFindingRoute(ctx, scope, key, id, "fix_recorded", expected, request, func(r *ReviewRoute, at string) error {
 		if r.Disposition != "accepted" || r.FixSHA != expectedSHA {
 			return conflict()
@@ -478,10 +503,10 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 	}
 	result := FindingRoutesPage{ProjectID: scope.ProjectID, PullNumber: targetPR, Items: []FindingRouteSummary{}}
 	err = e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
-		query := `SELECT id FROM review_finding_routes WHERE project_id=? AND target_pull_number=? AND state='active'`
+		query := `SELECT id FROM (SELECT id,created_at FROM review_finding_routes WHERE project_id=?1 AND target_pull_number=?2 AND state='active' UNION ALL SELECT id,created_at FROM review_route_entries WHERE project_id=?1 AND target_pull_number=?2)`
 		args := []any{scope.ProjectID, targetPR}
 		if position != "" {
-			query += ` AND (created_at,id)<(?,?)`
+			query += ` WHERE (created_at,id)<(?3,?4)`
 			args = append(args, at, id)
 		}
 		query += ` ORDER BY created_at DESC,id DESC LIMIT ?`
@@ -506,16 +531,31 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 			return err
 		}
 		for i, id := range ids {
+			if i == limit {
+				result.HasMore = true
+				break
+			}
+			{
+				if isEntry, err := isRouteEntry(ctx, tx, scope.ProjectID, id); err != nil {
+					return err
+				} else if isEntry {
+					r, err := readRouteEntry(ctx, tx, scope.ProjectID, id)
+					if err != nil {
+						return err
+					}
+					if r.TargetPullNumber != targetPR {
+						return routeStorageError()
+					}
+					result.Items = append(result.Items, FindingRouteSummary{ID: r.ID, Revision: r.Revision, Entry: true, Title: r.Title, SourcePullNumber: r.OriginPullNumber, TargetPullNumber: r.TargetPullNumber, Disposition: r.Disposition, HasFix: r.FixSHA != "", CreatedAt: r.CreatedAt})
+					continue
+				}
+			}
 			r, err := readFindingRoute(ctx, tx, scope.ProjectID, id)
 			if err != nil {
 				return err
 			}
 			if r.State != "active" || r.TargetPullNumber != targetPR {
 				return routeStorageError()
-			}
-			if i == limit {
-				result.HasMore = true
-				break
 			}
 			result.Items = append(result.Items, FindingRouteSummary{ID: r.ID, Revision: r.Revision, SourceEvidenceID: r.SourceEvidenceID, Finding: r.Finding, SourcePullNumber: r.SourcePullNumber, TargetPullNumber: r.TargetPullNumber, Disposition: r.Disposition, HasFix: r.FixSHA != "", CreatedAt: r.CreatedAt})
 		}
@@ -543,6 +583,11 @@ func pendingIncomingRoutes(ctx context.Context, tx *sql.Tx, project string, pull
 	}
 	// Browser JSON must preserve the exact count; this is a wire precision
 	// invariant, not a practical retained-route capacity or page-size limit.
+	entries, err := pendingRouteEntries(ctx, tx, project, pull, false)
+	if err != nil {
+		return 0, err
+	}
+	pending += entries
 	if dirty || pending < 0 || pending > 1<<53-1 {
 		return 0, &automaticProjectStateError{routeStorageError()}
 	}

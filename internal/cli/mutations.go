@@ -31,6 +31,7 @@ type mutationInvocation struct {
 	throughID                string
 	batch                    bool
 	reviewRoute              client.ReviewRouteRequest
+	reviewRouteEntry         client.ReviewRouteEntryRequest
 	reviewRouteDecision      client.ReviewRouteDecisionRequest
 	reviewRouteFix           client.ReviewRouteFixRequest
 	reviewDecision           client.ReviewDecisionRequest
@@ -63,7 +64,7 @@ func isMutation(command, operation string) bool {
 	switch command + " " + operation {
 	case "reviews correct-fix":
 		return true
-	case "reviews publish", "reviews publication-recover", "jobs create", "inbox send", "inbox seen", "inbox ack", "reviews decide", "reviews fix", "reviews operational-fix", "reviews decide-batch", "reviews fix-batch", "reviews settle-hosted", "reviews finalize", "reviews request", "reviews source-refresh", "reviews route-create", "reviews route-decide", "reviews route-fix":
+	case "reviews publish", "reviews publication-recover", "jobs create", "inbox send", "inbox seen", "inbox ack", "reviews decide", "reviews fix", "reviews operational-fix", "reviews decide-batch", "reviews fix-batch", "reviews settle-hosted", "reviews finalize", "reviews request", "reviews source-refresh", "reviews route-create", "reviews route-add", "reviews route-decide", "reviews route-fix":
 		return true
 	}
 	return false
@@ -272,6 +273,8 @@ func executeMutation(ctx context.Context, service *client.Client, call *mutation
 		return client.AgentReviewSourceResult(value), err
 	case "reviews route-create":
 		return service.CreateReviewFindingRoute(ctx, call.key, call.id, call.reviewRoute)
+	case "reviews route-add":
+		return service.CreateReviewRouteEntry(ctx, call.key, call.reviewRouteEntry)
 	case "reviews route-decide":
 		return service.DecideReviewFindingRoute(ctx, call.key, call.id, call.reviewRouteDecision)
 	case "reviews route-fix":

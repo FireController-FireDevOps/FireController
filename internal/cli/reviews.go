@@ -358,6 +358,9 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 	if operation == "request" {
 		return parseReviewRequest(args)
 	}
+	if operation == "route-add" {
+		return parseRouteAdd(args)
+	}
 	call := &mutationInvocation{operation: "reviews " + operation}
 	allowed := map[string]bool{"--key": true, "--expect-revision": true}
 	switch operation {
@@ -669,4 +672,59 @@ func hasActiveQueueFlag(args []string) bool {
 		}
 	}
 	return false
+}
+
+// parseRouteAdd reads reviews route-add: a new route entry with --title, or a
+// retarget of an existing entry with --route and --expect-revision.
+func parseRouteAdd(args []string) (*mutationInvocation, bool) {
+	allowed := map[string]bool{"--key": true, "--title": true, "--detail": true, "--origin-pr": true, "--target-pr": true, "--unassigned": true, "--reason": true, "--route": true, "--expect-revision": true}
+	values := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		flag, value, assigned := strings.Cut(args[i], "=")
+		if !allowed[flag] {
+			return nil, false
+		}
+		if _, exists := values[flag]; exists {
+			return nil, false
+		}
+		if flag == "--unassigned" {
+			if assigned {
+				return nil, false
+			}
+			values[flag] = "true"
+			continue
+		}
+		if !assigned {
+			i++
+			if i >= len(args) || strings.HasPrefix(args[i], "--") {
+				return nil, false
+			}
+			value = args[i]
+		}
+		values[flag] = value
+	}
+	_, unassigned := values["--unassigned"]
+	_, hasTarget := values["--target-pr"]
+	if unassigned == hasTarget || !validMutationKey(values["--key"]) {
+		return nil, false
+	}
+	number := func(flag string) (int64, bool) {
+		raw, present := values[flag]
+		if !present {
+			return 0, true
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		return n, err == nil && n > 0 && strconv.FormatInt(n, 10) == raw
+	}
+	target, ok1 := number("--target-pr")
+	origin, ok2 := number("--origin-pr")
+	revision, ok3 := number("--expect-revision")
+	if !ok1 || !ok2 || !ok3 {
+		return nil, false
+	}
+	request := client.ReviewRouteEntryRequest{Unassigned: unassigned, RouteID: values["--route"], ExpectedRevision: revision, Title: values["--title"], Detail: values["--detail"], OriginPullNumber: origin, TargetPullNumber: target, Reason: values["--reason"]}
+	if client.ValidateReviewRouteEntryRequest(request) != nil {
+		return nil, false
+	}
+	return &mutationInvocation{operation: "reviews route-add", key: values["--key"], reviewRouteEntry: request}, true
 }

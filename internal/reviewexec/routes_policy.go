@@ -40,5 +40,9 @@ func pendingUnassignedSourceRoutes(ctx context.Context, tx *sql.Tx, project stri
 	}
 	var count int64
 	err := tx.QueryRowContext(ctx, "SELECT count(*) FROM review_route_policy_facts f JOIN review_finding_routes r ON r.id=f.route_id AND r.project_id=f.project_id WHERE f.project_id=? AND r.source_pull_number=? AND f.target_pull_number=0 AND f.active=1 AND f.pending=1", project, pull).Scan(&count)
-	return count, err
+	if err != nil {
+		return 0, err
+	}
+	entries, err := pendingRouteEntries(ctx, tx, project, pull, true)
+	return count + entries, err
 }

@@ -47,6 +47,9 @@ func (d *CLIDriver) GoString() string { return d.String() }
 
 type cliStartCallbackKey struct{}
 
+// cliInstructionsKey carries the path of a known-gaps instructions file.
+type cliInstructionsKey struct{}
+
 type cliPrepared struct {
 	operation     reviewexec.Operation
 	configuration reviewexec.Configuration
@@ -91,6 +94,9 @@ func NewCLIDriver(store *core.Store, engine *reviewexec.Engine, capability Opera
 	}
 	return &CLIDriver{store: store, engine: engine, capability: capability, manager: manager, captures: captures, exhaustions: exhaustions, reader: reader, fetch: manager.Fetch, verify: manager.Verify, usage: runner.Usage, review: func(ctx context.Context, workspace reviewworkspace.Workspace) (reviewprocess.Capture, error) {
 		onStart, _ := ctx.Value(cliStartCallbackKey{}).(func(time.Time))
+		if instructions, _ := ctx.Value(cliInstructionsKey{}).(string); instructions != "" {
+			return runner.ReviewWithStart(ctx, workspace, onStart, instructions)
+		}
 		return runner.ReviewWithStart(ctx, workspace, onStart)
 	}, prepared: map[string]*cliPrepared{}}, nil
 }
@@ -304,7 +310,12 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 		return failed(actionRefusalReason(err, "admission_changed"))
 	}
 	started := time.Now().UTC()
-	capture, executionErr := d.review(context.WithValue(ctx, cliStartCallbackKey{}, onStart), prepared.workspace)
+	reviewCtx := context.WithValue(ctx, cliStartCallbackKey{}, onStart)
+	if path, cleanup := d.knownGapsFile(ctx, operation); path != "" {
+		defer cleanup()
+		reviewCtx = context.WithValue(reviewCtx, cliInstructionsKey{}, path)
+	}
+	capture, executionErr := d.review(reviewCtx, prepared.workspace)
 	finished := time.Now().UTC()
 	if capture.Started && capture.Exited {
 		exitCtx, exitCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

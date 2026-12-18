@@ -3,6 +3,7 @@ package reviews
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,7 +13,8 @@ import (
 )
 
 // DeferredFinding is one current finding decided as valid but not worth fixing
-// now: a source decision, or a receiving PR's decision on a routed finding.
+// now: a source decision, a receiving PR's decision on a routed finding, or a
+// deferred route entry (source route_entry, run_id and route_id its route ID).
 type DeferredFinding struct {
 	PullNumber       int64  `json:"pull_number"`
 	RunID            string `json:"run_id"`
@@ -54,8 +56,16 @@ const deferredFindingsSQL = `WITH found AS (
  JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision AND v.pull_number=m.pull_number
  JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision AND f.pull_number=m.pull_number
  JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision
- WHERE c.project_id=?1 AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.disposition')='deferred'))
+ WHERE c.project_id=?1 AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.disposition')='deferred')%s)
 SELECT * FROM found WHERE (?2=0 OR pull_number=?2 OR target=?2)`
+
+// deferredRouteEntriesSQL adds deferred route entries when their table exists.
+const deferredRouteEntriesSQL = `
+ UNION ALL
+ SELECT CASE WHEN e.origin_pull_number>0 THEN e.origin_pull_number ELSE e.target_pull_number END,e.id,'route_entry','','',0,'',json_extract(e.body_json,'$.title'),'',
+  json_extract(e.body_json,'$.reason'),json_extract(e.body_json,'$.actor_id'),json_extract(e.body_json,'$.decided_at'),e.id,e.target_pull_number
+ FROM review_route_entries e
+ WHERE e.project_id=?1 AND json_extract(e.body_json,'$.disposition')='deferred' AND (e.origin_pull_number>0 OR e.target_pull_number>0)`
 
 // ReadDeferredFindings pages the project's current deferred findings. It is a
 // provider-free read of retained decisions; it changes nothing.
@@ -89,10 +99,18 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_current_runs')`).Scan(&exists); err != nil || !exists {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+deferredFindingsSQL+`)`, scope.ProjectID, pull).Scan(&out.Total); err != nil {
+		var entries bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_route_entries')`).Scan(&entries); err != nil {
 			return err
 		}
-		page := deferredFindingsSQL + ` AND (?3='' OR decided_at<?3 OR decided_at=?3 AND (run_id>?4 OR run_id=?4 AND position>?5)) ORDER BY decided_at DESC,run_id,position LIMIT ?6`
+		query := fmt.Sprintf(deferredFindingsSQL, "")
+		if entries {
+			query = fmt.Sprintf(deferredFindingsSQL, deferredRouteEntriesSQL)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+query+`)`, scope.ProjectID, pull).Scan(&out.Total); err != nil {
+			return err
+		}
+		page := query + ` AND (?3='' OR decided_at<?3 OR decided_at=?3 AND (run_id>?4 OR run_id=?4 AND position>?5)) ORDER BY decided_at DESC,run_id,position LIMIT ?6`
 		rows, err := tx.QueryContext(ctx, page, scope.ProjectID, pull, afterAt, afterRun, afterPosition, limit+1)
 		if err != nil {
 			return err
