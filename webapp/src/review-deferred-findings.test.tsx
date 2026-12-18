@@ -123,4 +123,26 @@ describe('Deferred findings continuation error', () => {
     expect(html).not.toContain('Previous deferred findings');
     expect(html).not.toContain('Retry loading deferred findings');
   });
+
+  it.each([
+    ['continuation', 'unauthorized', 401],
+    ['continuation', 'forbidden', 403],
+    ['continuation', 'instance_mismatch', 409],
+    ['refresh', 'unauthorized', 401],
+    ['refresh', 'forbidden', 403],
+    ['refresh', 'instance_mismatch', 409],
+  ] as const)('prioritizes terminal %s %s over the other request error', (source, code, status) => {
+    const terminal = new ApiError(code, 'ended', status);
+    const unavailable = new ApiError('store_unavailable', 'later', 503);
+    fixture.query.data = { total: 19, items: [], has_more: false };
+    fixture.refresh.error = source === 'refresh' ? terminal : unavailable;
+    fixture.query.error = source === 'continuation' ? terminal : unavailable;
+    const html = renderToStaticMarkup(<ReviewDeferredFindings />);
+    expect(fixture.fail).toHaveBeenCalledExactlyOnceWith(terminal);
+    expect(html).toContain('Connect again');
+    expect(html).not.toContain('Previous deferred findings');
+    expect(html).not.toContain('Retry loading deferred findings');
+    expect(html).not.toContain('Refresh deferred findings');
+    expect(html).not.toContain('<strong>19</strong>');
+  });
 });

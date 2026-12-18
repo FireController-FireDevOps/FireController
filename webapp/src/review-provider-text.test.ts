@@ -557,3 +557,16 @@ it('ends a quote on a blank line without a quote marker but keeps the parent lis
   const detail = '- > ## Diagnostics\n  > Private tool output.\n\n  Public item prose.';
   expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: 'Public item prose.' });
 });
+
+it('keeps compact diagnostic scope while omitting a quoted code block', () => {
+  const detail = '> ## Diagnostics\n> ~~~text\n> Example snippet.\n> ~~~\n> More diagnostic notes.\n\nPublic impact.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({ full: detail, rationale: 'Public impact.' });
+});
+
+it('stops inline backtick matching at an equals Setext heading', () => {
+  const detail = 'Heading with an unmatched `\n===\n<strong>Impact</strong>` remains.';
+  const expected = 'Heading with an unmatched `\n===\n**Impact**` remains.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({ full: expected, rationale: expected });
+  const multiline = 'Keep the `<strong>\nliteral</strong>` example.';
+  expect(reviewProviderText(multiline, 'Unrelated')).toEqual({ full: multiline, rationale: multiline });
+});
