@@ -28,8 +28,8 @@ var typedWaitAuditObjects = []core.SchemaObject{
 	{Type: "table", Name: TypedWaitAuditTable, Table: TypedWaitAuditTable, SQL: typedWaitAuditV1Schema},
 }
 
-// EnsureTypedWaitAuditSchema uses the exclusive additive schema mechanism.
-// The service does not call it yet; qualification is opt-in on a private store.
+// EnsureTypedWaitAuditSchema provisions the additive domain during exclusive
+// Jobs startup. Inactive backup inventory never invokes this installer.
 func EnsureTypedWaitAuditSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureCurrentSchema(ctx, TypedWaitAuditDomain, TypedWaitAuditSchemaVersion, typedWaitAuditObjects, matchJobsDDL,
 		func(ctx context.Context, conn *sql.Conn) error { return validateTypedWaitAuditV1(ctx, conn) })
