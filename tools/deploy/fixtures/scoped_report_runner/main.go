@@ -132,13 +132,16 @@ func main() {
 		deadline := time.Now().Add(15 * time.Second)
 		for {
 			v, err := os.ReadFile(release)
+			if !time.Now().Before(deadline) {
+				panic("fixture observer did not release the original invocation")
+			}
 			if err == nil && string(v) == "release" {
 				require(os.Remove(ready))
 				require(os.Remove(release))
 				writeReport(*report)
 				return
 			}
-			if !errors.Is(err, os.ErrNotExist) && err != nil || time.Now().After(deadline) {
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				panic("fixture observer did not release the original invocation")
 			}
 			time.Sleep(25 * time.Millisecond)

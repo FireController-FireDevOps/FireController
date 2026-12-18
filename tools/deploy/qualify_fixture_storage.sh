@@ -81,7 +81,7 @@ for kind in wal temp; do
         rm -r -- "$operation"
     done
 done
-printf 'BACKEND ONLY: exact revision %s, WAL/temp ENOSPC and outside control passed\n' "$EXPECTED_SHA"
+printf 'BACKEND ONLY: exact revision %s, WAL/temp ENOSPC or EDQUOT and outside control passed\n' "$EXPECTED_SHA"
 
 python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
     "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner"

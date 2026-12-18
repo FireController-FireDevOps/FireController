@@ -13,14 +13,17 @@ class FailureTimestampTests(unittest.TestCase):
         from failed_equivalent import START_FIELDS, validate_proof
 
         started = dict.fromkeys(START_FIELDS)
-        started.update(version=1, kind="replayable-rehearsal-not-enrolled")
+        started.update(version=1, kind="replayable-rehearsal-not-enrolled",
+                       source_sha256="a" * 64, runner_sha256="b" * 64,
+                       source_revision="c" * 40, operation="fixture", root="/fixture",
+                       source_path="/fixture/source", runner_path="/fixture/runner",
+                       lease_identity=[1, 4])
         proof = dict(started, state="failed_foreground_reaped", exit_code=45,
                      finished_at=100, work_identity=[1, 2], output_identity=[1, 3],
-                     output_sha256="a" * 64)
-        with patch("failed_equivalent.math.isfinite", side_effect=OverflowError) as finite:
-            with self.assertRaisesRegex(Refuse, "invalid complete failure identity"):
-                validate_proof(proof, started)
-        finite.assert_called_once_with(100)
+                     output_sha256="d" * 64)
+        validate_proof(proof, started)
+        with self.assertRaisesRegex(Refuse, "invalid complete failure identity"):
+            validate_proof(dict(proof, finished_at=10**400), started)
 
 
     def test_start_version_must_be_an_integer_even_when_equal(self):

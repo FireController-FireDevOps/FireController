@@ -12,8 +12,8 @@ import time
 import subprocess
 import tempfile
 from typing import Optional
-from artifact_retention import Refuse, bounded_regular_file
-from rehearsal_operation import new_json, supervised_command
+from artifact_retention import Refuse, bounded_json, bounded_regular_file
+from rehearsal_operation import new_json, supervised_command, unique_report_fields
 
 FIELDS=('LoadState','ActiveState','SubState','InvocationID','ControlGroup','MainPID','ControlPID','Result','ExecMainStatus')
 
@@ -56,17 +56,22 @@ def require_invocation_launcher(launcher):
 def require_normal_exit(body, limit):
     # Type=exec may report a signal as a clean unit result. Require the
     # manager-reported child wait code and status as well as launcher success.
-    lines = [line.lstrip(b" \t") for line in body.splitlines()]
-    normal_status = (  # Exact upstream v252/v255 and v256+ forms; other forms refuse.
-        [b'Main processes terminated with: code=exited/status=0'],
-        [b'Main processes terminated with: code=exited, status=0/SUCCESS'],
-    )
-    if (len(body) > limit or
-            [line for line in lines if line.startswith(b'Finished with result: ')]
-            != [b'Finished with result: success'] or
-            [line for line in lines if line.startswith(b'Main processes terminated with: ')]
-            not in normal_status):
+    if len(body) > limit:
         raise Refuse("normal supervised exit unproven")
+    fields = {}
+    labels = (b"Finished with result:", b"Main processes terminated with:")
+    for line in body.splitlines():
+        line = line.lstrip(b" \t")
+        for label in labels:
+            if line.startswith(label):
+                if label in fields:
+                    raise Refuse("normal supervised exit unproven")
+                fields[label] = line[len(label):].lstrip(b" \t")
+                break
+    if (fields.get(labels[0]) != b"success" or fields.get(labels[1]) not in (
+            b"code=exited/status=0", b"code=exited, status=0/SUCCESS")):
+        raise Refuse("normal supervised exit unproven")
+
 
 
 def checked_scoped_report_supervisor_witness(work, invocation, launch_sha256,
@@ -556,8 +561,10 @@ def qualify_failure(work, lease, consumer, observed, code):
             or [opened.st_dev,opened.st_ino]!=observed.get('lease_identity')):
         raise Refuse('supervisor custody changed')
     try:
-        saved = json.loads(bounded_regular_file(work/'supervisor-observed.json', 16 * 1024)[0])
-        start = json.loads(bounded_regular_file(work/'supervisor-start.json', 16 * 1024)[0])
+        saved = bounded_json(bounded_regular_file(work/'supervisor-observed.json', 16 * 1024)[0],
+                             object_pairs_hook=unique_report_fields)
+        start = bounded_json(bounded_regular_file(work/'supervisor-start.json', 16 * 1024)[0],
+                             object_pairs_hook=unique_report_fields)
     except (OSError, ValueError, RecursionError) as exc:
         raise Refuse('invalid supervisor record') from exc
     if saved!=observed or start!={k:v for k,v in observed.items() if k not in ('invocation','cgroup')}:

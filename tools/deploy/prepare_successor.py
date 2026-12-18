@@ -129,6 +129,10 @@ def references_root(text, root):
                               and not (isinstance(shell, ast.Constant) and shell.value is False)
                               or any(kw.arg is None for kw in node.keywords)
                               or len(node.args) >= 9)
+                # With a shell, a sequence's first item is shell source,
+                # not an executable name. Keep it outside the literal grammar.
+                if shell_text and isinstance(arg, (ast.List, ast.Tuple)):
+                    raise ValueError('unsupported successor shell argument sequence')
                 if shell_text and isinstance(arg, (ast.JoinedStr, ast.BinOp)):
                     raise ValueError('successor shell command must not be dynamically formatted or computed')
                 if isinstance(arg, ast.Constant) and shell_text and isinstance(arg.value, str):
