@@ -841,6 +841,8 @@ class RestoreProofInstall(unittest.TestCase):
             self.assertIn("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT=75m", queue)
             timeout = (root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT).read_text()
             self.assertEqual(timeout, "[Service]\nTimeoutStartSec=93900s\n")
+            policy = (root / "restore-proof" / deploy.NEEDRESTART).read_text()
+            self.assertIn("$nrconf{override_rc}{qr(^firecontroller-.+\\.service$)} = 0;", policy)
 
         scp = run.call_args_list[-2].args[0]
         self.assertIn(str(root / "restore-proof" / deploy.BATCH_QUEUE), scp)
@@ -850,6 +852,8 @@ class RestoreProofInstall(unittest.TestCase):
         proof_dropin = "/etc/systemd/system/firecontroller-restore-proof.service.d/" + deploy.RESTORE_PROOF_TIMEOUT
         self.assertIn(str(root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT), scp)
         self.assertLess(install.index(proof_dropin), install.index("systemctl daemon-reload"))
+        self.assertIn(str(root / "restore-proof" / deploy.NEEDRESTART), scp)
+        self.assertIn("/etc/needrestart/conf.d/" + deploy.NEEDRESTART, install)
 
 
 class WakeHelperRefresh(unittest.TestCase):

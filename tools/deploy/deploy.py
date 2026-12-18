@@ -512,6 +512,7 @@ def refresh_wake_helper(source, tmp):
 RESTORE_PROOF = ("restore_proof.py", "firecontroller-restore-proof.service", "firecontroller-restore-proof.timer")
 BATCH_QUEUE = "90-restore-proof-queue.conf"
 RESTORE_PROOF_TIMEOUT = "90-restore-proof-timeout.conf"
+NEEDRESTART = "firecontroller-needrestart.conf"
 HEARTBEAT = ("heartbeat.py", "firecontroller-heartbeat.service", "firecontroller-heartbeat.timer")
 
 
@@ -530,7 +531,7 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
     """
     local = tmp / "restore-proof"
     local.mkdir()
-    sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE)] + [("tools/heartbeat/", f) for f in HEARTBEAT]
+    sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE, NEEDRESTART)] + [("tools/heartbeat/", f) for f in HEARTBEAT]
     for directory, filename in sources:
         with (local / filename).open("wb") as stream:
             run(git + ["show", source + ":" + directory + filename], stdout=stream)
@@ -550,6 +551,8 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
         "install -m 0644 " + " ".join(staged[f] for f in RESTORE_PROOF[1:] + HEARTBEAT[1:]) + " /etc/systemd/system/",
         "install -D -m 0644 " + staged[BATCH_QUEUE] + " /etc/systemd/system/firecontroller-offsite-batch.service.d/" + BATCH_QUEUE,
         "install -D -m 0644 " + staged[RESTORE_PROOF_TIMEOUT] + " /etc/systemd/system/firecontroller-restore-proof.service.d/" + RESTORE_PROOF_TIMEOUT,
+        # Library upgrades must not restart a running offsite batch or proof.
+        "install -D -m 0644 " + staged[NEEDRESTART] + " /etc/needrestart/conf.d/" + NEEDRESTART,
         "systemctl daemon-reload",
         "systemctl enable --now firecontroller-restore-proof.timer firecontroller-heartbeat.timer",
     ])])
