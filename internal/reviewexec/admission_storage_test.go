@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,6 +157,26 @@ func TestFrontOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
 	}
 }
 
+// observedReadDeadline models caller deadline expiration at an observed pool wait.
+type observedReadDeadline struct {
+	context.Context
+	expired <-chan struct{}
+}
+
+func (c observedReadDeadline) Done() <-chan struct{} { return c.expired }
+
+func (c observedReadDeadline) Err() error {
+	select {
+	case <-c.expired:
+		if err := c.Context.Err(); err != nil {
+			return err
+		}
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // Hold the actual read pool through its first two-second snapshot deadline.
 // The supervisor must call Prepare once, while the execution-context read alone
 // retries; provider preparation and dispatch must remain outside that retry.
@@ -174,6 +195,8 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 					waitCount int64
 				}
 				entered := make(chan readStart, 1)
+				deadlineReached := make(chan struct{})
+				expireRead := sync.OnceFunc(func() { close(deadlineReached) })
 				var providerPreparation atomic.Int32
 				driver := &controlledDriver{prepare: func(ctx context.Context, operation Operation, _ Configuration, attempt Attempt) (Preparation, error) {
 					conn, err := f.store.DB().Conn(ctx)
@@ -182,9 +205,9 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 					}
 					defer conn.Close()
 					if outcome == "deadline" {
-						var deadlineCancel context.CancelFunc
-						ctx, deadlineCancel = context.WithTimeout(ctx, 100*time.Millisecond)
-						defer deadlineCancel()
+						stop := context.AfterFunc(ctx, expireRead)
+						defer stop()
+						ctx = observedReadDeadline{Context: ctx, expired: deadlineReached}
 					}
 					// This per-case read pool has no other consumer until the
 					// supervisor settles. Observe only waits after Prepare owns
@@ -236,6 +259,10 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				defer conn.Close()
 				readWaits := func() int64 { return f.store.DB().Stats().WaitCount - start.waitCount }
 				waitSupervisor(t, "execution read entered pool", func() bool { return readWaits() >= 1 })
+				if outcome == "deadline" {
+					// Expire the caller only after the read is waiting on the pool.
+					expireRead()
+				}
 				if outcome == "cancelled" {
 					// Observe the second pool acquisition without assuming when its
 					// goroutine or the durable writer will be scheduled under -race.
