@@ -1,11 +1,12 @@
 package reviewexec
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
-	"github.com/benhook1013/FireController/internal/reviewtiers"
-
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviewtiers"
 )
 
 type policyHTTPRequest struct {
@@ -18,8 +19,23 @@ type policyHTTPRequest struct {
 	BlockReviewsOnIncomingFindings *bool              `json:"block_reviews_on_incoming_findings,omitempty"`
 }
 
+type unconfiguredEffectivePolicy struct {
+	ProjectID string `json:"project_id"`
+	State     string `json:"state"`
+}
+
 func (e *Engine) readPolicyHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	servePolicyRead(w, r, e.store.Scope, e.ReadPolicy, e.ReadEffectivePolicy)
+}
+
+func servePolicyRead(
+	w http.ResponseWriter,
+	r *http.Request,
+	authorize func(*http.Request, string) (core.Scope, error),
+	readPolicy func(context.Context, core.Scope) (PolicyRecord, error),
+	readEffectivePolicy func(context.Context, core.Scope) (EffectivePolicyRecord, error),
+) {
+	scope, err := authorize(r, "read")
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -34,15 +50,21 @@ func (e *Engine) readPolicyHTTP(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, invalid())
 			return
 		}
-		record, err := e.ReadEffectivePolicy(r.Context(), scope)
+		record, err := readEffectivePolicy(r.Context(), scope)
 		if err != nil {
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Status == http.StatusConflict && failure.Code == "reviews_policy_unconfigured" {
+				// A project with no review policy is an ordinary Settings state.
+				core.WriteJSON(w, http.StatusOK, unconfiguredEffectivePolicy{ProjectID: scope.ProjectID, State: "unconfigured"})
+				return
+			}
 			core.WriteError(w, err)
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, record)
 		return
 	}
-	record, err := e.ReadPolicy(r.Context(), scope)
+	record, err := readPolicy(r.Context(), scope)
 	if err != nil {
 		core.WriteError(w, err)
 		return

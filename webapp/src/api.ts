@@ -703,6 +703,9 @@ function validHealthIssue(value: unknown): value is HealthIssue {
 type EnrollmentBounds = { minimum: number; maximum: number };
 type EnrollmentFallback = { cli: EnrollmentBounds; hosted: EnrollmentBounds };
 type EnrollmentTier = { max_files: number; cli_minimum: number; cli_maximum: number; hosted_minimum: number; hosted_maximum: number };
+export type EffectiveReviewPolicyResult =
+  EffectiveReviewPolicy | { project_id: string; state: 'unconfigured' };
+
 export type EffectiveReviewPolicy = {
   project_id: string;
   revision: number;
@@ -1432,9 +1435,13 @@ export class Api {
     if (value.findings.length > 100 || value.findings.length > run.found || run.complete && value.findings.length !== run.found || !value.findings.every(item => validReviewFinding(item, run.channel) && (item.route === undefined || item.route.target_pull_number !== value.pull_number) && (run.source !== 'native-executor' || item.disposition !== 'routed' || item.route?.state === 'active')) || new Set(value.findings.map(item => item.source_finding_id)).size !== value.findings.length || value.findings.filter(item => item.fix_sha !== '' || item.operational_proof !== undefined).length !== value.run.fixed) throw new ApiError('invalid_response', 'The service returned an invalid review run detail.');
     return value as unknown as ReviewRunDetail;
   }
-  async effectiveReviewPolicy(signal?: AbortSignal): Promise<EffectiveReviewPolicy> {
+  async effectiveReviewPolicy(signal?: AbortSignal): Promise<EffectiveReviewPolicyResult> {
     const path = withQuery(this.projectRoute('reviews/policy'), new URLSearchParams({ view: 'effective_round_defaults' }));
     const value = await this.finiteGet(path, signal, undefined, 8 << 10);
+    if (record(value) && keys(value, ['project_id', 'state']) &&
+        value.project_id === this.projectId && value.state === 'unconfigured') {
+      return { project_id: value.project_id, state: value.state };
+    }
     if (!validEffectiveReviewPolicy(value, this.projectId))
       throw new ApiError('invalid_response', 'The service returned invalid project review defaults.');
     return value;

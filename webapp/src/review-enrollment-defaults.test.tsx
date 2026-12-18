@@ -44,13 +44,27 @@ describe('review enrollment settings', () => {
     client.close();
   });
 
-  it('distinguishes unconfigured policy from accidental missing policy response', async () => {
+  it('accepts only an exact project-scoped unconfigured response and renders the empty state', async () => {
     const client = await connected();
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ error: {
-      code: 'reviews_policy_unconfigured', message: 'No project policy.', action: 'Configure project policy.',
-    } }, 409)).mockResolvedValueOnce(json({ ...record, effective_round_defaults: undefined })));
+    const empty = { project_id: project.id, state: 'unconfigured' } as const;
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(json(empty))
+      .mockResolvedValueOnce(json({ ...empty, project_id: 'project_other' }))
+      .mockResolvedValueOnce(json({ ...empty, state: 'unknown' }))
+      .mockResolvedValueOnce(json({ ...empty, revision: 1 }))
+      .mockResolvedValueOnce(json({ ...record, effective_round_defaults: undefined }))
+      .mockResolvedValueOnce(json({ error: {
+        code: 'reviews_policy_unconfigured', message: 'No project policy.', action: 'Configure project policy.',
+      } }, 409)));
+    const result = await client.effectiveReviewPolicy();
+    expect(result).toEqual(empty);
+    const html = renderToStaticMarkup(<ReviewEnrollmentDefaultsSummary data={result} />);
+    expect(html).toContain('No project review policy is configured.');
+    expect(html).not.toContain('Policy revision');
+    for (let i = 0; i < 4; i++) {
+      await expect(client.effectiveReviewPolicy()).rejects.toMatchObject({ code: 'invalid_response' });
+    }
     await expect(client.effectiveReviewPolicy()).rejects.toMatchObject({ code: 'reviews_policy_unconfigured', status: 409 });
-    await expect(client.effectiveReviewPolicy()).rejects.toMatchObject({ code: 'invalid_response' });
     client.close();
   });
 

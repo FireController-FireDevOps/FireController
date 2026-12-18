@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ApiError } from './api';
-import type { EffectiveReviewPolicy } from './api';
+import type { EffectiveReviewPolicyResult } from './api';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
 const modes = {
@@ -10,7 +9,8 @@ const modes = {
   product_tiers: 'Product size tiers',
 };
 
-export function ReviewEnrollmentDefaultsSummary({ data }: { data: EffectiveReviewPolicy }) {
+export function ReviewEnrollmentDefaultsSummary({ data }: { data: EffectiveReviewPolicyResult }) {
+  if ('state' in data) return <p>No project review policy is configured.</p>;
   const defaults = data.effective_round_defaults;
   return <>
     <p>{modes[defaults.mode]} · Policy revision {data.revision}</p>
@@ -37,12 +37,11 @@ export function ReviewEnrollmentDefaultsPanel() {
     staleTime: 30_000,
     retry: false,
   });
-  const notConfigured = query.error instanceof ApiError && query.error.code === 'reviews_policy_unconfigured';
   return <section className="panel" aria-label="Review enrollment defaults">
     <h3>Review enrollment defaults</h3>
-    {notConfigured ? <p>No project review policy is configured.</p> : <ReadState error={query.error} loading={query.isPending} empty={false}>
+    <ReadState error={query.error} loading={query.isPending} empty={false}>
       {query.data && <ReviewEnrollmentDefaultsSummary data={query.data} />}
-    </ReadState>}
+    </ReadState>
     <p className="field-note">To change project defaults, an administrator can use <code>reviews policy-configure</code> or the bound <code>review_policy_configure</code> tool.</p>
     <button type="button" disabled={query.isFetching} onClick={() => { void query.refetch(); }}>{query.isFetching ? 'Checking policy…' : 'Refresh review defaults'}</button>
   </section>;
