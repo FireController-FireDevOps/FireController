@@ -251,9 +251,14 @@ class ReportTests(unittest.TestCase):
     def test_prepare_retains_nonterminal_exact_owner_pins(self):
         require_current = lambda: None
         owner = {"operation": "fixture", "lease_identity": [1, 2]}
-        result = {"mode": "foreground", "exit_code": 0}
-        pending, pending_info, pins = prepare_report_handoff(
-            self.root, self.revision, owner, result, require_current)
+        data = self.root / "data"
+        data.mkdir()
+        info = data.stat()
+        result = {"mode": "foreground", "exit_code": 0, "data_identity": [info.st_dev, info.st_ino]}
+        with patch.object(op, "sync_directory", wraps=op.sync_directory) as sync:
+            pending, pending_info, pins = prepare_report_handoff(
+                self.root, self.revision, owner, result, require_current)
+        self.assertEqual([item.args[0] for item in sync.call_args_list[:2]], [self.staged.parent, data])
         saved = json.loads(pending.read_bytes())
         self.assertEqual(saved["operation"], owner)
         self.assertEqual(saved["result"], result)
@@ -338,14 +343,15 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(pending.exists())
 
         events.clear()
-        def prepare_then_lose_custody():
-            events.append("prepared")
-            self._refuse_original_disposition()
+        def require_after_preparation():
+            events.append("verify")
+            if "prepare" in events:
+                raise Refuse("custody lost after successful preparation")
 
-        with self.assertRaisesRegex(Refuse, "original disposition refused"):
-            op._finish_scoped_report_owned(Storage, pending, pending.stat(), require_current,
-                                           equivalent=True, prepare_disposition=prepare_then_lose_custody)
-        self.assertEqual(events, ["verify", "prepared"])
+        with self.assertRaisesRegex(Refuse, "custody lost after successful preparation"):
+            op._finish_scoped_report_owned(Storage, pending, pending.stat(), require_after_preparation,
+                                           equivalent=True, prepare_disposition=prepare)
+        self.assertEqual(events, ["verify", "prepare", "verify"])
         self.assertTrue(pending.exists())
 
     @staticmethod

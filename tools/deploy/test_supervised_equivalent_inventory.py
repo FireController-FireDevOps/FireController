@@ -11,6 +11,21 @@ import supervised_equivalent as subject
 
 
 class SupervisedInventoryTest(unittest.TestCase):
+    def test_recovery_requires_mount_inventory_without_exact_workspace_aliases(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            data = work / "data"
+            data.mkdir()
+            with patch.object(Path, "is_mount", return_value=False), \
+                    patch.object(subject, "open", create=True):
+                with patch.object(subject, "parse_mounts", return_value=[SimpleNamespace(target=Path("/"))]):
+                    subject.require_unmounted_recovery_workspace(work)
+                for mount_points in ([work], [data], []):
+                    with self.subTest(mount_points=mount_points), patch.object(
+                            subject, "parse_mounts", return_value=[SimpleNamespace(target=p) for p in mount_points]):
+                        with self.assertRaisesRegex(Refuse, "mounted or unqualified"):
+                            subject.require_unmounted_recovery_workspace(work)
+
     def test_scaffold_checks_identity_mount_and_content(self):
         with TemporaryDirectory() as directory:
             work = Path(directory).resolve()

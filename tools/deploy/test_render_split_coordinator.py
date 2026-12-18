@@ -65,7 +65,7 @@ class RenderTest(unittest.TestCase):
             files = {
                 'coordinator_split_adapter.py': (
                     b'from artifact_retention import marker\n'
-                    b'def run(context, mode, manifest_bytes): context["received"] = (marker, mode)\n'),
+                    b'def run(context, mode, manifest_bytes): context["received"] = (marker, mode, manifest_bytes)\n'),
                 'prepared_release.py': b'',
                 'prepared_image_content.py': b'',
                 'release/tools/deploy/artifact_retention.py': b'marker = "verified source"\n',
@@ -83,7 +83,8 @@ class RenderTest(unittest.TestCase):
                                .encode() + content)
                 path.write_bytes(content)
                 hashes[name] = hashlib.sha256(content).hexdigest()
-            (root / 'execution-hashes.json').write_text(json.dumps(hashes))
+            manifest_bytes = (json.dumps(hashes, indent=2) + '\n').encode('utf-8')
+            (root / 'execution-hashes.json').write_bytes(manifest_bytes)
             (root / 'execution-review.json').write_text(json.dumps(
                 dict(state='independently_reviewed', source='fixture', hashes=hashes)))
             names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
@@ -119,7 +120,7 @@ class RenderTest(unittest.TestCase):
                         self.assertFalse(any(marker.exists() for marker in load_markers.values()))
                     else:
                         exec(code, context)
-                        self.assertEqual(context['received'], ('verified source', 'fixture'))
+                        self.assertEqual(context['received'], ('verified source', 'fixture', manifest_bytes))
                         self.assertEqual(Path(sys.modules['artifact_retention'].__file__),
                                          root / 'release/tools/deploy/artifact_retention.py')
                         self.assertTrue(all(marker.exists() for marker in load_markers.values()))

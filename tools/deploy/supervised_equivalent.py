@@ -145,9 +145,18 @@ def prepared_intent(work, intent, proof, held):
 
 
 def require_unmounted_recovery_workspace(work):
-    for directory in (work, work / 'data'):
+    directories = (work, work / 'data')
+    for directory in directories:
         if directory.resolve() != directory or directory.is_mount():
             raise Refuse('supervised recovery workspace or data is mounted or noncanonical')
+    # is_mount() cannot identify a bind mount that leaves device/inode unchanged.
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+            mounts = parse_mounts(table)
+    except (OSError, StorageRefusal) as exc:
+        raise Refuse("cannot establish supervised recovery mount inventory") from exc
+    if not mounts or any(mount.target in directories for mount in mounts):
+        raise Refuse("supervised recovery workspace or data is mounted or unqualified")
 
 
 def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,

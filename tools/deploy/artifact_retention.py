@@ -346,10 +346,11 @@ def mount_inventory():
 
 
 class ActivePaths(list):
-    """Path references plus regular-file identities observed through procfs."""
-    def __init__(self, paths, file_ids):
+    """Path, file identity and working-directory identity references."""
+    def __init__(self, paths, file_ids, cwd_ids=()):
         super().__init__(paths)
         self.file_ids = frozenset(file_ids)
+        self.cwd_ids = frozenset(cwd_ids)
 
 
 def mapping_file_ids(proc):
@@ -382,6 +383,7 @@ def active_paths(root=None):
         raise Refuse("cannot establish complete mount inventory") from exc
     result = {}
     file_ids = set()
+    cwd_ids = set()
 
     def process_entries(proc):
         yield proc / "cwd"
@@ -402,7 +404,8 @@ def active_paths(root=None):
                     result[target] = None
                     if target.endswith(" (deleted)"):
                         result[target.removesuffix(" (deleted)")] = None
-                    if item.name == "cwd":
+                    is_cwd = item.name == "cwd"
+                    if is_cwd and target == "/":
                         continue
                     try:
                         info = item.stat()
@@ -411,8 +414,13 @@ def active_paths(root=None):
                             raise
                         fallback_maps = True
                     else:
-                        if stat.S_ISREG(info.st_mode):
-                            file_ids.add((info.st_dev, info.st_ino))
+                        identity = (info.st_dev, info.st_ino)
+                        if is_cwd:
+                            if not stat.S_ISDIR(info.st_mode):
+                                raise Refuse("cannot establish working directory identity")
+                            cwd_ids.add(identity)
+                        elif stat.S_ISREG(info.st_mode):
+                            file_ids.add(identity)
                 except FileNotFoundError:
                     pass  # Thread exited, descriptor closed, or no kernel link.
             if fallback_maps:
@@ -430,7 +438,7 @@ def active_paths(root=None):
         # The backing mount and its ancestors hold storage, not an active consumer.
         if root is None or not Path(root).is_relative_to(mount):
             result[mount] = None
-    return ActivePaths(result, file_ids)
+    return ActivePaths(result, file_ids, cwd_ids)
 
 
 class ReferenceIndex:
@@ -438,6 +446,7 @@ class ReferenceIndex:
 
     def __init__(self, references):
         self.file_ids = frozenset(getattr(references, "file_ids", ()))
+        self.cwd_ids = frozenset(getattr(references, "cwd_ids", ()))
         # Exclude the literal filesystem root, not unrelated procfs spellings.
         self.exact = frozenset(ref for ref in references if ref != "/")
         self.ancestors = frozenset(ref.rstrip("/") for ref in self.exact)
@@ -449,12 +458,25 @@ class ReferenceIndex:
         path = str(path)
         if path in self.exact:
             return True
+        candidate = Path(path)
         # String component boundaries preserve exact kernel spelling. Do not
         # resolve or otherwise reinterpret a process's retained pathname.
         while "/" in path:
             path = path.rsplit("/", 1)[0]
             if path in self.ancestors:
                 return True
+        if self.cwd_ids:
+            for parent in candidate.parents:
+                if not parent.is_absolute() or parent == Path(parent.anchor):
+                    continue
+                try:
+                    info = parent.lstat()
+                except OSError as exc:
+                    raise Refuse("cannot establish artifact ancestor identity") from exc
+                if not stat.S_ISDIR(info.st_mode):
+                    raise Refuse("cannot establish artifact ancestor directory")
+                if (info.st_dev, info.st_ino) in self.cwd_ids:
+                    return True
         return False
 
 

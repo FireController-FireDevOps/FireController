@@ -82,7 +82,20 @@ def prepare_report_handoff(work, revision, operation_identity, result_identity, 
                 output_identity=(output_stat.st_dev, output_stat.st_ino),
                 report_identity=(before.st_dev, before.st_ino), report_hashes=hashes)
     pending = work / "report-handoff-intent.json"
+    data = work / "data"
+    data_stat = data.lstat()
+    if (not stat.S_ISDIR(data_stat.st_mode) or data_stat.st_dev != work_stat.st_dev
+            or [data_stat.st_dev, data_stat.st_ino] != result_identity.get("data_identity")):
+        raise Refuse("scoped report data directory changed")
     require_current()
+    # Sync the already-verified source names before making their intent durable.
+    operation.sync_directory(output)
+    operation.sync_directory(data)
+    require_current()
+    if (operation.file_identity(output.lstat()) != operation.file_identity(output_stat)
+            or operation.file_identity(data.lstat()) != operation.file_identity(data_stat)
+            or operation.file_identity(report.lstat()) != operation.file_identity(before)):
+        raise Refuse("scoped report staging changed during sync")
     operation.new_json(pending, {
         "state": "scoped_report_handoff_pending", "revision": revision,
         "operation": operation_identity, "result": result_identity, "report": pins,
