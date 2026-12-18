@@ -98,6 +98,10 @@ A managed installation can keep bound launchers on a stable absolute executable 
 
 For the published-artifact path, pull the published digest on the target host and select it in the existing deployment. For a local Docker installation, use the [container guide](container-runtime.md); an existing Kubernetes installation updates its controller image by digest while preserving its private volumes, runtime bindings and single-writer replacement strategy. The daemon and embedded browser ship together.
 
+### Same-user trust scope
+
+The deployment and rehearsal helpers under `tools/deploy` trust the installation operator account they run as. A process running as that account, or as root, can already replace the image, the helpers and the database, so changing a file or directory entry in place while a helper runs is outside the helpers' protection. The helpers check identities, digests and leases to catch mistakes, interruptions and other accounts, not to defend against that operator. Review findings that only describe a same-user or root process editing, replacing or relinking operation files mid-run are declined with this section as the reason. Findings about other accounts, provider workers, interruptions, crashes and I/O errors stay in scope.
+
 ## Bounded Kubernetes rollout
 
 The optional [prepared image admission helpers](../tools/deploy/prepared-admission.md) separate fresh operation image preparation from guarded rollout admission without changing backup deadlines. They require their own complete reviewed package and are not used by the default helper or installed automatically.
