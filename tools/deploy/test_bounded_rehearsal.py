@@ -31,6 +31,25 @@ class BoundedFixture(RehearsalFixture):
 
 
 class BoundedTests(BoundedFixture, unittest.TestCase):
+    def test_legacy_custody_ignores_only_harmless_lease_spelling(self):
+        canonical = {'root_identity': [1, 2],
+                     'leases': [['/srv/fc/budget', 1, 3], ['/srv/fc/source', 1, 4],
+                                ['/srv/fc/consumer', 1, 5]]}
+        original = dict(canonical, leases=[*canonical['leases'][:2],
+                                         ['/srv//fc/./consumer', 1, 5]])
+        self.assertEqual(bounded._lexical_recovery_custody(original), canonical)
+        self.assertEqual(original['leases'][-1][0], '/srv//fc/./consumer')
+        proof = {
+            'version': 1, 'bounded_custody': original,
+            'data_identity': [1, 6], 'mount_identity': [7, 1, 2],
+        }
+        self.assertEqual(bounded._lexical_failure_provenance(proof),
+                         dict(proof, bounded_custody=canonical))
+        self.assertEqual(proof['bounded_custody'], original)
+        for lease in (['/srv/fc/sub/../consumer', 1, 5], ['/srv/fc/consumer', 1, 9]):
+            other = dict(canonical, leases=[*canonical['leases'][:2], lease])
+            self.assertNotEqual(bounded._lexical_recovery_custody(other), canonical)
+
     def test_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self):
         self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(False)
 

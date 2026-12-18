@@ -266,7 +266,7 @@ def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease
         fcntl.flock(source_custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
         consumer = locks.enter_context(open_lease(lease, readonly=readonly_consumer))
         fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield [(budget, custody), (source_lock, source_custody), (lease, consumer)]
+        yield [(budget, custody), (source_lock, source_custody), (Path(lease), consumer)]
 
 
 def report_custody(root, held):
@@ -274,6 +274,24 @@ def report_custody(root, held):
         'root_identity': failed_equivalent.identity(root),
         'leases': [[str(path), *failed_equivalent.identity(path)] for path, _ in held],
     }
+
+
+def _lexical_recovery_custody(custody):
+    # Historical consumer paths could be serialized before Path normalization.
+    # Path drops only redundant separators and '.', not '..' or symlink hops.
+    if not isinstance(custody, dict) or not isinstance(custody.get('leases'), list):
+        return custody
+    leases = custody['leases']
+    if len(leases) != 3 or any(not isinstance(row, list) or len(row) != 3
+                               or not isinstance(row[0], str) for row in leases):
+        return custody
+    return dict(custody, leases=[[str(Path(row[0])), *row[1:]] for row in leases])
+
+
+def _lexical_failure_provenance(proof):
+    if not isinstance(proof, dict) or "bounded_custody" not in proof:
+        return proof
+    return dict(proof, bounded_custody=_lexical_recovery_custody(proof["bounded_custody"]))
 
 
 def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_name,
@@ -323,7 +341,8 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
             if (type(result.get('mount_identity')) is not int
                     or result['mount_identity'] != report_mount_identity(root)):
                 raise Refuse('scoped report mount changed')
-            if report_custody(root, held) != expected or started['lease_identity'] != expected['leases'][-1][1:]:
+            if (report_custody(root, held) != _lexical_recovery_custody(expected)
+                    or started['lease_identity'] != expected['leases'][-1][1:]):
                 raise Refuse('report custody changed')
             for path, lock in held:
                 opened = os.fstat(lock.fileno())
@@ -459,8 +478,9 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
                     if failed_equivalent.identity(path) != [opened.st_dev, opened.st_ino]:
                         raise Refuse("failure recovery lease descriptor changed")
                 custody = report_custody(root, held)
+                current_proof = bounded_failure_provenance(root, data, mount, custody, held[-1][1])
                 if (custody["leases"][-1][1:] != started["lease_identity"]
-                        or bounded_failure_provenance(root, data, mount, custody, held[-1][1]) != proof
+                        or current_proof != _lexical_failure_provenance(proof)
                         or operation.file_identity(pending.lstat()) != operation.file_identity(pending_info)
                         or failed_equivalent.read_record(pending) != intent
                         or failed_equivalent.read_record(work / "started.json") != started):
