@@ -17,10 +17,10 @@ import (
 )
 
 type syntheticNamedCIReader struct {
-	registrations, observations int
-	observationErr              error
-	onRegister                  func()
-	exact                       cimodel.NamedWatchIdentity
+	registrations, observations     int
+	observationErr, registrationErr error
+	onRegister                      func()
+	exact                           cimodel.NamedWatchIdentity
 }
 
 func (r *syntheticNamedCIReader) QualifyNamedWatchRegistration(context.Context, reviewprovider.CITarget, reviewprovider.CIMainJobSelector, int64) (cimodel.NamedWatchIdentity, reviewprovider.NamedWaitRegistration, error) {
@@ -28,7 +28,7 @@ func (r *syntheticNamedCIReader) QualifyNamedWatchRegistration(context.Context, 
 	if r.onRegister != nil {
 		r.onRegister()
 	}
-	return r.exact, reviewprovider.NamedWaitRegistration{}, nil
+	return r.exact, reviewprovider.NamedWaitRegistration{}, r.registrationErr
 }
 func (r *syntheticNamedCIReader) QualifyNamedWatchSuccess(context.Context, cimodel.NamedWatchIdentity, int64) (reviewprovider.NamedWaitSuccess, bool, error) {
 	r.observations++
@@ -129,6 +129,16 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatalf("unsealed fixture created a watch: %d %s", r.Code, r.Body.String())
 	}
 
+	fake.registrationErr = &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120}
+	if r := request(f.writer, true); r.Code != 429 || !strings.Contains(r.Body.String(), "provider_rate_limited") {
+		t.Fatalf("first provider throttle was not retryable: %d %s", r.Code, r.Body.String())
+	}
+	if r := request(f.writer, true); r.Code != 429 || fake.registrations != 3 {
+		t.Fatalf("cooldown retried the provider: %d, calls=%d", r.Code, fake.registrations)
+	}
+	fake.registrationErr = nil
+	f.e.namedCIWatches.cooldown = time.Time{}
+
 	var revision int64
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT max(revision) FROM review_execution_config WHERE project_id=?`, attemptProject).Scan(&revision); err != nil {
 		t.Fatal(err)
@@ -181,6 +191,14 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	if fake.observations != 3 {
 		t.Fatal("provider did not resume after fake clock elapsed")
 	}
+
+	fake.observationErr = &reviewprovider.Error{Code: "provider_unavailable", Message: "fixture raw diagnostic"}
+	if err := f.e.sweepNamedCIWatchOnce(t.Context()); err == nil ||
+		!strings.Contains(err.Error(), "could not verify") || strings.Contains(err.Error(), "fixture raw diagnostic") {
+		t.Fatalf("unexpected provider error not safely reported: %v", err)
+	}
+	fake.observationErr = nil
+	fake.observations-- // Preserve the remaining fixture's consent counter expectations.
 
 	exec(`INSERT INTO worker_pause_state VALUES(?,?,1,1,'bounded fixture pause')`, attemptProject, worker)
 	exec(`UPDATE worker_pause_state SET revision=2,paused=0,reason='' WHERE project_id=? AND worker_id=?`, attemptProject, worker)

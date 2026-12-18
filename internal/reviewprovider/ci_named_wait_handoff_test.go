@@ -96,3 +96,63 @@ func TestNamedWaitHandoff(t *testing.T) {
 		t.Fatalf("successful consumes=%d; want one", n)
 	}
 }
+
+func TestClaimFreshNamedWaitChecksAgeAfterClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+		want bool
+	}{
+		{"fresh", namedWaitHandoffMaxAge - time.Nanosecond, true},
+		{"expires at claim", namedWaitHandoffMaxAge, false},
+		{"future observation", -time.Nanosecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var used atomic.Bool
+			observed := time.Unix(100, 0)
+			got := claimFreshNamedWait(&used, observed, func(at time.Time) time.Duration {
+				if at != observed {
+					t.Fatalf("clock received %v; want %v", at, observed)
+				}
+				// An age sample before claim appears fresh. At/after claim,
+				// time advances to the test's actual boundary.
+				if !used.Load() {
+					return 0
+				}
+				return tc.age
+			})
+			if got != tc.want || !used.Load() {
+				t.Fatalf("claim accepted=%t used=%t; want accepted=%t and used", got, used.Load(), tc.want)
+			}
+			if claimFreshNamedWait(&used, observed, func(time.Time) time.Duration {
+				t.Fatal("second claim consulted clock")
+				return 0
+			}) {
+				t.Fatal("second claim reused witness")
+			}
+		})
+	}
+}
+
+func TestNamedWaitRegistrationConsumeExact(t *testing.T) {
+	exact := cimodel.NamedWatchIdentity{JobID: 42}
+	mismatch := cimodel.NamedWatchIdentity{JobID: 43}
+	proof := NamedWaitRegistration{&namedWaitRegistrationWitness{exact: exact, at: time.Now()}}
+	if proof.ConsumeExact(mismatch) || proof.witness.used.Load() {
+		t.Fatal("mismatched identity consumed the witness")
+	}
+	var passed atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		copy := proof
+		wg.Go(func() {
+			if copy.ConsumeExact(exact) {
+				passed.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := passed.Load(); n != 1 {
+		t.Fatalf("successful registration claims=%d; want one", n)
+	}
+}
