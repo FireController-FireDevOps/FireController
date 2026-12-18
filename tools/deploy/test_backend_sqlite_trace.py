@@ -15,6 +15,8 @@ class BackendTraceTest(unittest.TestCase):
         self.assertFalse(has_expected_write([wal, unrelated], self.operation, "wal", full=True))
         self.assertFalse(has_expected_write([full], self.operation, "wal", full=True))
         self.assertTrue(has_expected_write([wal, full], self.operation, "wal", full=True))
+        self.assertFalse(has_expected_write([full, wal], self.operation, "wal", full=True))
+        self.assertTrue(has_expected_write([full, wal, full], self.operation, "wal", full=True))
 
     def test_wal_evidence_resets_at_descriptor_close(self):
         path = "/fixture/volume/wal-full/data/proof.sqlite3-wal"

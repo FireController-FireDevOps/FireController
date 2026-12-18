@@ -1,4 +1,5 @@
 """Render only a fresh coordinator; never edit/adopt the reviewed live stage."""
+import ast
 import hashlib
 from pathlib import Path
 import re
@@ -12,12 +13,26 @@ def render(original, fresh_root, expected_sha256, old_root):
             not re.fullmatch(root_pattern, old_root) or fresh_root == old_root):
         raise ValueError('fresh canonical operation root required')
     text=original.decode()
-    prefix,main=text.split("if __name__=='__main__':",1)
+    prefix, _, main = text.partition("if __name__=='__main__':")
+    if not main:
+        raise ValueError('coordinator template main entry is missing')
+    try:
+        statements = ast.parse(prefix).body
+    except SyntaxError as exc:
+        raise ValueError('coordinator template prefix is not Python') from exc
+    executable = [
+        node for node in statements
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == 'R'
+                for target in node.targets)
+    ]
     binding = re.compile(
         r"""^R[ \t]*=[ \t]*Path\([ \t]*(?P<quote>['"])(?P<root>"""
         + root_pattern + r""")(?P=quote)[ \t]*\)[ \t]*$""", re.MULTILINE)
     bindings = list(binding.finditer(prefix))
-    if len(bindings) != 1 or bindings[0]['root'] != old_root or prefix.count(old_root) != 1:
+    if (len(bindings) != 1 or len(executable) != 1 or
+            prefix.count('\n', 0, bindings[0].start()) + 1 != executable[0].lineno or
+            bindings[0]['root'] != old_root or prefix.count(old_root) != 1):
         raise ValueError('coordinator template must bind the exact original operation root')
     start, end = bindings[0].span('root')
     # Preserve the exact reviewed call timeout/reaping, preimage and natural
