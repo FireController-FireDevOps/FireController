@@ -37,8 +37,8 @@ export function useHealthIssue(session: Session, id: string) {
   });
 }
 
-export function relatedReviewFaultIDs(list: HealthIssueList | undefined): ReadonlySet<string> {
-  return new Set(list?.stuck_work?.flatMap(work => work.related_issue_ids ?? []) ?? []);
+export function displayedStuckWorkIssueIDs(list: HealthIssueList | undefined): ReadonlySet<string> {
+  return list ? stuckReviewRows(list).displayed : new Set<string>();
 }
 
 function stuckReviewRows(list: HealthIssueList) {
