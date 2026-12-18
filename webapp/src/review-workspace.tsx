@@ -115,6 +115,7 @@ import type {
   ReviewSnapshot,
   ReviewAutoMerge,
 } from './types';
+import { ReviewScoreGraphs } from './review-score-graphs';
 
 const pageSize = 20;
 // GUI times stay relative to now, never a clock time.
@@ -3353,6 +3354,9 @@ export function ReviewRoundHistory({
             </button>
           )}
         </div>
+      )}
+      {!archive.loading && (
+        <ReviewScoreGraphs runs={archive.items} channelTotals={channelTotals} partial={archive.hasMore} />
       )}
       <ReviewHistoryGroups
         number={number}
