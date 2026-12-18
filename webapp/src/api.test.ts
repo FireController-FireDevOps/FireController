@@ -1897,6 +1897,26 @@ it('keeps a retained operations home project ID in a visible health response', a
   await expect(client.healthIssues()).resolves.toEqual(body);
 });
 
+it('retrieves typed Stuck Work only with the opted-in health read', async () => {
+  setupLocation();
+  const client = api();
+  await connect(client);
+  const work = {
+    project_id: 'project_' + 'a'.repeat(32), project_name: 'Project', pull_number: 42,
+    kind: 'stuck_review_operation', detail: 'Exact comparison', since: '2026-12-18T10:00:00Z',
+    reminders: 0, channel: 'hosted', operation_id: 'review_operation_' + 'b'.repeat(32),
+    issue_id: 'health_issue_' + 'c'.repeat(32), related_issue_ids: ['health_issue_' + 'd'.repeat(32)],
+  };
+  const body = { visible: true, operations_home_project_id: 'project_one', operators_configured: true, issues: [], stuck_work: [work] };
+  const fetch = vi.fn().mockImplementation(() => Promise.resolve(json(body)));
+  vi.stubGlobal('fetch', fetch);
+  await expect(client.healthIssues(undefined, undefined, false, true)).resolves.toEqual(body);
+  expect(String(fetch.mock.calls[0][0])).toContain('stuck_work=true');
+  await expect(client.healthIssues()).rejects.toMatchObject({ code: 'invalid_response' });
+  body.stuck_work[0].related_issue_ids = [work.issue_id];
+  await expect(client.healthIssues(undefined, undefined, false, true)).rejects.toMatchObject({ code: 'invalid_response' });
+});
+
 it('reads backup health once for the connected project and selected worker', async () => {
   setupLocation();
   const client = api();

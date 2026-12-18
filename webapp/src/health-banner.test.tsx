@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { HealthBanner, healthIssueLabel } from './health-banner';
-import type { HealthIssueList } from './api';
+import type { HealthIssue, HealthIssueList } from './api';
 
 describe('health banner', () => {
   it('shows plain labels and relative times, never raw kinds, IDs or timestamps', () => {
@@ -43,6 +43,36 @@ describe('health banner', () => {
     expect(html).toContain('health-banner-critical');
     expect(html).toContain('101 instance health issues are open');
     expect(html).toContain('No operator assigned');
+  });
+
+  it('groups only exact reported faults and retains unseen health counts', () => {
+    const since = '2026-12-18T10:00:00Z';
+    const issue = (id: string, kind: string, detail: string): HealthIssue => ({
+      id, kind, detail, state: 'open', severity: 'warning',
+      first_seen_at: since, last_seen_at: since, occurrences: 1, reminders: 0,
+    });
+    const list: HealthIssueList = {
+      visible: true, operations_home_project_id: 'project_home', operators_configured: true,
+      open_count: 5, open_critical_count: 0,
+      issues: [
+        issue('detector', 'stuck_review_operation', 'Detector text'),
+        issue('related', 'controller_fault', 'Exact attempt report'),
+        issue('independent', 'controller_fault', 'Independent report'),
+      ],
+      stuck_work: [{
+        kind: 'stuck_review_operation', project_id: 'project_home', project_name: 'Home',
+        pull_number: 12, since, reminders: 0, detail: 'Detector text', channel: 'hosted',
+        operation_id: 'exact', issue_id: 'detector', related_issue_ids: ['related'],
+      }],
+    };
+    const html = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" />);
+    expect(html).toContain('3 instance health issues are open');
+    expect(html).toContain('1 stuck work item');
+    expect(html.match(/Detector text/g)).toHaveLength(1);
+    expect(html.match(/Exact attempt report/g)).toHaveLength(1);
+    expect(html).toContain('href="/projects/project_home/health/related"');
+    expect(html.match(/Independent report/g)).toHaveLength(1);
+    expect(renderToStaticMarkup(<HealthBanner list={list} projectID="other" />)).not.toContain('Detector text');
   });
 
   it('labels issue kinds without using their subject', () => {

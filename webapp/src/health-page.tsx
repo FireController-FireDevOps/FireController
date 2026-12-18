@@ -8,6 +8,7 @@ import {
   healthIssueLabel,
   healthQueryKey,
   healthVisible,
+  relatedReviewFaultIDs,
   useHealthBannerIssues,
   useHealthIssue,
 } from './health-banner';
@@ -214,8 +215,10 @@ export function applyConfirmedHealthResolution(
 ): HealthIssueList | undefined {
   if (!list || !healthVisible(list, projectID) || resolved.state !== 'resolved') return list;
   const matching = list.issues.find((issue) => issue.id === resolved.id);
-  if (!matching) return list;
-  const wasOpen = matching.state === 'open';
+  const projected = list.stuck_work?.some(work =>
+    work.issue_id === resolved.id || work.related_issue_ids?.includes(resolved.id));
+  if (!matching && !projected) return list;
+  const wasOpen = matching?.state === 'open';
   const wasCritical = wasOpen && matching.severity === 'critical';
   return {
     ...list,
@@ -225,6 +228,11 @@ export function applyConfirmedHealthResolution(
     ...(wasCritical && list.open_critical_count !== undefined
       ? { open_critical_count: Math.max(0, list.open_critical_count - 1) }
       : {}),
+    ...(projected ? { stuck_work: list.stuck_work?.filter(work => work.issue_id !== resolved.id).map(work =>
+      work.related_issue_ids?.includes(resolved.id)
+        ? { ...work, related_issue_ids: work.related_issue_ids.filter(id => id !== resolved.id) }
+        : work,
+    ) } : {}),
     issues: openOnly
       ? list.issues.filter((issue) => issue.id !== resolved.id)
       : list.issues.map((issue) => issue.id === resolved.id ? mergeIssueSnapshots(resolved, issue) : issue),
@@ -242,7 +250,7 @@ function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session
   });
 }
 
-function HealthList({ open }: { open: HealthIssue[] }) {
+function HealthList({ open, related }: { open: HealthIssue[]; related: ReadonlySet<string> }) {
   const { home, session } = useWorkspace();
   const [search, setSearch] = useSearchParams();
   const selected = search.get('status');
@@ -259,7 +267,12 @@ function HealthList({ open }: { open: HealthIssue[] }) {
     if (status === 'open' && !current) continue;
     byID.set(issue.id, mergeIssueSnapshots(issue, current));
   }
-  const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
+  const issues = Array.from(byID.values()).filter((issue) => {
+    if (status !== 'all' && issue.state !== status) return false;
+    // Group only open rows. A completed report remains in the existing history view.
+    return issue.state !== 'open' || (issue.kind !== 'stuck_review_operation' &&
+      !(issue.kind === 'controller_fault' && related.has(issue.id)));
+  });
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
   return (
     <>
@@ -443,7 +456,7 @@ export function HealthPage() {
           ) : (
             <>
               {visibility.isSuccess && <BackupHealthSection session={session} />}
-              <HealthList open={visibility.data?.issues ?? []} />
+              <HealthList open={visibility.data?.issues ?? []} related={relatedReviewFaultIDs(visibility.data)} />
             </>
           )
         ) : (

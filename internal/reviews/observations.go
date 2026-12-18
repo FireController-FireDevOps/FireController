@@ -416,8 +416,17 @@ func recordObservation(ctx context.Context, store *core.Store, scope core.Scope,
 		if err := write.applyCurrent(ctx, tx, snapshotID, currentRevision); err != nil {
 			return nil, err
 		}
-		if err := core.AppendEvent(ctx, tx, scope, "review.observed", snapshotID, nextRevision,
-			map[string]any{"snapshot_id": snapshotID, "queue_count": len(req.Queue)}); err != nil {
+		event := map[string]any{"snapshot_id": snapshotID, "queue_count": len(req.Queue)}
+		if !unchanged {
+			files := map[int64]int64{}
+			for _, pull := range req.Queue {
+				retainEnrollmentFileCount(files, pull.Number, enrollmentObservedFileCount(pull))
+			}
+			if len(files) > 0 {
+				event["enrollment_files"] = files
+			}
+		}
+		if err := core.AppendEvent(ctx, tx, scope, "review.observed", snapshotID, nextRevision, event); err != nil {
 			return nil, err
 		}
 		if err := publicsite.Refresh(ctx, tx, scope.ProjectID, PublicSiteReviewFacts); err != nil {

@@ -171,7 +171,7 @@ func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope cor
 			return Receipt{}, err
 		}
 	}
-	defaults, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
+	policy, err := readEnrollmentPolicyPin(ctx, tx, scope.ProjectID)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -180,6 +180,10 @@ func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope cor
 		enrolled[pull] = true
 	}
 	for _, pull := range c.Queue {
+		defaults := policy.fallback
+		if !enrolled[pull] && pull != restore {
+			defaults = pullEnrollmentDefaults(ctx, tx, policy, pull)
+		}
 		for _, channel := range c.Channels {
 			if enrolled[pull] && slices.Contains(previous.Channels, channel) {
 				continue
