@@ -29,13 +29,9 @@ For exact argument schemas, prefer discovered MCP tools or local operation help.
 
 Ordinary explicit PR work automatically follows review-ready and PR merge/close inbox notices. Use a review-ready notice’s original evidence handle (the listed `attention.evidence_id`, never an ID copied from a cut preview) to inspect the result; it does not mean adjudication or fixes are complete. For deliberate follow/unfollow preferences, read [PR inbox notifications](../../docs/review-notifications.md); preferences belong only to the bound worker and an explicit mute survives later work. Notifications grant no ownership or permission to merge.
 
-## Fix the class, not the instance
+## Fixing related findings
 
-Review rounds keep growing when each finding is fixed on its own: the next round finds the neighbouring case, or a case the last fix created. Before fixing a round's findings:
-
-- Group them. Ask whether a finding repeats an earlier or sibling finding, or was caused by an earlier fix. Check earlier rounds' findings on the same PR.
-- For a group, fix the shared cause once (one guard, one helper, one state table) rather than patching each case, and add one test that covers the whole class, not just the reported line.
-- When you defer a known gap, also list it in the PR description under a short "Known gaps" heading, so later rounds and reviewers see it and stop re-raising it.
+Review rounds can keep growing when related findings are fixed one at a time: the next round finds the neighbouring case, or a case the last fix created. When findings look related, or one stems from an earlier fix (including fixes from earlier rounds on the same PR), consider fixing the shared cause with the smallest change that covers the whole class, plus one test for the class, rather than patching each case. This is not a reason to refactor inside a reviewed PR. When you defer a known gap, listing it in the PR description under a short "Known gaps" heading lets later rounds and reviewers see it and stop re-raising it.
 
 ## Stack updates
 
