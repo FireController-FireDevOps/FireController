@@ -67,7 +67,10 @@ func TestDaemonRouteIndex(t *testing.T) {
 			mux := newDaemonRoutes(ctx, store, execution, collection, hook, nil)
 			if installedHook {
 				oauth.New(store, "https://permission-test.invalid").Register(mux)
-				if got, want := mux.PermissionPatterns(), permissions.HTTPPatterns(); !slices.Equal(got, want) {
+				// Named CI watch enrollment is mounted only when a reader is
+				// configured at boot; this composition leaves it off.
+				want := slices.DeleteFunc(permissions.HTTPPatterns(), func(p string) bool { return p == "POST /api/v1/projects/{project_id}/reviews/ci/named-watch" })
+				if got := mux.PermissionPatterns(); !slices.Equal(got, want) {
 					t.Fatalf("classified route and permission inventories differ: mounted=%v table=%v", got, want)
 				}
 			}
