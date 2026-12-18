@@ -1,4 +1,8 @@
-"""Local, inert fixture helpers for artifact CLI tests."""
+"""Local, inert fixture helpers for deploy tests.
+
+Temporary roots are resolved because the helpers refuse noncanonical paths
+and CI runs these tests under a symlinked TMPDIR.
+"""
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 import tempfile
@@ -8,6 +12,13 @@ def temporary_root(test):
     directory = tempfile.TemporaryDirectory()
     test.addCleanup(directory.cleanup)
     return Path(directory.name).resolve(strict=True)
+
+
+@contextmanager
+def temporary_directory():
+    """Like tempfile.TemporaryDirectory(), yielding the canonical path."""
+    with tempfile.TemporaryDirectory() as directory:
+        yield str(Path(directory).resolve(strict=True))
 
 
 @contextmanager

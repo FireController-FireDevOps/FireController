@@ -168,6 +168,56 @@ class EntrypointContracts(unittest.TestCase):
                         self.assertEqual(sequence, ["report"])
                         self.assertEqual(stdout.getvalue(), "")
 
+    def test_checked_writer_finishes_short_writes_and_does_not_retry_a_failed_descriptor(self):
+        import errno
+
+        stdout = Mock()
+        stdout.fileno.return_value = 7
+        seen = []
+
+        def partial(fd, pending):
+            self.assertEqual(fd, 7)
+            written = bytes(pending[:3])
+            seen.append(written)
+            return len(written)
+
+        with (patch.object(sys, "stdout", stdout),
+              patch.object(retention.os, "write", side_effect=partial)):
+            retention.write_report({"state": "inert"})
+        self.assertEqual(b"".join(seen), b'{"state": "inert"}\n')
+
+        with (patch.object(sys, "stdout", stdout),
+              patch.object(retention.os, "write", side_effect=OSError(errno.EBADF, "inert")) as write,
+              self.assertRaises(OSError) as caught):
+            retention.write_report('{"state":"inert"}')
+        self.assertEqual(caught.exception.errno, errno.EBADF)
+        write.assert_called_once()
+        stdout.write.assert_not_called()
+
+    def test_report_clis_write_only_through_the_checked_report_writer(self):
+        """A bare print can exit zero without delivering its JSON report."""
+        import ast
+        here = Path(__file__).resolve().parent
+        cli_modules = ("artifact_operation", "artifact_schedule", "artifact_retention",
+                       "rehearsal_operation", "bounded_rehearsal", "prepare_successor")
+        sources = {name: (here / (name + ".py")).read_text() for name in cli_modules}
+        # The bounded generated owner is a CLI too; render its text like the test above.
+        with tempfile.TemporaryDirectory() as scratch:
+            package = Path(scratch).resolve()
+            policy = {name: "/fixture/" + name for name in prepare_rehearsal.FIELDS}
+            policy["source_lease_uid"] = policy["source_owner_uid"] = 0
+            config = dict(mode="bounded", source="/fixture/source", source_sha256="a" * 64,
+                          runner="/fixture/runner", runner_sha256="b" * 64,
+                          revision="c" * 40, operation="fixture")
+            supply_scoped_policy(package, policy, config["runner_sha256"])
+            sources["generated bounded owner"] = prepare_rehearsal.render(config, policy, package)
+        for name, source in sources.items():
+            with self.subTest(module=name):
+                stdout_prints = [node.lineno for node in ast.walk(ast.parse(source))
+                                 if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "print"
+                                 and not any(keyword.arg == "file" for keyword in node.keywords)]
+                self.assertEqual(stdout_prints, [], "report through artifact_retention.write_report")
+
     def test_custody_fixture_roots_are_canonical_with_symlinked_temp_parent(self):
         from artifact_test_fixtures import temporary_root
         import test_failed_cleanup_preparer

@@ -98,12 +98,12 @@ class PreparerCleanupTests(unittest.TestCase):
             self.assertIs(options["discard_failed_equivalent"], True)
 
     def test_missing_or_changed_dependency_refuses(self):
-        for change in ('missing','changed'):
+        for change,reason in (('missing','incomplete failed-cleanup helper manifest'),('changed','failed-cleanup helper hash mismatch')):
             with self.subTest(change=change),tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp).resolve();c,p,h=self.fixture(root);c['failed_equivalent_cleanup']=True
                 if change=='missing':del h['supervised_equivalent.py'];(root/'manifest.json').write_text(json.dumps({'sha256':h}))
                 else:(root/'supervised_equivalent.py').write_text('# changed')
-                with self.assertRaises(Refuse):prepare.render(c,p,root)
+                with self.assertRaisesRegex(Refuse, reason):prepare.render(c,p,root)
     def test_observation_requires_supervisor_hash_even_if_helper_exists(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -120,4 +120,4 @@ class PreparerCleanupTests(unittest.TestCase):
     def test_truthy_nonboolean_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();c,p,_=self.fixture(root);c['failed_equivalent_cleanup']=1
-            with self.assertRaises(Refuse):prepare.render(c,p,root)
+            with self.assertRaisesRegex(Refuse, "explicit failed cleanup boolean required"):prepare.render(c,p,root)
