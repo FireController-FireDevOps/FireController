@@ -94,3 +94,17 @@ only while the original report handoff is still present, to prepare later
 disposal of an independently verified byte-equivalent copy. It writes the disposition intent without deleting the copy. Then use
 `--settle-success` separately with the original leases. A non-equivalent output
 or missing original report handoff may not be promoted into a deletion intent.
+
+The settlement CLI uses its default 1 GiB database verification cap. Older
+recovery records do not establish a larger launch cap. If an external Python
+owner configured a larger cap, only that owner's original invocation record can
+supply it to the matching Python recovery handler, within the launch contract
+(maximum 8 GiB). Do not infer it from the retained file size or change the
+storage policy to get past a refusal. If the original cap is unavailable,
+preserve the workspace.
+
+Successful supervised disposition still requires its expected owned
+scaffold inventory. An unexpected root-owned scaffold is not permission to
+remove it. Preserve the workspace and refer it to the original systemd owner
+for verified retirement; do not apply the failure-only scaffold path to a
+successful disposition.
