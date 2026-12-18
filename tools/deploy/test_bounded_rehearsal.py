@@ -19,6 +19,20 @@ from artifact_test_fixtures import captured_report
 
 
 class BoundedProofChecks(unittest.TestCase):
+    def test_directory_inventory_checks_at_most_two_names(self):
+        from types import SimpleNamespace
+
+        entries = Mock()
+        iterator = Mock()
+        iterator.__next__ = Mock(side_effect=[
+            SimpleNamespace(name='fixture'), SimpleNamespace(name='extra'), AssertionError('extra read'),
+        ])
+        entries.__enter__ = Mock(return_value=iterator)
+        entries.__exit__ = Mock(return_value=False)
+        with patch.object(bounded.operation.os, 'scandir', return_value=entries):
+            self.assertFalse(bounded.operation.directory_has_only('/inert', 'fixture'))
+        self.assertEqual(iterator.__next__.call_count, 2)
+
     def test_settlement_requires_the_exact_stored_intent(self):
         from pathlib import PurePosixPath
 
@@ -383,15 +397,28 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
     def test_disposal_checks_original_leases_before_unlink(self):
         self.set_runner(self.code.replace(" db.execute('PRAGMA user_version=7')", ' pass'))
         identity = bounded.failed_equivalent.identity
+        execute = bounded.operation.execute
         for number, path in enumerate((self.lease, self.budget, self.source_lock)):
             name = f'op{number}'
             with self.subTest(path=path):
                 root = self.root / name
                 root.mkdir(mode=0o700)
-                with patch.object(bounded.failed_equivalent, 'identity',
-                                  side_effect=lambda candidate: [-1, -1] if candidate == path else identity(candidate)):
-                    with self.assertRaisesRegex(Refuse, 'custody lease replaced'):
-                        self.bounded(root=root, operation='first')
+                finished = False
+
+                def run(*args, **kwargs):
+                    nonlocal finished
+                    result = execute(*args, **kwargs)
+                    finished = True
+                    return result
+
+                def read_identity(candidate):
+                    return [-1, -1] if finished and candidate == path else identity(candidate)
+
+                with (patch.object(bounded.operation, 'execute', side_effect=run),
+                      patch.object(bounded.failed_equivalent, 'identity', side_effect=read_identity),
+                      self.assertRaisesRegex(Refuse, 'custody lease replaced')):
+                    self.bounded(root=root, operation='first')
+                self.assertTrue(finished)
                 self.assertTrue((root / 'first/data/firecontroller.sqlite').exists())
                 self.assertFalse((root / 'first/equivalent-output-disposal.json').exists())
 

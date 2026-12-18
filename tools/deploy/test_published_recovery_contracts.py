@@ -56,6 +56,11 @@ class PublishedRecoveryContracts(unittest.TestCase):
         self.work = self.root / "case"
         self.data = self.work / "data"
 
+    @staticmethod
+    def directory_has_only(directory, filename=None):
+        names = [entry.name for entry in directory.iterdir()]
+        return names == ([] if filename is None else [filename])
+
     def test_canonical_report_with_terminal_checks_existing_disposition_without_relaunch(self):
         work, data = self.work, self.data
         pending, terminal, canonical = (work / part for part in
@@ -82,14 +87,16 @@ class PublishedRecoveryContracts(unittest.TestCase):
                        byte_equivalent_recovery=False)
         self.nodes.update({work: inode(2, directory=True), data: inode(3, directory=True),
                            pending: inode(4), canonical: inode(5), terminal: inode(6),
-                           work / bounded.SUCCESS_INTENT: inode(7)})
+                           work / bounded.SUCCESS_INTENT: inode(7),
+                           data / "firecontroller.sqlite": inode(9)})
         self.children[data] = [data / "firecontroller.sqlite"]
         for outcome in ("matching", "different-terminal", "unverified-disposition"):
             with self.subTest(outcome=outcome), ExitStack() as stack:
                 self.retire.reset_mock()
                 records = {pending: intent, work / "started.json": started,
                            terminal: receipt if outcome != "different-terminal" else dict(receipt, state="conflict")}
-                io = NS(file_identity=identity, checked_file=Mock(return_value=(artifact_digest, inode(10))),
+                io = NS(file_identity=identity, directory_has_only=self.directory_has_only,
+                        checked_file=Mock(return_value=(artifact_digest, inode(10))),
                         checked_digest=Mock(return_value=(artifact_digest, inode(9))),
                         checked_report=Mock(return_value=hashes), sync_directory=Mock(),
                         execute=Mock(), new_json=Mock())
@@ -210,7 +217,8 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     self.assertNotIn(path, self.nodes)
                     self.nodes[path], records[path] = inode(6), value
 
-                io = NS(file_identity=identity, checked_file=Mock(side_effect=lambda p, h, *a: (h, self.nodes[p])),
+                io = NS(file_identity=identity, directory_has_only=self.directory_has_only,
+                        checked_file=Mock(side_effect=lambda p, h, *a: (h, self.nodes[p])),
                         checked_digest=Mock(return_value=(digest, inode(9))), checked_report=Mock(return_value=report_hashes),
                         sync_directory=Mock(), execute=Mock(), new_json=Mock(side_effect=publish_receipt))
                 link = Mock(side_effect=link_report)
@@ -274,7 +282,8 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     if outcome == "matching":
                         storage.publish_scoped_launch_failure(self.work, launcher, evidence, **args)
                         self.retire.assert_called_once_with(pending)
-                        operation.sync_directory.assert_called_once_with(self.work)
+                        self.assertEqual([call.args for call in operation.sync_directory.call_args_list],
+                                         [(self.work,), (self.work,)])
                     else:
                         with self.assertRaises(storage.Refuse):
                             storage.publish_scoped_launch_failure(self.work, launcher, evidence, **args)
