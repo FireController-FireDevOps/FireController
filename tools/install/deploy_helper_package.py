@@ -20,7 +20,19 @@ ORIGINAL_MODULES = frozenset('''
     render_split_coordinator supervised_equivalent supervised_failure
 '''.split())
 DEPLOY_MODULES = ORIGINAL_MODULES | {'browser_asset_binding', 'deploy', 'deploy_host'}
-MODULES = DEPLOY_MODULES | {'helper_generation'}
+MODULES = DEPLOY_MODULES | {
+    'helper_generation', 'rehearsal_launch_contract', 'rehearsal_storage',
+    'rehearsal_storage_contract',
+}
+# Tracked source intentionally not shipped: the checkout-only inspector and
+# the disposable qualification runner, fixtures and their support modules.
+SOURCE_ONLY_MODULES = frozenset('''
+    artifact_inspect artifact_test_fixtures qualify_scoped_launches
+    qualify_supervised_report_witness rehearsal_storage_test_fixture
+    scoped_sqlite_foreground scoped_sqlite_linux scoped_sqlite_observer
+    scoped_sqlite_proc scoped_sqlite_strace scoped_sqlite_trace
+    sqlite_capacity_fixture verify_backend_sqlite_trace
+'''.split())
 RETAINED_INVENTORIES = {
     '81b2906e45c6f9cc9ff51bc35cee1ff31b88eed0': ORIGINAL_MODULES,
     '0fbc6d9afab241761145cd1e272f14d529f2d891': DEPLOY_MODULES,
@@ -83,7 +95,8 @@ def source_at(repository, revision):
               and not path.removeprefix('tools/deploy/').startswith('test_')
               and path != 'tools/deploy/split_test_fixture.py'}
     modules = module_inventory(revision)
-    if actual != modules:
+    source_only = SOURCE_ONLY_MODULES if revision not in RETAINED_INVENTORIES else frozenset()
+    if not modules <= actual or actual - modules - source_only:
         raise Invalid('deployment source inventory changed; explicit review required')
     sources = {}
     for name in sorted(modules):

@@ -42,7 +42,7 @@ class DeploymentPackageTests(unittest.TestCase):
         self.assertFalse(manifest['installation_ready'])
         self.assertFalse(manifest['closure_verified'])
         with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-            self.assertEqual(len(archive.getmembers()), 22)
+            self.assertEqual(len(archive.getmembers()), len(p.MODULES) + 1)
             for member in archive:
                 self.assertTrue(member.isfile())
                 body = archive.extractfile(member).read()

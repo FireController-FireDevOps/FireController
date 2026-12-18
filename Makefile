@@ -61,6 +61,7 @@ workflow-check:
 ci-selection-check:
 	python3 -m unittest discover -s tools/ci -p 'test_*.py'
 	python3 -m unittest discover -s tools/deploy -p 'test_*.py'
+	python3 -B -m unittest discover -s tools/install -p 'test_exact_git_generation_package.py'
 	python3 -m unittest discover -s tools/release -p 'test_*.py'
 	python3 -m unittest discover -s tools/heartbeat -p 'test_*.py'
 
