@@ -1,6 +1,6 @@
 # Operator settings
 
-Typed operator settings control review admission, job quiet checks, launch receipt deadlines, and contact notifications. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
+Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and contact notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
 
 | Key | Values | Default | Scopes | Effect |
 | --- | --- | --- | --- | --- |
@@ -29,17 +29,37 @@ Typed operator settings control review admission, job quiet checks, launch recei
 | `settings.inbox.reminder_second_seconds` | 300–604800 seconds | 14400 | instance, project | Spacing of later reminders. |
 | `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 7200 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |
 | `settings.workers.launch_deadline_seconds` | 1–2592000 seconds | 600 | instance, project | Time from queuing a new launch to receipt. Existing deadlines stay fixed. |
+| `settings.review.paused` | `off`, `on` | `off` | project | Pauses all review execution for the project; running work settles. Store `execution`. |
+| `settings.review.mode` | `independent`, `stacked` | `independent` | project | Reviews PRs each on its own or one at a time in stack order. Store `execution`. |
+| `settings.review.queue_sort` | `auto`, `manual` | `auto` | project | Orders the review queue automatically or keeps the saved order. Store `execution`. |
+| `settings.review.channels` | `cli`, `hosted`, comma separated | `cli,hosted` | project | Review channels the project runs. Store `execution`. |
+| `settings.review.automatic_hosted` | `on`, `off` | `off` | project | Starts Hosted reviews automatically; turning it on records the writer and their bound worker as the authorizer. Store `scheduling`. |
+| `settings.review.automatic_cli` | `on`, `off` | `off` | project | Starts CLI reviews automatically, with the same authorizer. Store `scheduling`. |
+| `settings.review.required_channels` | `cli`, `hosted`, comma separated | none | project | Channels a PR needs before it counts as reviewed. Set it first; the other policy settings build on it. Store `policy`. |
+| `settings.review.max_files` | 0–100000 | 0 | project | Most changed files a PR may have for review; 0 means no limit. Store `policy`. |
+| `settings.review.block_on_incoming_findings` | `on`, `off` | `off` | project | Holds new reviews of a PR while it has incoming findings to decide. Store `policy`. |
+| `settings.review.round_defaults` | JSON | none | project | Fixed round limits for new PRs, `{"hosted":{"minimum":1,"maximum":2},"cli":{"minimum":1,"maximum":3}}`. Setting it clears the tiers. Store `policy`. |
+| `settings.review.round_size_tiers` | JSON | built-in tiers | project | Three file-count tiers that set new PRs' rounds, in the shape `review_policy_read` shows. Setting it clears fixed limits. Store `policy`. |
+| `settings.ci.watched_branches` | branch names, comma separated, at most ten | none | project | Branches whose CI failures raise a [health alert](instance-health.md#watched-branch-ci). Store `branches`. |
+| `settings.health.operations_home` | project id | none | instance | Project that receives instance health issues. Changing it clears the operators. Store `health`. |
+| `settings.health.operators` | worker ids, comma separated, at most 16 | none | instance | Active workers in the operations home project who receive health issues. Store `health`. |
 | `settings.contact.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers to the inbox. |
 
-Integer descriptors carry `minimum`, `maximum` and `unit`. Timing and threshold settings read an unreadable stored value as the built-in default and log it; holds treat an unreadable value as held.
+Integer descriptors carry `minimum`, `maximum` and `unit`. Text descriptors (`type: text`) take at most 2048 bytes of printable UTF-8. Timing and threshold settings read an unreadable stored value as the built-in default and log it; holds treat an unreadable value as held.
 
 Settings with both scopes accept instance and project overrides. The project value wins when present, followed by the instance value and the built-in default. An explicit instance `off` or `hold` vetoes a project `on` for its key. With neither override, existing defaults apply. Review dispatch checks holds when selecting and reserving attempts, in admission transactions, and at the provider boundary. An operation held before admission can remain queued for release. If the final check refuses an attempt after the admission journal was committed, that attempt records `review_dispatch_held` as a known stop before the provider action. GitHub observation, reply watchers and recovery can continue during either hold. The browser shows effective dispatch holds on Delivery and Reviews.
+
+## Settings kept in their own record
+
+Settings with a `store` in their descriptor keep their value in that feature's revisioned record rather than in the settings table: `execution` (review execution configuration), `scheduling`, `policy`, `branches` and `health`. They are read and written through the same routes, tools and page as every other setting. All keys of one store share its revision, so read the setting first and send the `project` (or `instance`) revision it reports. They have no inherited instance value, and `history` refuses them with `setting_history_unavailable`; the feature's own history and events keep the audit. Writes run in the setting's transaction, so a refused write changes nothing. Review execution must be set up with `review_execution_configure` (capability, queue) before its settings can be written, and `required_channels` must be set before the other policy settings.
+
+Settings marked `write: project_write` need project write; other project settings need a project manager. Per-PR rounds, per-PR scheduling pauses, queue order and priority, worker pauses and wake locations, follow and mute, project roles, the review capability binding and the presentation's suggested PR size are records about one PR, worker or role, or a published document, so they keep their own tools. The settings design document on the `design-docs` branch lists each one with its reason.
 
 The existing [routine wake interval](worker-wake.md#routine-wake-interval) uses a project-only worker key handled by the same store and explicit key routes.
 
 ## Access and tools
 
-Project read permission allows discovery, effective values and history. A project manager can set or reset a project override. Instance mutations require the instance administrator's bearer credential. Browser sessions retain project scope. The browser Settings page groups the settings and lets managers edit project values; instance-only settings show their value and are changed by an instance administrator with `fc settings set`. Project readers see hold notices on Delivery and Reviews.
+Project read permission allows discovery, effective values and history. A project manager can set or reset a project override; settings marked `project_write` need only project write. Instance mutations require the instance administrator's bearer credential. Browser sessions retain project scope. The browser Settings page groups the settings and lets managers edit project values; instance-only settings show their value and are changed by an instance administrator with `fc settings set`. Project readers see hold notices on Delivery and Reviews.
 
 | HTTP route within `/api/v1/projects/{project_id}` | Result |
 | --- | --- |
@@ -50,7 +70,7 @@ Project read permission allows discovery, effective values and history. A projec
 
 A write returns `{key,scope,revision,outcome}` with `updated` or `unchanged`. Revision zero means the scope has no history. Reset restores inheritance and retains the resulting scope revision. A stale write returns `409 setting_revision_conflict` with `current_revision`. Retry uncertain writes with the original request, project, worker and key.
 
-CLI commands are `fc settings list`, `get KEY`, `set KEY VALUE`, `reset KEY` and `history KEY`. For writes and history, pass `--project` to select the bound project scope. Writes require `--expect-revision N --key IDEMPOTENCY_KEY`. MCP provides `setting_list`, `setting_read`, `setting_set`, `setting_reset` and `setting_history`. MCP history and writes take an explicit scope.
+CLI commands are `fc settings list`, `get KEY`, `set KEY VALUE`, `reset KEY` and `history KEY`. For writes and history, pass `--project` to select the bound project scope. Writes require `--expect-revision N --key IDEMPOTENCY_KEY`. MCP provides `setting_list`, `setting_read`, `setting_set`, `setting_reset` and `setting_history`. MCP history and writes take an explicit scope; `setting_read`, `setting_set` and `setting_reset` accept `target_project`.
 
 ## Storage and restore
 

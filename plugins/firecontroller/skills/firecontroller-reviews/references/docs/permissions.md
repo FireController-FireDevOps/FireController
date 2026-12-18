@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/9db8ff0a7c42696ad79a7ba576fa88a2f98e205a/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/6637ff1a21f9baf905c9e693cb43e9de6070f857/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -236,13 +236,11 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/import/preview` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/observations` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/operations/{operation_id}/control` | client | write | |
-| `POST /api/v1/projects/{project_id}/reviews/policy` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/publications` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/publications/{publication_id}/recovery` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/merge` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue-priority` | client | write | |
-| `POST /api/v1/projects/{project_id}/reviews/queue-sorting` | client | write | Establishing or changing a capability binding requires instance administration. For an installed capability marked manager-selectable, project management can authorize a new binding. |
 | `POST /api/v1/projects/{project_id}/reviews/queue/edits` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/requests` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/rounds/adoption/apply` | client | write | |
@@ -250,7 +248,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/rounds/{pull_number}/{channel}` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/routes/{route_id}/decisions` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/routes/{route_id}/fixes` | client | write | |
-| `POST /api/v1/projects/{project_id}/reviews/scheduling` | private | write | |
 | `POST /api/v1/projects/{project_id}/reviews/selections` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/source-refreshes` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/subagent-reports` | client | write | |
@@ -274,7 +271,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/workers` | private | manager | |
-| `PUT /api/v1/projects/{project_id}/health/settings` | client | write | Instance administration is checked inside the mutation after project write admission. |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/checklist` | client | write | |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/summary` | client | write | |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/workstream` | client | write | |
@@ -283,11 +279,10 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/publication` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | write | |
 | `PUT /api/v1/projects/{project_id}/roles/{role}` | client | write | |
-| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | manager | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
+| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
 | `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/vars/{key}` | private | manager | An instance-wide operator variable requires instance administration inside the mutation. |
-| `PUT /api/v1/projects/{project_id}/watched-branches` | client | write | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/pause` | client | write | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/primary-job` | client | write | |
@@ -316,7 +311,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `health_issue_resolve` | write | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
 | `health_issues_list` | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
 | `health_settings_read` | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
-| `health_settings_replace` | write | Instance administration is checked inside the mutation after project write admission. |
 | `health_test_push` | write | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
 | `history_collection_cancel` | write | |
 | `history_collection_capture_read` | write | |
@@ -403,7 +397,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `project_role_set` | write | |
 | `project_roles_list` | read | |
 | `project_watched_branches_read` | read | |
-| `project_watched_branches_set` | write | |
 | `publication_apply` | manager | |
 | `publication_configuration_read` | manager | |
 | `publication_prepare` | manager | |
@@ -446,7 +439,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_operation_read` | read | |
 | `review_operations_list` | read | |
 | `review_policy_assess` | read | |
-| `review_policy_configure` | write | |
 | `review_policy_read` | read | |
 | `review_pull` | read | |
 | `review_pull_scheduling_read` | read | |
@@ -469,7 +461,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_routes_list` | read | |
 | `review_run` | read | |
 | `review_runs` | read | |
-| `review_scheduling_configure` | write | |
 | `review_scheduling_read` | read | |
 | `review_selection_decision_history` | read | |
 | `review_selection_read` | read | |
@@ -488,8 +479,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `setting_history` | read | |
 | `setting_list` | read | |
 | `setting_read` | read | |
-| `setting_reset` | manager | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
-| `setting_set` | manager | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
+| `setting_reset` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
+| `setting_set` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
 | `tracking_batch` | write | |
 | `tracking_history` | read | |
 | `tracking_revision_read` | read | |
