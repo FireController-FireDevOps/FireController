@@ -100,8 +100,14 @@ def inspect(config, lock_path):
     }
 
 
+class InspectionArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = InspectionArgumentParser(description=__doc__)
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--lock-file", type=Path, required=True)
     a = p.parse_args()

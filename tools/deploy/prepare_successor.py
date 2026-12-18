@@ -28,6 +28,21 @@ _UNSUPPORTED_SHELL_CONTROL_WORDS = {
 _SHELL_SWITCH = re.compile(r'-[a-zA-Z]*c[a-zA-Z]*')
 _SHELL_NAMED_OPTION = re.compile(r'[a-zA-Z][a-zA-Z0-9_-]*')
 _MAX_SHELL_NESTING = 4
+# Standard trailing redirects remain supported. Do not guess at punctuation
+# runs that could also include a shell command boundary.
+_TRAILING_REDIRECTS = {'<', '>', '>>', '<>', '<&', '>&', '>|', '&>', '&>>', '<<', '<<-', '<<<'}
+
+
+def _is_redirect_punctuation(token):
+    return any(char in '<>' for char in token) and all(char in '();|&<>-' for char in token)
+
+
+def _require_supported_redirection(token, following, command_position):
+    if command_position and (_is_redirect_punctuation(token)
+                             or token.isascii() and token.isdecimal() and _is_redirect_punctuation(following)):
+        raise ValueError('unsupported leading successor shell redirection')
+    if _is_redirect_punctuation(token) and token not in _TRAILING_REDIRECTS:
+        raise ValueError('unsupported successor shell redirection punctuation')
 
 
 def shell_operands(value, depth=0):
@@ -47,6 +62,8 @@ def shell_operands(value, depth=0):
     i = 0
     while i < len(tokens):
         token = tokens[i]
+        following = tokens[i + 1] if i + 1 < len(tokens) else ''
+        _require_supported_redirection(token, following, command_position)
         operands.append(token)
         if token and all(char in '();|&' for char in token):
             command_position = True
