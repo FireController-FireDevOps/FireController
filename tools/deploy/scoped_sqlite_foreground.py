@@ -177,6 +177,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
 
     check_setup()
     ops = LinuxFixtureTraceOS(ready.tid)
+    check_setup()
     ops.attach()
     counts = TraceStopCounts()
     try:

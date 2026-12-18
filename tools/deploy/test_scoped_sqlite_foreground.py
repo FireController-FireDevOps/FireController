@@ -207,14 +207,17 @@ class ForegroundHookTest(unittest.TestCase):
                     self.assertEqual(results, [])
 
     def test_identity_checks_can_exhaust_deadline_before_attach_or_ballast(self):
-        for expire_at_birth in (2, 4):
+        for expire_at_birth in (2, 5):
             with self.subTest(expire_at_birth=expire_at_birth):
                 self.assert_setup_deadline(expire_at_birth)
 
     def test_fixture_deadline_controls_ack_even_with_capture_time_remaining(self):
         self.assert_setup_deadline(None, fixture_expiry=True)
 
-    def assert_setup_deadline(self, expire_at_birth, *, fixture_expiry=False):
+    def test_tracer_initialization_cannot_attach_after_readiness_deadline(self):
+        self.assert_setup_deadline(None, expire_in_constructor=True)
+
+    def assert_setup_deadline(self, expire_at_birth, *, fixture_expiry=False, expire_in_constructor=False):
         from unittest.mock import patch
         from scoped_sqlite_foreground import trace_owned_foreground
         from scoped_sqlite_linux import ScopeRefused
@@ -237,8 +240,8 @@ class ForegroundHookTest(unittest.TestCase):
             def stat(path, *args, **kwargs):
                 if path == lease:
                     return external
-                if path == task / "ns/time":
-                    return original_stat(Path("/proc/self/ns/time"))
+                if path in (Path("/proc/self/ns/time"), task / "ns/time"):
+                    return SimpleNamespace(st_dev=83, st_ino=27)
                 if path == task / "exe":
                     return staged_stat
                 return original_stat(path, *args, **kwargs)
@@ -273,15 +276,29 @@ class ForegroundHookTest(unittest.TestCase):
                   patch("scoped_sqlite_linux.LinuxFixtureTraceOS") as tracer,
                   patch("scoped_sqlite_foreground.time.monotonic", side_effect=lambda: clock)):
                 poll.return_value.poll.return_value = []
-                expected = "readiness deadline expired" if fixture_expiry else "setup deadline expired"
+                if expire_in_constructor:
+                    tracer_ops = tracer.return_value
+
+                    def construct(_tid):
+                        nonlocal clock
+                        clock = 2
+                        return tracer_ops
+
+                    tracer.side_effect = construct
+                readiness_expiry = fixture_expiry or expire_in_constructor
+                expected = "readiness deadline expired" if readiness_expiry else "setup deadline expired"
                 with self.assertRaisesRegex(ScopeRefused, expected):
                     trace_owned_foreground(
-                        7, 9, work, 10 if fixture_expiry else 1, lambda: False,
+                        7, 9, work, 10 if readiness_expiry else 1, lambda: False,
                         root=root, lease=lease, runner=runner, kind="wal", before_arm=before_arm,
                     )
                 self.assertFalse((work / "output" / "trace-armed").exists())
                 if expire_at_birth == 2:
                     tracer.assert_not_called()
+                elif expire_in_constructor:
+                    tracer.assert_called_once_with(8)
+                    tracer.return_value.attach.assert_not_called()
+                    tracer.return_value.detach_after_refusal.assert_not_called()
                 else:
                     tracer.return_value.require_interrupt_stop.assert_called_once()
                     tracer.return_value.detach_after_refusal.assert_called_once()
