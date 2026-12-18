@@ -25,6 +25,10 @@ def shell_operands(value, depth=0):
     """Inspect bounded literal shell operands, never evaluate or execute text."""
     if depth > _MAX_SHELL_NESTING:
         raise ValueError('successor shell command nesting exceeds inspection limit')
+    # shlex discards newlines rather than exposing shell command boundaries.
+    # Only single-line literal shell text is inside this static grammar.
+    if '\n' in value or '\r' in value:
+        raise ValueError('successor shell command must be a single line')
     lexer = shlex.shlex(value, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""

@@ -10,6 +10,14 @@ class SuccessorStaticShellFormsTests(unittest.TestCase):
         self.assertTrue(references_root(source, '/srv/work area'))
         self.assertFalse(references_root(source, '/srv/work'))
 
+    def test_static_shell_grammar_refuses_multiline_command_text(self):
+        for separator in ('\n', '\r\n'):
+            source = f'os.system({"printf ready" + separator + "pwd"!r})'
+            with self.subTest(separator=separator), self.assertRaisesRegex(ValueError, 'single line'):
+                references_root(source, '/fixture/work')
+        source = r"""os.system("printf ready; sh -c 'printf %s /fixture/work/summary'")"""
+        self.assertTrue(references_root(source, '/fixture/work'))
+
     def test_named_shell_options_preserve_nested_literal_operands(self):
         for flags in ("-o pipefail", "+o pipefail", "-O extglob", "+O extglob"):
             with self.subTest(flags=flags):
