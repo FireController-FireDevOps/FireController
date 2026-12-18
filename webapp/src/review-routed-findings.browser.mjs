@@ -204,3 +204,19 @@ for (const recovery of ['retry', 'previous']) {
     });
   });
 }
+
+test('refresh on a later page rereads earlier pages instead of reusing the old snapshot', async () => {
+  await withRoutedFixture('continuation', async (page) => {
+    const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+    await panel.getByRole('button', { name: 'Next routed findings' }).click();
+    await panel.getByRole('button', { name: 'Retry routed findings' }).click();
+    await panel.getByRole('button', { name: 'Second route' }).waitFor();
+    await panel.getByRole('button', { name: 'Refresh routed findings', exact: true }).click();
+    await page.waitForFunction(() => window.fixtureCursors.length === 4);
+    await panel.getByRole('button', { name: 'Previous routed findings' }).click();
+    await panel.getByRole('button', { name: 'First route' }).waitFor();
+    await page.waitForFunction(() => window.fixtureCursors.length === 5);
+    assert.deepEqual(await page.evaluate(() => window.fixtureCursors),
+      [null, 'second-page', 'second-page', 'second-page', null]);
+  });
+});

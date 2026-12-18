@@ -1,5 +1,4 @@
 import ast
-import types
 import json
 import sys
 import tempfile
@@ -18,14 +17,18 @@ class RenderTest(unittest.TestCase):
         original=raw.decode().split("if __name__=='__main__':",1)[0]
         self.assertEqual(result.split("if __name__=='__main__':",1)[0],original.replace(OLD_ROOT,fresh))
         self.assertNotIn(OLD_ROOT,result)
-        # The fixture execution test covers rejection before module loading
-        # and verifies the exact adapter call for an admitted entrypoint.
-        main = result.split("if __name__=='__main__':", 1)[1]
-        code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
-        with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
-            exec(code, {'sys': types.SimpleNamespace(argv=['script'])})
-        with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
-            exec(code, {'sys': types.SimpleNamespace(argv=['script', '--unsupported'])})
+        # Verify the generated guard against its real sys.argv source.
+        # Do not execute the generated entrypoint in this contract test.
+        bootstrap = ast.parse(result).body[-1].body[0].value
+        self.assertEqual(bootstrap.func.id, 'exec')
+        loader = ast.parse(bootstrap.args[0].value)
+        actual_guard = loader.body[1]
+        expected_guard = ast.parse(
+            "if len(sys.argv) != 2 or sys.argv[1] not in "
+            "('--prepare-reviewed-image', '--admit-reviewed-operation'):\n"
+            "    raise SystemExit('explicit split operation mode required')"
+        ).body[0]
+        self.assertEqual(ast.dump(actual_guard), ast.dump(expected_guard))
         for invalid in [OLD_ROOT,fresh+'/../old','/tmp/operation']:
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
@@ -57,6 +60,36 @@ class RenderTest(unittest.TestCase):
         ast.parse(rendered)
         retained = rendered.split("if __name__=='__main__':", 1)[0]
         self.assertEqual(retained, (before + addition).decode().replace(OLD_ROOT, fresh))
+
+    def test_comments_and_canonical_sibling_paths_are_not_old_root_references(self):
+        prefix, entry = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        addition = f'# Reviewed from {OLD_ROOT}\nBACKUP=Path({(OLD_ROOT + "-rollback")!r})\n'.encode()
+        template = prefix + addition + b"if __name__=='__main__':" + entry
+        rendered = render(template, '/root/firecontroller-operations/release-fresh',
+                          hashlib.sha256(template).hexdigest(), OLD_ROOT)
+        self.assertIn(addition.decode(), rendered)
+
+    def test_other_old_root_references_are_still_refused(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        for reference in (f'Path({OLD_ROOT!r})', f'{(OLD_ROOT + "/resource")!r}',
+                          f'{OLD_ROOT.encode()!r}', f'f"{OLD_ROOT}{{dynamic}}"',
+                          f'f"{OLD_ROOT}-sibling{{dynamic}}"',
+                          f'Path({(OLD_ROOT + "-sibling/../" + Path(OLD_ROOT).name)!r})'):
+            with self.subTest(reference=reference):
+                template = before + f'OTHER={reference}\n'.encode() + b"if __name__=='__main__':" + after
+                with self.assertRaisesRegex(ValueError, 'another reference to the original operation root'):
+                    render(template, '/root/firecontroller-operations/release-fresh',
+                           hashlib.sha256(template).hexdigest(), OLD_ROOT)
+
+    def test_reviewed_bindings_cannot_shadow_bootstrap(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        for declaration in (b'globals = {}', b'import math as exec', b'__builtins__ = {}',
+                            b'def setup():\n    global globals\n    globals = {}'):
+            with self.subTest(declaration=declaration):
+                template = before + declaration + b"\nif __name__=='__main__':" + after
+                with self.assertRaisesRegex(ValueError, 'shadows split loader bootstrap'):
+                    render(template, '/root/firecontroller-operations/release-fresh',
+                           hashlib.sha256(template).hexdigest(), OLD_ROOT)
 
     def test_helper_global_root_declaration_remains_refused(self):
         raw = TEMPLATE.replace(b"if __name__=='__main__':",
