@@ -39,6 +39,11 @@ def require_entrypoint_stdio():
     require_descriptor(0, readable=True, purpose="readable stdin required")
     require_descriptor(1, readable=False, purpose="writable stdout required for operation report")
     require_descriptor(2, readable=False, purpose="writable stderr required for operation output")
+    require_report_stream()
+
+
+def require_report_stream():
+    """Validate the text stream independently of standard descriptor 1."""
     # Validate the stream that actually carries the JSON report as well as FD 1.
     # The two descriptors may differ under a supported in-process capture.
     try:

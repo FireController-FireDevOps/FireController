@@ -14,6 +14,7 @@ from rehearsal_storage import StorageRefusal, opened_mount_id
 
 
 CHUNK = 256 * 1024
+TEMP_SAMPLE_MINIMUM = 2 * 1024 * 1024  # Match the qualified CI TEMP sample size.
 FIXTURE_CEILING = 96 * 1024 * 1024
 DATABASE_CEILING = 8 * 1024 * 1024
 
@@ -23,7 +24,8 @@ def run(directory, kind, total_bytes, emit):
     directory = Path(directory)
     if (kind not in {"wal", "temp"} or type(total_bytes) is not int
             or not 0 < total_bytes <= FIXTURE_CEILING or total_bytes % CHUNK
-            or (kind == "wal" and total_bytes < 2 * CHUNK)):
+            or (kind == "wal" and total_bytes < 2 * CHUNK)
+            or (kind == "temp" and total_bytes < TEMP_SAMPLE_MINIMUM)):
         raise ValueError("exact bounded fixture size and mode required")
     db = directory / "proof.sqlite3"
     fd = os.open(db, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -114,7 +116,8 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("mode", choices=("wal", "temp"))
     parser.add_argument("bytes", type=int)
-    parser.add_argument("expect", choices=("under_limit", "sqlite_full"))
+    parser.add_argument("expect", choices=("under_limit", "sqlite_full"),
+                        help="SQLite outcome only; TEMP spill requires the independent syscall trace")
     args = parser.parse_args()
     # Outside the enforced launcher no CLI fixture may pressure a normal volume.
     from rehearsal_storage import inspect_candidate

@@ -206,6 +206,8 @@ def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
         require_unmounted_recovery_workspace(work)
         prepared_intent(work, intent, proof, held)
         require_staged_runner()
+        if supervisor.qualify_failure(work, lease, held[-1][1], observed, proof['exit_code']) != proof['supervisor']:
+            raise Refuse('supervised terminal identity changed')
         runner_copy.unlink()
         sync(work)
         inventory(work, removed=True)

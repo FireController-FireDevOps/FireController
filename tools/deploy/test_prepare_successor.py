@@ -9,6 +9,13 @@ import prepare_successor
 
 
 class SuccessorPathTests(unittest.TestCase):
+    def test_rejects_computed_shell_operands(self):
+        self.assertFalse(prepare_successor.references_root("run('echo fixture', shell=True)", '/neutral'))
+        cases = ("run('echo ' + 'fixture', shell=True)", "run(['sh', '-c', 'echo ' + 'fixture'])")
+        for source in cases:
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'computed'):
+                prepare_successor.references_root(source, '/neutral')
+
     def test_successor_checks_complete_old_and_new_root_references(self):
         with tempfile.TemporaryDirectory() as temp:
             self.check_paths(Path(temp).resolve())

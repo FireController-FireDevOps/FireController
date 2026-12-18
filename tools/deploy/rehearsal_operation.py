@@ -109,6 +109,13 @@ def checked_digest(path, limit, owner_uid=None, *, durable=False):
     return digest, info
 
 
+def require_no_source_sidecars(source, message):
+    source = Path(source)
+    for suffix in ('-wal', '-shm', '-journal'):
+        if os.path.lexists(str(source) + suffix):
+            raise Refuse(message)
+
+
 def checked_file(path, expected, limit, owner_uid=None):
     actual, info = checked_digest(path, limit, owner_uid)
     if actual != expected:
@@ -366,9 +373,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 raise Refuse("protected input overlaps operation root")
         if (source_stat.st_dev, source_stat.st_ino) == (runner_stat.st_dev, runner_stat.st_ino):
             raise Refuse("protected inputs alias")
-        for suffix in ("-wal", "-shm", "-journal"):
-            if Path(str(source) + suffix).exists():
-                raise Refuse("standalone snapshot required")
+        require_no_source_sidecars(source, "standalone snapshot required")
         fs = os.fstatvfs(storage[0]) if scope else os.statvfs(root)
         launcher_size = storage[2].st_size if scope else 0
         if scope:
@@ -443,9 +448,14 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             fcntl.flock(lock, fcntl.LOCK_UN)
             try:
                 if observe_supervised_failure:
-                    code, observed_supervisor = supervisor.run_observed(
-                        work, Path(lease), [lock_stat.st_dev, lock_stat.st_ino], command, **(
-                            {"scoped_uid": os.geteuid()} if scope else {}))
+                    if scope and _bounded_report_custody is not None:
+                        outcome = supervisor.run_observed_scoped_report(work, Path(lease), lock_stat, command)
+                        code, observed_supervisor = outcome.code, outcome.failure_binding
+                        report_supervisor_witness = outcome.success_witness
+                    else:
+                        code, observed_supervisor = supervisor.run_observed(
+                            work, Path(lease), [lock_stat.st_dev, lock_stat.st_ino], command, **(
+                                {"scoped_uid": os.geteuid()} if scope else {}))
                 elif observe_scoped_report:
                     code, report_supervisor_witness = supervisor.run_scoped_report(work, Path(lease), lock_stat, command)
                 else:
@@ -561,9 +571,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         # A successful consumer may change DB bytes; only replay provenance is claimed.
         checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
         checked_file(runner, runner_sha256, 128 * 1024**2)
-        for suffix in ("-wal", "-shm", "-journal"):
-            if Path(str(source) + suffix).exists():
-                raise Refuse("recovery source acquired a SQLite sidecar")
+        require_no_source_sidecars(source, "recovery source acquired a SQLite sidecar")
         if sorted(p.name for p in data.iterdir()) != ["firecontroller.sqlite"]:
             raise Refuse("unexpected rehearsal data or active SQLite sidecar")
         output_sha, output_stat = checked_digest(copied, max_database_bytes, durable=True)

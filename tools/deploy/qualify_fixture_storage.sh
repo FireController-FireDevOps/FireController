@@ -2,7 +2,7 @@
 # Disposable fixture qualification; never use an installed runner.
 set -euo pipefail
 case ${1:-} in
-    backend|foreground|supervised-failure|supervised-success) phase=$1 ;;
+    backend|foreground|supervised-failure|supervised-success|supervised-observed-success) phase=$1 ;;
     *) printf '%s\n' 'Expected one qualification phase' >&2; exit 2 ;;
 esac
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
@@ -111,5 +111,11 @@ case "$phase" in
         timeout --foreground --signal=TERM --kill-after=5s 45s \
             python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
             "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-supervised-success
+        ;;
+    supervised-observed-success)
+        timeout --foreground --signal=TERM --kill-after=5s 45s \
+            python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+            "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-observed-supervised-success
+        printf 'Original observed-v2 success handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
         ;;
 esac

@@ -12,10 +12,10 @@ import bounded_rehearsal as bounded
 import supervised_failure as supervisor
 
 
-def qualify(root, outside, wrapper, runner):
+def qualify(root, outside, wrapper, runner, *, observed=False):
     from qualify_scoped_launches import MODE_LIMIT, REVISION, digest, reclaim_case
 
-    name = "unit-scoped-success-witness"
+    name = "unit-scoped-observed-success-witness" if observed else "unit-scoped-success-witness"
     work = root / name
     source, lease, budget, source_lease, control = (outside / (name + ext)
                                                   for ext in (".sqlite", ".lease", ".budget", ".source", ".control"))
@@ -29,6 +29,7 @@ def qualify(root, outside, wrapper, runner):
     args = dict(root=root, operation=name, source=source, source_sha256=digest(source), lease=lease,
                 budget_lease=budget, source_lease=source_lease, runner=runner, runner_sha256=digest(runner),
                 revision=REVISION, reserve_bytes=0, max_database_bytes=8*1024**2, supervised=True,
+                observe_supervised_failure=observed,
                 storage_policy=dict(abi="fc-rehearsal-storage-v1", aggregate_bytes=MODE_LIMIT,
                                     protected_root=str(outside), launcher=str(wrapper), launcher_sha256=digest(wrapper),
                                     qualified_runner_sha256=digest(runner)))
@@ -44,8 +45,13 @@ def qualify(root, outside, wrapper, runner):
         nonlocal launches
         if command[0] != "/usr/bin/systemd-run" or command == ["/usr/bin/systemd-run", "--version"]:
             return original_popen(command, *pos, **kw)
-        if command != supervisor.scoped_report_command(work, lease, lease.lstat()):
-            raise RuntimeError("fixture changed exact scoped launcher")
+        lock_stat = lease.lstat()
+        if observed:
+            expected = supervisor.observed_command(work, lease, lock_stat, scoped_uid=os.geteuid())
+        else:
+            expected = supervisor.scoped_report_command(work, lease, lock_stat)
+        if launches or command != expected:
+            raise RuntimeError("fixture must use exactly one original scoped launch")
         launches += 1
         return original_popen(["/usr/bin/sudo", "-n", "--", *command], *pos, **kw)
 
@@ -81,6 +87,9 @@ def qualify(root, outside, wrapper, runner):
     intent = bounded.failed_equivalent.read_record(pending)
     witness = intent["result"].get("supervisor_witness")
     supervisor.checked_retained_scoped_supervisor_witness(work, lease, lease.lstat(), witness)
+    expected_version = 2 if observed else 1
+    if witness["version"] != expected_version:
+        raise RuntimeError(f"fixture requires an original v{expected_version} success witness")
     if (launches != 1 or (work / "terminal.json").exists()
             or (work / "write-scope").exists() or digest(staged) != digest(canonical)
             or digest(source) != args["source_sha256"] or control.read_bytes() != b"fixture independently protected"):
@@ -116,4 +125,7 @@ def qualify(root, outside, wrapper, runner):
                     or digest(path) != original_digest):
                 raise RuntimeError("rejected report replay changed the settled report or receipt")
     reclaim_case(root, work, supervised=True)
-    print("Original supervised success and exact report crash recovery qualified without relaunch", flush=True)
+    if observed:
+        print("Original observed-v2 success and exact report crash recovery qualified without relaunch", flush=True)
+    else:
+        print("Original supervised success and exact report crash recovery qualified without relaunch", flush=True)

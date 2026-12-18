@@ -28,8 +28,11 @@ class DurableRecordPublicationTests(unittest.TestCase):
             del names[name]
 
         def fsync(fd):
-            if fd == 11 and cut == "file fsync":
-                raise OSError(cut)
+            if fd == 11:
+                # Buffered JSON must reach the descriptor before its durability barrier.
+                storage.fdopen.return_value.__enter__.return_value.flush.assert_called_once()
+                if cut == "file fsync":
+                    raise OSError(cut)
             if fd == 10 and "record.json" in names and not existing and cut == "parent fsync":
                 raise OSError(cut)
 

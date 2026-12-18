@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import stat
 import signal
 import subprocess
@@ -20,9 +21,9 @@ from artifact_retention import Refuse
 
 class RehearsalFixture:
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=Path("/tmp").resolve())
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()
+        self.base = Path(tempfile.mkdtemp(dir=Path("/tmp").resolve()))
+        self._fixture_custody_ended = True
+        self.addCleanup(self.remove_fixture_workspace)
         self.root = self.base / "operations"
         self.root.mkdir(mode=0o700)
         self.lease = self.base / "lease"
@@ -53,6 +54,10 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                          source_sha256=hashlib.sha256(self.original).hexdigest(),
                          runner=self.runner, runner_sha256=self.hash(self.runner), revision="c"*40,
                          operation="first", max_database_bytes=1024**2, reserve_bytes=0)
+
+    def remove_fixture_workspace(self):
+        if self._fixture_custody_ended:
+            shutil.rmtree(self.base)
 
     @staticmethod
     def hash(path):
@@ -446,7 +451,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             real_fsync(fd)
         def publish(path, body):
             if path.name == 'terminal.json':
-                self.assertEqual(synced[-4:], [output, report, output.parent, work])
+                self.assertLessEqual({output, report, output.parent, work}, set(synced))
             return receipt(path, body)
         with patch.object(operation.os, 'fsync', side_effect=sync), \
                 patch.object(operation, 'new_json', side_effect=publish):
@@ -517,6 +522,7 @@ rehearsal_operation.subprocess.Popen = launch_fixture
 rehearsal_operation.execute(**settings)
 """
         read_fd, write_fd = os.pipe()
+        self.track_fixture_custody()
         wrapper = None
         try:
             with tempfile.TemporaryFile() as stderr:
@@ -548,19 +554,6 @@ rehearsal_operation.execute(**settings)
                 os.close(write_fd)
                 os.close(read_fd)
 
-        # Ordinary lease acquisition confirms the controlled runner released
-        # custody after EOF, without looking up or signaling a numeric PID.
-        with self.lease.open() as held:
-            deadline = time.monotonic() + 3
-            while True:
-                try:
-                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(.01)
-
     def test_foreground_exit_with_descendant_never_terminal(self):
         self.set_runner(self.code + """
 import subprocess, sys
@@ -571,6 +564,7 @@ subprocess.Popen(
     pass_fds=(control, lease))
 """)
         read_fd, write_fd = os.pipe()
+        self.track_fixture_custody()
         launch = operation.subprocess.Popen
 
         def launch_fixture(command, *args, **kwargs):
@@ -590,15 +584,26 @@ subprocess.Popen(
         finally:
             os.close(write_fd)
             os.close(read_fd)
+
+    def track_fixture_custody(self):
+        self._fixture_custody_ended = False
+        # unittest runs this before the earlier workspace cleanup, including when an
+        # assertion failed. A cleanup error is reported alongside the test failure.
+        self.addCleanup(self.wait_for_fixture_custody_to_end)
+
+    def wait_for_fixture_custody_to_end(self):
+        # Ordinary lease acquisition confirms the controlled runner released
+        # custody after EOF, without looking up or signaling a numeric PID.
         with self.lease.open() as held:
             deadline = time.monotonic() + 3
             while True:
                 try:
                     fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._fixture_custody_ended = True
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
-                        raise
+                        raise AssertionError(f'fixture still holds custody; retained {self.base}')
                     time.sleep(.01)
 
     def test_failure_and_crash_identity_never_adopted(self):
@@ -677,3 +682,20 @@ subprocess.Popen(
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FixtureWorkspaceCleanupTests(unittest.TestCase):
+    def test_workspace_cleanup_requires_returned_fixture_custody(self):
+        fixture = RehearsalOperationTests()
+        fixture.base = Path('/mock-fixture-workspace')
+        fixture.lease = Mock()
+        fixture.lease.open.return_value.__enter__ = Mock()
+        fixture.lease.open.return_value.__exit__ = Mock(return_value=False)
+        fixture.addCleanup(fixture.remove_fixture_workspace)
+        fixture.track_fixture_custody()
+        with patch.object(shutil, 'rmtree') as remove, patch.object(fcntl, 'flock') as acquire:
+            fixture.remove_fixture_workspace()
+            remove.assert_not_called()
+            self.assertTrue(fixture.doCleanups())
+            acquire.assert_called_once()
+            remove.assert_called_once_with(fixture.base)

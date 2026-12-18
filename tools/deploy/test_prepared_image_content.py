@@ -201,6 +201,16 @@ class ContentTest(unittest.TestCase):
             if mode=='missing':del self.blobs[self.layer['digest']]
             else:self.blobs[self.layer['digest']]=b'changed'
             with self.assertRaises((KeyError,ValueError)):self.verify()
+    def test_same_size_corruption_of_retained_base_refuses(self):
+        self.assertEqual(self.verify(), self.report['image'])
+        manifest = json.loads(self.blobs[self.report['image'].split('@')[1]])
+        digest = manifest['layers'][0]['digest']
+        original = self.blobs[digest]
+        self.blobs[digest] = bytes([original[0] ^ 1]) + original[1:]
+        self.assertEqual(len(self.blobs[digest]), len(original))
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_changed_source_archive_and_preimage_refuse(self):
         original=copy.deepcopy(self.report)
         for key in ['source','archive_sha256','binary_sha256','previous_image']:

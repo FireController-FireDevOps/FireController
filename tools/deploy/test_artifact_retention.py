@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from artifact_test_fixtures import captured_report, temporary_root
@@ -711,7 +712,11 @@ sys.stdin.buffer.read(1)
         target = "/artifacts/copy (deleted)"
         def directories(path):
             return iter([proc]) if path == Path("/proc") else iter([])
-        with patch.object(Path, "iterdir", directories), patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
+        def fixture_stat(path):
+            self.assertTrue(path.is_relative_to(proc), path)
+            return SimpleNamespace(st_mode=0o100400, st_dev=1, st_ino=2)
+
+        with patch.object(Path, "iterdir", directories), patch.object(Path, "stat", fixture_stat), patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
              patch.object(r.os, "readlink", return_value=target):
             references = r.active_paths()
         self.assertEqual(references.count(target), 1)
@@ -792,7 +797,11 @@ class ThreadReferenceTests(unittest.TestCase):
             read.append(path)
             return str(separate if path == proc / "task/124/fd/0" else shared)
 
-        with patch.object(Path, "iterdir", directories), \
+        def fixture_stat(path):
+            self.assertTrue(path.is_relative_to(proc), path)
+            return SimpleNamespace(st_mode=0o100400, st_dev=1, st_ino=2)
+
+        with patch.object(Path, "iterdir", directories), patch.object(Path, "stat", fixture_stat), \
                 patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
                 patch.object(r.os, "readlink", side_effect=readlink):
             self.assertEqual(r.active_paths(), [str(shared), str(separate), "/proc"])
