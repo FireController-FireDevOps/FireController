@@ -145,14 +145,15 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             "fd=int(os.environ['FC_ARTIFACT_LEASE_FD']); s=os.fstat(fd); "
             "ready=Path('ready'); tmp=ready.with_suffix('.tmp'); "
             "tmp.write_text(json.dumps([s.st_dev,s.st_ino])); tmp.replace(ready); "
-            "exec('for _ in range(1000):\\n if Path(\"finish\").exists(): break\\n time.sleep(.01)\\nelse: raise RuntimeError(\"import timed out\")')")
+            "exec('for _ in range(1000):\\n if Path(\"finish\").exists(): break\\n time.sleep(.01)\\nelse: raise RuntimeError(\"import timed out\")'); Path('finish-ack').touch()")
         middle = ("import os,sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
             "from artifact_operation import lease_subprocess_options; "
             "from pathlib import Path; "
             "worker=subprocess.Popen([sys.executable,'-c',"+repr(leaf)+"],**lease_subprocess_options(required=True,expected_mode='WRITE')); "
             "os.close(int(os.environ['FC_ARTIFACT_LEASE_FD'])); Path('middle-closed').touch(); "
-            "worker.wait(timeout=12); "
-            "Path('worker-finished').touch()")
+            "status=worker.wait(timeout=12); "
+            "Path('worker-finished').touch(); "
+            "Path('worker-success').touch() if status == 0 else None")
         # The real wrapper gives its child a second session; record that fresh
         # group at the launch boundary so teardown owns both fixture groups.
         track = (
@@ -192,6 +193,11 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
                     except BlockingIOError:
                         time.sleep(.01)
             self.assertTrue(released, 'nested child did not release custody after finishing')
+            deadline = time.monotonic() + 2
+            while not (self.root / 'worker-success').exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertTrue((self.root / 'finish-ack').is_file(), 'leaf did not acknowledge finish')
+            self.assertTrue((self.root / 'worker-success').is_file(), 'leaf did not exit successfully')
             self.assertFalse(any(p.name.endswith('.json') for p in self.root.iterdir()))
         finally:
             finish.touch(exist_ok=True)

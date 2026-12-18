@@ -34,6 +34,8 @@ The path-filtered PR workflow is designed to qualify ext4 exhaustion in a
 disposable GitHub-hosted VM at the exact PR comparison. It runs real native
 foreground and transient supervised launchers with a fixture SQLite runner,
 proving successful durable reports, aggregate capacity failure without success
-evidence, and denied writes to parent-owned evidence. This does not qualify
+evidence, and denied file-content writes to parent-owned evidence. Landlock ABI 5
+does not restrict all file metadata changes; this fixture does not establish that
+evidence owned by the same account is immutable. This does not qualify
 the installation-provided runner or production storage backing. A supported
 installation qualification still must establish those facts before release.

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ def snapshot(root):
     state = {}
     for path in root.iterdir():
         info = path.lstat()
-        state[path.name] = (info.st_dev, info.st_ino, path.read_bytes())
+        state[path.name] = (info.st_dev, info.st_ino, stat.S_IMODE(info.st_mode), path.read_bytes())
     return state
 
 
@@ -49,7 +50,11 @@ class ReadOnlyEntrypointTests(unittest.TestCase):
             # isolated; actual lock, receipt and eligibility remain real.
             launcher = ("import sys; sys.path.insert(0, " + repr(str(entry.parent)) + "); "
                         "import artifact_retention; artifact_retention.active_paths=lambda root: []; "
-                        "import artifact_schedule; artifact_schedule.main()")
+                        "import artifact_schedule; "
+                        "defend=lambda event,args: (_ for _ in ()).throw(AssertionError("
+                        "'unexpected inspector child launch')) if event in "
+                        "('subprocess.Popen','os.exec','os.system','os.posix_spawn','os.fork','os.spawn') else None; "
+                        "sys.addaudithook(defend); artifact_schedule.main()")
             opts = ["--config", str(config), "--lock-file", str(lease)]
             isolated = [sys.executable, "-B", "-c", launcher] + opts
             before_dry = snapshot(root)
