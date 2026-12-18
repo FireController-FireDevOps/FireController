@@ -4,6 +4,35 @@ import { HealthBanner, healthIssueLabel } from './health-banner';
 import type { HealthIssue, HealthIssueList } from './api';
 
 describe('health banner', () => {
+  it('announces grouped critical review severity and labels the linked primary row', () => {
+    const since = '2026-01-01T00:00:00Z';
+    for (const projected of [false, true]) {
+      for (const severity of ['warning', 'critical'] as const) {
+        const list: HealthIssueList = {
+          visible: true,
+          operations_home_project_id: 'project_home',
+          operators_configured: true,
+          issues: [{ id: 'review_severity', kind: 'stuck_review_operation', state: 'open',
+            severity, first_seen_at: since, last_seen_at: since, occurrences: 1,
+            reminders: 0, detail: 'Primary stuck review.' }],
+          stuck_work: projected ? [{ kind: 'stuck_review_operation', issue_id: 'review_severity',
+            project_id: 'project_home', project_name: 'Home', channel: 'hosted',
+            operation_id: 'review_operation_severity', pull_number: 210,
+            since, reminders: 0, detail: 'Primary stuck review.' }] : [],
+        };
+        const html = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" />);
+        const critical = severity === 'critical';
+        const summary = '1 stuck work item' + (critical ? ' (critical)' : '');
+        expect(html).toContain('aria-atomic="true">' + summary + '</p>');
+        expect(html).toContain('<summary>' + summary + '</summary>');
+        expect(html).toContain('<strong>' + (critical ? 'Critical: ' : '') +
+          '<a href="/projects/project_home/health/review_severity">Review needs attention</a>');
+        expect(html.match(/Primary stuck review[.]/g)).toHaveLength(1);
+        expect(html).not.toContain('instance health issue');
+      }
+    }
+  });
+
   it('shows plain labels and relative times, never raw kinds, IDs or timestamps', () => {
     const firstSeen = new Date(Date.now() - 3 * 3600000).toISOString();
     const list = {

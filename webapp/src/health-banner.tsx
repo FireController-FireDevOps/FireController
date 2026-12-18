@@ -52,12 +52,13 @@ function stuckReviewRows(list: HealthIssueList) {
       displayed.add(issue.id);
       return [issue];
     });
-    return { id: work.issue_id, detail: work.detail, firstSeen: work.since, related };
+    return { id: work.issue_id, detail: work.detail, firstSeen: work.since, related,
+      critical: byID.get(work.issue_id)?.severity === 'critical' };
   });
   for (const issue of byID.values()) {
     if (issue.kind === 'stuck_review_operation' && !displayed.has(issue.id)) {
       displayed.add(issue.id);
-      rows.push({ id: issue.id, detail: issue.detail, firstSeen: issue.first_seen_at, related: [] });
+      rows.push({ id: issue.id, detail: issue.detail, firstSeen: issue.first_seen_at, related: [], critical: issue.severity === 'critical' });
     }
   }
   return { rows, displayed };
@@ -77,10 +78,13 @@ export function HealthBanner({ list, projectID }: { list?: HealthIssueList; proj
   const summary = openCount === 0 ? '' :
     (openCount === 1 ? '1 instance health issue is open' : `${openCount} instance health issues are open`) +
     (critical ? ' (critical)' : '');
+  const stuckSummary = rows.length === 0 ? '' :
+    `${rows.length} stuck work ${rows.length === 1 ? 'item' : 'items'}` +
+    (groupedCritical > 0 ? ' (critical)' : '');
   return (
     <>
       <p className="health-announcement" role="status" aria-live="polite" aria-atomic="true">
-        {[summary, rows.length > 0 ? `${rows.length} stuck work ${rows.length === 1 ? 'item' : 'items'}` : '']
+        {[summary, stuckSummary]
           .filter(Boolean).join(' · ')}
       </p>
       {summary && (
@@ -102,11 +106,12 @@ export function HealthBanner({ list, projectID }: { list?: HealthIssueList; proj
       )}
       {rows.length > 0 && (
         <details className={`health-banner stuck-work ${groupedCritical ? 'health-banner-critical' : 'health-banner-warning'}`}>
-          <summary>{rows.length} stuck work {rows.length === 1 ? 'item' : 'items'}</summary>
+          <summary>{stuckSummary}</summary>
           <ul>
             {rows.map(work => (
               <li key={work.id}>
                 <strong>
+                  {work.critical ? 'Critical: ' : ''}
                   {work.id ? (
                     <a href={`/projects/${encodeURIComponent(projectID)}/health/${encodeURIComponent(work.id)}`}>
                       Review needs attention
