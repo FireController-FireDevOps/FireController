@@ -40,6 +40,15 @@ def checked_blob(get_blob, digest, size=None, *, allow_unknown_size=False, limit
     return raw
 
 
+def validate_tar_end(plain, member_end):
+    """Require zero member padding, two end blocks, and only whole zero padding blocks."""
+    block = tarfile.BLOCKSIZE
+    padded_end = (member_end + block - 1) // block * block
+    if (len(plain) % block or len(plain) < padded_end + 2 * block
+            or plain.count(0, member_end) != len(plain) - member_end):
+        raise ValueError('invalid prepared binary tar termination')
+
+
 def verify_binary_layer(layer, raw, diff_id, binary_hash):
     """Verify the terminal, single-file overlay produced for this release."""
     if layer.get('mediaType') != GZIP_LAYER:
@@ -56,6 +65,7 @@ def verify_binary_layer(layer, raw, diff_id, binary_hash):
             if (member is None or member.name != 'fcd' or not member.isreg()
                     or member.mode != 0o555 or not 1 <= member.size <= MAX_OVERLAY):
                 raise ValueError('prepared layer must contain only the qualified fcd')
+            validate_tar_end(plain, member.offset_data + member.size)
             payload = archive.extractfile(member)
             actual = hashlib.sha256()
             with payload:

@@ -59,19 +59,21 @@ class PreparerCleanupTests(unittest.TestCase):
             expected = prepare.SCOPED_HELPERS | prepare.FAILED_HELPERS
             self.assertEqual(set(hashes), expected)
             probe = dedent("""
-                import ast, importlib, json, sys
+                import importlib, json, sys
                 from pathlib import Path
-                root = Path(sys.argv[1])
-                tree = ast.parse(sys.stdin.read(), filename="generated_rehearsal.py")
-                # Execute the generated import prefix, not the final rehearsal invocation.
-                assert isinstance(tree.body[-1], ast.Expr)
-                assert isinstance(tree.body[-1].value, ast.Call)
-                assert isinstance(tree.body[-1].value.func, ast.Name)
-                assert tree.body[-1].value.func.id == "print"
-                tree.body.pop()
-                namespace = {}
-                exec(compile(tree, "generated_rehearsal.py", "exec"), namespace)
-                assert namespace["execute"] is sys.modules["bounded_rehearsal"].execute
+                root = Path(sys.argv[1]).resolve()
+                sys.path.insert(0, str(root))
+                owner = importlib.import_module("bounded_rehearsal")
+                assert Path(owner.__file__).resolve() == root / "bounded_rehearsal.py"
+                called = []
+                def record(*args, **kwargs):
+                    called.append(kwargs)
+                    return {"state": "fixture"}
+                owner.execute = record
+                exec(compile(sys.stdin.read(), "generated_rehearsal.py", "exec"), {"__name__": "__main__"})
+                assert len(called) == 1
+                assert not called[0].get("observe_supervised_failure", False)
+                assert not called[0].get("discard_failed_equivalent", False)
                 for filename in json.loads(sys.argv[2]):
                     module = importlib.import_module(Path(filename).stem)
                     assert Path(module.__file__).resolve() == root / filename

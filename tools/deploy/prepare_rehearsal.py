@@ -84,6 +84,14 @@ def render(config, policy, package):
     storage = validate_policy(args.get("storage_policy"), args["runner_sha256"])
     for name in ("launcher", "protected_root"):
         canonical_path(storage[name], f"storage_policy.{name}")
+    root = Path(args['root'])
+    external_paths = {name: args[name] for name in ('source', 'runner', 'lease')}
+    external_paths.update({f'storage_policy.{name}': storage[name]
+                           for name in ('launcher', 'protected_root')})
+    for name, value in external_paths.items():
+        path = Path(value)
+        if path == root or root in path.parents:
+            raise Refuse(f'rehearsal root overlaps protected path: {name}')
     verify_failed_helpers(package, SCOPED_HELPERS | FAILED_HELPERS)
     if enabled:
         args.update(observe_supervised_failure=True,discard_failed_equivalent=True)

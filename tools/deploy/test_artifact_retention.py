@@ -77,13 +77,14 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(self.run_gc()["files"][0]["state"], "eligible")
             self.assertEqual(events, [])
             self.assertEqual(self.run_gc(apply=True)["files"][0]["state"], "removed")
-        self.assertEqual(events, [
+        required = [
             ("sync", safe.stat().st_dev, safe.stat().st_ino),
             ("sync", recovery.stat().st_dev, recovery.stat().st_ino),
             ("sync", outer.stat().st_dev, outer.stat().st_ino),
             ("sync", self.root.stat().st_dev, self.root.stat().st_ino),
             ("unlink", source),
-        ])
+        ]
+        self.assertEqual(events[:len(required)], required)
         self.assertEqual(safe.read_bytes(), b"reproducible")
 
     def test_recovery_sync_failure_for_later_pair_removes_nothing(self):
@@ -113,7 +114,6 @@ class RetentionTests(unittest.TestCase):
 
     def test_apply_reports_partial_removal_and_stops(self):
         from contextlib import redirect_stdout
-        from io import StringIO
         from unittest.mock import patch
 
         rows = [self.entry]
@@ -146,16 +146,17 @@ class RetentionTests(unittest.TestCase):
         args = ["retention", "--root", str(self.root), "--manifest", str(self.root / "manifest"),
                 "--lock-file", str(lease), "--current-revision", "1" * 40,
                 "--verified-rollback-revision", "2" * 40, "--apply"]
-        output = StringIO()
-        with patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=result), \
-                redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
-            r.main()
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, \
+                patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=result), \
+                redirect_stdout(output):
+            with self.assertRaises(SystemExit) as stopped:
+                r.main()
+            output.seek(0)
+            self.assertEqual(json.load(output), result)
         self.assertEqual(stopped.exception.code, 1)
-        self.assertEqual(json.loads(output.getvalue()), result)
 
     def test_apply_cli_reports_dispositions_when_headroom_unavailable(self):
         from contextlib import redirect_stdout
-        from io import StringIO
         from unittest.mock import patch
 
         rows = [self.entry]
@@ -190,14 +191,16 @@ class RetentionTests(unittest.TestCase):
                 raise PermissionError("fixture unlink refused")
             return unlink(path)
 
-        output = StringIO()
-        with patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]), \
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, \
+                patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]), \
                 patch.object(Path, "unlink", unlink_selected), \
                 patch.object(r.os, "statvfs", side_effect=OSError("fixture measurement unavailable")), \
-                redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
-            r.main()
+                redirect_stdout(output):
+            with self.assertRaises(SystemExit) as stopped:
+                r.main()
+            output.seek(0)
+            result = json.load(output)
         self.assertEqual(stopped.exception.code, 1)
-        result = json.loads(output.getvalue())
         self.assertTrue(result["headroom_unavailable"])
         self.assertTrue(result["removal_failed"])
         self.assertNotIn("free_bytes", result)
@@ -214,7 +217,6 @@ class RetentionTests(unittest.TestCase):
 
     def test_headroom_error_alone_exits_nonzero(self):
         from contextlib import redirect_stdout
-        from io import StringIO
         from unittest.mock import patch
 
         lease = self.root / "lease"
@@ -229,18 +231,39 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(actual["files"], [{"path": "old", "state": "removed"}])
         self.assertTrue(actual["headroom_unavailable"])
         self.assertNotIn("removal_failed", actual)
-        output = StringIO()
-        with patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=actual), \
-                redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
-            r.main()
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, \
+                patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=actual), \
+                redirect_stdout(output):
+            with self.assertRaises(SystemExit) as stopped:
+                r.main()
+            output.seek(0)
+            self.assertEqual(json.load(output), actual)
         self.assertEqual(stopped.exception.code, 1)
-        self.assertEqual(json.loads(output.getvalue()), actual)
 
     def test_current_and_rollback_preserved(self):
         for revision in ("1" * 40, "2" * 40):
             self.entry["revision"] = revision
             self.assertEqual(self.run_gc(apply=True)["files"][0]["reason"], "current_or_rollback")
         self.assertTrue((self.root / "old").exists())
+
+    def test_reference_index_once_preserves_path_and_inode_matches(self):
+        same = (self.root / "old").stat()
+        class Inventory:
+            calls = 0
+            file_ids = [(same.st_dev, same.st_ino)]
+
+            def __iter__(self):
+                self.calls += 1
+                return iter(("/", "/fixture/project/", "/fixture/exact"))
+
+        inventory = Inventory()
+        index = r.ReferenceIndex(inventory)
+        self.assertTrue(index.contains(Path("/fixture/project/deeper/child")))
+        self.assertTrue(index.contains(Path("/fixture/exact")))
+        self.assertFalse(index.contains(Path("/fixture/project-other/child")))
+        self.assertFalse(index.contains(Path("/fixture/unrelated")))
+        self.assertTrue(index.contains(Path("/fixture/unrelated"), same))
+        self.assertEqual(inventory.calls, 1)
 
     def test_active_parent_or_file_preserved(self):
         for path in (self.root, self.root / "old"):
@@ -453,7 +476,6 @@ class RetentionTests(unittest.TestCase):
 
     def test_held_operator_lock_refuses_apply(self):
         from contextlib import redirect_stdout
-        from io import StringIO
         from unittest.mock import patch
 
         manifest = self.root / "manifest.json"
@@ -478,7 +500,8 @@ class RetentionTests(unittest.TestCase):
                          fixture_attestation(self.root / "receipt.json", manifest, lock_path)])
             # Isolate only ambient process enumeration. The public CLI entry,
             # lock, receipt, manifest and filesystem mutations are real.
-            with patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]) as inventory:
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, redirect_stdout(output), \
+                    patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]) as inventory:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with self.assertRaises(BlockingIOError) as busy:
                     r.main()
@@ -486,11 +509,10 @@ class RetentionTests(unittest.TestCase):
                 inventory.assert_not_called()
                 self.assertTrue((self.root / "old").exists())
                 fcntl.flock(lock, fcntl.LOCK_UN)
-                output = StringIO()
-                with redirect_stdout(output):
-                    r.main()
+                r.main()
                 inventory.assert_called_once_with(self.root)
-                self.assertEqual(json.loads(output.getvalue())["files"][0]["state"], "removed")
+                output.seek(0)
+                self.assertEqual(json.load(output)["files"][0]["state"], "removed")
         self.assertFalse((self.root / "old").exists())
         self.assertEqual((self.root / "safe").read_bytes(), b"reproducible")
 

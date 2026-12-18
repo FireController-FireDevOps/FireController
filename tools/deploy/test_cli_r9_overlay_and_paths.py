@@ -18,6 +18,8 @@ class CliR9OverlayAndPaths(unittest.TestCase):
         for code, expected in [
             ("os.system('OPERATION_DIR=/srv/old /usr/bin/tool')", True),
             ("subprocess.run('OPERATION_DIR=/srv/old /usr/bin/tool', shell=True)", True),
+            ("subprocess.run('OPERATION_DIR=/srv/old=sibling/data /usr/bin/tool', shell=True)", False),
+            ("os.system('OPERATION_DIR=/srv/old/file=name /usr/bin/tool')", True),
             ("p='/srv/old=sibling/data'", False),
             ("p='/srv/old/file=name'", True),
         ]:

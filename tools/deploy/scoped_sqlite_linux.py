@@ -102,8 +102,10 @@ class LinuxFixtureTraceOS:
             raise ScopeRefused("disposable trace could not establish its interrupt stop or a verified recovery stop")
         self.detach(deliver=deliver)
 
-    def wait_stop(self, deadline):
+    def wait_stop(self, deadline, *, check_cancelled=None):
         while time.monotonic() < deadline:
+            if check_cancelled is not None:
+                check_cancelled()
             try:
                 tid, status = os.waitpid(self.tid, os.WNOHANG | _WAIT_ALL_THREADS)
             except ChildProcessError as exc:
@@ -112,6 +114,8 @@ class LinuxFixtureTraceOS:
                 if not os.WIFSTOPPED(status):
                     raise ScopeRefused("fixture task exited during observation")
                 self.stopped = os.WSTOPSIG(status), status >> 16
+                if check_cancelled is not None:
+                    check_cancelled()
                 return self.stopped
             time.sleep(0.001)
         raise ScopeRefused("fixture syscall observation deadline expired")
@@ -141,7 +145,8 @@ class TraceStopCounts:
 
 
 def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
-                          deadline, max_stops=4096, entry_pending=False, counts=None):
+                          deadline, max_stops=4096, entry_pending=False, counts=None,
+                          check_cancelled=None):
     """Observe from an already attached/armed trace stop with bounded work.
 
     check_identity verifies the original independently held pidfd, owner
@@ -165,7 +170,9 @@ def observe_capacity_stop(ops, *, tid, birth, check_identity, pin_descriptor,
         ops.resume(deliver)
         deliver = 0
         try:
-            stopsig, event = ops.wait_stop(deadline)
+            stop = (ops.wait_stop(deadline) if check_cancelled is None
+                    else ops.wait_stop(deadline, check_cancelled=check_cancelled))
+            stopsig, event = stop
         except ScopeRefused as exc:
             raise ScopeRefused(f"fixture syscall wait refused ({progress()})") from exc
         counts.stops += 1

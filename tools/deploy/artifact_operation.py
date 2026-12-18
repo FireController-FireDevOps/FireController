@@ -8,13 +8,12 @@ import os
 import re
 from pathlib import Path
 import subprocess
-import sys
 import time
 
 from artifact_retention import (
     MAX_MANIFEST_BYTES, MAX_TERMINAL_RECEIPT_BYTES, Refuse, artifact_identity, bounded_json, bounded_regular_file,
     canonical_relative, lease_environment, open_lease, publish_new_json, regular, validate_lease,
-    publication_attestation, receipt_witness, receipt_witness_path, validated_entries,
+    publication_attestation, receipt_witness, receipt_witness_path, require_writable_stdout, validated_entries,
 )
 
 
@@ -178,15 +177,7 @@ def main():
     p.add_argument("command", nargs=argparse.REMAINDER)
     a = p.parse_args()
     command = a.command[1:] if a.command[:1] == ["--"] else a.command
-    if not a.consumer and not a.producer_only:
-        try:
-            if sys.stdout is None or not sys.stdout.writable():
-                raise OSError("stdout unavailable")
-            flags = fcntl.fcntl(sys.stdout.fileno(), fcntl.F_GETFL)
-            if flags & os.O_ACCMODE == os.O_RDONLY:
-                raise OSError("stdout descriptor is read-only")
-        except (OSError, ValueError) as exc:
-            raise Refuse("writable stdout required for enrollment handoff") from exc
+    require_writable_stdout()
     print(json.dumps(execute(a.root, a.lock_file, command, a.manifest, a.consumer, a.producer_only)), flush=True)
 
 

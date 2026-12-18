@@ -17,6 +17,7 @@ from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file
 
 _SHELL_NAMES = {'sh', 'bash', 'dash', 'ksh', 'zsh'}
 _SHELL_SWITCH = re.compile(r'-[a-zA-Z]*c[a-zA-Z]*')
+_SHELL_NAMED_OPTION = re.compile(r'[a-zA-Z][a-zA-Z0-9_-]*')
 _MAX_SHELL_NESTING = 4
 
 
@@ -24,6 +25,10 @@ def shell_operands(value, depth=0):
     """Inspect bounded literal shell operands, never evaluate or execute text."""
     if depth > _MAX_SHELL_NESTING:
         raise ValueError('successor shell command nesting exceeds inspection limit')
+    # shlex discards newlines rather than exposing shell command boundaries.
+    # Only single-line literal shell text is inside this static grammar.
+    if '\n' in value or '\r' in value:
+        raise ValueError('successor shell command must be a single line')
     lexer = shlex.shlex(value, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -40,16 +45,24 @@ def shell_operands(value, depth=0):
             pass  # A literal environment assignment precedes the command.
         else:
             if command_position and posixpath.basename(token) in _SHELL_NAMES:
-                for flag_index in range(i + 1, len(tokens)):
+                flag_index = i + 1
+                while flag_index < len(tokens):
                     flag = tokens[flag_index]
-                    if not flag.startswith('-') or flag == '--':
+                    if not flag.startswith(('-', '+')) or flag in {'-', '+', '--'}:
                         break
-                    if _SHELL_SWITCH.fullmatch(flag):
+                    if flag in {'-o', '+o', '-O', '+O'}:
+                        # A named option consumes a name, not the next switch.
+                        # With no name, ordinary option scanning can continue.
+                        if (flag_index + 1 < len(tokens)
+                                and _SHELL_NAMED_OPTION.fullmatch(tokens[flag_index + 1])):
+                            flag_index += 1
+                    elif _SHELL_SWITCH.fullmatch(flag):
                         if flag_index + 1 == len(tokens):
                             raise ValueError('successor shell command operand missing')
                         operands.extend(shell_operands(tokens[flag_index + 1], depth + 1))
                         i = flag_index + 1
                         break
+                    flag_index += 1
             command_position = False
         i += 1
     return operands

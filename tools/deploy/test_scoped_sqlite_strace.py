@@ -15,7 +15,37 @@ from scoped_sqlite_strace import decode_capacity_write
 from scoped_sqlite_trace import require_capacity_write
 
 
+# -ttt uses microseconds on older native strace releases.
+# Preserve the captured timestamp while padding to decoder width.
+def native_trace_line(line):
+    return re.sub(
+        r"^([1-9][0-9]* +[0-9]+\.)([0-9]{6,9})( +)",
+        lambda m: m[1] + m[2].ljust(9, "0") + m[3],
+        line, count=1,
+    )
+
+
 class ScopedSqliteStraceTest(unittest.TestCase):
+    def test_native_microsecond_capacity_write_reaches_descriptor_observer(self):
+        line = (
+            '41 10.000035 pwrite64(9</fixture/test-wal>, "x", 1, 0) '
+            '= -1 ENOSPC (No space left on device)'
+        )
+        seen = []
+
+        def descriptor(pid, fd, stamp, path):
+            seen.append((pid, fd, stamp, path))
+            return 2, 3, 4
+
+        event = decode_capacity_write(
+            native_trace_line(line),
+            trace_to_monotonic=lambda ns: ns - 10**10,
+            observe_descriptor=descriptor,
+        )
+        self.assertEqual(seen, [(41, 9, 35000, "/fixture/test-wal")])
+        self.assertIsNotNone(event)
+        self.assertEqual(event.error, errno.ENOSPC)
+
     def test_only_complete_scoped_write_with_independent_pin(self):
         line = '41 10.000000035 pwrite64(9</fixture/test-wal>, "x", 1, 0) = -1 ENOSPC (No space left on device)'
         seen = []
@@ -155,15 +185,6 @@ print(json.dumps([os.getpid(), birth, code]))
                 # capacity failure. An apparent capacity write invalidates the
                 # negative rather than letting an unpinned write disappear.
                 self.fail("the logical-FULL control emitted an apparent kernel capacity write")
-
-            # -ttt uses microseconds on older native strace releases.
-            # Preserve the captured timestamp while padding to decoder width.
-            def native_trace_line(line):
-                return re.sub(
-                    r"^([1-9][0-9]* +[0-9]+\.)([0-9]{6,9})( +)",
-                    lambda m: m[1] + m[2].ljust(9, "0") + m[3],
-                    line, count=1,
-                )
 
             observed = [
                 event for line in lines

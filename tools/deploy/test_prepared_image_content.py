@@ -5,7 +5,7 @@ import io
 import json
 import tarfile
 import unittest
-from prepared_image_content import GZIP_LAYER, verify_content
+from prepared_image_content import GZIP_LAYER, validate_tar_end, verify_content
 
 class ContentTest(unittest.TestCase):
     def setUp(self):
@@ -61,6 +61,24 @@ class ContentTest(unittest.TestCase):
     def verify(self):
         return verify_content(self.report, 'source', self.binary_hash, self.prior, 'archive',
                               self.blobs.__getitem__)
+
+    def test_qualified_tar_requires_two_blocks_and_zero_record_padding(self):
+        self.assertEqual(self.verify(), self.report['image'])
+        # Test the pure structural validator without building a malformed archive.
+        block = tarfile.BLOCKSIZE
+        data = b'header' + bytes(block - 6) + b'payload'
+        end = len(data)
+        aligned = data + bytes(2 * block - end)
+        validate_tar_end(aligned + bytes(3 * block), end)
+        for label, tail in (
+            ('single end block', bytes(block)),
+            ('partial record padding', bytes(2 * block + 1)),
+            ('nonzero record padding', bytes(2 * block) + b'x' * block),
+        ):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'tar termination'):
+                validate_tar_end(aligned + tail, end)
+        with self.assertRaisesRegex(ValueError, 'tar termination'):
+            validate_tar_end(data + bytes(block - 8) + b'x' + bytes(2 * block), end)
 
     def test_expected_build_does_not_match_a_different_build_fixture(self):
         self.prepare(b'different ordinary build fixture')
