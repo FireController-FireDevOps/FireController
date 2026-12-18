@@ -349,6 +349,21 @@ def observe_original_scoped_group(process, unit, group, owner, current_manager, 
     return None
 
 
+def scoped_report_launcher_invocation(unit, receipt):
+    """An older name-only launcher can confirm live success, not recovery."""
+    prefix = b"Running as unit: "
+    starts = [line for line in receipt.splitlines() if line.startswith(prefix)]
+    exact = prefix + unit.encode("ascii")
+    if starts == [exact]:
+        return None
+    invoked = exact + b"; invocation ID: "
+    if len(starts) == 1 and starts[0].startswith(invoked):
+        invocation = starts[0][len(invoked):]
+        if re.fullmatch(rb"[0-9a-f]{32}", invocation) and invocation != b"0" * 32:
+            return invocation.decode("ascii")
+    raise Refuse("original supervised report launcher identity unproven")
+
+
 def run_scoped_report(work, lease, lease_stat, command):
     """Observe the original scoped successful run; no references or unit writes."""
     if command != scoped_report_command(work, lease, lease_stat):
@@ -387,6 +402,12 @@ def run_scoped_report(work, lease, lease_stat, command):
         receipt.seek(0)
         body = receipt.read(16385)
         require_normal_exit(body, 16384)
+        receipt_invocation = scoped_report_launcher_invocation(unit, body)
+        if receipt_invocation is None:
+            # Ordinary v252 completion is supported, but cannot authorize recovery.
+            return code, None
+        if sample is not None and receipt_invocation != sample[0]:
+            raise Refuse("original supervised report launcher identity unproven")
         supervisor_unchanged = False
         if observation_error is None and sample is not None:
             try:

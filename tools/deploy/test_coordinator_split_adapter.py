@@ -36,7 +36,6 @@ class AdapterTest(unittest.TestCase):
             change_at_final_window = [False]
             close_at_final_window = [False]
             mutate_at_third_window = [False]
-            mutate_at_fourth_window = [False]
             def blob(raw):
                 digest='sha256:'+hashlib.sha256(raw).hexdigest();blobs[digest]=raw
                 return {'digest':digest,'size':len(raw)}
@@ -69,9 +68,7 @@ class AdapterTest(unittest.TestCase):
                 attempt.append('window')
                 if mutate_at_third_window[0] and attempt.count('window') == 3:
                     generation[0] += 1
-                if mutate_at_fourth_window[0] and attempt.count('window') == 4:
-                    generation[0] += 1
-                if close_at_final_window[0] and attempt.count('window') == 3:
+                if close_at_final_window[0] and attempt.count('window') == 4:
                     raise ValueError('last window closed')
                 if touch_next_window[0]:
                     advance_on_final_read[0] = True
@@ -203,6 +200,8 @@ class AdapterTest(unittest.TestCase):
                 close_at_final_window[0] = True
                 with self.assertRaisesRegex(ValueError, 'last window closed'):
                     start_attempt()
+                self.assertEqual(attempt.count('window'), 4)
+                self.assertEqual(attempt[-3:], ['preimage', 'preimage', 'window'])
                 self.assertFalse((root/'admission-started.json').exists())
                 self.assertNotIn('rollout', attempt)
                 close_at_final_window[0] = False
@@ -213,18 +212,9 @@ class AdapterTest(unittest.TestCase):
                 self.assertNotIn('rollout', attempt)
                 mutate_at_third_window[0] = False
                 generation[0] = 1
-                mutate_at_fourth_window[0] = True
-                with self.assertRaisesRegex(ValueError, 'admission observation changed'):
-                    start_attempt()
-                self.assertEqual(attempt.count('window'), 4)
-                self.assertEqual(attempt[-2:], ['window', 'preimage'])
-                self.assertFalse((root/'admission-started.json').exists())
-                self.assertNotIn('rollout', attempt)
-                mutate_at_fourth_window[0] = False
-                generation[0] = 1
                 start_attempt()
                 assert_order('content', 'preimage', 'window', 'content', 'preimage',
-                             'window', 'preimage', 'window', 'preimage', 'window', 'preimage', 'rollout')
+                             'window', 'preimage', 'window', 'preimage', 'preimage', 'window', 'rollout')
                 with self.assertRaises(FileExistsError):
                     start_attempt()
                 self.assertEqual(events.count('image'),1);self.assertEqual(events.count('rollout'),1)

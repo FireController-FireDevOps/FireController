@@ -535,6 +535,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 for signum, handler in reversed(tuple(previous.items())):
                     signal.signal(signum, handler)
             if cancelled:
+                notify_failed_foreground_reap(process, _foreground_group_reaped)
                 raise ForegroundCancelled("foreground rehearsal cancelled")
             require_foreground_group_gone(process)
             # Qualification-only custody notification, after the exact foreground
