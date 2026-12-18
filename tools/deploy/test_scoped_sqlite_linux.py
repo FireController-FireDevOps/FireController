@@ -25,7 +25,8 @@ class FakeOS:
 
 class LinuxFixtureObserverTest(unittest.TestCase):
     def test_wait_stop_observes_cancel_while_polling(self):
-        ops = LinuxFixtureTraceOS(42)
+        ops = LinuxFixtureTraceOS.__new__(LinuxFixtureTraceOS)
+        ops.tid, ops.stopped = 42, None
         with (patch("scoped_sqlite_linux.os.waitpid", return_value=(0, 0)) as waitpid,
               patch("scoped_sqlite_linux.time.sleep"),
               patch("scoped_sqlite_linux.time.monotonic", return_value=1)):
@@ -36,7 +37,8 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         self.assertIsNone(ops.stopped)
 
     def test_wait_stop_keeps_consumed_stop_for_cleanup_on_cancel(self):
-        ops = LinuxFixtureTraceOS(42)
+        ops = LinuxFixtureTraceOS.__new__(LinuxFixtureTraceOS)
+        ops.tid, ops.stopped = 42, None
         status = ((signal.SIGTRAP | 0x80) << 8) | 0x7f
         with (patch("scoped_sqlite_linux.os.waitpid", return_value=(42, status)),
               patch("scoped_sqlite_linux.time.monotonic", return_value=1)):
