@@ -2,14 +2,8 @@ package inbox
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"net/http"
-	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -62,50 +56,9 @@ func PublishControllerMessageOnce(ctx context.Context, tx *sql.Tx, scope core.Sc
 }
 
 func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipientWorkerID, body string, once bool) (string, error) {
-	if ctx == nil || tx == nil || !cleanID(scope.ProjectID) || !cleanID(scope.PrincipalID) || !cleanID(recipientWorkerID) || len(key) < 1 || len(key) > 512 || !utf8.ValidString(key) || strings.TrimSpace(key) != key || strings.TrimSpace(body) == "" || len(body) > MaxBodyBytes || !utf8.ValidString(body) {
-		return "", core.Fail("validation_failed", "Controller notification input is invalid.", 400)
-	}
-	id, conversation := controllerMessageIdentifiers(scope.ProjectID, recipientWorkerID, key)
-	var storedBody, storedConversation, storedRecipient, origin string
-	var sender, reply sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT m.body,m.conversation_id,`+originalRecipientSQL("m")+`,m.origin_kind,m.sender_worker_id,m.reply_to_message_id FROM inbox_messages m WHERE m.project_id=? AND m.id=?`, scope.ProjectID, id).Scan(&storedBody, &storedConversation, &storedRecipient, &origin, &sender, &reply)
-	if err == nil {
-		if once && storedConversation == conversation && storedRecipient == recipientWorkerID && origin == "controller" && !sender.Valid && !reply.Valid {
-			return id, nil
-		}
-		if storedBody != body || storedConversation != conversation || storedRecipient != recipientWorkerID || origin != "controller" || sender.Valid || reply.Valid {
-			return "", core.Fail("idempotency_conflict", "The Controller notification key already identifies different immutable content.", 409)
-		}
-		return id, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	if err = core.CheckActiveWorker(ctx, tx, scope.ProjectID, recipientWorkerID); err != nil {
-		var failure *core.Error
-		if errors.As(err, &failure) && failure.Code == "worker_retired" {
-			return "", nil
-		}
-		return "", err
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,?,?)`, scope.ProjectID, conversation, id); err != nil {
-		return "", err
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,origin_kind) VALUES(?,?,?,NULL,?,NULL,?,?,'controller')`, scope.ProjectID, id, conversation, recipientWorkerID, body, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		return "", err
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)`, scope.ProjectID, id, recipientWorkerID); err != nil {
-		return "", err
-	}
-	if err = core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversation, "recipient_worker_id": recipientWorkerID, "sender_worker_id": "", "origin_kind": "controller"}); err != nil {
-		return "", err
-	}
-	return id, nil
+	return core.PublishControllerInboxMessage(ctx, tx, scope, key, recipientWorkerID, body, once)
 }
 
 func controllerMessageIdentifiers(project, recipient, key string) (string, string) {
-	framed, _ := json.Marshal([]string{project, recipient, key})
-	digest := sha256.Sum256(framed)
-	suffix := hex.EncodeToString(digest[:16])
-	return "msg_" + suffix, "conv_" + suffix
+	return core.ControllerInboxMessageIdentifiers(project, recipient, key)
 }

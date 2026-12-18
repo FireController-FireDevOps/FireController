@@ -4,7 +4,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 // A proof is only a short-lived witness, not stored or transferable authority.
@@ -21,7 +21,7 @@ type NamedWaitSuccess struct {
 }
 
 type namedWaitSuccessWitness struct {
-	exact      core.NamedCIWatchIdentity
+	exact      cimodel.NamedWatchIdentity
 	observedAt time.Time
 	used       atomic.Bool
 }
@@ -30,14 +30,14 @@ type namedWaitSuccessWitness struct {
 // The future settlement transaction must call this after acquiring its writer
 // and rechecking the original watch's authority and expiry, not before queuing
 // the write. A failed transaction must independently observe a fresh proof.
-func (proof NamedWaitSuccess) ConsumeExact(expected core.NamedCIWatchIdentity) (core.NamedCIWatchIdentity, bool) {
+func (proof NamedWaitSuccess) ConsumeExact(expected cimodel.NamedWatchIdentity) (cimodel.NamedWatchIdentity, bool) {
 	w := proof.witness
 	if w == nil || w.exact != expected || w.observedAt.IsZero() {
-		return core.NamedCIWatchIdentity{}, false
+		return cimodel.NamedWatchIdentity{}, false
 	}
 	age := time.Since(w.observedAt)
 	if age < 0 || age >= namedWaitHandoffMaxAge || !w.used.CompareAndSwap(false, true) {
-		return core.NamedCIWatchIdentity{}, false
+		return cimodel.NamedWatchIdentity{}, false
 	}
 	return w.exact, true
 }

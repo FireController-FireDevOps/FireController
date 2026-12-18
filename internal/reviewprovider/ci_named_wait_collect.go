@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 // namedWaitObservations keeps both independent reads within a single CI budget.
@@ -116,7 +116,7 @@ func (g *GitHub) observeSuccessfulNamedWait(ctx context.Context, p namedWaitRequ
 	// Mint only here, after independently authenticated before/after
 	// collection and qualification, not in the pure fact classifier.
 	r := proof.request
-	exact := core.NamedCIWatchIdentity{
+	exact := cimodel.NamedWatchIdentity{
 		Repository: r.target.Repository, RepositoryID: r.target.RepositoryID, PullNumber: r.target.PullNumber,
 		HeadSHA: r.target.HeadSHA, BaseSHA: r.target.BaseSHA, BaseRef: r.target.BaseRef, MergeSHA: r.merge, GateRef: r.gate,
 		WorkflowID: r.selector.WorkflowID, JobName: r.selector.Name, RunID: r.run, Attempt: r.attempt, JobID: proof.identity.job,

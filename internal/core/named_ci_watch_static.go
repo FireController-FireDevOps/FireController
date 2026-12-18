@@ -118,7 +118,7 @@ func (s *Store) loadStaticNamedCIWatchReceipt(ctx context.Context, tx *sql.Tx, i
 		return unavailable, namedCIWatchNotFound()
 	}
 
-	if err = json.Unmarshal([]byte(identity), &watch.identity); err != nil || !watch.identity.valid() {
+	if err = json.Unmarshal([]byte(identity), &watch.identity); err != nil || !watch.identity.Valid() {
 		return unavailable, Fail("storage_unavailable", "Stored named CI identity is invalid.", 500)
 	}
 	if err = checkNamedCIRepository(ctx, tx, watch.project, watch.identity); err != nil {

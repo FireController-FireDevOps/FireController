@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	MaxBodyBytes = 16 << 10
+	MaxBodyBytes = core.InboxMessageMaxBodyBytes
 	PreviewRunes = 160
 )
 

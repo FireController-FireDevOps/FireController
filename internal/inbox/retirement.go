@@ -77,17 +77,9 @@ func ForwardOnRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, work
 	return nil
 }
 
-// Every delivery after the initial send is a retirement forwarding. The event
-// retains the former recipient, actor and receipt for audit and snapshot proof.
-const forwardingEvent = `event_type='message.sent' AND revision>1`
+const forwardingEvent = core.InboxForwardingEvent
 
-// originalRecipientSQL addresses immutable delivery provenance using a trusted
-// inbox_messages alias. Imported graph proof uses the original participants.
-func originalRecipientSQL(alias string) string {
-	return `COALESCE((SELECT json_extract(payload_json,'$.forwarded_from_worker_id') FROM events
-	 WHERE project_id=` + alias + `.project_id AND resource_id=` + alias + `.id AND ` + forwardingEvent +
-		` ORDER BY revision LIMIT 1),` + alias + `.recipient_worker_id)`
-}
+func originalRecipientSQL(alias string) string { return core.InboxOriginalRecipientSQL(alias) }
 
 const latestForwardingJoin = ` LEFT JOIN events f ON f.sequence=(
  SELECT sequence FROM events WHERE ` + forwardingEvent + ` AND project_id=m.project_id AND resource_id=m.id ORDER BY revision DESC LIMIT 1)`

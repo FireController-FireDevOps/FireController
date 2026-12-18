@@ -5,11 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 // Retained watches are explicit, finite, private coordination records. A new
@@ -28,45 +27,14 @@ const namedCIWatchSchema = `CREATE TABLE IF NOT EXISTS named_ci_watches(
 
 const NamedCIWatchMaxTTL = 24 * time.Hour
 
-// NamedCIWatchIdentity is an internal, provider-verified snapshot, not wire
-// input. AccountID is a provider's nonsecret account identifier; it is not an
-// installation token, API credential, consumer secret or machine identity.
-type NamedCIWatchIdentity struct {
-	Repository, HeadSHA, BaseSHA, MergeSHA, BaseRef, GateRef string
-	JobName, CheckName                                       string
-	RepositoryID, PullNumber, WorkflowID, RunID, Attempt     int64
-	JobID, CheckRunID, CheckSuiteID, CheckAppID, AccountID   int64
-}
+// NamedCIWatchIdentity aliases the fixed identity persisted by the store.
+type NamedCIWatchIdentity = cimodel.NamedWatchIdentity
 
 type NamedCIWatch struct {
 	ID        string               `json:"id"`
 	Identity  NamedCIWatchIdentity `json:"-"`
 	ExpiresAt string               `json:"expires_at"`
 	SettledAt *string              `json:"settled_at,omitempty"`
-}
-
-var namedCIWatchSHA = regexp.MustCompile(`^[a-f0-9]{40}$`)
-
-func (o NamedCIWatchIdentity) valid() bool {
-	for _, v := range []int64{o.RepositoryID, o.PullNumber, o.WorkflowID, o.RunID, o.Attempt, o.JobID, o.CheckRunID, o.CheckSuiteID, o.CheckAppID, o.AccountID} {
-		if v < 1 {
-			return false
-		}
-	}
-	for _, v := range []string{o.HeadSHA, o.BaseSHA, o.MergeSHA} {
-		if !namedCIWatchSHA.MatchString(v) || v == strings.Repeat("0", 40) {
-			return false
-		}
-	}
-	if o.MergeSHA == o.HeadSHA || o.MergeSHA == o.BaseSHA {
-		return false
-	}
-	for _, v := range []string{o.Repository, o.BaseRef, o.GateRef, o.JobName, o.CheckName} {
-		if v == "" || len(v) > 255 || !utf8.ValidString(v) || strings.TrimSpace(v) != v || strings.IndexFunc(v, unicode.IsControl) >= 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // Revalidate the original actor within the same snapshot as the watch. Normal
@@ -110,7 +78,7 @@ func (s *Store) loadNamedCIWatch(ctx context.Context, tx *sql.Tx, scope Scope, i
 	if err != nil {
 		return NamedCIWatch{}, storageError(err)
 	}
-	if err = json.Unmarshal([]byte(raw), &w.Identity); err != nil || !w.Identity.valid() {
+	if err = json.Unmarshal([]byte(raw), &w.Identity); err != nil || !w.Identity.Valid() {
 		return NamedCIWatch{}, Fail("storage_unavailable", "Stored named CI identity is invalid.", 500)
 	}
 	if err = checkNamedCIRepository(ctx, tx, scope.ProjectID, w.Identity); err != nil {
@@ -139,7 +107,7 @@ func checkNamedCIRepository(ctx context.Context, tx *sql.Tx, project string, sna
 // code. It does not run a workflow or call the provider. An exact idempotency
 // replay does not extend the expiry or expose a now-ineligible watch.
 func (s *Store) StartNamedCIWatch(ctx context.Context, scope Scope, key string, identity NamedCIWatchIdentity, ttl time.Duration) (NamedCIWatch, error) {
-	if !identity.valid() || ttl < time.Second || ttl > NamedCIWatchMaxTTL {
+	if !identity.Valid() || ttl < time.Second || ttl > NamedCIWatchMaxTTL {
 		return NamedCIWatch{}, Fail("validation_failed", "A complete named CI identity and bounded lifetime are required.", 400)
 	}
 	mutation := Mutation{Operation: "named_ci_watch.start", Target: "named_ci_watch", Key: key, Request: struct {
@@ -186,7 +154,7 @@ func (s *Store) ReadNamedCIWatch(ctx context.Context, scope Scope, id string) (N
 // success for exactly this identity again. notify appends the one durable inbox
 // handoff/event in this transaction; it must never perform external I/O.
 func (s *Store) SettleNamedCIWatch(ctx context.Context, scope Scope, key, id string, proven NamedCIWatchIdentity, notify func(context.Context, *sql.Tx, NamedCIWatch) error) (NamedCIWatch, error) {
-	if !proven.valid() || notify == nil || len(id) > 128 || !strings.HasPrefix(id, "ci_watch_") {
+	if !proven.Valid() || notify == nil || len(id) > 128 || !strings.HasPrefix(id, "ci_watch_") {
 		return NamedCIWatch{}, Fail("validation_failed", "Exact named CI settlement evidence is required.", 400)
 	}
 	mutation := Mutation{Operation: "named_ci_watch.settle", Target: id, Key: key, Request: proven}

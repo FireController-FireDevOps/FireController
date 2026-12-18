@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 func TestNamedWaitHandoff(t *testing.T) {
@@ -15,7 +15,7 @@ func TestNamedWaitHandoff(t *testing.T) {
 	target := ciObservationTarget()
 	request := namedWaitRequest{target: target, gate: "main", merge: candidateMerge,
 		selector: CIMainJobSelector{WorkflowID: 30, Name: "test [linux]"}, run: 50, attempt: 2, checkName: "build", checkApp: 10, readerAccount: 112}
-	exact := core.NamedCIWatchIdentity{
+	exact := cimodel.NamedWatchIdentity{
 		Repository: target.Repository, RepositoryID: target.RepositoryID, PullNumber: target.PullNumber,
 		HeadSHA: target.HeadSHA, BaseSHA: target.BaseSHA, BaseRef: target.BaseRef, MergeSHA: candidateMerge, GateRef: "main",
 		WorkflowID: 30, JobName: "test [linux]", RunID: 50, Attempt: 2, JobID: 70, CheckName: "build",
@@ -30,7 +30,7 @@ func TestNamedWaitHandoff(t *testing.T) {
 	var decoded NamedWaitSuccess
 	raw, err := json.Marshal(struct {
 		Status string
-		Exact  core.NamedCIWatchIdentity
+		Exact  cimodel.NamedWatchIdentity
 	}{"success", exact})
 	if err != nil {
 		t.Fatal(err)
@@ -52,25 +52,25 @@ func TestNamedWaitHandoff(t *testing.T) {
 			t.Fatalf("invalid observation time qualified: %s", proofTime)
 		}
 	}
-	for _, mutate := range []func(*core.NamedCIWatchIdentity){
-		func(i *core.NamedCIWatchIdentity) { i.Repository += "x" },
-		func(i *core.NamedCIWatchIdentity) { i.RepositoryID++ },
-		func(i *core.NamedCIWatchIdentity) { i.PullNumber++ },
-		func(i *core.NamedCIWatchIdentity) { i.HeadSHA = i.BaseSHA },
-		func(i *core.NamedCIWatchIdentity) { i.BaseSHA = i.HeadSHA },
-		func(i *core.NamedCIWatchIdentity) { i.MergeSHA = i.HeadSHA },
-		func(i *core.NamedCIWatchIdentity) { i.BaseRef += "x" },
-		func(i *core.NamedCIWatchIdentity) { i.GateRef += "x" },
-		func(i *core.NamedCIWatchIdentity) { i.JobName += "x" },
-		func(i *core.NamedCIWatchIdentity) { i.CheckName += "x" },
-		func(i *core.NamedCIWatchIdentity) { i.WorkflowID++ },
-		func(i *core.NamedCIWatchIdentity) { i.RunID++ },
-		func(i *core.NamedCIWatchIdentity) { i.Attempt++ },
-		func(i *core.NamedCIWatchIdentity) { i.JobID++ },
-		func(i *core.NamedCIWatchIdentity) { i.CheckRunID++ },
-		func(i *core.NamedCIWatchIdentity) { i.CheckSuiteID++ },
-		func(i *core.NamedCIWatchIdentity) { i.CheckAppID++ },
-		func(i *core.NamedCIWatchIdentity) { i.AccountID++ },
+	for _, mutate := range []func(*cimodel.NamedWatchIdentity){
+		func(i *cimodel.NamedWatchIdentity) { i.Repository += "x" },
+		func(i *cimodel.NamedWatchIdentity) { i.RepositoryID++ },
+		func(i *cimodel.NamedWatchIdentity) { i.PullNumber++ },
+		func(i *cimodel.NamedWatchIdentity) { i.HeadSHA = i.BaseSHA },
+		func(i *cimodel.NamedWatchIdentity) { i.BaseSHA = i.HeadSHA },
+		func(i *cimodel.NamedWatchIdentity) { i.MergeSHA = i.HeadSHA },
+		func(i *cimodel.NamedWatchIdentity) { i.BaseRef += "x" },
+		func(i *cimodel.NamedWatchIdentity) { i.GateRef += "x" },
+		func(i *cimodel.NamedWatchIdentity) { i.JobName += "x" },
+		func(i *cimodel.NamedWatchIdentity) { i.CheckName += "x" },
+		func(i *cimodel.NamedWatchIdentity) { i.WorkflowID++ },
+		func(i *cimodel.NamedWatchIdentity) { i.RunID++ },
+		func(i *cimodel.NamedWatchIdentity) { i.Attempt++ },
+		func(i *cimodel.NamedWatchIdentity) { i.JobID++ },
+		func(i *cimodel.NamedWatchIdentity) { i.CheckRunID++ },
+		func(i *cimodel.NamedWatchIdentity) { i.CheckSuiteID++ },
+		func(i *cimodel.NamedWatchIdentity) { i.CheckAppID++ },
+		func(i *cimodel.NamedWatchIdentity) { i.AccountID++ },
 	} {
 		wrong := exact
 		mutate(&wrong)

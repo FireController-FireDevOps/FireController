@@ -3,7 +3,10 @@ package core
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // staticNamedCIWatchNotification carries the same timestamp as the committed
@@ -13,28 +16,29 @@ type staticNamedCIWatchNotification struct {
 	project, worker string
 }
 
-// staticNamedCIWatchNotificationDB intentionally provides no transaction
-// controls. The notifier must do only DB operations via this handle.
-type staticNamedCIWatchNotificationDB struct{ tx *sql.Tx }
-
-func (db staticNamedCIWatchNotificationDB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return db.tx.ExecContext(ctx, query, args...)
+// settleSealedStaticNamedCIWatch is an inert private composition point. The
+// real provider witness is consumed only after current static authority is
+// revalidated inside the writer. Every attempt, including a receipt replay,
+// requires a fresh witness. Nothing starts, schedules or exposes a watch here.
+func (s *Store) settleSealedStaticNamedCIWatch(ctx context.Context, expected staticNamedCIWatch, proof reviewprovider.NamedWaitSuccess) (NamedCIWatch, error) {
+	return s.commitStaticNamedCIWatch(ctx, expected, func(identity NamedCIWatchIdentity) bool {
+		_, ok := proof.ConsumeExact(identity)
+		return ok
+	}, func(ctx context.Context, tx *sql.Tx, notice staticNamedCIWatchNotification) error {
+		exact := notice.watch.Identity
+		body := fmt.Sprintf("PR #%d: CI job %q completed successfully (run %d, attempt %d, job %d).",
+			exact.PullNumber, exact.JobName, exact.RunID, exact.Attempt, exact.JobID)
+		id, err := publishControllerInboxMessageAt(ctx, tx, Scope{ProjectID: notice.project, PrincipalID: "service-named-ci-watch"},
+			"named-ci-watch:settled:"+notice.watch.ID, notice.worker, body, false, *notice.watch.SettledAt)
+		if err == nil && id == "" {
+			return namedCIWatchNotFound()
+		}
+		return err
+	})
 }
-func (db staticNamedCIWatchNotificationDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	return db.tx.QueryRowContext(ctx, query, args...)
-}
 
-// settleStaticNamedCIWatch only persists an exact match; it does not establish
-// successful provider proof. An eventual caller must independently verify
-// provider success and supply the exact identity through a trusted bridge.
-// None of this is a background or wire entry point.
-func (s *Store) settleStaticNamedCIWatch(ctx context.Context, expected staticNamedCIWatch, proven NamedCIWatchIdentity, notify func(context.Context, staticNamedCIWatchNotificationDB, staticNamedCIWatchNotification) error) (NamedCIWatch, error) {
-	if notify == nil || !proven.valid() {
-		return NamedCIWatch{}, Fail("validation_failed", "Exact named CI settlement evidence is required.", 400)
-	}
-	if expected.identity != proven {
-		return NamedCIWatch{}, Fail("conflict", "The named CI evidence no longer matches its retained watch.", 409)
-	}
+func (s *Store) commitStaticNamedCIWatch(ctx context.Context, expected staticNamedCIWatch, consume func(NamedCIWatchIdentity) bool, notify func(context.Context, *sql.Tx, staticNamedCIWatchNotification) error) (NamedCIWatch, error) {
+
 	var watch NamedCIWatch
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var prior sql.NullString
@@ -43,6 +47,9 @@ func (s *Store) settleStaticNamedCIWatch(ctx context.Context, expected staticNam
 			return err
 		}
 		current := expected
+		if !consume(current.identity) {
+			return Fail("conflict", "Fresh exact named CI settlement evidence is required.", 409)
+		}
 		watch = NamedCIWatch{ID: current.id, Identity: current.identity, ExpiresAt: current.expiresAt}
 		if prior.Valid {
 			stamp, err := time.Parse(time.RFC3339Nano, prior.String)
@@ -71,7 +78,7 @@ func (s *Store) settleStaticNamedCIWatch(ctx context.Context, expected staticNam
 		notice := watch
 		noticeStamp := stamp
 		notice.SettledAt = &noticeStamp
-		return notify(ctx, staticNamedCIWatchNotificationDB{tx}, staticNamedCIWatchNotification{notice, current.project, current.worker})
+		return notify(ctx, tx, staticNamedCIWatchNotification{notice, current.project, current.worker})
 	})
 	if err != nil {
 		return NamedCIWatch{}, err

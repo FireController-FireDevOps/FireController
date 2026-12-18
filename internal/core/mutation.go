@@ -203,11 +203,19 @@ func (s *Store) replay(ctx context.Context, tx *sql.Tx, scope Scope, m Mutation,
 }
 
 func AppendEvent(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resourceID string, revision int64, payload any) error {
+	return appendEventAt(ctx, tx, scope, eventType, resourceID, revision, "", payload)
+}
+
+func appendEventAt(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resourceID string, revision int64, stamp string, payload any) error {
+
 	data, err := json.Marshal(payload)
 	if err != nil || len(data) > 4096 {
 		return Fail("validation_failed", "Event metadata must be compact JSON.", 400)
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?)", scope.ProjectID, eventType, resourceID, revision, scope.PrincipalID, string(data), time.Now().UTC().Format(time.RFC3339Nano))
+	if stamp == "" {
+		stamp = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?)", scope.ProjectID, eventType, resourceID, revision, scope.PrincipalID, string(data), stamp)
 	if err != nil {
 		return storageError(err)
 	}
