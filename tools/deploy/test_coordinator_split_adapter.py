@@ -1,15 +1,15 @@
 from contextlib import contextmanager, nullcontext
-import ast
-import inspect
 import hashlib
 import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import artifact_retention
 import coordinator_split_adapter as adapter
 from prepared_image_content import MAX_METADATA
 from test_image_layers import layer as build_layer
@@ -186,15 +186,51 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(events.count('image'),1);self.assertEqual(events.count('rollout'),1)
 
 class AdapterBoundaryContractTest(unittest.TestCase):
-    def test_artifact_env_update_is_inside_cleanup_scope(self):
-        tree = ast.parse(inspect.getsource(adapter.run))
-        build = next(node for node in ast.walk(tree)
-                     if isinstance(node, ast.FunctionDef) and node.name == 'build')
-        update = ast.parse('os.environ.update(inherited)').body[0]
-        guarded = [stmt for stmt in build.body if isinstance(stmt, ast.Try)
-                   and any(ast.dump(node) == ast.dump(update) for node in stmt.body)]
-        self.assertEqual(len(guarded), 1)
-        self.assertTrue(guarded[0].finalbody)
+    def test_artifact_environment_is_restored_after_image_callback_failure(self):
+        existing, absent = 'FC_ARTIFACT_LEASE_FD', 'FC_ARTIFACT_LEASE_IDENTITY'
+        inherited = {existing: 'synthetic-descriptor', absent: 'synthetic-identity'}
+        failure = RuntimeError('injected image callback failure')
+        artifact = Mock()
+        artifact.fileno.return_value = 17
+
+        def call(*_args, **_kwargs):
+            self.assertEqual({key: os.environ.get(key) for key in inherited}, inherited)
+            raise failure
+
+        root = Path('inert')
+        manifest = dict.fromkeys((
+            'coordinator_split_adapter.py', 'prepared_release.py', 'prepared_image_content.py',
+            'release/tools/deploy/artifact_retention.py', 'image.py', 'rollout.py',
+            'canonical-proof.json', 'release/bin/fcd',
+        ))
+        namespace = dict(R=root, SOURCE='inert', RELEASE_LEASE=root/'lease',
+                         call=call, preimage=Mock(), window=Mock())
+
+        def prepare(_root, _lease, _identity, inputs, build):
+            # Supply the exact synthetic lease at the adapter's acquisition
+            # boundary; no real path, lock, producer or rollout is needed.
+            with patch.object(adapter.os.path, 'lexists', return_value=True):
+                with self.assertRaisesRegex(ValueError, 'historical operation'):
+                    inputs(7)
+            build(7)
+
+        with (
+            patch.dict(os.environ, {existing: 'prior-descriptor'}),
+            patch.object(adapter.os.path, 'lexists', return_value=False),
+            patch.object(adapter.fcntl, 'flock'),
+            patch.object(artifact_retention, 'open_lease', return_value=artifact),
+            patch.object(artifact_retention, 'validate_lease'),
+            patch.object(artifact_retention, 'lease_environment', return_value=inherited),
+            patch.object(adapter.prepared_release, 'validate_custody'),
+            patch.object(adapter.prepared_release, 'prepare', side_effect=prepare),
+        ):
+            os.environ.pop(absent, None)
+            with self.assertRaises(RuntimeError) as caught:
+                adapter.run(namespace, '--prepare-reviewed-image', json.dumps(manifest).encode())
+            self.assertIs(caught.exception, failure)
+            self.assertEqual(os.environ[existing], 'prior-descriptor')
+            self.assertNotIn(absent, os.environ)
+        artifact.close.assert_called_once_with()
 
     def test_final_boundary_refusals_leave_preparation_reusable(self):
         p = adapter.prepared_release

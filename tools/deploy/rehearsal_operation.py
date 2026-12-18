@@ -28,6 +28,16 @@ MAX_REPORT = 1024 * 1024
 DEFAULT_MAX_DATABASE_BYTES = 1024**3
 
 
+
+def directory_has_only(directory, filename=None):
+    """Read only enough entries to prove emptiness or an exact singleton."""
+    with os.scandir(directory) as entries:
+        first = next(entries, None)
+        if filename is None:
+            return first is None
+        return first is not None and first.name == filename and next(entries, None) is None
+
+
 class KnownForegroundFailure(Refuse):
     """Invocation-local termination evidence, never historical cleanup authority."""
     def __init__(self, evidence):
@@ -334,6 +344,11 @@ def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recover
         raise exc from reaped
 
 
+def require_scoped_failure_database(copied, output_stat):
+    if file_identity(copied.lstat()) != file_identity(output_stat):
+        raise Refuse("scoped failure database identity changed")
+
+
 def require_scoped_retained_database(data, copied, data_stat, output_stat):
     if data.is_mount() or file_identity(data.lstat()) != file_identity(data_stat):
         raise Refuse("scoped report data directory changed")
@@ -571,16 +586,16 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     output_sha256=output_sha)
                 if scope:
                     recovery = None
-                    check = None
                     if _bounded_report_custody is not None:
                         recovery = scoped_storage.bounded_failure_provenance(
                             root, data, storage[0], _bounded_report_custody, lock)
 
-                        def check():
-                            require_current_lease(lease, lock_stat, "foreground")
-                            if scoped_storage.bounded_failure_provenance(
-                                    root, data, storage[0], _bounded_report_custody, lock) != recovery:
-                                raise Refuse("foreground failure custody changed")
+                    def check():
+                        require_current_lease(lease, lock_stat, "foreground")
+                        if recovery is not None and scoped_storage.bounded_failure_provenance(
+                                root, data, storage[0], _bounded_report_custody, lock) != recovery:
+                            raise Refuse("foreground failure custody changed")
+                        require_scoped_failure_database(copied, output_stat)
 
                     publish_reaped_scoped_failure(
                         scoped_storage, work, storage_policy["launcher_sha256"], evidence,
@@ -602,16 +617,17 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     output_identity=[output_stat.st_dev, output_stat.st_ino])
                 if scope:
                     recovery = None
-                    check = None
                     if _bounded_report_custody is not None:
                         recovery = scoped_storage.bounded_failure_provenance(
                             root, data, storage[0], _bounded_report_custody, lock)
 
-                        def check():
+                    def check():
+                        if recovery is not None:
                             if scoped_storage.bounded_failure_provenance(
                                     root, data, storage[0], _bounded_report_custody, lock) != recovery:
                                 raise Refuse("supervised failure custody changed")
                             supervisor.revalidate_qualified_failure(work, Path(lease), lock, supervisor_proof, code)
+                        require_scoped_failure_database(copied, output_stat)
 
                     scoped_storage.publish_scoped_launch_failure(
                         work, storage_policy["launcher_sha256"], supervised_evidence,
@@ -624,7 +640,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
         checked_file(runner, runner_sha256, 128 * 1024**2)
         require_no_source_sidecars(source, "recovery source acquired a SQLite sidecar")
-        if sorted(p.name for p in data.iterdir()) != ["firecontroller.sqlite"]:
+        if not directory_has_only(data, "firecontroller.sqlite"):
             raise Refuse("unexpected rehearsal data or active SQLite sidecar")
         output_sha, output_stat = checked_digest(copied, max_database_bytes, durable=True)
         if (output_stat.st_dev, output_stat.st_ino) == (source_stat.st_dev, source_stat.st_ino):
@@ -649,6 +665,11 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     "supervisor_witness": report_supervisor_witness,
                 }
             scoped_data_stat = data.lstat()
+
+            def require_report_handoff_inputs():
+                require_report_custody()
+                require_scoped_retained_database(data, copied, scoped_data_stat, output_stat)
+
             pending_report, pending_stat, pins = scoped_storage.prepare_report_handoff(
                 work, revision, identity, {
                     "mode": mode, "exit_code": code, "finished_at": finished_at,
@@ -660,7 +681,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     "launcher_sha256": storage_policy["launcher_sha256"],
                     "launcher_identity": [wrapper_stat.st_dev, wrapper_stat.st_ino],
                     **report_supervisor,
-                }, require_report_custody)
+                }, require_report_handoff_inputs)
             require_report_custody()
             if file_identity(wrapper.lstat()) != file_identity(wrapper_stat):
                 raise Refuse("scoped report launcher changed")

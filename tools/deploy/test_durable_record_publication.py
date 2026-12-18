@@ -13,7 +13,19 @@ class DurableRecordPublicationTests(unittest.TestCase):
         inode = SimpleNamespace(st_dev=1, st_ino=2)
         names = {"record.json": SimpleNamespace(st_dev=1, st_ino=3)} if existing else {}
 
-        def link(_source, target, **_kwargs):
+        staging_open = True
+
+        def close_staged(*_exc):
+            nonlocal staging_open
+            staging_open = False
+
+        def close(fd):
+            if fd == 11:
+                close_staged()
+
+        def link(source, target, **_kwargs):
+            self.assertEqual(source, '/proc/self/fd/11')
+            self.assertTrue(staging_open, 'publication requires its original open staging descriptor')
             if target in names:
                 raise FileExistsError(target)
             if cut == "link":
@@ -41,6 +53,8 @@ class DurableRecordPublicationTests(unittest.TestCase):
                 raise OSError(cut)
 
         storage = MagicMock(O_RDONLY=1, O_DIRECTORY=2, O_NOFOLLOW=4, O_TMPFILE=8, O_WRONLY=16)
+        storage.fdopen.return_value.__exit__.side_effect = close_staged
+        storage.close.side_effect = close
         writer = storage.fdopen.return_value.__enter__.return_value
         writer.write.side_effect = serialized.append
         writer.flush.side_effect = lambda: flushed.extend(serialized)
