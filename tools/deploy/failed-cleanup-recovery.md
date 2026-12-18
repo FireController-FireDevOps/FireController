@@ -85,11 +85,12 @@ For the supported interrupted v2 supervised equivalent-copy disposition, use
 root, all three leases, and applicable UID options. Do not pass launch inputs or
 a storage policy. This continuation requires the exact original failure proof,
 the database copy already removed, and the original staged runner still present.
-Do not use it for v1 intents, changed receipts, missing evidence, or other cleanup
-phases. It does not rerun the rehearsal or turn the original failure into success.
+This is not a generic historical recovery command. It refuses v1 intents,
+changed receipts, missing evidence, and other cleanup phases, including when
+both the database copy and staged runner are already absent. It does not rerun the rehearsal or turn the original failure into success.
 
 When settling a scoped **successful** report, add `--prepare-equivalent-disposition`
-only to prepare later disposal of an independently verified byte-equivalent
-copy. It writes the disposition intent without deleting the copy. Then use
+only while the original report handoff is still present, to prepare later
+disposal of an independently verified byte-equivalent copy. It writes the disposition intent without deleting the copy. Then use
 `--settle-success` separately with the original leases. A non-equivalent output
 or missing original report handoff may not be promoted into a deletion intent.
