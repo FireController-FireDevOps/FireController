@@ -347,14 +347,16 @@ describe('current routed findings', () => {
     const nextQuery = f.client.getQueryCache().find({ queryKey: nextKey })!;
     await f.client.fetchQuery({ ...nextQuery.options, queryKey: nextKey });
     expect(f.api.reviewRoute).toHaveBeenCalledTimes(2);
-    const carriedItem = item({
+    const carriedItem: ReviewRoutedFindingItem = {
       id: carried.id,
       kind: 'carried',
-      revision: 2,
+      state: carried.status,
+      revision: carried.revision,
       source_pull_numbers: [],
-      target_pull_number: undefined,
       target_state: 'unknown',
-    });
+      title: 'Carried correction',
+      created_at: carried.created_at,
+    };
     f.render(<ReviewRoutedFindingDetails item={carriedItem} />);
     const carriedKey = detailKey(carriedItem);
     const carriedQuery = f.client.getQueryCache().find({ queryKey: carriedKey })!;

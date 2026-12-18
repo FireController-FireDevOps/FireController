@@ -503,11 +503,15 @@ describe('project appearance and metadata boundary', () => {
     const { parked_text: foreground, parked_background: background } = presentationDefaults.theme;
     expect(css).toContain(`var(--fc-parked_text, ${foreground})`);
     expect(css).toContain(`var(--fc-parked_background, ${background})`);
-    const luminance = (color: string) => [1, 3, 5].map((start, index) => {
-      const value = parseInt(color.slice(start, start + 2), 16) / 255;
-      return (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
-        * [0.2126, 0.7152, 0.0722][index];
-    }).reduce((sum, value) => sum + value, 0);
+    const luminance = (color: string) =>
+      [1, 3, 5]
+        .map((start, index) => {
+          const value = parseInt(color.slice(start, start + 2), 16) / 255;
+          return (
+            (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][index]
+          );
+        })
+        .reduce((sum, value) => sum + value, 0);
     const colors = [luminance(foreground), luminance(background)];
     expect((Math.max(...colors) + 0.05) / (Math.min(...colors) + 0.05)).toBeGreaterThanOrEqual(4.5);
   });

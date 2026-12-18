@@ -198,7 +198,7 @@ function protectCode(source: string) {
       const escaped = (index - slash) % 2;
       const openLength = length - escaped;
       openAt[i] = index + escaped;
-      closeAt[i] = openLength ? next.get(openLength) ?? -1 : -1;
+      closeAt[i] = openLength ? (next.get(openLength) ?? -1) : -1;
       next.set(length, i);
     }
     let result = '',
@@ -267,7 +267,8 @@ function protectCode(source: string) {
 // retry the search for a closing bracket after reaching the end.
 function stripAngleSpans(value: string): string {
   const parts: string[] = [];
-  let start = 0, scan = 0;
+  let start = 0,
+    scan = 0;
   while (scan < value.length) {
     const open = value.indexOf('<', scan);
     if (open < 0) break;
@@ -295,12 +296,15 @@ function stripTrailingHeadingPunctuation(value: string): string {
 }
 
 function headingText(value: string): string {
-  return stripTrailingHeadingPunctuation(stripAngleSpans(value
-    .trim()
-    .replace(/^(?:>[ \t]*)+/u, '')
-    .replace(/^#{1,6}\s+/u, ''))
-    .replace(/[*_`]/gu, '')
-    .replace(/^[^\p{L}\p{N}]+/u, '')
+  return stripTrailingHeadingPunctuation(
+    stripAngleSpans(
+      value
+        .trim()
+        .replace(/^(?:>[ \t]*)+/u, '')
+        .replace(/^#{1,6}\s+/u, ''),
+    )
+      .replace(/[*_`]/gu, '')
+      .replace(/^[^\p{L}\p{N}]+/u, ''),
   )
     .replace(/\s+/gu, ' ')
     .toLowerCase();
@@ -322,7 +326,7 @@ interface ProviderTag {
 // Advance through input and quoted attributes once. A new opener outside
 // quotes abandons the previous candidate without retrying its suffix.
 function providerTags(text: string): ProviderTag[] {
-  const head = /<(\/?)([a-z][\w-]*)(?=[\s/>])/iyu;
+  const head = /<(\/?)([a-z][\w-]*)(?=[\s/>])/iuy;
   const tags: ProviderTag[] = [];
   let scan = 0;
   while ((scan = text.indexOf('<', scan)) >= 0) {
@@ -374,10 +378,7 @@ function nextClosingTags(tags: ProviderTag[]): number[] {
   return closes;
 }
 
-function rewriteElements(
-  text: string,
-  replace: (tag: ProviderTag, close: ProviderTag) => string | undefined,
-): string {
+function rewriteElements(text: string, replace: (tag: ProviderTag, close: ProviderTag) => string | undefined): string {
   const tags = providerTags(text);
   const closes = nextClosingTags(tags);
   const parts: string[] = [];
@@ -438,15 +439,25 @@ function omitTechnicalDetails(text: string, blockSourceLine: (value: string) => 
     } else {
       const label = tags[i + 1];
       const close = closes[i + 1] ?? -1;
-      const technical = !!label && label.name === 'summary' && !label.closing && close >= 0 && tags[close].end <= limit &&
+      const technical =
+        !!label &&
+        label.name === 'summary' &&
+        !label.closing &&
+        close >= 0 &&
+        tags[close].end <= limit &&
         prefix.test(text.slice(tag.end, label.start)) &&
         // Inspect only the immediate label, never re-read a nested disclosure.
         nextBoundary[i + 1] === close &&
         technicalHeading(text.slice(label.end, tags[close].start).replace(/\n[ \t]*(?:>[ \t]*)+/gu, '\n'));
       // Omitting a whole container's first disclosure also removes its
       // otherwise empty Markdown marker, but never preceding visible prose.
-      const markerOnly = technical && context.container && context.firstTag === tag.start &&
-        !scanMarkdownLine(text.slice(context.start, tag.start) + '<', []).body.slice(0, -1).trim();
+      const markerOnly =
+        technical &&
+        context.container &&
+        context.firstTag === tag.start &&
+        !scanMarkdownLine(text.slice(context.start, tag.start) + '<', [])
+          .body.slice(0, -1)
+          .trim();
       const start = markerOnly ? context.start : tag.start;
       stack.push({ tagStart: tag.start, start, limit, technical });
     }
@@ -465,8 +476,8 @@ function omitTechnicalDetails(text: string, blockSourceLine: (value: string) => 
 }
 
 function unwrapProviderHTML(text: string): string {
-  text = rewriteElements(text, (tag) => ['script', 'style', 'picture'].includes(tag.name) ? '' : undefined);
-  const decoratedSummary = /\s*<strong>\s*(?:Critical|Major|Minor|Trivial)\s*<\/strong>\s*·/iyu;
+  text = rewriteElements(text, (tag) => (['script', 'style', 'picture'].includes(tag.name) ? '' : undefined));
+  const decoratedSummary = /\s*<strong>\s*(?:Critical|Major|Minor|Trivial)\s*<\/strong>\s*·/iuy;
   text = rewriteElements(text, (tag, close) => {
     if (tag.name !== 'summary') return;
     decoratedSummary.lastIndex = tag.end;
@@ -556,8 +567,12 @@ function markdownTableHeader(line: string, delimiter: string | undefined): boole
   if (!delimiter || !line.includes('|')) return false;
   const header = tableFields(line);
   const rule = tableFields(delimiter);
-  return header.quoteDepth === rule.quoteDepth && header.fields.length >= 2 &&
-    rule.fields.length === header.fields.length && rule.fields.every((cell) => /^:?-+:?$/u.test(cell));
+  return (
+    header.quoteDepth === rule.quoteDepth &&
+    header.fields.length >= 2 &&
+    rule.fields.length === header.fields.length &&
+    rule.fields.every((cell) => /^:?-+:?$/u.test(cell))
+  );
 }
 
 function cleanedLines(text: string, title: string, compact: boolean, restore: (value: string) => string): string {

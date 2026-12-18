@@ -345,7 +345,11 @@ function RoutedFindingRow({
           </span>
         </div>
       </div>
-      {attention && <p id={attentionID} className="review-routed-attention-reason">{attention}</p>}
+      {attention && (
+        <p id={attentionID} className="review-routed-attention-reason">
+          {attention}
+        </p>
+      )}
       <div id={detailsID} hidden={!open} className="review-routed-expanded">
         {open && <ReviewRoutedFindingDetails item={item} refresh={refresh} refreshing={refreshing} />}
       </div>

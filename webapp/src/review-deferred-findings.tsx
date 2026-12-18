@@ -110,7 +110,13 @@ function DeferredList({ number }: { number?: number }) {
     </button>
   );
   if (query.error instanceof ApiError && terminalBrowserSession(query.error)) return notice;
-  if (query.error && paging.number === 1) return <>{notice}{retry}</>;
+  if (query.error && paging.number === 1)
+    return (
+      <>
+        {notice}
+        {retry}
+      </>
+    );
   if (paging.number === 1 && (!page || page.total === 0)) return null;
   return (
     <details
@@ -122,11 +128,13 @@ function DeferredList({ number }: { number?: number }) {
     >
       <summary className="review-routed-heading">
         <h3>Deferred Findings</h3>
-        {page && !query.error && <span className="review-routed-counts">
-          <span className="review-routed-count review-routed-count-deferred">
-            Deferred: <strong>{page.total}</strong>
+        {page && !query.error && (
+          <span className="review-routed-counts">
+            <span className="review-routed-count review-routed-count-deferred">
+              Deferred: <strong>{page.total}</strong>
+            </span>
           </span>
-        </span>}
+        )}
       </summary>
       {open && (
         <>
@@ -148,7 +156,12 @@ function DeferredList({ number }: { number?: number }) {
             <p role="status">Loading deferred findings…</p>
           )}
           {(paging.number > 1 || page?.has_more) && (
-            <Pager paging={paging} page={query.error ? undefined : page} label="deferred findings" busy={query.isFetching} />
+            <Pager
+              paging={paging}
+              page={query.error ? undefined : page}
+              label="deferred findings"
+              busy={query.isFetching}
+            />
           )}
         </>
       )}

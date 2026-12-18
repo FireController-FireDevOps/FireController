@@ -85,7 +85,8 @@ describe('carried captured assessment presentation', () => {
       source_obligations_pending: 2,
       incoming_routes_pending: 1,
       policy_revision: 1,
-      anchor: { pull_number: 7 },
+      anchor: { pull_number: 7, observed_at: '2026-01-01T00:00:00Z' },
+      evaluated_at: '2026-01-01T00:01:00Z',
       channels: [
         { channel: 'hosted', covered: true, pending: false, rounds_configured: true, rounds_complete: complete },
       ],
@@ -100,7 +101,8 @@ describe('carried captured assessment presentation', () => {
       state: 'unconfigured',
       source_obligations_pending: 1,
       policy_revision: 0,
-      anchor: { pull_number: 7 },
+      anchor: { pull_number: 7, observed_at: '2026-01-01T00:00:00Z' },
+      evaluated_at: '2026-01-01T00:01:00Z',
       channels: [],
     };
     const html = renderToStaticMarkup(<CapturedComparisonResult evidenceId="test" />);

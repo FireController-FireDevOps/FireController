@@ -10,13 +10,13 @@ const fixture = vi.hoisted(() => ({
 }));
 
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => fixture.query }));
-vi.mock('react', async load => ({
-  ...await load<typeof import('react')>(),
+vi.mock('react', async (load) => ({
+  ...(await load<typeof import('react')>()),
   useState: () => [true, vi.fn()],
   useEffect: (effect: () => void) => effect(),
 }));
-vi.mock('./workspace', async load => ({
-  ...await load<typeof import('./workspace')>(),
+vi.mock('./workspace', async (load) => ({
+  ...(await load<typeof import('./workspace')>()),
   usePaging: () => fixture.paging,
   useWorkspace: () => ({ session: {}, key: [], fail: fixture.fail }),
 }));

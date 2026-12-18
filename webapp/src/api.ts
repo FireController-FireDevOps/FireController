@@ -3935,10 +3935,13 @@ function validObligationDetail(value: unknown, project: string, selected: string
     value.id === selected &&
     value.project_id === project &&
     ['open', 'resolved'].includes(String(value.status)) &&
+    record(value.source) &&
+    boundedContentText(value.source.namespace, 200) &&
     record(value.original) &&
     ['finding', 'route', 'result'].includes(String(value.original.kind)) &&
     numbers(value.affected_pull_numbers) &&
-    (value.resolution === null || record(value.resolution))
+    (value.retarget === undefined || (record(value.retarget) && boundedContentText(value.retarget.reason, 4096))) &&
+    (value.resolution === null || (record(value.resolution) && boundedContentText(value.resolution.reason, 4096)))
   );
 }
 
