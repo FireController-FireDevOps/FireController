@@ -160,20 +160,78 @@ func TestFrontOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
 // observedReadDeadline models caller deadline expiration at an observed pool wait.
 type observedReadDeadline struct {
 	context.Context
-	expired <-chan struct{}
+	done chan struct{}
+	once sync.Once
+	err  error
 }
 
-func (c observedReadDeadline) Done() <-chan struct{} { return c.expired }
+func newObservedReadDeadline(parent context.Context) (*observedReadDeadline, func() bool) {
+	c := &observedReadDeadline{Context: parent, done: make(chan struct{})}
+	propagate := func() { c.finish(parent.Err()) }
+	if parent.Err() != nil {
+		propagate()
+	}
+	return c, context.AfterFunc(parent, propagate)
+}
 
-func (c observedReadDeadline) Err() error {
+func (c *observedReadDeadline) finish(err error) {
+	c.once.Do(func() {
+		c.err = err
+		close(c.done)
+	})
+}
+
+func (c *observedReadDeadline) expire() { c.finish(context.DeadlineExceeded) }
+
+func (c *observedReadDeadline) Done() <-chan struct{} { return c.done }
+
+func (c *observedReadDeadline) Err() error {
 	select {
-	case <-c.expired:
-		if err := c.Context.Err(); err != nil {
-			return err
-		}
-		return context.DeadlineExceeded
+	case <-c.done:
+		return c.err
 	default:
 		return nil
+	}
+}
+
+func TestObservedReadDeadlineLatchesFirstError(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		deadlineFirst bool
+		want          error
+	}{
+		{"deadline first", true, context.DeadlineExceeded},
+		{"cancellation first", false, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx, stop := newObservedReadDeadline(parent)
+			defer stop()
+			if err := ctx.Err(); err != nil {
+				t.Fatal("unsettled context has an error", err)
+			}
+			awaitDone := func() {
+				t.Helper()
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+					t.Fatal("context did not settle")
+				}
+			}
+			if tc.deadlineFirst {
+				ctx.expire()
+				awaitDone()
+				cancel()
+			} else {
+				cancel()
+				awaitDone()
+				ctx.expire()
+			}
+			if err := ctx.Err(); err != tc.want {
+				t.Fatalf("Err after both signals = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -193,10 +251,9 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				type readStart struct {
 					conn      *sql.Conn
 					waitCount int64
+					expire    func()
 				}
 				entered := make(chan readStart, 1)
-				deadlineReached := make(chan struct{})
-				expireRead := sync.OnceFunc(func() { close(deadlineReached) })
 				var providerPreparation atomic.Int32
 				driver := &controlledDriver{prepare: func(ctx context.Context, operation Operation, _ Configuration, attempt Attempt) (Preparation, error) {
 					conn, err := f.store.DB().Conn(ctx)
@@ -204,15 +261,16 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 						return Preparation{}, err
 					}
 					defer conn.Close()
+					var expire func()
 					if outcome == "deadline" {
-						stop := context.AfterFunc(ctx, expireRead)
+						deadline, stop := newObservedReadDeadline(ctx)
 						defer stop()
-						ctx = observedReadDeadline{Context: ctx, expired: deadlineReached}
+						ctx, expire = deadline, deadline.expire
 					}
 					// This per-case read pool has no other consumer until the
 					// supervisor settles. Observe only waits after Prepare owns
 					// its connection and immediately before the read starts.
-					entered <- readStart{conn, f.store.DB().Stats().WaitCount}
+					entered <- readStart{conn, f.store.DB().Stats().WaitCount, expire}
 					current, err := f.e.ExecutionContext(ctx, operation.ProjectID, operation.ID)
 					if err != nil {
 						return Preparation{}, err
@@ -261,7 +319,7 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				waitSupervisor(t, "execution read entered pool", func() bool { return readWaits() >= 1 })
 				if outcome == "deadline" {
 					// Expire the caller only after the read is waiting on the pool.
-					expireRead()
+					start.expire()
 				}
 				if outcome == "cancelled" {
 					// Observe the second pool acquisition without assuming when its
