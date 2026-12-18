@@ -761,6 +761,7 @@ type daemonProcess struct {
 	err          error
 	instance     string
 	address      string
+	phase        string
 	once         sync.Once
 }
 
@@ -780,7 +781,7 @@ func startDaemonWithPhase(t *testing.T, ctx context.Context, binary, data string
 		}
 	}
 	args := append([]string{"--data-dir", data, "--listen", "127.0.0.1:0"}, extra...)
-	d := &daemonProcess{command: exec.CommandContext(ctx, binary, args...), output: &listeningOutput{record: make(chan listeningRecord, 1)}, stderr: &boundedOutput{}, done: make(chan struct{})}
+	d := &daemonProcess{command: exec.CommandContext(ctx, binary, args...), output: &listeningOutput{record: make(chan listeningRecord, 1)}, stderr: &boundedOutput{}, done: make(chan struct{}), phase: phase}
 	d.command.Env, d.command.Stdout, d.command.Stderr = env, d.output, d.stderr
 	d.command.WaitDelay = time.Second
 	if err := d.command.Start(); err != nil {
@@ -855,6 +856,9 @@ func (d *daemonProcess) stop(t *testing.T) {
 		}
 		if !validExit || invalid || !stderrValid {
 			diagnostic := d.stderr.bytes()
+			if d.phase == "public-bootstrap" || d.phase == "public-restart" {
+				t.Logf("packaged shutdown phase=%s exit_code=%d diagnostic=%s", d.phase, d.command.ProcessState.ExitCode(), sanitizedShutdownDiagnostic(diagnostic, d.stderr.len() != len(diagnostic)))
+			}
 			t.Errorf("packaged daemon shutdown failed or emitted non-listening output (valid_exit=%t invalid_stdout=%t stderr_bytes=%d stderr_sha256=%x)", validExit, invalid, len(diagnostic), sha256.Sum256(diagnostic))
 		}
 	})
