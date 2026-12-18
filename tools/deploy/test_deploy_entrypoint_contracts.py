@@ -39,14 +39,23 @@ class EntrypointContracts(unittest.TestCase):
         stdout.writable.return_value = True
         stdout.fileno.return_value = 7
         with (patch.object(retention.fcntl, "fcntl", return_value=retention.os.O_WRONLY) as flags,
+              patch.object(retention.os, "get_blocking", return_value=True) as blocking,
               patch.object(retention.os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG)) as stream_stat,
               patch.object(sys, "stdout", stdout)):
             retention.require_entrypoint_report()
+            blocking.assert_called_once_with(stdout.fileno.return_value)
             stream_stat.assert_called_once_with(stdout.fileno.return_value)
             self.assertEqual([call.args[0] for call in flags.call_args_list], [1, 7])
             flags.side_effect = [retention.os.O_WRONLY, retention.os.O_RDONLY]
             with self.assertRaisesRegex(retention.Refuse, "writable stdout"):
                 retention.require_entrypoint_report()
+            blocking.return_value = False
+            flags.reset_mock(side_effect=True)
+            stream_stat.reset_mock()
+            with self.assertRaisesRegex(retention.Refuse, "writable stdout"):
+                retention.require_entrypoint_report()
+            self.assertEqual([call.args[0] for call in flags.call_args_list], [1])
+            stream_stat.assert_not_called()
 
     def test_operator_clis_preflight_before_custody_or_file_reads(self):
         patch_read = (rehearsal_storage_contract, "read_installer_policy", {})
