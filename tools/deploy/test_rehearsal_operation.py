@@ -562,22 +562,44 @@ rehearsal_operation.execute(**settings)
                     time.sleep(.01)
 
     def test_foreground_exit_with_descendant_never_terminal(self):
-        self.set_runner(self.code + "\nimport subprocess;from pathlib import Path;"
-                        "Path(a.data_dir).parent.joinpath('group').write_text(str(os.getpgrp()));"
-                        "subprocess.Popen(["+repr(sys.executable)+",'-c','import time;time.sleep(20)'],"
-                        "pass_fds=(int(os.environ['FC_ARTIFACT_LEASE_FD']),))\n")
+        self.set_runner(self.code + """
+import subprocess, sys
+control = int(os.environ['FIXTURE_EXIT_FD'])
+lease = int(os.environ['FC_ARTIFACT_LEASE_FD'])
+subprocess.Popen(
+    [sys.executable, '-c', 'import os,sys; os.read(int(sys.argv[1]), 1)', str(control)],
+    pass_fds=(control, lease))
+""")
+        read_fd, write_fd = os.pipe()
+        launch = operation.subprocess.Popen
+
+        def launch_fixture(command, *args, **kwargs):
+            if Path(command[0]) == self.root / 'first/migration-runner':
+                kwargs['pass_fds'] = (*kwargs['pass_fds'], read_fd)
+                kwargs['env'] = dict(kwargs['env'], FIXTURE_EXIT_FD=str(read_fd))
+            return launch(command, *args, **kwargs)
+
         try:
-            with self.assertRaisesRegex(Refuse,'left descendants'):
-                self.run_operation()
+            with patch.object(operation.subprocess, 'Popen', side_effect=launch_fixture):
+                with self.assertRaisesRegex(Refuse,'left descendants'):
+                    self.run_operation()
             self.assertFalse((self.root/'first/terminal.json').exists())
             with self.lease.open() as held:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
         finally:
-            group=self.root/'first/group'
-            if group.exists() and int(group.read_text()) != os.getpgrp():
-                try:os.killpg(int(group.read_text()),signal.SIGKILL)
-                except ProcessLookupError:pass
+            os.close(write_fd)
+            os.close(read_fd)
+        with self.lease.open() as held:
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.01)
 
     def test_failure_and_crash_identity_never_adopted(self):
         self.set_runner('raise SystemExit(1)\n')

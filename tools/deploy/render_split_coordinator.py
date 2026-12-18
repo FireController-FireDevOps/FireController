@@ -44,8 +44,15 @@ def render(original, fresh_root, expected_sha256, old_root):
   target=R/name
   if target.is_symlink() or not target.is_file():
    raise SystemExit('operation input changed: '+name)
-  content=target.read_bytes()
-  if hashlib.sha256(content).hexdigest()!=digest:
+  if name in module_paths.values():
+   content=target.read_bytes()
+   checked=hashlib.sha256(content)
+  else:
+   checked=hashlib.sha256()
+   with target.open('rb') as stream:
+    while chunk:=stream.read(1024*1024):
+     checked.update(chunk)
+  if checked.hexdigest()!=digest:
    raise SystemExit('operation input changed: '+name)
   if name in module_paths.values():
    verified_sources[name]=content

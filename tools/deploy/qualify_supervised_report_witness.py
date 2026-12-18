@@ -86,6 +86,7 @@ def qualify(root, outside, wrapper, runner):
             or digest(source) != args["source_sha256"] or control.read_bytes() != b"fixture independently protected"):
         raise RuntimeError("interrupted handoff lost original custody evidence")
     original = canonical.stat()
+    original_digest = digest(canonical)
     recover_args = dict(root=root, operation_name=name, source_lease=source_lease,
                         budget_lease=budget, lease=lease, max_database_bytes=args["max_database_bytes"])
     # Production recovery uses retained proof only, including if the transient
@@ -97,7 +98,8 @@ def qualify(root, outside, wrapper, runner):
         if (result.get("state") != "passed" or result.get("enrolled") is not False
                 or pending.exists() or staged.exists() or final.st_nlink != 1
                 or (original.st_dev, original.st_ino) != (final.st_dev, final.st_ino)
-                or terminal.get("report_sha256") != digest(canonical)):
+                or digest(canonical) != original_digest
+                or terminal.get("report_sha256") != original_digest):
             raise RuntimeError("original supervised report did not settle exactly")
         terminal_path = work / "terminal.json"
         settled = [(path, path.stat(), digest(path)) for path in (canonical, terminal_path)]

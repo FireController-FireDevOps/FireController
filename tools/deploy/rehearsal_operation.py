@@ -130,9 +130,18 @@ def new_json(path, data):
     publish_new_json(path, data)
 
 
+def unique_report_fields(pairs):
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise Refuse("duplicate rehearsal report field")
+        fields[name] = value
+    return fields
+
+
 def checked_report(path, revision):
     digest, _, body = verified_file(path, MAX_REPORT, durable=True, retain_bytes=True)
-    report = json.loads(body)
+    report = json.loads(body, object_pairs_hook=unique_report_fields)
     expected = {"state": "passed", "source_revision": revision,
                 "harness": "candidate-specific-schema-init-v1",
                 "existing_table_counts_unchanged": True,
@@ -289,8 +298,19 @@ def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recover
         raise exc from reaped
 
 
+def _finish_scoped_report_owned(storage, pending, pending_stat, require_current, *,
+                                equivalent, prepare_disposition):
+    require_current()
+    if equivalent and prepare_disposition is not None:
+        if file_identity(pending.lstat()) != file_identity(pending_stat):
+            raise Refuse("scoped report intent changed")
+        prepare_disposition()
+        require_current()
+    storage.finish_report_handoff(pending, pending_stat)
+
+
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
-            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None, _foreground_group_reaped=None):
+            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None, _foreground_group_reaped=None, _before_scoped_disposition=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
         raise Refuse("explicit supervised observation mode required")
     if type(discard_passed_output) is not bool:
@@ -568,12 +588,13 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 report_supervisor = {
                     "supervisor_witness": report_supervisor_witness,
                 }
+            scoped_data_stat = data.lstat()
             pending_report, pending_stat, pins = scoped_storage.prepare_report_handoff(
                 work, revision, identity, {
                     "mode": mode, "exit_code": code, "finished_at": finished_at,
                     "bounded_custody": _bounded_report_custody,
                     "mount_identity": report_mount,
-                    "data_identity": [data.lstat().st_dev, data.lstat().st_ino],
+                    "data_identity": [scoped_data_stat.st_dev, scoped_data_stat.st_ino],
                     "output_sha256": output_sha,
                     "output_identity": [output_stat.st_dev, output_stat.st_ino],
                     "launcher_sha256": storage_policy["launcher_sha256"],
@@ -586,6 +607,13 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             wrapper.unlink()
             report_sha, semantic_sha = scoped_storage.resume_report_handoff(
                 work, revision, **pins, require_current=require_report_custody)
+            if _before_scoped_disposition is not None and output_sha == source_sha256:
+                canonical_report_stat = report.lstat()
+                if ((canonical_report_stat.st_dev, canonical_report_stat.st_ino) != tuple(pins["report_identity"])
+                        or canonical_report_stat.st_nlink != 1
+                        or checked_report(report, revision) != (report_sha, semantic_sha)
+                        or file_identity(report.lstat()) != file_identity(canonical_report_stat)):
+                    raise Refuse("scoped canonical report changed before disposition")
         else:
             report_sha, semantic_sha = checked_report(report, revision)
         terminal = dict(identity, state="passed", finished_at=finished_at,
@@ -597,8 +625,24 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         require_current_lease(lease, lock_stat, mode)
         new_json(work / "terminal.json", terminal)
         if scope:
-            require_report_custody()
-            scoped_storage.finish_report_handoff(pending_report, pending_stat)
+            terminal_stat = (work / "terminal.json").lstat()
+            def prepare_disposition():
+                def require_equivalent_custody():
+                    require_report_custody()
+                    if (file_identity(pending_report.lstat()) != file_identity(pending_stat)
+                            or [work.lstat().st_dev, work.lstat().st_ino] != list(pins["work_identity"])
+                            or data.is_mount() or file_identity(data.lstat()) != file_identity(scoped_data_stat)
+                            or file_identity((work / "terminal.json").lstat()) != file_identity(terminal_stat)
+                            or file_identity(copied.lstat()) != file_identity(output_stat)
+                            or file_identity(report.lstat()) != file_identity(canonical_report_stat)):
+                        raise Refuse("scoped original disposition custody changed")
+                _before_scoped_disposition(work, source, copied, output_sha, terminal,
+                                          source_stat, output_stat, require_equivalent_custody)
+
+            _finish_scoped_report_owned(
+                scoped_storage, pending_report, pending_stat, require_report_custody,
+                equivalent=output_sha == source_sha256,
+                prepare_disposition=prepare_disposition if _before_scoped_disposition is not None else None)
         if discard_passed_output:
             # Only the freshly created output is eligible. Historical, failed or
             # uncertain operations are never adopted or recursively collected.

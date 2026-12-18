@@ -30,8 +30,17 @@ def has_expected_write(lines, operation, mode, *, full):
     def descriptor(match):
         return match["pid"], match["fd"], match["path"]
 
+    # Invalidate by descriptor slot, not the path annotation on close. A
+    # split close is invalidated at entry, conservatively even if it fails.
+    close = re.compile(r"^\s*(?:(?P<pid>[0-9]+)\s+)?close\((?P<fd>[0-9]+)(?=<|\)|\s)")
     wrote, at_limit = set(), set()
     for line in lines:
+        released = close.match(line)
+        if released:
+            slot = released["pid"], released["fd"]
+            wrote = {key for key in wrote if key[:2] != slot}
+            at_limit = {key for key in at_limit if key[:2] != slot}
+            continue
         write = success.search(line)
         if write:
             if not full:

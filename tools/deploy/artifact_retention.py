@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 
 
@@ -20,6 +21,17 @@ class Refuse(ValueError):
 MAX_MANIFEST_BYTES = 1024**2
 MAX_TERMINAL_RECEIPT_BYTES = 128 * 1024
 MAX_EXPIRY_TIMESTAMP = 253402300799  # 9999-12-31T23:59:59Z
+
+
+def require_writable_stdout():
+    try:
+        if sys.stdout is None or not sys.stdout.writable():
+            raise OSError("stdout unavailable")
+        flags = fcntl.fcntl(sys.stdout.fileno(), fcntl.F_GETFL)
+        if flags & os.O_ACCMODE == os.O_RDONLY:
+            raise OSError("stdout descriptor is read-only")
+    except (OSError, ValueError) as exc:
+        raise Refuse("writable stdout required for operation report") from exc
 
 
 def bounded_regular_file(path, limit, *, private_mask=None):
@@ -389,13 +401,34 @@ def active_paths(root=None):
     return ActivePaths(result, file_ids)
 
 
+class ReferenceIndex:
+    """Keep exact spelling and index the existing ancestor-prefix rule."""
+
+    def __init__(self, references):
+        self.file_ids = frozenset(getattr(references, "file_ids", ()))
+        # Exclude the literal filesystem root, not unrelated procfs spellings.
+        self.exact = frozenset(ref for ref in references if ref != "/")
+        self.ancestors = frozenset(ref.rstrip("/") for ref in self.exact)
+
+    def contains(self, path, source_stat=None):
+        if (source_stat is not None
+                and (source_stat.st_dev, source_stat.st_ino) in self.file_ids):
+            return True
+        path = str(path)
+        if path in self.exact:
+            return True
+        # String component boundaries preserve exact kernel spelling. Do not
+        # resolve or otherwise reinterpret a process's retained pathname.
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            if path in self.ancestors:
+                return True
+        return False
+
+
 def retained_by_reference(path, references, source_stat=None):
-    if (source_stat is not None
-            and (source_stat.st_dev, source_stat.st_ino) in getattr(references, "file_ids", ())):
-        return True
-    # A cwd/mount that contains the artifact may have a future dependency on it.
-    # Ignore filesystem root; it would protect every file unconditionally.
-    return any(r != "/" and (str(path) == r or str(path).startswith(r.rstrip("/") + "/")) for r in references)
+    index = references if isinstance(references, ReferenceIndex) else ReferenceIndex(references)
+    return index.contains(path, source_stat)
 
 
 def valid_expiry(value):
@@ -455,6 +488,7 @@ def run(root, manifest, current, rollback, references, *, apply=False,
     result = {"mode": "apply" if apply else "dry-run", "files": [],
               "verified_bytes": 0, "removed_attributed_allocated_bytes": 0}
     removals = []
+    reference_index = ReferenceIndex(references)
     for e in entries:
         item = {"path": e["path"], "state": "retained"}
         result["files"].append(item)
@@ -476,7 +510,7 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         recovery, recovery_stat = regular(root, e["recovery_path"])
         if (recovery_stat.st_dev, recovery_stat.st_ino) in source_identities:
             raise Refuse("recovery copy aliases a deletion candidate")
-        if retained_by_reference(path, references, source_stat):
+        if reference_index.contains(path, source_stat):
             item["reason"] = "active_reference"
             continue
         cost = source_stat.st_size + recovery_stat.st_size
@@ -562,6 +596,7 @@ def main():
     a = p.parse_args()
     if a.max_verify_bytes <= 0 or a.min_free_bytes < 0:
         p.error("invalid byte budget")
+    require_writable_stdout()
     # Use an existing operator-owned lock; never silently create a different lock.
     with open_lease(a.lock_file) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
