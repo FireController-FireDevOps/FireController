@@ -342,8 +342,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if !recovery.ProvidersHeld {
 		reviewDone, err = startReviewWorkers(reviewCtx, execution, drivers, stderr, reviewexec.LifecycleSyncOptions{StatePath: filepath.Join(*dataDir, "lifecycle-state", "schedule.gob"), WebhookHints: len(webhookSecret) > 0, CadenceShadow: *cadenceShadow, BatchMetadata: *batchMetadata, QualifyMetadataPair: *qualifyMetadataPair, BatchCIWitnesses: *batchCIWitnesses, QualifyCIBatching: *qualifyCIBatching})
 	}
+	var namedCIWatchesDone <-chan struct{}
+	if err == nil && !recovery.ProvidersHeld {
+		namedCIWatchesDone = execution.StartNamedCIWatchSweep(reviewCtx, func(err error) { diagnosticError(stderr, err) })
+	}
+
 	defer func() {
 		cancelReviews()
+		if namedCIWatchesDone != nil {
+			select {
+			case <-namedCIWatchesDone:
+			case <-time.After(45 * time.Second):
+				diagnostic(stderr, "shutdown_failed", "Named CI watch observation did not stop within the shutdown budget.")
+				exitCode = 3
+			}
+		}
+
 		if reviewDone == nil {
 			return
 		}

@@ -93,6 +93,7 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 		}
 		provider.SetReadGate(func(ctx context.Context) error { return engine.SourceReadGate(ctx, group) })
 		engine.SetPullMergeProvider(capability.ID, provider)
+		engine.SetNamedCIWatchReader(capability.ID, capability.NamedCIWatchReaderAccountID, provider)
 		engine.SetRestacker(capability.ID, reviewruntime.NewRestacker(provider, manager, capability.GitHubCredential()))
 		engine.SetRestackPermission(capability.ID, reviewruntime.NewRestackPermission(store, provider, capability.ID))
 		var cli *reviewruntime.CLIDriver

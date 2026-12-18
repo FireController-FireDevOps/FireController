@@ -75,10 +75,11 @@ type OperatorCapability struct {
 	// ManagerSelectable lets a project manager bind this capability to a
 	// project themselves. It is operator policy, not provider identity, so it
 	// is outside the fingerprint and changing it never holds queued work.
-	ManagerSelectable  bool                 `json:"-"`
-	PublicRepositoryID int64                `json:"-"`
-	CLIAccounts        []OperatorCapability `json:"-"`
-	githubCredential   string
+	ManagerSelectable           bool                 `json:"-"`
+	NamedCIWatchReaderAccountID int64                `json:"-"`
+	PublicRepositoryID          int64                `json:"-"`
+	CLIAccounts                 []OperatorCapability `json:"-"`
+	githubCredential            string
 }
 
 func (c OperatorCapability) String() string           { return fmt.Sprintf("OperatorCapability{id:%q}", c.ID) }
@@ -103,19 +104,20 @@ type cliAuthenticationProfileFile struct {
 }
 
 type capabilityFile struct {
-	ID                         string            `json:"id"`
-	Account                    string            `json:"account"`
-	Organization               string            `json:"organization"`
-	Channels                   []string          `json:"channels"`
-	GitHubCredentialFile       string            `json:"github_credential_file"`
-	GitExecutable              string            `json:"git_executable"`
-	CLIExecutable              string            `json:"cli_executable"`
-	CLIAllowanceTimeoutSeconds *int              `json:"cli_allowance_timeout_seconds,omitempty"`
-	AuthenticationEnvironment  map[string]string `json:"authentication_environment"`
-	CLIAuthenticationProfile   string            `json:"cli_authentication_profile,omitempty"`
-	CLIProfiles                []string          `json:"cli_profiles,omitempty"`
-	Hosted                     *HostedSettings   `json:"hosted,omitempty"`
-	ManagerSelectable          bool              `json:"manager_selectable,omitempty"`
+	ID                          string            `json:"id"`
+	Account                     string            `json:"account"`
+	Organization                string            `json:"organization"`
+	Channels                    []string          `json:"channels"`
+	GitHubCredentialFile        string            `json:"github_credential_file"`
+	GitExecutable               string            `json:"git_executable"`
+	CLIExecutable               string            `json:"cli_executable"`
+	CLIAllowanceTimeoutSeconds  *int              `json:"cli_allowance_timeout_seconds,omitempty"`
+	AuthenticationEnvironment   map[string]string `json:"authentication_environment"`
+	CLIAuthenticationProfile    string            `json:"cli_authentication_profile,omitempty"`
+	CLIProfiles                 []string          `json:"cli_profiles,omitempty"`
+	Hosted                      *HostedSettings   `json:"hosted,omitempty"`
+	ManagerSelectable           bool              `json:"manager_selectable,omitempty"`
+	NamedCIWatchReaderAccountID *int64            `json:"named_ci_watch_reader_account_id,omitempty"`
 }
 
 var allowedAuthenticationEnvironment = map[string]bool{
@@ -269,7 +271,7 @@ func validateCapabilityShapes(data []byte, capabilities []capabilityFile) error 
 				return errors.New("shape")
 			}
 		}
-		for _, name := range []string{"account", "github_credential_file", "cli_executable", "authentication_environment", "cli_authentication_profile", "cli_profiles", "hosted", "cli_allowance_timeout_seconds", "manager_selectable"} {
+		for _, name := range []string{"account", "github_credential_file", "cli_executable", "authentication_environment", "cli_authentication_profile", "cli_profiles", "hosted", "cli_allowance_timeout_seconds", "manager_selectable", "named_ci_watch_reader_account_id"} {
 			if value, ok := fields[name]; ok && isNull(value) {
 				return errors.New("shape")
 			}
@@ -431,6 +433,12 @@ func loadCapability(input capabilityFile, catalogDirectory string) (OperatorCapa
 		return empty, configurationError()
 	}
 	capability := OperatorCapability{ID: input.ID, Account: input.Account, Organization: input.Organization, Channels: channels, GitExecutable: input.GitExecutable, CLIExecutable: input.CLIExecutable, CLIAllowanceTimeoutSeconds: timeoutSeconds, AuthenticationEnvironment: environment, ManagerSelectable: input.ManagerSelectable, githubCredential: token}
+	if input.NamedCIWatchReaderAccountID != nil {
+		if *input.NamedCIWatchReaderAccountID < 1 || token == "" {
+			return empty, configurationError()
+		}
+		capability.NamedCIWatchReaderAccountID = *input.NamedCIWatchReaderAccountID
+	}
 	if input.Hosted != nil {
 		owned := *input.Hosted
 		capability.Hosted = &owned

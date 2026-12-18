@@ -139,6 +139,7 @@ func RunPass(ctx context.Context, store *core.Store, cfg Config, now time.Time) 
 		{"review_history", func() error { return pruneReviewHistory(ctx, p, now.Add(-cfg.ReviewHistory)) }},
 		{"job_history", func() error { return pruneJobHistory(ctx, p, now.Add(-cfg.JobHistory)) }},
 		{"receipts", func() error { return pruneReceipts(ctx, p, now.Add(-cfg.Receipts)) }},
+		{"named_ci_watches", func() error { return p.delete(ctx, "named_ci_watches", "expires_at <= ?", core.ReceiptTimestamp(now)) }},
 		{"diagnostics", func() error { return pruneDiagnostics(ctx, p, now.Add(-cfg.Diagnostics)) }},
 	}
 	capturesFailed := false

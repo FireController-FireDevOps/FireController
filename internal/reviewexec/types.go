@@ -132,6 +132,7 @@ type Attempt struct {
 }
 
 type Engine struct {
+	namedCIWatches           *namedCIWatchRuntime
 	pullMergeProviders       map[string]pullMergeProvider
 	pullMergeActive          sync.Map
 	pullBlockerObserver      pullBlockerObserver

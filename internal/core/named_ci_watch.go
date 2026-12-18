@@ -78,9 +78,15 @@ func (s *Store) loadNamedCIWatch(ctx context.Context, tx *sql.Tx, scope Scope, i
 	if err != nil {
 		return NamedCIWatch{}, storageError(err)
 	}
-	if err = json.Unmarshal([]byte(raw), &w.Identity); err != nil || !w.Identity.Valid() {
+	var stored registeredNamedCIWatchIdentity
+	if err = json.Unmarshal([]byte(raw), &stored); err != nil || !stored.NamedCIWatchIdentity.Valid() {
 		return NamedCIWatch{}, Fail("storage_unavailable", "Stored named CI identity is invalid.", 500)
 	}
+	// The legacy private scaffold cannot read or settle active runtime rows.
+	if stored.ReaderPin != nil {
+		return NamedCIWatch{}, namedCIWatchNotFound()
+	}
+	w.Identity = stored.NamedCIWatchIdentity
 	if err = checkNamedCIRepository(ctx, tx, scope.ProjectID, w.Identity); err != nil {
 		return NamedCIWatch{}, err
 	}

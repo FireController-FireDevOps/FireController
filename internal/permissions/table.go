@@ -204,6 +204,7 @@ var httpRoutes = map[string]Route{
 	"POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/retained-recovery":    {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/settlement":           {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/unread-release":       {Class: "client", Rule: Rule{Level: Write}},
+	"POST /api/v1/projects/{project_id}/reviews/ci/named-watch":                             {Class: "client", Rule: Rule{Level: Write, Note: "Requires the current unpaused static worker connector; no OAuth or browser credentials."}},
 	"POST /api/v1/projects/{project_id}/reviews/ci/watch":                                   {Class: "client", Rule: Rule{Level: Read}},
 	"POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/corrections":         {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/decisions":           {Class: "client", Rule: Rule{Level: Write}},

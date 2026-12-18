@@ -17,6 +17,7 @@ type staticNamedCIWatch struct {
 	id, instance, project, worker, credential, principal, expiresAt string
 	identity                                                        NamedCIWatchIdentity
 	pauseRevision                                                   int64
+	readerPin                                                       NamedCIWatchReaderPin
 }
 
 func (s *Store) readStaticNamedCIWatch(ctx context.Context, id string) (staticNamedCIWatch, error) {
@@ -118,8 +119,20 @@ func (s *Store) loadStaticNamedCIWatchReceipt(ctx context.Context, tx *sql.Tx, i
 		return unavailable, namedCIWatchNotFound()
 	}
 
-	if err = json.Unmarshal([]byte(identity), &watch.identity); err != nil || !watch.identity.Valid() {
+	var registered registeredNamedCIWatchIdentity
+	if err = json.Unmarshal([]byte(identity), &registered); err != nil || !registered.NamedCIWatchIdentity.Valid() {
 		return unavailable, Fail("storage_unavailable", "Stored named CI identity is invalid.", 500)
+	}
+	watch.identity = registered.NamedCIWatchIdentity
+	if registered.ReaderPin != nil {
+		watch.readerPin = *registered.ReaderPin
+		if !watch.readerPin.valid() || watch.readerPin.Account != watch.identity.AccountID ||
+			registered.EnrollmentPauseRevision == nil || *registered.EnrollmentPauseRevision != watch.pauseRevision {
+			return unavailable, namedCIWatchNotFound()
+		}
+		if err = checkNamedCIWatchConfiguration(ctx, tx, watch.project, watch.readerPin); err != nil {
+			return unavailable, err
+		}
 	}
 	if err = checkNamedCIRepository(ctx, tx, watch.project, watch.identity); err != nil {
 		return unavailable, err
