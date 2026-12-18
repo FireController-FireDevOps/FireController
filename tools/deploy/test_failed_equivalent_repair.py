@@ -76,7 +76,7 @@ class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
         self.run_crash('unlinked')
         work = self.root / 'first'
         (work / 'rehearsal.json').mkdir()
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "unsafe retained failure report"):
             self.settle()
         self.assertFalse((work / 'failed-equivalent-disposal.json').exists())
 
@@ -97,7 +97,7 @@ class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
         self.settle()
         work = self.root / 'first'
         (work / 'tmp' / 'unexpected').write_text('preserve')
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "unexpected retained failure artifact"):
             bounded.admit(self.root)
         self.assertEqual((work / 'tmp' / 'unexpected').read_text(), 'preserve')
 

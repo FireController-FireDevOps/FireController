@@ -26,6 +26,8 @@ These are the current owner outcomes, not permission to widen recovery. A durabl
 | Exact terminal receipt with matching intent and proof | Use the owning validator. Foreground repair can resync the exact receipt; supervised continuation refuses an existing receipt. |
 | Mismatched custody, conflicting receipt, or interrupted v1 intent | Leave fenced; never replace evidence or retry the original action. |
 
+`test_crash_injection.py` kills the real bounded foreground flow after every fsync, link, rename, replace, unlink and rmdir, and checks each survivor against the foreground rows above. Supervised rows need root and systemd and are covered by the root-only interruption tests.
+
 Foreground v2 absent-output repair is currently an original Python owner operation, not a supported `bounded_rehearsal.py --settle-*` command. The original owner must supply the original operation and all three custody leases. Do not substitute another settlement mode. The repair never removes output that remains present.
 
 Ordinary admission is not explicit settlement. Successful duplicate disposition has its own intent and validator, not fallback authority for failed or supervised operations.

@@ -69,17 +69,17 @@ class ReportTests(unittest.TestCase):
 
     def test_existing_report_not_overwritten(self):
         self.target.write_text("original")
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "report handoff identity or bytes changed"):
             self._publish_through_owner_handoff(self.revision)
         self.assertEqual(self.target.read_text(), "original")
         self.assertTrue(self.staged.exists())
 
     def test_wrong_and_shared_reports_do_not_publish(self):
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "rehearsal proof refused"):
             self._publish_through_owner_handoff("b"*40)
         alias = self.root / "outside-report"
         alias.hardlink_to(self.staged)
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "non-exclusive or changed scoped report"):
             self._publish_through_owner_handoff(self.revision)
         self.assertFalse(self.target.exists())
 
@@ -204,7 +204,7 @@ class ReportTests(unittest.TestCase):
             if path == launcher:
                 raise OSError("simulated cleanup failure")
             return unlink(path, *args, **kwargs)
-        with patch.object(Path, "unlink", refuse_launcher), self.assertRaises(Refuse):
+        with patch.object(Path, "unlink", refuse_launcher), self.assertRaisesRegex(Refuse, "scoped failure cleanup remains unresolved"):
             publish_scoped_launch_failure(self.root, sha, evidence)
         retained = json.loads((self.root / "scoped-failure-intent.json").read_bytes())
         self.assertEqual(retained["state"], "scoped_failure_cleanup_pending")
@@ -347,7 +347,7 @@ class ReportTests(unittest.TestCase):
             if {"linked": linked, "unlinked": unlinked, "removed": removed}[cut]:
                 raise OSError("fixture interrupted sync")
             sync(directory)
-        with patch.object(op, "sync_directory", side_effect=interrupt), self.assertRaises(Refuse):
+        with patch.object(op, "sync_directory", side_effect=interrupt), self.assertRaisesRegex(Refuse, "scoped report handoff remains incomplete"):
             resume_report_handoff(self.root, self.revision, **authority, require_current=lambda: None)
         expected = {"linked": (True, True, 2), "unlinked": (True, False, 1),
                     "removed": (False, False, 1)}[cut]
@@ -432,6 +432,6 @@ class ReportTests(unittest.TestCase):
             if path == self.root and not self.staged.parent.exists():
                 self.target.unlink()
                 self.target.write_bytes(conflicting)
-        with patch.object(op, "sync_directory", side_effect=race), self.assertRaises(Refuse):
+        with patch.object(op, "sync_directory", side_effect=race), self.assertRaisesRegex(Refuse, "report handoff identity or bytes changed"):
             self._publish_through_owner_handoff(self.revision)
         self.assertEqual(self.target.read_bytes(), conflicting)

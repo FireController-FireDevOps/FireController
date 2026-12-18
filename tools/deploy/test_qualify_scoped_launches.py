@@ -72,7 +72,7 @@ class ScopeMatrixTests(unittest.TestCase):
         from artifact_retention import Refuse
 
         with TemporaryDirectory() as scratch:
-            work = Path(scratch)
+            work = Path(scratch).resolve()
             output = work / "output"
             output.mkdir(mode=0o700)
             marker = output / "full-observed"

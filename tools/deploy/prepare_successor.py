@@ -12,7 +12,7 @@ import re
 import shlex
 from pathlib import Path
 from prepare_rehearsal import render
-from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file, require_entrypoint_report
+from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file, require_entrypoint_report, write_report
 
 
 _SHELL_NAMES = {'sh', 'bash', 'dash', 'ksh', 'zsh'}
@@ -359,8 +359,8 @@ def main():
         p.add_argument('--'+name, required=True, type=Path)
     a=p.parse_args()
     require_entrypoint_report()
-    print(json.dumps(prepare(Path(__file__).resolve().parent, a.operation_dir,
-                            json.loads(a.rehearsal.read_text())), sort_keys=True))
+    write_report(prepare(Path(__file__).resolve().parent, a.operation_dir,
+                         json.loads(a.rehearsal.read_text())))
 
 if __name__ == '__main__':
     main()

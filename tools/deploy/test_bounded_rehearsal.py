@@ -1,5 +1,6 @@
 import fcntl
 import json
+import re
 import unittest
 from unittest.mock import Mock, patch
 import os
@@ -333,7 +334,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 for later in (dict(manager, LoadState="not-found"), dict(manager, InvocationID="d"*32)):
                     with (patch.object(sys, "argv", cli),
                           patch.object(supervisor, "properties", side_effect=(manager, manager, later)),
-                          self.assertRaises(Refuse)):
+                          self.assertRaisesRegex(Refuse, "exact supervised failure no longer observable")):
                         bounded.main()
                     self.assertTrue(launcher.exists())
                     self.assertFalse(completion.exists())
@@ -603,7 +604,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
 
     def test_failed_output_blocks_next(self):
         self.set_runner(self.code+'\nraise SystemExit(1)\n')
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, 'rehearsal failed'):
             self.bounded()
         with self.assertRaisesRegex(Refuse, 'explicit disposition'):
             self.bounded(operation='second')
@@ -667,7 +668,7 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         policy = dict(root=str(self.root), budget_lease=str(self.budget),
                       source_lease=str(self.source_lock), source_lease_uid=os.geteuid(),
                       source_owner_uid=os.geteuid(), lease=str(self.lease))
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, 'explicit bounded inputs or schema-unchanged mode required'):
             prepare_rehearsal.render({}, policy, self.base)
         config = {k:str(self.args[k]) for k in prepare_rehearsal.INPUTS}
         supply_scoped_policy(self.base, policy, config['runner_sha256'])
@@ -707,7 +708,8 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
                     target = (changed_config if field in ('source', 'runner') else changed_policy
                               if field == 'lease' else changed_policy['storage_policy'])
                     target[field] = str(path)
-                    with self.assertRaises(Refuse):
+                    named = field if field in ('source', 'runner', 'lease') else 'storage_policy.' + field
+                    with self.assertRaisesRegex(Refuse, 'rehearsal root overlaps protected path: ' + re.escape(named) + '$'):
                         prepare_rehearsal.render(changed_config, changed_policy, self.base)
         compile(prepare_rehearsal.render(config, policy, self.base), 'rehearse.py', 'exec')
 
@@ -727,7 +729,7 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         (package/'manifest.json').write_text(json.dumps(manifest))
         target = self.base/'new'
         target.mkdir()
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, 'explicit bounded inputs or schema-unchanged mode required'):
             prepare_successor.prepare(package,target,{})
         self.assertEqual(list(target.iterdir()), [])
         proof=dict(state='passed',storage_schema_unchanged=True,new_populated_rehearsal=False)
