@@ -601,10 +601,32 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
                          source_lease_uid=source_lease_uid, lease=args['lease'],
                          readonly_consumer=storage_policy is not None) as held:
         consumer = held[-1][1]
+        original_custody = report_custody(root, held)
         admit(root, reserve_new=True)
+        prepared = None
+        def before_scoped_disposition(work, source, output, output_sha, terminal,
+                                      source_stat, output_stat, require_current):
+            nonlocal prepared
+            if output_sha != args['source_sha256']:
+                raise Refuse('scoped disposition requires exact equivalent output')
+            def require_original_custody():
+                require_current()
+                if report_custody(root, held) != original_custody:
+                    raise Refuse('scoped disposition lease or workspace changed')
+                for path, lock in held:
+                    info = os.fstat(lock.fileno())
+                    if failed_equivalent.identity(path) != [info.st_dev, info.st_ino]:
+                        raise Refuse('scoped disposition lease descriptor changed')
+
+            prepared = _prepare_success_disposition(
+                work, source, output, output_sha, terminal, args, held,
+                report_pending=True, require_current=require_original_custody,
+                output_identity=operation.file_identity(output_stat),
+                source_identity=operation.file_identity(source_stat))
         try:
             result = operation.execute(**args, _consumer=consumer,
-                                       _bounded_report_custody=report_custody(root, held))
+                                       _bounded_report_custody=original_custody,
+                                       _before_scoped_disposition=before_scoped_disposition)
         except (operation.KnownForegroundFailure, operation.KnownSupervisedFailure) as failure:
             if discard_failed_equivalent:
                 disposer = (failed_equivalent.dispose if isinstance(failure, operation.KnownForegroundFailure)
@@ -625,7 +647,10 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
             raise Refuse('rehearsal output changed after completion')
         if output_sha != args['source_sha256']:
             return dict(result, retention='explicit_disposition_required', retained_database_bytes=output_info.st_size)
-        intent = _prepare_success_disposition(work, source, output, output_sha, terminal, args, held)
+        if storage_policy is not None and prepared is None:
+            raise Refuse('scoped equivalent disposition was not prepared by the original owner')
+        intent = prepared if prepared is not None else _prepare_success_disposition(
+            work, source, output, output_sha, terminal, args, held)
         settle_success(work, intent, args, held)
         return dict(result, retention='verified_equivalent_output_removed')
 

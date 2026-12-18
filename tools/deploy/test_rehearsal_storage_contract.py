@@ -284,6 +284,43 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(inode(self.target), authority["report_identity"])
             self.assertEqual(op.checked_report(self.target, self.revision), authority["report_hashes"])
 
+    def test_original_scoped_owner_prepares_before_retiring_pending_proof(self):
+        pending = self.root / "report-handoff-intent.json"
+        pending.write_text("inert report handoff")
+        events = []
+
+        class Storage:
+            @staticmethod
+            def finish_report_handoff(path, _expected):
+                assert path == pending and pending.exists()
+                events.append("retire")
+
+        def require_current():
+            events.append("verify")
+
+        def prepare():
+            self.assertTrue(pending.exists())
+            events.append("prepare")
+
+        op._finish_scoped_report_owned(Storage, pending, pending.stat(), require_current,
+                                       equivalent=True, prepare_disposition=prepare)
+        self.assertEqual(events, ["verify", "prepare", "verify", "retire"])
+        events.clear()
+        op._finish_scoped_report_owned(Storage, pending, pending.stat(), require_current,
+                                       equivalent=False, prepare_disposition=prepare)
+        self.assertEqual(events, ["verify", "retire"])
+        events.clear()
+        with self.assertRaisesRegex(Refuse, "original disposition refused"):
+            op._finish_scoped_report_owned(
+                Storage, pending, pending.stat(), require_current, equivalent=True,
+                prepare_disposition=lambda: self._refuse_original_disposition())
+        self.assertEqual(events, ["verify"])
+        self.assertTrue(pending.exists())
+
+    @staticmethod
+    def _refuse_original_disposition():
+        raise Refuse("original disposition refused")
+
     def test_resume_report_after_link_before_work_sync(self):
         self._assert_report_handoff_recovers("linked")
 
