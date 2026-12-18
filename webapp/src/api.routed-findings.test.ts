@@ -339,14 +339,13 @@ describe('current review row reconciliation', () => {
     const cacheKey = [...key, 'reviews', 'current', 'routed-findings', 'detail', 'carried', id, 1];
     const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { client },
       createElement(WorkspaceContext.Provider, { value: workspace },
-        createElement(ReviewRoutedFindingDetails, { item: picked, refresh: vi.fn() }))));
+        createElement(ReviewRoutedFindingDetails, { item: picked }))));
     try {
       client.setQueryData(cacheKey, cached);
       const html = render();
       expect(html).toContain('Receiver in this snapshot');
       expect(html).toContain('PR #28');
       expect(html).not.toContain('Current receiver');
-      expect(html).toContain('Refresh routed findings</button>');
       expect(html).toContain('original-evidence');
       expect(read).not.toHaveBeenCalled();
     } finally {
@@ -368,12 +367,11 @@ describe('current review row reconciliation', () => {
     };
     const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { client },
       createElement(WorkspaceContext.Provider, { value: workspace },
-        createElement(ReviewRoutedFindingDetails, { item: picked, refresh: vi.fn() }))));
+        createElement(ReviewRoutedFindingDetails, { item: picked }))));
     try {
       client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'detail', kind, routeID, 1], data);
       const html = render();
       expect(html).toContain('This summary is out of date');
-      expect(html).toContain('Refresh routed findings</button>');
       expect(html).not.toContain('Current receiver');
       expect(html).not.toContain('Original comparison');
       if (kind === 'native') {
