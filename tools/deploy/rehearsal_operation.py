@@ -273,9 +273,21 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            reaped, status = os.waitpid(process.pid, 0)
-            if reaped == process.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
-                process.returncode = os.waitstatus_to_exitcode(status)
+            # An attached nonleader can delay the leader's terminal status.
+            # Do not qualify cleanup until this owner observes a terminal status.
+            reap_deadline = time.monotonic() + 1
+            while True:
+                try:
+                    reaped, status = os.waitpid(process.pid, os.WNOHANG)
+                except ChildProcessError:
+                    raise Refuse("foreground rehearsal owner reap unconfirmed") from error
+                if reaped == process.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
+                    process.returncode = os.waitstatus_to_exitcode(status)
+                    break
+                remaining = reap_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise Refuse("foreground rehearsal owner reap unconfirmed") from error
+                time.sleep(min(remaining, .01))
         if not isinstance(error, subprocess.TimeoutExpired):
             raise
         raise Refuse("rehearsal deadline exceeded") from None
