@@ -65,6 +65,9 @@ type githubActivityCheck struct {
 	Conclusion  *string `json:"conclusion"`
 }
 
+// checkClockSkew is the most a check's completed_at may precede its started_at.
+const checkClockSkew = time.Second
+
 func activityTime(value string, observed time.Time) (time.Time, bool) {
 	t, err := time.Parse(time.RFC3339Nano, value)
 	return t, err == nil && !t.IsZero() && value == t.UTC().Format(time.RFC3339Nano) && !t.After(observed)
@@ -171,8 +174,14 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 			}
 		}
 		if r.CompletedAt != nil {
-			if finish, ok = activityTime(*r.CompletedAt, observed); !ok || !start.IsZero() && finish.Before(start) {
+			if finish, ok = activityTime(*r.CompletedAt, observed); !ok || !start.IsZero() && finish.Add(checkClockSkew).Before(start) {
 				return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
+			}
+			// GitHub stores whole seconds and records a check that ends at once
+			// (a skipped CodeRabbit run, FireMUD #3578) one second before its
+			// start. Such a check finished when it started.
+			if finish.Before(start) {
+				finish = start
 			}
 		}
 		if !selector.TriggerAt.IsZero() {
