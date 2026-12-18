@@ -601,3 +601,45 @@ it("keeps the Setext marker following a paragraph", () => {
   expect(value.rationale).toContain("Impact\n-");
   expect(value.full).toContain("Impact\n-");
 });
+
+it('keeps literal indented code after an equals Setext heading', () => {
+  const detail = 'Example\n=======\n    <strong>Literal text</strong>\n\nPublic rationale.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({
+    full: detail,
+    rationale: 'Example\n=======\n\nPublic rationale.',
+  });
+  const paragraph = 'Example\n    <strong>Ordinary continuation</strong>';
+  expect(reviewProviderText(paragraph, 'Unrelated').full).toBe('Example\n    **Ordinary continuation**');
+});
+
+it('does not match inline delimiters across an equals Setext heading', () => {
+  const detail = 'Example with an unmatched `\n=======\n<strong>Impact</strong>` remains visible.';
+  const expected = 'Example with an unmatched `\n=======\n**Impact**` remains visible.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({ full: expected, rationale: expected });
+});
+
+it('measures quoted indented code from the current column', () => {
+  const prose = '> \tPublic rationale.';
+  expect(reviewProviderText(prose, 'Unrelated').rationale).toContain('Public rationale.');
+  const code = '>\t  <strong>Literal code</strong>';
+  expect(reviewProviderText(code, 'Unrelated')).toEqual({ full: code, rationale: '' });
+});
+
+describe('parser-backed structure (review regressions)', () => {
+  it('keeps a quoted technical section hidden past a fenced example', () => {
+    const detail = '> ## Diagnostics\n> ```text\n> example\n> ```\n> More tool output.\n\nPublic paragraph.';
+    expect(reviewProviderText(detail, 'Title').rationale).toBe('Public paragraph.');
+  });
+
+  it('keeps fenced code literal inside a provider wrapper without a blank line', () => {
+    const detail = '<details><summary>Notes</summary>\n```html\n<strong>literal</strong>\n```\n</details>\n\nPublic.';
+    expect(reviewProviderText(detail, 'Title').full).toContain('```html\n<strong>literal</strong>\n```');
+  });
+
+  it('formats deep lists with many blank lines in bounded time', () => {
+    const detail = '- '.repeat(4000) + 'item' + '\n'.repeat(4000) + 'End.';
+    const started = performance.now();
+    expect(reviewProviderText(detail, 'Title').rationale).toContain('End.');
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});

@@ -42,7 +42,7 @@ def reason_checked(nodes, writes, name, after):
         if not (isinstance(node, ast.Call) and node.lineno > after and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
                 and node.func.attr in ("assertIn", "assertEqual", "assertIs", "assertIsInstance",
-                                       "assertNotIsInstance", "assertRegex")):
+                                       "assertRegex")):
             continue
         if any(reads_exception(arg) or any(isinstance(part, ast.Name)
                and aliases.get(part.id, node.lineno) < node.lineno for part in ast.walk(arg))

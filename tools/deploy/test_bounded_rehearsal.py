@@ -575,7 +575,8 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 observed = bounded.operation.os.fstat(fd)
                 if (info.st_dev, info.st_ino, info.st_size) == (observed.st_dev, observed.st_ino, limit + 1):
                     source.read = Mock(side_effect=AssertionError('oversized output reached a read'))
-                    opened.append(source.read)
+                    source.readinto = Mock(side_effect=AssertionError('oversized output reached a readinto'))
+                    opened.extend((source.read, source.readinto))
             return source
 
         def watched_read(fd, *args, **kwargs):

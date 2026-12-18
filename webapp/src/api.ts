@@ -173,9 +173,15 @@ function id(value: unknown): value is string { return typeof value === 'string' 
 function cursor(value: unknown, optional = false): value is string | undefined {
   return optional && value === undefined || typeof value === 'string' && value.length > 0 && value.length <= 4096 && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
 }
+export function validTimestamp(value: unknown): value is string { return timestamp(value); }
 function timestamp(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 64 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) && Number.isFinite(Date.parse(value));
+  if (typeof value !== 'string' || value.length > 64 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) || !Number.isFinite(Date.parse(value))) return false;
+  const [year, month, day] = value.slice(0, 10).split('-').map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] && Number(value.slice(11, 13)) < 24;
 }
+
 // Go's native proof parser accepts a comma before fractional seconds. Keep
 // the retained string intact and normalize only for browser date handling.
 export function operationalProofDate(value: string): string {
@@ -533,6 +539,7 @@ const reviewOutcomes = new Set(['completed', 'active', 'prepared', 'posting', 'f
 const reviewAttemptStates = new Set([...reviewOutcomes, 'preparing', 'held']);
 function positive(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) > 0; }
 function nonnegative(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) >= 0; }
+export function validPullNumber(value: unknown): value is number { return pullNumber(value); }
 function pullNumber(value: unknown): value is number { return positive(value) && value <= 2147483647; }
 function reviewSnapshotID(value: unknown): value is string { return typeof value === 'string' && /^review_snapshot_[a-f0-9]{32}$/u.test(value); }
 function reviewRunID(value: unknown): value is string { return typeof value === 'string' && /^review_run_[a-f0-9]{32}$/u.test(value); }
