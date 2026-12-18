@@ -11,6 +11,7 @@ import io
 import unittest
 import prepare_rehearsal as prepare
 from rehearsal_storage_test_fixture import supply_scoped_policy
+import artifact_retention
 from artifact_retention import Refuse
 
 class PreparerCleanupTests(unittest.TestCase):
@@ -25,6 +26,7 @@ class PreparerCleanupTests(unittest.TestCase):
     def execute_generated(self, text):
         execute = Mock(return_value={"state": "fixture"})
         with (patch.dict(sys.modules, {"bounded_rehearsal": SimpleNamespace(execute=execute)}),
+              patch.object(artifact_retention, "require_entrypoint_report"),
               patch.object(sys, "path", list(sys.path)), contextlib.redirect_stdout(io.StringIO())):
             exec(compile(text, "rehearse.py", "exec"), {"__name__": "__main__"})
         execute.assert_called_once()

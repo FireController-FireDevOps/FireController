@@ -28,6 +28,26 @@ class RenderTest(unittest.TestCase):
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
 
+    def test_preserves_typed_bindings_and_helper_expressions_without_evaluation(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        addition = (b'ATTEMPTS: int = 3\nLABEL: str = "synthetic"\n'
+                    b'OTHER: Path = Path("/synthetic/other")\n'
+                    b'def fixture_helper(snapshot):\n'
+                    b'    return snapshot.label, R / LABEL\n')
+        raw = before + addition + b"if __name__=='__main__':" + after
+        fresh = '/root/firecontroller-operations/release-fresh'
+        rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        ast.parse(rendered)
+        retained = rendered.split("if __name__=='__main__':", 1)[0]
+        self.assertEqual(retained, (before + addition).decode().replace(OLD_ROOT, fresh))
+
+    def test_helper_global_root_declaration_remains_refused(self):
+        raw = TEMPLATE.replace(b"if __name__=='__main__':",
+                               b"def fixture_helper():\n    global R\nif __name__=='__main__':")
+        with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+            render(raw, '/root/firecontroller-operations/release-fresh',
+                   hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+
     def test_rejects_partial_root_binding(self):
         fresh = '/root/firecontroller-operations/release-new'
         with self.assertRaisesRegex(ValueError, 'exact original operation root'):

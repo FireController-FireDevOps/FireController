@@ -19,7 +19,7 @@ class ReportTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         (self.root / "output").mkdir()
         (self.root / "data").mkdir(mode=0o700)
         self.staged = self.root / "output" / "rehearsal.json"
@@ -234,7 +234,7 @@ class ReportTests(unittest.TestCase):
         sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
         evidence = {"state": "failed_foreground_reaped", "exit_code": 42}
         with tempfile.TemporaryDirectory() as protected:
-            leases = [Path(protected) / name for name in ("budget", "source", "owner")]
+            leases = [Path(protected).resolve() / name for name in ("budget", "source", "owner")]
             for lease in leases:
                 lease.touch(mode=0o600)
             custody = {

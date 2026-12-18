@@ -109,5 +109,7 @@ def render(config, policy, package, *, checked_manifest=None):
     except (TypeError, ValueError) as exc:
         raise Refuse('invalid bounded rehearsal JSON arguments') from exc
     return ('import sys,json\n' + 'sys.path.insert(0, ' + repr(str(package)) + ')\n'
+            + 'from artifact_retention import require_entrypoint_report\n'
             + 'from bounded_rehearsal import execute\n'
+            + 'require_entrypoint_report()\n'
             + f'print(json.dumps(execute(**json.loads({serialized!r})), sort_keys=True))\n')

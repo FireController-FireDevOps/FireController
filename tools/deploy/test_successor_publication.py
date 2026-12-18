@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import artifact_retention
 from artifact_retention import Refuse
 import prepare_successor as successor
 from rehearsal_storage_test_fixture import supply_scoped_policy
@@ -86,6 +87,7 @@ class SuccessorPublicationTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256((self.target / name).read_bytes()).hexdigest(), digest)
         invoke = Mock(return_value={'state': 'fixture'})
         with (patch.dict(sys.modules, {'bounded_rehearsal': SimpleNamespace(execute=invoke)}),
+              patch.object(artifact_retention, 'require_entrypoint_report'),
               patch.object(sys, 'path', list(sys.path)), redirect_stdout(StringIO())):
             exec(compile((self.target / 'rehearse.py').read_bytes(), 'rehearse.py', 'exec'), {})
         expected = self.policy | {key: value for key, value in self.config.items() if key != 'mode'}
