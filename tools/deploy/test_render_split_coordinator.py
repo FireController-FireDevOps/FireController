@@ -33,6 +33,22 @@ class RenderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact original operation root'):
             render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT.removesuffix('-template'))
 
+    def test_locates_spaced_main_guard_without_matching_comment(self):
+        raw = TEMPLATE.replace(b"if __name__=='__main__':",
+                               b"# if __name__=='__main__': a comment\nif __name__ == '__main__':")
+        fresh = '/root/firecontroller-operations/release-new'
+        result = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        ast.parse(result)
+        self.assertIn('a comment', result)
+
+    def test_rejects_additional_root_bindings(self):
+        fresh = '/root/firecontroller-operations/release-new'
+        for line in (b"R: str = 'fixture'", b"R, label = ('fixture', 1)", b"import math as R"):
+            with self.subTest(line=line):
+                raw = TEMPLATE.replace(b"if __name__=='__main__':", line + b"\nif __name__=='__main__':")
+                with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+                    render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+
     def test_root_binding_must_be_executable_top_level(self):
         original = f"R=Path('{OLD_ROOT}')".encode()
         fixture = TEMPLATE.replace(original, b"'''\n" + original + b"\n'''\nR=Path('/unrelated')")

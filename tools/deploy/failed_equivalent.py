@@ -59,11 +59,7 @@ def require_failure_artifacts(work, allowed, message):
             raise Refuse(message)
 
 
-def require_no_source_sidecars(source, message):
-    source = Path(source)
-    for suffix in ('-wal', '-shm', '-journal'):
-        if os.path.lexists(str(source) + suffix):
-            raise Refuse(message)
+require_no_source_sidecars = operation.require_no_source_sidecars
 
 
 def require_bounded_report(work):

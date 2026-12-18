@@ -1,5 +1,6 @@
 """Observe a fresh producer-owned service; no unit or artifact cleanup."""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass
 import ctypes
 import hashlib
 import json
@@ -10,6 +11,7 @@ import select
 import time
 import subprocess
 import tempfile
+from typing import Optional
 from artifact_retention import Refuse, bounded_regular_file
 from rehearsal_operation import new_json, supervised_command
 
@@ -174,12 +176,95 @@ def scoped_report_command_sha256(command):
     return hashlib.sha256(json.dumps(command, separators=(",", ":")).encode()).hexdigest()
 
 
+_OBSERVED_SCOPED_LAUNCH = "failure-observed-scoped"
+
+
+@dataclass(frozen=True)
+class ObservedScopedExit:
+    """Private launch result; one outcome cannot authorize both pathways."""
+    code: int
+    failure_binding: Optional[dict] = None
+    success_witness: Optional[dict] = None
+
+    def __post_init__(self):
+        if (type(self.code) is not int
+                or (self.failure_binding is not None
+                    and (self.code <= 0 or type(self.failure_binding) is not dict))
+                or (self.success_witness is not None
+                    and (self.code != 0 or type(self.success_witness) is not dict))):
+            raise Refuse("contradictory scoped supervisor observation")
+
+
+def observed_scoped_start_digest(work, lease, lease_stat):
+    """Bind the exact failure-observing launch without deriving terminal state."""
+    work, lease = Path(work), Path(lease)
+    lease_identity = [lease_stat.st_dev, lease_stat.st_ino]
+    if (ident(lease) != lease_identity
+            or os.path.lexists(work / "supervisor-observed.json")):
+        raise Refuse("conflicting original scoped supervisor start")
+    expected_command = observed_command(work, lease, lease_stat, scoped_uid=os.geteuid())
+    launch_sha = scoped_report_command_sha256(expected_command)
+    expected = {
+        "version": 1, "unit": unit_for(work), "work": str(work),
+        "work_identity": ident(work), "lease": str(lease),
+        "lease_identity": lease_identity, "command_sha256": launch_sha,
+    }
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise Refuse("duplicate original scoped supervisor start field")
+        return fields
+
+    try:
+        body, info = bounded_regular_file(work / "supervisor-start.json", 16 * 1024,
+                                          private_mask=0o077)
+        actual = json.loads(body, object_pairs_hook=unique_fields)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise Refuse("original scoped supervisor start unavailable") from exc
+    if (info.st_nlink != 1 or type(actual) is not dict or type(actual.get("version")) is not int
+            or any(type(identity) is not list
+                   or any(type(part) is not int for part in identity)
+                   for identity in (actual.get("work_identity"), actual.get("lease_identity")))
+            or actual != expected):
+        raise Refuse("original scoped supervisor start changed")
+    return launch_sha, hashlib.sha256(body).hexdigest()
+
+
+def checked_observed_scoped_report_witness(work, lease, lease_stat, launch_sha256,
+                                            invocation, manager, cgroup, live_identity,
+                                            empty_identity, populated, receipt):
+    """Seal only original-launch evidence observed by the owning process."""
+    expected_launch, start_digest = observed_scoped_start_digest(work, lease, lease_stat)
+    if launch_sha256 != expected_launch:
+        raise Refuse("original observed scoped supervisor command changed")
+    witness = checked_scoped_report_supervisor_witness(
+        work, invocation, launch_sha256, manager, cgroup, live_identity,
+        empty_identity, populated, receipt)
+    return dict(witness, version=2, launch_variant=_OBSERVED_SCOPED_LAUNCH,
+                start_sha256=start_digest)
+
+
 def checked_retained_scoped_supervisor_witness(work, lease, lease_stat, witness):
     fields = {"version", "unit", "invocation", "launch_sha256", "manager",
               "cgroup", "cgroup_identity", "outcome"}
     unit = unit_for(work)
-    if (type(witness) is not dict or set(witness) != fields
-            or type(witness["version"]) is not int or witness["version"] != 1
+    if type(witness) is not dict or type(witness.get("version")) is not int:
+        raise Refuse("original scoped supervisor report witness changed or unavailable")
+    if witness["version"] == 1:
+        if (os.path.lexists(Path(work) / "supervisor-start.json")
+                or os.path.lexists(Path(work) / "supervisor-observed.json")):
+            raise Refuse("ordinary scoped witness cannot qualify an observed launch")
+        expected_launch = scoped_report_command_sha256(scoped_report_command(work, lease, lease_stat))
+    elif witness["version"] == 2:
+        fields |= {"launch_variant", "start_sha256"}
+        expected_launch, start_digest = observed_scoped_start_digest(work, lease, lease_stat)
+        if (witness.get("launch_variant") != _OBSERVED_SCOPED_LAUNCH
+                or witness.get("start_sha256") != start_digest):
+            raise Refuse("original observed scoped supervisor start digest changed")
+    else:
+        raise Refuse("unknown original scoped supervisor witness version")
+    if (set(witness) != fields
             or witness["unit"] != unit or witness["cgroup"] != "/system.slice/" + unit
             or witness["outcome"] != "normal_exit_and_empty_original_cgroup"
             or type(witness["invocation"]) is not str
@@ -189,7 +274,7 @@ def checked_retained_scoped_supervisor_witness(work, lease, lease_stat, witness)
             or re.fullmatch(r":[0-9]{1,10}\.[0-9]{1,20}", witness["manager"]) is None
             or type(witness["cgroup_identity"]) is not list or len(witness["cgroup_identity"]) != 2
             or any(type(n) is not int or not 0 < n <= 2**64 - 1 for n in witness["cgroup_identity"])
-            or witness["launch_sha256"] != scoped_report_command_sha256(scoped_report_command(work, lease, lease_stat))):
+            or witness["launch_sha256"] != expected_launch):
         raise Refuse("original scoped supervisor report witness changed or unavailable")
 
 
@@ -240,6 +325,21 @@ def wait_scoped_cgroup_empty(process, groupfd, events, identity, invocation, dea
     return None
 
 
+def observe_original_scoped_group(process, unit, group, owner, current_manager, deadline):
+    """Only an original live group held through its empty observation qualifies."""
+    pin_deadline = min(deadline, time.monotonic() + 10)
+    while owner is not None and process.poll() is None and time.monotonic() < pin_deadline:
+        live = properties(unit)
+        invocation = live["InvocationID"]
+        if live["ActiveState"] == "active" and live["ControlGroup"] == group and invocation and invocation != "0" * 32:
+            with pin_scoped_report_cgroup(group) as (groupfd, events, identity):
+                if pinned_populated(events) != 1 or properties(unit) != live or current_manager() != owner:
+                    raise Refuse("original scoped supervisor changed before cgroup pin")
+                return wait_scoped_cgroup_empty(process, groupfd, events, identity, invocation, deadline)
+        time.sleep(.025)
+    return None
+
+
 def run_scoped_report(work, lease, lease_stat, command):
     """Observe the original scoped successful run; no references or unit writes."""
     if command != scoped_report_command(work, lease, lease_stat):
@@ -259,17 +359,7 @@ def run_scoped_report(work, lease, lease_stat, command):
         try:
             # A fast or already-vanished process cannot qualify. The producer
             # does not infer an empty cgroup from a later missing name.
-            pin_deadline = min(deadline, time.monotonic() + 10)
-            while owner is not None and process.poll() is None and time.monotonic() < pin_deadline:
-                live = properties(unit)
-                invocation = live["InvocationID"]
-                if live["ActiveState"] == "active" and live["ControlGroup"] == group and invocation and invocation != "0" * 32:
-                    with pin_scoped_report_cgroup(group) as (groupfd, events, identity):
-                        if pinned_populated(events) != 1 or properties(unit) != live or current_manager() != owner:
-                            raise Refuse("original scoped supervisor changed before cgroup pin")
-                        sample = wait_scoped_cgroup_empty(process, groupfd, events, identity, invocation, deadline)
-                    break
-                time.sleep(.025)
+            sample = observe_original_scoped_group(process, unit, group, owner, current_manager, deadline)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             observation_error = exc
         except KeyboardInterrupt:
@@ -306,6 +396,17 @@ def run_scoped_report(work, lease, lease_stat, command):
 
 
 def run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_uid=None):
+    result = _run_observed(work, lease, lease_identity, command,
+                           timeout=timeout, scoped_uid=scoped_uid)
+    return result.code, result.failure_binding
+
+
+def run_observed_scoped_report(work, lease, lease_stat, command):
+    return _run_observed(work, lease, [lease_stat.st_dev, lease_stat.st_ino], command,
+                         scoped_uid=os.geteuid(), success_scope=lease_stat)
+
+
+def _run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_uid=None, success_scope=None):
     """Caller owns freshly created private work and producer budget/source custody.
 
     Caller releases consumer lease for service handoff, then reacquires it before
@@ -314,6 +415,9 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_ui
     work=Path(work);unit=unit_for(work)
     if not work.is_absolute() or work.resolve()!=work or ident(lease)!=lease_identity:
         raise Refuse('supervisor operation identity')
+    if success_scope is not None and (scoped_uid != os.geteuid()
+            or [success_scope.st_dev, success_scope.st_ino] != lease_identity):
+        raise Refuse("scoped supervisor success observation custody changed")
     # Rebuild the exact supported command, isolating runner output from the
     # launcher receipt; output still must not reach a log or the caller.
     expected = observed_command(work, Path(lease), Path(lease).lstat(), scoped_uid=scoped_uid)
@@ -327,13 +431,22 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_ui
     cgroup='/system.slice/'+unit
     prefix=b'Running as unit: '+unit.encode('ascii')+b'; invocation ID: '
     limit=16384
-    with tempfile.TemporaryFile(dir=work) as launcher_output:
+    manager = observe_optional_manager() if success_scope is not None else nullcontext((None, None))
+    sample = None
+    with manager as (owner, current_manager), tempfile.TemporaryFile(dir=work) as launcher_output:
+        deadline = time.monotonic() + timeout if success_scope is not None else None
         child=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=launcher_output,
             env=dict(os.environ, LC_ALL='C', LANG='C', SYSTEMD_COLORS='off', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
                      SYSTEMD_LOG_LEVEL='info', SYSTEMD_LOG_LOCATION='0',
                      SYSTEMD_LOG_TIME='0', SYSTEMD_LOG_TID='0'))
         try:
-            code=child.wait(timeout=timeout)
+            if owner is not None:
+                try:
+                    sample = observe_original_scoped_group(child, unit, cgroup, owner, current_manager, deadline)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    # A missing success proof must not change the failure observer.
+                    sample = None
+            code=child.wait(timeout=timeout if deadline is None else max(.01, deadline - time.monotonic()))
         except BaseException as error:
             # Reap only the waiting client. This says nothing about whether
             # systemd's service or descendants stopped.
@@ -349,25 +462,37 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_ui
                 raise Refuse('supervisor client deadline; service unresolved') from None
             raise
         if code<0:
-            return code,None
+            return ObservedScopedExit(code)
         launcher_output.seek(0)
         receipt=launcher_output.read(limit+1)
-    if code == 0:
-        require_normal_exit(receipt, limit)
-        return code, None
+        if code == 0:
+            require_normal_exit(receipt, limit)
+            if sample is None:
+                return ObservedScopedExit(code)
+            try:
+                unchanged = current_manager() == owner
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                return ObservedScopedExit(code)
+            invocation, live_identity, empty_identity, populated = sample
+            proof = checked_observed_scoped_report_witness(
+                work, lease, success_scope, binding["command_sha256"], invocation,
+                owner, cgroup, live_identity, empty_identity, populated, receipt)
+            return ObservedScopedExit(code, success_witness=proof)
     receipts=[line for line in receipt.splitlines() if line.startswith(b'Running as unit: ')]
     if len(receipt)>limit or len(receipts)!=1:
-        return code,None
+        return ObservedScopedExit(code)
     line=receipts[0]
     invocation=line[len(prefix):] if line.startswith(prefix) else None
     if invocation is None or not re.fullmatch(rb'[0-9a-f]{32}',invocation) or invocation==b'0'*32:
-        return code,None
+        return ObservedScopedExit(code)
     # The launcher binds the exact invocation independently of its runtime
     # duration. qualify_failure still revalidates terminal state and cgroup
     # emptiness synchronously while holding the original consumer lease.
     observed=dict(binding,invocation=invocation.decode('ascii'),cgroup=cgroup)
     new_json(work/'supervisor-observed.json',observed)
-    return code,observed
+    return ObservedScopedExit(code, failure_binding=observed)
 
 
 def observed_command(work, lease, lock_stat, *, scoped_uid=None):

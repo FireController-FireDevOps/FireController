@@ -29,5 +29,5 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.sha }}
           QUALIFY_SCOPED_SUPERVISED_FAILURE: "1"
-          QUALIFY_SCOPED_SUPERVISED_SUCCESS_WITNESS: "1"
+          # The experimental success witness is an explicit diagnostic, not an ordinary qualification condition.
         run: bash tools/deploy/qualify_fixture_storage.sh

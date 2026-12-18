@@ -123,8 +123,8 @@ class SupervisedPressureCustody:
     def verify(self, refusal):
         # Nonempty output is intentional. Any earlier refusal or any other
         # later refusal does not create a qualified disposable pressure case.
-        if (self.launches != 1 or self.proof is None or refusal is None
-                or str(refusal) != "scoped failure output remains unresolved"):
+        if (self.launches != 1 or self.proof is None
+                or not isinstance(refusal, ScopedFailureOutputUnresolved)):
             raise RuntimeError("supervised pressure custody not qualified") from refusal
         operation.require_current_lease(self.lease, self.lease_stat, "fixture pressure")
         fcntl.flock(self.consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
