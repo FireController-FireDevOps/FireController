@@ -5,9 +5,21 @@ import io
 import json
 import tarfile
 import unittest
-from prepared_image_content import GZIP_LAYER, validate_tar_end, verify_content
+from prepared_image_content import GZIP_LAYER, validate_tar_end, verify_binary_layer, verify_content
 
 class ContentTest(unittest.TestCase):
+    def test_unqualified_archive_metadata_refused(self):
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode='w') as archive:
+            member = tarfile.TarInfo('fcd')
+            member.size, member.mode = 1, 0o555
+            member.pax_headers = {'comment': 'benign extra metadata'}
+            archive.addfile(member, io.BytesIO(b'x'))
+        plain = output.getvalue()
+        with self.assertRaisesRegex(ValueError, 'only the qualified fcd'):
+            verify_binary_layer({'mediaType': GZIP_LAYER}, gzip.compress(plain),
+                                'sha256:' + hashlib.sha256(plain).hexdigest(), None)
+
     def setUp(self):
         self.binary = b'qualified build fixture'
         self.binary_hash = hashlib.sha256(self.binary).hexdigest()
@@ -43,7 +55,7 @@ class ContentTest(unittest.TestCase):
             self.removed_layer = {'mediaType': GZIP_LAYER, **add(gzip.compress(old_plain, mtime=0))}
             base_layers.append(self.removed_layer)
             base_diffs.append('sha256:' + hashlib.sha256(old_plain).hexdigest())
-            history.append({'created_by': 'Install qualified FireController legacy' if qualified else 'unknown'})
+            history.append({'created_by': ('Install qualified FireController ' + 'a' * 40) if qualified else 'unknown'})
         prior_cfg = add(json.dumps({
             'config': {'Entrypoint': ['/fcd'], 'Labels': {'org.opencontainers.image.revision': 'old'}},
             'rootfs': {'type': 'layers', 'diff_ids': base_diffs}, 'history': history,

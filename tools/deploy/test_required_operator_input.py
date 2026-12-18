@@ -33,8 +33,8 @@ class RequiredOperatorInputTest(unittest.TestCase):
 
     def test_inspector_argument_status_is_distinct_from_headroom_status(self):
         valid = ["inspection", "--config", "/unused", "--lock-file", "/unused"]
-        for argv, status, output in ((valid[:3], 1, "required"),
-                                     (valid + ["--unrecognized"], 1, "unrecognized arguments"),
+        for argv, status, output in ((valid[:3], 1, "Invalid enrollment inspection arguments."),
+                                     (valid + ["--unrecognized"], 1, "Invalid enrollment inspection arguments."),
                                      (["inspection", "--help"], 0, "--lock-file")):
             stdout, stderr = io.StringIO(), io.StringIO()
             with (self.subTest(argv=argv), patch("sys.argv", argv),

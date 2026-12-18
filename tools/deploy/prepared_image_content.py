@@ -63,7 +63,13 @@ def verify_binary_layer(layer, raw, diff_id, binary_hash):
         with tarfile.open(fileobj=io.BytesIO(plain), mode='r:') as archive:
             member = archive.next()
             if (member is None or member.name != 'fcd' or not member.isreg()
-                    or member.mode != 0o555 or not 1 <= member.size <= MAX_OVERLAY):
+                    or member.type != tarfile.REGTYPE or member.mode != 0o555
+                    or member.offset != 0 or member.offset_data != tarfile.BLOCKSIZE
+                    or member.pax_headers or member.sparse is not None
+                    or member.uid != 0 or member.gid != 0
+                    or member.uname not in ('', 'root') or member.gname not in ('', 'root')
+                    or member.linkname or member.devmajor or member.devminor
+                    or not 1 <= member.size <= MAX_OVERLAY):
                 raise ValueError('prepared layer must contain only the qualified fcd')
             validate_tar_end(plain, member.offset_data + member.size)
             payload = archive.extractfile(member)
@@ -130,7 +136,8 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
             raise ValueError('prepared image removed unqualified layers')
         for entry, layer, diff in zip(layer_history[retained:], prior_layers[retained:], prior_diffs[retained:]):
             marker = entry.get('created_by')
-            if not isinstance(marker, str) or not marker.startswith(OVERLAY_PREFIXES):
+            if not isinstance(marker, str) or not any(re.fullmatch(re.escape(prefix) + r'[0-9a-f]{40}', marker)
+                                                   for prefix in OVERLAY_PREFIXES):
                 raise ValueError('prepared image removed unqualified layers')
             verify_binary_layer(layer, checked_blob(get_blob, layer['digest'], layer['size'],
                                                        limit=MAX_OVERLAY, read_bounded=read_bounded),

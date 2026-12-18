@@ -129,6 +129,6 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
                 raise RuntimeError("rejected report replay changed the settled report or receipt")
     reclaim_case(root, work, supervised=True)
     if observed:
-        print("Original observed-v2 success and exact report crash recovery qualified without relaunch", flush=True)
+        print("Original observed-v2 success and exact report recovery after an injected handoff interruption qualified without relaunch", flush=True)
     else:
-        print("Original supervised success and exact report crash recovery qualified without relaunch", flush=True)
+        print("Original supervised success and exact report recovery after an injected handoff interruption qualified without relaunch", flush=True)
