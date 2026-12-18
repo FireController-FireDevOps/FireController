@@ -470,7 +470,7 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
                 check = current
             check()
             publish_scoped_launch_failure(work, policy["launcher_sha256"], evidence, recovery=proof,
-                                          require_current=check if supervised else None)
+                                          require_current=check)
     return {"state": state, "operation": operation_name,
             "retention": "explicit_disposition_required", "enrolled": False}
 

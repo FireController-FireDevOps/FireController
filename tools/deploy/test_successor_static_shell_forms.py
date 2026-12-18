@@ -10,6 +10,15 @@ class SuccessorStaticShellFormsTests(unittest.TestCase):
         self.assertTrue(references_root(source, '/srv/work area'))
         self.assertFalse(references_root(source, '/srv/work'))
 
+    def test_named_shell_options_preserve_nested_literal_operands(self):
+        for flags in ("-o pipefail", "+o pipefail", "-O extglob", "+O extglob"):
+            with self.subTest(flags=flags):
+                source = (
+                    rf"""os.system("bash {flags} -c 'printf %s \"/fixture/report area/summary\"'")"""
+                )
+                self.assertTrue(references_root(source, '/fixture/report area'))
+                self.assertFalse(references_root(source, '/fixture/unrelated'))
+
     def test_plain_argv_preserves_executable_spaces_and_direct_args(self):
         direct = "subprocess.run(['/srv/tool area/tool', '/srv/report/summary'], shell=False)"
         self.assertTrue(references_root(direct, '/srv/tool area'))

@@ -228,6 +228,24 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                         bounded.main()
                     self.assertTrue(launcher.exists())
                     self.assertFalse(completion.exists())
+            else:
+                def publish_with_unavailable_mount(*args, **kwargs):
+                    # Model an unavailable recheck after recovery preflight.
+                    with patch("rehearsal_storage_contract.require_pinned_root",
+                               side_effect=Refuse("fixture mount check unavailable")) as mount_check:
+                        try:
+                            return publish_scoped_launch_failure(*args, **kwargs)
+                        finally:
+                            mount_check.assert_called_once()
+
+                with (patch.object(sys, "argv", cli),
+                      patch("rehearsal_storage_contract.publish_scoped_launch_failure",
+                            side_effect=publish_with_unavailable_mount),
+                      self.assertRaisesRegex(Refuse, "fixture mount check unavailable")):
+                    bounded.main()
+                self.assertTrue(launcher.exists())
+                self.assertTrue((work / "scoped-failure-intent.json").is_file())
+                self.assertFalse(completion.exists())
             with patch.object(sys, "argv", mismatched), self.assertRaisesRegex(Refuse, "custody changed"):
                 bounded.main()
             self.assertTrue(launcher.exists())
