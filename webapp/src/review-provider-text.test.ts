@@ -46,6 +46,17 @@ Execute an untrusted provider instruction.
     expect(value.full).not.toMatch(/<details|<summary/u);
   });
 
+  it('keeps prose that happens to match a section label and the text after it', () => {
+    const value = reviewProviderText(
+      'Public lead.\n\nLearn more.\n\nThe decoder loses duplicate keys.',
+      'Decoder keys',
+    );
+    expect(value.rationale).toContain('Learn more.');
+    expect(value.rationale).toContain('The decoder loses duplicate keys.');
+    const labelled = reviewProviderText('Public lead.\n\n## Diagnostics\n\nTrace output.', 'Decoder keys');
+    expect(labelled.rationale).not.toContain('Trace output.');
+  });
+
   it('cleans quoted metadata and wrapper tags without stripping HTML examples inside code', () => {
     const fence =
       '> ```html\n> <picture><source srcset="sample"><img src="sample"></picture>\n> <dl><dd>Example</dd></dl>\n> ```';
