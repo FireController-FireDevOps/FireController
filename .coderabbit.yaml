@@ -51,6 +51,11 @@ reviews:
         same-user or root process edits, replaces or relinks operation files
         during a run. Interruptions, crashes, I/O errors and other accounts
         remain in scope.
+        image.py, rollout.py, their templates and execution manifests are
+        installation-owned and not in this repository; treat their interfaces
+        as described in tools/deploy/prepared-admission.md rather than
+        reporting unverifiable assumptions about them. The final-window gap
+        is a documented known limitation there.
     - path: .github/workflows/**
       instructions: |
         Check permissions, untrusted inputs, dependency pinning, and whether

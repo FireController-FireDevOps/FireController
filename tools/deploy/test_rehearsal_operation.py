@@ -313,7 +313,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                             else:
                                 path.write_bytes(b'x' * (16 * 1024 + 1))
                             with (patch.object(supervisor, 'properties') as lookup,
-                                  self.assertRaises(Refuse)):
+                                  self.assertRaisesRegex(Refuse, "invalid supervisor record")):
                                 supervisor.qualify_failure(work,self.lease,lock,observed,code)
                             lookup.assert_not_called()
                         finally:
@@ -457,7 +457,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         for index, result in enumerate((subprocess.CompletedProcess([],1),subprocess.TimeoutExpired('systemd-run',210))):
             with self.subTest(index=index):
                 kwargs={'side_effect':result} if isinstance(result,Exception) else {'return_value':result}
-                with patch.object(operation.subprocess,'run',**kwargs), self.assertRaises(Refuse):
+                with patch.object(operation.subprocess,'run',**kwargs), self.assertRaisesRegex(Refuse, ("rehearsal failed", "supervisor outcome unresolved")[index]):
                     self.run_operation(supervised=True,operation='service'+str(index))
                 self.assertFalse((self.root/('service'+str(index))/'terminal.json').exists())
                 self.assertTrue((self.root/('service'+str(index))/'started.json').exists())
@@ -724,7 +724,7 @@ subprocess.Popen(
     def test_wrong_report_revision_or_proof_has_no_terminal(self):
         for index, replacement in enumerate(("report['source_revision']='d'*40", "report['provider_workers_constructed']=True", "report['existing_table_counts_unchanged']=1", "report['tables']={}")):
             self.set_runner(self.code.replace("fd=os.open", replacement + "\nfd=os.open"))
-            with self.subTest(replacement=replacement), self.assertRaises(Refuse):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(Refuse, "bounded nonempty table proof required" if "tables" in replacement else "rehearsal proof refused"):
                 self.run_operation(operation='bad'+str(index))
             self.assertFalse((self.root/('bad'+str(index))/'terminal.json').exists())
 
@@ -738,7 +738,7 @@ subprocess.Popen(
 
     def test_inputs_alias_paths_or_stale_hash_refused_before_copy(self):
         for changes in ({'source_sha256':'0'*64}, {'runner_sha256':'0'*64}, {'operation':'../escape'}, {'revision':'short'}, {'timeout':float('nan')}, {'max_database_bytes':True}):
-            with self.subTest(changes=changes), self.assertRaises(Refuse):
+            with self.subTest(changes=changes), self.assertRaisesRegex(Refuse, {"source_sha256": "input identity mismatch", "runner_sha256": "input identity mismatch", "operation": "new operation identity required", "revision": "exact revision required", "timeout": "bounded operation budgets required", "max_database_bytes": "bounded operation budgets required"}[next(iter(changes))]):
                 self.run_operation(**changes)
         alias=self.base/'alias';alias.symlink_to(self.source)
         with self.assertRaisesRegex(Refuse, 'canonical'):
@@ -759,7 +759,7 @@ subprocess.Popen(
     def test_post_run_sidecar_and_symlink_report_refuse(self):
         for index, extra in enumerate(("open(a.data_dir+'/firecontroller.sqlite-wal','w').close()", "os.unlink(a.report);os.symlink("+repr(str(self.source))+",a.report)")):
             self.set_runner(self.code+'\n'+extra+'\n')
-            with self.subTest(extra=extra), self.assertRaises(Refuse):
+            with self.subTest(extra=extra), self.assertRaisesRegex(Refuse, ("unexpected rehearsal data or active SQLite sidecar", "input must be canonical")[index]):
                 self.run_operation(operation='output'+str(index))
             self.assertFalse((self.root/('output'+str(index))/'terminal.json').exists())
 

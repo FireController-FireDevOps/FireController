@@ -14,6 +14,7 @@ from artifact_retention import (
     MAX_MANIFEST_BYTES, MAX_TERMINAL_RECEIPT_BYTES, Refuse, artifact_identity, bounded_json, bounded_regular_file,
     canonical_relative, lease_environment, open_lease, publish_new_json, regular, validate_lease,
     publication_attestation, receipt_witness, receipt_witness_path, require_descriptor, require_entrypoint_stdio, validated_entries,
+    write_report,
 )
 
 
@@ -190,7 +191,7 @@ def main():
     a = p.parse_args()
     command = a.command[1:] if a.command[:1] == ["--"] else a.command
     require_entrypoint_stdio()
-    print(json.dumps(execute(a.root, a.lock_file, command, a.manifest, a.consumer, a.producer_only)), flush=True)
+    write_report(json.dumps(execute(a.root, a.lock_file, command, a.manifest, a.consumer, a.producer_only)))
 
 
 if __name__ == "__main__":

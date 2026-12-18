@@ -202,7 +202,7 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
         work = self.intercept(bounded.SUCCESS_INTENT)
         self.source.write_bytes(b'original source changed')
         output = work / 'data/firecontroller.sqlite'
-        with self.assertRaises(Refuse):
+        with self.assertRaisesRegex(Refuse, "input identity mismatch"):
             self.recover()
         self.assertEqual(output.read_bytes(), self.original)
         self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
