@@ -9,9 +9,6 @@ import type { ReviewQueue } from './types';
 vi.mock('./review-routed-findings', () => ({
   ReviewRoutedFindings: ({ number }: { number?: number }) => <p>Routed findings for {number ?? 'queue'}</p>,
 }));
-vi.mock('./review-deferred-findings', () => ({
-  ReviewDeferredFindings: ({ number }: { number?: number }) => <p>Deferred findings for {number ?? 'queue'}</p>,
-}));
 vi.mock('./review-obligations', () => ({
   ReviewObligations: ({ number }: { number: number }) => <p>Obligations for {number}</p>,
 }));
@@ -125,16 +122,13 @@ describe('review workspace actionable panels', () => {
     const active = queueMarkup(false);
     expect(active).toContain('No review queue yet');
     expect(active).toContain('Routed findings for queue');
-    expect(active).toContain('Deferred findings for queue');
     const history = queueMarkup(true, true);
     expect(history).not.toContain('Routed findings for queue');
-    expect(history).not.toContain('Deferred findings for queue');
   });
 
   it('shows live panels for current PRs without an optional PR detail response', () => {
     const html = pullMarkup('/reviews/pulls/7');
     expect(html).toContain('Routed findings for 7');
-    expect(html).toContain('Deferred findings for 7');
     expect(html).toContain('Obligations for 7');
   });
 
@@ -145,7 +139,6 @@ describe('review workspace actionable panels', () => {
       expect(html).toContain('href="/projects/project/reviews/pulls/7"');
       expect(html).toContain('See current finding follow-through');
       expect(html).not.toContain('Routed findings for 7');
-      expect(html).not.toContain('Deferred findings for 7');
       expect(html).not.toContain('Obligations for 7');
     },
   );
@@ -154,7 +147,6 @@ describe('review workspace actionable panels', () => {
     const html = pullMarkup(`/reviews/pulls/${number}`);
     expect(html).toContain('Invalid pull request number.');
     expect(html).not.toContain('Routed findings for');
-    expect(html).not.toContain('Deferred findings for');
     expect(html).not.toContain('Obligations for');
   });
 });

@@ -35,7 +35,7 @@ func (e *Engine) publishCompletionNotice(ctx context.Context, tx *sql.Tx, operat
 	}
 	// Original attempt, admission and evidence identities keep the deduplication
 	// body stable when project metadata, findings or the PR title later change.
-	body := fmt.Sprintf("%s %s review results ready for PR #%d.\nGitHub: %s\nEvidence: %s\nOperation: %s\n%s", label, channel, operation.PullNumber, link, facts.ID, operation.ID, reviewguidance.FixTheClass)
+	body := fmt.Sprintf("%s %s review results ready for PR #%d.\nGitHub: %s\nEvidence: %s\nOperation: %s\n%s", label, channel, operation.PullNumber, link, facts.ID, operation.ID, reviewguidance.Guidance)
 	scope := core.Scope{ProjectID: operation.ProjectID, PrincipalID: operation.ActorID, WorkerID: operation.WorkerID}
 	attention := inbox.Attention{PullNumber: operation.PullNumber, Lane: operation.Channel, Kind: inbox.AttentionEvidence, OperationID: operation.ID, EvidenceID: facts.ID}
 	if err := reviews.PublishFollowerNotice(ctx, tx, scope, operation.PullNumber, "review-ready:"+facts.ID, body, attention); err != nil {

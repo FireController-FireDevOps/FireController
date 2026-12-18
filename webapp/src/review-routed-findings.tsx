@@ -6,6 +6,7 @@ import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import { CompactReviewFinding } from './review-finding-display';
 import { CarriedObligationContent } from './review-obligations';
+import { ReviewDeferredFindings, useDeferredTotal } from './review-deferred-findings';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 import type { ReviewFinding } from './types';
 import './review-routed-findings.css';
@@ -408,6 +409,8 @@ function RoutedFindingsList({ number }: { number?: number }) {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
   const page = query.data;
+  const deferredTotal = useDeferredTotal(number);
+  const [showDeferred, setShowDeferred] = useState(false);
   // Refresh drops every other cached page of this view, so Previous loads a
   // fresh page instead of showing the old snapshot; the current cursor
   // reloads in place and keeps its rows until the new read arrives.
@@ -426,7 +429,8 @@ function RoutedFindingsList({ number }: { number?: number }) {
       (paging.number === 1 &&
         !page.items.length &&
         !page.has_more &&
-        Object.values(page.counts).every((count) => count === 0)))
+        Object.values(page.counts).every((count) => count === 0) &&
+        !deferredTotal))
   )
     return null;
   return (
@@ -447,10 +451,15 @@ function RoutedFindingsList({ number }: { number?: number }) {
             <span className="review-routed-count review-routed-count-rejected">
               Rejected: <strong>{page.counts.rejected}</strong>
             </span>
-            {(page.counts.deferred ?? 0) > 0 && (
-              <span className="review-routed-count review-routed-count-deferred">
-                Deferred: <strong>{page.counts.deferred}</strong>
-              </span>
+            {(deferredTotal ?? 0) > 0 && (
+              <button
+                type="button"
+                className="review-routed-count review-routed-count-deferred review-routed-filter"
+                aria-pressed={showDeferred}
+                onClick={() => setShowDeferred((shown) => !shown)}
+              >
+                Deferred: <strong>{deferredTotal}</strong>
+              </button>
             )}
             {page.counts.resolved > 0 && (
               <span className="review-routed-count review-routed-count-resolved">
@@ -465,7 +474,9 @@ function RoutedFindingsList({ number }: { number?: number }) {
           </button>
         )}
       </div>
-      {query.error ? (
+      {showDeferred ? (
+        <ReviewDeferredFindings number={number} />
+      ) : query.error ? (
         <>
           <ReadFailure error={query.error} retry={refresh} busy={query.isFetching} />
           {paging.number > 1 && !isTerminalReadFailure(query.error) && (

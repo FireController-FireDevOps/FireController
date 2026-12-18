@@ -69,3 +69,9 @@ func HostedDisplaySeverity(detail string) string {
 	}
 	return fields.severity
 }
+
+// SevereSeverity reports a high or critical severity in any provider's words.
+// Such a finding cannot be deferred: it is fixed or routed.
+func SevereSeverity(severity string) bool {
+	return severity == "high" || severity == "major" || severity == "critical"
+}

@@ -33,6 +33,9 @@ func adjudicationFixture(t *testing.T, findings int, partial bool) (*attemptFixt
 	for i := 0; i < findings; i++ {
 		finding := original
 		finding.Title = fmt.Sprintf("Immutable finding %d", i)
+		if i%2 == 1 {
+			finding.Severity = "low" // deferrable; high findings cannot be deferred
+		}
 		in.Review.Findings = append(in.Review.Findings, finding)
 	}
 	in.Review.ReportedFindings = int64(findings)

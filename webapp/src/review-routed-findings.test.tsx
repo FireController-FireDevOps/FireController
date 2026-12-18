@@ -179,6 +179,21 @@ describe('current routed findings', () => {
       expect(f.render()).toContain(`review-routed-item review-routed-${state}`);
     }
   });
+  it('shows deferred findings as a Deferred filter of the one list, even when nothing is routed', () => {
+    const f = fixture(page(undefined, []));
+    f.client.setQueryData([...key, 'reviews', 'current', 'deferred-findings', 'all', 'total'], {
+      project_id: 'project_one',
+      total: 699,
+      items: [],
+      has_more: true,
+    });
+    const html = f.render();
+    expect(html).toContain('Routed Findings');
+    expect(html).toMatch(
+      /<button[^>]*review-routed-filter[^>]*aria-pressed="false"[^>]*>Deferred: <strong>699<\/strong>/,
+    );
+    expect(html).not.toContain('Deferred Findings');
+  });
   it('shows incoming and outgoing routes together, counts the full selection and leaves evidence unopened', () => {
     const incoming = item({
       id: `review_route_${'d'.repeat(32)}`,

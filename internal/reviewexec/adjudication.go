@@ -65,7 +65,7 @@ type ReviewAdjudication struct {
 	Findings               []FindingDecision                          `json:"findings"`
 }
 
-// A deferred finding is valid but not worth fixing now. Like a rejection it is
+// A deferred finding is valid but decided not worth fixing at all. Like a rejection it is
 // a closed decision with no fix, so it never blocks a PR, and it stays listable
 // for a later harvest instead of being buried in rejection reasons.
 var decidedFindingDispositions = []string{"accepted", "rejected", "deferred"}
@@ -456,6 +456,9 @@ func (e *Engine) applyFindingDecision(ctx context.Context, tx *sql.Tx, scope cor
 	f := &state.Findings[request.Finding]
 	if request.Disposition != "accepted" && (f.FixSHA != "" || f.OperationalProof != nil) {
 		return "", conflict()
+	}
+	if request.Disposition == "deferred" && severeFinding(evidence, request.Finding) {
+		return "", deferRefused()
 	}
 	var at string
 	if f.Disposition == "routed" {

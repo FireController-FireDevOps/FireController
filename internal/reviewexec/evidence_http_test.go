@@ -91,7 +91,7 @@ func TestEvidenceHTTPPublicShapeAndProviderFreeReads(t *testing.T) {
 			t.Fatal("finding is not object")
 		}
 		evidenceHTTPKeys(t, finding, "finding", "title", "detail", "severity", "path", "start_line", "end_line")
-		if finding["finding"] != float64(i) || finding["title"] != "Immutable finding "+string(rune('0'+i)) || finding["detail"] != "Literal <script>source text</script>\nwith details" || finding["severity"] != "high" || finding["path"] != "outside/diff.go" || finding["start_line"] != float64(8) || finding["end_line"] != float64(12) {
+		if finding["finding"] != float64(i) || finding["title"] != "Immutable finding "+string(rune('0'+i)) || finding["detail"] != "Literal <script>source text</script>\nwith details" || finding["severity"] != []string{"high", "low"}[i] || finding["path"] != "outside/diff.go" || finding["start_line"] != float64(8) || finding["end_line"] != float64(12) {
 			t.Fatal("finding lost retained text/index/location", finding)
 		}
 	}

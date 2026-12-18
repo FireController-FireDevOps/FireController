@@ -15,7 +15,6 @@ vi.mock('./workspace', async (load) => ({
   ReadState: ({ error }: { error: unknown }) => (error ? <p>No stored observation</p> : null),
 }));
 vi.mock('./review-routed-findings', () => ({ ReviewRoutedFindings: () => <p>Current routed findings</p> }));
-vi.mock('./review-deferred-findings', () => ({ ReviewDeferredFindings: () => <p>Current deferred findings</p> }));
 vi.mock('./review-obligations', () => ({ ReviewObligations: () => <p>Current carried obligations</p> }));
 
 describe('retained archive and current obligations', () => {
@@ -52,7 +51,7 @@ describe('retained archive and current obligations', () => {
       </MemoryRouter>,
     );
     expect(html).toContain('No stored observation');
-    for (const panel of ['Current routed findings', 'Current deferred findings', 'Current carried obligations']) {
+    for (const panel of ['Current routed findings', 'Current carried obligations']) {
       if (current) expect(html).toContain(panel);
       else expect(html).not.toContain(panel);
     }

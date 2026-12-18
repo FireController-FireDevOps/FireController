@@ -429,6 +429,15 @@ func (e *Engine) DecideFindingRoute(ctx context.Context, scope core.Scope, key, 
 			return nil
 		})
 	}
+	if request.Disposition == "deferred" {
+		detail, err := e.ReadFindingRoute(ctx, scope, id)
+		if err != nil {
+			return nil, err
+		}
+		if severeSourceFinding(detail.SourceFinding, true) {
+			return nil, deferRefused()
+		}
+	}
 	return e.mutateFindingRoute(ctx, scope, key, id, "adjudicated", expected, request, func(r *ReviewRoute, at string) error {
 		if r.FixSHA != "" && request.Disposition != "accepted" {
 			return conflict()

@@ -31,7 +31,6 @@ import {
 import { CompactReviewFinding } from './review-finding-display';
 import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
-import { ReviewDeferredFindings } from './review-deferred-findings';
 import {
   Fragment,
   useCallback,
@@ -1283,7 +1282,6 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
           {!history && (
             <>
               <ReviewRoutedFindings />
-              <ReviewDeferredFindings />
             </>
           )}
           <ReadState error={query.error} loading={query.isPending} empty={false} retained={!!page}>
@@ -1709,7 +1707,6 @@ export function ReviewPullView() {
       {snapshot === undefined ? (
         <Fragment key={number}>
           <ReviewRoutedFindings number={number} />
-          <ReviewDeferredFindings number={number} />
           <ReviewObligations number={number} excludeRoutes />
         </Fragment>
       ) : (

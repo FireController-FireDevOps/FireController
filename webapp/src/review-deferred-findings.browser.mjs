@@ -13,26 +13,32 @@ import { createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
-import { ReviewDeferredFindings } from '/src/review-deferred-findings.tsx';
+import { ReviewRoutedFindings } from '/src/review-routed-findings.tsx';
 import { WorkspaceContext } from '/src/workspace.tsx';
 const client = new QueryClient();
 const key = ['deferral-test'];
-client.setQueryData([...key, 'reviews', 'current', 'deferred-findings', 'all', ''], {
+const deferred = {
   total: 2,
   items: [
     { run_id: 'one', finding: 0, title: 'First fixture finding', pull_number: 12 },
     { run_id: 'two', finding: 0, title: 'Second fixture finding', pull_number: 12 },
   ],
+};
+client.setQueryData([...key, 'reviews', 'current', 'deferred-findings', 'all', ''], deferred);
+client.setQueryData([...key, 'reviews', 'current', 'deferred-findings', 'all', 'total'], deferred);
+client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'attention', ''], {
+  project_id: 'p', view: 'attention', pull_number: 0, has_more: false,
+  counts: { open: 0, fixed: 0, rejected: 0, resolved: 0 }, items: [],
 });
 const workspace = { key, home: '/fixture', session: {}, fail: error => { throw error; } };
 createRoot(document.getElementById('fixture')).render(
   h(QueryClientProvider, { client },
     h(MemoryRouter, null,
-      h(WorkspaceContext.Provider, { value: workspace }, h(ReviewDeferredFindings)))),
+      h(WorkspaceContext.Provider, { value: workspace }, h(ReviewRoutedFindings)))),
 );
 `;
 
-test('only the outer details toggle closes deferred findings in a real DOM', async () => {
+test('the Deferred count filters the routed findings list to deferred findings in a real DOM', async () => {
   const server = await createServer({
     root,
     configFile: false,
@@ -62,26 +68,25 @@ test('only the outer details toggle closes deferred findings in a real DOM', asy
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     await page.goto('http://127.0.0.1:' + port + '/deferred-findings-test');
-    const panel = page.locator('details.review-deferred-findings');
-    await panel.locator(':scope > summary').click();
-    const guidance = await panel.locator('.review-routed-empty').innerText();
-    assert.match(guidance, /native decision, change\s+it to accepted in its review workflow/);
+    const panel = page.locator('section.review-routed-findings');
+    const filter = panel.getByRole('button', { name: 'Deferred: 2' });
+    assert.equal(await filter.getAttribute('aria-pressed'), 'false');
+    assert.equal(await panel.locator('li').count(), 0);
+    await filter.click();
+    assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+    const guidance = await panel.locator('.review-routed-empty').first().innerText();
+    assert.match(guidance, /still needs fixing is\s+routed instead/);
     assert.match(guidance, /imported decision, update its source observation/);
     const first = panel.locator('li').nth(0).locator('details');
     const second = panel.locator('li').nth(1).locator('details');
     await first.locator('summary').click();
     await second.locator('summary').click();
     await first.locator('summary').click();
-    // Let the browser deliver its native queued toggle before asserting React state.
-    await panel.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
-      requestAnimationFrame(() => resolve());
-    })));
-    assert.equal(await panel.evaluate(element => element.open), true);
     assert.equal(await first.evaluate(element => element.open), false);
     assert.equal(await second.evaluate(element => element.open), true);
-    await panel.locator(':scope > summary').click();
+    await filter.click();
     await panel.locator('li').first().waitFor({ state: 'detached' });
-    assert.equal(await panel.evaluate(element => element.open), false);
+    assert.equal(await filter.getAttribute('aria-pressed'), 'false');
   } finally {
     try { await browser?.close(); } finally { await server.close(); }
   }

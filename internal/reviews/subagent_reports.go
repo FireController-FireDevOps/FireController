@@ -15,6 +15,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -163,6 +164,9 @@ func subagentRun(in SubagentRecordRequest, sourceID, actor, at string) (RunInput
 		}
 		if !oneOf(disposition, "unadjudicated", "accepted", "rejected", "deferred") || !nativeAdjudicationText(f.Reason, 2048, disposition != "unadjudicated") || disposition == "unadjudicated" && (f.Reason != "" || in.Finalized) {
 			return run, validationError("Each decided finding requires its own reason; finalize after every decision.")
+		}
+		if disposition == "deferred" && reviewprovider.SevereSeverity(f.Severity) {
+			return run, deferRefused()
 		}
 		next := Finding{SourceFindingID: sourceID + ":finding:" + strconv.Itoa(i), Title: f.Title, Detail: f.Detail, Severity: f.Severity, Disposition: disposition, DecisionReason: f.Reason}
 		if disposition != "unadjudicated" {
@@ -405,6 +409,9 @@ func updateSubagentReportHTTP(store *core.Store) http.HandlerFunc {
 				if f.FixSHA != "" && d.Disposition != "accepted" {
 					return nil, nativeAdjudicationConflict()
 				}
+				if d.Disposition == "deferred" && reviewprovider.SevereSeverity(current.Findings[d.Finding].Severity) {
+					return nil, deferRefused()
+				}
 				f.Disposition, f.DecisionReason, f.Actor, f.DecidedAt = d.Disposition, d.Reason, scope.PrincipalID, at
 			}
 			for _, fix := range in.Fixes {
@@ -495,4 +502,8 @@ func guardSubagentImport(ctx context.Context, tx HistoryQuery, project, source s
 		}
 	}
 	return nil
+}
+
+func deferRefused() error {
+	return core.Fail("defer_refused", "A high or critical finding cannot be deferred: fix it, or route it (unassigned is fine).", http.StatusConflict)
 }

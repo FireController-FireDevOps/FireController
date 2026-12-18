@@ -41,7 +41,7 @@ func reviewBatchArguments(name string, data json.RawMessage) (arguments, error) 
 }
 
 // decisionDisposition is shared by every finding and route decision tool.
-var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}, "description": "accepted: fix it. rejected: not valid or far-fetched. deferred: valid but not worth fixing now; a closed decision that never blocks the PR and stays listed by review_deferred_list for a later harvest."}
+var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}, "description": "accepted: fix it. rejected: not valid or far-fetched. deferred: a decision that this valid finding is not worth fixing at all, with the reason; never for high or critical. A finding that still needs fixing elsewhere is routed (review_finding_route, unassigned is fine), not deferred."}
 
 const expectedFixSHADescription = "The fix_sha already stored on this record; empty for the first fix. This compares the current stored value, not the PR head or original reviewed SHA."
 
@@ -59,7 +59,7 @@ func reviewBatchDefinitions() []definition {
 		return object(map[string]any{"evidence_id": id, "idempotency_key": id, "expected_revision": revision, "items": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": item}}, "evidence_id", "idempotency_key", "expected_revision", "items")
 	}
 	return []definition{
-		{"review_findings_decide", "Atomically decide 1–100 explicitly selected unique native findings with one revision and idempotency key. Every disposition/reason is explicit; routed source corrections retain route guards. One compact receipt, no implicit finalization, provider work or retry. " + reviewguidance.FixTheClass, fields(decision)},
-		{"review_findings_fix", "Atomically record fix proof for 1–100 explicitly selected unique accepted native findings with one revision/key and expected_sha equal to each finding's currently stored fix_sha (empty for the first fix). fix_sha names the new fix commit. One compact receipt; retains source counts and receiving-route authority. No implicit finalization, provider work or retry. " + reviewguidance.FixTheClass, fields(fix)},
+		{"review_findings_decide", "Atomically decide 1–100 explicitly selected unique native findings with one revision and idempotency key. Every disposition/reason is explicit; routed source corrections retain route guards. One compact receipt, no implicit finalization, provider work or retry. " + reviewguidance.Guidance, fields(decision)},
+		{"review_findings_fix", "Atomically record fix proof for 1–100 explicitly selected unique accepted native findings with one revision/key and expected_sha equal to each finding's currently stored fix_sha (empty for the first fix). fix_sha names the new fix commit. One compact receipt; retains source counts and receiving-route authority. No implicit finalization, provider work or retry. " + reviewguidance.Guidance, fields(fix)},
 	}
 }
