@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import fcntl
 import hashlib
 import os
+import re
 from pathlib import Path
 import stat
 import failed_equivalent as common
@@ -63,7 +64,7 @@ def verify_root_scaffold(work, path, info):
         raise Refuse("systemd root scaffold changed")
 
 
-def inventory(work, *, removed):
+def inventory(work, *, removed, database_removed=False):
     if not (work/'data').is_dir() or (work/'data').is_symlink():raise Refuse('missing sandbox data directory')
     allowed=RECORDS|EMPTY_DIRS|{'data','artifact.lease','rehearsal.json',INTENT,RECEIPT}
     if not removed:allowed.add('migration-runner')
@@ -76,7 +77,7 @@ def inventory(work, *, removed):
         if p.name in EMPTY_DIRS:
             if not stat.S_ISDIR(s.st_mode) or any(p.iterdir()):raise Refuse('nonempty sandbox mountpoint')
         elif p.name=='data':
-            expected=[] if removed else ['firecontroller.sqlite']
+            expected=[] if removed or database_removed else ['firecontroller.sqlite']
             if not stat.S_ISDIR(s.st_mode) or sorted(x.name for x in p.iterdir())!=expected:raise Refuse('unknown sandbox data')
         elif p.name=='migration-runner':
             if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1:raise Refuse('unsafe staged runner')
@@ -90,6 +91,123 @@ def sync(path):
     fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY)
     try:os.fsync(fd)
     finally:os.close(fd)
+
+
+def lease_bindings(held):
+    """Bind each original lease path and open inode in custody acquisition order."""
+    if len(held) != 3:
+        raise Refuse('three original supervised leases required')
+    bindings = []
+    for path, fd in held:
+        path = Path(path)
+        opened = os.fstat(fd.fileno())
+        identity = [opened.st_dev, opened.st_ino]
+        if not path.is_absolute() or path.resolve() != path or common.identity(path) != identity:
+            raise Refuse('supervised lease replaced')
+        bindings.append([str(path), *identity])
+    if len({tuple(binding[1:]) for binding in bindings}) != 3:
+        raise Refuse('separate supervised lease identities required')
+    return bindings
+
+
+def valid_lease_bindings(bindings):
+    return (
+        isinstance(bindings, list) and len(bindings) == 3
+        and all(isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
+                and Path(item[0]).is_absolute()
+                and all(type(value) is int and value >= 0 for value in item[1:])
+                for item in bindings)
+        and len({item[0] for item in bindings}) == 3
+        and len({tuple(item[1:]) for item in bindings}) == 3
+    )
+
+
+def prepared_intent(work, intent, proof, held):
+    fields = {'version', 'state', 'evidence', 'database_bytes', 'runner_bytes',
+              'runner_identity', 'original_leases'}
+    if (not isinstance(intent, dict) or set(intent) != fields
+            or type(intent['version']) is not int or intent['version'] != 2
+            or intent['state'] != 'prepared' or intent['evidence'] != proof
+            or proof['output_sha256'] != proof['source_sha256']
+            or type(intent['database_bytes']) is not int or intent['database_bytes'] < 0
+            or type(intent['runner_bytes']) is not int or intent['runner_bytes'] <= 0
+            or not isinstance(intent['runner_identity'], list)
+            or len(intent['runner_identity']) != 2
+            or any(type(n) is not int or n < 0 for n in intent['runner_identity'])
+            or not valid_lease_bindings(intent['original_leases'])
+            or intent['original_leases'] != lease_bindings(held)
+            or intent['original_leases'][-1][1:] != proof['lease_identity']):
+        raise Refuse('invalid supervised continuation intent or original lease identity')
+    if common.identity(work) != proof['supervisor']['work_identity']:
+        raise Refuse('supervised workspace identity changed')
+
+
+def require_unmounted_recovery_workspace(work):
+    for directory in (work, work / 'data'):
+        if directory.resolve() != directory or directory.is_mount():
+            raise Refuse('supervised recovery workspace or data is mounted or noncanonical')
+
+
+def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
+                     source_lease_uid=None, source_owner_uid=None, max_database_bytes=1024**3):
+    """Continue only the named v2 supervised disposition with a retained staged runner."""
+    from bounded_rehearsal import bounded_custody
+
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', operation_name):
+        raise Refuse('invalid supervised recovery operation identity')
+    root, lease = Path(root), Path(lease)
+    with bounded_custody(root, budget_lease=budget_lease, source_lease=source_lease,
+                         source_lease_uid=source_lease_uid, lease=lease,
+                         readonly_consumer=True) as held:
+        work = root / operation_name
+        info = work.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise Refuse('private supervised recovery workspace required')
+        require_unmounted_recovery_workspace(work)
+        proof = common.read_record(work / 'supervised-failure.json')
+        observed = validate_record(work, proof)
+        intent = common.read_record(work / INTENT)
+        prepared_intent(work, intent, proof, held)
+        if os.path.lexists(work / RECEIPT):
+            raise Refuse('supervised disposition already has a receipt')
+        if supervisor.qualify_failure(work, lease, held[-1][1], observed, proof['exit_code']) != proof['supervisor']:
+            raise Refuse('supervised terminal identity changed')
+        source, runner = Path(proof['source_path']), Path(proof['runner_path'])
+        if any(path.resolve() != path for path in (root, source, runner)):
+            raise Refuse('canonical supervised argument required')
+        common.require_no_source_sidecars(source, 'supervised source sidecar')
+        _, original_db = operation.checked_file(source, proof['source_sha256'], max_database_bytes, source_owner_uid)
+        _, original_runner = operation.checked_file(runner, proof['runner_sha256'], 128*1024**2)
+        inventory(work, removed=False, database_removed=True)
+        runner_copy = work / 'migration-runner'
+        def require_staged_runner():
+            _, staged = operation.checked_file(runner_copy, proof['runner_sha256'], 128*1024**2)
+            staged_id = [staged.st_dev, staged.st_ino]
+            if (staged_id != intent['runner_identity'] or staged.st_size != intent['runner_bytes']
+                    or staged.st_nlink != 1 or common.identity(runner_copy) != staged_id
+                    or staged_id in ([original_db.st_dev, original_db.st_ino],
+                                     [original_runner.st_dev, original_runner.st_ino])):
+                raise Refuse('retained supervised runner changed')
+        if ([original_db.st_dev, original_db.st_ino] == proof['output_identity']
+                or original_db.st_size != intent['database_bytes']):
+            raise Refuse('protected supervised database changed')
+        require_staged_runner()
+        if (common.read_record(work / INTENT) != intent
+                or common.read_record(work / 'supervised-failure.json') != proof):
+            raise Refuse('retained supervised recovery evidence changed')
+        prepared_intent(work, intent, proof, held)
+        if supervisor.qualify_failure(work, lease, held[-1][1], observed, proof['exit_code']) != proof['supervisor']:
+            raise Refuse('supervised terminal identity changed')
+        sync(work / 'data')
+        require_unmounted_recovery_workspace(work)
+        prepared_intent(work, intent, proof, held)
+        require_staged_runner()
+        runner_copy.unlink()
+        sync(work)
+        inventory(work, removed=True)
+        receipt = dict(intent, state='verified_supervised_equivalents_removed')
+        operation.new_json(work / RECEIPT, receipt)
+        return receipt
 
 
 def dispose(args, failure, held_locks, *, _consumer=None):
@@ -129,7 +247,9 @@ def dispose(args, failure, held_locks, *, _consumer=None):
             raise Refuse('supervised duplicate identity changed')
         if common.identity(args['source'])==[db.st_dev,db.st_ino] or common.identity(args['runner'])==[runner.st_dev,runner.st_ino]:raise Refuse('protected input aliases duplicate')
         if runner.st_size<=0:raise Refuse("supervised runner is empty")
-        intent={'version':1,'state':'prepared','evidence':proof,'database_bytes':db.st_size,'runner_bytes':runner.st_size,'runner_identity':[runner.st_dev,runner.st_ino]}
+        intent={'version':2,'state':'prepared','evidence':proof,'database_bytes':db.st_size,'runner_bytes':runner.st_size,
+                'runner_identity':[runner.st_dev,runner.st_ino],
+                'original_leases':lease_bindings(held_locks+[(args['lease'],consumer)])}
         operation.new_json(work/INTENT,intent)
         custody();inventory(work,removed=False)
         if common.identity(output)!=proof['output_identity']:raise Refuse('database identity changed')
@@ -147,7 +267,11 @@ def dispose(args, failure, held_locks, *, _consumer=None):
 def verify_disposed(work):
     receipt=common.read_record(work/RECEIPT);intent=common.read_record(work/INTENT)
     fields={'version','state','evidence','database_bytes','runner_bytes','runner_identity'}
-    if (not isinstance(receipt,dict) or set(receipt)!=fields or type(receipt['version']) is not int or receipt['version']!=1
+    if receipt.get('version')==2:
+        fields.add('original_leases')
+        if not valid_lease_bindings(receipt.get('original_leases')):
+            raise Refuse('invalid retained supervised lease bindings')
+    if (not isinstance(receipt,dict) or set(receipt)!=fields or type(receipt['version']) is not int or receipt['version'] not in (1,2)
             or receipt['state']!='verified_supervised_equivalents_removed' or type(intent.get('version')) is not int
             or intent!=dict(receipt,state='prepared')):raise Refuse('invalid supervised disposition')
     database_bytes, runner_bytes = receipt['database_bytes'], receipt['runner_bytes']
@@ -157,6 +281,8 @@ def verify_disposed(work):
     if not isinstance(rid,list) or len(rid)!=2 or any(type(x) is not int or x<0 for x in rid):raise Refuse('invalid runner identity')
     proof=common.read_record(work/'supervised-failure.json')
     validate_record(work,proof)
+    if receipt['version']==2 and receipt['original_leases'][-1][1:]!=proof['lease_identity']:
+        raise Refuse('retained supervised consumer lease changed')
     if (receipt['evidence'] != proof or proof['output_sha256'] != proof['source_sha256']
             or (database_bytes == 0 and proof['output_sha256'] != hashlib.sha256(b'').hexdigest())):
         raise Refuse('invalid supervised equivalence')

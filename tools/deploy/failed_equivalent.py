@@ -83,6 +83,31 @@ def invocation_identity(args, root):
         'runner_sha256':args['runner_sha256'],'source_revision':args['revision']}
 
 
+def valid_lease_bindings(bindings):
+    return (
+        isinstance(bindings, list) and len(bindings) == 3
+        and all(isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
+                and Path(item[0]).is_absolute()
+                and all(type(value) is int and value >= 0 for value in item[1:])
+                for item in bindings)
+        and len({item[0] for item in bindings}) == 3
+        and len({tuple(item[1:]) for item in bindings}) == 3
+    )
+
+
+def lease_bindings(held):
+    bindings = []
+    for path, fd in held:
+        path = Path(path)
+        s = os.fstat(fd.fileno())
+        if path.resolve() != path or identity(path) != [s.st_dev, s.st_ino]:
+            raise Refuse('failed disposition lease changed')
+        bindings.append([str(path), s.st_dev, s.st_ino])
+    if not valid_lease_bindings(bindings):
+        raise Refuse('three distinct original failed-disposition leases required')
+    return bindings
+
+
 def dispose(args, failure, held_locks, *, _consumer=None):
     # Only the catch site surrounding this invocation may call this helper.
     # The durable record alone is deliberately not an enrollment API.
@@ -126,7 +151,8 @@ def dispose(args, failure, held_locks, *, _consumer=None):
             if identity(args['source'])==[s.st_dev,s.st_ino]:raise Refuse('source aliases output')
             return s
         info=validate()
-        intent={'version':1,'state':'failed_equivalent_disposal_prepared','evidence':proof,'bytes':info.st_size}
+        intent={'version':2,'state':'failed_equivalent_disposal_prepared','evidence':proof,'bytes':info.st_size,
+                'original_leases':lease_bindings(held_locks+[(args['lease'],consumer)])}
         operation.new_json(work/'failed-disposal-intent.json',intent)
         validate()
         output.unlink()
@@ -142,12 +168,19 @@ def verify_disposed(work):
     intent=read_record(work/'failed-disposal-intent.json')
     proof=read_record(work/'failure.json')
     validate_proof(proof,read_record(work/'started.json'))
-    if (set(receipt)!={'version','state','evidence','bytes'} or type(receipt['version']) is not int or receipt['version']!=1
+    fields={'version','state','evidence','bytes'}
+    if receipt.get('version')==2:
+        fields.add('original_leases')
+        bindings=receipt.get('original_leases')
+        if not valid_lease_bindings(bindings) or bindings[-1][1:]!=proof['lease_identity']:
+            raise Refuse('unproven original failed disposition leases')
+    if (set(receipt)!=fields or type(receipt['version']) is not int or receipt['version'] not in (1,2)
             or receipt['state']!='failed_equivalent_output_removed'
             or receipt['evidence']!=proof or type(receipt['bytes']) is not int or receipt['bytes']<0
             or (receipt['bytes']==0 and proof['output_sha256']!=hashlib.sha256(b'').hexdigest())
             or type(intent.get('version')) is not int or intent!=dict(receipt,state='failed_equivalent_disposal_prepared')
             or proof.get('operation')!=work.name or proof.get('root')!=str(work.parent)
+            or proof.get('work_identity')!=identity(work)
             or proof.get('state')!='failed_foreground_reaped'
             or proof.get('output_sha256')!=proof.get('source_sha256')):
         raise Refuse('unproven failed disposition')

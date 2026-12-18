@@ -15,7 +15,8 @@ from types import SimpleNamespace
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from artifact_retention import Refuse, bounded_json, bounded_regular_file, collect_locked, open_lease
+from artifact_retention import (Refuse, bounded_json, bounded_regular_file, collect_locked,
+                                open_lease, require_writable_stdout)
 
 
 def unique_fields(items):
@@ -101,6 +102,11 @@ def main():
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--lock-file", type=Path, required=True)
     a = p.parse_args()
+    try:
+        require_writable_stdout()
+    except Refuse as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None
     try:
         result = inspect(a.config, a.lock_file)
     except (OSError, ValueError):

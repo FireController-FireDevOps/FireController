@@ -33,6 +33,40 @@ class DisposalRecoveryTests(BoundedFixture, unittest.TestCase):
         return bounded.recover_successful_disposition(root=self.root, budget_lease=budget or self.budget,
             source_lease=self.source_lock, lease=self.lease, operation_name=operation)
 
+    def test_recovered_preparation_requires_current_proof_and_does_not_settle(self):
+        work = self.root / 'handoff'
+        work.mkdir(mode=0o700)
+        (work / 'data').mkdir(mode=0o700)
+        data = work / 'data' / 'firecontroller.sqlite'
+        original_bytes = self.source.read_bytes()
+        data.write_bytes(original_bytes)
+        digest = bounded.operation.checked_digest(data, 1024**3)[0]
+        terminal = {'lease_identity': bounded.failed_equivalent.identity(self.lease)}
+        for name in ('started.json', 'terminal.json', 'rehearsal.json', 'report-handoff-intent.json'):
+            bounded.operation.new_json(work / name, terminal)
+        options = {'operation': 'handoff', 'lease': self.lease, 'supervised': False,
+                   'runner': self.runner, 'runner_sha256': '0' * 64}
+        with bounded.bounded_custody(self.root, budget_lease=self.budget,
+                source_lease=self.source_lock, source_lease_uid=None, lease=self.lease,
+                readonly_consumer=True) as held:
+            with patch.object(bounded, 'settle_success') as settle:
+                with self.assertRaisesRegex(Refuse, 'owner moved'):
+                    bounded._prepare_success_disposition(
+                        work, self.source, data, digest, terminal, options, held,
+                        report_pending=True, require_current=Mock(side_effect=Refuse('owner moved')))
+                self.assertFalse((work / bounded.SUCCESS_INTENT).exists())
+                current = Mock()
+                prepared = bounded._prepare_success_disposition(
+                    work, self.source, data, digest, terminal, options, held,
+                    report_pending=True, require_current=current)
+                self.assertEqual(prepared, bounded._prepare_success_disposition(
+                    work, self.source, data, digest, terminal, options, held,
+                    report_pending=True, require_current=current))
+                self.assertEqual(current.call_count, 2)
+                settle.assert_not_called()
+        self.assertEqual(data.read_bytes(), original_bytes)
+        self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
+
     def test_new_run_does_not_finish_interrupted_disposition(self):
         self.start()
         work = self.intercept(bounded.SUCCESS_INTENT)

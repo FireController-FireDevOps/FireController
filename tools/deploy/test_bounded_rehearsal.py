@@ -1,7 +1,7 @@
 import fcntl
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import os
 import shutil
 import sys
@@ -31,6 +31,25 @@ class BoundedFixture(RehearsalFixture):
 
 
 class BoundedTests(BoundedFixture, unittest.TestCase):
+    def test_legacy_custody_ignores_only_harmless_lease_spelling(self):
+        canonical = {'root_identity': [1, 2],
+                     'leases': [['/srv/fc/budget', 1, 3], ['/srv/fc/source', 1, 4],
+                                ['/srv/fc/consumer', 1, 5]]}
+        original = dict(canonical, leases=[*canonical['leases'][:2],
+                                         ['/srv//fc/./consumer', 1, 5]])
+        self.assertEqual(bounded._lexical_recovery_custody(original), canonical)
+        self.assertEqual(original['leases'][-1][0], '/srv//fc/./consumer')
+        proof = {
+            'version': 1, 'bounded_custody': original,
+            'data_identity': [1, 6], 'mount_identity': [7, 1, 2],
+        }
+        self.assertEqual(bounded._lexical_failure_provenance(proof),
+                         dict(proof, bounded_custody=canonical))
+        self.assertEqual(proof['bounded_custody'], original)
+        for lease in (['/srv/fc/sub/../consumer', 1, 5], ['/srv/fc/consumer', 1, 9]):
+            other = dict(canonical, leases=[*canonical['leases'][:2], lease])
+            self.assertNotEqual(bounded._lexical_recovery_custody(other), canonical)
+
     def test_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self):
         self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(False)
 
@@ -40,7 +59,12 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
     def test_scoped_report_retires_original_launcher_before_first_link(self):
         self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(True, before_launcher=True)
 
-    def assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(self, supervised, before_launcher=False):
+    def test_scoped_report_explicitly_prepares_equivalent_disposition_without_removing_output(self):
+        self.assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(
+            False, prepare_disposition=True)
+
+    def assert_scoped_report_command_recovers_durable_handoff_and_refuses_replay(
+            self, supervised, before_launcher=False, prepare_disposition=False):
         from rehearsal_storage_contract import prepare_report_handoff, report_mount_identity, resume_report_handoff
         import supervised_failure as supervisor
         op = bounded.operation
@@ -95,6 +119,8 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             self.assertEqual(canonical.stat().st_ino, original_inode)
         cli = ['bounded_rehearsal.py', '--settle-scoped-report', '--operation', 'first', '--root', str(self.root),
                '--source-lease', str(self.source_lock), '--budget-lease', str(self.budget), '--lease', str(self.lease)]
+        if prepare_disposition:
+            cli.insert(1, '--prepare-equivalent-disposition')
         with patch.object(sys, 'argv', cli), patch.object(op, 'execute') as rerun:
             wrong_lock = self.base / 'wrong-lock'
             wrong_lock.touch(mode=0o600)
@@ -127,6 +153,11 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             self.assertEqual(canonical.stat().st_ino, original_inode)
             self.assertFalse((work / 'write-scope').exists())
             self.assertTrue(database.exists())
+            self.assertEqual((work / bounded.SUCCESS_INTENT).exists(), prepare_disposition)
+            self.assertFalse((work / bounded.SUCCESS_RECEIPT).exists())
+            if prepare_disposition:
+                self.assertEqual(json.loads(printed.getvalue())['retention'],
+                                 'equivalent_disposition_prepared')
             receipt = (work / 'terminal.json').read_bytes()
             with self.assertRaises(FileNotFoundError):
                 bounded.main()
@@ -228,6 +259,24 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                         bounded.main()
                     self.assertTrue(launcher.exists())
                     self.assertFalse(completion.exists())
+            else:
+                def publish_with_unavailable_mount(*args, **kwargs):
+                    # Model an unavailable recheck after recovery preflight.
+                    with patch("rehearsal_storage_contract.require_pinned_root",
+                               side_effect=Refuse("fixture mount check unavailable")) as mount_check:
+                        try:
+                            return publish_scoped_launch_failure(*args, **kwargs)
+                        finally:
+                            mount_check.assert_called_once()
+
+                with (patch.object(sys, "argv", cli),
+                      patch("rehearsal_storage_contract.publish_scoped_launch_failure",
+                            side_effect=publish_with_unavailable_mount),
+                      self.assertRaisesRegex(Refuse, "fixture mount check unavailable")):
+                    bounded.main()
+                self.assertTrue(launcher.exists())
+                self.assertTrue((work / "scoped-failure-intent.json").is_file())
+                self.assertFalse(completion.exists())
             with patch.object(sys, "argv", mismatched), self.assertRaisesRegex(Refuse, "custody changed"):
                 bounded.main()
             self.assertTrue(launcher.exists())
@@ -388,30 +437,26 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             result=execute(**args)
             (self.root/'first/data/firecontroller.sqlite').write_bytes(b'x'*(limit+1))
             return result
-        sha256 = bounded.operation.hashlib.sha256
-        def require_small_chunk(data):
-            if data.startswith(b'x' * 1024):
-                raise AssertionError('oversized output reached hashing')
+        fdopen = bounded.operation.os.fdopen
+        output = self.root / 'first/data/firecontroller.sqlite'
+        opened = []
 
-        class RejectOversizedOutputHash:
-            def __init__(self):
-                self.digest = sha256()
-
-            def update(self, data):
-                require_small_chunk(data)
-                self.digest.update(data)
-
-            def __getattr__(self, name):
-                return getattr(self.digest, name)
-
-        def watched_sha256(*args, **kwargs):
-            require_small_chunk(args[0] if args else kwargs.get('string', b''))
-            return sha256(*args, **kwargs) if args or kwargs else RejectOversizedOutputHash()
+        def watched_fdopen(fd, *args, **kwargs):
+            source = fdopen(fd, *args, **kwargs)
+            if args and args[0] == 'rb' and output.exists():
+                info = output.stat()
+                observed = bounded.operation.os.fstat(fd)
+                if (info.st_dev, info.st_ino, info.st_size) == (observed.st_dev, observed.st_ino, limit + 1):
+                    source.read = Mock(side_effect=AssertionError('oversized output reached a read'))
+                    opened.append(source.read)
+            return source
 
         with (patch.object(bounded.operation,'execute',side_effect=completed),
-              patch.object(bounded.operation.hashlib,'sha256',side_effect=watched_sha256)):
+              patch.object(bounded.operation.os,'fdopen',side_effect=watched_fdopen)):
             with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
                 self.bounded(max_database_bytes=limit)
+        self.assertEqual(len(opened), 1)
+        opened[0].assert_not_called()
         self.assertFalse((self.root/'first/equivalent-output-disposal.json').exists())
 
     def test_same_workspace_serializes_distinct_lease_sets_through_disposition(self):
@@ -541,6 +586,26 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         skip = prepare_rehearsal.render(dict(mode='schema-unchanged', proof=proof), policy, self.base)
         self.assertNotIn('bounded_rehearsal', skip)
         compile(skip, 'rehearse.py', 'exec')
+
+    def test_renderer_refuses_static_protected_path_overlap(self):
+        import prepare_rehearsal
+
+        policy = dict(root=str(self.root), budget_lease=str(self.budget),
+                      source_lease=str(self.source_lock), source_lease_uid=os.geteuid(),
+                      source_owner_uid=os.geteuid(), lease=str(self.lease))
+        config = dict({k: str(self.args[k]) for k in prepare_rehearsal.INPUTS}, mode='bounded')
+        supply_scoped_policy(self.base, policy, config['runner_sha256'])
+        for field in ('source', 'runner', 'lease', 'launcher', 'protected_root'):
+            for path in (self.root, self.root / 'nested'):
+                with self.subTest(field=field, path=path):
+                    changed_policy = dict(policy, storage_policy=dict(policy['storage_policy']))
+                    changed_config = dict(config)
+                    target = (changed_config if field in ('source', 'runner') else changed_policy
+                              if field == 'lease' else changed_policy['storage_policy'])
+                    target[field] = str(path)
+                    with self.assertRaises(Refuse):
+                        prepare_rehearsal.render(changed_config, changed_policy, self.base)
+        compile(prepare_rehearsal.render(config, policy, self.base), 'rehearse.py', 'exec')
 
     def test_successor_mandatory_rehearsal_and_hashes(self):
         package = self.base/'package'

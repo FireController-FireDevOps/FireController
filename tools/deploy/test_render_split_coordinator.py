@@ -18,12 +18,8 @@ class RenderTest(unittest.TestCase):
         original=raw.decode().split("if __name__=='__main__':",1)[0]
         self.assertEqual(result.split("if __name__=='__main__':",1)[0],original.replace(OLD_ROOT,fresh))
         self.assertNotIn(OLD_ROOT,result)
-        self.assertIn('run(globals(),sys.argv[1],manifest_bytes)',result)
-        load = result.index("exec(compile(verified_sources[filename]")
-        self.assertLess(result.index("review=json.loads"), load)
-        self.assertLess(result.index("execution manifest is incomplete"), load)
-        self.assertLess(result.index("hashlib.sha256(content).hexdigest()"), load)
-        self.assertNotIn("sys.path.insert(", result)
+        # The fixture execution test covers rejection before module loading
+        # and verifies the exact adapter call for an admitted entrypoint.
         main = result.split("if __name__=='__main__':", 1)[1]
         code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
         with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):

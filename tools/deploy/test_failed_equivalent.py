@@ -59,6 +59,11 @@ class FailedEquivalentTests(BoundedFixture, unittest.TestCase):
             receipt=json.loads((work/'failed-equivalent-disposal.json').read_text())
             self.assertEqual(receipt['bytes'],len(self.original))
             self.assertEqual(receipt['evidence']['exit_code'],7)
+            bounded.failed_equivalent.verify_disposed(work)
+            dev, ino = bounded.failed_equivalent.identity(work)
+            with patch.object(bounded.failed_equivalent, 'identity', return_value=[dev, ino + 1]):
+                with self.assertRaisesRegex(Refuse, 'unproven failed disposition'):
+                    bounded.failed_equivalent.verify_disposed(work)
             self.assertEqual(self.source.read_bytes(),self.original)
             self.assertFalse((work/'terminal.json').exists())
 

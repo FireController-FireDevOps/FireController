@@ -210,6 +210,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
         event = observe_capacity_stop(
             ops, tid=ready.tid, birth=birth, check_identity=check_before_resume,
             pin_descriptor=pin, deadline=deadline, max_stops=65536, entry_pending=True, counts=counts,
+            check_cancelled=require_uncancelled,
         )
     except BaseException as refused:
         # The hook reserves one second for handoff; consume at most a quarter

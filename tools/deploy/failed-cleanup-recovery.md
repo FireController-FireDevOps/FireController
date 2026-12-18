@@ -14,6 +14,12 @@ below before adopting this mode.
 
 The option does not make a failed rehearsal pass. A completed disposition retains its original failure, canonical source, original runner, start/supervisor/failure proof, durable disposition intent and receipt. Only the two freshly created, byte-identical database and runner copies can be removed. Unknown service outcomes, changed custody, unique output, sidecars or unexpected sandbox artifacts are retained. Historical failed operations are never enrolled.
 
+Foreground explicit absent-output repair uses the same workspace lock and all three original
+lease identities recorded in a version-2 intent. An exact existing final receipt is checked and
+synchronized without replacement; a conflicting receipt is refused. Interrupted version-1
+intents do not bind the original budget and source leases and remain fenced. Already completed,
+valid version-1 receipts remain readable during ordinary admission.
+
 ## Interrupted successful duplicate disposition
 
 A new bounded rehearsal never finishes a previous operation's interrupted cleanup.
@@ -39,7 +45,12 @@ An intent without the final `supervised-equivalent-disposal.json` receipt remain
 Inspect the two named duplicate paths against the durable intent:
 
 - Both present: no retry of deletion is authorized by this protocol; retain the operation for explicit disposition after fresh equivalence checks.
-- Database absent, runner present: database unlink happened but runner disposition is incomplete. Preserve the runner and original inputs. The next bounded rehearsal remains fenced.
+- Database absent, runner present: database unlink happened but runner disposition is incomplete.
+  For a version-2 prepared intent, use the explicit supervised settlement for the same original
+  operation with its original root and all three original leases. The owner rechecks the recorded
+  terminal invocation, remaining runner and protected inputs before recording completion. Version-1
+  interrupted intents do not bind all original leases and remain fenced; preserve the runner and
+  inputs. Do not supply new source/runner paths or infer disposal authority from absence.
 - Both absent, receipt missing: an unlink or synchronization may have finished, but completion was not recorded. Preserve all evidence; there is no automatic supervised settlement adapter yet. Do not synthesize a receipt from absence alone.
 - Complete, valid receipt: the bounded producer accepts the retained small proof/scaffolding as a resolved slot. This does not authorize removing the canonical source, application rollback image or any other operation.
 
@@ -74,3 +85,32 @@ the same failed invocation must still be inspectable and its cgroup empty.
 If the unit was collected, replaced or reset, leave the workspace intact for
 operator inspection. Recovery never deletes the database copy, retires a unit
 or enrolls artifacts. This command is separate from equivalent-copy disposal.
+
+For the supported interrupted v2 supervised equivalent-copy disposition, use
+`bounded_rehearsal.py --settle-supervised --operation ORIGINAL` with the original
+root, all three leases, and applicable UID options. Do not pass launch inputs or
+a storage policy. This continuation requires the exact original failure proof,
+the database copy already removed, and the original staged runner still present.
+This is not a generic historical recovery command. It refuses v1 intents,
+changed receipts, missing evidence, and other cleanup phases, including when
+both the database copy and staged runner are already absent. It does not rerun the rehearsal or turn the original failure into success.
+
+When settling a scoped **successful** report, add `--prepare-equivalent-disposition`
+only while the original report handoff is still present, to prepare later
+disposal of an independently verified byte-equivalent copy. It writes the disposition intent without deleting the copy. Then use
+`--settle-success` separately with the original leases. A non-equivalent output
+or missing original report handoff may not be promoted into a deletion intent.
+
+The settlement CLI uses its default 1 GiB database verification cap. Older
+recovery records do not establish a larger launch cap. If an external Python
+owner configured a larger cap, only that owner's original invocation record can
+supply it to the matching Python recovery handler, within the launch contract
+(maximum 8 GiB). Do not infer it from the retained file size or change the
+storage policy to get past a refusal. If the original cap is unavailable,
+preserve the workspace.
+
+Successful supervised disposition still requires its expected owned
+scaffold inventory. An unexpected root-owned scaffold is not permission to
+remove it. Preserve the workspace and refer it to the original systemd owner
+for verified retirement; do not apply the failure-only scaffold path to a
+successful disposition.

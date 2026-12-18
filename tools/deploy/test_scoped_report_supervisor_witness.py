@@ -67,13 +67,16 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                  patch.object(supervisor.subprocess, "Popen", side_effect=launch):
                 self.assertEqual(supervisor.run_scoped_report(work, work / "lease", None, command), (0, None))
 
+    def test_valid_live_result_with_stable_manager_returns_original_witness(self):
+        self.exercise_scoped_client(final_lookup_fails=False, interrupt=False)
+
     def test_valid_live_result_survives_final_manager_lookup_failure(self):
-        self.exercise_scoped_client(final_lookup_fails=True)
+        self.exercise_scoped_client(final_lookup_fails=True, interrupt=False)
 
     def test_interrupt_stops_only_owned_client_and_reraises(self):
-        self.exercise_scoped_client(final_lookup_fails=False)
+        self.exercise_scoped_client(final_lookup_fails=False, interrupt=True)
 
-    def exercise_scoped_client(self, *, final_lookup_fails):
+    def exercise_scoped_client(self, *, final_lookup_fails, interrupt):
         from contextlib import nullcontext
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock, patch
@@ -86,12 +89,14 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
             process = Mock()
             process.poll.return_value = None
             process.wait.return_value = 0
-            owner_lookup = Mock(side_effect=[self.manager, OSError("manager unavailable")])
+            owner_lookup = Mock(side_effect=[
+                self.manager, OSError("manager unavailable") if final_lookup_fails else self.manager,
+            ])
             live = dict(LoadState="loaded", ActiveState="active", ControlGroup="/system.slice/" + unit,
                         InvocationID=self.invocation)
 
             def launch(*args, **kwargs):
-                kwargs["stderr"].write(self.receipt)
+                kwargs["stderr"].write(self.receipt.replace(self.unit.encode(), unit.encode()))
                 return process
 
             with patch.object(supervisor, "scoped_report_command", return_value=command), \
@@ -101,9 +106,16 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                  patch.object(supervisor, "pinned_populated", return_value=1), \
                  patch.object(supervisor, "wait_scoped_cgroup_empty") as observe, \
                  patch.object(supervisor.subprocess, "Popen", side_effect=launch):
-                if final_lookup_fails:
+                if not interrupt:
                     observe.return_value = (self.invocation, [32, 109], [32, 109], 0)
-                    self.assertEqual(supervisor.run_scoped_report(work, work / "lease", None, command), (0, None))
+                    result, witness = supervisor.run_scoped_report(work, work / "lease", None, command)
+                    self.assertEqual(result, 0)
+                    if final_lookup_fails:
+                        self.assertIsNone(witness)
+                    else:
+                        self.assertEqual(witness["unit"], unit)
+                        self.assertEqual(witness["invocation"], self.invocation)
+                        self.assertEqual(witness["manager"], self.manager)
                     self.assertEqual(owner_lookup.call_count, 2)
                     process.terminate.assert_not_called()
                 else:

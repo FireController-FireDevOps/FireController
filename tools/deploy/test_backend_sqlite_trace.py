@@ -1,11 +1,11 @@
 """Synthetic, nonprivileged evidence checks for the backend trace."""
-from pathlib import Path
+from pathlib import PurePosixPath
 import unittest
 from verify_backend_sqlite_trace import has_expected_write
 
 
 class BackendTraceTest(unittest.TestCase):
-    operation = Path("/fixture/volume/wal-full")
+    operation = PurePosixPath("/fixture/volume/wal-full")
 
     def test_wal_uses_only_the_exact_database_wal(self):
         wal = '17 pwrite64(4</fixture/volume/wal-full/data/proof.sqlite3-wal>, "x", 1, 0) = 1'
@@ -15,6 +15,18 @@ class BackendTraceTest(unittest.TestCase):
         self.assertFalse(has_expected_write([wal, unrelated], self.operation, "wal", full=True))
         self.assertFalse(has_expected_write([full], self.operation, "wal", full=True))
         self.assertTrue(has_expected_write([wal, full], self.operation, "wal", full=True))
+
+    def test_wal_evidence_resets_at_descriptor_close(self):
+        path = "/fixture/volume/wal-full/data/proof.sqlite3-wal"
+        wrote = f'17 pwrite64(4<{path}>, "x", 1, 0) = 1'
+        full = f'17 fsync(4<{path}>) = -1 ENOSPC (full)'
+        for close in (f"17 close(4<{path}>) = 0", "17 close(4 <unfinished ...>"):
+            with self.subTest(close=close):
+                self.assertFalse(has_expected_write([wrote, close, full], self.operation, "wal", full=True))
+                self.assertFalse(has_expected_write([full, close, wrote], self.operation, "wal", full=True))
+                self.assertTrue(has_expected_write([wrote, close, wrote, full], self.operation, "wal", full=True))
+        other_process = f"18 close(4<{path}>) = 0"
+        self.assertTrue(has_expected_write([wrote, other_process, full], self.operation, "wal", full=True))
 
     def test_temp_is_bound_to_designated_tmp_and_its_deleted_file(self):
         temp = '17 pwrite64(4</fixture/volume/wal-full/tmp/etilqs_Ag123 (deleted)>, "x", 1, 0) = 1'
