@@ -86,7 +86,7 @@ class SuccessorPathTests(unittest.TestCase):
             with (package/names[0]).open('wb') as file:
                 file.truncate(1024 * 1024 + 1)
             with self.assertRaisesRegex(ValueError, 'unsafe or oversized metadata'):
-                prepare_successor.prepare(package, package, {}, {})
+                prepare_successor.prepare(package, package, {})
 
     def test_original_operation_must_be_explicit_absolute_string(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -97,7 +97,7 @@ class SuccessorPathTests(unittest.TestCase):
                         'source': 'a' * 40, 'original_operation': value,
                     }))
                     with self.assertRaisesRegex(ValueError, 'explicit absolute original operation'):
-                        prepare_successor.prepare(package, package, {}, {})
+                        prepare_successor.prepare(package, package, {})
                     self.assertEqual(sorted(p.name for p in package.iterdir()), ['manifest.json'])
 
     def check_paths(self, base):
@@ -109,14 +109,14 @@ class SuccessorPathTests(unittest.TestCase):
         policy = {name: str(base/name) for name in prepare_rehearsal.FIELDS}
         proof = dict(state='passed', storage_schema_unchanged=True, new_populated_rehearsal=False)
         config = dict(mode='schema-unchanged', proof=proof)
-        replacements = {name: {'FRESH': str(target)} for name in ('image.py', 'rollout.py')}
-        for tail, stale in [('', True), ('/release', True), ('-sibling', False), (None, False)]:
+        for tail, stale in [('', True), ('/release', True), (None, False)]:
             with self.subTest(tail=tail):
-                template = "p='FRESH'\n"
+                prefix = f"from pathlib import Path\nR = Path({str(old_root)!r})\n"
+                template = prefix + 'p = R / "inputs"\n'
                 if tail is not None:
                     template += f"retained={str(old_root)+tail!r}\n"
                 templates = {'image-next-template.py': template,
-                             'rollout-next-template.py': "p='FRESH/release'\n",
+                             'rollout-next-template.py': prefix + 'p = "--stage=" + str(R / "release")\n',
                              'image_layers.py': '# helper\n'}
                 for name, content in templates.items():
                     (package/name).write_text(content)
@@ -124,11 +124,14 @@ class SuccessorPathTests(unittest.TestCase):
                     source='a'*40, original_operation=str(old_root), rehearsal_policy=policy,
                     sha256={n: hashlib.sha256(v.encode()).hexdigest() for n, v in templates.items()})))
                 if stale:
-                    with self.assertRaisesRegex(ValueError, 'operation path replacement incomplete'):
-                        prepare_successor.prepare(package, target, replacements, config)
+                    with self.assertRaisesRegex(ValueError, 'another literal contains the original root'):
+                        prepare_successor.prepare(package, target, config)
                     self.assertEqual(list(target.iterdir()), [])
                 else:
-                    self.assertEqual(prepare_successor.prepare(package, target, replacements, config)
+                    self.assertEqual(prepare_successor.prepare(package, target, config)
                                      ['state'], 'prepared_only')
+                    self.assertIn(f'R = Path({str(target)!r})', (target / 'image.py').read_text())
+                    self.assertIn(f'R = Path({str(target)!r})', (target / 'rollout.py').read_text())
+                    self.assertNotIn(str(old_root) + "'", (target / 'image.py').read_text())
                     for path in target.iterdir():
                         path.unlink()

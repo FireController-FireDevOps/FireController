@@ -149,7 +149,63 @@ def references_root(text, root):
                     return True
     return False
 
-def prepare(base, operation_dir, replacements, rehearsal):
+def bind_successor_root(text, original, fresh):
+    def canonical(value):
+        return (isinstance(value, str)
+                and re.fullmatch(r'/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', value)
+                and all(part not in {'.', '..'} for part in value.split('/')[1:])
+                and posixpath.normpath(value) == value)
+    if not canonical(original) or not canonical(fresh):
+        raise ValueError("canonical root paths required")
+    if original == fresh or fresh.startswith(original + '/') or original.startswith(fresh + '/'):
+        raise ValueError("disjoint root paths required")
+    if '\r' in text:
+        raise ValueError("LF template required")
+    tree = ast.parse(text)
+    imports = [alias for node in tree.body
+               if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == 'pathlib'
+               for alias in node.names if alias.name == 'Path' and alias.asname is None]
+    if len(imports) != 1:
+        raise ValueError("one top-level pathlib.Path import required")
+    bindings = [
+        node for node in tree.body if isinstance(node, ast.Assign)
+        and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == 'R'
+    ]
+    if len(bindings) != 1:
+        raise ValueError("one top-level root literal required")
+    binding = bindings[0]
+    value = binding.value
+    if (not isinstance(value, ast.Call) or not isinstance(value.func, ast.Name)
+            or value.func.id != 'Path' or value.keywords or len(value.args) != 1
+            or not isinstance(value.args[0], ast.Constant) or value.args[0].value != original):
+        raise ValueError("manifest root must be a Path literal")
+    literal = value.args[0]
+    if ast.get_source_segment(text, literal) not in {repr(original), '"' + original + '"'}:
+        raise ValueError("direct unescaped root literal required")
+    for node in ast.walk(tree):
+        kind = type(node).__name__
+        if ((isinstance(node, ast.Name) and node.id in {'R', 'Path'} and isinstance(node.ctx, (ast.Store, ast.Del))
+             and node is not binding.targets[0])
+            or (isinstance(node, ast.arg) and node.arg in {'R', 'Path'})
+            or (kind in {'FunctionDef', 'AsyncFunctionDef', 'ClassDef', 'ExceptHandler', 'MatchAs', 'MatchStar'}
+                and getattr(node, 'name', None) in {'R', 'Path'})
+            or (kind == 'MatchMapping' and getattr(node, 'rest', None) in {'R', 'Path'})
+            or (isinstance(node, ast.alias) and (node.asname or node.name.split('.')[0]) in {'R', 'Path', '*'} and node is not imports[0])
+            or (isinstance(node, (ast.Global, ast.Nonlocal)) and {'R', 'Path'}.intersection(node.names))):
+            raise ValueError("template may not rebind its root or Path constructor")
+        if (node is not literal and isinstance(node, ast.Constant)
+                and isinstance(node.value, str) and original in node.value):
+            raise ValueError("another literal contains the original root")
+    # Python AST columns are UTF-8 byte offsets, not string indexes.
+    lines = text.encode('utf-8').split(b'\n')
+    i = literal.lineno - 1
+    line = lines[i]
+    lines[i] = line[:literal.col_offset] + repr(fresh).encode('ascii') + line[literal.end_col_offset:]
+    return b'\n'.join(lines).decode('utf-8')
+
+
+def prepare(base, operation_dir, rehearsal):
     base = Path(base).resolve()
     manifest = json.loads(bounded_regular_file(base/'manifest.json', MAX_MANIFEST_BYTES)[0])
     if not isinstance(manifest, dict):
@@ -176,21 +232,14 @@ def prepare(base, operation_dir, replacements, rehearsal):
     r = Path(operation_dir)
     if not r.is_absolute() or r.resolve() != r or not r.is_dir():
         raise ValueError('existing canonical operation directory required')
-    if not isinstance(replacements, dict) or set(replacements) != {'image.py','rollout.py'}:
-        raise ValueError('explicit replacements for both scripts required')
     outputs = {'image_layers.py':files['image_layers.py'],
                'rehearse.py':render(rehearsal, manifest['rehearsal_policy'], base, checked_manifest=manifest).encode()}
     for target, source in [('image.py','image-next-template.py'), ('rollout.py','rollout-next-template.py')]:
-        text = files[source].decode('utf-8-sig')
-        mapping = replacements[target]
-        if not isinstance(mapping, dict) or not mapping:
-            raise ValueError('nonempty replacement map required')
-        for old, new in mapping.items():
-            if not isinstance(old, str) or not old or not isinstance(new, str) or old not in text:
-                raise ValueError('replacement does not match template')
-            text = text.replace(old,new)
+        text = bind_successor_root(files[source].decode('utf-8-sig'), original_operation, str(r))
+        # The literal binding is deliberately narrow, not a Python sandbox.
+        # Retain the existing static operand checks for the reviewed source.
         if references_root(text, original_operation) or not references_root(text, str(r)):
-            raise ValueError('operation path replacement incomplete')
+            raise ValueError('operation root binding incomplete')
         outputs[target] = text.encode()
     for name, body in outputs.items():
         compile(body, name, 'exec')
@@ -261,12 +310,11 @@ def publish_outputs(directory, outputs):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for name in ('operation-dir','replacements','rehearsal'):
+    for name in ('operation-dir','rehearsal'):
         p.add_argument('--'+name, required=True, type=Path)
     a=p.parse_args()
     require_entrypoint_report()
     print(json.dumps(prepare(Path(__file__).resolve().parent, a.operation_dir,
-                            json.loads(a.replacements.read_text()),
                             json.loads(a.rehearsal.read_text())), sort_keys=True))
 
 if __name__ == '__main__':

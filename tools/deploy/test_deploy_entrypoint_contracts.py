@@ -65,7 +65,7 @@ class EntrypointContracts(unittest.TestCase):
             (bounded_rehearsal, "require_entrypoint_report", BOUNDED_ARGS + LAUNCH_ARGS + POLICY,
              [patch_read, (bounded_rehearsal, "execute", ordinary)]),
             (prepare_successor, "require_entrypoint_report",
-             ["--operation-dir", "/fixture/work", "--replacements", "/fixture/replacements",
+             ["--operation-dir", "/fixture/work",
               "--rehearsal", "/fixture/rehearsal"],
              [(Path, "read_text", "{}"), (prepare_successor, "prepare", ordinary)]),
         )
