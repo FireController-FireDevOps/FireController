@@ -64,6 +64,23 @@ class OperationTests(unittest.TestCase):
         with self.assertRaises(Refuse):
             self.execute()
 
+    def test_producer_refuses_aliased_enrollment_before_dispatch(self):
+        source = self.root / "one"
+        source.write_bytes(b"fixture")
+        os.link(source, self.root / "two")
+        for recovery in ("safe-one", "safe-two"):
+            (self.root / recovery).write_bytes(b"fixture")
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        entries = [dict(path=name, recovery_path="safe-" + name, sha256=digest,
+                        revision="a" * 40, kind="build", terminal=True, expires_at=1)
+                   for name in ("one", "two")]
+        self.manifest.write_text(json.dumps(dict(version=1, workflow_receipt="terminal.json", artifacts=entries)))
+        with patch.object(operation.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(Refuse, "enrolled sources alias"):
+                self.execute()
+            launch.assert_not_called()
+        self.assertFalse((self.root / "terminal.json").exists())
+
     def test_terminal_syncs_receipt_then_directory_before_return(self):
         events = []
         fsync = os.fsync
