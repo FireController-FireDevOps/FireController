@@ -117,8 +117,17 @@ class InspectorTests(unittest.TestCase):
                 receipt = operation.execute(self.root, self.lease, [sys.executable, "-c", "pass"], manifest)
                 # Keep real receipt, custody and validator checks; ambient hosts
                 # can deny unrelated process inventory even for this dry run.
+                def snapshot():
+                    return {
+                        p.relative_to(self.root): (p.stat().st_ino, p.stat().st_mode,
+                                                   p.read_bytes() if p.is_file() else None)
+                        for p in self.root.rglob("*")
+                    }
+
+                before = snapshot()
                 with patch.object(artifact_retention, "active_paths", return_value=[]):
                     self.assertEqual(inspector.inspect(self.config, self.lease)["mode"], "dry-run")
+                self.assertEqual(snapshot(), before)
                 enrollment(fields)
                 receipt["manifest_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
                 receipt_path.write_text(json.dumps(receipt))

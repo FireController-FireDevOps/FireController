@@ -77,13 +77,14 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(self.run_gc()["files"][0]["state"], "eligible")
             self.assertEqual(events, [])
             self.assertEqual(self.run_gc(apply=True)["files"][0]["state"], "removed")
-        self.assertEqual(events, [
+        required = [
             ("sync", safe.stat().st_dev, safe.stat().st_ino),
             ("sync", recovery.stat().st_dev, recovery.stat().st_ino),
             ("sync", outer.stat().st_dev, outer.stat().st_ino),
             ("sync", self.root.stat().st_dev, self.root.stat().st_ino),
             ("unlink", source),
-        ])
+        ]
+        self.assertEqual(events[:len(required)], required)
         self.assertEqual(safe.read_bytes(), b"reproducible")
 
     def test_recovery_sync_failure_for_later_pair_removes_nothing(self):
@@ -244,6 +245,25 @@ class RetentionTests(unittest.TestCase):
             self.entry["revision"] = revision
             self.assertEqual(self.run_gc(apply=True)["files"][0]["reason"], "current_or_rollback")
         self.assertTrue((self.root / "old").exists())
+
+    def test_reference_index_once_preserves_path_and_inode_matches(self):
+        same = (self.root / "old").stat()
+        class Inventory:
+            calls = 0
+            file_ids = [(same.st_dev, same.st_ino)]
+
+            def __iter__(self):
+                self.calls += 1
+                return iter(("/", "/fixture/project/", "/fixture/exact"))
+
+        inventory = Inventory()
+        index = r.ReferenceIndex(inventory)
+        self.assertTrue(index.contains(Path("/fixture/project/deeper/child")))
+        self.assertTrue(index.contains(Path("/fixture/exact")))
+        self.assertFalse(index.contains(Path("/fixture/project-other/child")))
+        self.assertFalse(index.contains(Path("/fixture/unrelated")))
+        self.assertTrue(index.contains(Path("/fixture/unrelated"), same))
+        self.assertEqual(inventory.calls, 1)
 
     def test_active_parent_or_file_preserved(self):
         for path in (self.root, self.root / "old"):

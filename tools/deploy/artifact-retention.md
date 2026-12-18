@@ -50,6 +50,11 @@ Apply requires both the adjacent `<receipt>.committed` witness and the separatel
 
 Standard output is one compact JSON report containing counts by disposition and reason, byte totals, and the headroom alert, never private filenames or exception text. A successful inspection exits 0, or 2 if the headroom alert is set. Lock contention, invalid custody, or invalid input emits a generic refusal and exits 1. Pairs are verified in manifest order. A pair deferred with `verification_budget` will be deferred again with the same inputs; use a larger `max_verify_bytes` (the inspector allows up to 1 GiB) or a separately authorized enrollment for a smaller set. The inspector writes no result files and does not rotate or retain reports. For per-file dispositions, invoke the separate `artifact_retention.py` collector in its default dry-run mode.
 
+Run inspection and collection from a working directory outside the enrolled tree and not an
+ancestor of it (for example, a separate operator directory). A current working directory
+that contains an enrolled file counts as an active reference. If every eligible copy is
+reported as active, check both your working directory and other processes with such references.
+
 Production integration is not part of this package. A later integration must qualify the actual audited copy/consumer callsites, protected release custody, a dry-run and separately authorized exact enrollment.
 
 ### Existing lease ownership

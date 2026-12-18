@@ -48,30 +48,43 @@ class ReadOnlyEntrypointTests(unittest.TestCase):
             config.chmod(0o600)
             # Process-level entrypoint, with only ambient /proc discovery
             # isolated; actual lock, receipt and eligibility remain real.
-            launcher = ("import sys; sys.path.insert(0, " + repr(str(entry.parent)) + "); "
-                        "import artifact_retention; artifact_retention.active_paths=lambda root: []; "
-                        "import artifact_schedule; "
-                        "defend=lambda event,args: (_ for _ in ()).throw(AssertionError("
-                        "'unexpected inspector child launch')) if event in "
-                        "('subprocess.Popen','os.exec','os.system','os.posix_spawn','os.fork','os.spawn') else None; "
-                        "sys.addaudithook(defend); artifact_schedule.main()")
+            launcher = f"""
+import os
+import sys
+
+def defend(event, _args):
+    if event in ('subprocess.Popen', 'os.exec', 'os.system', 'os.posix_spawn',
+                 'os.fork', 'os.forkpty', 'os.spawn'):
+        os.write(2, b'unexpected inspector child launch')
+        os._exit(91)  # A target cannot catch this and preserve its expected exit.
+
+sys.addaudithook(defend)
+sys.path.insert(0, {str(entry.parent)!r})
+import artifact_retention
+artifact_retention.active_paths = lambda root: []
+import artifact_schedule
+artifact_schedule.main()
+"""
             opts = ["--config", str(config), "--lock-file", str(lease)]
             isolated = [sys.executable, "-B", "-c", launcher] + opts
+
+            def run(expected_code, *extra):
+                result = subprocess.run([*isolated, *extra], capture_output=True, text=True, timeout=5)
+                self.assertNotIn("unexpected inspector child launch", result.stderr)
+                self.assertEqual(result.returncode, expected_code, result.stderr)
+                return result
+
             before_dry = snapshot(root)
-            dry = subprocess.run(isolated, capture_output=True, text=True, timeout=5)
-            self.assertEqual(dry.returncode, 0, dry.stderr)
+            dry = run(0)
             self.assertEqual(json.loads(dry.stdout)["dispositions"], {"eligible": 1})
             self.assertEqual(snapshot(root), before_dry)
             config.write_text(json.dumps(settings | {"apply": True}))
             before = snapshot(root)
-            args = [sys.executable, "-B", str(entry), "--config", str(config), "--lock-file", str(lease)]
-            outcome = subprocess.run(args, capture_output=True, text=True, timeout=5)
-            self.assertEqual(outcome.returncode, 1)
+            outcome = run(1)
             self.assertEqual(json.loads(outcome.stdout)["state"], "refused")
             self.assertNotIn(os.fspath(root), outcome.stdout + outcome.stderr)
             self.assertEqual(snapshot(root), before)
             for flag in ("--results", "--apply"):
                 extra = [flag, str(root / "should-not-exist")] if flag == "--results" else [flag]
-                rejected = subprocess.run(args + extra, capture_output=True, text=True, timeout=5)
-                self.assertEqual(rejected.returncode, 2)
+                run(2, *extra)
                 self.assertEqual(snapshot(root), before)
