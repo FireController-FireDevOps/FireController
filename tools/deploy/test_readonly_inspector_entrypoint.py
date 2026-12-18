@@ -86,5 +86,5 @@ artifact_schedule.main()
             self.assertEqual(snapshot(root), before)
             for flag in ("--results", "--apply"):
                 extra = [flag, str(root / "should-not-exist")] if flag == "--results" else [flag]
-                run(2, *extra)
+                self.assertEqual(json.loads(run(1, *extra).stdout)["state"], "refused")
                 self.assertEqual(snapshot(root), before)

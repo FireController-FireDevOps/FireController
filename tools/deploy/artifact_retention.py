@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import sys
 import time
@@ -48,6 +49,19 @@ def require_entrypoint_report():
     require_report_stream()
 
 
+def check_report_pipe(fd):
+    """Notice an existing pipe error, not a guarantee of future delivery."""
+    if not hasattr(select, "poll") or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+        return
+    poller = select.poll()
+    # Errors are delivered regardless of the registered event mask. A full,
+    # connected pipe is not an error; never wait or write a probe byte.
+    poller.register(fd, 0)
+    if any(event & (select.POLLERR | select.POLLHUP | select.POLLNVAL)
+           for _, event in poller.poll(0)):
+        raise OSError("operation report pipe is unavailable")
+
+
 def require_report_stream():
     """Validate the text stream independently of standard descriptor 1."""
     # Validate the stream that actually carries the JSON report as well as FD 1.
@@ -56,6 +70,7 @@ def require_report_stream():
         if sys.stdout is None or not sys.stdout.writable():
             raise OSError("stdout unavailable")
         fd = sys.stdout.fileno()
+        check_report_pipe(fd)
     except (OSError, ValueError) as exc:
         raise Refuse("writable stdout required for operation report") from exc
     if fd != 1:
@@ -521,7 +536,23 @@ def validated_entries(manifest):
     recovery_paths = {e.get("recovery_path") for e in entries}
     if set(paths) & recovery_paths:
         raise Refuse("recovery copies overlap deletion candidates")
+    enrolled = set(paths) | recovery_paths
+    for path in enrolled:
+        ancestor = path
+        while "/" in ancestor:
+            ancestor = ancestor.rsplit("/", 1)[0]
+            if ancestor in enrolled:
+                raise Refuse("an enrolled file path is an ancestor of another")
     return entries
+
+
+def still_names_verified_file(root, relative, verified):
+    """Read-only pathname observation, never a persistent custody guarantee."""
+    try:
+        _, observed = regular(root, relative)
+    except (FileNotFoundError, NotADirectoryError, Refuse):
+        return False
+    return file_version(observed) == file_version(verified)
 
 
 def run(root, manifest, current, rollback, references, *, apply=False,
@@ -604,12 +635,8 @@ def run(root, manifest, current, rollback, references, *, apply=False,
             raise Refuse("enrolled artifact identity changed during verification")
         if not apply:
             # This is a point-in-time pathname observation, not removal authority.
-            try:
-                observed = path.lstat()
-            except FileNotFoundError:
-                observed = None
-            if (observed is None or not stat.S_ISREG(observed.st_mode)
-                    or file_version(observed) != file_version(verified_stat)):
+            if not (still_names_verified_file(root, e["path"], verified_stat)
+                    and still_names_verified_file(root, e["recovery_path"], verified_recovery_stat)):
                 item["reason"] = "changed_during_verification"
                 continue
         item["state"] = "eligible"

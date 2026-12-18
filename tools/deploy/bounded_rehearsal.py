@@ -251,6 +251,9 @@ def settle_success(work, intent, args, held):
     operation.sync_directory(work)
     if has_output:
         require_stored_success_intent(work, intent)
+        current_custody()
+        if operation.file_identity(database.lstat()) != operation.file_identity(info):
+            raise Refuse('temporary output identity changed before disposal')
         database.unlink()
     operation.sync_directory(output.parent)
     success_inventory(work, supervised=intent['supervised'], removed=True, intent_present=True)
@@ -424,6 +427,10 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         def current_with_report():
             current()
             require_canonical_report(work, started['source_revision'], report)
+            if ({entry.name for entry in data.iterdir()} != {'firecontroller.sqlite'}
+                    or operation.file_identity((data / 'firecontroller.sqlite').lstat())
+                    != operation.file_identity(out_info)):
+                raise Refuse('report database custody changed')
 
         current()
         operation.sync_directory(data)

@@ -30,6 +30,21 @@ class RenderTest(unittest.TestCase):
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
 
+    def test_reviewed_template_encoding_and_newlines_preserve_exact_digest_requirement(self):
+        fresh = '/root/firecontroller-operations/release-fresh'
+        original_digest = hashlib.sha256(TEMPLATE).hexdigest()
+        for bom, newline in ((b'', b'\r\n'), (b'\xef\xbb\xbf', b'\n'),
+                             (b'\xef\xbb\xbf', b'\r\n')):
+            with self.subTest(bom=bom, newline=newline):
+                raw = bom + TEMPLATE.replace(b'\n', newline)
+                with self.assertRaisesRegex(ValueError, 'unqualified coordinator template'):
+                    render(raw, fresh, original_digest, OLD_ROOT)
+                rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+                ast.parse(rendered)
+                original_prefix = raw.decode('utf-8-sig').split("if __name__=='__main__':", 1)[0]
+                self.assertEqual(rendered.split("if __name__=='__main__':", 1)[0],
+                                 original_prefix.replace(OLD_ROOT, fresh))
+
     def test_preserves_typed_bindings_and_helper_expressions_without_evaluation(self):
         before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
         addition = (b'ATTEMPTS: int = 3\nLABEL: str = "synthetic"\n'

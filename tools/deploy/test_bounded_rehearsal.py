@@ -15,6 +15,7 @@ import io
 from test_rehearsal_operation import RehearsalFixture
 import bounded_rehearsal as bounded
 from artifact_retention import Refuse
+from artifact_test_fixtures import captured_report
 
 
 class BoundedProofChecks(unittest.TestCase):
@@ -188,11 +189,13 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     self.assertFalse((work / 'write-scope').exists())
                 return original_link(source, destination, **kwargs)
             with patch('rehearsal_storage_contract.os.link', side_effect=prove_launcher_retired) as link, \
-                    contextlib.redirect_stdout(io.StringIO()) as printed:
+                    captured_report() as printed:
                 bounded.main()
+                printed.seek(0)
+                report = json.load(printed)
             if before_launcher:
                 self.assertTrue(any(call.args[1] == canonical for call in link.call_args_list))
-            self.assertEqual(json.loads(printed.getvalue())['state'], 'passed')
+            self.assertEqual(report['state'], 'passed')
             self.assertFalse(staged.exists())
             self.assertEqual(canonical.stat().st_ino, original_inode)
             self.assertFalse((work / 'write-scope').exists())
@@ -325,9 +328,12 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 bounded.main()
             self.assertTrue(launcher.exists())
             self.assertFalse(completion.exists())
-            with patch.object(sys, "argv", cli), patch.object(supervisor, "properties", return_value=manager), contextlib.redirect_stdout(io.StringIO()) as printed:
+            with (patch.object(sys, "argv", cli),
+                  patch.object(supervisor, "properties", return_value=manager), captured_report() as printed):
                 bounded.main()
-            self.assertEqual(json.loads(printed.getvalue())["state"], evidence["state"])
+                printed.seek(0)
+                report = json.load(printed)
+            self.assertEqual(report["state"], evidence["state"])
             rerun.assert_not_called()
         self.assertFalse(launcher.exists())
         self.assertEqual(json.loads(completion.read_bytes()), evidence)
