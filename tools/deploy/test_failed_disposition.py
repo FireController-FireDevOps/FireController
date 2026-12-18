@@ -51,34 +51,51 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
     @unittest.skipUnless(hasattr(os, 'pidfd_open'), 'Linux pidfd required')
     def test_timeout_stops_real_descendant_and_releases_lease(self):
         script = (
-            "import subprocess, sys, time; "
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
-            "pass_fds=(int(sys.argv[1]),)); print(child.pid, flush=True); time.sleep(60)"
+            "import os, subprocess, sys; "
+            "lease, control = map(int, sys.argv[1:]); "
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import os,sys; os.read(int(sys.argv[1]), 1)', str(control)], "
+            "pass_fds=(lease, control)); print(child.pid, flush=True); os.read(control, 1)"
         )
         child_fd = None
-        with self.lease.open('r+') as lease:
-            fcntl.flock(lease, fcntl.LOCK_EX)
-            runner = subprocess.Popen(
-                [sys.executable, '-c', script, str(lease.fileno())],
-                pass_fds=(lease.fileno(),), start_new_session=True, stdout=subprocess.PIPE, text=True,
-            )
-            try:
-                ready = select.poll()
-                ready.register(runner.stdout, select.POLLIN)
-                self.assertTrue(ready.poll(3000))
-                child_fd = os.pidfd_open(int(runner.stdout.readline()))
-                with self.assertRaisesRegex(Refuse, 'deadline'):
-                    operation.wait_foreground(runner, .05)
-                ended = select.poll()
-                ended.register(child_fd, select.POLLIN)
-                self.assertTrue(ended.poll(3000), 'descendant did not exit after deadline')
-            finally:
-                if runner.returncode is None and runner.poll() is None:
-                    os.killpg(runner.pid, signal.SIGKILL)
-                    runner.wait(timeout=3)
-                if child_fd is not None:
-                    os.close(child_fd)
-                runner.stdout.close()
+        read_fd, write_fd = os.pipe()
+        try:
+            with self.lease.open('r+') as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX)
+                runner = subprocess.Popen(
+                    [sys.executable, '-c', script, str(lease.fileno()), str(read_fd)],
+                    pass_fds=(lease.fileno(), read_fd), start_new_session=True,
+                    stdout=subprocess.PIPE, text=True,
+                )
+                try:
+                    ready = select.poll()
+                    ready.register(runner.stdout, select.POLLIN)
+                    self.assertTrue(ready.poll(3000))
+                    child_fd = os.pidfd_open(int(runner.stdout.readline()))
+                    with self.assertRaisesRegex(Refuse, 'deadline'):
+                        operation.wait_foreground(runner, .05)
+                    ended = select.poll()
+                    ended.register(child_fd, select.POLLIN)
+                    self.assertTrue(ended.poll(3000), 'descendant did not exit after deadline')
+                finally:
+                    # EOF cooperatively retires both test-owned readers even if the leader has
+                    # already exited. Never signal a saved process or group during teardown.
+                    os.close(write_fd)
+                    write_fd = None
+                    try:
+                        runner.wait(timeout=3)
+                        if child_fd is not None:
+                            ended = select.poll()
+                            ended.register(child_fd, select.POLLIN)
+                            self.assertTrue(ended.poll(3000), 'descendant did not close after EOF')
+                    finally:
+                        if child_fd is not None:
+                            os.close(child_fd)
+                        runner.stdout.close()
+        finally:
+            if write_fd is not None:
+                os.close(write_fd)
+            os.close(read_fd)
         with self.lease.open('r+') as released:
             fcntl.flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
