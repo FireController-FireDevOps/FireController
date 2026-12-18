@@ -175,22 +175,7 @@ def resume_report_handoff(work, revision, *, work_identity, output_identity,
     return report_hashes
 
 
-def require_pinned_root(path, fd):
-    opened, current = os.fstat(fd), Path(path).lstat()
-    if ((opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)
-            or not stat.S_ISDIR(current.st_mode)):
-        raise Refuse("rehearsal mount changed after admission")
-
-
-def report_mount_identity(root, fd=None):
-    """Bind report settlement to the same native opened storage mount."""
-    if fd is None:
-        opened = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            return report_mount_identity(root, opened)
-        finally:
-            os.close(opened)
-    require_pinned_root(root, fd)
+def _opened_mount_identity(fd):
     try:
         with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
             ids = [int(line.split()[1]) for line in info if line.startswith("mnt_id:")]
@@ -199,6 +184,46 @@ def report_mount_identity(root, fd=None):
     if len(ids) != 1 or ids[0] <= 0:
         raise Refuse("cannot bind scoped report mount identity")
     return ids[0]
+
+
+def _open_current_root(path):
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise Refuse("cannot open the admitted rehearsal root") from exc
+
+
+def require_pinned_root(path, fd):
+    path = Path(path)
+    current_fd = _open_current_root(path)
+    try:
+        opened, observed, current = os.fstat(fd), os.fstat(current_fd), path.lstat()
+
+        def identity(info):
+            return info.st_dev, info.st_ino, info.st_uid, info.st_gid
+
+        if (not all(stat.S_ISDIR(info.st_mode) for info in (opened, observed, current))
+                or identity(opened) != identity(observed) or identity(observed) != identity(current)):
+            raise Refuse("rehearsal mount changed after admission")
+        mount_id = _opened_mount_identity(fd)
+        if _opened_mount_identity(current_fd) != mount_id:
+            raise Refuse("rehearsal mount changed after admission")
+        return mount_id
+    except OSError as exc:
+        raise Refuse("cannot recheck the admitted rehearsal mount") from exc
+    finally:
+        os.close(current_fd)
+
+
+def report_mount_identity(root, fd=None):
+    """Bind report settlement to the same native opened storage mount."""
+    if fd is None:
+        opened = _open_current_root(root)
+        try:
+            return require_pinned_root(root, opened)
+        finally:
+            os.close(opened)
+    return require_pinned_root(root, fd)
 
 
 def read_installer_policy(path):

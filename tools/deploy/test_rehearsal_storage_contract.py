@@ -35,6 +35,24 @@ class ReportTests(unittest.TestCase):
         )
         return resume_report_handoff(self.root, revision, require_current=require_current, **pins)
 
+    def test_same_inode_still_requires_the_original_mount(self):
+        from rehearsal_storage_contract import require_pinned_root
+
+        info = self.root.lstat()
+        with (patch("rehearsal_storage_contract._open_current_root", return_value=22) as opened,
+              patch("rehearsal_storage_contract.os.fstat", return_value=info),
+              patch("rehearsal_storage_contract.os.close") as closed,
+              patch("rehearsal_storage_contract._opened_mount_identity", side_effect=(11, 12))):
+            with self.assertRaisesRegex(Refuse, "mount changed after admission"):
+                require_pinned_root(self.root, 21)
+            opened.assert_called_once_with(self.root)
+            closed.assert_called_once_with(22)
+        with (patch("rehearsal_storage_contract._open_current_root", return_value=22),
+              patch("rehearsal_storage_contract.os.fstat", return_value=info),
+              patch("rehearsal_storage_contract.os.close"),
+              patch("rehearsal_storage_contract._opened_mount_identity", return_value=11)):
+            self.assertEqual(require_pinned_root(self.root, 21), 11)
+
     def test_durable_report_keeps_exact_inode_and_digest(self):
         original = self.staged.stat()
         expected = hashlib.sha256(self.staged.read_bytes()).hexdigest()

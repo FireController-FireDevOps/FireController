@@ -1,7 +1,7 @@
 import fcntl
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import os
 import shutil
 import sys
@@ -437,30 +437,26 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             result=execute(**args)
             (self.root/'first/data/firecontroller.sqlite').write_bytes(b'x'*(limit+1))
             return result
-        sha256 = bounded.operation.hashlib.sha256
-        def require_small_chunk(data):
-            if data.startswith(b'x' * 1024):
-                raise AssertionError('oversized output reached hashing')
+        fdopen = bounded.operation.os.fdopen
+        output = self.root / 'first/data/firecontroller.sqlite'
+        opened = []
 
-        class RejectOversizedOutputHash:
-            def __init__(self):
-                self.digest = sha256()
-
-            def update(self, data):
-                require_small_chunk(data)
-                self.digest.update(data)
-
-            def __getattr__(self, name):
-                return getattr(self.digest, name)
-
-        def watched_sha256(*args, **kwargs):
-            require_small_chunk(args[0] if args else kwargs.get('string', b''))
-            return sha256(*args, **kwargs) if args or kwargs else RejectOversizedOutputHash()
+        def watched_fdopen(fd, *args, **kwargs):
+            source = fdopen(fd, *args, **kwargs)
+            if args and args[0] == 'rb' and output.exists():
+                info = output.stat()
+                observed = bounded.operation.os.fstat(fd)
+                if (info.st_dev, info.st_ino, info.st_size) == (observed.st_dev, observed.st_ino, limit + 1):
+                    source.read = Mock(side_effect=AssertionError('oversized output reached a read'))
+                    opened.append(source.read)
+            return source
 
         with (patch.object(bounded.operation,'execute',side_effect=completed),
-              patch.object(bounded.operation.hashlib,'sha256',side_effect=watched_sha256)):
+              patch.object(bounded.operation.os,'fdopen',side_effect=watched_fdopen)):
             with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
                 self.bounded(max_database_bytes=limit)
+        self.assertEqual(len(opened), 1)
+        opened[0].assert_not_called()
         self.assertFalse((self.root/'first/equivalent-output-disposal.json').exists())
 
     def test_same_workspace_serializes_distinct_lease_sets_through_disposition(self):
