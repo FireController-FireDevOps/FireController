@@ -13,7 +13,7 @@ func TestDeferredPaginationKeepsIndependentRouteEntries(t *testing.T) {
 	run := nativeRun("deferred-mixed")
 	run.Accepted = 0
 	finding := &run.Findings[0]
-	finding.Disposition, finding.DecidedAt = "deferred", "2026-12-01T9:00:00.999999998-01:00"
+	finding.Disposition, finding.DecidedAt = "deferred", "2026-12-01T09:00:00.999999998-01:00"
 	finding.FixSHA, finding.ProofNote, finding.ResolvedAt = "", "", ""
 	pull.Runs = []RunInput{run}
 	f.observe(t, reviewRequest(0, []PullInput{pull}), "deferred-mixed")

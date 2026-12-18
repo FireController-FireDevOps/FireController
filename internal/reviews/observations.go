@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apicontract"
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
@@ -265,7 +266,8 @@ func parseTimestamp(value string, required bool) (time.Time, error) {
 		}
 		return time.Time{}, nil
 	}
-	if !validText(value, 64, true) {
+	// Store only canonical spellings, so every stored time is one the browser reads.
+	if !validText(value, 64, true) || !apicontract.Timestamp(value) {
 		return time.Time{}, errors.New("invalid timestamp")
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, value)

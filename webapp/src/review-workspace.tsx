@@ -48,7 +48,7 @@ import {
 } from 'react';
 import { Link, useLocation, useNavigationType, useParams, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError } from './api';
+import { ApiError, validPullNumber } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace, type Session } from './workspace';
 import { usePresentation, useProjectHeading } from './presentation-context';
@@ -1670,7 +1670,7 @@ export function ReviewAttempts({
 export function ReviewPullView() {
   const { number: rawNumber = '' } = useParams();
   const number = /^[1-9][0-9]*$/u.test(rawNumber) ? Number(rawNumber) : NaN;
-  const validNumber = Number.isSafeInteger(number) && number > 0 && String(number) === rawNumber;
+  const validNumber = validPullNumber(number) && String(number) === rawNumber;
   const snapshot = useReviewSnapshot();
   const { session, key, home } = useWorkspace();
   const query = useQuery({

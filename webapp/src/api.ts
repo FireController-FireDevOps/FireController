@@ -443,28 +443,33 @@ function cursor(value: unknown, optional = false): value is string | undefined {
       !/[\u0000-\u001f\u007f]/u.test(value))
   );
 }
-function timestamp(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length <= 64 &&
-    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) &&
-    Number.isFinite(Date.parse(value))
-  );
+export function validTimestamp(value: unknown): value is string {
+  return timestamp(value);
 }
-function validRetainedDecisionTimestamp(value: unknown): boolean {
-  if (typeof value !== 'string' || value.length > 64) return false;
-  const parsed = retainedTimestampForParse(value);
-  const local = retainedWideOffset(parsed)?.local ?? parsed;
-  if (!timestamp(local)) return false;
-  const [year, month, day] = local.slice(0, 10).split('-').map(Number);
+// Same rule as internal/apicontract.Timestamp; api-contract.json pins both.
+function timestamp(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    value.length > 64 ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) ||
+    !Number.isFinite(Date.parse(value))
+  )
+    return false;
+  // Date.parse rolls Feb 30 into March and reads 24:00 as midnight.
+  const [year, month, day] = value.slice(0, 10).split('-').map(Number);
   const calendar = new Date(0);
   calendar.setUTCFullYear(year, month - 1, day);
   return (
     calendar.getUTCFullYear() === year &&
     calendar.getUTCMonth() === month - 1 &&
     calendar.getUTCDate() === day &&
-    Number(local.slice(11, 13)) < 24
+    Number(value.slice(11, 13)) < 24
   );
+}
+function validRetainedDecisionTimestamp(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > 64) return false;
+  const parsed = retainedTimestampForParse(value);
+  return timestamp(retainedWideOffset(parsed)?.local ?? parsed);
 }
 function pageOptions(options: PageOptions = {}): URLSearchParams {
   if (
@@ -1031,6 +1036,9 @@ function validSourceThreadReadiness(value: unknown, project: string, number: num
     value.target.pull_number === number &&
     githubRepositoryURL(value.target.repository_name) !== undefined
   );
+}
+export function validPullNumber(value: unknown): value is number {
+  return pullNumber(value);
 }
 function pullNumber(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= 2147483647;
