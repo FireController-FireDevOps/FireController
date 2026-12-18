@@ -132,15 +132,30 @@ class InspectorTests(unittest.TestCase):
                         for p in self.root.rglob("*")
                     }
 
+                args = ["artifact_schedule", "--config", str(self.config), "--lock-file", str(self.lease)]
+
+                def invoke(expected_code):
+                    with (captured_report() as report, patch.object(sys, "argv", args),
+                          patch.object(inspector, "require_entrypoint_stdio"),
+                          patch.object(artifact_retention, "active_paths", return_value=[])):
+                        if expected_code:
+                            with self.assertRaises(SystemExit) as caught:
+                                inspector.main()
+                            self.assertEqual(caught.exception.code, expected_code)
+                        else:
+                            inspector.main()
+                        report.seek(0)
+                        return json.load(report)
+
                 before = snapshot()
-                with patch.object(artifact_retention, "active_paths", return_value=[]):
-                    self.assertEqual(inspector.inspect(self.config, self.lease)["mode"], "dry-run")
+                self.assertEqual(invoke(0)["mode"], "dry-run")
                 self.assertEqual(snapshot(), before)
                 enrollment(fields)
                 receipt["manifest_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
                 receipt_path.write_text(json.dumps(receipt))
                 with self.assertRaisesRegex(Refuse, diagnostic):
                     inspector.inspect(self.config, self.lease)
+                self.assertEqual(invoke(1)["state"], "refused")
                 process = subprocess.run(
                     [sys.executable, inspector.__file__, "--config", str(self.config),
                      "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5)
@@ -153,10 +168,22 @@ class InspectorTests(unittest.TestCase):
         import sys
 
         manifest = self.root / "enrollment.json"
+        self.write()
+        normal_manifest = json.dumps({"version": 1, "workflow_receipt": "terminal.json", "artifacts": []})
+        manifest.write_text(normal_manifest)
+        operation.execute(self.root, self.lease, [sys.executable, "-c", "pass"], manifest)
+        args = ["artifact_schedule", "--config", str(self.config), "--lock-file", str(self.lease)]
+        with (captured_report() as report, patch.object(sys, "argv", args),
+              patch.object(inspector, "require_entrypoint_stdio"),
+              patch.object(artifact_retention, "active_paths", return_value=[])):
+            inspector.main()
+            report.seek(0)
+            self.assertEqual(json.load(report)["mode"], "dry-run")
         nested = "[" * 1200 + "0" + "]" * 1200
         for destination in (self.config, manifest):
             with self.subTest(destination=destination.name):
                 self.write()
+                manifest.write_text(normal_manifest)
                 destination.write_text(nested)
                 result = subprocess.run(
                     [sys.executable, inspector.__file__, "--config", str(self.config),

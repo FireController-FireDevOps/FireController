@@ -13,7 +13,7 @@ import time
 import rehearsal_operation as operation
 import failed_equivalent
 import supervised_equivalent
-from artifact_retention import Refuse, open_lease
+from artifact_retention import Refuse, open_lease, require_entrypoint_report
 
 
 MAX_RECEIPTS = 1024
@@ -490,8 +490,6 @@ def recover_scoped_failure(*, root, budget_lease, source_lease, lease, operation
                         or failed_equivalent.read_record(work / "started.json") != started):
                     raise Refuse("failure recovery custody changed")
             current()
-            if {entry.name for entry in data.iterdir()} != {"firecontroller.sqlite"}:
-                raise Refuse("unexpected scoped failed database inventory")
             out_sha, out = operation.checked_digest(data / "firecontroller.sqlite", max_database_bytes)
             if (out_sha != evidence.get("output_sha256") or out.st_nlink != 1
                     or [out.st_dev, out.st_ino] != evidence.get("output_identity")
@@ -681,6 +679,7 @@ def main():
                    help='with --settle-scoped-report, authorize later disposal of a verified byte-equivalent copy')
     p.add_argument('--storage-policy-file')
     options = vars(p.parse_args())
+    require_entrypoint_report()
     policy_file = options.pop('storage_policy_file')
     launch_keys = [name.replace('-', '_') for name in launch_inputs]
     settle_report = options.pop('settle_scoped_report')

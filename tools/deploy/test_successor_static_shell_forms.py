@@ -27,6 +27,18 @@ class SuccessorStaticShellFormsTests(unittest.TestCase):
                 self.assertTrue(references_root(source, '/fixture/report area'))
                 self.assertFalse(references_root(source, '/fixture/unrelated'))
 
+    def test_unsupported_command_prefixes_refuse_static_templates(self):
+        for value in (
+            "subprocess.run('/usr/bin/env echo neutral', shell=True)",
+            "subprocess.run('exec command echo neutral', shell=True)",
+            "subprocess.run(['/usr/bin/env', 'echo', 'neutral'])",
+        ):
+            # Give the parser an independent fresh path as well; refusal is
+            # driven by unsupported syntax, not missing path evidence.
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'unsupported.*prefix'):
+                references_root("fresh = '/fixture/fresh'\n" + value, '/fixture/fresh')
+        self.assertTrue(references_root("subprocess.run('echo env /fixture/fresh', shell=True)", '/fixture/fresh'))
+
     def test_plain_argv_preserves_executable_spaces_and_direct_args(self):
         direct = "subprocess.run(['/srv/tool area/tool', '/srv/report/summary'], shell=False)"
         self.assertTrue(references_root(direct, '/srv/tool area'))

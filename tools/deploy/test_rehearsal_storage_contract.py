@@ -10,7 +10,8 @@ from unittest.mock import patch
 import rehearsal_operation as op
 from rehearsal_storage_contract import (publish_scoped_launch_failure, validate_policy,
                                         retire_failed_launch_scaffold, resume_report_handoff,
-                                        prepare_report_handoff, finish_report_handoff)
+                                        prepare_report_handoff, finish_report_handoff,
+                                        read_installer_policy, ScopedFailureOutputUnresolved)
 from artifact_retention import Refuse
 
 
@@ -18,8 +19,9 @@ class ReportTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         (self.root / "output").mkdir()
+        (self.root / "data").mkdir(mode=0o700)
         self.staged = self.root / "output" / "rehearsal.json"
         self.target = self.root / "rehearsal.json"
         self.revision = "a" * 40
@@ -30,8 +32,10 @@ class ReportTests(unittest.TestCase):
 
     def _publish_through_owner_handoff(self, revision):
         require_current = lambda: None
+        data = (self.root / "data").stat()
         _, _, pins = prepare_report_handoff(
-            self.root, revision, {"operation": "fixture"}, {"exit_code": 0}, require_current
+            self.root, revision, {"operation": "fixture"},
+            {"exit_code": 0, "data_identity": [data.st_dev, data.st_ino]}, require_current
         )
         return resume_report_handoff(self.root, revision, require_current=require_current, **pins)
 
@@ -89,6 +93,33 @@ class ReportTests(unittest.TestCase):
         self.assertFalse((self.root / "unused").exists())
         self.assertIs(validate_policy(args, "c"*64), args)
 
+
+    def test_installer_policy_nested_parser_refusal_is_typed(self):
+        with (patch.object(op, "verified_file", return_value=(None, None, b"{}")) as read,
+              patch("artifact_retention.json.loads", side_effect=RecursionError)):
+            with self.assertRaisesRegex(Refuse, "cannot load installer storage policy") as caught:
+                read_installer_policy(self.root / "policy.json")
+        self.assertIsInstance(caught.exception.__cause__, Refuse)
+        self.assertRegex(str(caught.exception.__cause__), "nesting exceeds parser limit")
+        read.assert_called_once_with(self.root / "policy.json", 32768, retain_bytes=True)
+
+    def test_nonempty_output_refusal_requires_clean_tmp_and_exact_scaffold(self):
+        (self.root / "tmp").mkdir()
+        spare = self.root / "tmp" / "retained"
+        spare.touch()
+        launcher = self.root / "write-scope"
+        launcher.write_bytes(b"fixture scoped launcher")
+        sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
+        with self.assertRaises(Refuse) as caught:
+            retire_failed_launch_scaffold(self.root, sha)
+        self.assertNotIsInstance(caught.exception, ScopedFailureOutputUnresolved)
+        self.assertTrue(spare.is_file())
+        self.assertTrue(self.staged.is_file())
+        self.assertTrue(launcher.is_file())
+
+        spare.unlink()
+        with self.assertRaises(ScopedFailureOutputUnresolved):
+            retire_failed_launch_scaffold(self.root, sha)
 
     def test_scoped_failure_only_retires_empty_exact_scaffold(self):
         (self.root / "tmp").mkdir()
@@ -198,13 +229,13 @@ class ReportTests(unittest.TestCase):
         (self.root / "tmp").mkdir()
         self.staged.unlink()
         data = self.root / "data"
-        data.mkdir(mode=0o700)
+        (data / "firecontroller.sqlite").write_bytes(b"fixture")
         launcher = self.root / "write-scope"
         launcher.write_bytes(b"fixture scoped launcher")
         sha = hashlib.sha256(launcher.read_bytes()).hexdigest()
         evidence = {"state": "failed_foreground_reaped", "exit_code": 42}
         with tempfile.TemporaryDirectory() as protected:
-            leases = [Path(protected) / name for name in ("budget", "source", "owner")]
+            leases = [Path(protected).resolve() / name for name in ("budget", "source", "owner")]
             for lease in leases:
                 lease.touch(mode=0o600)
             custody = {
@@ -215,6 +246,11 @@ class ReportTests(unittest.TestCase):
             try:
                 with leases[-1].open("rb") as consumer:
                     recovery = bounded_failure_provenance(self.root, data, fd, custody, consumer)
+                    unrelated = data / "unrecognized-state"
+                    unrelated.write_bytes(b"retain")
+                    with self.assertRaisesRegex(Refuse, "unexpected scoped failed database inventory"):
+                        bounded_failure_provenance(self.root, data, fd, custody, consumer)
+                    self.assertEqual(unrelated.read_bytes(), b"retain")
                 self.assertEqual(recovery["data_identity"], [data.stat().st_dev, data.stat().st_ino])
                 self.assertEqual(recovery["version"], 1)
                 self.assertEqual(len(recovery["mount_identity"]), 3)
@@ -251,9 +287,13 @@ class ReportTests(unittest.TestCase):
     def test_prepare_retains_nonterminal_exact_owner_pins(self):
         require_current = lambda: None
         owner = {"operation": "fixture", "lease_identity": [1, 2]}
-        result = {"mode": "foreground", "exit_code": 0}
-        pending, pending_info, pins = prepare_report_handoff(
-            self.root, self.revision, owner, result, require_current)
+        data = self.root / "data"
+        info = data.stat()
+        result = {"mode": "foreground", "exit_code": 0, "data_identity": [info.st_dev, info.st_ino]}
+        with patch.object(op, "sync_directory", wraps=op.sync_directory) as sync:
+            pending, pending_info, pins = prepare_report_handoff(
+                self.root, self.revision, owner, result, require_current)
+        self.assertEqual([item.args[0] for item in sync.call_args_list[:2]], [self.staged.parent, data])
         saved = json.loads(pending.read_bytes())
         self.assertEqual(saved["operation"], owner)
         self.assertEqual(saved["result"], result)
@@ -268,6 +308,26 @@ class ReportTests(unittest.TestCase):
         op.new_json(self.root / "terminal.json", {"state": "passed", "report_sha256": hashes[0]})
         finish_report_handoff(pending, pending_info)
         self.assertFalse(pending.exists())
+
+    def test_report_intent_is_not_written_after_mocked_directory_sync_refusal(self):
+        output, data = self.staged.parent, self.root / "data"
+        info = data.stat()
+        result = {"mode": "foreground", "exit_code": 0, "data_identity": [info.st_dev, info.st_ino]}
+        staged = self.staged.read_bytes()
+        for refused, order in ((output, [output]), (data, [output, data])):
+            with self.subTest(refused=refused):
+                def sync_fixture(path):
+                    if path == refused:
+                        raise OSError("inert directory sync refusal")
+                with (patch.object(op, "sync_directory", side_effect=sync_fixture) as sync,
+                      patch.object(op, "new_json") as write):
+                    with self.assertRaisesRegex(OSError, "inert directory sync refusal"):
+                        prepare_report_handoff(self.root, self.revision, {"operation": "fixture"},
+                                               result, lambda: None)
+                self.assertEqual([call.args[0] for call in sync.call_args_list], order)
+                write.assert_not_called()
+                self.assertFalse(self.target.exists())
+                self.assertEqual(self.staged.read_bytes(), staged)
 
     def _assert_report_handoff_recovers(self, cut):
         output = self.staged.parent
@@ -338,14 +398,15 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(pending.exists())
 
         events.clear()
-        def prepare_then_lose_custody():
-            events.append("prepared")
-            self._refuse_original_disposition()
+        def require_after_preparation():
+            events.append("verify")
+            if "prepare" in events:
+                raise Refuse("custody lost after successful preparation")
 
-        with self.assertRaisesRegex(Refuse, "original disposition refused"):
-            op._finish_scoped_report_owned(Storage, pending, pending.stat(), require_current,
-                                           equivalent=True, prepare_disposition=prepare_then_lose_custody)
-        self.assertEqual(events, ["verify", "prepared"])
+        with self.assertRaisesRegex(Refuse, "custody lost after successful preparation"):
+            op._finish_scoped_report_owned(Storage, pending, pending.stat(), require_after_preparation,
+                                           equivalent=True, prepare_disposition=prepare)
+        self.assertEqual(events, ["verify", "prepare", "verify"])
         self.assertTrue(pending.exists())
 
     @staticmethod

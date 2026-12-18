@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import artifact_retention
 from artifact_retention import Refuse
 import prepare_successor as successor
 from rehearsal_storage_test_fixture import supply_scoped_policy
@@ -26,10 +27,6 @@ class SuccessorPublicationTests(unittest.TestCase):
         self.package.mkdir()
         self.target = home / 'operation'
         self.target.mkdir()
-        self.replacements = {
-            name: {'FRESH': str(self.target)}
-            for name in ('image.py', 'rollout.py')
-        }
         self.config = {
             'mode': 'bounded', 'source': str(home / 'source.sqlite'),
             'runner': str(home / 'runner'), 'source_sha256': 'a' * 64,
@@ -40,21 +37,23 @@ class SuccessorPublicationTests(unittest.TestCase):
             'source_lease': str(home / 'source.lock'), 'source_lease_uid': None,
             'source_owner_uid': 1024, 'lease': str(home / 'consumer.lock'),
         }
+        self.original_operation = str(home / 'old')
+        template = f"from pathlib import Path\nR = Path({self.original_operation!r})\n"
         files = {'image_layers.py': '# local helper\n',
-                 'image-next-template.py': "root = 'FRESH'\n",
-                 'rollout-next-template.py': "root = 'FRESH'\n"}
+                 'image-next-template.py': template + 'image_path = R / "image"\n',
+                 'rollout-next-template.py': template + 'rollout_path = R / "rollout"\n'}
         for name, body in files.items():
             (self.package / name).write_text(body)
         scope_hashes = supply_scoped_policy(self.package, self.policy, self.config['runner_sha256'])
         self.manifest = {
-            'source': 'd' * 40, 'original_operation': str(home / 'old'),
+            'source': 'd' * 40, 'original_operation': self.original_operation,
             'sha256': scope_hashes | {name: hashlib.sha256(body.encode()).hexdigest() for name, body in files.items()},
             'rehearsal_policy': self.policy,
         }
 
     def prepare(self):
         (self.package / 'manifest.json').write_text(json.dumps(self.manifest))
-        return successor.prepare(self.package, self.target, self.replacements, self.config)
+        return successor.prepare(self.package, self.target, self.config)
 
     def test_invalid_arguments_are_refused_before_any_output(self):
         for data, field, value in (
@@ -86,10 +85,11 @@ class SuccessorPublicationTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256((self.target / name).read_bytes()).hexdigest(), digest)
         invoke = Mock(return_value={'state': 'fixture'})
         with (patch.dict(sys.modules, {'bounded_rehearsal': SimpleNamespace(execute=invoke)}),
+              patch.object(artifact_retention, 'require_entrypoint_report'),
               patch.object(sys, 'path', list(sys.path)), redirect_stdout(StringIO())):
             exec(compile((self.target / 'rehearse.py').read_bytes(), 'rehearse.py', 'exec'), {})
         expected = self.policy | {key: value for key, value in self.config.items() if key != 'mode'}
-        invoke.assert_called_once_with(**expected, supervised=True)
+        invoke.assert_called_once_with(**expected, supervised=True, max_database_bytes=1024**3)
 
     def test_second_fsync_failure_rolls_back_and_retry_succeeds(self):
         untouched = self.target / 'untouched'

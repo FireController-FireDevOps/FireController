@@ -73,6 +73,7 @@ def _settle_absent(args, held, root_fd):
     failed.require_bounded_report(work)
     data_info = data.lstat()
     def require_empty_data():
+        failed.require_unmounted_disposition_workspace(work)
         current = data.lstat()
         if (not stat.S_ISDIR(current.st_mode) or data.resolve() != data or data.is_mount()
                 or operation.file_identity(current) != operation.file_identity(data_info)

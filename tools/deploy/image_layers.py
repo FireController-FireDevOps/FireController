@@ -26,9 +26,12 @@ def replacement_base(manifest, config, get_blob):
     manifest, config = copy.deepcopy(manifest), copy.deepcopy(config)
     layers = manifest['layers']
     diffs = config['rootfs']['diff_ids']
-    history = config.get('history', [])
     if len(layers) != len(diffs):
         raise ValueError('layer/diff identity mismatch')
+    history = config.get('history', [])
+    if layers and history == []:
+        # Keep positions without claiming provenance for unannotated layers.
+        history = config['history'] = [{} for _ in layers]
     removed = 0
     while layers and history:
         entry = history[-1]
