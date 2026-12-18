@@ -168,7 +168,7 @@ def dispose(args, failure, held_locks, *, _consumer=None):
             allowed={'started.json','failure.json','rehearsal.json','data','failed-disposal-intent.json'}
             require_failure_artifacts(work, allowed, 'unexpected failure artifact')
             require_bounded_report(work)
-            if sorted(p.name for p in (work/'data').iterdir())!=['firecontroller.sqlite']:
+            if not operation.directory_has_only(work/'data', 'firecontroller.sqlite'):
                 raise Refuse('unexpected data or sidecar')
             require_no_source_sidecars(args['source'], 'source sidecar')
             operation.checked_file(args['source'],args['source_sha256'],limit,args.get('source_owner_uid'))

@@ -20,6 +20,37 @@ from artifact_test_fixtures import captured_report
 
 
 class BoundedProofChecks(unittest.TestCase):
+    def test_source_lease_setup_transfers_or_closes_only_its_owned_descriptor(self):
+        from types import SimpleNamespace
+        import stat
+
+        path = Mock()
+        path.is_absolute.return_value = True
+        path.resolve.return_value = path
+        identity = SimpleNamespace(st_dev=1, st_ino=2, st_uid=3, st_mode=stat.S_IFREG | 0o600)
+        changed = SimpleNamespace(**{**vars(identity), "st_ino": 4})
+        path.lstat.return_value = identity
+        for observed, file_error, expected in (
+            (OSError("fixture stat unavailable"), None, OSError),
+            (identity, OSError("fixture wrapping unavailable"), OSError),
+            (changed, None, Refuse),
+            (identity, None, None),
+        ):
+            with (self.subTest(expected=expected), patch.object(bounded, "Path", return_value=path),
+                  patch.object(bounded, "os") as fake):
+                fake.open.return_value = 17
+                fake.fstat.side_effect = observed if isinstance(observed, OSError) else None
+                fake.fstat.return_value = observed
+                fake.fdopen.side_effect = file_error
+                if expected is None:
+                    self.assertIs(bounded.open_source_lease("/fixture/source", 3), fake.fdopen.return_value)
+                    fake.fdopen.assert_called_once_with(17, "r+")
+                    fake.close.assert_not_called()
+                else:
+                    with self.assertRaises(expected):
+                        bounded.open_source_lease("/fixture/source", 3)
+                    fake.close.assert_called_once_with(17)
+
     def test_directory_inventory_checks_at_most_two_names(self):
         from types import SimpleNamespace
 
@@ -544,7 +575,8 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 observed = bounded.operation.os.fstat(fd)
                 if (info.st_dev, info.st_ino, info.st_size) == (observed.st_dev, observed.st_ino, limit + 1):
                     source.read = Mock(side_effect=AssertionError('oversized output reached a read'))
-                    opened.append(source.read)
+                    source.readinto = Mock(side_effect=AssertionError('oversized output reached a readinto'))
+                    opened.extend((source.read, source.readinto))
             return source
 
         def watched_read(fd, *args, **kwargs):

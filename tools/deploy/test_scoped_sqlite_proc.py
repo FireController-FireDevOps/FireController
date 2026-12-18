@@ -3,9 +3,9 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
 import unittest
 
+from artifact_test_fixtures import temporary_directory
 from scoped_sqlite_proc import _birth, observe_stopped_descriptor
 
 
@@ -30,7 +30,7 @@ class ScopedSqliteProcTest(unittest.TestCase):
 
 
     def test_pins_actual_disposable_child_and_deleted_regular_descriptor(self):
-        with tempfile.TemporaryDirectory() as scratch:
+        with temporary_directory() as scratch:
             path = Path(scratch) / "file"
             path.write_bytes(b"fixture")
             expected = path.stat()

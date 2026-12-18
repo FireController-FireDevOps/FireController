@@ -83,7 +83,13 @@ class ObservedScopedReportTests(unittest.TestCase):
         for code, observed, final_owner, observer_error, expected in rows:
             with self.subTest(code=code, expected=expected, observed=observed):
                 process = SimpleNamespace(wait=Mock(return_value=code))
-                fake_launch = Mock(return_value=process)
+                record = Mock()
+
+                def launch(*_args, **_kwargs):
+                    record.assert_called_once_with(self.work / "supervisor-start.json", self.start)
+                    return process
+
+                fake_launch = Mock(side_effect=launch)
                 fake_subprocess = SimpleNamespace(Popen=fake_launch, DEVNULL=None,
                                                    SubprocessError=RuntimeError,
                                                    TimeoutExpired=TimeoutError)
@@ -91,13 +97,12 @@ class ObservedScopedReportTests(unittest.TestCase):
                 fake_temp = SimpleNamespace(TemporaryFile=lambda **_: nullcontext(fake_receipt))
                 watch = (Mock(side_effect=ValueError("fixture observation unavailable"))
                          if observer_error else Mock(return_value=observed))
-                record = Mock()
                 seal = Mock(return_value=success)
                 callback = Mock(return_value=final_owner)
                 with ExitStack() as stack:
                     for name, value in {
                         "Path": FixturePath, "subprocess": fake_subprocess, "tempfile": fake_temp,
-                        "ident": Mock(return_value=[3, 4]),
+                        "ident": Mock(side_effect=lambda path: [3, 4] if path == self.lease else [7, 8]),
                         "observed_command": Mock(return_value=self.command),
                         "properties": Mock(return_value={"LoadState": "not-found"}),
                         "observe_optional_manager": lambda: nullcontext((self.owner, callback)),
