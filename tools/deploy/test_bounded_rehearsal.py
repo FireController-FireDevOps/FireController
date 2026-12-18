@@ -287,6 +287,10 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     supervisor.revalidate_qualified_failure(work, self.lease, held[-1][1], witness, 42)
 
             proof = bounded_failure_provenance(self.root, data, fd, bounded.report_custody(self.root, held), held[-1][1])
+            if not supervised:
+                def current():
+                    self.assertEqual(bounded_failure_provenance(
+                        self.root, data, fd, bounded.report_custody(self.root, held), held[-1][1]), proof)
             unlink = Path.unlink
             def interrupted(target, *args, **kwargs):
                 if target == launcher:
@@ -388,8 +392,11 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             with self.subTest(path=path):
                 root = self.root / name
                 root.mkdir(mode=0o700)
-                with patch.object(bounded.failed_equivalent, 'identity',
-                                  side_effect=lambda candidate: [-1, -1] if candidate == path else identity(candidate)):
+                # Admission and report custody pin the leases before launch; only
+                # the disposal check, once terminal.json exists, sees the swap.
+                def swapped(candidate, path=path, terminal=root / 'first/terminal.json'):
+                    return [-1, -1] if candidate == path and terminal.exists() else identity(candidate)
+                with patch.object(bounded.failed_equivalent, 'identity', side_effect=swapped):
                     with self.assertRaisesRegex(Refuse, 'custody lease replaced'):
                         self.bounded(root=root, operation='first')
                 self.assertTrue((root / 'first/data/firecontroller.sqlite').exists())

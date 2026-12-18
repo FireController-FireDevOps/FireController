@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 import stat
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import bounded_rehearsal as bounded
 import rehearsal_storage_contract as storage
@@ -82,7 +82,9 @@ class PublishedRecoveryContracts(unittest.TestCase):
                        byte_equivalent_recovery=False)
         self.nodes.update({work: inode(2, directory=True), data: inode(3, directory=True),
                            pending: inode(4), canonical: inode(5), terminal: inode(6),
-                           work / bounded.SUCCESS_INTENT: inode(7)})
+                           work / bounded.SUCCESS_INTENT: inode(7),
+                           # The recovered output, whose identity checked_digest reports.
+                           data / "firecontroller.sqlite": inode(9)})
         self.children[data] = [data / "firecontroller.sqlite"]
         for outcome in ("matching", "different-terminal", "unverified-disposition"):
             with self.subTest(outcome=outcome), ExitStack() as stack:
@@ -274,7 +276,10 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     if outcome == "matching":
                         storage.publish_scoped_launch_failure(self.work, launcher, evidence, **args)
                         self.retire.assert_called_once_with(pending)
-                        operation.sync_directory.assert_called_once_with(self.work)
+                        # Once at the handoff boundary before scaffold removal,
+                        # once after the intent is retired.
+                        self.assertEqual(operation.sync_directory.call_args_list,
+                                         [call(self.work), call(self.work)])
                     else:
                         with self.assertRaises(storage.Refuse):
                             storage.publish_scoped_launch_failure(self.work, launcher, evidence, **args)
