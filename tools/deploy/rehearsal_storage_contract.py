@@ -214,6 +214,15 @@ def read_installer_policy(path):
         raise Refuse("cannot load installer storage policy") from exc
 
 
+SCOPED_FAILURE_RECORD_MAX_BYTES = 64 * 1024
+
+
+def _require_scoped_failure_record_size(record):
+    # Match publish_new_json's canonical settings; it writes no newline.
+    if len(json.dumps(record, sort_keys=True).encode("utf-8")) > SCOPED_FAILURE_RECORD_MAX_BYTES:
+        raise Refuse("scoped failure record exceeds the recovery limit")
+
+
 def _failed_scaffold_identity(path, *, directory):
     operation = __import__("rehearsal_operation")
     info = path.lstat()
@@ -352,23 +361,27 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
     extension = {} if recovery is None else {"recovery": recovery}
     pending = work / "scoped-failure-intent.json"
     def publish(path, record):
+        _require_scoped_failure_record_size(record)
         try:
             operation.new_json(path, record)
         except OSError as exc:
             raise Refuse("scoped failure record publication remains unresolved") from exc
 
-    if not pending.exists() and not pending.is_symlink():
-        check()
-        publish(pending, {
-            "state": "scoped_failure_cleanup_pending",
-            "launcher_sha256": launcher_sha256,
-            "evidence": evidence,
-            "scaffold": _failed_scaffold_inventory(work, launcher_sha256),
-            **extension,
-        })
     try:
+        # Neither a new nor a resumed intent may remove scaffold if its terminal
+        # evidence cannot subsequently be published and verified by this reader.
+        _require_scoped_failure_record_size(evidence)
+        if not pending.exists() and not pending.is_symlink():
+            check()
+            publish(pending, {
+                "state": "scoped_failure_cleanup_pending",
+                "launcher_sha256": launcher_sha256,
+                "evidence": evidence,
+                "scaffold": _failed_scaffold_inventory(work, launcher_sha256),
+                **extension,
+            })
         _, pending_info, raw = operation.verified_file(
-            pending, 64 * 1024, retain_bytes=True, durable=True)
+            pending, SCOPED_FAILURE_RECORD_MAX_BYTES, retain_bytes=True, durable=True)
         intent = json.loads(raw)
         if (pending_info.st_nlink != 1 or not isinstance(intent, dict)
                 or set(intent) != {"state", "launcher_sha256", "evidence", "scaffold"} | set(extension)
@@ -381,7 +394,7 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
         completed = completion_path.exists() or completion_path.is_symlink()
         if completed:
             _, completed_info, complete_raw = operation.verified_file(
-                completion_path, 64 * 1024, retain_bytes=True, durable=True)
+                completion_path, SCOPED_FAILURE_RECORD_MAX_BYTES, retain_bytes=True, durable=True)
             if (recovery is None or completed_info.st_nlink != 1
                     or json.loads(complete_raw) != evidence
                     or any((work / name).exists() or (work / name).is_symlink()
@@ -398,8 +411,11 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
     if not completed:
         check()
         publish(completion_path, evidence)
-    if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
-        raise Refuse("scoped failure intent changed")
-    check()
-    pending.unlink()
-    operation.sync_directory(work)
+    try:
+        if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
+            raise Refuse("scoped failure intent changed")
+        check()
+        pending.unlink()
+        operation.sync_directory(work)
+    except OSError as exc:
+        raise Refuse("scoped failure intent retirement remains unresolved") from exc
