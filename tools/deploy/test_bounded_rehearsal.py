@@ -572,6 +572,26 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         self.assertNotIn('bounded_rehearsal', skip)
         compile(skip, 'rehearse.py', 'exec')
 
+    def test_renderer_refuses_static_protected_path_overlap(self):
+        import prepare_rehearsal
+
+        policy = dict(root=str(self.root), budget_lease=str(self.budget),
+                      source_lease=str(self.source_lock), source_lease_uid=os.geteuid(),
+                      source_owner_uid=os.geteuid(), lease=str(self.lease))
+        config = dict({k: str(self.args[k]) for k in prepare_rehearsal.INPUTS}, mode='bounded')
+        supply_scoped_policy(self.base, policy, config['runner_sha256'])
+        for field in ('source', 'runner', 'lease', 'launcher', 'protected_root'):
+            for path in (self.root, self.root / 'nested'):
+                with self.subTest(field=field, path=path):
+                    changed_policy = dict(policy, storage_policy=dict(policy['storage_policy']))
+                    changed_config = dict(config)
+                    target = (changed_config if field in ('source', 'runner') else changed_policy
+                              if field == 'lease' else changed_policy['storage_policy'])
+                    target[field] = str(path)
+                    with self.assertRaises(Refuse):
+                        prepare_rehearsal.render(changed_config, changed_policy, self.base)
+        compile(prepare_rehearsal.render(config, policy, self.base), 'rehearse.py', 'exec')
+
     def test_successor_mandatory_rehearsal_and_hashes(self):
         package = self.base/'package'
         package.mkdir()

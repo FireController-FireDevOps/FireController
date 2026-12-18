@@ -252,9 +252,7 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				var waitsAtCancel int64
 				if outcome == "cancelled" {
-					waitsAtCancel = f.store.DB().Stats().WaitCount
 					cancel()
 				}
 				// Completion includes an independent, bounded journal write.
@@ -270,9 +268,8 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				case <-time.After(completionBudget):
 					t.Fatal("supervisor did not record the local-read outcome within the test budget")
 				}
-				if outcome == "cancelled" && f.store.DB().Stats().WaitCount != waitsAtCancel {
-					t.Fatal("caller cancellation allowed another local read")
-				}
+				// The retry primitive counts actual callback entries on cancellation
+				// in TestRunSelectionContentionBackoffCancellationAndFatalBoundary.
 				conn.Close()
 				var state, reason string
 				if err := f.store.DB().QueryRow(`SELECT state,reason FROM review_operations WHERE id=?`, receipt.ID).Scan(&state, &reason); err != nil {
