@@ -602,6 +602,16 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         if (enrolled_identities is not None
                 and artifact_identity(verified_stat) != enrolled_identities[e["path"]]):
             raise Refuse("enrolled artifact identity changed during verification")
+        if not apply:
+            # This is a point-in-time pathname observation, not removal authority.
+            try:
+                observed = path.lstat()
+            except FileNotFoundError:
+                observed = None
+            if (observed is None or not stat.S_ISREG(observed.st_mode)
+                    or file_version(observed) != file_version(verified_stat)):
+                item["reason"] = "changed_during_verification"
+                continue
         item["state"] = "eligible"
         removals.append((path, verified_stat, item))
     # Complete validation before deleting any selected file.

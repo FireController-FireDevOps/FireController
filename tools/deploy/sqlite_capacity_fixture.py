@@ -1,7 +1,9 @@
 """Disposable CI witness only; never use on a production or shared volume.
 
-Invoke inside the qualified launcher with an empty dedicated fixture directory.
-CI records syscall errno separately; SQLITE_FULL alone is not counted as proof.
+Run only through the host-side disposable volume qualification in
+qualify_fixture_storage.sh, outside the packaged launcher. The launcher-internal
+/data path is not an admitted candidate. The host-side job records a separate
+syscall trace; SQLITE_FULL alone is not counted as proof.
 """
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext

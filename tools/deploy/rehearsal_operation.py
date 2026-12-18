@@ -75,7 +75,13 @@ def copy_verified_input(path, expected, output, limit):
 def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=False):
     """Hash, optionally capture/sync, and rebind one bounded opened file."""
     path = Path(path)
-    if not path.is_absolute() or path.resolve() != path:
+    if not path.is_absolute():
+        raise Refuse("input must be canonical")
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise Refuse("unable to resolve rehearsal file canonically") from exc
+    if resolved != path:
         raise Refuse("input must be canonical")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -282,9 +288,10 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
     return process.returncode
 
 
-def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery):
+def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery, *, require_current=None):
     try:
-        storage.publish_scoped_launch_failure(work, launcher_sha, evidence, recovery=recovery)
+        storage.publish_scoped_launch_failure(
+            work, launcher_sha, evidence, recovery=recovery, require_current=require_current)
     except Refuse as exc:
         # Preserve refusal as the outcome (especially nonempty output), while
         # retaining independently established, invocation-local reaping facts.
@@ -515,11 +522,20 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     output_sha256=output_sha)
                 if scope:
                     recovery = None
+                    check = None
                     if _bounded_report_custody is not None:
                         recovery = scoped_storage.bounded_failure_provenance(
                             root, data, storage[0], _bounded_report_custody, lock)
+
+                        def check():
+                            require_current_lease(lease, lock_stat, "foreground")
+                            if scoped_storage.bounded_failure_provenance(
+                                    root, data, storage[0], _bounded_report_custody, lock) != recovery:
+                                raise Refuse("foreground failure custody changed")
+
                     publish_reaped_scoped_failure(
-                        scoped_storage, work, storage_policy["launcher_sha256"], evidence, recovery)
+                        scoped_storage, work, storage_policy["launcher_sha256"], evidence,
+                        recovery, require_current=check)
                 else:
                     new_json(work / "failure.json", evidence)
                 raise KnownForegroundFailure(evidence)

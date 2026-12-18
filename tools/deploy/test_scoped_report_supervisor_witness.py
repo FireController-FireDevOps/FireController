@@ -44,6 +44,54 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(Refuse):
                 self.checked(**change)
 
+    def test_final_read_of_same_pinned_descriptor_after_waiting_client_exits(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import supervised_failure as supervisor
+
+        for final, expect in ((0, True), (1, False), (OSError("unavailable"), False)):
+            with (self.subTest(final=final),
+                  patch.object(supervisor, "select", SimpleNamespace(
+                      poll=Mock(), POLLPRI=1, POLLERR=2, POLLHUP=4)),
+                  patch.object(supervisor.time, "monotonic", return_value=0),
+                  patch.object(supervisor, "pinned_populated", side_effect=(1, final)) as sample,
+                  patch.object(supervisor.os, "fstat", return_value=SimpleNamespace(
+                      st_dev=32, st_ino=109)) as stat):
+                result = supervisor.wait_scoped_cgroup_empty(
+                    Mock(poll=Mock(return_value=0)), 10, 11, self.identity, self.invocation, 1)
+                self.assertEqual([call.args for call in sample.call_args_list], [(11,), (11,)])
+                if expect:
+                    self.assertEqual(result, (self.invocation, self.identity, [32, 109], 0))
+                    stat.assert_called_once_with(10)
+                else:
+                    self.assertIsNone(result)
+                    stat.assert_not_called()
+
+    def test_exited_waiting_client_does_not_extend_observation_deadline(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import supervised_failure as supervisor
+
+        with (patch.object(supervisor, "select", SimpleNamespace(
+                  poll=Mock(), POLLPRI=1, POLLERR=2, POLLHUP=4)),
+              patch.object(supervisor.time, "monotonic", side_effect=(0, 1)),
+              patch.object(supervisor, "pinned_populated", return_value=1) as sample):
+            result = supervisor.wait_scoped_cgroup_empty(
+                Mock(poll=Mock(return_value=0)), 10, 11, self.identity, self.invocation, 1)
+            self.assertIsNone(result)
+            sample.assert_called_once_with(11)
+
+    def test_invalid_invocation_refuses_before_querying_unit(self):
+        from unittest.mock import Mock, patch
+        import supervised_failure as supervisor
+
+        for bad in ({}, {"invocation": None}, {"invocation": "0" * 32},
+                    {"invocation": "not-an-invocation"}):
+            with self.subTest(bad=bad), patch.object(supervisor, "properties") as properties:
+                with self.assertRaisesRegex(Refuse, "invalid supervisor invocation"):
+                    supervisor.qualify_failure(self.work, None, Mock(), {"unit": self.unit, **bad}, 45)
+                properties.assert_not_called()
+
     def test_fast_normal_exit_completes_without_recoverable_witness(self):
         from contextlib import nullcontext
         from tempfile import TemporaryDirectory

@@ -21,7 +21,7 @@ class PreparerCleanupTests(unittest.TestCase):
         config = dict(mode='bounded', source='/synthetic/source', runner='/synthetic/runner',
                       source_sha256='a'*64, runner_sha256='b'*64,
                       revision='c'*40, operation='rehearsal')
-        hashes = supply_scoped_policy(root, policy, config['runner_sha256'], failure=True)
+        hashes = supply_scoped_policy(root, policy, config['runner_sha256'])
         return config,policy,hashes
     def execute_generated(self, text):
         execute = Mock(return_value={"state": "fixture"})

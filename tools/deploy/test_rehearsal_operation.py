@@ -19,11 +19,28 @@ import rehearsal_operation as operation
 from artifact_retention import Refuse
 
 
+_FIXTURE_PREFIX = "fc-rehearsal-"
+_FIXTURE_INTERPRETER = "fixture-python"
+# Leave the whole interpreter line, including its newline, inside the Linux
+# kernel's 256-byte shebang buffer.
+_FIXTURE_SHEBANG_MAX_BYTES = 255
+
+
+def fixture_interpreter_line(interpreter):
+    line = "#!" + str(interpreter) + "\n"
+    if len(os.fsencode(line)) > _FIXTURE_SHEBANG_MAX_BYTES:
+        raise ValueError("Test TMPDIR is too long for the rehearsal fixture interpreter")
+    return line
+
+
 class RehearsalFixture:
     def setUp(self):
         parent = Path(os.environ.get("TMPDIR") or "/tmp").resolve(strict=True)
         operation.validate_supervised_paths(parent, parent)
-        self.base = Path(tempfile.mkdtemp(prefix="fc-rehearsal-", dir=parent))
+        # tempfile appends an eight-character suffix to this prefix. Refuse
+        # an unsupported parent before allocating or copying fixture data.
+        fixture_interpreter_line(parent / (_FIXTURE_PREFIX + "x" * 8) / _FIXTURE_INTERPRETER)
+        self.base = Path(tempfile.mkdtemp(prefix=_FIXTURE_PREFIX, dir=parent))
         self._fixture_custody_ended = True
         self.addCleanup(self.remove_fixture_workspace)
         self.root = self.base / "operations"
@@ -66,16 +83,26 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def set_runner(self, code):
-        interpreter = self.base / "fixture-python"
+        interpreter = self.base / _FIXTURE_INTERPRETER
+        line = fixture_interpreter_line(interpreter)
         if not interpreter.is_symlink():
             interpreter.symlink_to(Path(sys.executable).resolve())
-        self.runner.write_text("#!" + str(interpreter) + "\n" + code)
+        self.runner.write_text(line + code)
         self.runner.chmod(0o700)
         if hasattr(self, 'args'):
             self.args['runner_sha256'] = self.hash(self.runner)
 
     def run_operation(self, **changes):
         return operation.execute(**dict(self.args, **changes))
+
+
+class RehearsalFixturePathTests(unittest.TestCase):
+    def test_interpreter_line_is_bounded_in_bytes(self):
+        short = Path("/tmp") / ("x" * 100) / _FIXTURE_INTERPRETER
+        self.assertEqual(fixture_interpreter_line(short), "#!" + str(short) + "\n")
+        long = Path("/tmp") / ("x" * 150) / ("x" * 100) / _FIXTURE_INTERPRETER
+        with self.assertRaisesRegex(ValueError, "TMPDIR is too long"):
+            fixture_interpreter_line(long)
 
 
 class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
