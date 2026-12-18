@@ -15,6 +15,58 @@ from artifact_retention import Refuse
 class ScopedFailurePublicationTest(unittest.TestCase):
     evidence = {"state": "failed_foreground_reaped", "exit_code": 42}
 
+    def test_bounded_publication_requires_current_custody_before_inventory(self):
+        from types import SimpleNamespace
+
+        recovery = {"version": 1}
+        with (patch.object(storage, "Path") as path,
+              patch.object(storage, "_failed_scaffold_inventory") as inventory,
+              patch.object(op, "new_json") as publish):
+            path.return_value.__truediv__.return_value = SimpleNamespace(
+                exists=lambda: False, is_symlink=lambda: False)
+            with self.assertRaisesRegex(Refuse, "unqualified bounded failure provenance"):
+                storage.publish_scoped_launch_failure(
+                    "/unit-operation", "a" * 64, self.evidence, recovery=recovery)
+            with self.assertRaisesRegex(Refuse, "inert owner custody changed"):
+                op.publish_reaped_scoped_failure(
+                    storage, "/unit-operation", "a" * 64, self.evidence, recovery,
+                    require_current=Mock(side_effect=Refuse("inert owner custody changed")))
+            inventory.assert_not_called()
+            publish.assert_not_called()
+
+    def test_scoped_inventory_stops_after_first_disqualifying_entry(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        for expected, names, matches, reads in (
+            (None, (), True, 0),
+            (None, ("first", "unused"), False, 1),
+            ("expected", ("unexpected", "unused"), False, 1),
+            ("expected", ("expected", "extra", "unused"), False, 2),
+            ("expected", ("expected",), True, 1),
+        ):
+            with self.subTest(expected=expected, names=names):
+                visited = []
+
+                def entries():
+                    for name in names:
+                        visited.append(name)
+                        yield SimpleNamespace(name=name)
+
+                with patch.object(storage.os, "scandir", return_value=nullcontext(entries())):
+                    self.assertEqual(storage._exact_scoped_inventory("/inert", expected), matches)
+                self.assertEqual(visited, list(names[:reads]))
+
+    def test_unavailable_canonical_path_is_typed_before_open(self):
+        candidate = Path.cwd() / "inert-input"
+        error = RuntimeError("inert resolution failure")
+        with (patch.object(Path, "resolve", side_effect=error),
+              patch.object(op.os, "open") as opener):
+            with self.assertRaisesRegex(Refuse, "unable to resolve rehearsal file canonically") as caught:
+                op.verified_file(candidate, 8)
+        self.assertIs(caught.exception.__cause__, error)
+        opener.assert_not_called()
+
     def assert_reaped_cause(self, error):
         with self.assertRaises(Refuse) as result:
             op.publish_reaped_scoped_failure(storage, Path("/unit-operation"), "a" * 64, self.evidence, None)

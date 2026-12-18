@@ -76,6 +76,8 @@ def render(config, policy, package, *, checked_manifest=None):
 
     for name in ('root', 'budget_lease', 'source_lease', 'lease', 'source', 'runner'):
         canonical_path(args[name], name)
+    if Path(args['source']) == Path(args['runner']):
+        raise Refuse('bounded rehearsal source and runner must use distinct paths')
     for name, pattern in (('source_sha256', r'[0-9a-f]{64}'),
                           ('runner_sha256', r'[0-9a-f]{64}'),
                           ('revision', r'[0-9a-f]{40}'),

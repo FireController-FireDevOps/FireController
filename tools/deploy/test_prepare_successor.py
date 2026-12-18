@@ -55,6 +55,20 @@ class SuccessorPathTests(unittest.TestCase):
             with self.assertRaisesRegex(prepare_rehearsal.Refuse, 'bound exceeded'):
                 prepare_rehearsal.verify_failed_helpers(package, set())
 
+    def test_literal_shell_checker_rejects_unsupported_control_syntax(self):
+        for command in (
+            "if true; then echo fixture; fi",
+            "while false; do echo fixture; done",
+            "case fixture in fixture) echo fixture;; esac",
+        ):
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(ValueError, "unsupported successor shell control syntax"):
+                    prepare_successor.shell_operands(command)
+                with self.assertRaisesRegex(ValueError, "unsupported successor shell control syntax"):
+                    prepare_successor.references_root(f"run({command!r}, shell=True)", "/inert/input")
+        self.assertIn("if", prepare_successor.shell_operands("printf '%s' if"))
+        self.assertIn("if", prepare_successor.shell_operands("sh -c 'echo if'"))
+
     def test_rejects_computed_shell_operands(self):
         self.assertFalse(prepare_successor.references_root("run('echo fixture', shell=True)", '/neutral'))
         cases = ("run('echo ' + 'fixture', shell=True)", "run(['sh', '-c', 'echo ' + 'fixture'])")

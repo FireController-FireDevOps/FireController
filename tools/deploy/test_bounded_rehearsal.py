@@ -17,6 +17,50 @@ import bounded_rehearsal as bounded
 from artifact_retention import Refuse
 
 
+class BoundedProofChecks(unittest.TestCase):
+    def test_settlement_requires_the_exact_stored_intent(self):
+        from pathlib import PurePosixPath
+
+        work = PurePosixPath('/fixture/work')
+        intent = {'operation': 'work'}
+        with patch.object(bounded.failed_equivalent, 'read_record', return_value=intent) as read:
+            bounded.require_stored_success_intent(work, intent)
+        read.assert_called_once_with(work / bounded.SUCCESS_INTENT)
+        with (patch.object(bounded.failed_equivalent, 'read_record', return_value={}),
+              self.assertRaisesRegex(Refuse, 'intent changed')):
+            bounded.require_stored_success_intent(work, intent)
+        with (patch.object(bounded.failed_equivalent, 'read_record', side_effect=FileNotFoundError),
+              self.assertRaisesRegex(Refuse, 'intent is unavailable')):
+            bounded.require_stored_success_intent(work, intent)
+
+    def test_canonical_report_requires_original_inode_and_both_hashes(self):
+        import stat
+        from types import SimpleNamespace
+
+        pins = {'report_identity': [1, 2], 'report_hashes': ['bytes', 'logical']}
+        exact = SimpleNamespace(st_mode=stat.S_IFREG, st_dev=1, st_ino=2, st_nlink=1)
+        wrong = SimpleNamespace(st_mode=stat.S_IFREG, st_dev=1, st_ino=3, st_nlink=1)
+        work, canonical = Mock(), Mock()
+        work.__truediv__ = Mock(return_value=canonical)
+        for infos, hashes, message in (
+            ([exact, exact], ('bytes', 'logical'), None),
+            ([wrong], ('bytes', 'logical'), 'identity changed'),
+            ([exact], ('other', 'logical'), 'proof changed'),
+            ([exact], ('bytes', 'other'), 'proof changed'),
+            ([exact, wrong], ('bytes', 'logical'), 'identity changed'),
+        ):
+            with (self.subTest(infos=infos, hashes=hashes),
+                  patch.object(bounded.operation, 'file_identity', side_effect=lambda info: info.st_ino),
+                  patch.object(bounded.operation, 'checked_report', return_value=hashes) as checked):
+                canonical.lstat.side_effect = infos
+                if message is None:
+                    bounded.require_canonical_report(work, 'revision', pins)
+                    checked.assert_called_once_with(canonical, 'revision')
+                else:
+                    with self.assertRaisesRegex(Refuse, message):
+                        bounded.require_canonical_report(work, 'revision', pins)
+
+
 class BoundedFixture(RehearsalFixture):
     def setUp(self):
         super().setUp()

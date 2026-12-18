@@ -78,6 +78,35 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue((self.root / "old").exists())
         self.assertTrue((self.root / "safe").exists())
 
+    def test_dry_run_rechecks_source_path_after_recovery_digest(self):
+        from unittest.mock import patch
+
+        source = self.root / "old"
+        native_lstat, native_digest = Path.lstat, r.digest
+        for replacement in ("different_inode", "missing"):
+            with self.subTest(replacement=replacement):
+                recovery_hashed = False
+
+                def digest(path, *args, **kwargs):
+                    nonlocal recovery_hashed
+                    result = native_digest(path, *args, **kwargs)
+                    recovery_hashed |= path == self.root / "safe"
+                    return result
+
+                def lstat(path):
+                    if path == source and recovery_hashed:
+                        if replacement == "missing":
+                            raise FileNotFoundError(path)
+                        return native_lstat(self.root / "safe")
+                    return native_lstat(path)
+
+                with patch.object(r, "digest", digest), patch.object(Path, "lstat", lstat):
+                    row = self.run_gc()["files"][0]
+                self.assertTrue(recovery_hashed)
+                self.assertEqual(row["state"], "retained")
+                self.assertEqual(row["reason"], "changed_during_verification")
+                self.assertTrue(source.exists())
+
     def test_apply_removes_only_verified_duplicate_and_replays(self):
         self.assertEqual(self.run_gc(apply=True)["files"][0]["state"], "removed")
         self.assertEqual((self.root / "safe").read_bytes(), b"reproducible")
@@ -740,10 +769,14 @@ sys.stdin.buffer.read(1)
             return iter([proc]) if path == Path("/proc") else iter([])
         def fixture_stat(path):
             self.assertTrue(path.is_relative_to(proc), path)
-            return SimpleNamespace(st_mode=0o100400, st_dev=1, st_ino=2)
+            mode = 0o040700 if path == proc / "cwd" else 0o100400
+            return SimpleNamespace(st_mode=mode, st_dev=1, st_ino=2)
+
+        def fixture_readlink(path):
+            return "/working" if path == proc / "cwd" else target
 
         with patch.object(Path, "iterdir", directories), patch.object(Path, "stat", fixture_stat), patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
-             patch.object(r.os, "readlink", return_value=target):
+             patch.object(r.os, "readlink", side_effect=fixture_readlink):
             references = r.active_paths()
         self.assertEqual(references.count(target), 1)
         self.assertEqual(references.count(target.removesuffix(" (deleted)")), 1)

@@ -20,6 +20,11 @@ _SHELL_NAMES = {'sh', 'bash', 'dash', 'ksh', 'zsh'}
 # operand. Require direct literal commands rather than guessing that grammar.
 _UNSUPPORTED_COMMAND_PREFIXES = {'env', 'command', 'builtin', 'time', 'timeout',
                                  'nohup', 'nice', 'setsid', 'stdbuf', 'sudo'}
+# The literal scanner does not model compound-command grammar.
+_UNSUPPORTED_SHELL_CONTROL_WORDS = {
+    'if', 'then', 'elif', 'else', 'fi', 'case', 'in', 'esac',
+    'for', 'select', 'while', 'until', 'do', 'done', 'function', 'coproc', '!',
+}
 _SHELL_SWITCH = re.compile(r'-[a-zA-Z]*c[a-zA-Z]*')
 _SHELL_NAMED_OPTION = re.compile(r'[a-zA-Z][a-zA-Z0-9_-]*')
 _MAX_SHELL_NESTING = 4
@@ -47,6 +52,8 @@ def shell_operands(value, depth=0):
             command_position = True
         elif command_position and token.split('=', 1)[0].isidentifier() and '=' in token:
             pass  # A literal environment assignment precedes the command.
+        elif command_position and token in _UNSUPPORTED_SHELL_CONTROL_WORDS:
+            raise ValueError('unsupported successor shell control syntax')
         elif command_position and posixpath.basename(token) in _UNSUPPORTED_COMMAND_PREFIXES:
             raise ValueError('unsupported successor command prefix')
         elif command_position and token == 'exec':

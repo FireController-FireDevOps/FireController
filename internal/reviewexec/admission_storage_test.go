@@ -169,7 +169,11 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				f.store.DB().SetMaxOpenConns(1)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				entered := make(chan *sql.Conn, 1)
+				type readStart struct {
+					conn      *sql.Conn
+					waitCount int64
+				}
+				entered := make(chan readStart, 1)
 				var providerPreparation atomic.Int32
 				driver := &controlledDriver{prepare: func(ctx context.Context, operation Operation, _ Configuration, attempt Attempt) (Preparation, error) {
 					conn, err := f.store.DB().Conn(ctx)
@@ -182,7 +186,10 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 						ctx, deadlineCancel = context.WithTimeout(ctx, 100*time.Millisecond)
 						defer deadlineCancel()
 					}
-					entered <- conn
+					// This per-case read pool has no other consumer until the
+					// supervisor settles. Observe only waits after Prepare owns
+					// its connection and immediately before the read starts.
+					entered <- readStart{conn, f.store.DB().Stats().WaitCount}
 					current, err := f.e.ExecutionContext(ctx, operation.ProjectID, operation.ID)
 					if err != nil {
 						return Preparation{}, err
@@ -217,27 +224,29 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 						t.Error("execution-context retry leaked its supervisor")
 					}
 				})
-				var conn *sql.Conn
+				var start readStart
 				select {
-				case conn = <-entered:
+				case start = <-entered:
 				case err := <-done:
 					t.Fatal("preparation did not reach local read", err)
 				case <-time.After(3 * time.Second):
 					t.Fatal("preparation did not start")
 				}
+				conn := start.conn
 				defer conn.Close()
-				waitSupervisor(t, "execution read entered pool", func() bool { return f.store.DB().Stats().WaitCount >= 1 })
+				readWaits := func() int64 { return f.store.DB().Stats().WaitCount - start.waitCount }
+				waitSupervisor(t, "execution read entered pool", func() bool { return readWaits() >= 1 })
 				if outcome == "cancelled" {
 					// Observe the second pool acquisition without assuming when its
 					// goroutine or the durable writer will be scheduled under -race.
-					waitSupervisor(t, "execution read retried", func() bool { return f.store.DB().Stats().WaitCount >= 2 })
+					waitSupervisor(t, "execution read retried", func() bool { return readWaits() >= 2 })
 				} else if outcome == "recovered" || outcome == "revoked" {
 					select {
 					case err := <-done:
 						t.Fatal("transient local read became terminal instead of retrying", err)
 					case <-time.After(2200 * time.Millisecond):
 					}
-					if driver.prepares.Load() != 1 || providerPreparation.Load() != 0 || driver.calls.Load() != 0 || f.store.DB().Stats().WaitCount < 2 {
+					if driver.prepares.Load() != 1 || providerPreparation.Load() != 0 || driver.calls.Load() != 0 || readWaits() < 2 {
 						t.Fatal("retry repeated preparation, reached provider work or never retried the read")
 					}
 					if outcome == "revoked" {
