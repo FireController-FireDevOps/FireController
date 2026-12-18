@@ -1,5 +1,6 @@
 import { attemptArchiveIdentity } from './review-archive';
 import { ReviewArchiveMore, useReviewArchive } from './review-archive-view';
+import { retainedTimestampMillis } from './retained-timestamp';
 import { ReviewRoutedFindings } from './review-routed-findings';
 import { ReviewDeferredFindings } from './review-deferred-findings';
 import { ReviewObligations } from './review-obligations';
@@ -39,6 +40,10 @@ const pageSize = 20;
 function nonce(): string { return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join(''); }
 function terminal(error: unknown): boolean { return error instanceof ApiError && terminalBrowserSession(error); }
 function time(value: string): string { return new Date(value).toLocaleString(); }
+function retainedTime(value: string): string {
+  const millis = retainedTimestampMillis(value);
+  return Number.isFinite(millis) ? new Date(millis).toLocaleString() : 'Date unknown';
+}
 const discardActionWarning = 'An action is still pending or its result is unknown. Keep this connection open to retry its original key and content. Leave this connection and discard that local recovery context?';
 
 export function leavesActionProject(projectId: string, pathname: string): boolean {
@@ -1042,9 +1047,9 @@ export function FindingView({ finding }: { finding: ReviewFinding }) {
   return <li className="review-finding">
     <div className="review-finding-heading"><span className={`badge review-severity-${finding.severity}`}>{finding.severity}</span><span className="badge neutral">{finding.disposition}</span></div>
     <h3>{finding.title}</h3><p className="full-text">{finding.detail || 'No additional detail recorded.'}</p>
-    <div className="review-decision"><h4>Decision</h4><p className="full-text">{finding.decision_reason || 'No decision reason recorded.'}</p><p className="item-meta">{finding.actor || 'Actor unknown'} · {finding.decided_at ? time(finding.decided_at) : 'Decision time unknown'}</p></div>
-    {route && <div className="review-decision"><h4>Receiving PR</h4><p>{receiverLink ? <a href={receiverLink} target="_blank" rel="noopener noreferrer">PR #{receiver}</a> : receiver === undefined ? 'Unassigned receiver' : `PR #${receiver}`} · {route.disposition} · {route.state}</p><p className="full-text">{route.reason || 'Awaiting receiving decision.'}</p><p className="item-meta">{route.actor || 'No receiving actor recorded'}{route.decided_at ? ` · ${time(route.decided_at)}` : ''}</p>{route.state === 'active' && (route.disposition === 'unadjudicated' || route.disposition === 'accepted' && !route.fix_sha) && <p className="notice">Receiving obligation remains pending.</p>}</div>}
-    <div className="review-proof"><h4>{route ? 'Receiving fix proof' : 'Fix proof'}</h4>{commit ? <p>{githubLink(session.project, `commit/${commit}`) ? <a href={githubLink(session.project, `commit/${commit}`)} target="_blank" rel="noopener noreferrer"><code>{commit}</code> ↗</a> : <code>{commit}</code>}</p> : <p className="muted">{route?.disposition === 'rejected' ? 'Receiving finding rejected; no fix claimed.' : operational ? 'Operational fix recorded.' : 'No fix commit recorded.'}</p>}<p className="full-text">{proof || 'No proof note recorded.'}</p><p className="item-meta">{resolved ? `Resolved: ${time(resolved)}` : 'Resolution time unknown'}{operational && ` · ${operational.actor_id}`}</p></div>
+    <div className="review-decision"><h4>Decision</h4><p className="full-text">{finding.decision_reason || 'No decision reason recorded.'}</p><p className="item-meta">{finding.actor || 'Actor unknown'} · {finding.decided_at ? retainedTime(finding.decided_at) : 'Decision time unknown'}</p></div>
+    {route && <div className="review-decision"><h4>Receiving PR</h4><p>{receiverLink ? <a href={receiverLink} target="_blank" rel="noopener noreferrer">PR #{receiver}</a> : receiver === undefined ? 'Unassigned receiver' : `PR #${receiver}`} · {route.disposition} · {route.state}</p><p className="full-text">{route.reason || 'Awaiting receiving decision.'}</p><p className="item-meta">{route.actor || 'No receiving actor recorded'}{route.decided_at ? ` · ${retainedTime(route.decided_at)}` : ''}</p>{route.state === 'active' && (route.disposition === 'unadjudicated' || route.disposition === 'accepted' && !route.fix_sha) && <p className="notice">Receiving obligation remains pending.</p>}</div>}
+    <div className="review-proof"><h4>{route ? 'Receiving fix proof' : 'Fix proof'}</h4>{commit ? <p>{githubLink(session.project, `commit/${commit}`) ? <a href={githubLink(session.project, `commit/${commit}`)} target="_blank" rel="noopener noreferrer"><code>{commit}</code> ↗</a> : <code>{commit}</code>}</p> : <p className="muted">{route?.disposition === 'rejected' ? 'Receiving finding rejected; no fix claimed.' : operational ? 'Operational fix recorded.' : 'No fix commit recorded.'}</p>}<p className="full-text">{proof || 'No proof note recorded.'}</p><p className="item-meta">{resolved ? `Resolved: ${retainedTime(resolved)}` : 'Resolution time unknown'}{operational && ` · ${operational.actor_id}`}</p></div>
   </li>;
 }
 
