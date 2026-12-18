@@ -12,7 +12,8 @@ def render(original, fresh_root, expected_sha256, old_root):
     if (not re.fullmatch(root_pattern, fresh_root) or
             not re.fullmatch(root_pattern, old_root) or fresh_root == old_root):
         raise ValueError('fresh canonical operation root required')
-    text=original.decode()
+    # Hash the unmodified template first; decoding only affects static rendering.
+    text=original.decode('utf-8-sig')
     try:
         statements = ast.parse(text).body
     except SyntaxError as exc:
@@ -40,7 +41,7 @@ def render(original, fresh_root, expected_sha256, old_root):
     ]
     binding = re.compile(
         r"""^R[ \t]*=[ \t]*Path\([ \t]*(?P<quote>['"])(?P<root>"""
-        + root_pattern + r""")(?P=quote)[ \t]*\)[ \t]*$""", re.MULTILINE)
+        + root_pattern + r""")(?P=quote)[ \t]*\)[ \t]*\r?$""", re.MULTILINE)
     bindings = list(binding.finditer(prefix))
     root_targets = [
         node for stmt in statements for node in ast.walk(stmt)

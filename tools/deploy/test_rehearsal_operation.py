@@ -579,7 +579,9 @@ control = int(os.environ['FIXTURE_EXIT_FD'])
 try:
     # The test owner, not the wrapper, releases the runner. If that owner
     # disappears or the readiness wait fails, EOF still allows normal exit.
-    if select.select([control], [], [], 20)[0]:
+    ready = select.poll()
+    ready.register(control, select.POLLIN | select.POLLHUP)
+    if any(events & (select.POLLIN | select.POLLHUP) for _, events in ready.poll(20_000)):
         os.read(control, 1)
 finally:
     os.close(control)
