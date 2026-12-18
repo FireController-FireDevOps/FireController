@@ -1147,7 +1147,7 @@ class PluginPublication(unittest.TestCase):
         (self.repo / "LICENSE").write_text("Test license\n")
         (self.repo / "docs").mkdir()
         (self.repo / "docs/guide.md").write_text("[Source](../tools/release/package-clients.py)\n")
-        for name in ("firecontroller-use", "firecontroller-reviews", "firecontroller-onboard"):
+        for name in ("firecontroller-use", "firecontroller-reviews", "firecontroller-onboard", "firecontroller-review-health-check"):
             skill = self.repo / "skills" / name
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("[Guide](../../docs/guide.md)\n")

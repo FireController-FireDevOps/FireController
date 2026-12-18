@@ -12,6 +12,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Job summaries](job-summaries.md): optional audience-facing prose with independent revision/history and explicit publication selection.
 - [Everyday-use skill](../skills/firecontroller-use/SKILL.md): existing worker connections, context recovery and handoffs.
 - [Review skill](../skills/firecontroller-reviews/SKILL.md): existing review-tool mechanics, loaded separately from ordinary coordination.
+- [Review health check skill](../skills/firecontroller-review-health-check/SKILL.md): coordinator-only check of whether a PR's review rounds are still finding real issues and what root-cause fixes would stop repeats.
 
 - [Worker contact](worker-presence.md): authenticated agent calls and quiet waits, separate from job state and model progress.
 

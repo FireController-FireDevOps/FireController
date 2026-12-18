@@ -694,7 +694,7 @@ ACCOUNT_PLUGIN_STATE = Path.home() / ".local/state/firecontroller/account-plugin
 ACCOUNT_PLUGIN_PROMPT = """Use only the Plugin Creator tools, no shell. This updates the operator's own private plugin with the skills archive a FireController deploy built.
 1) get_plugin_metadata for plugin_id {plugin_id}; note current_release_id.
 2) update_plugin with plugin_id {plugin_id}, archive={archive}, expected_release_id=<that id>. Delete no paths.
-3) get_plugin_files and check that skills/firecontroller-use/SKILL.md, skills/firecontroller-reviews/SKILL.md, skills/firecontroller-onboard/SKILL.md and .app.json are present.
+3) get_plugin_files and check that skills/firecontroller-use/SKILL.md, skills/firecontroller-reviews/SKILL.md, skills/firecontroller-onboard/SKILL.md, skills/firecontroller-review-health-check/SKILL.md and .app.json are present.
 End with one line of JSON: {{"ok": true|false, "release_id": "...", "version": "...", "diagnostics": "..."}}"""
 
 

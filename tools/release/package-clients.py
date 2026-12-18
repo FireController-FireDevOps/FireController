@@ -354,7 +354,7 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
 
 
 PLUGIN = "firecontroller"
-PLUGIN_SKILLS = OPERATIONAL_SKILLS + ("firecontroller-onboard",)
+PLUGIN_SKILLS = OPERATIONAL_SKILLS + ("firecontroller-onboard", "firecontroller-review-health-check")
 
 
 def plugin_files(revision, *, root=None, published_source=None):
