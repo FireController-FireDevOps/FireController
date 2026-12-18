@@ -26,27 +26,27 @@ CONTENT_CHUNK = 64 * 1024
 
 def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=None):
     """Read content under one deadline; stream descriptor checks without retaining bytes."""
-    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             start_new_session=True, pass_fds=tuple(fds))
-    deadline = time.monotonic() + timeout
-    size = 0
-    out = bytearray()
-    err = bytearray()
-    digest = hashlib.sha256() if expected_digest is not None else None
-
-    def remaining():
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise subprocess.TimeoutExpired(args, timeout)
-        return left
-
     def stop_group():
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 
+    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True, pass_fds=tuple(fds))
     try:
+        deadline = time.monotonic() + timeout
+        size = 0
+        out = bytearray()
+        err = bytearray()
+        digest = hashlib.sha256() if expected_digest is not None else None
+
+        def remaining():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(args, timeout)
+            return left
+
         with selectors.DefaultSelector() as streams:
             streams.register(child.stdout, selectors.EVENT_READ, True)
             streams.register(child.stderr, selectors.EVENT_READ, False)
@@ -112,8 +112,6 @@ def run(namespace, mode, manifest_bytes):
          'canonical-proof.json','release/bin/fcd'} <= set(hashes):
         raise ValueError('execution manifest is incomplete')
     identity={'source':source,'inputs_sha256':hashlib.sha256(manifest_bytes).hexdigest()}
-    sys.path.insert(0,str(root/'release/tools/deploy'))
-    from artifact_retention import lease_environment, open_lease, validate_lease
     artifact_held=[None]
 
     def reviewed_inputs(fd):
@@ -231,10 +229,24 @@ def run(namespace, mode, manifest_bytes):
     def held_inputs(fd):
         acquire_artifact()
         return admission_inputs(fd)
+    prior_path = list(sys.path)
+    lease_keys = ('FC_PREP_ROLLOUT_FD', 'FC_ROLLOUT_FD')
+    prior_env = {key: os.environ.get(key) for key in lease_keys}
     try:
+        sys.path.insert(0, str(root/'release/tools/deploy'))
+        from artifact_retention import lease_environment, open_lease, validate_lease
         if mode=='--prepare-reviewed-image':
             return prepared_release.prepare(root,release_lease,identity,held_prepare_inputs,build)
         return prepared_release.admit(root,release_lease,identity,held_inputs,window,rollout,
                                       observe_preimage=observed_admission_preimage)
     finally:
-        if artifact_held[0] is not None:artifact_held[0].close()
+        try:
+            if artifact_held[0] is not None:
+                artifact_held[0].close()
+        finally:
+            sys.path[:] = prior_path
+            for key, value in prior_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value

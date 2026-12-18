@@ -30,7 +30,7 @@ class SupervisedContinuationTest(unittest.TestCase):
 
     def test_only_forward_intent_with_exact_original_lease_order_and_identity(self):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as files:
-            root = Path(directory)
+            root = Path(directory).resolve()
             work = root / "operation"
             work.mkdir()
             held = [

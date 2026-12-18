@@ -308,9 +308,23 @@ class RetentionTests(unittest.TestCase):
             self.run_gc(apply=True)
         self.assertTrue((self.root / "old").exists())
 
-    def test_symlink_and_traversal_refused(self):
-        (self.root / "link").symlink_to(self.root / "safe")
-        for value in ("../outside", "/tmp/outside", "link"):
+    def test_symlink_refused_independently_of_recovery_alias(self):
+        distinct_source = self.root / "distinct-source"
+        distinct_source.write_bytes(b"reproducible")
+        self.entry["path"] = distinct_source.name
+        self.assertEqual(self.run_gc()["files"][0]["state"], "eligible")
+
+        link = self.root / "link"
+        link.symlink_to(distinct_source)
+        self.entry["path"] = link.name
+        with self.assertRaises(r.Refuse):
+            self.run_gc(apply=True)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(distinct_source.read_bytes(), b"reproducible")
+        self.assertEqual((self.root / "safe").read_bytes(), b"reproducible")
+
+    def test_traversal_refused(self):
+        for value in ("../outside", "/tmp/outside"):
             self.entry["path"] = value
             with self.assertRaises(r.Refuse):
                 self.run_gc(apply=True)
@@ -652,6 +666,18 @@ class LeaseSafetyTests(unittest.TestCase):
 
 
 class MappedReferenceTests(unittest.TestCase):
+    def test_reference_index_retains_candidate_through_cwd_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve() / "artifact-parent"
+            parent.mkdir()
+            info = parent.lstat()
+            refs = r.ActivePaths(["/fixture-cwd-alias"], (), [(info.st_dev, info.st_ino)])
+            self.assertTrue(r.ReferenceIndex(refs).contains(parent / "candidate"))
+            other = r.ActivePaths([], (), [(info.st_dev, info.st_ino + 1)])
+            self.assertFalse(r.ReferenceIndex(other).contains(parent / "candidate"))
+            with self.assertRaisesRegex(r.Refuse, "ancestor identity"):
+                r.ReferenceIndex(refs).contains(parent / "missing" / "candidate")
+
     def test_closed_descriptor_mapping_remains_a_retention_reference(self):
         # libc mmap, unlike Python mmap, does not keep a duplicate file FD.
         with tempfile.TemporaryDirectory() as directory:
@@ -799,7 +825,8 @@ class ThreadReferenceTests(unittest.TestCase):
 
         def fixture_stat(path):
             self.assertTrue(path.is_relative_to(proc), path)
-            return SimpleNamespace(st_mode=0o100400, st_dev=1, st_ino=2)
+            mode = 0o040700 if path.name == "cwd" else 0o100400
+            return SimpleNamespace(st_mode=mode, st_dev=1, st_ino=2)
 
         with patch.object(Path, "iterdir", directories), patch.object(Path, "stat", fixture_stat), \
                 patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
@@ -839,7 +866,17 @@ class ThreadReferenceTests(unittest.TestCase):
                     return "/unrelated"
                 raise FileNotFoundError(path)
 
-            with patch.object(Path, "iterdir", directories), \
+            holding_info = holding.stat()
+            unrelated_info = SimpleNamespace(st_mode=holding_info.st_mode, st_dev=holding_info.st_dev,
+                                             st_ino=holding_info.st_ino + 1000)
+            def stat_cwd(path):
+                if path == task / "cwd":
+                    return holding_info
+                if path == proc / "cwd":
+                    return unrelated_info
+                raise AssertionError(f"unexpected fixture stat: {path}")
+
+            with patch.object(Path, "iterdir", directories), patch.object(Path, "stat", stat_cwd), \
                     patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
                     patch.object(r.os, "readlink", side_effect=read_link):
                 references = r.active_paths(root)
@@ -853,7 +890,7 @@ class ThreadReferenceTests(unittest.TestCase):
                     raise PermissionError("fixture thread cwd denied")
                 return read_link(path)
 
-            with patch.object(Path, "iterdir", directories), \
+            with patch.object(Path, "iterdir", directories), patch.object(Path, "stat", stat_cwd), \
                     patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
                     patch.object(r.os, "readlink", side_effect=deny_cwd), \
                     self.assertRaisesRegex(r.Refuse, "active-process inventory"):

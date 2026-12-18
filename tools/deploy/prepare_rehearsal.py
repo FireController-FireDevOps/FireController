@@ -4,9 +4,9 @@ import json
 import hashlib
 import re
 from pathlib import Path
-from artifact_retention import Refuse
+from artifact_retention import MAX_MANIFEST_BYTES, Refuse, bounded_regular_file
 from bounded_rehearsal import validate_custody_paths
-from rehearsal_operation import validate_supervised_paths
+from rehearsal_operation import DEFAULT_MAX_DATABASE_BYTES, MAX_REPORT, validate_supervised_paths
 from rehearsal_storage_contract import validate_policy
 
 FIELDS = {'root', 'budget_lease', 'source_lease', 'source_lease_uid', 'source_owner_uid', 'lease'}
@@ -17,8 +17,12 @@ FAILED_HELPERS={'artifact_retention.py','rehearsal_operation.py','bounded_rehear
     'failed_equivalent.py','supervised_failure.py','supervised_equivalent.py'}
 
 
-def verify_failed_helpers(package, helpers=FAILED_HELPERS):
-    manifest=json.loads((package/'manifest.json').read_text())
+def verify_failed_helpers(package, helpers=FAILED_HELPERS, *, checked_manifest=None):
+    manifest = checked_manifest
+    if manifest is None:
+        manifest = json.loads(bounded_regular_file(package / 'manifest.json', MAX_MANIFEST_BYTES)[0])
+    if not isinstance(manifest, dict):
+        raise Refuse('invalid failed-cleanup helper manifest')
     hashes=manifest.get('sha256',{})
     if not isinstance(hashes,dict) or not helpers<=set(hashes):
         raise Refuse('incomplete failed-cleanup helper manifest')
@@ -30,7 +34,7 @@ def verify_failed_helpers(package, helpers=FAILED_HELPERS):
             raise Refuse('failed-cleanup helper hash mismatch')
 
 
-def render(config, policy, package):
+def render(config, policy, package, *, checked_manifest=None):
     if not isinstance(config, dict) or not isinstance(policy, dict) or set(policy) not in (FIELDS, FIELDS | {"storage_policy"}):
         raise Refuse('explicit bounded rehearsal policy required')
     package = Path(package)
@@ -82,6 +86,11 @@ def render(config, policy, package):
                            source_lease=args['source_lease'], lease=args['lease'])
     validate_supervised_paths(Path(args['root']) / args['operation'], Path(args['lease']))
     storage = validate_policy(args.get("storage_policy"), args["runner_sha256"])
+    # This is a necessary, not sufficient, bound: runtime still verifies actual
+    # free space, executable sizes, filesystem overhead and protected reserve.
+    if storage["aggregate_bytes"] <= DEFAULT_MAX_DATABASE_BYTES + MAX_REPORT:
+        raise Refuse("storage policy cannot fit the generated database cap and report")
+    args["max_database_bytes"] = DEFAULT_MAX_DATABASE_BYTES
     for name in ("launcher", "protected_root"):
         canonical_path(storage[name], f"storage_policy.{name}")
     root = Path(args['root'])
@@ -92,7 +101,7 @@ def render(config, policy, package):
         path = Path(value)
         if path == root or root in path.parents:
             raise Refuse(f'rehearsal root overlaps protected path: {name}')
-    verify_failed_helpers(package, SCOPED_HELPERS | FAILED_HELPERS)
+    verify_failed_helpers(package, SCOPED_HELPERS | FAILED_HELPERS, checked_manifest=checked_manifest)
     if enabled:
         args.update(observe_supervised_failure=True,discard_failed_equivalent=True)
     try:
@@ -100,5 +109,7 @@ def render(config, policy, package):
     except (TypeError, ValueError) as exc:
         raise Refuse('invalid bounded rehearsal JSON arguments') from exc
     return ('import sys,json\n' + 'sys.path.insert(0, ' + repr(str(package)) + ')\n'
+            + 'from artifact_retention import require_entrypoint_report\n'
             + 'from bounded_rehearsal import execute\n'
+            + 'require_entrypoint_report()\n'
             + f'print(json.dumps(execute(**json.loads({serialized!r})), sort_keys=True))\n')

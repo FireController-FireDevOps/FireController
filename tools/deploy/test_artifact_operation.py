@@ -5,9 +5,8 @@ import json
 import os
 from pathlib import Path
 import sys
-import signal
 import stat
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import subprocess
 import time
 import unittest
@@ -336,39 +335,59 @@ class OperationTests(unittest.TestCase):
         with self.assertRaises(Refuse):
             self.execute()
 
+    def test_missing_worker_ready_still_releases_fixture_lease(self):
+        wrapper = Mock()
+        wrapper.poll.return_value = 1
+        release = self.root / "fixture-finish"
+
+        def prove_release(*args):
+            self.assertTrue(release.exists(), "release must precede lease verification")
+
+        with (patch.object(subprocess, "Popen", return_value=wrapper),
+              patch.object(fcntl, "flock", side_effect=prove_release) as flock,
+              self.assertRaisesRegex(AssertionError, "fixture worker was not ready")):
+            self.test_child_keeps_lease_when_wrapper_is_killed()
+        flock.assert_called_once()
+        wrapper.kill.assert_not_called()
+
     def test_child_keeps_lease_when_wrapper_is_killed(self):
-        group = self.root / "fixture-group"
-        # Record the fresh session at launch, before waiting on child readiness.
+        release = self.root / "fixture-finish"
+        # The test owns the release rendezvous before the wrapper starts. The
+        # worker can therefore retire even if readiness never appeared.
+        child = """
+import time
+from pathlib import Path
+Path("ready").touch()
+deadline = time.monotonic() + 20
+while not Path("fixture-finish").exists():
+    if time.monotonic() >= deadline:
+        raise TimeoutError("fixture did not receive its release")
+    time.sleep(.02)
+"""
         launcher = """
 import runpy, subprocess, sys
 from pathlib import Path
-source, marker = map(Path, sys.argv[1:3])
+source = Path(sys.argv[1])
 sys.path.insert(0, str(source.parent))
-sys.argv = [str(source), *sys.argv[3:]]
+sys.argv = [str(source), *sys.argv[2:]]
 real = subprocess.Popen
 def track(*args, **kwargs):
     if not kwargs.get("start_new_session"):
         raise AssertionError("fixture requires a dedicated worker session")
-    child = real(*args, **kwargs)
-    pending = marker.with_suffix(".tmp")
-    pending.write_text(str(child.pid))
-    pending.replace(marker)
-    return child
+    return real(*args, **kwargs)
 subprocess.Popen = track
 runpy.run_path(str(source), run_name="__main__")
 """
-        command = [sys.executable, "-c", launcher, operation.__file__, str(group),
+        command = [sys.executable, "-c", launcher, operation.__file__,
                    "--root", str(self.root), "--lock-file", str(self.lock),
-                   "--manifest", str(self.manifest), "--", sys.executable, "-c",
-                   "import time; from pathlib import Path; Path('ready').touch(); time.sleep(20)"]
+                   "--manifest", str(self.manifest), "--", sys.executable, "-c", child]
         wrapper = subprocess.Popen(command, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            for _ in range(100):
-                if group.exists() and (self.root / "ready").exists():
-                    break
+            deadline = time.monotonic() + 3
+            while not (self.root / "ready").exists() and wrapper.poll() is None and time.monotonic() < deadline:
                 time.sleep(.02)
-            self.assertTrue(group.exists() and (self.root / "ready").exists())
+            self.assertTrue((self.root / "ready").exists(), "fixture worker was not ready")
             wrapper.kill()
             wrapper.wait(timeout=3)
             with self.lock.open() as lock:
@@ -376,24 +395,20 @@ runpy.run_path(str(source), run_name="__main__")
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertFalse((self.root / "terminal.json").exists())
         finally:
+            release.touch(exist_ok=True)
             if wrapper.poll() is None:
                 wrapper.kill()
                 wrapper.wait(timeout=3)
-            if group.exists():
-                try:
-                    os.killpg(int(group.read_text()), signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                deadline = time.monotonic() + 3
-                while True:
-                    with self.lock.open() as lock:
-                        try:
-                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            if time.monotonic() >= deadline:
-                                self.fail("fixture worker retained the lease after teardown")
-                    time.sleep(.01)
+            deadline = time.monotonic() + 3
+            while True:
+                with self.lock.open() as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            self.fail("fixture worker retained the lease after release")
+                time.sleep(.01)
 
 
 if __name__ == "__main__":

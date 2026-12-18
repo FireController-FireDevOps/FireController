@@ -48,7 +48,7 @@ def parse_mounts(lines):
     return mounts
 
 
-def require_topology(mounts, root, mount_id, device, protected_device):
+def require_topology(mounts, root, mount_id, device, protected_device, *, require_exec=False):
     """Do not infer exclusive capacity from statvfs or an ordinary directory."""
     selected = [m for m in mounts if m.id == mount_id]
     if len(selected) != 1:
@@ -58,6 +58,8 @@ def require_topology(mounts, root, mount_id, device, protected_device):
             or device == protected_device or m.filesystem != 'ext4'
             or 'rw' not in m.options or 'rw' not in m.super_options or m.propagation):
         raise StorageRefusal('dedicated private writable ext4 rehearsal mount required')
+    if require_exec and 'noexec' in m.options:
+        raise StorageRefusal('executable rehearsal mount required before launch')
     if any(other.id != mount_id and
            (other.device == device or other.target == root or root in other.target.parents)
            for other in mounts):
@@ -78,7 +80,7 @@ def opened_mount_id(fd):
 
 
 @contextmanager
-def inspect_candidate(root, *, protected_root, max_bytes):
+def inspect_candidate(root, *, protected_root, max_bytes, require_exec=False):
     """Pin the inspected mount with a read-only descriptor; no launch."""
     root, protected = Path(root), Path(protected_root)
     try:
@@ -102,7 +104,7 @@ def inspect_candidate(root, *, protected_root, max_bytes):
         protected_dev = protected.stat().st_dev
         device = (os.major(opened.st_dev), os.minor(opened.st_dev))
         require_topology(mounts, root, mount_id, device,
-                         (os.major(protected_dev), os.minor(protected_dev)))
+                         (os.major(protected_dev), os.minor(protected_dev)), require_exec=require_exec)
         fs = os.fstatvfs(fd)
         if not 0 < fs.f_blocks * fs.f_frsize <= max_bytes:
             raise StorageRefusal('rehearsal filesystem capacity exceeds configured aggregate limit')

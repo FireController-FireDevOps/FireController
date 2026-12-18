@@ -24,9 +24,31 @@ class RenderTest(unittest.TestCase):
         code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
         with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
             exec(code, {'sys': types.SimpleNamespace(argv=['script'])})
+        with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
+            exec(code, {'sys': types.SimpleNamespace(argv=['script', '--unsupported'])})
         for invalid in [OLD_ROOT,fresh+'/../old','/tmp/operation']:
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
+
+    def test_preserves_typed_bindings_and_helper_expressions_without_evaluation(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        addition = (b'ATTEMPTS: int = 3\nLABEL: str = "synthetic"\n'
+                    b'OTHER: Path = Path("/synthetic/other")\n'
+                    b'def fixture_helper(snapshot):\n'
+                    b'    return snapshot.label, R / LABEL\n')
+        raw = before + addition + b"if __name__=='__main__':" + after
+        fresh = '/root/firecontroller-operations/release-fresh'
+        rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        ast.parse(rendered)
+        retained = rendered.split("if __name__=='__main__':", 1)[0]
+        self.assertEqual(retained, (before + addition).decode().replace(OLD_ROOT, fresh))
+
+    def test_helper_global_root_declaration_remains_refused(self):
+        raw = TEMPLATE.replace(b"if __name__=='__main__':",
+                               b"def fixture_helper():\n    global R\nif __name__=='__main__':")
+        with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+            render(raw, '/root/firecontroller-operations/release-fresh',
+                   hashlib.sha256(raw).hexdigest(), OLD_ROOT)
 
     def test_rejects_partial_root_binding(self):
         fresh = '/root/firecontroller-operations/release-new'
@@ -65,7 +87,7 @@ class RenderTest(unittest.TestCase):
             files = {
                 'coordinator_split_adapter.py': (
                     b'from artifact_retention import marker\n'
-                    b'def run(context, mode, manifest_bytes): context["received"] = (marker, mode)\n'),
+                    b'def run(context, mode, manifest_bytes): context["received"] = (marker, mode, manifest_bytes)\n'),
                 'prepared_release.py': b'',
                 'prepared_image_content.py': b'',
                 'release/tools/deploy/artifact_retention.py': b'marker = "verified source"\n',
@@ -83,11 +105,12 @@ class RenderTest(unittest.TestCase):
                                .encode() + content)
                 path.write_bytes(content)
                 hashes[name] = hashlib.sha256(content).hexdigest()
-            (root / 'execution-hashes.json').write_text(json.dumps(hashes))
+            manifest_bytes = (json.dumps(hashes, indent=2) + '\n').encode('utf-8')
+            (root / 'execution-hashes.json').write_bytes(manifest_bytes)
             (root / 'execution-review.json').write_text(json.dumps(
                 dict(state='independently_reviewed', source='fixture', hashes=hashes)))
             names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
-            fake_sys = types.SimpleNamespace(argv=['script', 'fixture'], modules=sys.modules)
+            fake_sys = types.SimpleNamespace(argv=['script', '--prepare-reviewed-image'], modules=sys.modules)
             code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
             for tampered in (False, 'file', 'manifest', 'incomplete'):
                 with self.subTest(tampered=tampered), patch.dict(sys.modules):
@@ -95,7 +118,8 @@ class RenderTest(unittest.TestCase):
                         sys.modules.pop(name, None)
                     for marker in load_markers.values():
                         marker.unlink(missing_ok=True)
-                    context = dict(R=root, SOURCE='fixture', sys=fake_sys, json=json, hashlib=hashlib)
+                    context = dict(R=root, SOURCE='fixture', sys=fake_sys, target='firecontroller')
+                    exec('def preimage(): return target', context)
                     if tampered == 'incomplete':
                         current = {k:v for k,v in hashes.items() if k != 'rollout.py'}
                         (root / 'rollout.py').write_bytes(files['rollout.py'])
@@ -119,7 +143,8 @@ class RenderTest(unittest.TestCase):
                         self.assertFalse(any(marker.exists() for marker in load_markers.values()))
                     else:
                         exec(code, context)
-                        self.assertEqual(context['received'], ('verified source', 'fixture'))
+                        self.assertEqual(context['preimage'](), 'firecontroller')
+                        self.assertEqual(context['received'], ('verified source', '--prepare-reviewed-image', manifest_bytes))
                         self.assertEqual(Path(sys.modules['artifact_retention'].__file__),
                                          root / 'release/tools/deploy/artifact_retention.py')
                         self.assertTrue(all(marker.exists() for marker in load_markers.values()))

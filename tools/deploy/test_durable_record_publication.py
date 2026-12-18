@@ -65,7 +65,9 @@ class DurableRecordPublicationTests(unittest.TestCase):
         names, storage = self.publish("parent fsync")
         self.assertEqual(names, {})
         storage.unlink.assert_called_once_with("record.json", dir_fd=10)
-        self.assertEqual(storage.fsync.call_args_list, [call(11), call(10), call(10)])
+        operations = [step for step in storage.mock_calls if step[0] in ("fsync", "link", "unlink")]
+        self.assertEqual([step[0] for step in operations], ["fsync", "link", "fsync", "unlink", "fsync"])
+        self.assertEqual([step.args for step in operations if step[0] == "fsync"], [(11,), (10,), (10,)])
 
     def test_collision_does_not_remove_prior_receipt(self):
         names, storage = self.publish(existing=True)

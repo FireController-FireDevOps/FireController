@@ -21,7 +21,9 @@ from artifact_retention import Refuse
 
 class RehearsalFixture:
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp(dir=Path("/tmp").resolve()))
+        parent = Path(os.environ.get("TMPDIR") or "/tmp").resolve(strict=True)
+        operation.validate_supervised_paths(parent, parent)
+        self.base = Path(tempfile.mkdtemp(prefix="fc-rehearsal-", dir=parent))
         self._fixture_custody_ended = True
         self.addCleanup(self.remove_fixture_workspace)
         self.root = self.base / "operations"
@@ -359,11 +361,22 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         valid=self.base/'output'
         valid.write_bytes(b'bytes')
         self.assertEqual(operation.checked_digest(valid,5)[0],hashlib.sha256(b'bytes').hexdigest())
-        with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
-            operation.checked_digest(valid,4)
-        with patch.object(operation.os,'fstat',return_value=Mock(st_mode=stat.S_IFDIR)):
-            with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
-                operation.checked_digest(valid,5)
+        original_fdopen = operation.os.fdopen
+        read_spy = Mock()
+
+        @contextmanager
+        def observed_fdopen(*args, **kwargs):
+            with original_fdopen(*args, **kwargs) as source:
+                yield Mock(wraps=source, read=read_spy)
+
+        with patch.object(operation.os, 'fdopen', side_effect=observed_fdopen):
+            with self.assertRaisesRegex(Refuse, 'unsafe or oversized'):
+                operation.checked_digest(valid, 4)
+            read_spy.assert_not_called()
+            with patch.object(operation.os, 'fstat', return_value=Mock(st_mode=stat.S_IFDIR)):
+                with self.assertRaisesRegex(Refuse, 'unsafe or oversized'):
+                    operation.checked_digest(valid, 5)
+            read_spy.assert_not_called()
 
     def test_supervisor_timeout_retains_refusal_when_client_lease_busy(self):
         with self.lease.open() as service:
@@ -453,10 +466,52 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             if path.name == 'terminal.json':
                 self.assertLessEqual({output, report, output.parent, work}, set(synced))
             return receipt(path, body)
-        with patch.object(operation.os, 'fsync', side_effect=sync), \
-                patch.object(operation, 'new_json', side_effect=publish):
+
+        def finish_runner(process, timeout, cancelled):
+            # Model the completed runner without launching any process.
+            report.write_text(json.dumps({
+                "state": "passed", "source_revision": self.args["revision"],
+                "harness": "candidate-specific-schema-init-v1",
+                "existing_table_counts_unchanged": True,
+                "existing_table_logical_digests_unchanged": True,
+                "provider_workers_constructed": False,
+                "tables": {"retained": {"rows": 1, "sha256": "d" * 64}},
+            }))
+            self.assertIn(output, synced)  # A staging sync alone is not proof.
+            synced.clear()
+            return 0
+
+        with (patch.object(operation.os, 'fsync', side_effect=sync),
+              patch.object(operation, 'new_json', side_effect=publish),
+              patch.object(operation.subprocess, 'Popen', return_value=Mock(pid=1)),
+              patch.object(operation, 'wait_foreground', side_effect=finish_runner),
+              patch.object(operation.os, 'killpg', side_effect=ProcessLookupError)):
             self.run_operation()
         self.assertTrue((work/'terminal.json').exists())
+
+    def test_failed_output_is_synced_with_its_directory(self):
+        data = self.root / "data"
+        data.mkdir()
+        output = data / "firecontroller.sqlite"
+        output.write_bytes(b"local rehearsal test fixture")
+        events = []
+        verify = operation.checked_digest
+        sync = operation.sync_directory
+
+        def verify_output(path, cap, *, durable=False):
+            events.append((path, durable))
+            return verify(path, cap, durable=durable)
+
+        def sync_data(path):
+            events.append((path, None))
+            sync(path)
+
+        with (patch.object(operation, "checked_digest", side_effect=verify_output),
+              patch.object(operation, "sync_directory", side_effect=sync_data)):
+            digest, identity = operation.durable_failure_digest(output, 1024)
+        self.assertEqual(digest, self.hash(output))
+        self.assertEqual(operation.file_identity(identity), operation.file_identity(output.stat()))
+        self.assertEqual(events, [(output, True), (data, None)])
 
     def test_output_fsync_failure_leaves_no_terminal(self):
         work = self.root/'first'
@@ -680,10 +735,6 @@ subprocess.Popen(
             self.assertFalse((self.root/('output'+str(index))/'terminal.json').exists())
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class FixtureWorkspaceCleanupTests(unittest.TestCase):
     def test_workspace_cleanup_requires_returned_fixture_custody(self):
         fixture = RehearsalOperationTests()
@@ -699,3 +750,7 @@ class FixtureWorkspaceCleanupTests(unittest.TestCase):
             self.assertTrue(fixture.doCleanups())
             acquire.assert_called_once()
             remove.assert_called_once_with(fixture.base)
+
+
+if __name__ == '__main__':
+    unittest.main()

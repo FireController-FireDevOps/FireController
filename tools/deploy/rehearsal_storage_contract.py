@@ -7,7 +7,7 @@ import re
 import stat
 import subprocess
 
-from artifact_retention import Refuse
+from artifact_retention import Refuse, bounded_json
 from rehearsal_storage import inspect_candidate, StorageRefusal
 
 
@@ -54,7 +54,8 @@ def admit(policy, runner_sha256, work_root):
     with ExitStack() as custody:
         try:
             fd = custody.enter_context(inspect_candidate(
-                root, protected_root=policy["protected_root"], max_bytes=policy["aggregate_bytes"]))
+                root, protected_root=policy["protected_root"], max_bytes=policy["aggregate_bytes"],
+                require_exec=True))
         except (OSError, StorageRefusal) as exc:
             raise Refuse(f"unqualified rehearsal volume: {exc}") from exc
         yield fd, launcher, info
@@ -82,7 +83,20 @@ def prepare_report_handoff(work, revision, operation_identity, result_identity, 
                 output_identity=(output_stat.st_dev, output_stat.st_ino),
                 report_identity=(before.st_dev, before.st_ino), report_hashes=hashes)
     pending = work / "report-handoff-intent.json"
+    data = work / "data"
+    data_stat = data.lstat()
+    if (not stat.S_ISDIR(data_stat.st_mode) or data_stat.st_dev != work_stat.st_dev
+            or [data_stat.st_dev, data_stat.st_ino] != result_identity.get("data_identity")):
+        raise Refuse("scoped report data directory changed")
     require_current()
+    # Sync the already-verified source names before making their intent durable.
+    operation.sync_directory(output)
+    operation.sync_directory(data)
+    require_current()
+    if (operation.file_identity(output.lstat()) != operation.file_identity(output_stat)
+            or operation.file_identity(data.lstat()) != operation.file_identity(data_stat)
+            or operation.file_identity(report.lstat()) != operation.file_identity(before)):
+        raise Refuse("scoped report staging changed during sync")
     operation.new_json(pending, {
         "state": "scoped_report_handoff_pending", "revision": revision,
         "operation": operation_identity, "result": result_identity, "report": pins,
@@ -231,7 +245,7 @@ def read_installer_policy(path):
     operation = __import__("rehearsal_operation")
     try:
         _, _, raw = operation.verified_file(path, 32768, retain_bytes=True)
-        value = json.loads(raw)
+        value = bounded_json(raw)
         if not isinstance(value, dict):
             raise ValueError("installer storage policy must be a JSON object")
         return value
@@ -252,14 +266,14 @@ def _require_scoped_failure_record_size(record):
         raise Refuse("scoped failure record exceeds the recovery limit")
 
 
-def _failed_scaffold_identity(path, *, directory):
+def _failed_scaffold_identity(path, *, directory, check_empty=True):
     operation = __import__("rehearsal_operation")
     info = path.lstat()
     if directory:
         if (not stat.S_ISDIR(info.st_mode) or path.is_mount()
                 or info.st_uid != os.geteuid() or info.st_mode & 0o022):
             raise Refuse("scoped failure output remains unresolved")
-        if any(path.iterdir()):
+        if check_empty and any(path.iterdir()):
             if path.name == "output":
                 raise ScopedFailureOutputUnresolved("scoped failure output remains unresolved")
             raise Refuse("scoped failure output remains unresolved")
@@ -272,7 +286,8 @@ def _failed_scaffold_inventory(work, launcher_sha256):
     operation = __import__("rehearsal_operation")
     wrapper = work / "write-scope"
     _, verified = operation.checked_file(wrapper, launcher_sha256, 32 * 1024**2)
-    identities = {name: _failed_scaffold_identity(work / name, directory=name != "write-scope")
+    identities = {name: _failed_scaffold_identity(
+                      work / name, directory=name != "write-scope", check_empty=name != "output")
                   for name in ("output", "tmp", "write-scope")}
     if identities["write-scope"] != list(operation.file_identity(verified)):
         raise Refuse("scoped failure launcher changed")
@@ -281,6 +296,10 @@ def _failed_scaffold_inventory(work, launcher_sha256):
             or info.st_uid != os.geteuid() or info.st_mode & 0o022
             or any(entry[0] != info.st_dev for entry in identities.values())):
         raise Refuse("scoped failure workspace identity differs")
+    # The typed refusal certifies a nonempty output, not an unverified scaffold.
+    # Check it only after tmp, launcher and workspace custody have all passed.
+    if _failed_scaffold_identity(work / "output", directory=True) != identities["output"]:
+        raise Refuse("scoped failure output changed")
     return {"work": [info.st_dev, info.st_ino], "entries": identities}
 
 
@@ -348,6 +367,8 @@ def bounded_failure_provenance(root, data, mount_fd, custody, consumer):
             or data.is_mount() or data_info.st_dev != root_info.st_dev
             or data_info.st_uid != os.geteuid() or data_info.st_mode & 0o077):
         raise Refuse("bounded failure custody differs")
+    if {entry.name for entry in data.iterdir()} != {"firecontroller.sqlite"}:
+        raise Refuse("unexpected scoped failed database inventory")
     identities = []
     for lease in custody["leases"]:
         if not isinstance(lease, list) or len(lease) != 3 or not isinstance(lease[0], str):
