@@ -58,9 +58,10 @@ check-steps: $(CHECK_STEPS)
 workflow-check:
 	$(ACTIONLINT) -ignore '^unexpected key "queue" for "concurrency" section[.] expected one of "cancel-in-progress", "group"$$' -shellcheck="" -pyflakes="" .github/workflows/*.yml
 
+# Deploy fixtures create private files; a developer umask of 002 makes them group-writable.
 ci-selection-check:
 	python3 -m unittest discover -s tools/ci -p 'test_*.py'
-	python3 -m unittest discover -s tools/deploy -p 'test_*.py'
+	umask 022 && python3 -m unittest discover -s tools/deploy -p 'test_*.py'
 	python3 -B -m unittest discover -s tools/install -p 'test_exact_git_generation_package.py'
 	python3 -m unittest discover -s tools/release -p 'test_*.py'
 	python3 -m unittest discover -s tools/heartbeat -p 'test_*.py'
