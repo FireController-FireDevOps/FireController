@@ -63,51 +63,54 @@ def render(original, fresh_root, expected_sha256, old_root):
     # Preserve the exact reviewed call timeout/reaping, preimage and natural
     # window functions. Only operation root binding and reviewed entry change.
     prefix = prefix[:start] + fresh_root + prefix[end:]
-    return prefix+'''if __name__=='__main__':
- if len(sys.argv)!=2:
-  raise SystemExit('explicit split operation mode required')
- review=json.loads((R/'execution-review.json').read_text())
- manifest_bytes=(R/'execution-hashes.json').read_bytes()
- hashes=json.loads(manifest_bytes)
- if review['state']!='independently_reviewed' or review['source']!=SOURCE or review['hashes']!=hashes:
-  raise SystemExit('exact independent execution review required')
- if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
-         'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
-         'canonical-proof.json','release/bin/fcd'} <= set(hashes):
-  raise SystemExit('execution manifest is incomplete')
- module_paths={'artifact_retention':'release/tools/deploy/artifact_retention.py',
-               'prepared_release':'prepared_release.py',
-               'prepared_image_content':'prepared_image_content.py',
-               'coordinator_split_adapter':'coordinator_split_adapter.py'}
- verified_sources={}
- for name,digest in hashes.items():
-  target=R/name
-  if target.is_symlink() or not target.is_file():
-   raise SystemExit('operation input changed: '+name)
-  if name in module_paths.values():
-   content=target.read_bytes()
-   checked=hashlib.sha256(content)
-  else:
-   checked=hashlib.sha256()
-   with target.open('rb') as stream:
-    while chunk:=stream.read(1024*1024):
-     checked.update(chunk)
-  if checked.hexdigest()!=digest:
-   raise SystemExit('operation input changed: '+name)
-  if name in module_paths.values():
-   verified_sources[name]=content
- # Isolated Python omits the script directory. Use the exact checked bytes
- # instead of modifying sys.path or executing a stale bytecode cache.
- import types
- for name,filename in module_paths.items():
-  if name in sys.modules:
-   raise SystemExit('operation module already loaded: '+name)
-  module=types.ModuleType(name)
-  module.__file__=str(R/filename)
-  sys.modules[name]=module
-  exec(compile(verified_sources[filename],module.__file__,'exec',dont_inherit=True),module.__dict__)
- sys.modules['coordinator_split_adapter'].run(globals(),sys.argv[1],manifest_bytes)
+    loader = '''R, SOURCE, sys = (namespace[key] for key in ('R', 'SOURCE', 'sys'))
+import hashlib, json, types
+review=json.loads((R/'execution-review.json').read_text())
+manifest_bytes=(R/'execution-hashes.json').read_bytes()
+hashes=json.loads(manifest_bytes)
+if review['state']!='independently_reviewed' or review['source']!=SOURCE or review['hashes']!=hashes:
+ raise SystemExit('exact independent execution review required')
+if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
+        'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
+        'canonical-proof.json','release/bin/fcd'} <= set(hashes):
+ raise SystemExit('execution manifest is incomplete')
+module_paths={'artifact_retention':'release/tools/deploy/artifact_retention.py',
+              'prepared_release':'prepared_release.py',
+              'prepared_image_content':'prepared_image_content.py',
+              'coordinator_split_adapter':'coordinator_split_adapter.py'}
+verified_sources={}
+for name,digest in hashes.items():
+ target=R/name
+ if target.is_symlink() or not target.is_file():
+  raise SystemExit('operation input changed: '+name)
+ if name in module_paths.values():
+  content=target.read_bytes()
+  checked=hashlib.sha256(content)
+ else:
+  checked=hashlib.sha256()
+  with target.open('rb') as stream:
+   while chunk:=stream.read(1024*1024):
+    checked.update(chunk)
+ if checked.hexdigest()!=digest:
+  raise SystemExit('operation input changed: '+name)
+ if name in module_paths.values():
+  verified_sources[name]=content
+# Isolated Python omits the script directory. Use the exact checked bytes
+# instead of modifying sys.path or executing a stale bytecode cache.
+for name,filename in module_paths.items():
+ if name in sys.modules:
+  raise SystemExit('operation module already loaded: '+name)
+ module=types.ModuleType(name)
+ module.__file__=str(R/filename)
+ sys.modules[name]=module
+ exec(compile(verified_sources[filename],module.__file__,'exec',dont_inherit=True),module.__dict__)
+sys.modules['coordinator_split_adapter'].run(namespace,sys.argv[1],manifest_bytes)
 '''
+    return prefix + '''if __name__=='__main__':
+ if len(sys.argv)!=2 or sys.argv[1] not in ('--prepare-reviewed-image','--admit-reviewed-operation'):
+  raise SystemExit('explicit split operation mode required')
+ # Loader state belongs to its own namespace, not the coordinator callbacks.
+ exec(''' + repr(loader) + ", {'namespace': globals()})\n"
 
 if __name__=='__main__':
     raise SystemExit('Library renderer only; full fresh package/manifest review required')

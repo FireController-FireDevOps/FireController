@@ -58,7 +58,7 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
             process.wait.return_value = 0
 
             def launch(*args, **kwargs):
-                kwargs["stderr"].write(self.receipt)
+                kwargs["stderr"].write(self.receipt.replace(self.unit.encode(), unit_for(work).encode()))
                 return process
 
             with patch.object(supervisor, "scoped_report_command", return_value=command), \

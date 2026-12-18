@@ -17,7 +17,7 @@ def snapshot(root):
     state = {}
     for path in root.iterdir():
         info = path.lstat()
-        state[path.name] = (info.st_dev, info.st_ino, stat.S_IMODE(info.st_mode), path.read_bytes())
+        state[path.name] = (info.st_dev, info.st_ino, stat.S_IMODE(info.st_mode), info.st_ctime_ns, path.read_bytes())
     return state
 
 

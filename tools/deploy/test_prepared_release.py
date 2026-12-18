@@ -48,6 +48,30 @@ class PreparedReleaseTest(unittest.TestCase):
             self.admit()
         self.assertEqual(self.events, ['build', 'rollout'])
 
+    def test_persisted_incomplete_preparation_refuses_without_reentry(self):
+        # Model only ordinary retained prefixes. Do not simulate storage faults
+        # or build/roll out while exercising the public consumer entry point.
+        for checkpoint in ("started", "producer-output", "prepared-without-completion"):
+            with self.subTest(checkpoint=checkpoint):
+                root = self.root / checkpoint
+                root.mkdir(mode=0o700)
+                p.durable_new(root / "preparation-started.json", {"identity": self.identity})
+                if checkpoint != "started":
+                    (root / "image-manifest.json").write_text('{"image":"qualified"}')
+                if checkpoint == "prepared-without-completion":
+                    p.durable_new(root / "prepared-image.json", {
+                        "identity": self.identity, "preimage": self.current,
+                        "manifest_sha256": p.manifest_hash(root),
+                    })
+                retained = {path.name: path.read_bytes() for path in root.iterdir()}
+                never = lambda fd: self.fail("incomplete state authorized an operation")
+                with self.assertRaises(FileNotFoundError):
+                    p.admit(root, self.lease, self.identity, never,
+                            lambda: self.fail("window was reached"), never, observe_preimage=never)
+                with self.assertRaises(FileExistsError):
+                    p.prepare(root, self.lease, self.identity, never, never)
+                self.assertEqual({path.name: path.read_bytes() for path in root.iterdir()}, retained)
+
     def test_no_replay_fences_precede_verifier_and_window(self):
         self.prepare()
         self.admit()

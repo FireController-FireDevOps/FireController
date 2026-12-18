@@ -620,7 +620,9 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
     def test_successor_mandatory_rehearsal_and_hashes(self):
         package = self.base/'package'
         package.mkdir()
-        templates = {'image-next-template.py':"p='/old'\n", 'rollout-next-template.py':"p='/old'\n", 'image_layers.py':'# helper\n'}
+        template = "from pathlib import Path\nR = Path('/old')\n"
+        templates = {'image-next-template.py': template, 'rollout-next-template.py': template,
+                     'image_layers.py': '# helper\n'}
         for name, body in templates.items():
             (package/name).write_text(body)
         policy = dict(root=str(self.root), budget_lease=str(self.budget),
@@ -631,9 +633,8 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         (package/'manifest.json').write_text(json.dumps(manifest))
         target = self.base/'new'
         target.mkdir()
-        replacements = {n:{'/old':str(target)} for n in ('image.py','rollout.py')}
         with self.assertRaises(Refuse):
-            prepare_successor.prepare(package,target,replacements,{})
+            prepare_successor.prepare(package,target,{})
         self.assertEqual(list(target.iterdir()), [])
         proof=dict(state='passed',storage_schema_unchanged=True,new_populated_rehearsal=False)
         config = dict(mode='schema-unchanged', proof=proof)
@@ -646,15 +647,15 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
                     bad['source'] = source
                 (package/'manifest.json').write_text(json.dumps(bad))
                 with self.assertRaisesRegex(ValueError, 'template source'):
-                    prepare_successor.prepare(package,target,replacements,config)
+                    prepare_successor.prepare(package,target,config)
                 self.assertEqual(list(target.iterdir()), [])
         (package/'manifest.json').write_text(json.dumps(manifest))
         proof['measurement'] = float('inf')
         with self.assertRaisesRegex(Refuse, 'invalid schema-unchanged JSON proof'):
-            prepare_successor.prepare(package,target,replacements,config)
+            prepare_successor.prepare(package,target,config)
         self.assertEqual(list(target.iterdir()), [])
         proof['measurement'] = 1.25
-        result = prepare_successor.prepare(package,target,replacements,config)
+        result = prepare_successor.prepare(package,target,config)
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             exec(compile((target/'rehearse.py').read_bytes(), 'rehearse.py', 'exec'), {})
@@ -662,10 +663,10 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         self.assertEqual(result['rehearsal_mode'], 'schema-unchanged')
         self.assertEqual(set(result['outputs']), {'image.py','rollout.py','image_layers.py','rehearse.py'})
         with self.assertRaisesRegex(ValueError, 'exists'):
-            prepare_successor.prepare(package,target,replacements,dict(mode='schema-unchanged',proof=proof))
+            prepare_successor.prepare(package,target,dict(mode='schema-unchanged',proof=proof))
         (package/'image_layers.py').write_text('# changed')
         with self.assertRaisesRegex(ValueError, 'template changed'):
-            prepare_successor.prepare(package,target,replacements,dict(mode='schema-unchanged',proof=proof))
+            prepare_successor.prepare(package,target,dict(mode='schema-unchanged',proof=proof))
 
 if __name__ == '__main__':
     unittest.main()

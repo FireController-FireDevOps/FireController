@@ -11,6 +11,7 @@ import io
 import unittest
 import prepare_rehearsal as prepare
 from rehearsal_storage_test_fixture import supply_scoped_policy
+import artifact_retention
 from artifact_retention import Refuse
 
 class PreparerCleanupTests(unittest.TestCase):
@@ -25,6 +26,7 @@ class PreparerCleanupTests(unittest.TestCase):
     def execute_generated(self, text):
         execute = Mock(return_value={"state": "fixture"})
         with (patch.dict(sys.modules, {"bounded_rehearsal": SimpleNamespace(execute=execute)}),
+              patch.object(artifact_retention, "require_entrypoint_report"),
               patch.object(sys, "path", list(sys.path)), contextlib.redirect_stdout(io.StringIO())):
             exec(compile(text, "rehearse.py", "exec"), {"__name__": "__main__"})
         execute.assert_called_once()
@@ -47,7 +49,7 @@ class PreparerCleanupTests(unittest.TestCase):
 
     def test_default_has_no_observation_or_cleanup_opt_in(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);c,p,_=self.fixture(root)
+            root=Path(tmp).resolve();c,p,_=self.fixture(root)
             options = self.execute_generated(prepare.render(c,p,root))
             self.assertFalse(options.get("observe_supervised_failure", False))
             self.assertIs(options.get("discard_failed_equivalent", False), False)
@@ -90,7 +92,7 @@ class PreparerCleanupTests(unittest.TestCase):
 
     def test_explicit_true_with_complete_hashed_package_enables_both(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);c,p,_=self.fixture(root);c['failed_equivalent_cleanup']=True
+            root=Path(tmp).resolve();c,p,_=self.fixture(root);c['failed_equivalent_cleanup']=True
             options = self.execute_generated(prepare.render(c,p,root))
             self.assertIs(options["observe_supervised_failure"], True)
             self.assertIs(options["discard_failed_equivalent"], True)
@@ -98,13 +100,13 @@ class PreparerCleanupTests(unittest.TestCase):
     def test_missing_or_changed_dependency_refuses(self):
         for change in ('missing','changed'):
             with self.subTest(change=change),tempfile.TemporaryDirectory() as tmp:
-                root=Path(tmp);c,p,h=self.fixture(root);c['failed_equivalent_cleanup']=True
+                root=Path(tmp).resolve();c,p,h=self.fixture(root);c['failed_equivalent_cleanup']=True
                 if change=='missing':del h['supervised_equivalent.py'];(root/'manifest.json').write_text(json.dumps({'sha256':h}))
                 else:(root/'supervised_equivalent.py').write_text('# changed')
                 with self.assertRaises(Refuse):prepare.render(c,p,root)
     def test_observation_requires_supervisor_hash_even_if_helper_exists(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             config, policy, hashes = self.fixture(root)
             config['failed_equivalent_cleanup'] = True
             self.assertIs(self.execute_generated(prepare.render(config, policy, root))[
@@ -117,5 +119,5 @@ class PreparerCleanupTests(unittest.TestCase):
 
     def test_truthy_nonboolean_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);c,p,_=self.fixture(root);c['failed_equivalent_cleanup']=1
+            root=Path(tmp).resolve();c,p,_=self.fixture(root);c['failed_equivalent_cleanup']=1
             with self.assertRaises(Refuse):prepare.render(c,p,root)

@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import stat
-import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
@@ -91,18 +90,32 @@ class PublicationHandoffTests(unittest.TestCase):
         self.assertTrue(self.receipt.exists())
         self.assertTrue(self.witness.exists())
 
-    def test_observed_success_is_bound_to_witness_instance(self):
-        result = subprocess.run(
-            [sys.executable, operation.__file__, "--root", str(self.root), "--lock-file", str(self.lease),
-             "--manifest", str(self.manifest), "--", sys.executable, "-c", "pass"],
-            capture_output=True, timeout=5, check=True)
-        observed = json.loads(result.stdout)
+    def observed_success_token(self):
+        argv = [operation.__file__, "--root", str(self.root), "--lock-file", str(self.lease),
+                "--manifest", str(self.manifest), "--", "fixture-producer"]
+        process = SimpleNamespace(pid=1, wait=lambda: 0)
+        with captured_report() as stdout, patch.object(sys, "argv", argv), \
+                patch.object(operation.subprocess, "Popen", return_value=process) as spawn, \
+                patch.object(operation.os, "killpg", side_effect=ProcessLookupError):
+            operation.main()
+            spawn.assert_called_once()
+            stdout.seek(0)
+            observed = json.load(stdout)
         token = observed.pop("publication_attestation")
         self.assertEqual(observed, json.loads(self.receipt.read_bytes()))
         self.assertNotIn(token, self.receipt.read_text())
         self.assertNotIn(token, self.witness.read_text())
+        return token
+
+    def test_original_witness_permits_observed_removal(self):
+        token = self.observed_success_token()
         self.assertEqual(self.collect(apply=True, attestation=token)["files"][0]["state"], "removed")
+        self.assertFalse(self.source.exists())
         self.assertEqual(self.recovery.read_bytes(), b"fixture")
+
+    def test_replaced_witness_cannot_authorize_first_apply(self):
+        token = self.observed_success_token()
+        self.assertEqual(self.collect(apply=False)["files"][0]["state"], "eligible")
         old = self.witness
         renamed = old.with_name("displaced")
         old.rename(renamed)
@@ -110,3 +123,5 @@ class PublicationHandoffTests(unittest.TestCase):
         old.chmod(0o600)
         with self.assertRaisesRegex(retention.Refuse, "producer success attestation"):
             self.collect(apply=True, attestation=token)
+        self.assertEqual(self.source.read_bytes(), b"fixture")
+        self.assertEqual(self.recovery.read_bytes(), b"fixture")

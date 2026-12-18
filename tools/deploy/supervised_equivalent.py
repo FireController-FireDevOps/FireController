@@ -67,6 +67,7 @@ def verify_root_scaffold(work, path, info):
 
 
 def inventory(work, *, removed, database_removed=False):
+    require_unmounted_recovery_workspace(work)
     if not (work/'data').is_dir() or (work/'data').is_symlink():raise Refuse('missing sandbox data directory')
     allowed=RECORDS|EMPTY_DIRS|{'data','artifact.lease','rehearsal.json',INTENT,RECEIPT}
     if not removed:allowed.add('migration-runner')
@@ -144,10 +145,7 @@ def prepared_intent(work, intent, proof, held):
         raise Refuse('supervised workspace identity changed')
 
 
-def require_unmounted_recovery_workspace(work):
-    for directory in (work, work / 'data'):
-        if directory.resolve() != directory or directory.is_mount():
-            raise Refuse('supervised recovery workspace or data is mounted or noncanonical')
+require_unmounted_recovery_workspace = common.require_unmounted_disposition_workspace
 
 
 def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
@@ -261,8 +259,11 @@ def dispose(args, failure, held_locks, *, _consumer=None):
         operation.checked_file(output,args['source_sha256'],args.get('max_database_bytes',1024**3))
         output.unlink();sync(work/'data')
         custody()
+        require_unmounted_recovery_workspace(work)
         if common.identity(runner_copy)!=intent['runner_identity']:raise Refuse('runner identity changed')
         operation.checked_file(runner_copy,args['runner_sha256'],128*1024**2)
+        if supervisor.qualify_failure(work, Path(args['lease']), consumer, observed, proof['exit_code']) != proof['supervisor']:
+            raise Refuse('supervised terminal identity changed')
         runner_copy.unlink();sync(work)
         inventory(work,removed=True)
         operation.new_json(work/RECEIPT,dict(intent,state='verified_supervised_equivalents_removed'))

@@ -133,6 +133,27 @@ class ReplacementTests(unittest.TestCase):
             self.assertEqual(files(mf), files(uncompressed_base))
             self.assertEqual(len(mf['layers']), 2)
 
+    def test_historyless_initial_layers_keep_their_positions(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                mf, cfg, blobs = self.fixture(0)
+                original_layers = mf['layers'].copy()
+                if present:
+                    cfg['history'] = []
+                else:
+                    del cfg['history']
+                for i in range(2):
+                    mf, cfg, removed = replacement_base(mf, cfg, blobs.__getitem__)
+                    self.assertEqual(removed, i)
+                    self.assertEqual(mf['layers'], original_layers)
+                    self.assertEqual(cfg['history'], [{}])
+                    desc, diff, packed = layer(data=f'binary-{i}'.encode())
+                    blobs[desc['digest']] = packed
+                    mf['layers'].append(desc)
+                    cfg['rootfs']['diff_ids'].append(diff)
+                    cfg['history'].append(overlay_history(format(i, '040x')))
+
+
     def test_initial_base_with_no_overlays_is_preserved(self):
         mf, cfg, blobs = self.fixture(0)
         result, config, removed = replacement_base(mf, cfg, blobs.__getitem__)
