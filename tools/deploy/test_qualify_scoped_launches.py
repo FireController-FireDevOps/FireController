@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import errno
 import os
 import subprocess
 import sys
@@ -12,6 +13,18 @@ import qualify_scoped_launches as fixture
 
 
 class ScopeMatrixTests(unittest.TestCase):
+    def test_volume_pressure_control_is_not_satisfied_by_quota_alone(self):
+        for mode in ("wal", "temp"):
+            with self.subTest(mode=mode):
+                witness = dict(state="sqlite_full", mode=mode, main_bytes=4096,
+                               blocked_parent_write=True, blocked_outside_write=True,
+                               wal_peak=4096 if mode == "wal" else 0,
+                               kernel_errno=errno.ENOSPC)
+                fixture.verify_volume_pressure_witness(witness, mode, 8192)
+                with self.assertRaises(AssertionError):
+                    fixture.verify_volume_pressure_witness(
+                        dict(witness, kernel_errno=errno.EDQUOT), mode, 8192)
+
     def test_public_entrypoint_refuses_optimized_interpreter_before_work(self):
         result = subprocess.run(
             [sys.executable, "-B", "-O", fixture.__file__],

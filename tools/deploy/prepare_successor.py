@@ -146,9 +146,9 @@ def references_root(text, root):
                                 command_literals.add(script)
     shell_tokens = {node: shell_operands(node.value) for node in command_literals}
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, (str, bytes)):
             continue
-        value = node.value
+        value = node.value.decode('utf-8', 'surrogateescape') if isinstance(node.value, bytes) else node.value
         if node in shell_tokens:
             candidates = shell_tokens[node]
         elif value.startswith('/'):
@@ -219,8 +219,17 @@ def bind_successor_root(text, original, fresh):
             or (isinstance(node, (ast.Global, ast.Nonlocal)) and {'R', 'Path'}.intersection(node.names))):
             raise ValueError("template may not rebind its root or Path constructor")
         if (node is not literal and isinstance(node, ast.Constant)
-                and isinstance(node.value, str) and original in node.value):
-            raise ValueError("another literal contains the original root")
+                and ((isinstance(node.value, str) and original in node.value)
+                     or (isinstance(node.value, bytes) and original.encode("utf-8") in node.value))):
+            # Only a complete, canonical absolute pathname can disambiguate
+            # a sibling component from an old-root reference. Keep refusing
+            # ambiguous strings, shell text, and noncanonical paths here.
+            sibling = (Path(node.value) if canonical(node.value)
+                       and node.value.startswith(original)
+                       and node.value.find(original, 1) == -1 else None)
+            original_path = Path(original)
+            if sibling is None or sibling == original_path or original_path in sibling.parents:
+                raise ValueError("another literal contains the original root")
     # Python AST columns are UTF-8 byte offsets, not string indexes.
     lines = text.encode('utf-8').split(b'\n')
     i = literal.lineno - 1

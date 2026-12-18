@@ -1,4 +1,5 @@
 """Inert fault cuts around shared disposition record publication."""
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -27,16 +28,22 @@ class DurableRecordPublicationTests(unittest.TestCase):
         def unlink(name, **_kwargs):
             del names[name]
 
+        serialized, flushed = [], []
+
         def fsync(fd):
             if fd == 11:
                 # Buffered JSON must reach the descriptor before its durability barrier.
                 storage.fdopen.return_value.__enter__.return_value.flush.assert_called_once()
+                self.assertEqual(json.loads("".join(flushed)), {"state": "test"})
                 if cut == "file fsync":
                     raise OSError(cut)
             if fd == 10 and "record.json" in names and not existing and cut == "parent fsync":
                 raise OSError(cut)
 
         storage = MagicMock(O_RDONLY=1, O_DIRECTORY=2, O_NOFOLLOW=4, O_TMPFILE=8, O_WRONLY=16)
+        writer = storage.fdopen.return_value.__enter__.return_value
+        writer.write.side_effect = serialized.append
+        writer.flush.side_effect = lambda: flushed.extend(serialized)
         storage.open.side_effect = [10, 11]
         storage.fstat.return_value = inode
         storage.link.side_effect = link

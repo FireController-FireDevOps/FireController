@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
         }
         struct stat st;
         int mode = fcntl((int)lease, F_GETFL);
-        if (mode < 0 || (mode & O_ACCMODE) != O_RDONLY || fstat((int)lease, &st)
+        if (mode < 0 || (mode & O_PATH) || (mode & O_ACCMODE) != O_RDONLY || fstat((int)lease, &st)
                 || !S_ISREG(st.st_mode) || fcntl((int)lease, F_SETFD, 0)) {
             errno = EPERM;
             refuse("read-only rehearsal lease required");

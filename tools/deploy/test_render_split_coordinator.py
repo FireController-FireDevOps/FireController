@@ -33,7 +33,7 @@ class RenderTest(unittest.TestCase):
     def test_reviewed_template_encoding_and_newlines_preserve_exact_digest_requirement(self):
         fresh = '/root/firecontroller-operations/release-fresh'
         original_digest = hashlib.sha256(TEMPLATE).hexdigest()
-        for bom, newline in ((b'', b'\r\n'), (b'\xef\xbb\xbf', b'\n'),
+        for bom, newline in ((b'', b'\r'), (b'', b'\r\n'), (b'\xef\xbb\xbf', b'\n'),
                              (b'\xef\xbb\xbf', b'\r\n')):
             with self.subTest(bom=bom, newline=newline):
                 raw = bom + TEMPLATE.replace(b'\n', newline)
@@ -125,15 +125,15 @@ class RenderTest(unittest.TestCase):
             (root / 'execution-review.json').write_text(json.dumps(
                 dict(state='independently_reviewed', source='fixture', hashes=hashes)))
             names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
-            fake_sys = types.SimpleNamespace(argv=['script', '--prepare-reviewed-image'], modules=sys.modules)
             code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
             for tampered in (False, 'file', 'manifest', 'incomplete'):
-                with self.subTest(tampered=tampered), patch.dict(sys.modules):
+                with (self.subTest(tampered=tampered), patch.dict(sys.modules),
+                      patch.object(sys, 'argv', ['script', '--prepare-reviewed-image'])):
                     for name in names:
                         sys.modules.pop(name, None)
                     for marker in load_markers.values():
                         marker.unlink(missing_ok=True)
-                    context = dict(R=root, SOURCE='fixture', sys=fake_sys, target='firecontroller')
+                    context = dict(R=root, SOURCE='fixture', target='firecontroller')
                     exec('def preimage(): return target', context)
                     if tampered == 'incomplete':
                         current = {k:v for k,v in hashes.items() if k != 'rollout.py'}

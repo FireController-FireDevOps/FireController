@@ -198,13 +198,14 @@ func main() {
 				panic(insertErr)
 			}
 			// This oversized-request control shows that the same volume
-			// enforces a kernel allocation limit. It does not independently
-			// establish that SQLite's preceding write exhausted that volume.
+			// reports insufficient space, not merely a separate quota limit.
+			// It does not independently establish that SQLite's preceding
+			// write exhausted that volume.
 			var fs syscall.Statfs_t
 			require(syscall.Statfs(*data, &fs))
 			hardErr := syscall.Fallocate(int(probe.Fd()), 0, 0, 48*1024*1024)
-			if hardErr != syscall.ENOSPC && hardErr != syscall.EDQUOT {
-				panic(fmt.Sprintf("kernel limit not witnessed: %v", hardErr))
+			if hardErr != syscall.ENOSPC {
+				panic(fmt.Sprintf("volume space limit not witnessed: %v", hardErr))
 			}
 			sum(map[string]any{"state": "sqlite_full", "main_bytes": st.Size(),
 				"wal_peak": peak, "blocked_parent_write": true, "blocked_outside_write": true, "mode": mode,
