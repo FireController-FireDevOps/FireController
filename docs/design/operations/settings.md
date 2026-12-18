@@ -1,23 +1,24 @@
 # Which settings can an operator change?
 
-Checked against `origin/develop` at `6d9ba6c80` (18 Dec 2026) and the live instance's `setting_list`. It starts from the [12 Dec inventory](../../records/operator-config-inventory-2026-12-12.md) and the [13 Dec verdicts](../../records/operator-config-verdicts-2026-12-13.md). **NEW** marks a setting that is missing from both.
+Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live instance's `setting_list`. It starts from the [12 Dec inventory](../../records/operator-config-inventory-2026-12-12.md) and the [13 Dec verdicts](../../records/operator-config-verdicts-2026-12-13.md). **NEW** marks a setting that is missing from both.
 
 ## Invariants
 
 - **TESTED** An instance `off` or `hold` beats a project `on` for the same key. [TestAutoRestackSettingScopesValidationAndReplay](../../../internal/opvars/settings_test.go), [TestDispatchSettingsCatalogResetAndHistory](../../../internal/opvars/settings_test.go)
 - **TESTED** A dispatch hold stops new review work at selection, reservation and admission, while running work settles. [TestDispatchHoldBlocksSelectionReservationAndAdmission](../../../internal/reviewexec/attempts_test.go)
 - **TESTED** Typed settings never use up the 32 opaque variables of a scope. [TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity](../../../internal/opvars/snapshot_test.go)
-- **UNTESTED** Each live control has exactly one write path. A plain value goes in the [settings registry](../../../internal/settingsmodel/model.go). A control that running review work pins by revision, that carries a worker's authorization, or that belongs to one PR, worker or role keeps its own revisioned store, for example [project review policy](../../../internal/reviewexec/policy.go).
+- **TESTED** Every project or instance setting lives in one store, the [settings registry](../../../internal/settingsmodel/model.go), and has one write path: the settings routes, `fc settings`, MCP `setting_*` and the Settings page. The old per-feature write routes and tools are gone. [TestPolicyHTTPSettingsWriteAndRead](../../../internal/reviewexec/policy_http_test.go), [TestQueueSortingSettingPreservesConfigurationAndRetries](../../../internal/reviewexec/queue_sort_http_test.go), [TestSchedulingHTTPDefaultsStrictCASAndPermissions](../../../internal/reviewexec/scheduling_test.go), [TestDaemonRouteIndex](../../../cmd/fcd/route_index_test.go), [TestMCPDocumentInventoryMatchesSDKDiscovery](../../../internal/mcpadapter/doc_inventory_test.go)
+- **TESTED** A registry setting that running review work pins by revision keeps its value in that feature's record through a [setting store](../../../internal/opvars/settings_store.go), so a write is still one whole revision of that record, and automatic scheduling still records the writer's worker as its authorizer. [TestBrowserSchedulingCookieAuthorityAndExplicitAuthorizer](../../../internal/server/browser_scheduling_test.go)
 
 ## How many there are
 
 | Where it lives | Count | How to change it |
 | --- | --- | --- |
-| [Settings registry](#settings-registry) | 27 | Settings page, `fc settings`, MCP `setting_*`. Live. |
-| [Other live controls](#other-live-controls) | 12 | Each has its own page, CLI command and MCP tool. Live. Kept out of the registry; see why below. |
+| [Settings registry](#settings-registry) | 41 | Settings page, `fc settings`, MCP `setting_*`. Live. |
+| [Per-PR, worker and role records](#per-pr-worker-and-role-records) | 8 | Each has its own page, CLI command and MCP tool. Live. Not settings of a project or instance; see why below. |
 | [Startup and host](#startup-and-host) | 18 | `fcd` flags, private config files, `deploy.py` options, host units. Restart or redeploy. |
 | [Fixed in code](#fixed-in-code) | 25 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27; F33 was removed. |
-| **Total** | **82** | 8 proposed rows split into 20 registry keys. 10 marked NEW. |
+| **Total** | **92** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 10 rows marked NEW. |
 
 "Proposal" is the verdict from 13 Dec (rank in brackets) unless the row is NEW. "Expose live" means a live setting, which per the invariant above belongs in the registry.
 
@@ -52,30 +53,37 @@ Checked against `origin/develop` at `6d9ba6c80` (18 Dec 2026) and the live insta
 | R25 | `settings.health.restore_proof_max_age_days` (was F3, instance) | 8 | Built 18 Dec | Restore freshness depends on the site's proof calendar. |
 | R26 | `settings.inbox.reminder_first_seconds` (was F8) | 3600 | Built 18 Dec | Overnight projects want slower reminders; the wake helper gets the cadence with each digest. |
 | R27 | `settings.inbox.reminder_second_seconds` (was F8) | 14400 | Built 18 Dec | Same for later reminders. |
+| R28 | `settings.review.paused` (was L1) | `off` | Moved 18 Dec | Stops a whole project's reviews; running work settles. Store `execution`. |
+| R29 | `settings.review.mode` (was L1) | `independent` | Moved 18 Dec | Stacked repos review in stack order. Store `execution`. |
+| R30 | `settings.review.channels` (was L1) | `cli,hosted` | Moved 18 Dec | A project may run one channel only. Store `execution`. |
+| R31 | `settings.review.queue_sort` (was L3) | `auto` | Moved 18 Dec | Keep a hand-ordered queue. Store `execution`, still behind the S8 write gate. |
+| R32 | `settings.review.automatic_hosted` (was L2) | `off` | Moved 18 Dec | Turn Hosted on after checking quota. Records the writer's worker as authorizer. Store `scheduling`. |
+| R33 | `settings.review.automatic_cli` (was L2) | `off` | Moved 18 Dec | Same for CLI. Store `scheduling`. |
+| R34 | `settings.review.required_channels` (was L3) | none | Moved 18 Dec | The channels a PR needs before it counts as reviewed. Set first. Store `policy`. |
+| R35 | `settings.review.block_on_incoming_findings` (was L3) | `off` | Moved 18 Dec | Hold reviews while routed findings wait for a decision. Store `policy`. |
+| R36 | `settings.review.max_files` (was L7) | 0 (no limit) | Moved 18 Dec | Generated trees and small hand-reviewed repos need different limits. Store `policy`. |
+| R37 | `settings.review.round_defaults` (was L4) | none | Moved 18 Dec | Fixed round budgets per project. Clears R38. Store `policy`. |
+| R38 | `settings.review.round_size_tiers` (was L5) **NEW** | built-in tiers | Moved 18 Dec | Three file-count tiers (built-in 1–10, 11–40, 41–100 files) so small PRs do not get large-PR budgets. Clears R37. Store `policy`. |
+| R39 | `settings.ci.watched_branches` (was L8) | none | Moved 18 Dec | Picked per project at setup, never derived; changed here afterwards. Store `branches`. |
+| R40 | `settings.health.operations_home` (was L9, instance) | none | Moved 18 Dec | Says which project receives instance health issues. Store `health`. |
+| R41 | `settings.health.operators` (was L9, instance) | none | Moved 18 Dec | Workers there who receive them. Store `health`. |
 
-## Other live controls
+Rows R28 to R41 keep their value in the feature's own revisioned record, named by the store. All keys of one store share its revision, which running review operations pin (`configuration_revision`, `policy_revision`, `scheduling_revision`), so a write is never half seen. They have project scope only (R40 and R41 instance only), and their history is the feature's own events rather than `setting_history`. R28 to R39 need project write; other project settings need a project manager.
 
-These are live but each has its own store. They stay out of the registry on purpose (decided 18 Dec):
+## Per-PR, worker and role records
 
-- L1 to L5 and L7 are written as one revisioned record that running review operations pin (`configuration_revision`, `policy_revision`, `scheduling_revision`). Splitting them into separate keys would let a running review see half of a change.
-- L2 also records which worker and credential authorized automatic requests. A plain setting has no authorizer, so moving it would remove that check.
-- L6, L10, L11 and L12 belong to one PR, worker or role, not to a project or instance.
-- L8 and L9 are lists picked at setup. They change rarely and already have one write path each.
+These are live, but each belongs to one PR, worker or role, is a list of PRs, or is part of a published document. None is a setting of a whole project or instance, so they keep their own tools (decided 18 Dec):
 
-| # | Setting | Where today | Proposal | Why |
+| # | Record | Where | Proposal | Why it is not a setting |
 | --- | --- | --- | --- | --- |
-| L1 | Review execution setup and project pause | `review_execution_configure`, Reviews page | Expose live (3) | Picks capability, mode and queue; the pause stops a whole project's reviews. |
-| L2 | Automatic Hosted and CLI requests, per-PR pause | `review_scheduling_configure`, queue row | Expose live (6) | Turn a channel on after checking quota, or pause one PR during a release. |
-| L3 | Queue priority, sort, required channels, incoming-finding policy | `review_policy_configure`, queue | Expose live (22) | Push a release fix forward or require the channels a project wants. |
-| L4 | Project round defaults (fixed min/max per lane) | `review_policy_configure` | Expose live (23) | Review budgets differ per project. |
-| L5 | Round size tiers **NEW** | `review_policy_configure` `round_size_tiers` | Expose live | Three file-count tiers set new PRs' CLI and Hosted rounds (built-in 1–10, 11–40, 41–100 files). Small PRs should not get large-PR budgets. |
-| L6 | Per-PR lane rounds, taper and extra-round grants | `review_rounds_configure`, PR row | Expose live (23) | A risky PR needs more rounds than its project default. |
-| L7 | Review file ceiling and suggested PR size | `review_policy_configure`, presentation | Expose live (14) | Generated trees and small hand-reviewed repos need different limits. |
-| L8 | Watched branches | `project_watched_branches_set` | Expose live | Picked per project at setup, never derived. |
-| L9 | Operations home project and instance operators | `health_settings_replace` | Expose live | Says who receives instance health issues. Instance administrator only. |
-| L10 | Worker pause and wake location | `worker_pause_replace`, `worker_wake_location_claim` | Expose live (10) | Stop one worker's wakes. A host- or project-wide wake stop is still missing. |
-| L11 | Notice follow and mute | `review_following_update` | Expose live (21) | Quiet a noisy PR without losing urgent alerts. |
-| L12 | Project roles (contact, review-queue owner) | `project_role_set` | Expose live | Routes project messages and review notices to one holder. |
+| K1 | Review capability and queue membership (was L1) | `review_execution_configure`, Reviews page | Expose live (3) | Sets up review execution. The capability binding is instance-owned (managers may pick a `manager_selectable` one); the queue is a list of PRs. Once set up, this refuses mode, channel, pause and sort changes. |
+| K2 | Per-PR scheduling pause (was L2) | `review_pull_scheduling_update`, queue row | Expose live (6) | Belongs to one PR. |
+| K3 | Queue priority (was L3) | `fc reviews queue-priority`, queue page | Expose live (22) | Orders PRs, not a project value. |
+| K4 | Per-PR lane rounds, taper and extra-round grants (was L6) | `review_rounds_configure`, PR row | Expose live (23) | Belongs to one PR. R37 and R38 set its starting values. |
+| K5 | Suggested PR size (was L7) | `presentation_replace` | Expose live (14) | Part of the presentation document the public status page publishes. |
+| K6 | Worker pause and wake location (was L10) | `worker_pause_replace`, `worker_wake_location_claim` | Expose live (10) | Belongs to one worker. A host- or project-wide wake stop is still missing. |
+| K7 | Notice follow and mute (was L11) | `review_following_update` | Expose live (21) | Belongs to one worker and PR. |
+| K8 | Project roles (contact, review-queue owner) (was L12) | `project_role_set` | Expose live | Names a worker for a role; routing, not a value. |
 
 ## Startup and host
 
@@ -123,7 +131,7 @@ These are live but each has its own store. They stay out of the registry on purp
 | F25 | Browser refresh | Queue 5 m, presence 15 s | Leave | Low-rate fallback reads. |
 | F26 | Browser stream bounds | SSE 1 MiB, 45 s idle | Leave | Server, browser and proxy must agree. |
 | F27 | Repository identity and links | FireController-FireDevOps/FireController | Leave | Shared by all installations. |
-| F28 | Contributor PR size guidance | 60–80 files | Leave | This repo's guidance; S-rows and L7 cover other repos. |
+| F28 | Contributor PR size guidance | 60–80 files | Leave | This repo's guidance; R36 and K5 cover other repos. |
 | F29 | GitHub cache and schedule persistence **NEW** | Save every 15 m and on shutdown; schedule reused within 30 m | Leave | Lets a deploy revalidate with free 304s. No site needs a different value. |
 | F30 | Actions log reads **NEW** | Last 2 MiB first, 32 KiB pages, one read at a time | Leave | Keeps answers under the MCP reply budget. |
 | F31 | CLI rolling-window recheck **NEW** | Uses the provider's proven deadline | Leave | Provider-owned timing, not a site choice. |
