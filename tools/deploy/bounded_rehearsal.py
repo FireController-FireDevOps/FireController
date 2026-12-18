@@ -166,6 +166,15 @@ def success_receipt(intent):
             'source': intent.get('source'), 'logical_bytes_removed': intent.get('bytes')}
 
 
+def require_stored_success_intent(work, intent):
+    try:
+        observed = failed_equivalent.read_record(work / SUCCESS_INTENT)
+    except OSError as exc:
+        raise Refuse('successful disposition intent is unavailable') from exc
+    if observed != intent:
+        raise Refuse('successful disposition intent changed')
+
+
 def settle_success(work, intent, args, held):
     """Resume only the originally authorized duplicate removal, not adoption."""
     paths = [str(Path(path)) for path, _ in held]
@@ -237,12 +246,15 @@ def settle_success(work, intent, args, held):
     operation.sync_directory(work)
     current_custody()
     if current is not None:
+        require_stored_success_intent(work, intent)
         current.unlink()
     operation.sync_directory(work)
     if has_output:
+        require_stored_success_intent(work, intent)
         database.unlink()
     operation.sync_directory(output.parent)
     success_inventory(work, supervised=intent['supervised'], removed=True, intent_present=True)
+    require_stored_success_intent(work, intent)
     operation.new_json(receipt_path, receipt)
 
 
@@ -295,6 +307,24 @@ def _lexical_failure_provenance(proof):
     if not isinstance(proof, dict) or "bounded_custody" not in proof:
         return proof
     return dict(proof, bounded_custody=_lexical_recovery_custody(proof["bounded_custody"]))
+
+
+def require_canonical_report(work, revision, report):
+    canonical = work / 'rehearsal.json'
+
+    def observe():
+        info = canonical.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or (info.st_dev, info.st_ino) != tuple(report['report_identity'])):
+            raise Refuse('canonical report identity changed')
+        return operation.file_identity(info)
+
+    try:
+        original = observe()
+        if operation.checked_report(canonical, revision) != tuple(report['report_hashes']) or observe() != original:
+            raise Refuse('canonical report proof changed')
+    except OSError as exc:
+        raise Refuse('canonical report is unavailable') from exc
 
 
 def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_name,
@@ -390,15 +420,21 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         terminal = dict(started, state='passed', finished_at=result['finished_at'], output_sha256=out_sha,
                         report_sha256=report_sha, logical_tables_sha256=semantic_sha, byte_equivalent_recovery=False)
         terminal_path = work / 'terminal.json'
+
+        def current_with_report():
+            current()
+            require_canonical_report(work, started['source_revision'], report)
+
         current()
         operation.sync_directory(data)
         operation.sync_directory(work)
+        current_with_report()
         if terminal_path.exists() or terminal_path.is_symlink():
             if failed_equivalent.read_record(terminal_path) != terminal:
                 raise Refuse('report terminal receipt differs from original proof')
         else:
             operation.new_json(terminal_path, terminal)
-        current()
+        current_with_report()
         verify_prepared_disposition = os.path.lexists(work / SUCCESS_INTENT)
         disposition_prepared = verify_prepared_disposition or prepare_equivalent_disposition
         if disposition_prepared:
@@ -407,11 +443,11 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
                 {'operation': operation_name, 'lease': lease, 'supervised': supervised,
                  'source_owner_uid': source_owner_uid, 'max_database_bytes': max_database_bytes,
                  'runner': runner, 'runner_sha256': started['runner_sha256']},
-                held, report_pending=True, require_current=current,
+                held, report_pending=True, require_current=current_with_report,
                 output_identity=operation.file_identity(out_info),
                 source_identity=operation.file_identity(source_info),
                 require_existing=verify_prepared_disposition)
-        current()
+        current_with_report()
         finish_report_handoff(pending, pending_info)
         retention = ('equivalent_disposition_prepared' if disposition_prepared
                      else 'explicit_disposition_required')

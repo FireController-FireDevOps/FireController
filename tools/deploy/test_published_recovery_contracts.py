@@ -112,7 +112,7 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     (bounded.failed_equivalent, dict(read_record=lambda p: records[p],
                                                    identity=lambda p: [4, 1 if p == lease else p.lstat().st_ino],
                                                    require_no_source_sidecars=Mock())),
-                    (storage, dict(Path=self.path, os=NS(link=link), report_mount_identity=lambda _: 77)),
+                    (storage, dict(Path=self.path, os=NS(link=link, scandir=lambda p: nullcontext(p.iterdir())), report_mount_identity=lambda _: 77)),
                 ):
                     for name, value in replacements.items():
                         stack.enter_context(patch.object(module, name, value))
@@ -224,7 +224,7 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     (bounded.failed_equivalent, dict(read_record=lambda p: records[p],
                                                    identity=lambda p: [4, 1 if p == lease else p.lstat().st_ino],
                                                    require_no_source_sidecars=Mock())),
-                    (storage, dict(Path=self.path, os=NS(link=link), report_mount_identity=lambda _: 77)),
+                    (storage, dict(Path=self.path, os=NS(link=link, scandir=lambda p: nullcontext(p.iterdir())), report_mount_identity=lambda _: 77)),
                     (self.path, dict(unlink=lambda p: unlink_fixture(p))),
                 ):
                     for key, value in replacements.items():

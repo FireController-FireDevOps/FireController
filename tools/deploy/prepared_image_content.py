@@ -89,11 +89,17 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
         raise ValueError('unexpected image reference')
     cfg, layers, diffs = read_graph(image, get_blob, read_bounded=read_bounded)
     prior_cfg, prior_layers, prior_diffs = read_graph(previous_image, get_blob, read_bounded=read_bounded)
-    runtime = cfg['config']
+    runtime = cfg.get('config')
+    if not isinstance(runtime, dict):
+        raise ValueError('prepared image requires a runtime configuration object')
     labels = runtime.get('Labels')
     if not isinstance(labels, dict) or labels.get(REVISION) != source:
         raise ValueError('image revision changed')
-    expected_runtime = prior_cfg['config']
+    # The OCI config object is optional, but this proof attests that
+    # the exact prior runtime configuration has been preserved.
+    expected_runtime = prior_cfg.get('config')
+    if not isinstance(expected_runtime, dict):
+        raise ValueError('prior image requires a runtime configuration object')
     prior_labels = expected_runtime.get('Labels')
     if prior_labels is None:
         prior_labels = {}

@@ -186,6 +186,25 @@ class ContentTest(unittest.TestCase):
                     else:
                         self.assertEqual(self.verify(), self.report['image'])
 
+    def test_both_images_require_provable_runtime_configuration(self):
+        self.assertEqual(self.verify(), self.report['image'])
+        for prior in (False, True):
+            for runtime in ('missing', None, [], False):
+                with self.subTest(prior=prior, runtime=runtime):
+                    self.prepare(self.binary)
+
+                    def edit(manifest, config, store):
+                        if runtime == 'missing':
+                            del config['config']
+                        else:
+                            config['config'] = runtime
+                        manifest['config'].update(store(config))
+
+                    self.replace_graph_metadata(prior, edit)
+                    role = 'prior' if prior else 'prepared'
+                    with self.assertRaisesRegex(ValueError, f'{role} image requires a runtime configuration object'):
+                        self.verify()
+
     def test_null_prior_labels_are_an_absent_optional_map(self):
         def edit(manifest, config, store):
             config['config']['Labels'] = None

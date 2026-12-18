@@ -255,12 +255,14 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(recovery["version"], 1)
                 self.assertEqual(len(recovery["mount_identity"]), 3)
                 pending = self.root / "scoped-failure-intent.json"
-                def verify_retained(*args):
+                def verify_retained(*args, require_current):
+                    require_current()
                     self.assertEqual(json.loads(pending.read_bytes())["recovery"], recovery)
                     raise Refuse("fixture stops before scaffold removal")
                 with patch("rehearsal_storage_contract._resume_failed_scaffold", side_effect=verify_retained):
                     with self.assertRaisesRegex(Refuse, "fixture stops"):
-                        publish_scoped_launch_failure(self.root, sha, evidence, recovery=recovery)
+                        publish_scoped_launch_failure(
+                            self.root, sha, evidence, recovery=recovery, require_current=lambda: None)
                 self.assertTrue(launcher.exists())
                 with self.assertRaisesRegex(Refuse, "identity differs"):
                     publish_scoped_launch_failure(self.root, sha, evidence)
