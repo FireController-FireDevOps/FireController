@@ -586,3 +586,22 @@ it('measures quoted indented code from the current column', () => {
   const code = '>\t  <strong>Literal code</strong>';
   expect(reviewProviderText(code, 'Unrelated')).toEqual({ full: code, rationale: '' });
 });
+
+describe('parser-backed structure (review regressions)', () => {
+  it('keeps a quoted technical section hidden past a fenced example', () => {
+    const detail = '> ## Diagnostics\n> ```text\n> example\n> ```\n> More tool output.\n\nPublic paragraph.';
+    expect(reviewProviderText(detail, 'Title').rationale).toBe('Public paragraph.');
+  });
+
+  it('keeps fenced code literal inside a provider wrapper without a blank line', () => {
+    const detail = '<details><summary>Notes</summary>\n```html\n<strong>literal</strong>\n```\n</details>\n\nPublic.';
+    expect(reviewProviderText(detail, 'Title').full).toContain('```html\n<strong>literal</strong>\n```');
+  });
+
+  it('formats deep lists with many blank lines in bounded time', () => {
+    const detail = '- '.repeat(4000) + 'item' + '\n'.repeat(4000) + 'End.';
+    const started = performance.now();
+    expect(reviewProviderText(detail, 'Title').rationale).toContain('End.');
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
