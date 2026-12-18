@@ -1,9 +1,12 @@
 import fcntl
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
+import stat
 import signal
 import subprocess
 import time
@@ -16,11 +19,30 @@ import rehearsal_operation as operation
 from artifact_retention import Refuse
 
 
-class RehearsalOperationTests(unittest.TestCase):
+_FIXTURE_PREFIX = "fc-rehearsal-"
+_FIXTURE_INTERPRETER = "fixture-python"
+# Leave the whole interpreter line, including its newline, inside the Linux
+# kernel's 256-byte shebang buffer.
+_FIXTURE_SHEBANG_MAX_BYTES = 255
+
+
+def fixture_interpreter_line(interpreter):
+    line = "#!" + str(interpreter) + "\n"
+    if len(os.fsencode(line)) > _FIXTURE_SHEBANG_MAX_BYTES:
+        raise ValueError("Test TMPDIR is too long for the rehearsal fixture interpreter")
+    return line
+
+
+class RehearsalFixture:
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        parent = Path(os.environ.get("TMPDIR") or "/tmp").resolve(strict=True)
+        operation.validate_supervised_paths(parent, parent)
+        # tempfile appends an eight-character suffix to this prefix. Refuse
+        # an unsupported parent before allocating or copying fixture data.
+        fixture_interpreter_line(parent / (_FIXTURE_PREFIX + "x" * 8) / _FIXTURE_INTERPRETER)
+        self.base = Path(tempfile.mkdtemp(prefix=_FIXTURE_PREFIX, dir=parent))
+        self._fixture_custody_ended = True
+        self.addCleanup(self.remove_fixture_workspace)
         self.root = self.base / "operations"
         self.root.mkdir(mode=0o700)
         self.lease = self.base / "lease"
@@ -52,12 +74,20 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                          runner=self.runner, runner_sha256=self.hash(self.runner), revision="c"*40,
                          operation="first", max_database_bytes=1024**2, reserve_bytes=0)
 
+    def remove_fixture_workspace(self):
+        if self._fixture_custody_ended:
+            shutil.rmtree(self.base)
+
     @staticmethod
     def hash(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def set_runner(self, code):
-        self.runner.write_text('#!' + sys.executable + '\n' + code)
+        interpreter = self.base / _FIXTURE_INTERPRETER
+        line = fixture_interpreter_line(interpreter)
+        if not interpreter.is_symlink():
+            interpreter.symlink_to(Path(sys.executable).resolve())
+        self.runner.write_text(line + code)
         self.runner.chmod(0o700)
         if hasattr(self, 'args'):
             self.args['runner_sha256'] = self.hash(self.runner)
@@ -65,6 +95,17 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
     def run_operation(self, **changes):
         return operation.execute(**dict(self.args, **changes))
 
+
+class RehearsalFixturePathTests(unittest.TestCase):
+    def test_interpreter_line_is_bounded_in_bytes(self):
+        short = Path("/tmp") / ("x" * 100) / _FIXTURE_INTERPRETER
+        self.assertEqual(fixture_interpreter_line(short), "#!" + str(short) + "\n")
+        long = Path("/tmp") / ("x" * 150) / ("x" * 100) / _FIXTURE_INTERPRETER
+        with self.assertRaisesRegex(ValueError, "TMPDIR is too long"):
+            fixture_interpreter_line(long)
+
+
+class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
     def test_disposable_success_preserves_source_runner_and_proof(self):
         runner_bytes = self.runner.read_bytes()
         result = self.run_operation(discard_passed_output=True)
@@ -81,6 +122,16 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
         self.run_operation(operation='second', discard_passed_output=True)
         self.assertFalse((self.root/'second/data/firecontroller.sqlite').exists())
         self.assertEqual(json.loads((self.root/'second/disposal.json').read_text())['logical_tables_sha256'], proof['logical_tables_sha256'])
+
+    def test_runner_shebang_uses_private_space_free_interpreter(self):
+        target = self.base / "python with spaces"
+        target.symlink_to(Path(sys.executable).resolve())
+        interpreter = self.base / "fixture-python"
+        interpreter.unlink()
+        with patch.object(sys, "executable", str(target)):
+            self.set_runner(self.code)
+        self.assertEqual(self.runner.read_text().splitlines()[0], "#!" + str(interpreter))
+        self.assertEqual(self.run_operation()["state"], "passed")
 
     def test_disposable_failure_preserves_diagnostic_database(self):
         self.set_runner(self.code + '\nraise SystemExit(1)\n')
@@ -124,29 +175,92 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
 
     def test_operator_cancel_reaps_only_spawned_session_without_receipt(self):
         child=Mock(pid=123)
-        child.wait.side_effect=[KeyboardInterrupt(), -signal.SIGKILL]
+        probes = []
+
+        def probe(idtype, pid, flags):
+            self.assertEqual((idtype, pid), (os.P_PID, child.pid))
+            self.assertEqual(flags, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            probes.append(pid)
+            if len(probes) == 1:
+                raise KeyboardInterrupt()
+            self.assertEqual(len(probes), 2)
+            return None
+
         with patch.object(operation.subprocess,'Popen',return_value=child) as launch, \
                 patch.object(operation.os,'killpg') as kill_group, \
-                patch.object(operation.os,'waitid',return_value=None):
+                patch.object(operation.os,'waitid',side_effect=probe) as observe, \
+                patch.object(operation.os,'waitpid') as reap:
+            def reap_owned(pid, options):
+                kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
+                return pid, signal.SIGKILL
+            reap.side_effect = reap_owned
             with self.assertRaises(KeyboardInterrupt):
                 self.run_operation()
         self.assertTrue(launch.call_args.kwargs['start_new_session'])
-        kill_group.assert_called_once_with(child.pid,signal.SIGKILL)
-        self.assertEqual(child.wait.call_count,2)
+        self.assertEqual(observe.call_count, 2)
+        reap.assert_called_once_with(child.pid, os.WNOHANG)
+        child.wait.assert_not_called()
         work=self.root/'first'
         self.assertFalse((work/'terminal.json').exists())
         self.assertFalse((work/'failure.json').exists())
         self.assertTrue((work/'data/firecontroller.sqlite').is_file())
 
+    def test_scoped_admission_refusal_does_not_open_consumer(self):
+        import rehearsal_storage_contract as storage
+
+        @contextmanager
+        def refuse_on_enter():
+            raise Refuse("fixture storage refused")
+            yield
+
+        with (patch.object(storage, "validate_policy"),
+              patch.object(storage, "admit", return_value=refuse_on_enter()),
+              patch.object(operation, "open_lease") as consumer):
+            with self.assertRaisesRegex(Refuse, "fixture storage refused"):
+                self.run_operation(storage_policy={})
+        consumer.assert_not_called()
+
+    def test_sigterm_and_sigint_during_launch_cancel_owned_child_without_receipt(self):
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signum=signum), tempfile.TemporaryDirectory(dir=self.root) as scope:
+                self.assert_launch_cancellation(signum, Path(scope).name)
+
+    def assert_launch_cancellation(self, signum, operation_name):
+        child = Mock(pid=123, args=['fixture'])
+        previous = signal.getsignal(signum)
+
+        def launch(argv, **kwargs):
+            self.assertTrue(kwargs['start_new_session'])
+            self.assertEqual(Path(argv[0]).read_bytes(), self.runner.read_bytes())
+            self.assertNotEqual(Path(argv[0]), self.runner)
+            signal.getsignal(signum)(signum, None)
+            return child
+
+        with patch.object(operation.subprocess, 'Popen', side_effect=launch), \
+                patch.object(operation.os, 'killpg') as kill_group, \
+                patch.object(operation.os, 'waitid', return_value=None), \
+                patch.object(operation.os, 'waitpid', return_value=(child.pid, signal.SIGKILL)) as reap:
+            with self.assertRaisesRegex(Refuse, 'foreground rehearsal cancelled'):
+                self.run_operation(operation=operation_name + "-case")
+        kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
+        reap.assert_called_once_with(child.pid, os.WNOHANG)
+        self.assertEqual(signal.getsignal(signum), previous)
+        work = self.root / (operation_name + '-case')
+        self.assertFalse((work / 'terminal.json').exists())
+        self.assertFalse((work / 'failure.json').exists())
+        self.assertTrue((work / 'data/firecontroller.sqlite').is_file())
+
     def test_operator_cancel_does_not_signal_reused_group(self):
         child=Mock(pid=123)
-        child.wait.side_effect=[KeyboardInterrupt(), 0]
         with patch.object(operation.subprocess,'Popen',return_value=child), \
                 patch.object(operation.os,'killpg') as kill_group, \
-                patch.object(operation.os,'waitid',side_effect=ChildProcessError):
+                patch.object(operation.os,'waitid',side_effect=[KeyboardInterrupt(), ChildProcessError]), \
+                patch.object(operation.os,'waitpid') as reap:
             with self.assertRaises(KeyboardInterrupt):
                 self.run_operation()
         kill_group.assert_not_called()
+        reap.assert_not_called()
+        child.wait.assert_not_called()
         self.assertFalse((self.root/'first/terminal.json').exists())
 
     def test_quick_supervised_failure_bound_to_launcher_not_active_poll(self):
@@ -164,11 +278,19 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
         def launch(command, *, stdout, stderr, env):
             self.assertEqual(stdout,subprocess.DEVNULL)
             self.assertEqual(env['LC_ALL'],'C')
-            stderr.write(f'Running as unit: {unit}; invocation ID: {invocation}\n'.encode())
+            self.assertEqual(env['SYSTEMD_COLORS'], 'off')
+            if env.get('SYSTEMD_LOG_LEVEL') == 'info' and all(
+                    env.get('SYSTEMD_LOG_' + key) == '0' for key in ('LOCATION', 'TIME', 'TID')):
+                stderr.write(f'Running as unit: {unit}; invocation ID: {invocation}\n'.encode())
             return child
-        with patch.object(supervisor,'properties',return_value={'LoadState':'not-found'}) as inspect, \
+        with patch.dict(os.environ, {'SYSTEMD_COLORS': '1', 'SYSTEMD_LOG_LEVEL': 'err', 'SYSTEMD_LOG_LOCATION': '1',
+                                     'SYSTEMD_LOG_TIME': '1', 'SYSTEMD_LOG_TID': '1'}), \
+                patch.object(supervisor,'properties',return_value={'LoadState':'not-found'}) as inspect, \
                 patch.object(supervisor.subprocess,'Popen',side_effect=launch):
             code,observed=supervisor.run_observed(work,self.lease,lease_id,command)
+            self.assertEqual(os.environ['SYSTEMD_LOG_LEVEL'], 'err')
+            self.assertTrue(all(os.environ['SYSTEMD_LOG_' + key] == '1'
+                                for key in ('LOCATION', 'TIME', 'TID')))
         inspect.assert_called_once_with(unit)
         self.assertEqual(code,7)
         self.assertEqual(observed['invocation'],invocation)
@@ -177,37 +299,58 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                 'MainPID':'0','ControlPID':'0','Result':'exit-code','ExecMainStatus':'7','ControlGroup':''}
         with self.lease.open() as lock, patch.object(supervisor,'properties',return_value=failed):
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            for record in ('supervisor-start.json', 'supervisor-observed.json'):
+                path = work / record
+                saved = path.with_suffix('.saved')
+                for defect in ('fifo', 'symlink', 'oversized'):
+                    with self.subTest(record=record, defect=defect):
+                        path.rename(saved)
+                        try:
+                            if defect == 'fifo':
+                                os.mkfifo(path)
+                            elif defect == 'symlink':
+                                path.symlink_to(saved)
+                            else:
+                                path.write_bytes(b'x' * (16 * 1024 + 1))
+                            with (patch.object(supervisor, 'properties') as lookup,
+                                  self.assertRaises(Refuse)):
+                                supervisor.qualify_failure(work,self.lease,lock,observed,code)
+                            lookup.assert_not_called()
+                        finally:
+                            path.unlink()
+                            saved.rename(path)
             with self.assertRaisesRegex(Refuse,'outcome unresolved'):
                 supervisor.qualify_failure(work,self.lease,lock,observed,code)
             failed['InvocationID']=invocation
-            with patch.object(supervisor.Path,'exists',return_value=False):
+            real_lstat=supervisor.Path.lstat
+            group=Path('/sys/fs/cgroup/system.slice')/unit
+            def invisible(path):
+                if path==group:
+                    raise FileNotFoundError(str(path))
+                return real_lstat(path)
+            with patch.object(supervisor.Path,'lstat',autospec=True,side_effect=invisible):
+                failed['ControlGroup']=observed['cgroup']
+                with self.assertRaisesRegex(Refuse,'reported supervisor cgroup is not visible'):
+                    supervisor.qualify_failure(work,self.lease,lock,observed,code)
+                failed['ControlGroup']=''
                 result=supervisor.qualify_failure(work,self.lease,lock,observed,code)
         self.assertEqual(result['state'],'known_failed_unit')
 
-    def test_legacy_supervisor_retains_exact_active_observation(self):
+    def test_legacy_supervisor_refuses_before_staging(self):
         import supervised_failure as supervisor
-        work=self.root/'legacy'
-        work.mkdir(mode=0o700)
-        unit=supervisor.unit_for(work)
-        lease_id=supervisor.ident(self.lease)
-        command=supervisor.observed_command(work,self.lease,self.lease.stat())
-        def launch(command, *, stdout, stderr, env):
-            stderr.write(f'Running as unit: {unit}\n'.encode())
-            stderr.flush()
-            child=Mock()
-            child.wait.side_effect=[subprocess.TimeoutExpired(command,.05),7]
-            return child
-        active={'LoadState':'loaded','ActiveState':'active','InvocationID':'c'*32,
-                'ControlGroup':'/system.slice/'+unit}
-        with patch.object(supervisor,'properties',side_effect=[{'LoadState':'not-found'},active]), \
-                patch.object(supervisor.subprocess,'Popen',side_effect=launch):
-            code,observed=supervisor.run_observed(work,self.lease,lease_id,command)
-        self.assertEqual(code,7)
-        self.assertEqual(observed['invocation'],'c'*32)
+        legacy = subprocess.CompletedProcess([], 0, stdout=b'systemd 252 (252.99)\n')
+        with patch.object(supervisor.subprocess, 'run', return_value=legacy) as run, \
+                patch.object(supervisor, 'run_observed') as launch:
+            with self.assertRaisesRegex(Refuse, 'requires systemd 255'):
+                self.run_operation(supervised=True, observe_supervised_failure=True)
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/systemd-run', '--version'])
+        launch.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_supervisor_without_exact_launcher_receipt_stays_unresolved(self):
         import supervised_failure as supervisor
-        for i,receipt in enumerate([b'',b'Running as unit: other.service; invocation ID: '+b'f'*32]):
+        for i,receipt in enumerate([b'',b'Running as unit: other.service; invocation ID: '+b'f'*32,
+                                    b'Running as unit: '+supervisor.unit_for(self.root/'unknown2').encode()]):
             work=self.root/('unknown'+str(i))
             work.mkdir(mode=0o700)
             lease_id=supervisor.ident(self.lease)
@@ -222,6 +365,57 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                 self.assertEqual(supervisor.run_observed(work,self.lease,lease_id,command),(7,None))
             self.assertFalse((work/'supervisor-observed.json').exists())
 
+    def test_work_entry_synced_before_started_receipt(self):
+        original_sync=operation.sync_directory
+        with patch.object(operation,'sync_directory',side_effect=OSError('directory sync failed')) as sync:
+            with self.assertRaisesRegex(OSError,'directory sync failed'):
+                self.run_operation()
+        sync.assert_called_once_with(self.root)
+        self.assertFalse((self.root/'first/started.json').exists())
+        sequence=[]
+        original_receipt=operation.new_json
+        def write(path,value):
+            sequence.append(path)
+            original_receipt(path,value)
+        def sync_dir(path):
+            sequence.append(path)
+            original_sync(path)
+        with patch.object(operation,'new_json',side_effect=write), patch.object(operation,'sync_directory',side_effect=sync_dir):
+            self.run_operation(operation='synced')
+        self.assertEqual(sequence[:2],[self.root,self.root/'synced/started.json'])
+
+    def test_checked_digest_rejects_invalid_descriptor_without_reading(self):
+        valid=self.base/'output'
+        valid.write_bytes(b'bytes')
+        self.assertEqual(operation.checked_digest(valid,5)[0],hashlib.sha256(b'bytes').hexdigest())
+        original_fdopen = operation.os.fdopen
+        read_spy = Mock()
+
+        @contextmanager
+        def observed_fdopen(*args, **kwargs):
+            with original_fdopen(*args, **kwargs) as source:
+                yield Mock(wraps=source, read=read_spy)
+
+        with patch.object(operation.os, 'fdopen', side_effect=observed_fdopen):
+            with self.assertRaisesRegex(Refuse, 'unsafe or oversized'):
+                operation.checked_digest(valid, 4)
+            read_spy.assert_not_called()
+            with patch.object(operation.os, 'fstat', return_value=Mock(st_mode=stat.S_IFDIR)):
+                with self.assertRaisesRegex(Refuse, 'unsafe or oversized'):
+                    operation.checked_digest(valid, 5)
+            read_spy.assert_not_called()
+
+    def test_supervisor_timeout_retains_refusal_when_client_lease_busy(self):
+        with self.lease.open() as service:
+            def launcher(command, **kwargs):
+                fcntl.flock(service,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                raise subprocess.TimeoutExpired(command,210)
+            with patch.object(operation.subprocess,'run',side_effect=launcher):
+                with self.assertRaisesRegex(Refuse,'supervisor outcome unresolved'):
+                    self.run_operation(supervised=True)
+        self.assertFalse((self.root/'first/terminal.json').exists())
+        self.assertTrue((self.root/'first/started.json').exists())
+
     def test_supervised_handoff_same_lease_and_original_isolation(self):
         actual_run = subprocess.run
         def service(command, **options):
@@ -232,6 +426,7 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                          'PrivateNetwork=yes','PrivateDevices=yes','MountAPIVFS=yes','NoNewPrivileges=yes'):
                 self.assertIn('--property='+prop, command)
             work=self.root/'first'
+            self.assertEqual(options['env']['SYSTEMD_COLORS'], 'off')
             self.assertIn('--property=RootDirectory='+str(work),command)
             self.assertIn('--property=BindPaths='+str(self.lease)+':/artifact.lease',command)
             self.assertEqual(command[command.index('--lease-device')+1],str(self.lease.stat().st_dev))
@@ -244,12 +439,16 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                 with self.lease.open() as other:
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                return actual_run([str(work/'migration-runner'),'--data-dir',str(work/'data'),
+                result = actual_run([str(work/'migration-runner'),'--data-dir',str(work/'data'),
                                    '--report',str(work/'rehearsal.json')],
                                   pass_fds=(child_lease.fileno(),),
                                   env=dict(os.environ,FC_ARTIFACT_LEASE_FD=str(child_lease.fileno())),
                                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
-        with patch.object(operation.subprocess,'run',side_effect=service):
+            options['stderr'].write(b'Finished with result: success\n'
+                                    b'Main processes terminated with: code=exited, status=0/SUCCESS\n')
+            return result
+        with (patch.dict(os.environ, {'SYSTEMD_COLORS': '1'}),
+              patch.object(operation.subprocess,'run',side_effect=service)):
             self.run_operation(supervised=True)
         self.assertTrue((self.root/'first/terminal.json').exists())
         self.assertEqual(self.source.read_bytes(),self.original)
@@ -272,51 +471,222 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                 operation.supervised_command(Path(bad),self.lease,self.lease.stat())
         self.assertEqual(list(self.root.iterdir()),[])
 
+    def test_rejected_supervised_lease_does_not_create_a_workspace(self):
+        lease = self.base / 'consumer lease'
+        lease.touch(mode=0o600)
+        for observed in (False, True):
+            with self.subTest(observed=observed), self.assertRaisesRegex(Refuse,'literal systemd-safe'):
+                self.run_operation(lease=lease, supervised=True, observe_supervised_failure=observed)
+            self.assertEqual(list(self.root.iterdir()),[])
+
+    def test_verified_files_and_directories_are_synced_before_terminal(self):
+        work = self.root/'first'
+        report = work/'rehearsal.json'
+        output = work/'data/firecontroller.sqlite'
+        real_fsync = os.fsync
+        receipt = operation.new_json
+        synced = []
+        def sync(fd):
+            synced.append(Path(os.readlink(f'/proc/self/fd/{fd}')))
+            real_fsync(fd)
+        def publish(path, body):
+            if path.name == 'terminal.json':
+                self.assertLessEqual({output, report, output.parent, work}, set(synced))
+            return receipt(path, body)
+
+        def finish_runner(process, timeout, cancelled):
+            # Model the completed runner without launching any process.
+            report.write_text(json.dumps({
+                "state": "passed", "source_revision": self.args["revision"],
+                "harness": "candidate-specific-schema-init-v1",
+                "existing_table_counts_unchanged": True,
+                "existing_table_logical_digests_unchanged": True,
+                "provider_workers_constructed": False,
+                "tables": {"retained": {"rows": 1, "sha256": "d" * 64}},
+            }))
+            self.assertIn(output, synced)  # A staging sync alone is not proof.
+            synced.clear()
+            return 0
+
+        with (patch.object(operation.os, 'fsync', side_effect=sync),
+              patch.object(operation, 'new_json', side_effect=publish),
+              patch.object(operation.subprocess, 'Popen', return_value=Mock(pid=1)),
+              patch.object(operation, 'wait_foreground', side_effect=finish_runner),
+              patch.object(operation.os, 'killpg', side_effect=ProcessLookupError)):
+            self.run_operation()
+        self.assertTrue((work/'terminal.json').exists())
+
+    def test_failed_output_is_synced_with_its_directory(self):
+        data = self.root / "data"
+        data.mkdir()
+        output = data / "firecontroller.sqlite"
+        output.write_bytes(b"local rehearsal test fixture")
+        events = []
+        verify = operation.checked_digest
+        sync = operation.sync_directory
+
+        def verify_output(path, cap, *, durable=False):
+            events.append((path, durable))
+            return verify(path, cap, durable=durable)
+
+        def sync_data(path):
+            events.append((path, None))
+            sync(path)
+
+        with (patch.object(operation, "checked_digest", side_effect=verify_output),
+              patch.object(operation, "sync_directory", side_effect=sync_data)):
+            digest, identity = operation.durable_failure_digest(output, 1024)
+        self.assertEqual(digest, self.hash(output))
+        self.assertEqual(operation.file_identity(identity), operation.file_identity(output.stat()))
+        self.assertEqual(events, [(output, True), (data, None)])
+
+    def test_output_fsync_failure_leaves_no_terminal(self):
+        work = self.root/'first'
+        real_fsync = os.fsync
+        def sync(fd):
+            if Path(os.readlink(f'/proc/self/fd/{fd}')) == work/'rehearsal.json':
+                raise OSError('cannot durably save report')
+            return real_fsync(fd)
+        with patch.object(operation.os, 'fsync', side_effect=sync), \
+                self.assertRaisesRegex(OSError, 'durably save report'):
+            self.run_operation()
+        self.assertFalse((work/'terminal.json').exists())
+        self.assertTrue((work/'data/firecontroller.sqlite').exists())
+
+    def test_foreground_success_without_current_lease_keeps_database_and_no_terminal(self):
+        original_report = operation.checked_report
+        def report_after_lease_replaced(*args):
+            result = original_report(*args)
+            replacement = self.lease.with_suffix('.replacement')
+            replacement.touch(mode=0o600)
+            replacement.replace(self.lease)
+            return result
+        with patch.object(operation, 'checked_report', side_effect=report_after_lease_replaced):
+            with self.assertRaisesRegex(Refuse, 'foreground lease identity changed'):
+                self.run_operation(discard_passed_output=True)
+        work = self.root/'first'
+        self.assertTrue((work/'data/firecontroller.sqlite').is_file())
+        self.assertFalse((work/'terminal.json').exists())
+        self.assertFalse((work/'disposal.json').exists())
+
     def test_wrapper_crash_keeps_child_lease_and_no_terminal(self):
-        self.set_runner(self.code + "\nfrom pathlib import Path;import time;"
-                        "Path(a.data_dir).parent.joinpath('runner.pid').write_text(str(os.getpid()));time.sleep(20)\n")
-        command = [sys.executable, str(Path(operation.__file__))]
-        for key in ('root','lease','source','source_sha256','runner','runner_sha256','revision','operation'):
-            command.extend(['--'+key.replace('_','-'),str(self.args[key])])
-        wrapper = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        child = None
+        self.set_runner(self.code + """
+from pathlib import Path
+import select
+ready = Path(a.data_dir).parent / 'runner-ready'
+ready.touch(exist_ok=False)
+control = int(os.environ['FIXTURE_EXIT_FD'])
+try:
+    # The test owner, not the wrapper, releases the runner. If that owner
+    # disappears or the readiness wait fails, EOF still allows normal exit.
+    if select.select([control], [], [], 20)[0]:
+        os.read(control, 1)
+finally:
+    os.close(control)
+""")
+        params = {key: str(value) if isinstance(value, Path) else value
+                  for key, value in self.args.items()}
+        wrapper_code = """
+import json
+from pathlib import Path
+import sys
+import rehearsal_operation
+settings = json.loads(sys.argv[1])
+control = int(sys.argv[2])
+runner = Path(settings['root']) / settings['operation'] / 'migration-runner'
+launch = rehearsal_operation.subprocess.Popen
+def launch_fixture(command, *args, **kwargs):
+    if Path(command[0]) == runner:
+        kwargs['pass_fds'] = (*kwargs['pass_fds'], control)
+        kwargs['env'] = dict(kwargs['env'], FIXTURE_EXIT_FD=str(control))
+    return launch(command, *args, **kwargs)
+rehearsal_operation.subprocess.Popen = launch_fixture
+rehearsal_operation.execute(**settings)
+"""
+        read_fd, write_fd = os.pipe()
+        self.track_fixture_custody()
+        wrapper = None
         try:
-            ready = self.root/'first/runner.pid'
-            deadline = time.monotonic()+5
-            while not ready.exists() and wrapper.poll() is None and time.monotonic()<deadline:
-                time.sleep(.01)
-            self.assertTrue(ready.exists())
-            child = int(ready.read_text())
-            wrapper.kill();wrapper.wait(timeout=3)
-            with self.lease.open() as held:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            self.assertFalse((self.root/'first/terminal.json').exists())
-            self.assertEqual(self.source.read_bytes(),self.original)
+            with tempfile.TemporaryFile() as stderr:
+                wrapper = subprocess.Popen(
+                    [sys.executable, '-c', wrapper_code, json.dumps(params), str(read_fd)],
+                    cwd=Path(operation.__file__).parent, pass_fds=(read_fd,),
+                    stdout=subprocess.DEVNULL, stderr=stderr)
+                ready = self.root / 'first/runner-ready'
+                deadline = time.monotonic() + 5
+                while not ready.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.01)
+                if not ready.exists():
+                    stderr.seek(0)
+                    self.fail(f'wrapper did not start the fixture runner (exit={wrapper.poll()}): '
+                              f'{stderr.read(8192).decode(errors="replace")}')
+                wrapper.kill()
+                wrapper.wait(timeout=3)
+                with self.lease.open() as held:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertFalse((self.root / 'first/terminal.json').exists())
+                self.assertEqual(self.source.read_bytes(), self.original)
         finally:
-            if wrapper.poll() is None:
-                wrapper.kill();wrapper.wait(timeout=3)
-            if child is not None:
-                try:os.killpg(child,signal.SIGKILL)
-                except ProcessLookupError:pass
+            try:
+                if wrapper is not None and wrapper.poll() is None:
+                    wrapper.kill()
+                    wrapper.wait(timeout=3)
+            finally:
+                os.close(write_fd)
+                os.close(read_fd)
 
     def test_foreground_exit_with_descendant_never_terminal(self):
-        self.set_runner(self.code + "\nimport subprocess;from pathlib import Path;"
-                        "Path(a.data_dir).parent.joinpath('group').write_text(str(os.getpgrp()));"
-                        "subprocess.Popen(["+repr(sys.executable)+",'-c','import time;time.sleep(20)'],"
-                        "pass_fds=(int(os.environ['FC_ARTIFACT_LEASE_FD']),))\n")
+        self.set_runner(self.code + """
+import subprocess, sys
+control = int(os.environ['FIXTURE_EXIT_FD'])
+lease = int(os.environ['FC_ARTIFACT_LEASE_FD'])
+subprocess.Popen(
+    [sys.executable, '-c', 'import os,sys; os.read(int(sys.argv[1]), 1)', str(control)],
+    pass_fds=(control, lease))
+""")
+        read_fd, write_fd = os.pipe()
+        self.track_fixture_custody()
+        launch = operation.subprocess.Popen
+
+        def launch_fixture(command, *args, **kwargs):
+            if Path(command[0]) == self.root / 'first/migration-runner':
+                kwargs['pass_fds'] = (*kwargs['pass_fds'], read_fd)
+                kwargs['env'] = dict(kwargs['env'], FIXTURE_EXIT_FD=str(read_fd))
+            return launch(command, *args, **kwargs)
+
         try:
-            with self.assertRaisesRegex(Refuse,'left descendants'):
-                self.run_operation()
+            with patch.object(operation.subprocess, 'Popen', side_effect=launch_fixture):
+                with self.assertRaisesRegex(Refuse,'left descendants'):
+                    self.run_operation()
             self.assertFalse((self.root/'first/terminal.json').exists())
             with self.lease.open() as held:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
         finally:
-            group=self.root/'first/group'
-            if group.exists():
-                try:os.killpg(int(group.read_text()),signal.SIGKILL)
-                except ProcessLookupError:pass
+            os.close(write_fd)
+            os.close(read_fd)
+
+    def track_fixture_custody(self):
+        self._fixture_custody_ended = False
+        # unittest runs this before the earlier workspace cleanup, including when an
+        # assertion failed. A cleanup error is reported alongside the test failure.
+        self.addCleanup(self.wait_for_fixture_custody_to_end)
+
+    def wait_for_fixture_custody_to_end(self):
+        # Ordinary lease acquisition confirms the controlled runner released
+        # custody after EOF, without looking up or signaling a numeric PID.
+        with self.lease.open() as held:
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._fixture_custody_ended = True
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(f'fixture still holds custody; retained {self.base}')
+                    time.sleep(.01)
 
     def test_failure_and_crash_identity_never_adopted(self):
         self.set_runner('raise SystemExit(1)\n')
@@ -345,7 +715,7 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
 
     def test_actual_runner_holds_exclusive_lease(self):
         self.set_runner("import fcntl;f=open(" + repr(str(self.lease)) + ", 'r+')\n"
-                        "try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+                        "try:fcntl.flock(f,fcntl.LOCK_SH|fcntl.LOCK_NB)\n"
                         "except BlockingIOError:pass\nelse:raise AssertionError('lease absent')\n" + self.code)
         self.run_operation()
 
@@ -390,6 +760,41 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
             with self.subTest(extra=extra), self.assertRaises(Refuse):
                 self.run_operation(operation='output'+str(index))
             self.assertFalse((self.root/('output'+str(index))/'terminal.json').exists())
+
+
+class ForegroundOwnerWaitTests(unittest.TestCase):
+    def test_cancellation_with_no_terminal_owner_status_retains_refusal(self):
+        child = Mock(pid=123, args=["fixture"], returncode=None)
+        notify = Mock()
+        with (patch.object(operation.os, "waitid", return_value=None),
+              patch.object(operation.os, "killpg"),
+              patch.object(operation.os, "waitpid", side_effect=[(0, 0), (0, 0)]) as reap,
+              patch.object(operation.time, "monotonic", side_effect=[0, 1, 1.25, 2]),
+              patch.object(operation.time, "sleep") as sleep):
+            with self.assertRaisesRegex(Refuse, "owner reap unconfirmed"):
+                operation.wait_foreground(child, 5, lambda: True)
+            operation.notify_failed_foreground_reap(child, notify)
+        self.assertEqual([call.args for call in reap.call_args_list], [(child.pid, os.WNOHANG)] * 2)
+        sleep.assert_called_once_with(.01)
+        self.assertIsNone(child.returncode)
+        notify.assert_not_called()
+
+
+class FixtureWorkspaceCleanupTests(unittest.TestCase):
+    def test_workspace_cleanup_requires_returned_fixture_custody(self):
+        fixture = RehearsalOperationTests()
+        fixture.base = Path('/mock-fixture-workspace')
+        fixture.lease = Mock()
+        fixture.lease.open.return_value.__enter__ = Mock()
+        fixture.lease.open.return_value.__exit__ = Mock(return_value=False)
+        fixture.addCleanup(fixture.remove_fixture_workspace)
+        fixture.track_fixture_custody()
+        with patch.object(shutil, 'rmtree') as remove, patch.object(fcntl, 'flock') as acquire:
+            fixture.remove_fixture_workspace()
+            remove.assert_not_called()
+            self.assertTrue(fixture.doCleanups())
+            acquire.assert_called_once()
+            remove.assert_called_once_with(fixture.base)
 
 
 if __name__ == '__main__':

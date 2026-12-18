@@ -255,6 +255,17 @@ func TestRunSelectionContentionBackoffCancellationAndFatalBoundary(t *testing.T)
 	if err = retryRunSelectionLocal(stopped, func() error { calls++; return nil }); !errors.Is(err, context.Canceled) || calls != 0 {
 		t.Fatal("pre-cancel invoked local work", calls, err)
 	}
+	active, cancelActive := context.WithCancel(t.Context())
+	defer cancelActive()
+	calls = 0
+	err = retryRunSelectionLocal(active, func() error {
+		calls++
+		cancelActive()
+		return core.Fail("overloaded", "Storage is busy.", 503)
+	})
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatal("cancelled admission retried local work", calls, err)
+	}
 	failure := core.Fail("storage_unavailable", "Safe storage failure.", 500)
 	calls = 0
 	if err = retryRunSelectionLocal(t.Context(), func() error { calls++; return failure }); err != failure || calls != 1 {

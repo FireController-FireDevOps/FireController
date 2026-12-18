@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
+import { ApiError } from './api';
+import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import { RelativeTime } from './relative-time';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
@@ -92,40 +94,61 @@ function DeferredList({ number }: { number?: number }) {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
   const page = query.data;
-  if (query.error)
-    return (
-      <p className="notice" role="status">
-        Deferred findings could not be loaded: {errorText(query.error)}
-      </p>
-    );
-  if (!page || (paging.number === 1 && page.total === 0)) return null;
+  const notice = query.error && (
+    <p className="notice" role="status">
+      Deferred findings could not be loaded: {errorText(query.error)}
+    </p>
+  );
+  const retry = (
+    <button
+      type="button"
+      aria-label="Retry loading deferred findings"
+      disabled={query.isFetching}
+      onClick={() => void query.refetch({ cancelRefetch: false })}
+    >
+      Retry
+    </button>
+  );
+  if (query.error instanceof ApiError && terminalBrowserSession(query.error)) return notice;
+  if (query.error && paging.number === 1) return <>{notice}{retry}</>;
+  if (paging.number === 1 && (!page || page.total === 0)) return null;
   return (
     <details
       className="panel review-routed-findings review-deferred-findings"
       open={open}
-      onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}
+      onToggle={(event) => {
+        if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+      }}
     >
       <summary className="review-routed-heading">
         <h3>Deferred Findings</h3>
-        <span className="review-routed-counts">
+        {page && !query.error && <span className="review-routed-counts">
           <span className="review-routed-count review-routed-count-deferred">
             Deferred: <strong>{page.total}</strong>
           </span>
-        </span>
+        </span>}
       </summary>
       {open && (
         <>
           <p className="review-routed-empty">
-            Valid findings decided as not worth fixing now. They never block a PR. Re-decide one as accepted to collect
-            it.
+            Valid findings decided as not worth fixing now. They never block a PR. To revisit a native decision, change
+            it to accepted in its review workflow. To revisit an imported decision, update its source observation
+            instead.
           </p>
-          <ul className="review-routed-list">
-            {page.items.map((item) => (
-              <DeferredRow key={`${item.run_id}:${item.finding}:${item.route_id ?? ''}`} item={item} />
-            ))}
-          </ul>
-          {(paging.number > 1 || page.has_more) && (
-            <Pager paging={paging} page={page} label="deferred findings" busy={query.isFetching} />
+          {notice}
+          {query.error ? (
+            retry
+          ) : page ? (
+            <ul className="review-routed-list">
+              {page.items.map((item) => (
+                <DeferredRow key={`${item.run_id}:${item.finding}:${item.route_id ?? ''}`} item={item} />
+              ))}
+            </ul>
+          ) : (
+            <p role="status">Loading deferred findings…</p>
+          )}
+          {(paging.number > 1 || page?.has_more) && (
+            <Pager paging={paging} page={query.error ? undefined : page} label="deferred findings" busy={query.isFetching} />
           )}
         </>
       )}

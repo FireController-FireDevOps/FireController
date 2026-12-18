@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { ApiError } from './api';
+import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import { PageSkeleton } from './loading';
-import { errorText, signalFor, usePaging, useWorkspace } from './workspace';
+import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 
 export type AdoptionObligationKind = 'finding' | 'route' | 'result';
 export type AdoptionObligationItem = {
@@ -72,19 +74,29 @@ function Evidence({ items }: { items: string[] }) {
   );
 }
 
-export function CarriedObligationContent({ value }: { value: AdoptionObligationDetail }) {
+export function CarriedObligationContent({
+  value,
+  receiverSnapshot = false,
+}: {
+  value: AdoptionObligationDetail;
+  receiverSnapshot?: boolean;
+}) {
   return (
     <div className="review-history-findings">
       <p className="item-meta">
         {value.status === 'resolved' ? 'Resolved after cutover' : 'Open carried work'} · originally{' '}
         {value.original.original_status}
       </p>
-      <EditorialMarkdown className="full-text">{value.original.summary}</EditorialMarkdown>
+      <EditorialMarkdown className="full-text" passiveLinks={receiverSnapshot}>
+        {value.original.summary}
+      </EditorialMarkdown>
       {value.retarget && (
         <section aria-label="Routed work reassignment">
-          <h4>Current receiver</h4>
+          <h4>{receiverSnapshot ? 'Receiver in this snapshot' : 'Current receiver'}</h4>
           <p>{value.retarget.target_pull_number ? `PR #${value.retarget.target_pull_number}` : 'Unassigned'}</p>
-          <EditorialMarkdown className="full-text">{value.retarget.reason}</EditorialMarkdown>
+          <EditorialMarkdown className="full-text" passiveLinks={receiverSnapshot}>
+            {value.retarget.reason}
+          </EditorialMarkdown>
         </section>
       )}
       <p className="item-meta">
@@ -98,7 +110,9 @@ export function CarriedObligationContent({ value }: { value: AdoptionObligationD
       {value.resolution && (
         <section aria-label="Carried work resolution">
           <h4>Resolution</h4>
-          <EditorialMarkdown className="full-text">{value.resolution.reason}</EditorialMarkdown>
+          <EditorialMarkdown className="full-text" passiveLinks={receiverSnapshot}>
+            {value.resolution.reason}
+          </EditorialMarkdown>
           <Evidence items={value.resolution.evidence} />
         </section>
       )}
@@ -196,23 +210,31 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
   const page =
     query.data &&
     (excludeRoutes ? { ...query.data, items: query.data.items.filter((item) => item.kind !== 'route') } : query.data);
+  const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
   if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error) return null;
   return (
     <section className="panel review-history" aria-label={`PR #${number} carried review work`}>
       <h3>Carried review work</h3>
       {query.error ? (
-        <div role="alert" className="notice">
-          <p>Carried review work could not be checked. {errorText(query.error)}</p>
-          <button
-            type="button"
-            disabled={query.isFetching}
-            onClick={() => {
-              void query.refetch();
-            }}
-          >
-            Retry carried work
-          </button>
-        </div>
+        <>
+          <div role="alert" className="notice">
+            <p>Carried review work could not be checked. {errorText(query.error)}</p>
+            {!terminal && (
+              <button
+                type="button"
+                disabled={query.isFetching}
+                onClick={() => {
+                  void query.refetch();
+                }}
+              >
+                Retry carried work
+              </button>
+            )}
+          </div>
+          {paging.number > 1 && !terminal && (
+            <Pager paging={paging} label="carried obligations" busy={query.isFetching} />
+          )}
+        </>
       ) : !page ? (
         <PageSkeleton rows={2} label="Loading carried review work" />
       ) : (

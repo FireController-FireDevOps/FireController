@@ -1,0 +1,54 @@
+"""Static parse assertions only: no fixture command is executed."""
+import unittest
+
+from prepare_successor import references_root
+
+
+class SuccessorStaticShellFormsTests(unittest.TestCase):
+    def test_literal_shell_wrappers_preserve_nested_quoted_path(self):
+        source = r"""subprocess.run("sh -c 'printf %s \"/srv/work area/summary\"'", shell=True)"""
+        self.assertTrue(references_root(source, '/srv/work area'))
+        self.assertFalse(references_root(source, '/srv/work'))
+
+    def test_static_shell_grammar_refuses_multiline_command_text(self):
+        for separator in ('\n', '\r\n'):
+            source = f'os.system({"printf ready" + separator + "pwd"!r})'
+            with self.subTest(separator=separator), self.assertRaisesRegex(ValueError, 'single line'):
+                references_root(source, '/fixture/work')
+        source = r"""os.system("printf ready; sh -c 'printf %s /fixture/work/summary'")"""
+        self.assertTrue(references_root(source, '/fixture/work'))
+
+    def test_named_shell_options_preserve_nested_literal_operands(self):
+        for flags in ("-o pipefail", "+o pipefail", "-O extglob", "+O extglob"):
+            with self.subTest(flags=flags):
+                source = (
+                    rf"""os.system("bash {flags} -c 'printf %s \"/fixture/report area/summary\"'")"""
+                )
+                self.assertTrue(references_root(source, '/fixture/report area'))
+                self.assertFalse(references_root(source, '/fixture/unrelated'))
+
+    def test_unsupported_command_prefixes_refuse_static_templates(self):
+        for value in (
+            "subprocess.run('/usr/bin/env echo neutral', shell=True)",
+            "subprocess.run('exec command echo neutral', shell=True)",
+            "subprocess.run(['/usr/bin/env', 'echo', 'neutral'])",
+        ):
+            # Give the parser an independent fresh path as well; refusal is
+            # driven by unsupported syntax, not missing path evidence.
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'unsupported.*prefix'):
+                references_root("fresh = '/fixture/fresh'\n" + value, '/fixture/fresh')
+        self.assertTrue(references_root("subprocess.run('echo env /fixture/fresh', shell=True)", '/fixture/fresh'))
+
+    def test_plain_argv_preserves_executable_spaces_and_direct_args(self):
+        direct = "subprocess.run(['/srv/tool area/tool', '/srv/report/summary'], shell=False)"
+        self.assertTrue(references_root(direct, '/srv/tool area'))
+        self.assertTrue(references_root(direct, '/srv/report'))
+        self.assertFalse(references_root(direct, '/srv/tool'))
+
+    def test_dynamically_formatted_display_command_is_not_static_shell_text(self):
+        for source in (
+            "subprocess.run(f'printf %s {label}', shell=True)",
+            "subprocess.run(['sh', '-c', f'printf %s {label}'])",
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'dynamically formatted'):
+                references_root(source, '/srv/report')

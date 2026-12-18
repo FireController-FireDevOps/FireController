@@ -113,3 +113,34 @@ func TestJobSummaryClientRejectsBeforeIOAndRefusesForgedResponses(t *testing.T) 
 		t.Fatal("accepted foreign history")
 	}
 }
+
+func TestJobSummaryClientPreservesOpaqueWorkerAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name, actor, worker string
+		valid               bool
+	}{
+		{"opaque", "actor-one", "workspace/雪\tworker", true},
+		{"missing", "actor-one", "", true},
+		{"max-bytes", "actor-one", strings.Repeat("雪", 42) + "/w", true},
+		{"oversized", "actor-one", strings.Repeat("雪", 43), false},
+		{"control", "actor-one", "worker\nnext", false},
+		{"del", "actor-one", "worker\x7f", false},
+		{"actor-route-grammar", "actor/other", "workspace/worker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := client.JobSummaryRevision{JobID: "job-one", JobRevision: 1, Revision: 1,
+				Title: "Title", Body: "Body", ActorID: tc.actor, WorkerID: tc.worker, CreatedAt: "2026-10-20T00:00:00Z"}
+			exact, _ := progressResponseClient(t, progressJSON(t, item))
+			got, err := exact.JobSummaryRevision(t.Context(), "job-one", 1)
+			if (err == nil) != tc.valid || (tc.valid && got != item) {
+				t.Fatalf("revision: %+v, %v", got, err)
+			}
+			wire := map[string]any{"items": []client.JobSummaryRevision{item}, "has_more": false}
+			list, _ := progressResponseClient(t, progressJSON(t, wire))
+			page, err := list.JobSummaryHistory(t.Context(), "job-one", client.PageOptions{})
+			if (err == nil) != tc.valid || (tc.valid && (len(page.Items) != 1 || page.Items[0] != item)) {
+				t.Fatalf("history: %+v, %v", page, err)
+			}
+		})
+	}
+}

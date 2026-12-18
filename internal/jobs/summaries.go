@@ -106,8 +106,15 @@ func ReadSummaryRevision(ctx context.Context, tx *sql.Tx, project, id string, re
 	}
 	return out, nil
 }
+// ValidSummaryWorkerID validates stored attribution, not a route selector.
+func ValidSummaryWorkerID(value string) bool {
+	return len(value) <= 128 && utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
+		return r < ' ' && r != '\t' || r == 0x7f
+	}) < 0
+}
+
 func validSummaryRevision(v SummaryRevision) bool {
-	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && (v.WorkerID == "" || validPrimaryID(v.WorkerID)) && contextTime(v.CreatedAt)
+	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && ValidSummaryWorkerID(v.WorkerID) && contextTime(v.CreatedAt)
 }
 
 func getSummary(store *core.Store) http.HandlerFunc {
@@ -180,6 +187,9 @@ func replaceSummary(store *core.Store) http.HandlerFunc {
 			receipt := checklistReceipt{ID: id, Revision: current.Revision, JobRevision: current.JobRevision, Outcome: "unchanged"}
 			if current.Title == req.Title && current.Body == req.Body {
 				return receipt, nil
+			}
+			if !ValidSummaryWorkerID(scope.WorkerID) {
+				return nil, core.Fail("validation_failed", "The selected worker identity cannot be recorded in job-summary history.", 400)
 			}
 			revision := current.Revision + 1
 			at := timestamp()

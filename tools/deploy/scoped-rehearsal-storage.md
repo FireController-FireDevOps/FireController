@@ -1,0 +1,47 @@
+# Scoped populated rehearsal storage v1 (private candidate)
+
+The canonical renderer requires an installation-owned policy for bounded
+execution. Schema-unchanged evidence is not permission to launch a rehearsal.
+Configure a dedicated fixed, thick, non-overcommitted ext4 filesystem, on
+separate backing from protected host data, with a private mode-0700 root owned
+by the installation's dedicated nonroot rehearsal account. It must not start
+with an unrelated directory (including lost+found), and must not have nested,
+shared, or alias mounts. The host-side reserve root is checked separately.
+Mount topology alone cannot establish physical backing independence.
+
+The installed policy must pin exact compiled launcher and qualified
+migration runner digests. The actual runner is supplied by the installation,
+not built by this repository's test fixture. Do not enroll a digest merely
+because the binary exists. Before qualifying a supervised launcher digest,
+the installation owner must demonstrate that the staged launcher starts in the
+same supervised `RootDirectory` and execution environment. Supervised failure
+evidence also requires systemd 255 or newer with exact invocation receipts; a
+successful start does not establish that capability. A host-side launcher
+probe is not this evidence; host-linked interpreters or libraries may be absent
+inside the supervised root. ABI v1 keeps the existing argument names and
+consumer lease inode/flock but requires a locally mounted read-only lease
+descriptor (foreground), or opening the supplied lease path in O_RDONLY
+mode (supervised). The staged runner must honor explicit data/report paths
+and SQL/file temporary storage must stay under the provided bounded TMPDIR.
+The report remains untrusted until the parent verifies it and durably publishes
+the exact bytes at the same canonical report path used by prior receipts.
+
+The producer and supervised service must use the same nonroot dedicated
+account with room to acquire the original exclusive flock; the surrounding
+installer still needs permission to start the transient service. Linux
+Landlock ABI 5 is required. Before copying the DB the installer checks
+the runner's authorized digest, then launcher presence and kernel support.
+Scoped failed auto-disposition still requires exact old failure evidence.
+It may retire only an exact launcher and an empty wrapper-output directory
+once termination is proven. Changed launch files, temporary residue, and
+reports retain unresolved work and never become promotion evidence.
+
+The path-filtered PR workflow is designed to qualify ext4 exhaustion in a
+disposable GitHub-hosted VM at the exact PR comparison. It runs real native
+foreground and transient supervised launchers with a fixture SQLite runner,
+proving successful durable reports, aggregate capacity failure without success
+evidence, and denied file-content writes to parent-owned evidence. Landlock ABI 5
+does not restrict all file metadata changes; this fixture does not establish that
+evidence owned by the same account is immutable. This does not qualify
+the installation-provided runner or production storage backing. A supported
+installation qualification still must establish those facts before release.

@@ -177,3 +177,47 @@ func TestSummaryAuthorizationValidationCASAndRollback(t *testing.T) {
 		}
 	}
 }
+
+func TestSummaryHistoryOpaqueWorkerAttribution(t *testing.T) {
+	a, _, token, _, base := progressFixture(t)
+	progressOK(t, a.call("PUT", base+"/summary", token, "summary-attribution", summaryBody(1, 0, "Title", "Body")), 200)
+	worker := "retained/worker\t雪"
+	if _, err := a.store.DB().Exec(`UPDATE job_summary_history SET worker_id=?`, worker); err != nil {
+		t.Fatal(err)
+	}
+	exact := a.call("GET", base+"/summary/history/1", token, "", nil)
+	progressOK(t, exact, 200)
+	var revision jobs.SummaryRevision
+	decodeResponse(t, exact, &revision)
+	if revision.WorkerID != worker {
+		t.Fatal("opaque worker attribution did not round trip")
+	}
+	list := a.call("GET", base+"/summary/history", token, "", nil)
+	progressOK(t, list, 200)
+	var page struct {
+		Items []jobs.SummaryRevision `json:"items"`
+	}
+	decodeResponse(t, list, &page)
+	if len(page.Items) != 1 || page.Items[0].WorkerID != worker {
+		t.Fatal("opaque worker attribution did not round trip through list")
+	}
+	if _, err := a.store.DB().Exec(`UPDATE job_summary_history SET actor_id=?`, worker); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"/summary/history", "/summary/history/1"} {
+		progressOK(t, a.call("GET", base+suffix, token, "", nil), 500)
+	}
+}
+
+func TestStoredSummaryWorkerBounds(t *testing.T) {
+	for _, worker := range []string{"", "retained/worker\t雪", strings.Repeat("雪", 42) + "ab"} {
+		if !jobs.ValidSummaryWorkerID(worker) {
+			t.Fatalf("refused bounded attribution %q", worker)
+		}
+	}
+	for _, worker := range []string{"worker\x00", "worker\n", "worker\x7f", "\xff", strings.Repeat("雪", 43)} {
+		if jobs.ValidSummaryWorkerID(worker) {
+			t.Fatalf("accepted invalid attribution %q", worker)
+		}
+	}
+}

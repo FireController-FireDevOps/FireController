@@ -1,8 +1,55 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ApiError } from './api';
-import { restoredWorker } from './App';
+import { readJobPanel, restoredWorker } from './App';
 import { CapturedComparisonRefusal, CapturedComparisonResult } from './review-workspace';
+
+describe('job panel session ownership', () => {
+  it('forwards only terminal errors from a current read', async () => {
+    const scope = new AbortController().signal;
+    const fail = vi.fn();
+    const local = new ApiError('not_found', 'missing panel', 404);
+    const denied = new ApiError('forbidden', 'access ended', 403);
+    const read = vi.fn(async (_signal: AbortSignal) => {
+      throw local;
+    });
+    await expect(readJobPanel(scope, read, fail)).rejects.toBe(local);
+    expect(read).toHaveBeenCalledExactlyOnceWith(scope);
+    expect(fail).not.toHaveBeenCalled();
+    await expect(
+      readJobPanel(
+        scope,
+        async () => {
+          throw denied;
+        },
+        fail,
+      ),
+    ).rejects.toBe(denied);
+    expect(fail).toHaveBeenCalledExactlyOnceWith(denied);
+  });
+
+  it.each(['request', 'project'] as const)(
+    'keeps a terminal failure local when the %s no longer owns the read',
+    async (owner) => {
+      const request = new AbortController();
+      const project = new AbortController();
+      const signal = AbortSignal.any([request.signal, project.signal]);
+      const denied = new ApiError('forbidden', 'access ended', 403);
+      const fail = vi.fn();
+      await expect(
+        readJobPanel(
+          signal,
+          async () => {
+            (owner === 'request' ? request : project).abort();
+            throw denied;
+          },
+          fail,
+        ),
+      ).rejects.toBe(denied);
+      expect(fail).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('captured comparison refusal presentation', () => {
   it('explains the repository binding refusal without suggesting a refresh', () => {

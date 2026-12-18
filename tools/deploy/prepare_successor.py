@@ -1,61 +1,327 @@
 #!/usr/bin/env python3
 """Render a qualified successor, with an explicit bounded-rehearsal decision."""
 import argparse
+import ast
+from contextlib import ExitStack
+import fcntl
 import hashlib
 import json
 import os
+import posixpath
+import re
+import shlex
 from pathlib import Path
 from prepare_rehearsal import render
+from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file, require_entrypoint_report
 
 
-def prepare(base, operation_dir, replacements, rehearsal):
+_SHELL_NAMES = {'sh', 'bash', 'dash', 'ksh', 'zsh'}
+# Their options and arguments can change which executable receives the next
+# operand. Require direct literal commands rather than guessing that grammar.
+_UNSUPPORTED_COMMAND_PREFIXES = {'env', 'command', 'builtin', 'time', 'timeout',
+                                 'nohup', 'nice', 'setsid', 'stdbuf', 'sudo'}
+# The literal scanner does not model compound-command grammar.
+_UNSUPPORTED_SHELL_CONTROL_WORDS = {
+    'if', 'then', 'elif', 'else', 'fi', 'case', 'in', 'esac',
+    'for', 'select', 'while', 'until', 'do', 'done', 'function', 'coproc', '!',
+}
+_SHELL_SWITCH = re.compile(r'-[a-zA-Z]*c[a-zA-Z]*')
+_SHELL_NAMED_OPTION = re.compile(r'[a-zA-Z][a-zA-Z0-9_-]*')
+_MAX_SHELL_NESTING = 4
+
+
+def shell_operands(value, depth=0):
+    """Inspect bounded literal shell operands, never evaluate or execute text."""
+    if depth > _MAX_SHELL_NESTING:
+        raise ValueError('successor shell command nesting exceeds inspection limit')
+    # shlex discards newlines rather than exposing shell command boundaries.
+    # Only single-line literal shell text is inside this static grammar.
+    if '\n' in value or '\r' in value:
+        raise ValueError('successor shell command must be a single line')
+    lexer = shlex.shlex(value, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    tokens = list(lexer)
+    operands = []
+    command_position = True
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        operands.append(token)
+        if token and all(char in '();|&' for char in token):
+            command_position = True
+        elif command_position and token.split('=', 1)[0].isidentifier() and '=' in token:
+            pass  # A literal environment assignment precedes the command.
+        elif command_position and token in _UNSUPPORTED_SHELL_CONTROL_WORDS:
+            raise ValueError('unsupported successor shell control syntax')
+        elif command_position and posixpath.basename(token) in _UNSUPPORTED_COMMAND_PREFIXES:
+            raise ValueError('unsupported successor command prefix')
+        elif command_position and token == 'exec':
+            # A bare shell exec hands command position to its literal operand.
+            # Do not interpret option-dependent wrapper grammars.
+            if i + 1 < len(tokens) and tokens[i + 1].startswith('-'):
+                raise ValueError('unsupported successor exec options')
+        else:
+            if command_position and posixpath.basename(token) in _SHELL_NAMES:
+                flag_index = i + 1
+                while flag_index < len(tokens):
+                    flag = tokens[flag_index]
+                    if not flag.startswith(('-', '+')) or flag in {'-', '+', '--'}:
+                        break
+                    if flag in {'-o', '+o', '-O', '+O'}:
+                        # A named option consumes a name, not the next switch.
+                        # With no name, ordinary option scanning can continue.
+                        if (flag_index + 1 < len(tokens)
+                                and _SHELL_NAMED_OPTION.fullmatch(tokens[flag_index + 1])):
+                            flag_index += 1
+                    elif _SHELL_SWITCH.fullmatch(flag):
+                        if flag_index + 1 == len(tokens):
+                            raise ValueError('successor shell command operand missing')
+                        operands.extend(shell_operands(tokens[flag_index + 1], depth + 1))
+                        i = flag_index + 1
+                        break
+                    flag_index += 1
+            command_position = False
+        i += 1
+    return operands
+
+
+def references_root(text, root):
+    # Owner-supplied manifests can include supported literal shell wrappers.
+    # Retire those forms only after checking the exact package and operands;
+    # a stricter grammar must still reject incomplete old-root replacement.
+    # Inspect decoded Python literals rather than treating punctuation in
+    # filenames (e.g. "/srv/slot:next") as a path separator.
+    root = Path(posixpath.normpath('/' + str(root).lstrip('/')))
+    tree = ast.parse(text)
+    command_literals = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, 'attr', getattr(node.func, 'id', None))
+        if name in {'system', 'popen', 'run', 'Popen', 'call', 'check_call', 'check_output'}:
+            arguments = node.args[:1] + [kw.value for kw in node.keywords if kw.arg in {'args', 'command', 'cmd'}]
+            for arg in arguments:
+                shell = next((kw.value for kw in node.keywords if kw.arg == "shell"), None)
+                shell_text = (name in {"system", "popen"} or shell is not None
+                              and not (isinstance(shell, ast.Constant) and shell.value is False)
+                              or any(kw.arg is None for kw in node.keywords)
+                              or len(node.args) >= 9)
+                if shell_text and isinstance(arg, (ast.JoinedStr, ast.BinOp)):
+                    raise ValueError('successor shell command must not be dynamically formatted or computed')
+                if isinstance(arg, ast.Constant) and shell_text and isinstance(arg.value, str):
+                    command_literals.add(arg)
+                # Shell scripts supplied to an absolute executable in argv.
+                if (isinstance(arg, (ast.Tuple, ast.List)) and arg.elts
+                        and isinstance(arg.elts[0], ast.Constant)
+                        and isinstance(arg.elts[0].value, str)):
+                    executable = posixpath.basename(arg.elts[0].value)
+                    if executable in _UNSUPPORTED_COMMAND_PREFIXES:
+                        raise ValueError('unsupported successor command prefix')
+                    if executable not in _SHELL_NAMES:
+                        continue
+                    for flag, script in zip(arg.elts, arg.elts[1:]):
+                        if (isinstance(flag, ast.Constant) and isinstance(flag.value, str)
+                                and _SHELL_SWITCH.fullmatch(flag.value)):
+                            if isinstance(script, (ast.JoinedStr, ast.BinOp)):
+                                raise ValueError('successor shell command must not be dynamically formatted or computed')
+                            if isinstance(script, ast.Constant) and isinstance(script.value, str):
+                                command_literals.add(script)
+    shell_tokens = {node: shell_operands(node.value) for node in command_literals}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        value = node.value
+        if node in shell_tokens:
+            candidates = shell_tokens[node]
+        elif value.startswith('/'):
+            candidates = [value]
+        else:
+            # Some literals are complete shell command arguments.
+            try:
+                lexer = shlex.shlex(value, posix=True, punctuation_chars=True)
+                lexer.whitespace_split = True
+                lexer.commenters = ""
+                candidates = list(lexer)
+            except ValueError:
+                continue
+        for candidate in candidates:
+            if ('=' in candidate and (candidate.startswith('-') or
+                    (not value.startswith('/') or node in command_literals)
+                    and candidate.split('=', 1)[0].isidentifier())):
+                _, candidate = candidate.split('=', 1)
+            if candidate.startswith('/'):
+                path = Path(posixpath.normpath('/' + candidate.lstrip('/')))
+                if path == root or root in path.parents:
+                    return True
+    return False
+
+def bind_successor_root(text, original, fresh):
+    def canonical(value):
+        return (isinstance(value, str)
+                and re.fullmatch(r'/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', value)
+                and all(part not in {'.', '..'} for part in value.split('/')[1:])
+                and posixpath.normpath(value) == value)
+    if not canonical(original) or not canonical(fresh):
+        raise ValueError("canonical root paths required")
+    if original == fresh or fresh.startswith(original + '/') or original.startswith(fresh + '/'):
+        raise ValueError("disjoint root paths required")
+    if '\r' in text:
+        raise ValueError("LF template required")
+    tree = ast.parse(text)
+    imports = [alias for node in tree.body
+               if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == 'pathlib'
+               for alias in node.names if alias.name == 'Path' and alias.asname is None]
+    if len(imports) != 1:
+        raise ValueError("one top-level pathlib.Path import required")
+    bindings = [
+        node for node in tree.body if isinstance(node, ast.Assign)
+        and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == 'R'
+    ]
+    if len(bindings) != 1:
+        raise ValueError("one top-level root literal required")
+    binding = bindings[0]
+    value = binding.value
+    if (not isinstance(value, ast.Call) or not isinstance(value.func, ast.Name)
+            or value.func.id != 'Path' or value.keywords or len(value.args) != 1
+            or not isinstance(value.args[0], ast.Constant) or value.args[0].value != original):
+        raise ValueError("manifest root must be a Path literal")
+    literal = value.args[0]
+    if ast.get_source_segment(text, literal) not in {repr(original), '"' + original + '"'}:
+        raise ValueError("direct unescaped root literal required")
+    for node in ast.walk(tree):
+        kind = type(node).__name__
+        if ((isinstance(node, ast.Name) and node.id in {'R', 'Path'} and isinstance(node.ctx, (ast.Store, ast.Del))
+             and node is not binding.targets[0])
+            or (isinstance(node, ast.arg) and node.arg in {'R', 'Path'})
+            or (kind in {'FunctionDef', 'AsyncFunctionDef', 'ClassDef', 'ExceptHandler', 'MatchAs', 'MatchStar'}
+                and getattr(node, 'name', None) in {'R', 'Path'})
+            or (kind == 'MatchMapping' and getattr(node, 'rest', None) in {'R', 'Path'})
+            or (isinstance(node, ast.alias) and (node.asname or node.name.split('.')[0]) in {'R', 'Path', '*'} and node is not imports[0])
+            or (isinstance(node, (ast.Global, ast.Nonlocal)) and {'R', 'Path'}.intersection(node.names))):
+            raise ValueError("template may not rebind its root or Path constructor")
+        if (node is not literal and isinstance(node, ast.Constant)
+                and isinstance(node.value, str) and original in node.value):
+            raise ValueError("another literal contains the original root")
+    # Python AST columns are UTF-8 byte offsets, not string indexes.
+    lines = text.encode('utf-8').split(b'\n')
+    i = literal.lineno - 1
+    line = lines[i]
+    lines[i] = line[:literal.col_offset] + repr(fresh).encode('ascii') + line[literal.end_col_offset:]
+    return b'\n'.join(lines).decode('utf-8')
+
+
+def prepare(base, operation_dir, rehearsal):
     base = Path(base).resolve()
-    manifest = json.loads((base/'manifest.json').read_text())
-    files = {name:(base/name).read_bytes() for name in manifest['sha256']}
-    for name, body in files.items():
-        if hashlib.sha256(body).hexdigest() != manifest['sha256'][name]:
+    manifest = json.loads(bounded_regular_file(base/'manifest.json', MAX_MANIFEST_BYTES)[0])
+    if not isinstance(manifest, dict):
+        raise ValueError('invalid successor template manifest')
+    source_revision = manifest.get('source')
+    if not isinstance(source_revision, str) or not source_revision.strip():
+        raise ValueError('explicit template source required')
+    original_operation = manifest.get('original_operation')
+    if (not isinstance(original_operation, str) or not original_operation.strip()
+            or '\0' in original_operation or not posixpath.isabs(original_operation)):
+        raise ValueError('explicit absolute original operation path required')
+    hashes = manifest.get('sha256')
+    required = {'image_layers.py', 'image-next-template.py', 'rollout-next-template.py'}
+    if not isinstance(hashes, dict) or not required <= hashes.keys():
+        raise ValueError('incomplete successor template manifest')
+    files = {}
+    for name, digest in hashes.items():
+        if not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*', name):
+            raise ValueError('invalid package entry name')
+        body, _ = bounded_regular_file(base/name, 1024 * 1024)
+        if hashlib.sha256(body).hexdigest() != digest:
             raise ValueError('template changed: '+name)
+        files[name] = body
     r = Path(operation_dir)
     if not r.is_absolute() or r.resolve() != r or not r.is_dir():
         raise ValueError('existing canonical operation directory required')
-    if not isinstance(replacements, dict) or set(replacements) != {'image.py','rollout.py'}:
-        raise ValueError('explicit replacements for both scripts required')
     outputs = {'image_layers.py':files['image_layers.py'],
-               'rehearse.py':render(rehearsal, manifest['rehearsal_policy'], base).encode()}
+               'rehearse.py':render(rehearsal, manifest['rehearsal_policy'], base, checked_manifest=manifest).encode()}
     for target, source in [('image.py','image-next-template.py'), ('rollout.py','rollout-next-template.py')]:
-        text = files[source].decode('utf-8-sig')
-        mapping = replacements[target]
-        if not isinstance(mapping, dict) or not mapping:
-            raise ValueError('nonempty replacement map required')
-        for old, new in mapping.items():
-            if not isinstance(old, str) or not old or not isinstance(new, str) or old not in text:
-                raise ValueError('replacement does not match template')
-            text = text.replace(old,new)
-        if manifest['original_operation'] in text or str(r) not in text:
-            raise ValueError('operation path replacement incomplete')
+        text = bind_successor_root(files[source].decode('utf-8-sig'), original_operation, str(r))
+        # The literal binding is deliberately narrow, not a Python sandbox.
+        # Retain the existing static operand checks for the reviewed source.
+        if references_root(text, original_operation) or not references_root(text, str(r)):
+            raise ValueError('operation root binding incomplete')
         outputs[target] = text.encode()
     for name, body in outputs.items():
         compile(body, name, 'exec')
-        if (r/name).exists() or (r/name).is_symlink():
-            raise ValueError('output exists: '+name)
-    for name, body in outputs.items():
-        fd = os.open(r/name, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as out:
-            out.write(body)
-            out.flush()
-            os.fsync(out.fileno())
-    return {'state':'prepared_only', 'template_source':manifest['source'],
+    publish_outputs(r, outputs)
+    return {'state':'prepared_only', 'template_source':source_revision,
             'rehearsal_mode':rehearsal['mode'],
             'outputs':{name:hashlib.sha256(body).hexdigest() for name,body in outputs.items()}}
 
 
+def publish_outputs(directory, outputs):
+    """Verify names at publication; callers need exclusive custody to preserve them."""
+    with ExitStack() as opened:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        opened.callback(os.close, dir_fd)
+        # Cooperating preparers cannot race publication or rollback, even
+        # if their Path objects differ. Other writers are never overwritten.
+        fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for name in outputs:
+            try:
+                os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise ValueError('output exists: ' + name)
+        created = {}
+        try:
+            for name, body in outputs.items():
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=dir_fd)
+                opened.callback(os.close, fd)
+                # Keep each opened inode pinned until publication or rollback.
+                created[name] = fd
+                with os.fdopen(fd, 'wb', closefd=False) as out:
+                    out.write(body)
+                    out.flush()
+                    os.fsync(fd)
+            os.fsync(dir_fd)
+            if not os.path.samestat(directory.lstat(), os.fstat(dir_fd)):
+                raise RuntimeError('incomplete successor publication: directory was replaced')
+            for name, fd in created.items():
+                try:
+                    current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError as exc:
+                    raise RuntimeError('incomplete successor publication: ' + name + ' disappeared') from exc
+                if not os.path.samestat(current, os.fstat(fd)):
+                    raise RuntimeError('incomplete successor publication: ' + name + ' was replaced')
+        except BaseException as exc:
+            failures = []
+            for name, fd in reversed(list(created.items())):
+                try:
+                    current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                    if not os.path.samestat(current, os.fstat(fd)):
+                        failures.append(name + ' was replaced')
+                        continue
+                    os.unlink(name, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    failures.append(name)
+            if created:
+                try:
+                    os.fsync(dir_fd)
+                except OSError:
+                    failures.append('directory sync')
+            if failures:
+                raise RuntimeError('incomplete successor rollback: ' + ', '.join(failures)) from exc
+            raise
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for name in ('operation-dir','replacements','rehearsal'):
+    for name in ('operation-dir','rehearsal'):
         p.add_argument('--'+name, required=True, type=Path)
     a=p.parse_args()
+    require_entrypoint_report()
     print(json.dumps(prepare(Path(__file__).resolve().parent, a.operation_dir,
-                            json.loads(a.replacements.read_text()),
                             json.loads(a.rehearsal.read_text())), sort_keys=True))
 
 if __name__ == '__main__':

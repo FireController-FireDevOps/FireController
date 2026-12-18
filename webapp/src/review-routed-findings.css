@@ -53,7 +53,7 @@
 .review-routed-deferred .review-routed-state {
   background: var(--fc-parked_background, #e5e0d4);
   border-color: #c9bb98;
-  color: var(--fc-parked_text, #82704c);
+  color: var(--fc-parked_text, #685637);
 }
 .review-routed-count-rejected,
 .review-routed-rejected .review-routed-state {

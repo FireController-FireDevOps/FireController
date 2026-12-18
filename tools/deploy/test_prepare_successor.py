@@ -1,0 +1,151 @@
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import prepare_rehearsal
+import prepare_successor
+
+
+class SuccessorPathTests(unittest.TestCase):
+    def test_bare_exec_keeps_nested_literal_command_position(self):
+        direct = prepare_successor.shell_operands("sh -c 'echo marker'")
+        through_exec = prepare_successor.shell_operands("exec sh -c 'echo marker'")
+        self.assertEqual(through_exec[1:], direct)
+        self.assertIn("marker", through_exec)
+        with self.assertRaisesRegex(ValueError, 'unsupported successor exec options'):
+            prepare_successor.shell_operands("exec -a placeholder echo marker")
+
+    def test_renderer_refuses_incompatible_storage_before_preparing_package(self):
+        base = Path('/fixture').resolve()
+        policy = {name: str(base / name) for name in prepare_rehearsal.FIELDS}
+        policy.update(source_lease_uid=None, source_owner_uid=None)
+        config = dict(mode='bounded', operation='fixture', revision='b' * 40,
+                      source=str(base / 'source'), runner=str(base / 'runner'),
+                      source_sha256='a' * 64, runner_sha256='a' * 64)
+        limit = prepare_rehearsal.DEFAULT_MAX_DATABASE_BYTES
+        storage = dict(launcher=str(base / 'launcher'), protected_root=str(base / 'protected'))
+        with patch.object(prepare_rehearsal, 'validate_custody_paths'), \
+                patch.object(prepare_rehearsal, 'validate_supervised_paths'), \
+                patch.object(prepare_rehearsal, 'validate_policy', return_value=storage), \
+                patch.object(prepare_rehearsal, 'verify_failed_helpers') as verify:
+            storage['aggregate_bytes'] = limit + prepare_rehearsal.MAX_REPORT
+            with self.assertRaisesRegex(prepare_rehearsal.Refuse, 'cannot fit'):
+                prepare_rehearsal.render(config, policy, base)
+            verify.assert_not_called()
+            storage['aggregate_bytes'] = 2 * limit
+            rendered = prepare_rehearsal.render(config, policy, base)
+            self.assertIn(f'"max_database_bytes": {limit}', rendered)
+            verify.assert_called_once()
+
+    def test_rehearsal_helper_manifest_is_bounded_and_not_reopened(self):
+        package = Path('fixture-package')
+        manifest = {'sha256': {}}
+        with patch.object(prepare_rehearsal, 'bounded_regular_file',
+                          return_value=(json.dumps(manifest).encode(), None)) as read:
+            prepare_rehearsal.verify_failed_helpers(package, set())
+            read.assert_called_once_with(package / 'manifest.json', prepare_rehearsal.MAX_MANIFEST_BYTES)
+        with patch.object(prepare_rehearsal, 'bounded_regular_file') as read:
+            prepare_rehearsal.verify_failed_helpers(package, set(), checked_manifest=manifest)
+            read.assert_not_called()
+        with patch.object(prepare_rehearsal, 'bounded_regular_file',
+                          side_effect=prepare_rehearsal.Refuse('fixture bound exceeded')):
+            with self.assertRaisesRegex(prepare_rehearsal.Refuse, 'bound exceeded'):
+                prepare_rehearsal.verify_failed_helpers(package, set())
+
+    def test_literal_shell_checker_rejects_unsupported_control_syntax(self):
+        for command in (
+            "if true; then echo fixture; fi",
+            "while false; do echo fixture; done",
+            "case fixture in fixture) echo fixture;; esac",
+        ):
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(ValueError, "unsupported successor shell control syntax"):
+                    prepare_successor.shell_operands(command)
+                with self.assertRaisesRegex(ValueError, "unsupported successor shell control syntax"):
+                    prepare_successor.references_root(f"run({command!r}, shell=True)", "/inert/input")
+        self.assertIn("if", prepare_successor.shell_operands("printf '%s' if"))
+        self.assertIn("if", prepare_successor.shell_operands("sh -c 'echo if'"))
+
+    def test_rejects_computed_shell_operands(self):
+        self.assertFalse(prepare_successor.references_root("run('echo fixture', shell=True)", '/neutral'))
+        cases = ("run('echo ' + 'fixture', shell=True)", "run(['sh', '-c', 'echo ' + 'fixture'])")
+        for source in cases:
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'computed'):
+                prepare_successor.references_root(source, '/neutral')
+
+    def test_successor_checks_complete_old_and_new_root_references(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.check_paths(Path(temp).resolve())
+
+    def test_equivalent_linux_leading_slashes_keep_complete_paths(self):
+        self.assertTrue(prepare_successor.references_root("p='//srv/old slot/item'", "/srv/old slot"))
+        self.assertTrue(prepare_successor.references_root("p='/srv/old slot/item'", "//srv/old slot"))
+        self.assertFalse(prepare_successor.references_root("p='//srv/old slot-next'", "/srv/old slot"))
+        executable = "subprocess.run('/srv/old slot-next/tool', check=True)"
+        self.assertFalse(prepare_successor.references_root(executable, '/srv/old'))
+        self.assertTrue(prepare_successor.references_root(executable, '/srv/old slot-next'))
+        shell = "subprocess.run('/srv/old/tool --arg', shell=True)"
+        self.assertTrue(prepare_successor.references_root(shell, '/srv/old'))
+
+    def test_oversized_plain_template_is_refused_before_render(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            names = ('image_layers.py', 'image-next-template.py', 'rollout-next-template.py')
+            (package/'manifest.json').write_text(json.dumps({
+                'source': 'a' * 40, 'original_operation': str(package/'old'), 'sha256': dict.fromkeys(names, 'x'),
+            }))
+            with (package/names[0]).open('wb') as file:
+                file.truncate(1024 * 1024 + 1)
+            with self.assertRaisesRegex(ValueError, 'unsafe or oversized metadata'):
+                prepare_successor.prepare(package, package, {})
+
+    def test_original_operation_must_be_explicit_absolute_string(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            for value in (None, '', 'relative/path', 7, '/old\0tail'):
+                with self.subTest(value=value):
+                    (package/'manifest.json').write_text(json.dumps({
+                        'source': 'a' * 40, 'original_operation': value,
+                    }))
+                    with self.assertRaisesRegex(ValueError, 'explicit absolute original operation'):
+                        prepare_successor.prepare(package, package, {})
+                    self.assertEqual(sorted(p.name for p in package.iterdir()), ['manifest.json'])
+
+    def check_paths(self, base):
+        package = base/'package'
+        package.mkdir()
+        old_root = base/'op'
+        target = base/'op-next'
+        target.mkdir()
+        policy = {name: str(base/name) for name in prepare_rehearsal.FIELDS}
+        proof = dict(state='passed', storage_schema_unchanged=True, new_populated_rehearsal=False)
+        config = dict(mode='schema-unchanged', proof=proof)
+        for tail, stale in [('', True), ('/release', True), (None, False)]:
+            with self.subTest(tail=tail):
+                prefix = f"from pathlib import Path\nR = Path({str(old_root)!r})\n"
+                template = prefix + 'p = R / "inputs"\n'
+                if tail is not None:
+                    template += f"retained={str(old_root)+tail!r}\n"
+                templates = {'image-next-template.py': template,
+                             'rollout-next-template.py': prefix + 'p = "--stage=" + str(R / "release")\n',
+                             'image_layers.py': '# helper\n'}
+                for name, content in templates.items():
+                    (package/name).write_text(content)
+                (package/'manifest.json').write_text(json.dumps(dict(
+                    source='a'*40, original_operation=str(old_root), rehearsal_policy=policy,
+                    sha256={n: hashlib.sha256(v.encode()).hexdigest() for n, v in templates.items()})))
+                if stale:
+                    with self.assertRaisesRegex(ValueError, 'another literal contains the original root'):
+                        prepare_successor.prepare(package, target, config)
+                    self.assertEqual(list(target.iterdir()), [])
+                else:
+                    self.assertEqual(prepare_successor.prepare(package, target, config)
+                                     ['state'], 'prepared_only')
+                    self.assertIn(f'R = Path({str(target)!r})', (target / 'image.py').read_text())
+                    self.assertIn(f'R = Path({str(target)!r})', (target / 'rollout.py').read_text())
+                    self.assertNotIn(str(old_root) + "'", (target / 'image.py').read_text())
+                    for path in target.iterdir():
+                        path.unlink()

@@ -35,7 +35,7 @@ class ScheduleTests(unittest.TestCase):
 
     def detail(self):
         return {"mode":"dry-run", "files":[{"state":"eligible","path":"private/enrolled"}], "verified_bytes":8,
-                "reclaimed_allocated_bytes":0, "free_bytes":10, "headroom_alert":True}
+                "removed_attributed_allocated_bytes":0, "free_bytes":10, "headroom_alert":True}
 
     def execute(self):
         return schedule.execute(self.config, self.lock, self.results)
@@ -86,15 +86,31 @@ raise AssertionError('FIFO was not refused')
         self.assertNotIn("private/enrolled", (self.results/"latest.json").read_text())
         self.assertLess((self.results/"latest.json").stat().st_size,4096)
 
-    def test_explicit_apply_only(self):
-        self.data["apply"]=True;self.write()
-        with patch.object(schedule,"collect_locked",return_value=self.detail()) as collect:
-            self.execute()
-        self.assertTrue(collect.call_args.args[0].apply)
-        self.data["apply"]="true";self.write()
-        with patch.object(schedule,"collect_locked") as collect,self.assertRaises(Refuse):
-            self.execute()
-        collect.assert_not_called()
+    def test_scheduled_apply_refuses_before_collection(self):
+        for apply in (True, "true"):
+            with self.subTest(apply=apply):
+                self.data["apply"] = apply
+                self.write()
+                with patch.object(schedule, "collect_locked") as collect, self.assertRaises(Refuse):
+                    self.execute()
+                collect.assert_not_called()
+
+    def test_unavailable_headroom_records_refusal_without_inventing_a_measurement(self):
+        detail = self.detail()
+        del detail["free_bytes"], detail["headroom_alert"]
+        detail["headroom_unavailable"] = True
+        with patch.object(schedule, "collect_locked", return_value=detail):
+            result = self.execute()
+        self.assertEqual(result["state"], "refused")
+        self.assertTrue(result["headroom_unavailable"])
+        self.assertNotIn("free_bytes", result)
+        self.assertNotIn("headroom_alert", result)
+        self.assertEqual(json.loads((self.results / "latest.json").read_text()), result)
+        with patch.object(schedule, "execute", return_value=result), patch.object(
+            sys, "argv", ["artifact_schedule", "--config", "config", "--lock-file", "lease", "--results", "results"],
+        ), patch("builtins.print"), self.assertRaises(SystemExit) as exited:
+            schedule.main()
+        self.assertEqual(exited.exception.code, 1)
 
     def test_duplicate_apply_setting_refuses_before_collection(self):
         self.config.write_text('{"apply": false, "apply": true, ' + self.config.read_text()[1:])
@@ -161,7 +177,7 @@ raise AssertionError('FIFO was not refused')
         with patch.object(schedule,"collect_locked") as collect,self.assertRaises(Refuse):self.execute()
         collect.assert_not_called()
 
-    def test_real_copy_consumer_lease_then_exact_redundant_copy_apply(self):
+    def test_real_copy_consumer_lease_then_exact_redundant_copy_dry_run(self):
         import hashlib
         import artifact_operation
         recovery = self.root / "recovery"
@@ -224,9 +240,11 @@ raise AssertionError('FIFO was not refused')
             self.assertTrue((self.root/"copy").exists())
             self.data["apply"] = True
             self.write()
-            applied = self.execute()
-        self.assertEqual(applied["files_removed"], 1)
-        self.assertFalse((self.root/"copy").exists())
+            with self.assertRaisesRegex(Refuse, "scheduled apply has no producer success attestation"):
+                self.execute()
+        self.assertEqual(dry["files_removed"], 0)
+        self.assertEqual(dry["files_eligible"], 1)
+        self.assertEqual((self.root/"copy").read_bytes(), payload)
         for name in ("recovery", "current", "rollback"):
             self.assertEqual((self.root/name).read_bytes(), payload)
         self.assertEqual((self.root/"terminal.json").read_bytes(), receipt)
@@ -258,12 +276,13 @@ raise AssertionError('FIFO was not refused')
         with sqlite3.connect(self.root/"copy.sqlite") as db:
             self.assertEqual(db.execute("SELECT value FROM retained").fetchall(), [("original",)])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM rehearsal_schema").fetchone(), (0,))
-        self.data["apply"] = True
+        self.data["apply"] = False
         self.write()
         with patch("artifact_retention.active_paths", return_value=[]):
-            with self.assertRaisesRegex(Refuse, "equivalent-copy hash verification failed"):
-                self.execute()
+            report = self.execute()
+        self.assertEqual(report["files_eligible"], 0)
+        self.assertEqual(report["files_removed"], 0)
         self.assertEqual((self.root/"copy.sqlite").read_bytes(), changed)
         self.assertEqual(recovery.read_bytes(), before)
         self.assertEqual((self.root/"terminal.json").read_bytes(), receipt)
-        self.assertEqual(json.loads((self.results/"latest.json").read_text())["state"], "refused")
+        self.assertEqual(json.loads((self.results/"latest.json").read_text())["state"], "complete")

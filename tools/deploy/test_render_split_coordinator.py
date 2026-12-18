@@ -1,5 +1,9 @@
 import ast
 import types
+import json
+import sys
+import tempfile
+from unittest.mock import patch
 from pathlib import Path
 import unittest
 from render_split_coordinator import render
@@ -14,15 +18,135 @@ class RenderTest(unittest.TestCase):
         original=raw.decode().split("if __name__=='__main__':",1)[0]
         self.assertEqual(result.split("if __name__=='__main__':",1)[0],original.replace(OLD_ROOT,fresh))
         self.assertNotIn(OLD_ROOT,result)
-        self.assertIn('run(globals(),sys.argv[1])',result)
-        self.assertLess(result.index("review=json.loads"),result.index('from coordinator_split_adapter import run'))
-        self.assertLess(result.index('hashlib.sha256(target.read_bytes())'),result.index('from coordinator_split_adapter import run'))
+        # The fixture execution test covers rejection before module loading
+        # and verifies the exact adapter call for an admitted entrypoint.
         main = result.split("if __name__=='__main__':", 1)[1]
         code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
         with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
             exec(code, {'sys': types.SimpleNamespace(argv=['script'])})
+        with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
+            exec(code, {'sys': types.SimpleNamespace(argv=['script', '--unsupported'])})
         for invalid in [OLD_ROOT,fresh+'/../old','/tmp/operation']:
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
+
+    def test_preserves_typed_bindings_and_helper_expressions_without_evaluation(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        addition = (b'ATTEMPTS: int = 3\nLABEL: str = "synthetic"\n'
+                    b'OTHER: Path = Path("/synthetic/other")\n'
+                    b'def fixture_helper(snapshot):\n'
+                    b'    return snapshot.label, R / LABEL\n')
+        raw = before + addition + b"if __name__=='__main__':" + after
+        fresh = '/root/firecontroller-operations/release-fresh'
+        rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        ast.parse(rendered)
+        retained = rendered.split("if __name__=='__main__':", 1)[0]
+        self.assertEqual(retained, (before + addition).decode().replace(OLD_ROOT, fresh))
+
+    def test_helper_global_root_declaration_remains_refused(self):
+        raw = TEMPLATE.replace(b"if __name__=='__main__':",
+                               b"def fixture_helper():\n    global R\nif __name__=='__main__':")
+        with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+            render(raw, '/root/firecontroller-operations/release-fresh',
+                   hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+
+    def test_rejects_partial_root_binding(self):
+        fresh = '/root/firecontroller-operations/release-new'
+        with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+            render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT.removesuffix('-template'))
+
+    def test_locates_spaced_main_guard_without_matching_comment(self):
+        raw = TEMPLATE.replace(b"if __name__=='__main__':",
+                               b"# if __name__=='__main__': a comment\nif __name__ == '__main__':")
+        fresh = '/root/firecontroller-operations/release-new'
+        result = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        ast.parse(result)
+        self.assertIn('a comment', result)
+
+    def test_rejects_additional_root_bindings(self):
+        fresh = '/root/firecontroller-operations/release-new'
+        for line in (b"R: str = 'fixture'", b"R, label = ('fixture', 1)", b"import math as R"):
+            with self.subTest(line=line):
+                raw = TEMPLATE.replace(b"if __name__=='__main__':", line + b"\nif __name__=='__main__':")
+                with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+                    render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+
+    def test_root_binding_must_be_executable_top_level(self):
+        original = f"R=Path('{OLD_ROOT}')".encode()
+        fixture = TEMPLATE.replace(original, b"'''\n" + original + b"\n'''\nR=Path('/unrelated')")
+        with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+            render(fixture, '/root/firecontroller-operations/release-new',
+                   hashlib.sha256(fixture).hexdigest(), OLD_ROOT)
+
+    def test_verified_import_and_refusal_before_any_fixture_module_load(self):
+        fresh = '/root/firecontroller-operations/release-new'
+        rendered = render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT)
+        body = rendered.split("if __name__=='__main__':", 1)[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {
+                'coordinator_split_adapter.py': (
+                    b'from artifact_retention import marker\n'
+                    b'def run(context, mode, manifest_bytes): context["received"] = (marker, mode, manifest_bytes)\n'),
+                'prepared_release.py': b'',
+                'prepared_image_content.py': b'',
+                'release/tools/deploy/artifact_retention.py': b'marker = "verified source"\n',
+                'image.py': b'', 'rollout.py': b'', 'canonical-proof.json': b'', 'release/bin/fcd': b'',
+            }
+            modules = {'coordinator_split_adapter.py', 'prepared_release.py',
+                       'prepared_image_content.py', 'release/tools/deploy/artifact_retention.py'}
+            load_markers = {name: root / ('loaded-' + Path(name).stem) for name in modules}
+            hashes = {}
+            for name, content in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if name in modules:
+                    content = (f'from pathlib import Path\nPath({str(load_markers[name])!r}).touch()\n'
+                               .encode() + content)
+                path.write_bytes(content)
+                hashes[name] = hashlib.sha256(content).hexdigest()
+            manifest_bytes = (json.dumps(hashes, indent=2) + '\n').encode('utf-8')
+            (root / 'execution-hashes.json').write_bytes(manifest_bytes)
+            (root / 'execution-review.json').write_text(json.dumps(
+                dict(state='independently_reviewed', source='fixture', hashes=hashes)))
+            names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
+            fake_sys = types.SimpleNamespace(argv=['script', '--prepare-reviewed-image'], modules=sys.modules)
+            code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
+            for tampered in (False, 'file', 'manifest', 'incomplete'):
+                with self.subTest(tampered=tampered), patch.dict(sys.modules):
+                    for name in names:
+                        sys.modules.pop(name, None)
+                    for marker in load_markers.values():
+                        marker.unlink(missing_ok=True)
+                    context = dict(R=root, SOURCE='fixture', sys=fake_sys, target='firecontroller')
+                    exec('def preimage(): return target', context)
+                    if tampered == 'incomplete':
+                        current = {k:v for k,v in hashes.items() if k != 'rollout.py'}
+                        (root / 'rollout.py').write_bytes(files['rollout.py'])
+                        (root / 'execution-hashes.json').write_text(json.dumps(current))
+                        (root / 'execution-review.json').write_text(json.dumps(
+                            dict(state='independently_reviewed', source='fixture', hashes=current)))
+                        with self.assertRaisesRegex(SystemExit, 'execution manifest is incomplete'):
+                            exec(code, context)
+                        self.assertFalse(any(marker.exists() for marker in load_markers.values()))
+                    elif tampered:
+                        (root / 'rollout.py').write_text('# changed inert fixture\n')
+                        expected = r'operation input changed: rollout[.]py'
+                        if tampered == 'manifest':
+                            current = dict(hashes, **{'rollout.py': hashlib.sha256(
+                                (root / 'rollout.py').read_bytes()).hexdigest()})
+                            (root / 'execution-hashes.json').write_text(json.dumps(current))
+                            expected = 'exact independent execution review required'
+                        with self.assertRaisesRegex(SystemExit, expected):
+                            exec(code, context)
+                        self.assertNotIn('received', context)
+                        self.assertFalse(any(marker.exists() for marker in load_markers.values()))
+                    else:
+                        exec(code, context)
+                        self.assertEqual(context['preimage'](), 'firecontroller')
+                        self.assertEqual(context['received'], ('verified source', '--prepare-reviewed-image', manifest_bytes))
+                        self.assertEqual(Path(sys.modules['artifact_retention'].__file__),
+                                         root / 'release/tools/deploy/artifact_retention.py')
+                        self.assertTrue(all(marker.exists() for marker in load_markers.values()))
 
 if __name__=='__main__':unittest.main()

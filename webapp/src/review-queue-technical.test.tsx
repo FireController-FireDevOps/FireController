@@ -1,10 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ReviewQueueView, reviewQueueQuery } from './review-workspace';
+import { ReviewPullView, ReviewQueueView, reviewQueueQuery } from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewQueue } from './types';
+
+vi.mock('./review-routed-findings', () => ({
+  ReviewRoutedFindings: ({ number }: { number?: number }) => <p>Routed findings for {number ?? 'queue'}</p>,
+}));
+vi.mock('./review-deferred-findings', () => ({
+  ReviewDeferredFindings: ({ number }: { number?: number }) => <p>Deferred findings for {number ?? 'queue'}</p>,
+}));
+vi.mock('./review-obligations', () => ({
+  ReviewObligations: ({ number }: { number: number }) => <p>Obligations for {number}</p>,
+}));
 
 function queueMarkup(configured = true, history = false) {
   const key = ['queue-technical'],
@@ -80,5 +90,71 @@ describe('queue-only technical details control', () => {
     const html = queueMarkup(false);
     expect(html).not.toContain('review-technical-details');
     expect(html).toContain('No review queue yet');
+  });
+});
+
+function pullMarkup(path: string) {
+  const key = ['pull-panels'];
+  const session = {
+    api: { reviewPull: vi.fn(), reviewFronts: vi.fn() },
+    controller: new AbortController(),
+    project: { id: 'project', repository: 'example/project' },
+  } as unknown as Session;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    return renderToStaticMarkup(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={client}>
+          <WorkspaceContext.Provider
+            value={{ session, key, home: '/projects/project', ready: true, fail: () => {}, selectWorker: () => {} }}
+          >
+            <Routes>
+              <Route path="/reviews/pulls/:number" element={<ReviewPullView />} />
+            </Routes>
+          </WorkspaceContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+  } finally {
+    client.clear();
+  }
+}
+
+describe('review workspace actionable panels', () => {
+  it('keeps queue panels available before a review queue is configured, not in history', () => {
+    const active = queueMarkup(false);
+    expect(active).toContain('No review queue yet');
+    expect(active).toContain('Routed findings for queue');
+    expect(active).toContain('Deferred findings for queue');
+    const history = queueMarkup(true, true);
+    expect(history).not.toContain('Routed findings for queue');
+    expect(history).not.toContain('Deferred findings for queue');
+  });
+
+  it('shows live panels for current PRs without an optional PR detail response', () => {
+    const html = pullMarkup('/reviews/pulls/7');
+    expect(html).toContain('Routed findings for 7');
+    expect(html).toContain('Deferred findings for 7');
+    expect(html).toContain('Obligations for 7');
+  });
+
+  it.each(['?snapshot=old', '?snapshot=', '?snapshot=old&snapshot=new'])(
+    'keeps explicitly snapshot-bound routes separate from current findings (%s)',
+    (search) => {
+      const html = pullMarkup(`/reviews/pulls/7${search}`);
+      expect(html).toContain('href="/projects/project/reviews/pulls/7"');
+      expect(html).toContain('See current finding follow-through');
+      expect(html).not.toContain('Routed findings for 7');
+      expect(html).not.toContain('Deferred findings for 7');
+      expect(html).not.toContain('Obligations for 7');
+    },
+  );
+
+  it.each(['0', '01', '1e3', '9007199254740993', '7%0A'])('rejects invalid PR identifiers (%s)', (number) => {
+    const html = pullMarkup(`/reviews/pulls/${number}`);
+    expect(html).toContain('Invalid pull request number.');
+    expect(html).not.toContain('Routed findings for');
+    expect(html).not.toContain('Deferred findings for');
+    expect(html).not.toContain('Obligations for');
   });
 });

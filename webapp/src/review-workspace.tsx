@@ -32,6 +32,7 @@ import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
 import { ReviewDeferredFindings } from './review-deferred-findings';
 import {
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -1275,12 +1276,16 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
               {windowNotice}
             </p>
           )}
+          {!history && (
+            <>
+              <ReviewRoutedFindings />
+              <ReviewDeferredFindings />
+            </>
+          )}
           <ReadState error={query.error} loading={query.isPending} empty={false} retained={!!page}>
             {page &&
               (page.configured ? (
                 <>
-                  {!history && <ReviewRoutedFindings />}
-                  {!history && <ReviewDeferredFindings />}
                   <ReviewNotice history={history} />
                   {!history && fronts.error && <p className="notice">Review position could not be loaded.</p>}
                   {!history && progress.error && (
@@ -1661,11 +1666,13 @@ export function ReviewAttempts({
 export function ReviewPullView() {
   const { number: rawNumber = '' } = useParams();
   const number = /^[1-9][0-9]*$/u.test(rawNumber) ? Number(rawNumber) : NaN;
+  const validNumber = Number.isSafeInteger(number) && number > 0 && String(number) === rawNumber;
   const snapshot = useReviewSnapshot();
   const { session, key, home } = useWorkspace();
   const query = useQuery({
-    queryKey: [...key, 'reviews', snapshot ?? 'current', 'pull', number],
+    queryKey: [...key, 'reviews', snapshot ?? 'current', 'pull', validNumber ? number : 'invalid'],
     queryFn: ({ signal }) => session.api.reviewPull(number, snapshot, signalFor(session, signal)),
+    enabled: validNumber,
     staleTime: Infinity,
   });
   const value = query.data;
@@ -1683,8 +1690,29 @@ export function ReviewPullView() {
       Review queue ↗
     </Link>
   );
+  if (!validNumber) {
+    return (
+      <article className="review-detail-page">
+        {queueLink}
+        <p className="notice" role="alert">
+          Invalid pull request number.
+        </p>
+      </article>
+    );
+  }
   return (
     <article className="review-detail-page">
+      {snapshot === undefined ? (
+        <Fragment key={number}>
+          <ReviewRoutedFindings number={number} />
+          <ReviewDeferredFindings number={number} />
+          <ReviewObligations number={number} excludeRoutes />
+        </Fragment>
+      ) : (
+        <Link className="review-details-link" to={`${home}/reviews/pulls/${number}`}>
+          See current finding follow-through
+        </Link>
+      )}
       <ReadState error={query.error} loading={query.isPending} empty={false}>
         {value && (
           <>
@@ -1701,9 +1729,6 @@ export function ReviewPullView() {
                 rail
               />
             </ul>
-            <ReviewRoutedFindings number={number} />
-            <ReviewDeferredFindings number={number} />
-            <ReviewObligations number={number} excludeRoutes />
             <ReviewRoundHistory
               key={number}
               number={number}

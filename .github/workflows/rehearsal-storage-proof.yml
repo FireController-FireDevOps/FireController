@@ -1,0 +1,63 @@
+name: Rehearsal volume backend qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rehearsal-storage-proof.yml'
+      - 'tools/deploy/**'
+      - 'go.mod'
+      - 'go.sum'
+permissions:
+  contents: read
+jobs:
+  artifact-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Test the operator artifact contract
+        run: python3 -m unittest discover -s tools/deploy -p 'test_artifact_*.py'
+  volume-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the isolated native test artifacts
+        id: fixture
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/scoped-fixture-runner" ./tools/deploy/fixtures/scoped_report_runner
+          cc -static -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/scoped-write-scope" tools/deploy/rehearsal_write_scope.c
+      - name: Prove packaged launch matrix and ext4 aggregate exhaustion
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash tools/deploy/qualify_fixture_storage.sh backend
+      # Each phase owns a newly mounted fixture; a failed phase stays red.
+      - name: Prove independent foreground SQLite writes
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash tools/deploy/qualify_fixture_storage.sh foreground
+      - name: Prove original supervised failure handoff and recovery
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash tools/deploy/qualify_fixture_storage.sh supervised-failure
+      - name: Observe original supervised success witness
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash tools/deploy/qualify_fixture_storage.sh supervised-success
+      - name: Prove original observed-v2 success and report recovery
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash tools/deploy/qualify_fixture_storage.sh supervised-observed-success

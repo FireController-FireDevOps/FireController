@@ -1054,11 +1054,29 @@ function ProjectPublishedHistory() {
     <PublishedOverviewUnavailable historical />
   );
 }
+export async function readJobPanel<T>(
+  signal: AbortSignal,
+  read: (signal: AbortSignal) => Promise<T>,
+  fail: (error: unknown) => void,
+): Promise<T> {
+  try {
+    return await read(signal);
+  } catch (error) {
+    if (!signal.aborted && terminal(error)) fail(error);
+    throw error;
+  }
+}
+
+function jobPanelSignal(session: Session, signal: AbortSignal): AbortSignal {
+  return AbortSignal.any([signalFor(session, signal), session.projectController.signal]);
+}
+
 export function JobSummaryPanel({ jobId, jobRevision }: { jobId: string; jobRevision: number }) {
-  const { session, key } = useWorkspace();
+  const { session, key, fail } = useWorkspace();
   const query = useQuery({
     queryKey: [...key, 'job-summary', jobId],
-    queryFn: ({ signal }) => session.api.jobSummary(jobId, signalFor(session, signal)),
+    queryFn: ({ signal }) =>
+      readJobPanel(jobPanelSignal(session, signal), (current) => session.api.jobSummary(jobId, current), fail),
     staleTime: Infinity,
   });
   return (
@@ -2241,9 +2259,14 @@ export function jobProgressHistoryQuery(session: Session, key: readonly string[]
   };
 }
 function JobProgressHistory({ jobId, jobRevision }: { jobId: string; jobRevision: number }) {
-  const { session, key } = useWorkspace();
+  const { session, key, fail } = useWorkspace();
   const paging = usePaging();
-  const query = useQuery(jobProgressHistoryQuery(session, key, jobId, paging.cursor));
+  const history = jobProgressHistoryQuery(session, key, jobId, paging.cursor);
+  const query = useQuery({
+    ...history,
+    queryFn: ({ signal }) =>
+      readJobPanel(jobPanelSignal(session, signal), (current) => history.queryFn({ signal: current }), fail),
+  });
   return (
     <div className="brief">
       <h4>Progress history</h4>

@@ -13,6 +13,8 @@ import os
 import stat
 from pathlib import Path
 
+RECEIPT_LIMIT = 65536
+
 
 def validate_custody(fd, path):
     a, b = os.fstat(fd), os.stat(path, follow_symlinks=False)
@@ -36,37 +38,68 @@ def custody(path):
         os.close(fd)
 
 
-def durable_new(path, value):
-    raw = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'wb') as out:
-        out.write(raw)
-        out.flush()
-        os.fsync(out.fileno())
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def encode_receipt(value):
+    raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    if len(raw) > RECEIPT_LIMIT:
+        raise ValueError('receipt too large')
+    return raw
+
+
+def durable_new(path, value, *, completion=False):
+    raw = encode_receipt(value)
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        os.fsync(fd)
+        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                out.write(raw)
+                out.flush()
+                os.fsync(out.fileno())
+            os.fsync(parent)
+        except BaseException:
+            if completion:
+                # Keep the separate start fence, but never leave a failed
+                # completion eligible in the cooperating operation directory.
+                os.unlink(path.name, dir_fd=parent)
+                with contextlib.suppress(OSError):
+                    os.fsync(parent)
+            raise
+    finally:
+        os.close(parent)
+
+
+def read_regular_metadata(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= limit:
+            raise ValueError('invalid metadata file')
+        raw = bytearray()
+        while len(raw) <= limit:
+            block = os.read(fd, limit + 1 - len(raw))
+            if not block:
+                break
+            raw.extend(block)
     finally:
         os.close(fd)
+    if not raw or len(raw) > limit:
+        raise ValueError('invalid metadata size')
+    return raw
 
 
 def manifest_hash(root):
-    path = root / 'image-manifest.json'
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, 'rb') as src:
-        raw = src.read(65537)
-    if not raw or len(raw) > 65536:
-        raise ValueError('invalid image manifest size')
-    return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(read_regular_metadata(root / 'image-manifest.json', RECEIPT_LIMIT)).hexdigest()
 
 
 def read_receipt(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, 'rb') as src:
-        raw = src.read(65537)
-    if len(raw) > 65536:
-        raise ValueError('receipt too large')
-    return json.loads(raw)
+    return json.loads(read_regular_metadata(path, RECEIPT_LIMIT))
+
+
+def refuse_existing_start(root, name):
+    # A dangling symlink or other special entry cannot make a used fence
+    # appear fresh. The exclusive durable create remains the commit point.
+    if os.path.lexists(root / name):
+        raise FileExistsError('operation already started: ' + name)
 
 
 def prepare(root, release_lease, identity, verify, build):
@@ -78,9 +111,15 @@ def prepare(root, release_lease, identity, verify, build):
     """
     root = Path(root)
     with custody(release_lease) as fd:
+        if os.path.lexists(root / 'admission-started.json'):
+            raise ValueError('admission already started')
+        refuse_existing_start(root, 'preparation-started.json')
         before = verify(fd)
+        # Reserve the exact encoded completion envelope before marking or
+        # invoking the producer. A SHA-256 hex digest is always 64 bytes.
+        encode_receipt({'identity': identity, 'preimage': before, 'manifest_sha256': '0' * 64})
         validate_custody(fd, release_lease)
-        if (root / 'admission-started.json').exists():
+        if os.path.lexists(root / 'admission-started.json'):
             raise ValueError('admission already started')
         durable_new(root / 'preparation-started.json', {'identity': identity})
         validate_custody(fd, release_lease)
@@ -90,20 +129,30 @@ def prepare(root, release_lease, identity, verify, build):
         receipt = {'identity': identity, 'preimage': before,
                    'manifest_sha256': manifest_hash(root)}
         validate_custody(fd, release_lease)
-        durable_new(root / 'prepared-image.json', receipt)
+        durable_new(root / 'prepared-image.json', receipt, completion=True)
+        # Publication of this witness is ordered after the receipt directory sync.
+        validate_custody(fd, release_lease)
+        durable_new(root / 'preparation-complete.json', {
+            'receipt_sha256': hashlib.sha256(encode_receipt(receipt)).hexdigest(),
+        }, completion=True)
         return receipt
 
 
-def admit(root, release_lease, identity, verify, window, rollout):
+def admit(root, release_lease, identity, verify, window, rollout, *, observe_preimage):
     """Fresh custody, exact prepared output and unchanged window before launch.
 
     A failed window check leaves preparation reusable; it cannot start rollout.
     Once admission-started is durable, no replay, even if rollout raises.
+    observe_preimage(fd) refreshes the exact deployment without re-reading OCI.
     rollout(fd) must retain all existing post-acquisition window/preimage guards.
     """
     root = Path(root)
     with custody(release_lease) as fd:
+        refuse_existing_start(root, 'admission-started.json')
+        completed = read_receipt(root / 'preparation-complete.json')
         receipt = read_receipt(root / 'prepared-image.json')
+        if completed != {'receipt_sha256': hashlib.sha256(encode_receipt(receipt)).hexdigest()}:
+            raise ValueError('prepared completion witness changed')
         if set(receipt) != {'identity', 'preimage', 'manifest_sha256'}:
             raise ValueError('invalid prepared receipt')
         if receipt['identity'] != identity or receipt['manifest_sha256'] != manifest_hash(root):
@@ -113,6 +162,20 @@ def admit(root, release_lease, identity, verify, window, rollout):
         window()
         # Recheck after the potentially slow window observation, under custody.
         if verify(fd) != receipt['preimage'] or manifest_hash(root) != receipt['manifest_sha256']:
+            raise ValueError('admission observation changed')
+        # Full OCI verification can outlast the prior window observation.
+        window()
+        validate_custody(fd, release_lease)
+        if observe_preimage(fd) != receipt['preimage']:
+            raise ValueError('admission observation changed')
+        window()
+        validate_custody(fd, release_lease)
+        if observe_preimage(fd) != receipt['preimage']:
+            raise ValueError('admission observation changed')
+        validate_custody(fd, release_lease)
+        window()
+        validate_custody(fd, release_lease)
+        if observe_preimage(fd) != receipt['preimage']:
             raise ValueError('admission observation changed')
         validate_custody(fd, release_lease)
         durable_new(root / 'admission-started.json', {'identity': identity})

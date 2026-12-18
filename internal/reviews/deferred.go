@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -45,7 +46,7 @@ type DeferredFindings struct {
 // The current run pointer selects each run's latest finding versions, so a
 // finding later re-decided (accepted, rejected) leaves this list at once.
 const deferredFindingsSQL = `WITH found AS (
- SELECT c.pull_number,c.id AS run_id,v.source,v.source_run_id,v.channel,f.position,f.source_finding_id,t.title,t.severity,
+ SELECT c.pull_number,c.id AS run_id,v.source AS source,v.source_run_id AS source_run_id,v.channel AS channel,f.position AS position,f.source_finding_id AS source_finding_id,t.title AS title,t.severity AS severity,
   CASE WHEN f.disposition='deferred' THEN f.decision_reason ELSE coalesce(json_extract(f.route_json,'$.reason'),'') END AS reason,
   CASE WHEN f.disposition='deferred' THEN f.actor ELSE coalesce(json_extract(f.route_json,'$.actor'),'') END AS actor,
   CASE WHEN f.disposition='deferred' THEN f.decided_at ELSE coalesce(json_extract(f.route_json,'$.decided_at'),'') END AS decided_at,
@@ -56,7 +57,7 @@ const deferredFindingsSQL = `WITH found AS (
  JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision AND v.pull_number=m.pull_number
  JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision AND f.pull_number=m.pull_number
  JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision
- WHERE c.project_id=?1 AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.disposition')='deferred')%s)
+ WHERE c.project_id=?1 AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.state')='active' AND json_extract(f.route_json,'$.disposition')='deferred')%s)
 SELECT * FROM found WHERE (?2=0 OR pull_number=?2 OR target=?2)`
 
 // deferredRouteEntriesSQL adds deferred route entries when their table exists.
@@ -66,6 +67,27 @@ const deferredRouteEntriesSQL = `
   json_extract(e.body_json,'$.reason'),json_extract(e.body_json,'$.actor_id'),json_extract(e.body_json,'$.decided_at'),e.id,e.target_pull_number
  FROM review_route_entries e
  WHERE e.project_id=?1 AND json_extract(e.body_json,'$.disposition')='deferred' AND (e.origin_pull_number>0 OR e.target_pull_number>0)`
+
+// Strip the fraction before converting to epoch seconds: SQLite's date
+// functions round sub-millisecond values. Preserve all nine fraction digits
+// in a separate sort key, without changing the retained timestamp on the wire.
+// Go's RFC3339 parser accepts a one-digit hour. Pad it only in the
+// SQL comparison key so keyset pagination agrees with time.Parse.
+const deferredTimeZoneLengthSQL = `(CASE WHEN upper(substr(sort_at,-1))='Z' THEN 1 ELSE 6 END)`
+const deferredEpochSQL = `coalesce(unixepoch(substr(sort_at,1,19)||'Z') -
+ CASE substr(sort_at,-6,1) WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END *
+ (3600*cast(substr(sort_at,-5,2) AS INTEGER)+60*cast(substr(sort_at,-2) AS INTEGER)), -9223372036854775808)`
+const deferredFractionSQL = `cast(substr(substr(sort_at,21,max(0,length(sort_at)-20-` + deferredTimeZoneLengthSQL + `))||'000000000',1,9) AS INTEGER)`
+
+func deferredPageSQL(source string) string {
+	return `WITH padded AS (
+ SELECT decisions.*, CASE WHEN substr(decided_at,13,1)=':' THEN substr(decided_at,1,11)||'0'||substr(decided_at,12) ELSE decided_at END AS sort_at
+ FROM (` + source + `) decisions
+), normalized AS (SELECT padded.*, ` + deferredEpochSQL + ` AS epoch, ` + deferredFractionSQL + ` AS fraction FROM padded)
+SELECT pull_number,run_id,source,source_run_id,channel,position,source_finding_id,title,severity,reason,actor,decided_at,route_id,target
+FROM normalized WHERE NOT ?3 OR (epoch,fraction)<(?4,?5) OR (epoch,fraction)=(?4,?5) AND (run_id,position)>(?6,?7)
+ORDER BY epoch DESC,fraction DESC,run_id,position LIMIT ?8`
+}
 
 // ReadDeferredFindings pages the project's current deferred findings. It is a
 // provider-free read of retained decisions; it changes nothing.
@@ -77,19 +99,24 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 	if limit == 0 {
 		limit = 50
 	}
-	filter := "reviews.deferred:v1:" + strconv.FormatInt(pull, 10)
+	// Lexically ordered tokens cannot safely continue chronological pages.
+	filter := "reviews.deferred:v2:" + strconv.FormatInt(pull, 10)
 	after, err := store.ParseCursor(scope, filter, cursor)
 	if err != nil {
 		return out, err
 	}
 	// The cursor holds the last item's (decided_at, run_id, position) key.
-	afterAt, afterRun, afterPosition := "", "", int64(-1)
+	afterRun, afterPosition := "", int64(-1)
+	afterEpoch, afterFraction := int64(-9223372036854775808), 0
 	if after != "" {
 		parts := strings.Split(after, "|")
 		if len(parts) != 3 {
 			return out, validationError("The cursor is invalid.")
 		}
-		afterAt, afterRun = parts[0], parts[1]
+		afterRun = parts[1]
+		if timestamp, parseErr := time.Parse(time.RFC3339Nano, parts[0]); parseErr == nil {
+			afterEpoch, afterFraction = timestamp.Unix(), timestamp.Nanosecond()
+		}
 		if afterPosition, err = strconv.ParseInt(parts[2], 10, 64); err != nil {
 			return out, validationError("The cursor is invalid.")
 		}
@@ -110,8 +137,8 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+query+`)`, scope.ProjectID, pull).Scan(&out.Total); err != nil {
 			return err
 		}
-		page := query + ` AND (?3='' OR decided_at<?3 OR decided_at=?3 AND (run_id>?4 OR run_id=?4 AND position>?5)) ORDER BY decided_at DESC,run_id,position LIMIT ?6`
-		rows, err := tx.QueryContext(ctx, page, scope.ProjectID, pull, afterAt, afterRun, afterPosition, limit+1)
+		rows, err := tx.QueryContext(ctx, deferredPageSQL(query), scope.ProjectID, pull, after != "",
+			afterEpoch, afterFraction, afterRun, afterPosition, limit+1)
 		if err != nil {
 			return err
 		}

@@ -10,7 +10,7 @@ import stat
 import time
 from types import SimpleNamespace
 
-from artifact_retention import Refuse, bounded_regular_file, collect_locked, open_lease
+from artifact_retention import Refuse, bounded_json, bounded_regular_file, collect_locked, open_lease
 
 
 def private_file(path, limit):
@@ -28,15 +28,17 @@ def unique_fields(items):
 
 
 def configuration(path, now):
-    c = json.loads(private_file(path, 16384), object_pairs_hook=unique_fields)
+    c = bounded_json(private_file(path, 16384), object_pairs_hook=unique_fields)
     required = {"root", "manifest", "current_revision", "verified_rollback_revision", "valid_until"}
     optional = {"apply", "max_verify_bytes", "min_free_bytes"}
     if not isinstance(c, dict) or not required <= c.keys() or c.keys() - required - optional:
         raise Refuse("invalid collector configuration")
-    if type(c["valid_until"]) not in (int, float) or not math.isfinite(c["valid_until"]) or not now < c["valid_until"] <= now + 86400:
+    if type(c["valid_until"]) not in (int, float) or (type(c["valid_until"]) is float and not math.isfinite(c["valid_until"])) or not now < c["valid_until"] <= now + 86400:
         raise Refuse("release custody configuration expired or unbounded")
     if type(c.get("apply", False)) is not bool:
         raise Refuse("invalid collection mode")
+    if c.get("apply", False):
+        raise Refuse("scheduled apply has no producer success attestation; use separately authorized manual collection")
     for field, default, minimum, maximum in (("max_verify_bytes", 1024**3, 1, 1024**3), ("min_free_bytes", 0, 0, 2**63-1)):
         value = c.get(field, default)
         if type(value) is not int or not minimum <= value <= maximum:
@@ -46,7 +48,7 @@ def configuration(path, now):
         if not isinstance(c[field], str) or not Path(c[field]).is_absolute() or str(Path(c[field]).resolve()) != c[field]:
             raise Refuse("collector paths must be canonical and absolute")
     c["root"], c["manifest"] = Path(c["root"]), Path(c["manifest"])
-    c["apply"] = c.get("apply", False)
+    c["apply"] = False
     c.pop("valid_until")
     return SimpleNamespace(**c)
 
@@ -109,7 +111,13 @@ def execute(config, lock_path, results):
             detail = collect_locked(a, lock)
             result.update({"state": "complete", "mode": detail["mode"], "files_removed": sum(f["state"] == "removed" for f in detail["files"]),
                            "files_eligible": sum(f["state"] == "eligible" for f in detail["files"]), "verified_bytes": detail["verified_bytes"],
-                           "reclaimed_allocated_bytes": detail["reclaimed_allocated_bytes"], "free_bytes": detail["free_bytes"], "headroom_alert": detail["headroom_alert"]})
+                           "removed_attributed_allocated_bytes": detail["removed_attributed_allocated_bytes"]})
+            if detail.get("headroom_unavailable"):
+                result.update(state="refused", headroom_unavailable=True)
+            else:
+                result.update(free_bytes=detail["free_bytes"], headroom_alert=detail["headroom_alert"])
+            if detail.get("removal_failed"):
+                result.update(state="refused", removal_failed=True)
         except Exception:
             # Never retain arbitrary exception strings, private paths or captures.
             result["finished_at"] = time.time()
@@ -133,6 +141,8 @@ def main():
         print('{"state":"refused","action":"inspect collector custody and latest result"}')
         raise SystemExit(1)
     print(json.dumps(result, sort_keys=True))
+    if result["state"] != "complete":
+        raise SystemExit(1)
     if result["headroom_alert"]:
         raise SystemExit(2)
 

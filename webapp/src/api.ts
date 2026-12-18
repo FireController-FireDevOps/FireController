@@ -1,6 +1,7 @@
 import type { HostedAttemptDiagnostic } from './review-hosted-attempt';
 import { validReviewSize } from './review-size';
 import { conforms } from './shape';
+import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
 import type { ReviewSourceReadiness } from './review-source-readiness';
 import { githubRepositoryURL } from './github-links';
 import type { AdoptionObligationPage, AdoptionObligationDetail } from './review-obligations';
@@ -446,6 +447,21 @@ function timestamp(value: unknown): value is string {
     value.length <= 64 &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) &&
     Number.isFinite(Date.parse(value))
+  );
+}
+function validRetainedDecisionTimestamp(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > 64) return false;
+  const parsed = retainedTimestampForParse(value);
+  const local = retainedWideOffset(parsed)?.local ?? parsed;
+  if (!timestamp(local)) return false;
+  const [year, month, day] = local.slice(0, 10).split('-').map(Number);
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, month - 1, day);
+  return (
+    calendar.getUTCFullYear() === year &&
+    calendar.getUTCMonth() === month - 1 &&
+    calendar.getUTCDate() === day &&
+    Number(local.slice(11, 13)) < 24
   );
 }
 function pageOptions(options: PageOptions = {}): URLSearchParams {
@@ -1094,7 +1110,9 @@ function validReviewFinding(value: unknown): value is ReviewFinding {
     (value.display_severity === undefined || severities.includes(value.display_severity)) &&
     findingDispositions.includes(value.disposition) &&
     (value.route === undefined ||
-      (['active', 'superseded'].includes(value.route.state) && routeDispositions.includes(value.route.disposition)))
+      ((value.route.target_pull_number === 0 || pullNumber(value.route.target_pull_number)) &&
+        ['active', 'superseded'].includes(value.route.state) &&
+        routeDispositions.includes(value.route.disposition)))
   );
 }
 function reviewQuery(snapshot?: string): URLSearchParams {
@@ -3107,7 +3125,13 @@ export class Api {
           pullNumber(item.pull_number) &&
           nonnegative(item.finding) &&
           typeof item.actor === 'string' &&
-          (item.decided_at === '' || timestamp(item.decided_at)) &&
+          (item.source_run_id === undefined || typeof item.source_run_id === 'string') &&
+          (item.source === undefined || typeof item.source === 'string') &&
+          (item.channel === undefined || typeof item.channel === 'string') &&
+          (item.source_finding_id === undefined || typeof item.source_finding_id === 'string') &&
+          (item.severity === undefined || typeof item.severity === 'string') &&
+          (item.route_id === undefined || typeof item.route_id === 'string') &&
+          (item.decided_at === '' || validRetainedDecisionTimestamp(item.decided_at)) &&
           (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
           (options.pullNumber === undefined ||
             item.pull_number === options.pullNumber ||
@@ -3841,17 +3865,57 @@ function validRoutedFindingDetail(
   project: string,
   selected: string,
 ): value is ReviewRoutedFindingDetail {
+  // Manual route entries have a separate {entry} envelope and no evidence
+  // anchor. Never interpret one as retained evidence for a native finding.
+  if (
+    !record(value) ||
+    Object.hasOwn(value, 'entry') ||
+    !record(value.route) ||
+    !conforms(value.source_anchor, 'ReviewAnchor') ||
+    !record(value.source_finding)
+  )
+    return false;
+  const { route, source_anchor: anchor, source_finding: finding } = value;
   return (
-    record(value) &&
-    record(value.route) &&
-    record(value.source_anchor) &&
-    record(value.source_finding) &&
-    value.route.id === selected &&
-    value.route.project_id === project &&
-    ['active', 'superseded'].includes(String(value.route.state)) &&
-    routeDispositions.includes(String(value.route.disposition)) &&
-    ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(String(value.source_finding.severity)) &&
-    typeof value.source_finding.title === 'string'
+    route.id === selected &&
+    route.project_id === project &&
+    anchor.repository_id > 0 &&
+    route.repository_id === anchor.repository_id &&
+    pullNumber(anchor.pull_number) &&
+    route.source_pull_number === anchor.pull_number &&
+    /^[a-f0-9]{40}$/u.test(anchor.candidate_sha) &&
+    route.source_head_sha === anchor.candidate_sha &&
+    typeof route.source_evidence_id === 'string' &&
+    /^review_evidence_[a-f0-9]{32}$/u.test(route.source_evidence_id) &&
+    nonnegative(route.finding) &&
+    route.finding < 100 &&
+    route.finding === finding.finding &&
+    nonnegative(route.revision) &&
+    route.revision > 0 &&
+    (route.target_pull_number === 0 || pullNumber(route.target_pull_number)) &&
+    (route.state === 'active' || route.state === 'superseded') &&
+    typeof route.disposition === 'string' &&
+    routeDispositions.includes(route.disposition) &&
+    [
+      'routing_reason',
+      'routing_actor_id',
+      'reason',
+      'actor_id',
+      'decided_at',
+      'fix_sha',
+      'proof_note',
+      'fixed_at',
+      'created_at',
+      'updated_at',
+    ].every((key) => typeof route[key] === 'string') &&
+    typeof finding.severity === 'string' &&
+    ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(finding.severity) &&
+    typeof finding.title === 'string' &&
+    typeof finding.detail === 'string' &&
+    typeof finding.path === 'string' &&
+    nonnegative(finding.start_line) &&
+    nonnegative(finding.end_line) &&
+    (finding.start_line === 0 || finding.end_line === 0 || finding.end_line >= finding.start_line)
   );
 }
 function validObligationItem(value: unknown, number: number): boolean {

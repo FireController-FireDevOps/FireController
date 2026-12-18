@@ -38,6 +38,12 @@ func seedBackupJobSummaries(t *testing.T, f *restoreFixture) string {
 func TestSharedProjectBackupRetainsHandlesAndExactSummaryHistory(t *testing.T) {
 	f := newRestoreFixture(t)
 	seedBackupJobSummaries(t, f)
+	// Preserve bounded opaque audit attribution in both linked rows.
+	for _, query := range []string{`UPDATE job_summaries SET worker_id=?`, `UPDATE job_summary_history SET worker_id=? WHERE revision=4`} {
+		if _, err := f.store.DB().Exec(query, "retained/worker\t雪"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	before := backupRows(t, f.store.DB())
 	bundle := restoreBundle(t, f)
 	immutable := restoreTree(t, bundle.Path)

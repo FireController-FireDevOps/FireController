@@ -40,4 +40,25 @@ func TestDeferredFindingClosesAndIsListedUntilRedecided(t *testing.T) {
 	if list.Total != 0 || len(list.Items) != 0 {
 		t.Fatal("a re-decided finding stayed in the deferred list", list)
 	}
+
+	first.Disposition, first.DecisionReason, first.Actor, first.DecidedAt = "routed", "", "", ""
+	first.Route = &reviews.FindingRoute{
+		ID: "review_route_00000000000000000000000000000001", TargetPullNumber: 3,
+		Revision: 1, State: "active", Disposition: "deferred",
+		Reason: "Defer at target", Actor: "reviewer", DecidedAt: run.FinishedAt,
+	}
+	publish(2)
+	projectionRead(t, f, "/deferred?pull_number=3", &list)
+	if list.Total != 1 || len(list.Items) != 1 || list.Items[0].RouteID != first.Route.ID {
+		t.Fatal("active routed deferral missing from target", list)
+	}
+
+	first.Route.State, first.Route.Revision = "superseded", 2
+	publish(3)
+	for _, path := range []string{"/deferred", "/deferred?pull_number=2", "/deferred?pull_number=3"} {
+		projectionRead(t, f, path, &list)
+		if list.Total != 0 || len(list.Items) != 0 {
+			t.Fatalf("superseded routed deferral visible on %s: %+v", path, list)
+		}
+	}
 }

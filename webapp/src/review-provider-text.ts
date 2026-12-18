@@ -2,51 +2,203 @@
 // before recognizing provider HTML, including code inside quoted wrappers.
 interface ProtectedCode {
   source: string;
-  fenced: boolean;
+  block: boolean;
+}
+
+type MarkdownContainer = { kind: 'quote' } | { kind: 'list'; width: number };
+
+const quoteMarker = /^ {0,3}>/u;
+const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+)(?=\S)/u;
+const codeIndent = /^(?: {4}| {0,3}\t)/u;
+
+function stripIndent(line: string, wanted: number, column: number) {
+  let width = 0,
+    offset = 0;
+  while (width < wanted && (line[offset] === ' ' || line[offset] === '\t')) {
+    width += line[offset++] === '\t' ? 4 - ((column + width) % 4) : 1;
+  }
+  return width >= wanted ? ' '.repeat(width - wanted) + line.slice(offset) : undefined;
+}
+
+function stripQuote(line: string, column: number) {
+  const marker = line.match(quoteMarker);
+  if (!marker) return;
+  column += marker[0].length;
+  line = line.slice(marker[0].length);
+  if (line[0] === ' ' || line[0] === '\t') {
+    // A quote consumes one optional column, not an entire tab.
+    const remaining = line[0] === '\t' ? 3 - (column % 4) : 0;
+    line = ' '.repeat(remaining) + line.slice(1);
+    column++;
+  }
+  return { body: line, column };
+}
+
+function continueMarkdownLine(body: string, containers: MarkdownContainer[]) {
+  let matched = 0,
+    column = 0;
+  for (const item of containers) {
+    if (item.kind === 'quote') {
+      const quoted = stripQuote(body, column);
+      if (!quoted) break;
+      ({ body, column } = quoted);
+    } else {
+      const indented = stripIndent(body, item.width, column);
+      if (indented === undefined && body.trim()) break;
+      body = indented ?? '';
+      column += item.width;
+    }
+    matched++;
+  }
+  return { body, matched, column };
+}
+
+function scanMarkdownLine(line: string, previous: MarkdownContainer[]) {
+  const continuation = continueMarkdownLine(line, previous);
+  let { body, column } = continuation;
+  const { matched } = continuation;
+  const containers = previous.slice(0, matched);
+  let firstLineListCode = false;
+  for (;;) {
+    const quoted = stripQuote(body, column);
+    if (quoted) {
+      containers.push({ kind: 'quote' });
+      ({ body, column } = quoted);
+      continue;
+    }
+    const item = body.match(listMarker);
+    if (!item) break;
+    let padding = 0;
+    for (const char of item[2]) {
+      padding += char === '\t' ? 4 - ((column + item[1].length + padding) % 4) : 1;
+    }
+    // More than four columns after a marker use one continuation column
+    // and leave at least four columns for the literal indented block.
+    const width = item[1].length + (padding > 4 ? 1 : padding);
+    containers.push({ kind: 'list', width });
+    column += width;
+    body = body.slice(item[0].length);
+    if (padding > 4) {
+      body = ' '.repeat(padding - 1) + body;
+      firstLineListCode = true;
+      break;
+    }
+  }
+  return { body, containers, matched, firstLineListCode };
 }
 
 function protectCode(source: string) {
   const tokenBase = '\uE000review-code-';
-  let longestSuffix = -1;
-  for (const collision of source.matchAll(/\uE000review-code-(-*)/gu)) {
-    longestSuffix = Math.max(longestSuffix, collision[1].length);
-  }
-  const prefix = tokenBase + '-'.repeat(longestSuffix + 1);
+  // Pick a namespace absent from the bounded input. Its numeric identifier
+  // grows with the number of distinct prefixes, not the length of any one run.
+  const namespaces = new Set(Array.from(source.matchAll(/\uE000review-code-(\d+):/gu), (match) => match[1]));
+  let namespace = 0;
+  while (namespaces.has(String(namespace))) namespace++;
+  const prefix = `${tokenBase}${namespace}:`;
   const tokenPattern = () => new RegExp(`${prefix}(\\d+)\uE001`, 'gu');
   const code: ProtectedCode[] = [];
-  const protect = (value: string, fenced: boolean) => {
+  const protect = (value: string, block: boolean) => {
     const token = `${prefix}${code.length}\uE001`;
-    code.push({ source: value, fenced });
+    code.push({ source: value, block });
     return token;
   };
   const lines = source.replace(/\r\n?/gu, '\n').split('\n');
   const blocks: string[] = [];
+  const heading = /^ {0,3}#{1,6}(?:[ \t]|$)/u;
+  const inlineBoundaries = new Set<number>();
+  let boundary = true;
+  let containers: MarkdownContainer[] = [];
+  let previous: MarkdownContainer | undefined;
   for (let i = 0; i < lines.length; i++) {
-    const opening = lines[i].match(/^[ \t]{0,3}(?:>[ \t]?)*(`{3,}|~{3,})/u);
-    if (!opening) {
-      blocks.push(lines[i]);
+    const scan = scanMarkdownLine(lines[i], containers);
+    containers = scan.containers;
+    const { body, firstLineListCode } = scan;
+    const current = containers.at(-1);
+    // Scan block comments in the same quote/list context as fenced code.
+    // Once the container ends, the following lines belong to other blocks.
+    if (/^ {0,3}<!--/u.test(body)) {
+      let end = i;
+      let close = lines[i].indexOf('-->', lines[i].indexOf('<!--') + 4);
+      while (close < 0 && end + 1 < lines.length) {
+        if (continueMarkdownLine(lines[end + 1], containers).matched < containers.length) break;
+        end++;
+        close = lines[end].indexOf('-->');
+      }
+      inlineBoundaries.add(blocks.length);
+      if (close < 0 && !containers.length) {
+        blocks.push(protect(lines.slice(i, end + 1).join('\n'), false));
+      } else {
+        const suffix = close < 0 ? '' : lines[end].slice(close + 3);
+        const prefix = lines[i].slice(0, lines[i].indexOf('<!--'));
+        blocks.push(suffix.trim() ? prefix + suffix : '');
+      }
+      i = end;
+      boundary = true;
+      previous = current;
       continue;
     }
-    const fence = opening[1];
-    const closing = new RegExp(`^[ \\t]{0,3}(?:>[ \\t]?)*${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
-    const start = i;
-    while (++i < lines.length && !closing.test(lines[i])) {
-      /* Preserve an unfinished fence too. */
+    const opening = body.match(/^ {0,3}(`{3,}|~{3,})/u);
+    // CommonMark forbids backticks in a backtick fence's info string.
+    // Leave such a line for inline-code protection instead of consuming
+    // the remaining paragraphs as part of an unfinished fence.
+    if (!opening || (opening[1][0] === '`' && body.slice(opening[0].length).includes('`'))) {
+      const codeAtBoundary = (boundary || current !== previous) && body.trim() && codeIndent.test(body);
+      if (firstLineListCode || codeAtBoundary) {
+        // Indented code starts at a block boundary, not in a running paragraph.
+        // Keep intervening blanks only when the same block resumes.
+        let end = i;
+        for (let j = i + 1; j < lines.length; j++) {
+          const next = continueMarkdownLine(lines[j], containers);
+          if (next.matched < containers.length || (next.body.trim() && !codeIndent.test(next.body))) break;
+          if (next.body.trim()) end = j;
+        }
+        blocks.push(protect(lines.slice(i, end + 1).join('\n'), true));
+        i = end;
+        boundary = true;
+      } else {
+        if (heading.test(body)) inlineBoundaries.add(blocks.length);
+        blocks.push(lines[i]);
+        boundary = body.trim() === '' || heading.test(body);
+      }
+      previous = current;
+      continue;
     }
-    blocks.push(protect(lines.slice(start, Math.min(i + 1, lines.length)).join('\n'), true));
+    boundary = true;
+    previous = current;
+    const fence = opening[1];
+    const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
+    let end = i + 1;
+    for (; end < lines.length; end++) {
+      const next = continueMarkdownLine(lines[end], containers);
+      if (next.matched < containers.length) break;
+      if (closing.test(next.body)) {
+        end++;
+        break;
+      }
+    }
+    blocks.push(protect(lines.slice(i, end).join('\n'), true));
+    i = end - 1;
   }
-  const fenced = blocks.join('\n');
-  // Backtick spans can cross lines. Match equal-length delimiters so a tag in a
-  // double-backtick example cannot accidentally become presentation markup.
+  // Backtick spans can cross lines within one paragraph. Match equal-length
+  // delimiters so a tag inside an inline example stays literal.
   const protectInline = (text: string) => {
     const spans = Array.from(text.matchAll(/`+/gu));
     // Index the next run of each length once. Unmatched runs are literal,
     // and must not prevent later, differently sized delimiters from pairing.
     const next = new Map<number, number>();
     const closeAt = new Array<number>(spans.length);
+    const openAt = new Array<number>(spans.length);
     for (let i = spans.length - 1; i >= 0; i--) {
+      const { index } = spans[i];
       const length = spans[i][0].length;
-      closeAt[i] = next.get(length) ?? -1;
+      let slash = index;
+      while (slash > 0 && text[slash - 1] === '\\') slash--;
+      // An escape consumes just the first opening backtick. Inside an
+      // already open span all backticks remain eligible as raw closers.
+      const escaped = (index - slash) % 2;
+      const openLength = length - escaped;
+      openAt[i] = index + escaped;
+      closeAt[i] = openLength ? next.get(openLength) ?? -1 : -1;
       next.set(length, i);
     }
     let result = '',
@@ -54,7 +206,7 @@ function protectCode(source: string) {
     for (let i = 0; i < spans.length; i++) {
       const closing = closeAt[i];
       if (closing < 0) continue;
-      const start = spans[i].index;
+      const start = openAt[i];
       const end = spans[closing].index + spans[closing][0].length;
       result += text.slice(from, start) + protect(text.slice(start, end), false);
       from = end;
@@ -62,31 +214,94 @@ function protectCode(source: string) {
     }
     return result + text.slice(from);
   };
-  // An inline span cannot cross a fenced block boundary.
-  const text = fenced
-    .split(new RegExp(`(${prefix}\\d+\uE001)`, 'gu'))
-    .map((part) => (part.startsWith(prefix) ? part : protectInline(part)))
-    .join('');
+  // Neither a code block nor an empty line (including inside a quote)
+  // permits an inline span to cross into the next paragraph.
+  const protectInlineBlocks = (value: string) =>
+    value
+      .split(new RegExp(`(${prefix}\\d+\uE001)`, 'gu'))
+      .map((part) =>
+        part.startsWith(prefix)
+          ? part
+          : part
+              .split(/(\n[ \t]*(?:>[ \t]*)*\n)/u)
+              .map((segment, index) => (index % 2 ? segment : protectInline(segment)))
+              .join(''),
+      )
+      .join('');
+  // An ATX heading is its own inline block even without adjacent blank
+  // lines. Use the container-aware scan above, not independent raw lines.
+  const chunks: string[] = [];
+  let from = 0;
+  for (const i of inlineBoundaries) {
+    if (i > from) chunks.push(protectInlineBlocks(blocks.slice(from, i).join('\n')));
+    chunks.push(protectInline(blocks[i]));
+    from = i + 1;
+  }
+  if (from < blocks.length) chunks.push(protectInlineBlocks(blocks.slice(from).join('\n')));
+  const text = chunks.join('\n');
+  // Outside code, an odd run of backslashes escapes the angle opener.
+  // Shield it before disclosure, comment and provider decoration parsing.
+  const literalText = text.replace(/\\+<?/gu, (run) =>
+    run.endsWith('<') && run.length % 2 === 0 ? run.slice(0, -2) + protect('\\<', false) : run,
+  );
   return {
-    text,
-    withoutFences(value: string) {
-      return value.replace(tokenPattern(), (token, index: string) => (code[Number(index)]?.fenced ? '\n' : token));
+    text: literalText,
+    blockSourceLine(value: string) {
+      const token = tokenPattern().exec(value);
+      const entry = token && token[0] === value ? code[Number(token[1])] : undefined;
+      return entry?.block ? entry.source.split('\n', 1)[0] : value;
     },
-    restore(value: string) {
-      return value.replace(tokenPattern(), (token, index: string) => code[Number(index)]?.source ?? token);
+    withoutCodeBlocks(value: string) {
+      return value.replace(tokenPattern(), (token, index: string) => (code[Number(index)]?.block ? '\n' : token));
+    },
+    restore(value: string, includeBlocks = true) {
+      return value.replace(tokenPattern(), (token, index: string) => {
+        const entry = code[Number(index)];
+        return entry && (includeBlocks || !entry.block) ? entry.source : token;
+      });
     },
   };
 }
 
+// Match the same angle-delimited spans as /<[^>]*>/gu, but do not
+// retry the search for a closing bracket after reaching the end.
+function stripAngleSpans(value: string): string {
+  const parts: string[] = [];
+  let start = 0, scan = 0;
+  while (scan < value.length) {
+    const open = value.indexOf('<', scan);
+    if (open < 0) break;
+    let slash = open;
+    while (slash > 0 && value[slash - 1] === '\\') slash--;
+    if ((open - slash) % 2) {
+      scan = open + 1;
+      continue;
+    }
+    const close = value.indexOf('>', open + 1);
+    if (close < 0) break;
+    parts.push(value.slice(start, open));
+    start = scan = close + 1;
+  }
+  parts.push(value.slice(start));
+  return parts.join('');
+}
+
+const trailingHeadingPunctuation = /[\s:.]/u;
+
+function stripTrailingHeadingPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && trailingHeadingPunctuation.test(value[end - 1])) end--;
+  return value.slice(0, end);
+}
+
 function headingText(value: string): string {
-  return value
+  return stripTrailingHeadingPunctuation(stripAngleSpans(value
     .trim()
     .replace(/^(?:>[ \t]*)+/u, '')
-    .replace(/^#{1,6}\s+/u, '')
-    .replace(/<[^>]*>/gu, '')
+    .replace(/^#{1,6}\s+/u, ''))
     .replace(/[*_`]/gu, '')
     .replace(/^[^\p{L}\p{N}]+/u, '')
-    .replace(/[\s:.]+$/u, '')
+  )
     .replace(/\s+/gu, ' ')
     .toLowerCase();
 }
@@ -97,43 +312,169 @@ function technicalHeading(value: string): boolean {
   );
 }
 
-function omitTechnicalDetails(text: string): string {
-  const tags = /<\/?details\b[^>]*>/giu;
-  const stack: { start: number; body: number }[] = [];
-  const omitted: { start: number; end: number }[] = [];
-  let tag: RegExpExecArray | null;
-  const close = (item: { start: number; body: number }, end: number) => {
-    const summary = text.slice(item.body, end).match(/^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/iu);
-    if (summary && technicalHeading(summary[1])) omitted.push({ start: item.start, end });
-  };
-  while ((tag = tags.exec(text))) {
-    if (/^<\//u.test(tag[0])) {
-      const item = stack.pop();
-      if (item) close(item, tags.lastIndex);
-    } else stack.push({ start: tag.index, body: tags.lastIndex });
+interface ProviderTag {
+  name: string;
+  start: number;
+  end: number;
+  closing: boolean;
+}
+
+// Advance through input and quoted attributes once. A new opener outside
+// quotes abandons the previous candidate without retrying its suffix.
+function providerTags(text: string): ProviderTag[] {
+  const head = /<(\/?)([a-z][\w-]*)(?=[\s/>])/iyu;
+  const tags: ProviderTag[] = [];
+  let scan = 0;
+  while ((scan = text.indexOf('<', scan)) >= 0) {
+    const start = scan++;
+    head.lastIndex = start;
+    const match = head.exec(text);
+    if (!match) continue;
+    let quote = '';
+    for (scan = head.lastIndex; scan < text.length; scan++) {
+      const char = text[scan];
+      if (quote) {
+        if (char === quote) quote = '';
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '<') {
+        break;
+      } else if (char === '>') {
+        tags.push({ name: match[2].toLowerCase(), start, end: ++scan, closing: match[1] === '/' });
+        break;
+      }
+    }
   }
-  for (const item of stack) close(item, text.length);
-  omitted.sort((a, b) => a.start - b.start || b.end - a.end);
-  let result = '',
-    from = 0;
-  for (const range of omitted) {
-    if (range.start < from) continue;
-    result += text.slice(from, range.start) + '\n\n';
+  return tags;
+}
+
+function withoutClosedComments(text: string): string {
+  const parts: string[] = [];
+  let from = 0;
+  for (;;) {
+    const open = text.indexOf('<!--', from);
+    if (open < 0) break;
+    const close = text.indexOf('-->', open + 4);
+    if (close < 0) break;
+    parts.push(text.slice(from, open));
+    from = close + 3;
+  }
+  parts.push(text.slice(from));
+  return parts.join('');
+}
+
+function nextClosingTags(tags: ProviderTag[]): number[] {
+  const last = new Map<string, number>();
+  const closes: number[] = new Array(tags.length).fill(-1);
+  for (let i = tags.length - 1; i >= 0; i--) {
+    const tag = tags[i];
+    if (tag.closing) last.set(tag.name, i);
+    else closes[i] = last.get(tag.name) ?? -1;
+  }
+  return closes;
+}
+
+function rewriteElements(
+  text: string,
+  replace: (tag: ProviderTag, close: ProviderTag) => string | undefined,
+): string {
+  const tags = providerTags(text);
+  const closes = nextClosingTags(tags);
+  const parts: string[] = [];
+  let from = 0;
+  for (let i = 0; i < tags.length; i++) {
+    const close = closes[i];
+    if (close < 0) continue;
+    const tag = tags[i];
+    const replacement = replace(tag, tags[close]);
+    if (replacement === undefined) continue;
+    parts.push(text.slice(from, tag.start), replacement);
+    from = tags[close].end;
+    i = close;
+  }
+  parts.push(text.slice(from));
+  return parts.join('');
+}
+
+function omitTechnicalDetails(text: string, blockSourceLine: (value: string) => string): string {
+  const lineBounds: { start: number; firstTag: number; container: MarkdownContainer | undefined }[] = [];
+  const containerEnds = new Map<MarkdownContainer, number>();
+  let containers: MarkdownContainer[] = [];
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const scan = scanMarkdownLine(blockSourceLine(line), containers);
+    for (let i = scan.matched; i < containers.length; i++) containerEnds.set(containers[i], offset);
+    containers = scan.containers;
+    lineBounds.push({ start: offset, firstTag: offset + line.indexOf('<'), container: containers.at(-1) });
+    offset += line.length + 1;
+  }
+  const tags = providerTags(text);
+  const closes = nextClosingTags(tags);
+  const stack: { tagStart: number; start: number; limit: number; technical: boolean }[] = [];
+  const ends = new Map<number, { start: number; end: number }>();
+  const prefix = /^[ \t]*(?:\n[ \t]*(?:>[ \t]*)*)*$/u;
+  const nextBoundary: number[] = [];
+  let boundary = tags.length;
+  for (let i = tags.length - 1; i >= 0; i--) {
+    nextBoundary[i] = boundary;
+    if (tags[i].name === 'details' || tags[i].name === 'summary') boundary = i;
+  }
+  let line = 0;
+  const finish = (item: (typeof stack)[number] | undefined, end: number) => {
+    if (item?.technical) ends.set(item.tagStart, { start: item.start, end });
+  };
+  for (let i = 0; i < tags.length; i++) {
+    const tag = tags[i];
+    if (tag.name !== 'details') continue;
+    while (stack.length && stack[stack.length - 1].limit <= tag.start) {
+      const expired = stack.pop()!;
+      finish(expired, expired.limit);
+    }
+    while (line + 1 < lineBounds.length && lineBounds[line + 1].start <= tag.start) line++;
+    const context = lineBounds[line];
+    const limit = (context.container && containerEnds.get(context.container)) ?? text.length;
+    if (tag.closing) {
+      finish(stack.pop(), tag.end);
+    } else {
+      const label = tags[i + 1];
+      const close = closes[i + 1] ?? -1;
+      const technical = !!label && label.name === 'summary' && !label.closing && close >= 0 && tags[close].end <= limit &&
+        prefix.test(text.slice(tag.end, label.start)) &&
+        // Inspect only the immediate label, never re-read a nested disclosure.
+        nextBoundary[i + 1] === close &&
+        technicalHeading(text.slice(label.end, tags[close].start).replace(/\n[ \t]*(?:>[ \t]*)+/gu, '\n'));
+      // Omitting a whole container's first disclosure also removes its
+      // otherwise empty Markdown marker, but never preceding visible prose.
+      const markerOnly = technical && context.container && context.firstTag === tag.start &&
+        !scanMarkdownLine(text.slice(context.start, tag.start) + '<', []).body.slice(0, -1).trim();
+      const start = markerOnly ? context.start : tag.start;
+      stack.push({ tagStart: tag.start, start, limit, technical });
+    }
+  }
+  for (const item of stack) finish(item, item.limit);
+  const parts: string[] = [];
+  let from = 0;
+  for (const tag of tags) {
+    const range = ends.get(tag.start);
+    if (!range || range.start < from) continue;
+    parts.push(text.slice(from, range.start), '\n\n');
     from = range.end;
   }
-  return result + text.slice(from);
+  parts.push(text.slice(from));
+  return parts.join('');
 }
 
 function unwrapProviderHTML(text: string): string {
-  text = text.replace(/<!--[\s\S]*?(?:-->|$)/gu, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '');
-  text = text
-    .replace(/<picture\b[^>]*>[\s\S]*?<\/picture\s*>/giu, '')
-    .replace(/<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/giu, (tag, body: string) =>
-      /^\s*<strong>\s*(?:Critical|Major|Minor|Trivial)\s*<\/strong>\s*·/iu.test(body) ? '\n\n' : tag,
-    );
-  // Attributes are consumed as quoted units, so a '>' inside an image attribute
-  // cannot leave a provider URL behind. Unknown markup stays inert Markdown.
-  return text.replace(/<\/?([a-z][\w-]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'"<>])*>/giu, (tag, name: string) => {
+  text = rewriteElements(text, (tag) => ['script', 'style', 'picture'].includes(tag.name) ? '' : undefined);
+  const decoratedSummary = /\s*<strong>\s*(?:Critical|Major|Minor|Trivial)\s*<\/strong>\s*·/iyu;
+  text = rewriteElements(text, (tag, close) => {
+    if (tag.name !== 'summary') return;
+    decoratedSummary.lastIndex = tag.end;
+    if (decoratedSummary.test(text) && decoratedSummary.lastIndex <= close.start) return '\n\n';
+  });
+  const parts: string[] = [];
+  let from = 0;
+  const replacement = (name: string, tag: string) => {
     switch (name.toLowerCase()) {
       case 'picture':
       case 'source':
@@ -160,7 +501,13 @@ function unwrapProviderHTML(text: string): string {
       default:
         return tag;
     }
-  });
+  };
+  for (const tag of providerTags(text)) {
+    parts.push(text.slice(from, tag.start), replacement(tag.name, text.slice(tag.start, tag.end)));
+    from = tag.end;
+  }
+  parts.push(text.slice(from));
+  return parts.join('');
 }
 
 function providerMetadata(line: string): boolean {
@@ -183,25 +530,58 @@ function providerMetadata(line: string): boolean {
   );
 }
 
+function tableFields(line: string): { quoteDepth: number; fields: string[] } {
+  let quoteDepth = 0,
+    column = 0;
+  for (let quoted = stripQuote(line, column); quoted; quoted = stripQuote(line, column)) {
+    ({ body: line, column } = quoted);
+    quoteDepth++;
+  }
+  const source = line.trim();
+  const fields: string[] = [];
+  let start = 0,
+    escapes = 0;
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === '|' && escapes % 2 === 0) {
+      if (i > 0) fields.push(source.slice(start, i).trim());
+      start = i + 1;
+    }
+    escapes = source[i] === '\\' ? escapes + 1 : 0;
+  }
+  if (start < source.length) fields.push(source.slice(start).trim());
+  return { quoteDepth, fields };
+}
+
+function markdownTableHeader(line: string, delimiter: string | undefined): boolean {
+  if (!delimiter || !line.includes('|')) return false;
+  const header = tableFields(line);
+  const rule = tableFields(delimiter);
+  return header.quoteDepth === rule.quoteDepth && header.fields.length >= 2 &&
+    rule.fields.length === header.fields.length && rule.fields.every((cell) => /^:?-+:?$/u.test(cell));
+}
+
 function cleanedLines(text: string, title: string, compact: boolean, restore: (value: string) => string): string {
   let first = true,
     technicalLevel: number | undefined;
   const result: string[] = [];
-  for (const line of unwrapProviderHTML(text).split('\n')) {
-    if (providerMetadata(line)) continue;
+  const lines = unwrapProviderHTML(text).split('\n');
+  for (const [index, line] of lines.entries()) {
+    const metadata = providerMetadata(line);
+    const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
+    if (metadata && !table) continue;
     if (/^\s*(?:>\s*)+$/u.test(line)) continue;
     if (first && line.trim()) {
       first = false;
-      if (headingText(restore(line)) === headingText(title)) continue;
+      if (!table && headingText(restore(line)) === headingText(title)) continue;
     }
     const level = line.match(/^\s*(?:>\s*)*(#{1,6})\s/u)?.[1].length;
+    if (technicalLevel !== undefined) {
+      if (level === undefined || level > technicalLevel) continue;
+      technicalLevel = undefined;
+    }
     if (compact && technicalHeading(line)) {
       technicalLevel = level ?? 7;
       continue;
-    }
-    if (technicalLevel !== undefined) {
-      if (level !== undefined && level <= technicalLevel) technicalLevel = undefined;
-      else continue;
     }
     result.push(line);
   }
@@ -231,14 +611,16 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
   const truncated = detail.length > providerDisplayLimit;
   const protectedCode = protectCode(truncated ? displayExcerpt(detail) : detail);
   const boundedTitle = title.slice(0, providerDisplayLimit);
-  const full = protectedCode.restore(cleanedLines(protectedCode.text, boundedTitle, false, protectedCode.restore));
+  const restoreInline = (value: string) => protectedCode.restore(value, false);
+  const visible = withoutClosedComments(protectedCode.text);
+  const full = protectedCode.restore(cleanedLines(visible, boundedTitle, false, restoreInline));
   return {
     rationale: protectedCode.restore(
       cleanedLines(
-        protectedCode.withoutFences(omitTechnicalDetails(protectedCode.text)),
+        protectedCode.withoutCodeBlocks(omitTechnicalDetails(visible, protectedCode.blockSourceLine)),
         boundedTitle,
         true,
-        protectedCode.restore,
+        restoreInline,
       ),
     ),
     full: truncated ? full + '\n\n[Display text truncated.]' : full,

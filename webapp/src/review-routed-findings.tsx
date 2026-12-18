@@ -80,6 +80,10 @@ export type ReviewRoutedFindingDetail = {
   };
 };
 
+function isTerminalReadFailure(error: unknown) {
+  return error instanceof ApiError && terminalBrowserSession(error);
+}
+
 function ReadFailure({
   error,
   retry,
@@ -91,7 +95,7 @@ function ReadFailure({
   busy: boolean;
   detail?: boolean;
 }) {
-  const terminal = error instanceof ApiError && terminalBrowserSession(error);
+  const terminal = isTerminalReadFailure(error);
   return (
     <div className="review-routed-error" role="alert">
       <p>
@@ -166,7 +170,15 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
   );
 }
 
-export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFindingItem }) {
+export function ReviewRoutedFindingDetails({
+  item,
+  refresh,
+  refreshing,
+}: {
+  item: ReviewRoutedFindingItem;
+  refresh?: () => void;
+  refreshing?: boolean;
+}) {
   const { session, key, fail } = useWorkspace();
   const query = useQuery({
     queryKey: [...key, 'reviews', 'current', 'routed-findings', 'detail', item.kind, item.id, item.revision],
@@ -177,7 +189,10 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
           value.id !== item.id ||
           value.project_id !== session.project.id ||
           value.original.kind !== 'route' ||
-          value.revision < item.revision
+          value.revision < item.revision ||
+          (value.revision === item.revision &&
+            (value.status !== item.state ||
+              (value.retarget && value.retarget.target_pull_number !== (item.target_pull_number ?? 0))))
         )
           throw new ApiError('invalid_response', 'The routed obligation detail did not match the selected record.');
         return { kind: 'carried' as const, value };
@@ -218,17 +233,50 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
         Loading finding details…
       </p>
     );
-  return query.data.kind === 'native' ? (
-    <NativeRoutedFindingContent value={query.data.value} />
-  ) : (
-    <CarriedObligationContent value={query.data.value} />
+  const detailRevision = query.data.kind === 'native' ? query.data.value.route.revision : query.data.value.revision;
+  if (detailRevision !== item.revision)
+    return (
+      <div className="review-routed-error" role="status">
+        <p>This summary is out of date. Refresh routed findings to check the current receiver and details.</p>
+        {refresh && (
+          <button type="button" disabled={refreshing} onClick={refresh}>
+            Refresh routed findings
+          </button>
+        )}
+      </div>
+    );
+  return (
+    <>
+      <p className="item-meta">This assignment reflects the last loaded snapshot.</p>
+      {refresh && (
+        <button type="button" disabled={refreshing} onClick={refresh}>
+          Refresh routed findings
+        </button>
+      )}
+      {query.data.kind === 'native' ? (
+        <NativeRoutedFindingContent value={query.data.value} />
+      ) : (
+        <CarriedObligationContent value={query.data.value} receiverSnapshot />
+      )}
+    </>
   );
 }
 
-function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; number?: number }) {
+function RoutedFindingRow({
+  item,
+  number,
+  refresh,
+  refreshing,
+}: {
+  item: ReviewRoutedFindingItem;
+  number?: number;
+  refresh: () => void;
+  refreshing: boolean;
+}) {
   const { home } = useWorkspace();
   const [open, setOpen] = useState(false);
   const detailsID = useId();
+  const attentionID = `${detailsID}-attention`;
   const direction =
     number === undefined
       ? ''
@@ -248,6 +296,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
           : item.target_state === 'unknown'
             ? 'Receiving PR status is unknown.'
             : '';
+  const attention = item.state === 'open' && issue;
   return (
     <li className={`review-routed-item review-routed-${item.state}`}>
       <div
@@ -263,6 +312,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
               className="review-routed-toggle"
               aria-expanded={open}
               aria-controls={detailsID}
+              aria-describedby={attention ? attentionID : undefined}
               onClick={() => setOpen((value) => !value)}
             >
               {item.title || (item.kind === 'carried' ? 'Carried routed finding' : 'Routed finding')}
@@ -284,7 +334,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
               : 'PR unknown'}
           </span>
           <span>
-            Receiving:{' '}
+            {item.kind === 'native' ? 'Receiving in this snapshot:' : 'Receiving:'}{' '}
             {item.target_pull_number ? (
               <Link to={`${home}/reviews/pulls/${item.target_pull_number}`}>PR #{item.target_pull_number}</Link>
             ) : item.target_state === 'unassigned' ? (
@@ -295,9 +345,9 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
           </span>
         </div>
       </div>
+      {attention && <p id={attentionID} className="review-routed-attention-reason">{attention}</p>}
       <div id={detailsID} hidden={!open} className="review-routed-expanded">
-        {item.state === 'open' && issue && <p className="review-routed-attention-reason">{issue}</p>}
-        {open && <ReviewRoutedFindingDetails item={item} />}
+        {open && <ReviewRoutedFindingDetails item={item} refresh={refresh} refreshing={refreshing} />}
       </div>
     </li>
   );
@@ -366,13 +416,18 @@ function RoutedFindingsList({ number }: { number?: number }) {
         )}
       </div>
       {query.error ? (
-        <ReadFailure
-          error={query.error}
-          retry={() => {
-            void query.refetch();
-          }}
-          busy={query.isFetching}
-        />
+        <>
+          <ReadFailure
+            error={query.error}
+            retry={() => {
+              void query.refetch();
+            }}
+            busy={query.isFetching}
+          />
+          {paging.number > 1 && !isTerminalReadFailure(query.error) && (
+            <Pager paging={paging} label="routed findings" busy={query.isFetching} />
+          )}
+        </>
       ) : !page ? (
         <p className="review-routed-checking" role="status">
           Checking routed findings…
@@ -382,7 +437,15 @@ function RoutedFindingsList({ number }: { number?: number }) {
           {page.items.length ? (
             <ul className="review-routed-list">
               {page.items.map((item) => (
-                <RoutedFindingRow key={`${item.kind}:${item.id}`} item={item} number={number} />
+                <RoutedFindingRow
+                  key={`${item.kind}:${item.id}`}
+                  item={item}
+                  number={number}
+                  refresh={() => {
+                    void query.refetch();
+                  }}
+                  refreshing={query.isFetching}
+                />
               ))}
             </ul>
           ) : (

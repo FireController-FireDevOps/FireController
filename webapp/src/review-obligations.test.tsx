@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
+import * as workspace from './workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import {
   CarriedObligationContent,
@@ -74,7 +75,7 @@ describe('private carried review work', () => {
         retarget: {
           revision: 2,
           target_pull_number: 3310,
-          reason: 'Continue the fix in its replacement PR.',
+          reason: 'Continue the fix in its [replacement PR](https://example.invalid/receiving).',
           actor_id: 'principal_two',
           worker_id: 'worker_two',
           changed_at: '2026-11-02T00:00:00Z',
@@ -87,6 +88,12 @@ describe('private carried review work', () => {
       expect(html).toContain('Original affected PRs');
       expect(html).toContain('#3251');
       expect(html).toContain('Continue the fix');
+      expect(html).toContain('href="https://example.invalid/receiving"');
+      const retained = f.render(<CarriedObligationContent value={value} receiverSnapshot />);
+      expect(retained).toContain('Receiver in this snapshot');
+      expect(retained).toContain('PR #3310');
+      expect(retained).not.toContain('Current receiver');
+      expect(retained).not.toContain('href="https://example.invalid/receiving"');
       expect(
         f.render(
           <CarriedObligationContent
@@ -95,6 +102,35 @@ describe('private carried review work', () => {
         ),
       ).toContain('Unassigned');
     } finally {
+      f.client.clear();
+    }
+  });
+
+  it('keeps Previous on a recoverable later-page error but no actions on terminal refusal', () => {
+    const paging = vi.spyOn(workspace, 'usePaging').mockReturnValue({
+      cursor: 'cursor_next',
+      number: 2,
+      reloadRetained: false,
+      previous: vi.fn(),
+      next: vi.fn(),
+    });
+    const f = fixture();
+    try {
+      const laterKey = [...listKey.slice(0, -1), 'cursor_next'];
+      f.client.setQueryData(laterKey, { items: [] } satisfies AdoptionObligationPage);
+      const query = f.client.getQueryCache().find({ queryKey: laterKey })!;
+      query.setState({ status: 'error', error: new ApiError('connection_failed', 'upstream unavailable', 0) });
+      const recoverable = f.render();
+      expect(recoverable).toContain('Retry carried work');
+      expect(recoverable).toContain('aria-label="Previous carried obligations"');
+      expect(recoverable).not.toContain('aria-label="Previous carried obligations" disabled');
+      expect(recoverable).toContain('aria-label="Next carried obligations" disabled');
+      query.setState({ status: 'error', error: new ApiError('forbidden', 'access denied', 403) });
+      const terminal = f.render();
+      expect(terminal).toContain('Carried review work could not be checked.');
+      expect(terminal).not.toMatch(/Retry carried work|Previous carried obligations|Next carried obligations/u);
+    } finally {
+      paging.mockRestore();
       f.client.clear();
     }
   });

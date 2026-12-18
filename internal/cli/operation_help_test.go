@@ -383,3 +383,26 @@ func TestManagementGroupHelpIsStructuredAndLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestJobSummaryHelpSeparatesReadFromMutation(t *testing.T) {
+	for _, command := range []string{"summary", "summary-set"} {
+		var out, errout bytes.Buffer
+		if code := RunContext(t.Context(), []string{"jobs", command, "--help"}, nil, &out, &errout); code != ExitSuccess || errout.Len() != 0 {
+			t.Fatalf("%s: %d %s", command, code, &errout)
+		}
+		raw := out.String()
+		if strings.Contains(raw, `"required":null`) {
+			t.Fatal("missing required arguments")
+		}
+		if command == "summary" && strings.Contains(raw, "--body") {
+			t.Fatal("read help advertises mutation")
+		}
+		if command == "summary-set" {
+			for _, hint := range []string{"--body-file PATH", "exactly one", "--title= and --body=", "--body-file summary.md"} {
+				if !strings.Contains(raw, hint) {
+					t.Fatalf("missing %q in %s", hint, raw)
+				}
+			}
+		}
+	}
+}

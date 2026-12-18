@@ -47,48 +47,70 @@ function fixture() {
 }
 
 describe('live private project views', () => {
-  it.each([false, true])(
-    'isolates delivery observer cancellation only after the view leaves (active=%s)',
-    async (active) => {
-      const f = fixture();
-      const owner = new AbortController();
-      const queryKey = [...key, 'delivery', '', ''];
-      let refetch: (signal: AbortSignal) => void = () => {};
-      const started = new Promise<AbortSignal>((resolve) => {
-        refetch = resolve;
-      });
-      let requests = 0;
-      const detach = new QueryObserver(f.client, {
-        queryKey,
-        queryFn: ({ signal }) => {
-          if (++requests === 2) refetch(signal);
-          return new Promise<string>(() => {});
-        },
-      }).subscribe(() => {});
-      try {
-        const refresh = refreshProjectMetadata(
+  it.each([
+    ['delivery', false],
+    ['delivery', true],
+    ['job-summary', false],
+    ['job-summary', true],
+  ] as const)('isolates %s observer cancellation only after the view leaves (active=%s)', async (domain, active) => {
+    const f = fixture();
+    const owner = new AbortController();
+    const queryKey = domain === 'delivery' ? [...key, domain, '', ''] : [...key, domain, 'job_one'];
+    const eventType = domain === 'delivery' ? 'job.updated' : 'job.summary_replaced';
+    let refetch: (signal: AbortSignal) => void = () => {};
+    const started = new Promise<AbortSignal>((resolve) => {
+      refetch = resolve;
+    });
+    let requests = 0;
+    const detach = new QueryObserver(f.client, {
+      queryKey,
+      queryFn: ({ signal }) => {
+        if (++requests === 2) refetch(signal);
+        return new Promise<string>(() => {});
+      },
+    }).subscribe(() => {});
+    try {
+      const refresh = refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: eventType, resource_id: 'job_one' }]),
+        owner.signal,
+      );
+      const completed = refresh.then(
+        () => true,
+        () => false,
+      );
+      const querySignal = await started;
+      if (active) await f.client.cancelQueries({ queryKey, exact: true });
+      else detach();
+      expect(querySignal.aborted).toBe(true);
+      expect(owner.signal.aborted).toBe(false);
+      expect(await completed).toBe(!active);
+      expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    } finally {
+      detach();
+      f.close();
+    }
+  });
+
+  it('propagates an authorization refusal from a live job summary refresh', async () => {
+    const f = fixture();
+    const denied = new ApiError('forbidden', 'Access revoked', 403);
+    const summary = f.add(['job-summary', 'job_one'], true, key, denied);
+    try {
+      await expect(
+        refreshProjectMetadata(
           f.client,
           key,
-          page([{ event_type: 'job.updated', resource_id: 'job_one' }]),
-          owner.signal,
-        );
-        const completed = refresh.then(
-          () => true,
-          () => false,
-        );
-        const querySignal = await started;
-        if (active) await f.client.cancelQueries({ queryKey, exact: true });
-        else detach();
-        expect(querySignal.aborted).toBe(true);
-        expect(owner.signal.aborted).toBe(false);
-        expect(await completed).toBe(!active);
-        expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
-      } finally {
-        detach();
-        f.close();
-      }
-    },
-  );
+          page([{ event_type: 'job.summary_replaced', resource_id: 'job_one' }]),
+          new AbortController().signal,
+        ),
+      ).rejects.toBe(denied);
+      expect(summary.reads()).toBe(1);
+    } finally {
+      f.close();
+    }
+  });
 
   it('refreshes only current round progress when a live activity signal arrives', async () => {
     const f = fixture(),

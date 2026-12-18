@@ -8,7 +8,7 @@ import unittest
 from image_layers import replacement_base, PREFIX, LEGACY_PREFIX, overlay_history
 
 
-def layer(name='fcd', data=b'daemon', extra=False):
+def layer(name='fcd', data=b'daemon', extra=False, *, blocks=None):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode='w') as archive:
         entry = tarfile.TarInfo(name); entry.size = len(data); entry.mode = 0o555
@@ -16,7 +16,10 @@ def layer(name='fcd', data=b'daemon', extra=False):
         if extra:
             entry = tarfile.TarInfo('other'); entry.size = 1
             archive.addfile(entry, io.BytesIO(b'x'))
-    plain = out.getvalue(); packed = gzip.compress(plain, mtime=0)
+    plain = out.getvalue()
+    if blocks is not None:
+        plain = plain[:blocks * tarfile.BLOCKSIZE]
+    packed = gzip.compress(plain, mtime=0)
     digest = 'sha256:' + hashlib.sha256(packed).hexdigest()
     return {'mediaType': 'application/vnd.oci.image.layer.v1.tar+gzip', 'digest': digest, 'size': len(packed)}, 'sha256:' + hashlib.sha256(plain).hexdigest(), packed
 
@@ -48,12 +51,33 @@ class ReplacementTests(unittest.TestCase):
             mf, cfg, blobs = self.fixture(); cfg['history'][-1] = history
             self.assertEqual(replacement_base(mf, cfg, blobs.__getitem__)[2], 0)
 
+    def test_nonstring_history_is_an_unknown_boundary(self):
+        for value in (None, 1, ['unknown'], {'description': 'unknown'}):
+            with self.subTest(value=value):
+                mf, cfg, blobs = self.fixture()
+                cfg['history'][-2]['created_by'] = value
+                result, config, removed = replacement_base(mf, cfg, blobs.__getitem__)
+                self.assertEqual(removed, 1)
+                self.assertEqual(result['layers'], mf['layers'][:-1])
+                self.assertEqual(config['history'], cfg['history'][:-1])
+
     def test_content_and_diff_corruption_refused(self):
         mf, cfg, blobs = self.fixture()
         blobs[mf['layers'][-1]['digest']] += b'x'
         with self.assertRaises(ValueError): replacement_base(mf, cfg, blobs.__getitem__)
         mf, cfg, blobs = self.fixture(); cfg['rootfs']['diff_ids'][-1] = 'sha256:wrong'
         with self.assertRaises(ValueError): replacement_base(mf, cfg, blobs.__getitem__)
+
+    def test_rejects_overlay_missing_second_end_block_before_replacement(self):
+        mf, cfg, blobs = self.fixture(1)
+        desc, diff, packed = layer(blocks=3)  # header, payload, one end block
+        mf['layers'][-1] = desc
+        cfg['rootfs']['diff_ids'][-1] = diff
+        blobs[desc['digest']] = packed
+        original = copy.deepcopy((mf, cfg))
+        with self.assertRaisesRegex(ValueError, 'tar termination'):
+            replacement_base(mf, cfg, blobs.__getitem__)
+        self.assertEqual((mf, cfg), original)
 
     def test_mixed_content_must_not_be_lost(self):
         for name, extra in [('other', False), ('fcd', True)]:
@@ -108,6 +132,27 @@ class ReplacementTests(unittest.TestCase):
             uncompressed_base['layers'].append(desc)
             self.assertEqual(files(mf), files(uncompressed_base))
             self.assertEqual(len(mf['layers']), 2)
+
+    def test_historyless_initial_layers_keep_their_positions(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                mf, cfg, blobs = self.fixture(0)
+                original_layers = mf['layers'].copy()
+                if present:
+                    cfg['history'] = []
+                else:
+                    del cfg['history']
+                for i in range(2):
+                    mf, cfg, removed = replacement_base(mf, cfg, blobs.__getitem__)
+                    self.assertEqual(removed, i)
+                    self.assertEqual(mf['layers'], original_layers)
+                    self.assertEqual(cfg['history'], [{}])
+                    desc, diff, packed = layer(data=f'binary-{i}'.encode())
+                    blobs[desc['digest']] = packed
+                    mf['layers'].append(desc)
+                    cfg['rootfs']['diff_ids'].append(diff)
+                    cfg['history'].append(overlay_history(format(i, '040x')))
+
 
     def test_initial_base_with_no_overlays_is_preserved(self):
         mf, cfg, blobs = self.fixture(0)

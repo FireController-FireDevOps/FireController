@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Api } from './api';
+import { Api, responseGuardBytes } from './api';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -146,6 +146,40 @@ describe('routed findings API boundary', () => {
     }
   });
 
+  it('keeps the canonical body guard for escaped native detail and routed lists', async () => {
+    const api = await connected();
+    const value = detail();
+    value.source_finding.detail = '<'.repeat(1 << 20);
+    const escaped = JSON.stringify(value).replaceAll('<', '\\u003c');
+    expect(new TextEncoder().encode(escaped).byteLength).toBeGreaterThan(6 << 20);
+    const large = (body: string, size: number) =>
+      new Response(body, {
+        headers: { 'content-type': 'application/json', 'content-length': String(size) },
+      });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => large(escaped, new TextEncoder().encode(escaped).byteLength)),
+    );
+    expect(await api.reviewRoute(routeID)).toEqual(value);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => large('null', responseGuardBytes + 1)),
+    );
+    await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'response_too_large' });
+    await expect(api.reviewRoutedFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'response_too_large' });
+  });
+
+  it('does not treat manual route entries or mixed detail envelopes as native evidence', async () => {
+    const api = await connected();
+    const entry = { id: routeID, project_id: project.id, title: 'Manual correction' };
+    for (const value of [{ entry }, { ...detail(), entry }]) {
+      const fetch = vi.fn(async () => json(value));
+      vi.stubGlobal('fetch', fetch);
+      await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'invalid_response' });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('refuses wrong project and selected route without retrying', async () => {
     const api = await connected();
     const changes: Array<(value: ReviewRoutedFindingDetail) => void> = [
@@ -154,6 +188,18 @@ describe('routed findings API boundary', () => {
       },
       (value) => {
         value.route.id = `review_route_${'f'.repeat(32)}`;
+      },
+      (value) => {
+        value.source_anchor.repository_id += 1;
+      },
+      (value) => {
+        value.source_anchor.pull_number += 1;
+      },
+      (value) => {
+        value.source_anchor.candidate_sha = 'd'.repeat(40);
+      },
+      (value) => {
+        value.source_finding.finding += 1;
       },
     ];
     for (const change of changes) {

@@ -1,8 +1,10 @@
 import fcntl
 import os
+import stat
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import prepared_release as p
 
@@ -31,7 +33,7 @@ class PreparedReleaseTest(unittest.TestCase):
 
     def admit(self, window=lambda: None):
         return p.admit(self.root, self.lease, self.identity, self.verify, window,
-                       lambda fd: self.events.append('rollout'))
+                       lambda fd: self.events.append('rollout'), observe_preimage=self.verify)
 
     def test_prepare_then_defer_and_prompt_admission_builds_once(self):
         self.prepare()
@@ -46,6 +48,47 @@ class PreparedReleaseTest(unittest.TestCase):
             self.admit()
         self.assertEqual(self.events, ['build', 'rollout'])
 
+    def test_persisted_incomplete_preparation_refuses_without_reentry(self):
+        # Model only ordinary retained prefixes. Do not simulate storage faults
+        # or build/roll out while exercising the public consumer entry point.
+        for checkpoint in ("started", "producer-output", "prepared-without-completion"):
+            with self.subTest(checkpoint=checkpoint):
+                root = self.root / checkpoint
+                root.mkdir(mode=0o700)
+                p.durable_new(root / "preparation-started.json", {"identity": self.identity})
+                if checkpoint != "started":
+                    (root / "image-manifest.json").write_text('{"image":"qualified"}')
+                if checkpoint == "prepared-without-completion":
+                    p.durable_new(root / "prepared-image.json", {
+                        "identity": self.identity, "preimage": self.current,
+                        "manifest_sha256": p.manifest_hash(root),
+                    })
+                retained = {path.name: path.read_bytes() for path in root.iterdir()}
+                never = lambda fd: self.fail("incomplete state authorized an operation")
+                with self.assertRaises(FileNotFoundError):
+                    p.admit(root, self.lease, self.identity, never,
+                            lambda: self.fail("window was reached"), never, observe_preimage=never)
+                with self.assertRaises(FileExistsError):
+                    p.prepare(root, self.lease, self.identity, never, never)
+                self.assertEqual({path.name: path.read_bytes() for path in root.iterdir()}, retained)
+
+    def test_no_replay_fences_precede_verifier_and_window(self):
+        self.prepare()
+        self.admit()
+        with patch.object(self, 'verify', side_effect=AssertionError('verification replayed')):
+            with self.assertRaisesRegex(ValueError, 'admission already started'):
+                self.prepare()
+            with self.assertRaises(FileExistsError):
+                self.admit(lambda: self.fail('window replayed'))
+        self.assertEqual(self.events, ['build', 'rollout'])
+
+    def test_preparation_start_entry_fences_before_verification(self):
+        (self.root / 'preparation-started.json').symlink_to(self.root / 'absent')
+        with patch.object(self, 'verify', side_effect=AssertionError('verification replayed')):
+            with self.assertRaises(FileExistsError):
+                self.prepare()
+        self.assertEqual(self.events, [])
+
     def test_unknown_preparation_never_replayed(self):
         def failed(fd):
             self.build(fd)
@@ -58,6 +101,106 @@ class PreparedReleaseTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.admit()
         self.assertEqual(self.events,['build'])
+
+    def test_receipt_size_is_reserved_before_fencing_or_building(self):
+        self.current['payload'] = 'x' * p.RECEIPT_LIMIT
+        with self.assertRaisesRegex(ValueError, 'receipt too large'):
+            self.prepare()
+        self.assertEqual(self.events, [])
+        self.assertFalse((self.root/'preparation-started.json').exists())
+        del self.current['payload']
+        self.prepare()
+        self.admit()
+        self.assertEqual(self.events, ['build', 'rollout'])
+
+    def test_failed_completion_directory_sync_keeps_start_fence(self):
+        real_sync = os.fsync
+        failed = False
+        def fail_completion(fd):
+            nonlocal failed
+            if stat.S_ISDIR(os.fstat(fd).st_mode) and (self.root/'prepared-image.json').exists():
+                failed = True
+                raise OSError('completion directory sync failed')
+            return real_sync(fd)
+        with patch.object(p.os, 'fsync', side_effect=fail_completion):
+            with self.assertRaisesRegex(OSError, 'completion directory sync failed'):
+                self.prepare()
+        self.assertTrue(failed)
+        self.assertTrue((self.root/'preparation-started.json').exists())
+        self.assertFalse((self.root/'prepared-image.json').exists())
+        with self.assertRaises(FileNotFoundError):
+            self.admit()
+        with self.assertRaises(FileExistsError):
+            self.prepare()
+        self.assertEqual(self.events, ['build'])
+
+    def test_final_oci_verification_can_outlast_window(self):
+        self.prepare()
+        calls = 0
+        checks = 0
+        def verify(fd):
+            nonlocal checks
+            checks += 1
+            return self.verify(fd)
+        def window():
+            nonlocal calls
+            calls += 1
+            if checks == 2:
+                raise ValueError('window closed during final verification')
+        with self.assertRaisesRegex(ValueError, 'window closed during final verification'):
+            p.admit(self.root, self.lease, self.identity, verify, window,
+                    lambda fd: self.events.append('rollout'), observe_preimage=self.verify)
+        self.assertEqual(calls, 2)
+        self.assertFalse((self.root/'admission-started.json').exists())
+        self.admit()
+        self.assertEqual(self.events, ['build', 'rollout'])
+
+    def test_final_window_preimage_change_refuses_without_consuming_preparation(self):
+        self.prepare()
+        steps = []
+        change_on_last_window = True
+        def verify(fd):
+            steps.append('full OCI verification')
+            return self.verify(fd)
+        def window():
+            steps.append('window')
+            if change_on_last_window and steps.count('window') == 2:
+                self.current['generation'] += 1
+        def observe(fd):
+            steps.append('exact preimage refresh')
+            return self.verify(fd)
+        def rollout(fd):
+            self.assertTrue((self.root/'admission-started.json').is_file())
+            steps.append('rollout')
+        args = (self.root, self.lease, self.identity, verify, window, rollout)
+        expected = ['full OCI verification', 'window', 'full OCI verification',
+                    'window', 'exact preimage refresh']
+        with self.assertRaisesRegex(ValueError, 'admission observation changed'):
+            p.admit(*args, observe_preimage=observe)
+        self.assertFalse((self.root/'admission-started.json').exists())
+        self.assertTrue((self.root/'prepared-image.json').exists())
+        self.assertEqual(steps, expected)
+
+        self.current['generation'] -= 1
+        steps.clear()
+        change_on_last_window = False
+        p.admit(*args, observe_preimage=observe)
+        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'window', 'rollout'])
+
+    def test_window_closes_during_last_read_without_consuming_preparation(self):
+        self.prepare()
+        observations = []
+        def observe(fd):
+            observations.append(fd)
+            return self.verify(fd)
+        def window():
+            if len(observations) >= 2:
+                raise ValueError('window elapsed during last read')
+        with self.assertRaisesRegex(ValueError, 'elapsed during last read'):
+            p.admit(self.root, self.lease, self.identity, self.verify, window,
+                    lambda fd: self.fail('unexpected rollout'), observe_preimage=observe)
+        self.assertFalse((self.root/'admission-started.json').exists())
+        self.admit()
 
     def test_changed_preimage_output_or_identity_refuses(self):
         for change in ['preimage','output','identity','during_window']:
@@ -97,9 +240,31 @@ class PreparedReleaseTest(unittest.TestCase):
         # enforce lease identity rather than relying on this callback to do it.
         with self.assertRaises(ValueError):
             p.admit(self.root,self.lease,self.identity,lambda fd:dict(self.current),window,
-                    lambda fd:self.events.append('rollout'))
+                    lambda fd:self.events.append('rollout'), observe_preimage=self.verify)
         self.assertEqual(self.events,['build'])
         self.assertFalse((self.root/'admission-started.json').exists())
+
+    def test_lease_replacement_only_during_final_window(self):
+        self.prepare()
+        calls = []
+        def window():
+            calls.append('window')
+            if len(calls) == 3:
+                self.lease.rename(self.root/'old-release.lock')
+                self.lease.touch(mode=0o600)
+        with self.assertRaisesRegex(ValueError, 'release lease replaced'):
+            self.admit(window)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.events, ['build'])
+        self.assertFalse((self.root/'admission-started.json').exists())
+
+    def test_special_metadata_refused_before_read(self):
+        for name, reader in [('image-manifest.json', lambda path: p.manifest_hash(path.parent)),
+                             ('prepared-image.json', p.read_receipt)]:
+            entry = self.root/name
+            entry.mkdir()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'invalid metadata file'):
+                reader(entry)
 
     def test_changed_lease_before_build_or_receipt_fences(self):
         def replace():

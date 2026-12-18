@@ -173,6 +173,19 @@ describe('native routed finding browser reads', () => {
     client.close();
   });
 
+  it('keeps explicit unassigned and assigned routes in the same retained review run', async () => {
+    const client = await connected();
+    const value = routedDetail();
+    route(value).target_pull_number = 0;
+    const assigned = routedDetail();
+    finding(assigned).source_finding_id = `${evidenceID}:finding:1`;
+    (value.findings as Wire[]).push(finding(assigned));
+    Object.assign(run(value), { found: 2, routed: 2 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(value)));
+    expect(await client.reviewRun(runID, snapshotID)).toEqual(value);
+    client.close();
+  });
+
   it('retains legacy imported routed history without inventing a native receiver', async () => {
     const client = await connected();
     const legacy = routedDetail();
@@ -218,6 +231,30 @@ describe('native routed finding browser reads', () => {
       'different project',
       (v) => {
         v.project_id = 'project_two';
+      },
+    ],
+    [
+      'out-of-range target',
+      (v) => {
+        route(v).target_pull_number = 2147483648;
+      },
+    ],
+    [
+      'negative target',
+      (v) => {
+        route(v).target_pull_number = -1;
+      },
+    ],
+    [
+      'fractional target',
+      (v) => {
+        route(v).target_pull_number = 0.5;
+      },
+    ],
+    [
+      'string zero target',
+      (v) => {
+        route(v).target_pull_number = '0';
       },
     ],
     [

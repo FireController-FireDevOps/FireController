@@ -228,7 +228,8 @@ export async function refreshProjectMetadata(
     if (signal.aborted) return;
     try {
       if (prefix.at(-1) === 'map-editorial') await prepareMetadataEditorial(client, key, signal);
-      await refreshEventQueries(client, prefix, signal, false, prefix[key.length] === 'delivery');
+      const domain = prefix[key.length];
+      await refreshEventQueries(client, prefix, signal, false, domain === 'delivery' || domain === 'job-summary');
     } catch (error) {
       failures.push(error);
     }

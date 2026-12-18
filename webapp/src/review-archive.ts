@@ -3,6 +3,9 @@ import type { Page, ReviewSnapshot } from './types';
 
 export type ReviewArchivePage<T> = ReviewSnapshot & Page<T>;
 export type ReviewArchiveState<T> = { items: T[]; hasMore: boolean; busy: boolean; error: unknown; snapshot?: string };
+export function attemptArchiveIdentity(value: { source: string; source_attempt_id: string }): string {
+  return JSON.stringify([value.source, value.source_attempt_id]);
+}
 const metadata = ['project_id', 'revision', 'snapshot_id', 'source', 'observed_at', 'recorded_at'] as const;
 
 // Continuation is explicit and stays outside automatic query refetching. A
@@ -30,13 +33,18 @@ export class ReviewArchive<T> {
     this.state = state;
     for (const listener of this.listeners) listener();
   }
-  cancel(): void {
+  private invalidate(): void {
     this.generation++;
-    this.controller?.abort();
+    const controller = this.controller;
     this.controller = undefined;
+    controller?.abort();
+  }
+  cancel(): void {
+    this.invalidate();
+    if (this.state.busy) this.publish({ ...this.state, busy: false });
   }
   reset(first?: ReviewArchivePage<T>, busy = false, error?: unknown): void {
-    this.cancel();
+    this.invalidate();
     this.first = first;
     this.cursor = first?.cursor;
     this.seenCursors = new Set(first?.cursor ? [first.cursor] : []);
@@ -63,7 +71,12 @@ export class ReviewArchive<T> {
       const identifiers = new Set(this.state.items.map(this.identity));
       if (
         metadata.some((key) => page[key] !== first[key]) ||
-        page.items.some((item) => identifiers.has(this.identity(item))) ||
+        page.items.some((item) => {
+          const id = this.identity(item);
+          if (identifiers.has(id)) return true;
+          identifiers.add(id);
+          return false;
+        }) ||
         (page.has_more && (!page.cursor || this.seenCursors.has(page.cursor)))
       )
         throw new ApiError('invalid_response', 'The retained review archive returned an inconsistent continuation.');

@@ -15,6 +15,15 @@ func reviewDeferredArguments(raw json.RawMessage) (arguments, error) {
 	if len(raw) > 8192 || strictjson.Decode(raw, &args.reviewDeferred) != nil || client.ValidateReviewDeferredOptions(args.reviewDeferred) != nil {
 		return args, invalidArguments()
 	}
+	// The client uses zero values to mean omitted. At the wire boundary an
+	// explicitly supplied zero, empty string, or null is invalid instead.
+	var supplied map[string]json.RawMessage
+	if json.Unmarshal(raw, &supplied) != nil ||
+		(supplied["pull_number"] != nil && args.reviewDeferred.PullNumber == 0) ||
+		(supplied["limit"] != nil && args.reviewDeferred.Limit == 0) ||
+		(supplied["cursor"] != nil && args.reviewDeferred.Cursor == "") {
+		return args, invalidArguments()
+	}
 	return args, nil
 }
 
