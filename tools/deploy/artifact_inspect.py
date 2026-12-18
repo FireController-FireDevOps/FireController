@@ -18,7 +18,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 from artifact_retention import (Refuse, bounded_json, bounded_regular_file, collect_locked,
-                                open_lease, require_descriptor, require_entrypoint_stdio, require_report_stream)
+                                open_lease, require_descriptor, require_entrypoint_stdio, require_report_stream,
+                                write_report)
 
 
 REFUSAL_REPORT = '{"state":"refused","action":"inspect enrollment custody"}'
@@ -104,23 +105,6 @@ def inspect(config, lock_path):
         "free_bytes": result["free_bytes"],
         "headroom_alert": result["headroom_alert"],
     }
-
-
-def write_report(report):
-    line = report + "\n"
-    stream = sys.stdout
-    if isinstance(stream, io.StringIO):
-        stream.write(line)
-        return
-    # Avoid pending TextIOWrapper bytes (and an implicit shutdown retry) if
-    # writing the report fails. Use the same descriptor checked in preflight.
-    fd = stream.fileno()
-    remaining = memoryview(line.encode("utf-8"))
-    while remaining:
-        count = os.write(fd, remaining)
-        if count <= 0:
-            raise OSError("operation report write made no progress")
-        remaining = remaining[count:]
 
 
 def report_refusal(diagnostic=None):

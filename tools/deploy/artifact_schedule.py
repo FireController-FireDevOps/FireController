@@ -10,7 +10,7 @@ import stat
 import time
 from types import SimpleNamespace
 
-from artifact_retention import Refuse, bounded_json, bounded_regular_file, collect_locked, open_lease
+from artifact_retention import Refuse, bounded_json, bounded_regular_file, collect_locked, open_lease, write_report
 
 
 def private_file(path, limit):
@@ -139,9 +139,9 @@ def main():
     try:
         result = execute(a.config, a.lock_file, a.results)
     except Exception:
-        print('{"state":"refused","action":"inspect collector custody and latest result"}')
+        write_report('{"state":"refused","action":"inspect collector custody and latest result"}')
         raise SystemExit(1)
-    print(json.dumps(result, sort_keys=True))
+    write_report(result)
     if result["state"] != "complete":
         raise SystemExit(1)
     if result["headroom_alert"]:

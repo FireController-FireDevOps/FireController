@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 
-from artifact_retention import Refuse, lease_environment, open_lease, require_entrypoint_report, validate_lease
+from artifact_retention import Refuse, lease_environment, open_lease, require_entrypoint_report, validate_lease, write_report
 
 
 MAX_REPORT = 1024 * 1024
@@ -751,7 +751,7 @@ def main():
     require_entrypoint_report()
     from rehearsal_storage_contract import read_installer_policy
     args["storage_policy"] = read_installer_policy(args.pop("storage_policy_file"))
-    print(json.dumps(execute(**args), sort_keys=True))
+    write_report(execute(**args))
 
 
 if __name__ == "__main__":
