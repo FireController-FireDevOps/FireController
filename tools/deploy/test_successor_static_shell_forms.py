@@ -1,7 +1,7 @@
 """Static parse assertions only: no fixture command is executed."""
 import unittest
 
-from prepare_successor import references_root
+from prepare_successor import _require_supported_redirection, references_root, shell_operands
 
 
 class SuccessorStaticShellFormsTests(unittest.TestCase):
@@ -17,6 +17,26 @@ class SuccessorStaticShellFormsTests(unittest.TestCase):
                 references_root(source, '/fixture/work')
         source = r"""os.system("printf ready; sh -c 'printf %s /fixture/work/summary'")"""
         self.assertTrue(references_root(source, '/fixture/work'))
+
+    def test_redirection_punctuation_is_refused_at_command_position(self):
+        for token, following, command_position in (
+            ('>', 'literal', True), ('<', 'literal', True),
+            ('2', '>>', True), ('&>', 'literal', True), (';>', 'literal', False),
+        ):
+            with self.subTest(token=token, following=following, command_position=command_position):
+                with self.assertRaisesRegex(ValueError, 'redirection'):
+                    _require_supported_redirection(token, following, command_position)
+
+    def test_literal_commands_and_trailing_redirection_remain_supported(self):
+        for command, operand in (
+            ("sh -c 'printf ready'", 'ready'),
+            ("READY=yes sh -c 'printf ready'", 'ready'),
+            ("exec sh -c 'printf ready'", 'ready'),
+            ("printf ready 2>&1", 'ready'),
+            ("printf ready > /fixture/report", '/fixture/report'),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(operand, shell_operands(command))
 
     def test_named_shell_options_preserve_nested_literal_operands(self):
         for flags in ("-o pipefail", "+o pipefail", "-O extglob", "+O extglob"):

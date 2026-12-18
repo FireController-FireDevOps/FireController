@@ -185,22 +185,30 @@ class PreparedReleaseTest(unittest.TestCase):
         steps.clear()
         change_on_last_window = False
         p.admit(*args, observe_preimage=observe)
-        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'window', 'rollout'])
+        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'exact preimage refresh', 'window', 'rollout'])
 
     def test_window_closes_during_last_read_without_consuming_preparation(self):
         self.prepare()
+        retained = {name: (self.root / name).read_bytes() for name in (
+            'prepared-image.json', 'preparation-complete.json',
+        )}
         observations = []
+        windows = []
         def observe(fd):
             observations.append(fd)
             return self.verify(fd)
         def window():
-            if len(observations) >= 2:
+            windows.append(len(observations))
+            if len(observations) == 3:
                 raise ValueError('window elapsed during last read')
         with self.assertRaisesRegex(ValueError, 'elapsed during last read'):
             p.admit(self.root, self.lease, self.identity, self.verify, window,
                     lambda fd: self.fail('unexpected rollout'), observe_preimage=observe)
+        self.assertEqual(windows, [0, 0, 1, 3])
         self.assertFalse((self.root/'admission-started.json').exists())
+        self.assertEqual({name: (self.root / name).read_bytes() for name in retained}, retained)
         self.admit()
+        self.assertEqual(self.events, ['build', 'rollout'])
 
     def test_changed_preimage_output_or_identity_refuses(self):
         for change in ['preimage','output','identity','during_window']:
@@ -249,12 +257,12 @@ class PreparedReleaseTest(unittest.TestCase):
         calls = []
         def window():
             calls.append('window')
-            if len(calls) == 3:
+            if len(calls) == 4:
                 self.lease.rename(self.root/'old-release.lock')
                 self.lease.touch(mode=0o600)
         with self.assertRaisesRegex(ValueError, 'release lease replaced'):
             self.admit(window)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
         self.assertEqual(self.events, ['build'])
         self.assertFalse((self.root/'admission-started.json').exists())
 

@@ -115,6 +115,45 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                  patch.object(supervisor.subprocess, "Popen", side_effect=launch):
                 self.assertEqual(supervisor.run_scoped_report(work, work / "lease", None, command), (0, None))
 
+    def test_ordinary_launcher_keeps_service_streams_out_of_the_receipt(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import rehearsal_operation
+        import supervised_failure as supervisor
+
+        with patch.object(rehearsal_operation, "validate_supervised_paths"), patch.object(
+            supervisor.os, "geteuid", return_value=10001, create=True,
+        ):
+            command = supervisor.scoped_report_command(
+                "/fixture/work", "/fixture/lease", SimpleNamespace(st_dev=32, st_ino=42),
+            )
+        launcher = command[:command.index("/write-scope")]
+        self.assertNotIn("--pipe", launcher)
+        self.assertIn("--wait", launcher)
+        self.assertIn("--collect", launcher)
+        for channel in ("Input", "Output", "Error"):
+            expected = f"--property=Standard{channel}="
+            self.assertEqual([arg for arg in launcher if arg.startswith(expected)], [expected + "null"])
+        self.assertIn("--property=BindReadOnlyPaths=/fixture/lease:/artifact.lease", launcher)
+        self.assertEqual(command[-10:], [
+            "--data-dir", "/data", "--report", "/output/rehearsal.json",
+            "--lease-file", "/artifact.lease", "--lease-device", "32", "--lease-inode", "42",
+        ])
+
+    def test_name_only_original_receipt_finishes_even_with_positive_cgroup_sample(self):
+        receipt = self.receipt.replace(f"; invocation ID: {self.invocation}".encode(), b"")
+        self.exercise_scoped_client(final_lookup_fails=False, interrupt=False, receipt=receipt, name_only=True)
+
+    def test_wrong_unit_and_wrong_invocation_refuse_even_with_positive_cgroup_sample(self):
+        for receipt in (
+            self.receipt.replace(self.unit.encode(), b"unrelated.service"),
+            self.receipt.replace(self.invocation.encode(), b"b" * 32),
+        ):
+            with self.subTest(receipt=receipt):
+                self.exercise_scoped_client(
+                    final_lookup_fails=False, interrupt=False, receipt=receipt, refuse=True,
+                )
+
     def test_valid_live_result_with_stable_manager_returns_original_witness(self):
         self.exercise_scoped_client(final_lookup_fails=False, interrupt=False)
 
@@ -124,7 +163,7 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
     def test_interrupt_stops_only_owned_client_and_reraises(self):
         self.exercise_scoped_client(final_lookup_fails=False, interrupt=True)
 
-    def exercise_scoped_client(self, *, final_lookup_fails, interrupt):
+    def exercise_scoped_client(self, *, final_lookup_fails, interrupt, receipt=None, name_only=False, refuse=False):
         from contextlib import nullcontext
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock, patch
@@ -144,7 +183,8 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                         InvocationID=self.invocation)
 
             def launch(*args, **kwargs):
-                kwargs["stderr"].write(self.receipt.replace(self.unit.encode(), unit.encode()))
+                body = self.receipt if receipt is None else receipt
+                kwargs["stderr"].write(body.replace(self.unit.encode(), unit.encode()))
                 return process
 
             with patch.object(supervisor, "scoped_report_command", return_value=command), \
@@ -156,15 +196,19 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                  patch.object(supervisor.subprocess, "Popen", side_effect=launch):
                 if not interrupt:
                     observe.return_value = (self.invocation, [32, 109], [32, 109], 0)
+                    if refuse:
+                        with self.assertRaisesRegex(Refuse, "launcher identity unproven"):
+                            supervisor.run_scoped_report(work, work / "lease", None, command)
+                        return
                     result, witness = supervisor.run_scoped_report(work, work / "lease", None, command)
                     self.assertEqual(result, 0)
-                    if final_lookup_fails:
+                    if final_lookup_fails or name_only:
                         self.assertIsNone(witness)
                     else:
                         self.assertEqual(witness["unit"], unit)
                         self.assertEqual(witness["invocation"], self.invocation)
                         self.assertEqual(witness["manager"], self.manager)
-                    self.assertEqual(owner_lookup.call_count, 2)
+                    self.assertEqual(owner_lookup.call_count, 1 if name_only else 2)
                     process.terminate.assert_not_called()
                 else:
                     observe.side_effect = KeyboardInterrupt
