@@ -8,10 +8,96 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import artifact_operation as operation
 from artifact_retention import Refuse, lease_environment, open_lease
+
+
+def start_tracked_fixture(spawn, marker, terminate_group, *args, **kwargs):
+    if kwargs.get("start_new_session") is not True:
+        raise ValueError("tracked fixture requires its own session")
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise ValueError("tracked fixture requires its direct child to remain waitable")
+    process = spawn(*args, **kwargs)
+    try:
+        pending = marker.with_suffix(".tmp")
+        pending.write_text(str(process.pid))
+        pending.replace(marker)
+    except OSError as publication:
+        # This is the fresh session leader returned by spawn. Nothing has
+        # reaped the direct child, so its numeric identity cannot be reused.
+        try:
+            try:
+                terminate_group(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired) as cleanup:
+            raise publication from cleanup
+        raise
+    return process
+
+
+class FixtureMarkerPublicationTests(unittest.TestCase):
+    def test_marker_failure_retires_only_the_owned_unreaped_fixture_child(self):
+        for method, already_gone in (("write_text", False), ("replace", True)):
+            with self.subTest(method=method, already_gone=already_gone):
+                calls = Mock()
+                calls.spawn.return_value = process = Mock(pid=7)
+                calls.attach_mock(process.wait, "wait")
+                if already_gone:
+                    calls.terminate.side_effect = ProcessLookupError
+                marker = Mock()
+                failure = OSError("inert marker publication failure")
+                marker.with_suffix.return_value.configure_mock(**{method + ".side_effect": failure})
+                with self.assertRaises(OSError) as caught:
+                    start_tracked_fixture(
+                        calls.spawn, marker, calls.terminate, ["inert"], start_new_session=True)
+                self.assertIs(caught.exception, failure)
+                self.assertEqual([call[0] for call in calls.mock_calls], ["spawn", "terminate", "wait"])
+                calls.terminate.assert_called_once_with(process.pid, signal.SIGKILL)
+                process.wait.assert_called_once_with(timeout=3)
+                process.poll.assert_not_called()
+
+    def test_marker_error_stays_primary_if_bounded_reap_fails(self):
+        process = Mock(pid=7)
+        cleanup = subprocess.TimeoutExpired(["inert"], 3)
+        process.wait.side_effect = cleanup
+        spawn, marker, terminate = Mock(return_value=process), Mock(), Mock()
+        publication = OSError("inert marker publication failure")
+        marker.with_suffix.return_value.write_text.side_effect = publication
+        with self.assertRaises(OSError) as caught:
+            start_tracked_fixture(spawn, marker, terminate, ["inert"], start_new_session=True)
+        self.assertIs(caught.exception, publication)
+        self.assertIs(caught.exception.__cause__, cleanup)
+        process.wait.assert_called_once_with(timeout=3)
+
+    def test_success_returns_child_without_termination_or_wait(self):
+        process = Mock(pid=7)
+        spawn, marker, terminate = Mock(return_value=process), Mock(), Mock()
+        self.assertIs(start_tracked_fixture(
+            spawn, marker, terminate, ["inert"], start_new_session=True), process)
+        pending = marker.with_suffix.return_value
+        pending.write_text.assert_called_once_with("7")
+        pending.replace.assert_called_once_with(marker)
+        terminate.assert_not_called()
+        process.wait.assert_not_called()
+
+    def test_refuses_to_launch_a_fixture_without_a_separate_session(self):
+        spawn, marker, terminate = Mock(), Mock(), Mock()
+        with self.assertRaisesRegex(ValueError, "its own session"):
+            start_tracked_fixture(spawn, marker, terminate, ["inert"])
+        spawn.assert_not_called()
+        terminate.assert_not_called()
+
+    def test_refuses_to_launch_if_children_may_be_reaped_implicitly(self):
+        spawn, marker, terminate = Mock(), Mock(), Mock()
+        with patch.object(signal, "getsignal", return_value=signal.SIG_IGN):
+            with self.assertRaisesRegex(ValueError, "remain waitable"):
+                start_tracked_fixture(spawn, marker, terminate, ["inert"], start_new_session=True)
+        spawn.assert_not_called()
+        terminate.assert_not_called()
 
 
 class UnenrolledProducerTests(unittest.TestCase):
@@ -168,12 +254,12 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
         # The real wrapper gives its child a second session; record that fresh
         # group at the launch boundary so teardown owns both fixture groups.
         track = (
-            "import runpy,subprocess,sys; from pathlib import Path; "
+            "import os,runpy,subprocess,sys; from pathlib import Path; "
             "source=sys.argv.pop(1); sys.path.insert(0,str(Path(source).parent)); "
+            "from test_artifact_unenrolled import start_tracked_fixture; "
             "real=subprocess.Popen; marker=Path(sys.argv.pop(1)); "
-            "exec(\"def tracked(*a, **k):\\n p=real(*a, **k)\\n "
-            "pending=marker.with_suffix('.tmp'); pending.write_text(str(p.pid)); pending.replace(marker)\\n return p\"); "
-            "subprocess.Popen=tracked; sys.argv[0]=source; "
+            "subprocess.Popen=lambda *a, **k: start_tracked_fixture(real,marker,os.killpg,*a,**k); "
+            "sys.argv[0]=source; "
             "runpy.run_path(source,run_name='__main__')"
         )
         wrapper = subprocess.Popen([sys.executable, '-c', track, str(Path(operation.__file__)),
