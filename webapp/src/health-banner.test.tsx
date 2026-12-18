@@ -28,6 +28,7 @@ describe('health banner', () => {
     const html = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" />);
     const text = html.replace(/<[^>]+>/g, '');
     expect(text).toContain('Review needs attention.');
+    expect(html).toContain('<a href="/projects/project_home/health/issue_1">Review needs attention</a>');
     expect(text).not.toContain('review_operation_');
     expect(text).not.toContain('stuck_review_operation');
     expect(text).not.toContain(firstSeen);
@@ -71,6 +72,14 @@ describe('health banner', () => {
     expect(html.match(/Detector text/g)).toHaveLength(1);
     expect(html.match(/Exact attempt report/g)).toHaveLength(1);
     expect(html).toContain('href="/projects/project_home/health/related"');
+    expect(html).toContain('<a href="/projects/project_home/health/detector">Review needs attention</a>');
+    const withoutRelated: HealthIssueList = {
+      ...list,
+      issues: [],
+      stuck_work: list.stuck_work?.map(work => ({ ...work, related_issue_ids: [] })),
+    };
+    expect(renderToStaticMarkup(<HealthBanner list={withoutRelated} projectID="project_home" />))
+      .toContain('<a href="/projects/project_home/health/detector">Review needs attention</a>');
     expect(html.match(/Independent report/g)).toHaveLength(1);
     expect(renderToStaticMarkup(<HealthBanner list={list} projectID="other" />)).not.toContain('Detector text');
   });

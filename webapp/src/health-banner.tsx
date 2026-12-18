@@ -106,7 +106,13 @@ export function HealthBanner({ list, projectID }: { list?: HealthIssueList; proj
           <ul>
             {rows.map(work => (
               <li key={work.id}>
-                <strong>Review needs attention.</strong>{' '}{work.detail}{' '}
+                <strong>
+                  {work.id ? (
+                    <a href={`/projects/${encodeURIComponent(projectID)}/health/${encodeURIComponent(work.id)}`}>
+                      Review needs attention
+                    </a>
+                  ) : 'Review needs attention'}.
+                </strong>{' '}{work.detail}{' '}
                 <span className="item-meta">First seen <RelativeTime value={work.firstSeen} />.</span>
                 {work.related.map(issue => (
                   <p key={issue.id}>
