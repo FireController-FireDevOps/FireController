@@ -423,3 +423,60 @@ it('preserves ordinary incomplete provider markup before a complete unrelated el
   const expected = 'Plain <summary wording\n\n**Useful rationale.**';
   expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
 });
+
+describe('provider text respects Markdown containers', () => {
+  it.each([
+    '**Minor** | **Major** | **Critical**\n--- | :---: | ---:\nOne | Two | Three',
+    '> **Minor** | **Major** | **Critical**\n> | --- | --- | --- |\n> | One | Two | Three |',
+    '_Potential issue_ | _Minor_\n--- | ---\nOne | Two',
+  ])('keeps metadata-shaped table headers with their delimiter and rows', (table) => {
+    expect(reviewProviderText(table, 'Title')).toEqual({ full: table, rationale: table });
+  });
+
+  it.each(['', '\n--- | ---', '\nNot a delimiter | --- | ---'])(
+    'still hides unmatched provider pipe metadata (%j)',
+    (following) => {
+      const metadata = '**Minor** | **Functional Correctness** | **Quick win**';
+      const text = metadata + following + '\n\nPublic impact.';
+      const value = reviewProviderText(text, 'Title');
+      expect(value.full).not.toContain(metadata);
+      expect(value.rationale).not.toContain(metadata);
+      expect(value.rationale).toContain('Public impact.');
+    },
+  );
+
+  it.each([
+    '- > ~~~html\n  > <img src="literal">\n  > ~~~',
+    '> - > ~~~html\n>   > <img src="literal">\n>   > ~~~',
+    '1. > - ~~~html\n   >   <img src="literal">\n   >   ~~~',
+    '- > ~~~html\n  > <img src="literal">',
+  ])('protects literal fenced text with interleaved quote/list containers', (fence) => {
+    const text = fence + '\n\nPublic impact.';
+    expect(reviewProviderText(text, 'Title')).toEqual({ full: text, rationale: 'Public impact.' });
+  });
+
+  it.each([
+    ['> <details><summary>Diagnostics</summary>\n> tool output\n\nPublic impact.', 'Public impact.'],
+    ['> > <details><summary>Diagnostics</summary>\n> > tool output\n> Outer quote impact.', '> Outer quote impact.'],
+    ['- <details><summary>Diagnostics</summary>\n  tool output\n- Next item.', '- Next item.'],
+    ['- > <details><summary>Diagnostics</summary>\n  > tool output\n- Next item.', '- Next item.'],
+    [
+      '> <details><summary>Diagnostics</summary>\n> ~~~text\n> literal example\n> ~~~\n> More tool output.\n\nPublic impact.',
+      'Public impact.',
+    ],
+  ])('bounds unfinished technical disclosures at their own container', (text, expected) => {
+    const display = reviewProviderText(text, 'Title');
+    expect(display.rationale).toBe(expected);
+    expect(display.full.toLowerCase()).toContain('tool output');
+  });
+
+  it.each([
+    ['- <!-- comment -->Keep the item.\n- Next item.', '- Keep the item.\n- Next item.'],
+    ['> 1. <!-- comment -->Keep the item.', '> 1. Keep the item.'],
+    ['- > <!-- comment -->Keep the item.', '- > Keep the item.'],
+    ['- <!-- comment\n  continues -->Keep the item.\n- Next item.', '- Keep the item.\n- Next item.'],
+    ['- <!-- comment -->\n- Next item.', '- Next item.'],
+  ])('keeps the Markdown marker only when block-comment suffix prose remains', (text, expected) => {
+    expect(reviewProviderText(text, 'Title')).toEqual({ full: expected, rationale: expected });
+  });
+});

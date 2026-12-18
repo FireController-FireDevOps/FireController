@@ -19,11 +19,28 @@ import rehearsal_operation as operation
 from artifact_retention import Refuse
 
 
+_FIXTURE_PREFIX = "fc-rehearsal-"
+_FIXTURE_INTERPRETER = "fixture-python"
+# Leave the whole interpreter line, including its newline, inside the Linux
+# kernel's 256-byte shebang buffer.
+_FIXTURE_SHEBANG_MAX_BYTES = 255
+
+
+def fixture_interpreter_line(interpreter):
+    line = "#!" + str(interpreter) + "\n"
+    if len(os.fsencode(line)) > _FIXTURE_SHEBANG_MAX_BYTES:
+        raise ValueError("Test TMPDIR is too long for the rehearsal fixture interpreter")
+    return line
+
+
 class RehearsalFixture:
     def setUp(self):
         parent = Path(os.environ.get("TMPDIR") or "/tmp").resolve(strict=True)
         operation.validate_supervised_paths(parent, parent)
-        self.base = Path(tempfile.mkdtemp(prefix="fc-rehearsal-", dir=parent))
+        # tempfile appends an eight-character suffix to this prefix. Refuse
+        # an unsupported parent before allocating or copying fixture data.
+        fixture_interpreter_line(parent / (_FIXTURE_PREFIX + "x" * 8) / _FIXTURE_INTERPRETER)
+        self.base = Path(tempfile.mkdtemp(prefix=_FIXTURE_PREFIX, dir=parent))
         self._fixture_custody_ended = True
         self.addCleanup(self.remove_fixture_workspace)
         self.root = self.base / "operations"
@@ -66,16 +83,26 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def set_runner(self, code):
-        interpreter = self.base / "fixture-python"
+        interpreter = self.base / _FIXTURE_INTERPRETER
+        line = fixture_interpreter_line(interpreter)
         if not interpreter.is_symlink():
             interpreter.symlink_to(Path(sys.executable).resolve())
-        self.runner.write_text("#!" + str(interpreter) + "\n" + code)
+        self.runner.write_text(line + code)
         self.runner.chmod(0o700)
         if hasattr(self, 'args'):
             self.args['runner_sha256'] = self.hash(self.runner)
 
     def run_operation(self, **changes):
         return operation.execute(**dict(self.args, **changes))
+
+
+class RehearsalFixturePathTests(unittest.TestCase):
+    def test_interpreter_line_is_bounded_in_bytes(self):
+        short = Path("/tmp") / ("x" * 100) / _FIXTURE_INTERPRETER
+        self.assertEqual(fixture_interpreter_line(short), "#!" + str(short) + "\n")
+        long = Path("/tmp") / ("x" * 150) / ("x" * 100) / _FIXTURE_INTERPRETER
+        with self.assertRaisesRegex(ValueError, "TMPDIR is too long"):
+            fixture_interpreter_line(long)
 
 
 class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
@@ -171,7 +198,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                 self.run_operation()
         self.assertTrue(launch.call_args.kwargs['start_new_session'])
         self.assertEqual(observe.call_count, 2)
-        reap.assert_called_once_with(child.pid, 0)
+        reap.assert_called_once_with(child.pid, os.WNOHANG)
         child.wait.assert_not_called()
         work=self.root/'first'
         self.assertFalse((work/'terminal.json').exists())
@@ -216,7 +243,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             with self.assertRaisesRegex(Refuse, 'foreground rehearsal cancelled'):
                 self.run_operation(operation=operation_name + "-case")
         kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
-        reap.assert_called_once_with(child.pid, 0)
+        reap.assert_called_once_with(child.pid, os.WNOHANG)
         self.assertEqual(signal.getsignal(signum), previous)
         work = self.root / (operation_name + '-case')
         self.assertFalse((work / 'terminal.json').exists())
@@ -733,6 +760,24 @@ subprocess.Popen(
             with self.subTest(extra=extra), self.assertRaises(Refuse):
                 self.run_operation(operation='output'+str(index))
             self.assertFalse((self.root/('output'+str(index))/'terminal.json').exists())
+
+
+class ForegroundOwnerWaitTests(unittest.TestCase):
+    def test_cancellation_with_no_terminal_owner_status_retains_refusal(self):
+        child = Mock(pid=123, args=["fixture"], returncode=None)
+        notify = Mock()
+        with (patch.object(operation.os, "waitid", return_value=None),
+              patch.object(operation.os, "killpg"),
+              patch.object(operation.os, "waitpid", side_effect=[(0, 0), (0, 0)]) as reap,
+              patch.object(operation.time, "monotonic", side_effect=[0, 1, 1.25, 2]),
+              patch.object(operation.time, "sleep") as sleep):
+            with self.assertRaisesRegex(Refuse, "owner reap unconfirmed"):
+                operation.wait_foreground(child, 5, lambda: True)
+            operation.notify_failed_foreground_reap(child, notify)
+        self.assertEqual([call.args for call in reap.call_args_list], [(child.pid, os.WNOHANG)] * 2)
+        sleep.assert_called_once_with(.01)
+        self.assertIsNone(child.returncode)
+        notify.assert_not_called()
 
 
 class FixtureWorkspaceCleanupTests(unittest.TestCase):

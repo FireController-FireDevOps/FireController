@@ -6,7 +6,7 @@ from pathlib import Path
 import prepare_rehearsal as prepare
 
 
-def supply_scoped_policy(package, policy, runner_sha256, *, failure=False):
+def supply_scoped_policy(package, policy, runner_sha256):
     policy["storage_policy"] = dict(abi="fc-rehearsal-storage-v1",
         aggregate_bytes=2 * prepare.DEFAULT_MAX_DATABASE_BYTES, protected_root="/synthetic/protected",
         launcher="/synthetic/launcher", launcher_sha256="d"*64,

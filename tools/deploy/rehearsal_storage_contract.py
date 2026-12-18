@@ -61,6 +61,15 @@ def admit(policy, runner_sha256, work_root):
         yield fd, launcher, info
 
 
+def _exact_scoped_inventory(directory, expected_name=None):
+    """Read at most two entries for an exact empty or singleton inventory."""
+    with os.scandir(directory) as entries:
+        first = next(entries, None)
+        if expected_name is None:
+            return first is None
+        return first is not None and first.name == expected_name and next(entries, None) is None
+
+
 def prepare_report_handoff(work, revision, operation_identity, result_identity, require_current):
     """Publish nonterminal owner proof before mutating any report names."""
     operation = __import__("rehearsal_operation")
@@ -71,7 +80,7 @@ def prepare_report_handoff(work, revision, operation_identity, result_identity, 
     work_stat, output_stat = work.lstat(), output.lstat()
     if (not stat.S_ISDIR(work_stat.st_mode) or not stat.S_ISDIR(output_stat.st_mode)
             or work_stat.st_dev != output_stat.st_dev or output.is_mount()
-            or {p.name for p in output.iterdir()} != {report.name}):
+            or not _exact_scoped_inventory(output, report.name)):
         raise Refuse("unexpected scoped report output")
     before = report.lstat()
     hashes = operation.checked_report(report, revision)
@@ -150,8 +159,8 @@ def resume_report_handoff(work, revision, *, work_identity, output_identity,
                    (canonical, canonical_info)) if info is not None]
         if not entries or any(pin[0] != root.st_dev for pin in (output_identity, report_identity)):
             raise Refuse("report handoff has no exact report")
-        if directory is not None and {p.name for p in output.iterdir()} != (
-                {staged.name} if staged_info is not None else set()):
+        if directory is not None and not _exact_scoped_inventory(
+                output, staged.name if staged_info is not None else None):
             raise Refuse("unexpected scoped report output")
         for path, info in entries:
             if (not stat.S_ISREG(info.st_mode) or identity(info) != report_identity
@@ -367,7 +376,7 @@ def bounded_failure_provenance(root, data, mount_fd, custody, consumer):
             or data.is_mount() or data_info.st_dev != root_info.st_dev
             or data_info.st_uid != os.geteuid() or data_info.st_mode & 0o077):
         raise Refuse("bounded failure custody differs")
-    if {entry.name for entry in data.iterdir()} != {"firecontroller.sqlite"}:
+    if not _exact_scoped_inventory(data, "firecontroller.sqlite"):
         raise Refuse("unexpected scoped failed database inventory")
     identities = []
     for lease in custody["leases"]:
@@ -409,7 +418,7 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
     if completion is None:
         raise Refuse("unqualified scoped failure disposition")
     if recovery is not None and (recovery.get("version") != 1
-            or (completion == "supervised-failure.json" and require_current is None)):
+            or not callable(require_current)):
         raise Refuse("unqualified bounded failure provenance")
     check = require_current or (lambda: None)
     extension = {} if recovery is None else {"recovery": recovery}
@@ -427,11 +436,14 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
         _require_scoped_failure_record_size(evidence)
         if not pending.exists() and not pending.is_symlink():
             check()
+            scaffold = _failed_scaffold_inventory(work, launcher_sha256)
+            if recovery is not None:
+                check()
             publish(pending, {
                 "state": "scoped_failure_cleanup_pending",
                 "launcher_sha256": launcher_sha256,
                 "evidence": evidence,
-                "scaffold": _failed_scaffold_inventory(work, launcher_sha256),
+                "scaffold": scaffold,
                 **extension,
             })
         _, pending_info, raw = operation.verified_file(

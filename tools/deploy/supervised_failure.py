@@ -320,7 +320,16 @@ def wait_scoped_cgroup_empty(process, groupfd, events, identity, invocation, dea
             pinned = os.fstat(groupfd)
             return invocation, identity, [pinned.st_dev, pinned.st_ino], populated
         if process.poll() is not None:
-            break
+            # Client exit is not proof of emptiness. The original pinned
+            # descriptor may still supply one final sample before the deadline.
+            if time.monotonic() < deadline:
+                try:
+                    if pinned_populated(events) == 0:
+                        pinned = os.fstat(groupfd)
+                        return invocation, identity, [pinned.st_dev, pinned.st_ino], 0
+                except (OSError, RuntimeError, ValueError):
+                    pass
+            return None
         poller.poll(25)
     return None
 
@@ -512,6 +521,10 @@ def qualify_failure(work, lease, consumer, observed, code):
     """Synchronous terminal revalidation under caller-held same consumer lease."""
     work=Path(work)
     if not observed or type(code) is not int or code<=0:raise Refuse('unknown supervised failure')
+    invocation = observed.get('invocation')
+    if (type(invocation) is not str or re.fullmatch(r'[0-9a-f]{32}', invocation) is None
+            or invocation == '0' * 32):
+        raise Refuse('invalid supervisor invocation')
     opened=os.fstat(consumer.fileno())
     if (observed.get('work')!=str(work) or observed.get('work_identity')!=ident(work)
             or observed.get('lease')!=str(lease) or observed.get('lease_identity')!=ident(lease)
@@ -527,7 +540,7 @@ def qualify_failure(work, lease, consumer, observed, code):
     unit=unit_for(work)
     if observed.get('unit')!=unit or observed.get('cgroup')!='/system.slice/'+unit:raise Refuse('supervisor namespace changed')
     before=properties(unit)
-    expected={'LoadState':'loaded','ActiveState':'failed','SubState':'failed','InvocationID':observed['invocation'],
+    expected={'LoadState':'loaded','ActiveState':'failed','SubState':'failed','InvocationID':invocation,
         'MainPID':'0','ControlPID':'0','Result':'exit-code','ExecMainStatus':str(code)}
     if any(before.get(k)!=v for k,v in expected.items()):raise Refuse('supervisor outcome unresolved')
     group=Path('/sys/fs/cgroup')/observed['cgroup'].lstrip('/')

@@ -26,6 +26,12 @@ class HostedPreparationTests(unittest.TestCase):
             supply_scoped_policy(package, policy, config['runner_sha256'])
             self.assertIn('from bounded_rehearsal import execute',
                           prepare_rehearsal.render(config, policy, package))
+            with (patch.object(prepare_rehearsal, 'validate_policy') as validate,
+                  self.assertRaisesRegex(Refuse, 'source and runner must use distinct paths')):
+                prepare_rehearsal.render(
+                    dict(config, runner=config['source'], runner_sha256=config['source_sha256']),
+                    policy, package)
+            validate.assert_not_called()
             for change in ({'root': '/srv/with spaces'}, {'lease': '/srv/with:colon'}):
                 with self.subTest(change=change), self.assertRaisesRegex(Refuse, 'literal systemd-safe'):
                     prepare_rehearsal.render(config, dict(policy, **change), package)

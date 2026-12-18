@@ -75,7 +75,13 @@ def copy_verified_input(path, expected, output, limit):
 def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=False):
     """Hash, optionally capture/sync, and rebind one bounded opened file."""
     path = Path(path)
-    if not path.is_absolute() or path.resolve() != path:
+    if not path.is_absolute():
+        raise Refuse("input must be canonical")
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise Refuse("unable to resolve rehearsal file canonically") from exc
+    if resolved != path:
         raise Refuse("input must be canonical")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -273,9 +279,21 @@ def wait_foreground(process, timeout, cancelled=lambda: False):
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            reaped, status = os.waitpid(process.pid, 0)
-            if reaped == process.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
-                process.returncode = os.waitstatus_to_exitcode(status)
+            # An attached nonleader can delay the leader's terminal status.
+            # Do not qualify cleanup until this owner observes a terminal status.
+            reap_deadline = time.monotonic() + 1
+            while True:
+                try:
+                    reaped, status = os.waitpid(process.pid, os.WNOHANG)
+                except ChildProcessError:
+                    raise Refuse("foreground rehearsal owner reap unconfirmed") from error
+                if reaped == process.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
+                    process.returncode = os.waitstatus_to_exitcode(status)
+                    break
+                remaining = reap_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise Refuse("foreground rehearsal owner reap unconfirmed") from error
+                time.sleep(min(remaining, .01))
         if not isinstance(error, subprocess.TimeoutExpired):
             raise
         raise Refuse("rehearsal deadline exceeded") from None
@@ -304,9 +322,10 @@ def notify_failed_foreground_reap(process, notify):
         return
 
 
-def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery):
+def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery, *, require_current=None):
     try:
-        storage.publish_scoped_launch_failure(work, launcher_sha, evidence, recovery=recovery)
+        storage.publish_scoped_launch_failure(
+            work, launcher_sha, evidence, recovery=recovery, require_current=require_current)
     except Refuse as exc:
         # Preserve refusal as the outcome (especially nonempty output), while
         # retaining independently established, invocation-local reaping facts.
@@ -540,11 +559,20 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     output_sha256=output_sha)
                 if scope:
                     recovery = None
+                    check = None
                     if _bounded_report_custody is not None:
                         recovery = scoped_storage.bounded_failure_provenance(
                             root, data, storage[0], _bounded_report_custody, lock)
+
+                        def check():
+                            require_current_lease(lease, lock_stat, "foreground")
+                            if scoped_storage.bounded_failure_provenance(
+                                    root, data, storage[0], _bounded_report_custody, lock) != recovery:
+                                raise Refuse("foreground failure custody changed")
+
                     publish_reaped_scoped_failure(
-                        scoped_storage, work, storage_policy["launcher_sha256"], evidence, recovery)
+                        scoped_storage, work, storage_policy["launcher_sha256"], evidence,
+                        recovery, require_current=check)
                 else:
                     new_json(work / "failure.json", evidence)
                 raise KnownForegroundFailure(evidence)

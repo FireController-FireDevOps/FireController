@@ -5,6 +5,88 @@ interface ProtectedCode {
   block: boolean;
 }
 
+type MarkdownContainer = { kind: 'quote' } | { kind: 'list'; width: number };
+
+const quoteMarker = /^ {0,3}>/u;
+const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+)(?=\S)/u;
+const codeIndent = /^(?: {4}| {0,3}\t)/u;
+
+function stripIndent(line: string, wanted: number, column: number) {
+  let width = 0,
+    offset = 0;
+  while (width < wanted && (line[offset] === ' ' || line[offset] === '\t')) {
+    width += line[offset++] === '\t' ? 4 - ((column + width) % 4) : 1;
+  }
+  return width >= wanted ? ' '.repeat(width - wanted) + line.slice(offset) : undefined;
+}
+
+function stripQuote(line: string, column: number) {
+  const marker = line.match(quoteMarker);
+  if (!marker) return;
+  column += marker[0].length;
+  line = line.slice(marker[0].length);
+  if (line[0] === ' ' || line[0] === '\t') {
+    // A quote consumes one optional column, not an entire tab.
+    const remaining = line[0] === '\t' ? 3 - (column % 4) : 0;
+    line = ' '.repeat(remaining) + line.slice(1);
+    column++;
+  }
+  return { body: line, column };
+}
+
+function continueMarkdownLine(body: string, containers: MarkdownContainer[]) {
+  let matched = 0,
+    column = 0;
+  for (const item of containers) {
+    if (item.kind === 'quote') {
+      const quoted = stripQuote(body, column);
+      if (!quoted) break;
+      ({ body, column } = quoted);
+    } else {
+      const indented = stripIndent(body, item.width, column);
+      if (indented === undefined && body.trim()) break;
+      body = indented ?? '';
+      column += item.width;
+    }
+    matched++;
+  }
+  return { body, matched, column };
+}
+
+function scanMarkdownLine(line: string, previous: MarkdownContainer[]) {
+  const continuation = continueMarkdownLine(line, previous);
+  let { body, column } = continuation;
+  const { matched } = continuation;
+  const containers = previous.slice(0, matched);
+  let firstLineListCode = false;
+  for (;;) {
+    const quoted = stripQuote(body, column);
+    if (quoted) {
+      containers.push({ kind: 'quote' });
+      ({ body, column } = quoted);
+      continue;
+    }
+    const item = body.match(listMarker);
+    if (!item) break;
+    let padding = 0;
+    for (const char of item[2]) {
+      padding += char === '\t' ? 4 - ((column + item[1].length + padding) % 4) : 1;
+    }
+    // More than four columns after a marker use one continuation column
+    // and leave at least four columns for the literal indented block.
+    const width = item[1].length + (padding > 4 ? 1 : padding);
+    containers.push({ kind: 'list', width });
+    column += width;
+    body = body.slice(item[0].length);
+    if (padding > 4) {
+      body = ' '.repeat(padding - 1) + body;
+      firstLineListCode = true;
+      break;
+    }
+  }
+  return { body, containers, matched, firstLineListCode };
+}
+
 function protectCode(source: string) {
   const tokenBase = '\uE000review-code-';
   // Pick a namespace absent from the bounded input. Its numeric identifier
@@ -22,94 +104,37 @@ function protectCode(source: string) {
   };
   const lines = source.replace(/\r\n?/gu, '\n').split('\n');
   const blocks: string[] = [];
-  const quoteMarker = /^ {0,3}>/u;
-  const quoteLine = (line: string, limit = Infinity) => {
-    let depth = 0, column = 0;
-    while (depth < limit) {
-      const marker = line.match(quoteMarker);
-      if (!marker) break;
-      column += marker[0].length;
-      line = line.slice(marker[0].length);
-      if (line[0] === ' ' || line[0] === '\t') {
-        // A quote consumes one optional column. If it ends part-way
-        // through a tab, carry the remaining columns into the block.
-        const remaining = line[0] === '\t' ? 3 - (column % 4) : 0;
-        line = ' '.repeat(remaining) + line.slice(1);
-        column++;
-      }
-      depth++;
-    }
-    return { depth, body: line };
-  };
-  const indented = (line: string, columns: number) => {
-    let width = 0, offset = 0;
-    while (width < columns && (line[offset] === ' ' || line[offset] === '\t')) {
-      width += line[offset++] === '\t' ? 4 - (width % 4) : 1;
-    }
-    return width >= columns ? ' '.repeat(width - columns) + line.slice(offset) : undefined;
-  };
-  const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+)(?=\S)/u;
-  const codeIndent = /^(?: {4}| {0,3}\t)/u;
-  const lists: number[] = [];
   const heading = /^ {0,3}#{1,6}(?:[ \t]|$)/u;
   const inlineBoundaries = new Set<number>();
-  let boundary = true, previousDepth = 0;
+  let boundary = true;
+  let containers: MarkdownContainer[] = [];
+  let previous: MarkdownContainer | undefined;
   for (let i = 0; i < lines.length; i++) {
-    const quoted = quoteLine(lines[i], lists.length ? previousDepth : Infinity);
-    let { depth, body } = quoted;
-    if (depth !== previousDepth) lists.length = 0;
-    if (body.trim()) {
-      while (lists.length && indented(body, lists[lists.length - 1]) === undefined) lists.pop();
-    }
-    let listIndent = lists[lists.length - 1] ?? 0;
-    if (listIndent) body = indented(body, listIndent) ?? body;
-    else if (lists.length === 0) {
-      const extra = quoteLine(body);
-      depth += extra.depth;
-      body = extra.body;
-    }
-    let item: RegExpMatchArray | null;
-    let firstLineListCode = false;
-    while ((item = body.match(listMarker))) {
-      let padding = 0;
-      for (const char of item[2]) {
-        padding += char === '\t' ? 4 - ((listIndent + item[1].length + padding) % 4) : 1;
-      }
-      if (padding > 4) {
-        // A list marker followed by more than four columns uses one column
-        // for the list continuation and at least four for indented code.
-        listIndent += item[1].length + 1;
-        lists.push(listIndent);
-        body = ' '.repeat(padding - 1) + body.slice(item[0].length);
-        firstLineListCode = true;
-        break;
-      }
-      listIndent += item[1].length + padding;
-      lists.push(listIndent);
-      body = body.slice(item[0].length);
-    }
+    const scan = scanMarkdownLine(lines[i], containers);
+    containers = scan.containers;
+    const { body, firstLineListCode } = scan;
+    const current = containers.at(-1);
     // Scan block comments in the same quote/list context as fenced code.
     // Once the container ends, the following lines belong to other blocks.
     if (/^ {0,3}<!--/u.test(body)) {
       let end = i;
       let close = lines[i].indexOf('-->', lines[i].indexOf('<!--') + 4);
       while (close < 0 && end + 1 < lines.length) {
-        const next = quoteLine(lines[end + 1], depth);
-        if (next.depth < depth || (listIndent && next.body.trim() &&
-            indented(next.body, listIndent) === undefined)) break;
+        if (continueMarkdownLine(lines[end + 1], containers).matched < containers.length) break;
         end++;
         close = lines[end].indexOf('-->');
       }
       inlineBoundaries.add(blocks.length);
-      if (close < 0 && !depth && !listIndent) {
+      if (close < 0 && !containers.length) {
         blocks.push(protect(lines.slice(i, end + 1).join('\n'), false));
       } else {
         const suffix = close < 0 ? '' : lines[end].slice(close + 3);
-        blocks.push(suffix);
+        const prefix = lines[i].slice(0, lines[i].indexOf('<!--'));
+        blocks.push(suffix.trim() ? prefix + suffix : '');
       }
       i = end;
       boundary = true;
-      previousDepth = depth;
+      previous = current;
       continue;
     }
     const opening = body.match(/^ {0,3}(`{3,}|~{3,})/u);
@@ -117,17 +142,14 @@ function protectCode(source: string) {
     // Leave such a line for inline-code protection instead of consuming
     // the remaining paragraphs as part of an unfinished fence.
     if (!opening || (opening[1][0] === '`' && body.slice(opening[0].length).includes('`'))) {
-      const nestedCode = listIndent && indented(quoted.body, listIndent + 4) !== undefined;
-      const codeAtBoundary =
-        (boundary || depth !== previousDepth) && body.trim() && (listIndent ? nestedCode : codeIndent.test(body));
+      const codeAtBoundary = (boundary || current !== previous) && body.trim() && codeIndent.test(body);
       if (firstLineListCode || codeAtBoundary) {
         // Indented code starts at a block boundary, not in a running paragraph.
         // Keep intervening blanks only when the same block resumes.
         let end = i;
         for (let j = i + 1; j < lines.length; j++) {
-          const next = quoteLine(lines[j], listIndent ? depth : Infinity);
-          const isCode = listIndent ? indented(next.body, listIndent + 4) !== undefined : codeIndent.test(next.body);
-          if (next.depth !== depth || (next.body.trim() && !isCode)) break;
+          const next = continueMarkdownLine(lines[j], containers);
+          if (next.matched < containers.length || (next.body.trim() && !codeIndent.test(next.body))) break;
           if (next.body.trim()) end = j;
         }
         blocks.push(protect(lines.slice(i, end + 1).join('\n'), true));
@@ -138,20 +160,18 @@ function protectCode(source: string) {
         blocks.push(lines[i]);
         boundary = body.trim() === '' || heading.test(body);
       }
-      previousDepth = depth;
+      previous = current;
       continue;
     }
     boundary = true;
-    previousDepth = depth;
+    previous = current;
     const fence = opening[1];
     const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
     let end = i + 1;
     for (; end < lines.length; end++) {
-      const next = quoteLine(lines[end], depth);
-      if (next.depth < depth) break;
-      const continuation = indented(next.body, listIndent);
-      if (continuation === undefined && next.body.trim()) break;
-      if (continuation !== undefined && closing.test(continuation)) {
+      const next = continueMarkdownLine(lines[end], containers);
+      if (next.matched < containers.length) break;
+      if (closing.test(next.body)) {
         end++;
         break;
       }
@@ -226,6 +246,11 @@ function protectCode(source: string) {
   );
   return {
     text: literalText,
+    blockSourceLine(value: string) {
+      const token = tokenPattern().exec(value);
+      const entry = token && token[0] === value ? code[Number(token[1])] : undefined;
+      return entry?.block ? entry.source.split('\n', 1)[0] : value;
+    },
     withoutCodeBlocks(value: string) {
       return value.replace(tokenPattern(), (token, index: string) => (code[Number(index)]?.block ? '\n' : token));
     },
@@ -371,11 +396,22 @@ function rewriteElements(
   return parts.join('');
 }
 
-function omitTechnicalDetails(text: string): string {
+function omitTechnicalDetails(text: string, blockSourceLine: (value: string) => string): string {
+  const lineBounds: { start: number; firstTag: number; container: MarkdownContainer | undefined }[] = [];
+  const containerEnds = new Map<MarkdownContainer, number>();
+  let containers: MarkdownContainer[] = [];
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const scan = scanMarkdownLine(blockSourceLine(line), containers);
+    for (let i = scan.matched; i < containers.length; i++) containerEnds.set(containers[i], offset);
+    containers = scan.containers;
+    lineBounds.push({ start: offset, firstTag: offset + line.indexOf('<'), container: containers.at(-1) });
+    offset += line.length + 1;
+  }
   const tags = providerTags(text);
   const closes = nextClosingTags(tags);
-  const stack: { start: number; technical: boolean }[] = [];
-  const ends = new Map<number, number>();
+  const stack: { tagStart: number; start: number; limit: number; technical: boolean }[] = [];
+  const ends = new Map<number, { start: number; end: number }>();
   const prefix = /^[ \t]*(?:\n[ \t]*(?:>[ \t]*)*)*$/u;
   const nextBoundary: number[] = [];
   let boundary = tags.length;
@@ -383,31 +419,46 @@ function omitTechnicalDetails(text: string): string {
     nextBoundary[i] = boundary;
     if (tags[i].name === 'details' || tags[i].name === 'summary') boundary = i;
   }
+  let line = 0;
+  const finish = (item: (typeof stack)[number] | undefined, end: number) => {
+    if (item?.technical) ends.set(item.tagStart, { start: item.start, end });
+  };
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
     if (tag.name !== 'details') continue;
+    while (stack.length && stack[stack.length - 1].limit <= tag.start) {
+      const expired = stack.pop()!;
+      finish(expired, expired.limit);
+    }
+    while (line + 1 < lineBounds.length && lineBounds[line + 1].start <= tag.start) line++;
+    const context = lineBounds[line];
+    const limit = (context.container && containerEnds.get(context.container)) ?? text.length;
     if (tag.closing) {
-      const item = stack.pop();
-      if (item?.technical) ends.set(item.start, tag.end);
+      finish(stack.pop(), tag.end);
     } else {
       const label = tags[i + 1];
       const close = closes[i + 1] ?? -1;
-      const technical = !!label && label.name === 'summary' && !label.closing && close >= 0 &&
+      const technical = !!label && label.name === 'summary' && !label.closing && close >= 0 && tags[close].end <= limit &&
         prefix.test(text.slice(tag.end, label.start)) &&
         // Inspect only the immediate label, never re-read a nested disclosure.
         nextBoundary[i + 1] === close &&
         technicalHeading(text.slice(label.end, tags[close].start).replace(/\n[ \t]*(?:>[ \t]*)+/gu, '\n'));
-      stack.push({ start: tag.start, technical });
+      // Omitting a whole container's first disclosure also removes its
+      // otherwise empty Markdown marker, but never preceding visible prose.
+      const markerOnly = technical && context.container && context.firstTag === tag.start &&
+        !scanMarkdownLine(text.slice(context.start, tag.start) + '<', []).body.slice(0, -1).trim();
+      const start = markerOnly ? context.start : tag.start;
+      stack.push({ tagStart: tag.start, start, limit, technical });
     }
   }
-  for (const item of stack) if (item.technical) ends.set(item.start, text.length);
+  for (const item of stack) finish(item, item.limit);
   const parts: string[] = [];
   let from = 0;
   for (const tag of tags) {
-    const end = ends.get(tag.start);
-    if (end === undefined || tag.start < from) continue;
-    parts.push(text.slice(from, tag.start), '\n\n');
-    from = end;
+    const range = ends.get(tag.start);
+    if (!range || range.start < from) continue;
+    parts.push(text.slice(from, range.start), '\n\n');
+    from = range.end;
   }
   parts.push(text.slice(from));
   return parts.join('');
@@ -479,16 +530,49 @@ function providerMetadata(line: string): boolean {
   );
 }
 
+function tableFields(line: string): { quoteDepth: number; fields: string[] } {
+  let quoteDepth = 0,
+    column = 0;
+  for (let quoted = stripQuote(line, column); quoted; quoted = stripQuote(line, column)) {
+    ({ body: line, column } = quoted);
+    quoteDepth++;
+  }
+  const source = line.trim();
+  const fields: string[] = [];
+  let start = 0,
+    escapes = 0;
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === '|' && escapes % 2 === 0) {
+      if (i > 0) fields.push(source.slice(start, i).trim());
+      start = i + 1;
+    }
+    escapes = source[i] === '\\' ? escapes + 1 : 0;
+  }
+  if (start < source.length) fields.push(source.slice(start).trim());
+  return { quoteDepth, fields };
+}
+
+function markdownTableHeader(line: string, delimiter: string | undefined): boolean {
+  if (!delimiter || !line.includes('|')) return false;
+  const header = tableFields(line);
+  const rule = tableFields(delimiter);
+  return header.quoteDepth === rule.quoteDepth && header.fields.length >= 2 &&
+    rule.fields.length === header.fields.length && rule.fields.every((cell) => /^:?-+:?$/u.test(cell));
+}
+
 function cleanedLines(text: string, title: string, compact: boolean, restore: (value: string) => string): string {
   let first = true,
     technicalLevel: number | undefined;
   const result: string[] = [];
-  for (const line of unwrapProviderHTML(text).split('\n')) {
-    if (providerMetadata(line)) continue;
+  const lines = unwrapProviderHTML(text).split('\n');
+  for (const [index, line] of lines.entries()) {
+    const metadata = providerMetadata(line);
+    const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
+    if (metadata && !table) continue;
     if (/^\s*(?:>\s*)+$/u.test(line)) continue;
     if (first && line.trim()) {
       first = false;
-      if (headingText(restore(line)) === headingText(title)) continue;
+      if (!table && headingText(restore(line)) === headingText(title)) continue;
     }
     const level = line.match(/^\s*(?:>\s*)*(#{1,6})\s/u)?.[1].length;
     if (technicalLevel !== undefined) {
@@ -533,7 +617,7 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
   return {
     rationale: protectedCode.restore(
       cleanedLines(
-        protectedCode.withoutCodeBlocks(omitTechnicalDetails(visible)),
+        protectedCode.withoutCodeBlocks(omitTechnicalDetails(visible, protectedCode.blockSourceLine)),
         boundedTitle,
         true,
         restoreInline,
