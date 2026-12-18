@@ -284,7 +284,14 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             evidence = dict(started, state="failed_foreground_reaped", exit_code=42,
                 finished_at=time.time(), work_identity=bounded.failed_equivalent.identity(work),
                 output_identity=bounded.failed_equivalent.identity(database), output_sha256=self.hash(database))
-            current = None
+            def current():
+                self.assertEqual(
+                    bounded_failure_provenance(
+                        self.root, data, fd, bounded.report_custody(self.root, held), held[-1][1],
+                    ),
+                    proof,
+                )
+
             if supervised:
                 binding = dict(version=1, unit=unit, work=str(work), work_identity=supervisor.ident(work),
                                lease=str(self.lease), lease_identity=supervisor.ident(self.lease), command_sha256="c"*64)
@@ -306,8 +313,12 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 if target == launcher:
                     raise OSError("fixture interrupted before launcher removal")
                 return unlink(target, *args, **kwargs)
-            with patch.object(Path, "unlink", interrupted), patch.object(supervisor, "properties", return_value=manager), self.assertRaises(Refuse):
+            with (patch.object(Path, "unlink", interrupted),
+                  patch.object(supervisor, "properties", return_value=manager),
+                  self.assertRaisesRegex(Refuse, "scoped failure cleanup remains unresolved")):
                 publish_scoped_launch_failure(work, sha, evidence, recovery=proof, require_current=current)
+        self.assertTrue((work / "scoped-failure-intent.json").is_file())
+        self.assertTrue(launcher.is_file())
         self.assertFalse((work / "output").exists())
         cli = ["bounded_rehearsal.py", "--settle-scoped-failure", "--operation", "first",
                "--root", str(self.root), "--source-lease", str(self.source_lock),
