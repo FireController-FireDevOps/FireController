@@ -170,15 +170,7 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
   );
 }
 
-export function ReviewRoutedFindingDetails({
-  item,
-  refresh,
-  refreshing,
-}: {
-  item: ReviewRoutedFindingItem;
-  refresh?: () => void;
-  refreshing?: boolean;
-}) {
+export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFindingItem }) {
   const { session, key, fail } = useWorkspace();
   const query = useQuery({
     queryKey: [...key, 'reviews', 'current', 'routed-findings', 'detail', item.kind, item.id, item.revision],
@@ -238,21 +230,11 @@ export function ReviewRoutedFindingDetails({
     return (
       <div className="review-routed-error" role="status">
         <p>This summary is out of date. Refresh routed findings to check the current receiver and details.</p>
-        {refresh && (
-          <button type="button" disabled={refreshing} onClick={refresh}>
-            Refresh routed findings
-          </button>
-        )}
       </div>
     );
   return (
     <>
       <p className="item-meta">This assignment reflects the last loaded snapshot.</p>
-      {refresh && (
-        <button type="button" disabled={refreshing} onClick={refresh}>
-          Refresh routed findings
-        </button>
-      )}
       {query.data.kind === 'native' ? (
         <NativeRoutedFindingContent value={query.data.value} />
       ) : (
@@ -265,13 +247,9 @@ export function ReviewRoutedFindingDetails({
 function RoutedFindingRow({
   item,
   number,
-  refresh,
-  refreshing,
 }: {
   item: ReviewRoutedFindingItem;
   number?: number;
-  refresh: () => void;
-  refreshing: boolean;
 }) {
   const { home } = useWorkspace();
   const [open, setOpen] = useState(false);
@@ -347,7 +325,7 @@ function RoutedFindingRow({
       </div>
       {attention && <p id={attentionID} className="review-routed-attention-reason">{attention}</p>}
       <div id={detailsID} hidden={!open} className="review-routed-expanded">
-        {open && <ReviewRoutedFindingDetails item={item} refresh={refresh} refreshing={refreshing} />}
+        {open && <ReviewRoutedFindingDetails item={item} />}
       </div>
     </li>
   );
@@ -424,6 +402,11 @@ function RoutedFindingsList({ number }: { number?: number }) {
             )}
           </div>
         )}
+        {!query.error && page && (
+          <button type="button" disabled={query.isFetching} onClick={refresh}>
+            Refresh routed findings
+          </button>
+        )}
       </div>
       {query.error ? (
         <>
@@ -449,20 +432,13 @@ function RoutedFindingsList({ number }: { number?: number }) {
                   key={`${item.kind}:${item.id}`}
                   item={item}
                   number={number}
-                  refresh={refresh}
-                  refreshing={query.isFetching}
                 />
               ))}
             </ul>
           ) : (
-            <>
-              <p className="review-routed-empty">
-                {paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}
-              </p>
-              <button type="button" disabled={query.isFetching} onClick={refresh}>
-                Refresh routed findings
-              </button>
-            </>
+            <p className="review-routed-empty">
+              {paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}
+            </p>
           )}
           {(paging.number > 1 || page.has_more) && (
             <Pager paging={paging} page={page} label="routed findings" busy={query.isFetching} />

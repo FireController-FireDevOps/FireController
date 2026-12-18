@@ -14,3 +14,9 @@ export function retainedWideOffset(value: string): { local: string; offset: numb
   const zone = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?([+-])24:00$/u.exec(value);
   return zone ? { local: value.slice(0, -6) + 'Z', offset: zone[1] === '+' ? 86400000 : -86400000 } : undefined;
 }
+
+export function retainedTimestampMillis(value: string): number {
+  const parsed = retainedTimestampForParse(value);
+  const wideOffset = retainedWideOffset(parsed);
+  return wideOffset ? Date.parse(wideOffset.local) - wideOffset.offset : Date.parse(parsed);
+}

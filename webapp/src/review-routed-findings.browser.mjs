@@ -54,6 +54,8 @@ const session = {
     },
     reviewRoute: async (id) => {
       reads.detail++;
+      if (scenario === 'detail-error' && id === 'route-12')
+        throw new ApiError('store_unavailable', 'fixture detail unavailable', 503);
       return {
         route: { ...item(), id, project_id: project.id, source_pull_number: 9, routing_reason: 'Fixture reason', disposition: 'accepted', reason: 'Receiving reason' },
         source_finding: { finding: 6, title: 'Original finding', detail: 'Original detail', severity: 'low', path: 'fixture.go', start_line: 4, end_line: 7 },
@@ -140,6 +142,21 @@ test('cached native assignment reads as a snapshot and refresh finds its replace
     await toggle.click();
     await panel.getByRole('heading', { name: 'Original finding' }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 2, detail: 2 });
+  });
+});
+
+test('populated routed list remains refreshable when its only detail read fails', async () => {
+  await withRoutedFixture('detail-error', async (page) => {
+    const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+    const refresh = panel.getByRole('button', { name: 'Refresh routed findings', exact: true });
+    await refresh.waitFor();
+    await panel.getByRole('button', { name: 'Fixture finding' }).click();
+    await panel.getByRole('button', { name: 'Retry routed detail' }).waitFor();
+    await page.evaluate(() => window.rerouteFixture());
+    await refresh.click();
+    await panel.getByRole('link', { name: 'PR #17' }).waitFor();
+    assert.equal(await panel.getByRole('link', { name: 'PR #12' }).count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 2, detail: 1 });
   });
 });
 

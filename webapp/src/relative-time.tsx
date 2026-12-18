@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react';
-import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
+import { retainedTimestampMillis } from './retained-timestamp';
 
 export function relativeAge(value: string, now = Date.now()): string {
-  const parsed = retainedTimestampForParse(value);
-  const wideOffset = retainedWideOffset(parsed);
-  const stamp = wideOffset ? Date.parse(wideOffset.local) - wideOffset.offset : Date.parse(parsed);
+  const stamp = retainedTimestampMillis(value);
   if (!Number.isFinite(stamp)) return 'Date unknown';
   const elapsed = now - stamp;
   if (elapsed <= -60000) return 'Future date';
