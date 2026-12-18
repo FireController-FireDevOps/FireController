@@ -408,10 +408,15 @@ function RoutedFindingsList({ number }: { number?: number }) {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
   const page = query.data;
-  // Refresh marks every cached page of this view stale, so Previous never
-  // shows a page from the old snapshot; the current cursor reloads in place.
+  // Refresh drops every other cached page of this view, so Previous loads a
+  // fresh page instead of showing the old snapshot; the current cursor
+  // reloads in place and keeps its rows until the new read arrives.
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: viewKey });
+    queryClient.removeQueries({
+      queryKey: viewKey,
+      predicate: (cached) => cached.queryKey[viewKey.length] !== paging.cursor,
+    });
+    void query.refetch();
   };
   // The project home hides a checked-empty attention list.
   if (

@@ -11,7 +11,7 @@ const fixture = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => fixture.query,
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({ removeQueries: vi.fn() }),
 }));
 vi.mock('react', async (load) => ({
   ...(await load<typeof import('react')>()),
