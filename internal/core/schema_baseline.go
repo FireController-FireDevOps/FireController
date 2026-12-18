@@ -1016,6 +1016,8 @@ var baselineSchema = []string{
 	`CREATE INDEX workers_project_name ON workers(project_id,name)`,
 	`CREATE INDEX events_project_sequence ON events(project_id,sequence)`,
 	inboxForwardingIndex,
+	namedCIWatchSchema,
+	namedCIWatchPendingIndex,
 	`CREATE INDEX jobs_project_order ON jobs(project_id, id)`,
 	`CREATE INDEX jobs_project_worker_order ON jobs(project_id, worker_id, id)`,
 	`CREATE INDEX jobs_project_status_order ON jobs(project_id, status, id)`,

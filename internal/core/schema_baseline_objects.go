@@ -86,6 +86,23 @@ func MatchesBaselineSchema(ctx context.Context, q interface {
 		want = maps.Clone(want)
 		delete(want, "inbox_forwarded_delivery")
 	}
+	// Only a pre-watch snapshot can omit all three watch schema objects.
+	// An incomplete or modified watch schema is not a canonical snapshot.
+	watchObjects := [...]string{"named_ci_watches", "sqlite_autoindex_named_ci_watches_1", "named_ci_watch_pending"}
+	watchObjectsPresent := 0
+	for _, name := range watchObjects {
+		if _, ok := got[name]; ok {
+			watchObjectsPresent++
+		}
+	}
+	if watchObjectsPresent == 0 {
+		want = maps.Clone(want)
+		for _, name := range watchObjects {
+			delete(want, name)
+		}
+	} else if watchObjectsPresent != len(watchObjects) {
+		return false, nil
+	}
 	return maps.Equal(want, got), nil
 }
 
