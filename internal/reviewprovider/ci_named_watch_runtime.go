@@ -22,8 +22,7 @@ func (r NamedWaitRegistration) ConsumeExact(expected cimodel.NamedWatchIdentity)
 	if r.witness == nil || r.witness.exact != expected {
 		return false
 	}
-	age := time.Since(r.witness.at)
-	return age >= 0 && age < namedWaitHandoffMaxAge && r.witness.used.CompareAndSwap(false, true)
+	return claimFreshNamedWait(&r.witness.used, r.witness.at, time.Since)
 }
 
 func (g *GitHub) matchingNamedWatchSource(ctx context.Context, target CITarget, gate string) (bool, error) {

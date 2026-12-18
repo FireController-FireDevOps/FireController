@@ -36,6 +36,52 @@ describe('health banner', () => {
     expect(text).toContain('3h 0m ago');
   });
 
+  it('announces and labels an open critical review without duplicating its grouped row', () => {
+    const since = '2026-01-01T00:00:00Z';
+    const issue = {
+      id: 'health_issue_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      kind: 'stuck_review_operation',
+      state: 'open' as const,
+      first_seen_at: since,
+      last_seen_at: since,
+      occurrences: 1,
+      detail: 'Primary review issue.',
+      reminders: 0,
+    };
+    const work = {
+      kind: 'stuck_review_operation' as const,
+      channel: 'hosted' as const,
+      operation_id: 'review_operation_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      project_id: 'project_x',
+      project_name: 'FireMUD',
+      pull_number: 3525,
+      issue_id: issue.id,
+      since,
+      reminders: 0,
+      detail: issue.detail,
+    };
+    for (const projected of [false, true]) {
+      for (const severity of ['warning', 'critical'] as const) {
+        const list: HealthIssueList = {
+          visible: true,
+          operations_home_project_id: 'home',
+          operators_configured: true,
+          issues: [{ ...issue, severity }],
+          stuck_work: projected ? [work] : [],
+        };
+        const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="home" />);
+        expect(html).toContain(
+          'role="status"><summary>1 stuck work item' + (severity === 'critical' ? ' (critical)' : '') + '</summary>',
+        );
+        expect(html).toContain(
+          '<strong>' + (severity === 'critical' ? 'Critical: ' : '') + 'Review needs attention.</strong>',
+        );
+        expect(html.match(/Primary review issue[.]/g)).toHaveLength(1);
+        expect(html).not.toContain('instance health issue');
+      }
+    }
+  });
+
   it('keeps a canonical review operation in Stuck Work once, alongside real Health issues', () => {
     const since = new Date(Date.now() - 2 * 3600000).toISOString();
     const review = {

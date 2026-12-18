@@ -151,12 +151,27 @@ export function HealthBannerView({
         : [],
     ),
   ];
+  const criticalReviewIDs = new Set(
+    list.issues
+      .filter(
+        (issue) => issue.kind === 'stuck_review_operation' && issue.state === 'open' && issue.severity === 'critical',
+      )
+      .map((issue) => issue.id),
+  );
   if (open.length === 0 && stuck.length === 0) return null;
   const badge = placement === 'badges';
   const notices = (
     <>
       {open.length > 0 && <HealthIssues list={list} open={open} session={session} badge={badge} />}
-      {stuck.length > 0 && <StuckWorkLine stuck={stuck} faults={faults} session={session} badge={badge} />}
+      {stuck.length > 0 && (
+        <StuckWorkLine
+          stuck={stuck}
+          faults={faults}
+          criticalReviewIDs={criticalReviewIDs}
+          session={session}
+          badge={badge}
+        />
+      )}
     </>
   );
   if (badge)
@@ -201,11 +216,13 @@ function NoticeDetails({ badge, className, children }: { badge: boolean; classNa
 function StuckWorkLine({
   stuck,
   faults,
+  criticalReviewIDs,
   session,
   badge,
 }: {
   stuck: StuckWorkDisplay[];
   faults: Map<string, HealthIssue>;
+  criticalReviewIDs: ReadonlySet<string>;
   session?: Session;
   badge: boolean;
 }) {
@@ -213,6 +230,7 @@ function StuckWorkLine({
     (work) => work.kind === 'legacy_review_attention' || work.kind === 'stuck_review_operation' || work.job_id,
   );
   const count = stuck.length;
+  const critical = stuck.some((work) => work.issue_id !== undefined && criticalReviewIDs.has(work.issue_id));
   const label = hasItems
     ? `${count} stuck work ${count === 1 ? 'item' : 'items'}`
     : count === 1
@@ -220,12 +238,16 @@ function StuckWorkLine({
       : `${count} PRs have stuck work`;
   return (
     <NoticeDetails badge={badge} className="health-banner stuck-work">
-      <summary>{label}</summary>
+      <summary>
+        {label}
+        {critical ? ' (critical)' : ''}
+      </summary>
       <ul>
         {stuck.map((work) =>
           work.kind === 'legacy_review_attention' || work.kind === 'stuck_review_operation' ? (
             <li key={work.issue_id}>
-              <strong>Review needs attention.</strong> {work.detail}{' '}
+              <strong>{criticalReviewIDs.has(work.issue_id ?? '') ? 'Critical: ' : ''}Review needs attention.</strong>{' '}
+              {work.detail}{' '}
               <span className="health-banner-meta">
                 First seen <RelativeTime value={work.since} />.
               </span>

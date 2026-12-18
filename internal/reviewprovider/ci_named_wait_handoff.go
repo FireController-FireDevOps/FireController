@@ -32,12 +32,18 @@ type namedWaitSuccessWitness struct {
 // the write. A failed transaction must independently observe a fresh proof.
 func (proof NamedWaitSuccess) ConsumeExact(expected cimodel.NamedWatchIdentity) (cimodel.NamedWatchIdentity, bool) {
 	w := proof.witness
-	if w == nil || w.exact != expected || w.observedAt.IsZero() {
-		return cimodel.NamedWatchIdentity{}, false
-	}
-	age := time.Since(w.observedAt)
-	if age < 0 || age >= namedWaitHandoffMaxAge || !w.used.CompareAndSwap(false, true) {
+	if w == nil || w.exact != expected || !claimFreshNamedWait(&w.used, w.observedAt, time.Since) {
 		return cimodel.NamedWatchIdentity{}, false
 	}
 	return w.exact, true
+}
+
+// Claim before sampling the age: a delayed consumer must not reuse an age
+// sampled before acquiring the witness. An expired winner must observe again.
+func claimFreshNamedWait(used *atomic.Bool, observedAt time.Time, elapsed func(time.Time) time.Duration) bool {
+	if observedAt.IsZero() || !used.CompareAndSwap(false, true) {
+		return false
+	}
+	age := elapsed(observedAt)
+	return age >= 0 && age < namedWaitHandoffMaxAge
 }

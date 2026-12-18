@@ -88,10 +88,10 @@ func (n *namedCIWatchRuntime) clock() time.Time {
 	}
 	return time.Now()
 }
-func (n *namedCIWatchRuntime) backoff(err error) {
+func (n *namedCIWatchRuntime) backoff(err error) bool {
 	var refusal *reviewprovider.Error
 	if !errors.As(err, &refusal) || refusal.Code != "provider_rate_limited" {
-		return
+		return false
 	}
 	now := n.clock()
 	next := now.Add(time.Minute)
@@ -103,6 +103,7 @@ func (n *namedCIWatchRuntime) backoff(err error) {
 	if next.After(n.cooldown) {
 		n.cooldown = next
 	}
+	return true
 }
 func (e *Engine) registerNamedCIWatchHTTP(mux apiroutes.Registrar) {
 	if e.namedCIWatches != nil {
@@ -210,7 +211,10 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 	identity, proof, err := reader.provider.QualifyNamedWatchRegistration(ctx, reviewprovider.CITarget{Repository: owner.Repository,
 		RepositoryID: owner.RepositoryID, PullNumber: input.PullNumber, HeadSHA: input.HeadSHA, BaseSHA: input.BaseSHA}, selector, reader.account)
 	if err != nil || !identity.Valid() {
-		e.namedCIWatches.backoff(err)
+		if e.namedCIWatches.backoff(err) {
+			core.WriteError(w, core.Fail("provider_rate_limited", "The named CI reader was rate limited; retry the same enrollment later.", http.StatusTooManyRequests))
+			return
+		}
 		core.WriteError(w, core.Fail("named_ci_watch_unproven", "No exact current running named CI attempt was proven.", 409))
 		return
 	}
@@ -289,13 +293,30 @@ func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {
 		return nil
 	}
 	proof, ok, err := reader.provider.QualifyNamedWatchSuccess(ctx, candidate.Identity, reader.account)
-	if !ok || err != nil {
-		n.backoff(err)
+	if err != nil {
+		return n.namedCIWatchObservationError(ctx, err)
+	}
+	if !ok {
 		return nil
 	} // provider does its own budget/backoff; never retry inline
 	_, err = e.store.SettleNamedCIWatchCandidate(ctx, candidate, proof)
 	return namedCIWatchSweepError(err)
 }
+
+// A removed provider object or canceled sweep proves no result. Report other
+// unexpected failures through the daemon diagnostic sink without leaking raw
+// request or transport details, and do not settle or retry inside this sweep.
+func (n *namedCIWatchRuntime) namedCIWatchObservationError(ctx context.Context, err error) error {
+	if n.backoff(err) || ctx.Err() != nil {
+		return nil
+	}
+	var missing *reviewprovider.Error
+	if errors.As(err, &missing) && missing.Code == "provider_not_found" && missing.Status == http.StatusNotFound {
+		return nil
+	}
+	return core.Fail("named_ci_watch_observation_failed", "The named CI reader could not verify the current provider observation.", http.StatusBadGateway)
+}
+
 func namedCIWatchSweepError(err error) error {
 	var denied *core.Error
 	if errors.As(err, &denied) && (denied.Status == 404 || denied.Status == 409 || denied.Status == 403) {

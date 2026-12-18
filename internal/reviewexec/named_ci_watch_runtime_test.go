@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -16,6 +19,7 @@ import (
 type syntheticNamedCIReader struct {
 	registrations, observations int
 	observationErr              error
+	registrationErr             error
 	onRegister                  func()
 	exact                       core.NamedCIWatchIdentity
 	actor                       reviewprovider.Author
@@ -33,7 +37,7 @@ func (r *syntheticNamedCIReader) QualifyNamedWatchRegistration(context.Context, 
 	if r.onRegister != nil {
 		r.onRegister()
 	}
-	return r.exact, reviewprovider.NamedWaitRegistration{}, nil
+	return r.exact, reviewprovider.NamedWaitRegistration{}, r.registrationErr
 }
 func (r *syntheticNamedCIReader) QualifyNamedWatchSuccess(context.Context, core.NamedCIWatchIdentity, int64) (reviewprovider.NamedWaitSuccess, bool, error) {
 	r.observations++
@@ -115,6 +119,18 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatalf("unsealed fixture created a watch: %d %s", r.Code, r.Body.String())
 	}
 
+	fake.registrationErr = fmt.Errorf("qualification: %w", &reviewprovider.Error{
+		Code: "provider_rate_limited", Status: http.StatusForbidden, RetryAfterSeconds: 120,
+	})
+	if r := request(f.writer, true); r.Code != http.StatusTooManyRequests ||
+		!strings.Contains(r.Body.String(), `"code":"provider_rate_limited"`) || fake.registrations != 3 {
+		t.Fatalf("provider throttle did not become typed HTTP 429: %d %s", r.Code, r.Body.String())
+	}
+	if r := request(f.writer, true); r.Code != http.StatusTooManyRequests || fake.registrations != 3 {
+		t.Fatalf("same enrollment retried provider during cooldown: %d %s", r.Code, r.Body.String())
+	}
+	fake.registrationErr = nil
+
 	var revision int64
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT max(revision) FROM review_execution_config WHERE project_id=?`, attemptProject).Scan(&revision); err != nil {
 		t.Fatal(err)
@@ -192,6 +208,35 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	step()
 	if fake.observations != 4 {
 		t.Fatal("project configuration changed; retained watch must not poll")
+	}
+}
+
+func TestNamedCIWatchProviderObservationDiagnostics(t *testing.T) {
+	now := time.Now()
+	watch := &namedCIWatchRuntime{now: func() time.Time { return now }}
+	err := watch.namedCIWatchObservationError(t.Context(), fmt.Errorf("read: %w", &reviewprovider.Error{
+		Code: "provider_not_found", Status: http.StatusNotFound,
+	}))
+	if err != nil {
+		t.Fatalf("stale or removed provider object is not a terminal result: %v", err)
+	}
+	err = watch.namedCIWatchObservationError(t.Context(), fmt.Errorf("read: %w", &reviewprovider.Error{
+		Code: "provider_rate_limited", Status: http.StatusForbidden, RetryAfterSeconds: 120,
+	}))
+	if err != nil || !watch.cooldown.Equal(now.Add(2*time.Minute)) {
+		t.Fatalf("rate limit should retain provider cooldown, err=%v cooldown=%v", err, watch.cooldown)
+	}
+	const private = "fixture private backend detail"
+	err = watch.namedCIWatchObservationError(t.Context(), errors.New(private))
+	var diagnostic *core.Error
+	if !errors.As(err, &diagnostic) || diagnostic.Code != "named_ci_watch_observation_failed" ||
+		strings.Contains(diagnostic.Message, private) {
+		t.Fatalf("unexpected observation did not become a safe diagnostic: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = watch.namedCIWatchObservationError(ctx, context.Canceled); err != nil {
+		t.Fatalf("normal sweep cancellation should not emit diagnostics: %v", err)
 	}
 }
 
