@@ -54,6 +54,67 @@ def github_reader():
     return read
 
 
+CANONICAL_REPOSITORY = "FireController-FireDevOps/FireController"
+CANONICAL_REPOSITORY_ID = 1418705294
+CANONICAL_CI_WORKFLOW_ID = 384212344
+
+
+def exact_develop_push_green(source, read):
+    """Require a stable newest run and attempt across an exact validate job read."""
+    if not sha(source):
+        return False
+    repo = f"repos/{CANONICAL_REPOSITORY}"
+    endpoint = (
+        f"{repo}/actions/workflows/{CANONICAL_CI_WORKFLOW_ID}/runs"
+        f"?event=push&branch=develop&head_sha={source}&per_page=100"
+    )
+
+    def exact(run):
+        return (
+            run["event"] == "push" and run["head_branch"] == "develop"
+            and run["head_sha"] == source and run["workflow_id"] == CANONICAL_CI_WORKFLOW_ID
+            and run["path"].partition("@")[0] == WORKFLOW
+            and all(
+                run[key]["id"] == CANONICAL_REPOSITORY_ID
+                and run[key]["full_name"].lower() == CANONICAL_REPOSITORY.lower()
+                for key in ("repository", "head_repository")
+            )
+            and identifier(run["run_number"]) and identifier(run["run_attempt"])
+        )
+
+    def newest_completed():
+        runs = complete_items(read(endpoint), "workflow_runs")
+        if not runs or not all(map(exact, runs)):
+            return None
+        if len({run["run_number"] for run in runs}) != len(runs):
+            return None
+        run = max(runs, key=lambda item: item["run_number"])
+        if run["status"] != "completed" or run["conclusion"] != "success":
+            return None
+        return run
+
+    run = newest_completed()
+    if run is None:
+        return False
+    run_id, attempt = run["id"], run["run_attempt"]
+    jobs = complete_items(
+        read(f"{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"), "jobs",
+    )
+    verdicts = [job for job in jobs if job["name"] == "validate"]
+    if len(verdicts) != 1 or not all(
+        verdicts[0][key] == expected for key, expected in (
+            ("run_id", run_id), ("run_attempt", attempt), ("head_sha", source),
+            ("status", "completed"), ("conclusion", "success"),
+        )
+    ):
+        return False
+
+    confirmed = newest_completed()
+    return confirmed is not None and all(
+        confirmed[key] == run[key] for key in ("id", "run_number", "run_attempt")
+    )
+
+
 def matches_comparison(run, repository, repository_id, number, base, head, merge):
     if (run["event"] != "pull_request" or run["path"].partition("@")[0] != WORKFLOW
             or run["head_sha"] not in (head["sha"], merge)

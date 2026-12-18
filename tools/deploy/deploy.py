@@ -244,6 +244,20 @@ def develop_after_wait(head):
     return tip
 
 
+def require_develop_ci(source):
+    spec = importlib.util.spec_from_file_location(
+        "fc_exact_ci_proof", REPO / "tools" / "ci" / "exact-ci-proof.py",
+    )
+    proof = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(proof)
+        green = proof.exact_develop_push_green(source, proof.github_reader())
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        green = False
+    if not green:
+        raise SystemExit("refusing: exact canonical develop CI has not passed for " + source)
+
+
 def run_pinned(a, head, args, ensure_queued):
     """Probe with host custody and pin the build once the machine is available."""
     live = None
@@ -266,6 +280,8 @@ def run_pinned(a, head, args, ensure_queued):
                     ensure_queued()
                     print(source, "already live at", live, flush=True)
                     return 0
+                if not a.dry_run:
+                    require_develop_ci(source)
                 run(["git", "-C", str(REPO), "worktree", "add", "--quiet", "--detach", str(tree), source])
                 added = True
                 print("deploying", source, "from a pinned worktree; later changes to this checkout do not affect it", flush=True)
