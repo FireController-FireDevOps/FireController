@@ -429,18 +429,18 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
             if pressure_refusal is not None:
                 raise RuntimeError("packaged pressure witness missing or invalid") from pressure_refusal
             raise
-        assert witness["state"] == "sqlite_full", witness
-        assert witness["mode"] == kind and witness["blocked_parent_write"] is True, witness
-        assert witness["blocked_outside_write"] is True, witness
-        assert 0 < witness["main_bytes"] < args["max_database_bytes"], witness
         if trace_observer is None:
-            assert witness["kernel_errno"] in (errno.ENOSPC, errno.EDQUOT), witness
+            verify_volume_pressure_witness(witness, kind, args["max_database_bytes"])
         else:
+            assert witness["state"] == "sqlite_full", witness
+            assert witness["mode"] == kind and witness["blocked_parent_write"] is True, witness
+            assert witness["blocked_outside_write"] is True, witness
+            assert 0 < witness["main_bytes"] < args["max_database_bytes"], witness
             assert "kernel_errno" not in witness and witness["sqlite_code"] & 255 == 13, witness
             assert len(observations) == 1 and observations[0] in (errno.ENOSPC, errno.EDQUOT)
             witness["kernel_errno"] = observations[0]
-        if kind == "wal":
-            assert witness["wal_peak"] > 0, witness
+            if kind == "wal":
+                assert witness["wal_peak"] > 0, witness
     else:
         terminal = json.loads((work / "terminal.json").read_text())
         report = work / "rehearsal.json"

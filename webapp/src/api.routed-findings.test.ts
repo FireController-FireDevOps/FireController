@@ -113,38 +113,41 @@ function page(): ReviewRoutedFindingsPage {
 }
 
 describe('routed findings API boundary', () => {
-  it('decodes canonical current route detail without rewriting source or receiving proof and makes one scoped GET', async () => {
-    const api = await connected();
-    for (const state of ['unadjudicated', 'accepted', 'rejected', 'fixed'] as const) {
-      const value = detail();
-      if (state !== 'unadjudicated')
-        Object.assign(value.route, {
-          disposition: state === 'fixed' ? 'accepted' : state,
-          revision: 2,
-          reason: 'Explicit receiving decision',
-          actor_id: 'principal_receiver',
-          decided_at: at,
-        });
-      if (state === 'fixed')
-        Object.assign(value.route, {
-          revision: 3,
-          fix_sha: 'f'.repeat(40),
-          proof_note: 'Focused **proof** preserved.',
-          fixed_at: at,
-        });
-      const fetch = vi.fn(async () => json(value));
-      vi.stubGlobal('fetch', fetch);
-      expect(await api.reviewRoute(routeID)).toEqual(value);
-      expect(fetch).toHaveBeenCalledTimes(1);
-      const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
-      expect(new URL(url).pathname).toBe(`/api/v1/projects/project_one/reviews/routes/${routeID}`);
-      expect(new URL(url).search).toBe('');
-      expect(init).toMatchObject({ method: 'GET', cache: 'no-store', redirect: 'error' });
-      expect(new Headers(init.headers).get('x-fc-instance')).toBe('instance_one');
-      expect(new Headers(init.headers).has('idempotency-key')).toBe(false);
-      expect(url).not.toContain('synthetic-private-token');
-    }
-  });
+  it.each([at, '2026-11-01T1:00:00Z', '2026-11-01T01:00:00,1Z'])(
+    'decodes retained current route detail without rewriting source or receiving proof and makes one scoped GET (%s)',
+    async (retainedAt) => {
+      const api = await connected();
+      for (const state of ['unadjudicated', 'accepted', 'rejected', 'fixed'] as const) {
+        const value = detail();
+        if (state !== 'unadjudicated')
+          Object.assign(value.route, {
+            disposition: state === 'fixed' ? 'accepted' : state,
+            revision: 2,
+            reason: 'Explicit receiving decision',
+            actor_id: 'principal_receiver',
+            decided_at: at,
+          });
+        if (state === 'fixed')
+          Object.assign(value.route, {
+            revision: 3,
+            fix_sha: 'f'.repeat(40),
+            proof_note: 'Focused **proof** preserved.',
+            fixed_at: retainedAt,
+          });
+        const fetch = vi.fn(async () => json(value));
+        vi.stubGlobal('fetch', fetch);
+        expect(await api.reviewRoute(routeID)).toEqual(value);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+        expect(new URL(url).pathname).toBe(`/api/v1/projects/project_one/reviews/routes/${routeID}`);
+        expect(new URL(url).search).toBe('');
+        expect(init).toMatchObject({ method: 'GET', cache: 'no-store', redirect: 'error' });
+        expect(new Headers(init.headers).get('x-fc-instance')).toBe('instance_one');
+        expect(new Headers(init.headers).has('idempotency-key')).toBe(false);
+        expect(url).not.toContain('synthetic-private-token');
+      }
+    },
+  );
 
   it('keeps the canonical body guard for escaped native detail and routed lists', async () => {
     const api = await connected();

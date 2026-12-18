@@ -8,7 +8,8 @@ interface ProtectedCode {
 type MarkdownContainer = { kind: 'quote' } | { kind: 'list'; width: number };
 
 const quoteMarker = /^ {0,3}>/u;
-const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+)(?=\S)/u;
+const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+|$)/u;
+const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
 const codeIndent = /^(?: {4}| {0,3}\t)/u;
 
 function stripIndent(line: string, wanted: number, column: number) {
@@ -66,6 +67,7 @@ function scanMarkdownLine(line: string, previous: MarkdownContainer[]) {
       ({ body, column } = quoted);
       continue;
     }
+    if (thematicBreak.test(body)) break;
     const item = body.match(listMarker);
     if (!item) break;
     let padding = 0;
@@ -74,7 +76,7 @@ function scanMarkdownLine(line: string, previous: MarkdownContainer[]) {
     }
     // More than four columns after a marker use one continuation column
     // and leave at least four columns for the literal indented block.
-    const width = item[1].length + (padding > 4 ? 1 : padding);
+    const width = item[1].length + (padding > 4 ? 1 : Math.max(1, padding));
     containers.push({ kind: 'list', width });
     column += width;
     body = body.slice(item[0].length);
@@ -114,6 +116,7 @@ function protectCode(source: string) {
     containers = scan.containers;
     const { body, firstLineListCode } = scan;
     const current = containers.at(-1);
+    if (current !== previous) inlineBoundaries.add(blocks.length);
     // Scan block comments in the same quote/list context as fenced code.
     // Once the container ends, the following lines belong to other blocks.
     if (/^ {0,3}<!--/u.test(body)) {
@@ -130,7 +133,7 @@ function protectCode(source: string) {
       } else {
         const suffix = close < 0 ? '' : lines[end].slice(close + 3);
         const prefix = lines[i].slice(0, lines[i].indexOf('<!--'));
-        blocks.push(suffix.trim() ? prefix + suffix : '');
+        blocks.push(suffix.trim() || current ? prefix + suffix : '');
       }
       i = end;
       boundary = true;
@@ -156,9 +159,13 @@ function protectCode(source: string) {
         i = end;
         boundary = true;
       } else {
-        if (heading.test(body)) inlineBoundaries.add(blocks.length);
+        const blockBoundary = heading.test(body) || thematicBreak.test(body);
+        if (blockBoundary) {
+          inlineBoundaries.add(blocks.length);
+          inlineBoundaries.add(blocks.length + 1);
+        }
         blocks.push(lines[i]);
-        boundary = body.trim() === '' || heading.test(body);
+        boundary = body.trim() === '' || blockBoundary;
       }
       previous = current;
       continue;
@@ -228,14 +235,13 @@ function protectCode(source: string) {
               .join(''),
       )
       .join('');
-  // An ATX heading is its own inline block even without adjacent blank
-  // lines. Use the container-aware scan above, not independent raw lines.
+  // ATX headings and thematic breaks isolate inline spans even without
+  // adjacent blank lines. Use the container-aware scan above.
   const chunks: string[] = [];
   let from = 0;
   for (const i of inlineBoundaries) {
     if (i > from) chunks.push(protectInlineBlocks(blocks.slice(from, i).join('\n')));
-    chunks.push(protectInline(blocks[i]));
-    from = i + 1;
+    from = i;
   }
   if (from < blocks.length) chunks.push(protectInlineBlocks(blocks.slice(from).join('\n')));
   const text = chunks.join('\n');
@@ -295,7 +301,7 @@ function stripTrailingHeadingPunctuation(value: string): string {
   return value.slice(0, end);
 }
 
-function headingText(value: string): string {
+function headingText(value: string, preserveCode = false): string {
   return stripTrailingHeadingPunctuation(
     stripAngleSpans(
       value
@@ -304,7 +310,7 @@ function headingText(value: string): string {
         .replace(/^#{1,6}\s+/u, ''),
     )
       .replace(/[*_`]/gu, '')
-      .replace(/^[^\p{L}\p{N}]+/u, ''),
+      .replace(preserveCode ? /^[^\p{L}\p{N}\uE000]+/u : /^[^\p{L}\p{N}]+/u, ''),
   )
     .replace(/\s+/gu, ' ')
     .toLowerCase();
@@ -523,13 +529,18 @@ function unwrapProviderHTML(text: string): string {
 
 function providerMetadata(line: string): boolean {
   const source = line.trim().replace(/^(?:>[ \t]*)+/u, '');
-  const fields = source.split(/ (?:·|\|) /u);
-  if (
-    fields.length === 3 &&
-    fields.every((field) => /^\*\*.+\*\*$/u.test(field)) &&
-    fields.some((field) => /^(?:critical|major|minor|trivial)$/u.test(headingText(field)))
-  )
-    return true;
+  for (const separator of [' · ', ' | ']) {
+    const fields = source.split(separator);
+    if (fields.length !== 3 || !fields.every((field) => /^\*\*.+\*\*$/u.test(field))) continue;
+    const [first, second, effort] = fields.map((field) => headingText(field));
+    const severity = /^(?:critical|major|minor|trivial)$/u;
+    const category =
+      /^(?:functional correctness|stability & availability|maintainability & code quality|security & privacy|performance(?: & scalability)?|testing(?: & quality assurance)?|documentation|developer experience)$/u;
+    return (
+      /^(?:quick win|moderate effort|heavy lift)$/u.test(effort) &&
+      ((severity.test(first) && category.test(second)) || (category.test(first) && severity.test(second)))
+    );
+  }
   const legacyFields = headingText(line).split(/\s*\|\s*/u);
   return (
     legacyFields.length >= 2 &&
@@ -575,32 +586,78 @@ function markdownTableHeader(line: string, delimiter: string | undefined): boole
   );
 }
 
+function literalHeadingText(value: string): string {
+  const protectedCode = protectCode(value);
+  // Keep the token opener through leading-punctuation trimming so a code-only
+  // heading restores to its literal spelling, rather than a shared token ID.
+  return protectedCode.restore(headingText(protectedCode.text, true), false);
+}
+
+function quoteDepth(line: string): number {
+  let depth = 0;
+  let column = 0;
+  for (let quoted = stripQuote(line, column); quoted; quoted = stripQuote(line, column)) {
+    ({ body: line, column } = quoted);
+    depth++;
+  }
+  return depth;
+}
+
+const emptyQuote = /^[ \t]*(?:>[ \t]*)+$/u;
+
 function cleanedLines(text: string, title: string, compact: boolean, restore: (value: string) => string): string {
-  let first = true,
-    technicalLevel: number | undefined;
+  let first = true;
+  let technical: { level: number; container: MarkdownContainer | undefined } | undefined;
+  let containers: MarkdownContainer[] = [];
   const result: string[] = [];
   const lines = unwrapProviderHTML(text).split('\n');
   for (const [index, line] of lines.entries()) {
+    if (compact) {
+      const scan = scanMarkdownLine(line, containers);
+      containers = scan.containers;
+      const container = containers.at(-1);
+      const level = scan.body.match(/^ {0,3}(#{1,6})(?:[ \t]|$)/u)?.[1].length;
+      if (technical?.container && !containers.includes(technical.container)) technical = undefined;
+      if (technical) {
+        if (container !== technical.container || level === undefined || level > technical.level) continue;
+        technical = undefined;
+      }
+      if (!codeIndent.test(scan.body) && technicalHeading(scan.body)) {
+        technical = { container, level: level ?? 7 };
+        continue;
+      }
+    }
     const metadata = providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
-    if (/^\s*(?:>\s*)+$/u.test(line)) continue;
+    if (/^[ \t]*(?:>[ \t]*)*(?:[-+*]|\d{1,9}[.)])[ \t]*$/u.test(line)) {
+      result.push('');
+      continue;
+    }
+    if (emptyQuote.test(line)) {
+      result.push(line);
+      continue;
+    }
     if (first && line.trim()) {
       first = false;
-      if (!table && headingText(restore(line)) === headingText(title)) continue;
-    }
-    const level = line.match(/^\s*(?:>\s*)*(#{1,6})\s/u)?.[1].length;
-    if (technicalLevel !== undefined) {
-      if (level === undefined || level > technicalLevel) continue;
-      technicalLevel = undefined;
-    }
-    if (compact && technicalHeading(line)) {
-      technicalLevel = level ?? 7;
-      continue;
+      if (!table && literalHeadingText(restore(line)) === literalHeadingText(title)) continue;
     }
     result.push(line);
   }
+  let next = '';
+  const quoteSeparators = new Set<number>();
+  for (let i = result.length - 1; i >= 0; i--) {
+    if (emptyQuote.test(result[i])) {
+      if (quoteDepth(result[i]) === quoteDepth(next)) quoteSeparators.add(i);
+    } else next = result[i];
+  }
+  let previous = '';
   return result
+    .filter((line, index) => {
+      if (emptyQuote.test(line)) return quoteSeparators.has(index) && quoteDepth(line) === quoteDepth(previous);
+      previous = line;
+      return true;
+    })
     .join('\n')
     .replace(/\n[ \t]*\n(?:[ \t]*\n)+/gu, '\n\n')
     .trim();

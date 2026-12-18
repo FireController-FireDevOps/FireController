@@ -496,3 +496,59 @@ describe('provider text respects Markdown containers', () => {
     expect(reviewProviderText(text, 'Title')).toEqual({ full: expected, rationale: expected });
   });
 });
+
+it('compares repeated headings with exact inline literals', () => {
+  const detail = '**Fix `<input>`**\n\nKeep this.';
+  expect(reviewProviderText(detail, 'Fix `<label>`')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText(detail, 'Fix `<input>`')).toEqual({ full: 'Keep this.', rationale: 'Keep this.' });
+});
+
+it('does not match inline delimiters across sibling items', () => {
+  const detail = '- First item with an unmatched `\n- <strong>Second item</strong>` done.';
+  const expected = '- First item with an unmatched `\n- **Second item**` done.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+});
+
+it('bounds a disclosure under a comment-only list opener', () => {
+  const detail = '- <!-- provider -->\n  <details><summary>Diagnostics</summary>\n  Hide this.\n- Keep this item.';
+  expect(reviewProviderText(detail, 'Title').rationale).toBe('- Keep this item.');
+});
+
+it('preserves quoted paragraph separators but not orphan markers', () => {
+  const detail = '> First paragraph.\n>\n> Second paragraph.';
+  expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
+});
+
+it('preserves distinct leading code-only headings and omits literal matches', () => {
+  const detail = '## `decode`\n\nPublic impact.';
+  expect(reviewProviderText(detail, '`encode`')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText(detail, '`decode`')).toEqual({ full: 'Public impact.', rationale: 'Public impact.' });
+});
+
+it('does not pair inline delimiters across thematic breaks', () => {
+  for (const rule of ['***', '* * *', '---', '- - -', '___']) {
+    for (const quote of ['', '> ']) {
+      const detail = quote + 'Unmatched `\n' + quote + rule + '\n' + quote + '<strong>Impact</strong>`';
+      const expected = detail.replace('<strong>Impact</strong>', '**Impact**');
+      expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+    }
+  }
+  const detail = 'Keep the `<strong>\nliteral</strong>` example.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
+});
+
+it('preserves bold pipe prose unless severity, category and effort identify provider metadata', () => {
+  const detail = '**Minor** | **Majority vote** | **Tie breaker**\n\nUseful rationale.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
+  const provider = '**Maintainability & Code Quality** | **Minor** | **Heavy lift**\n\nUseful rationale.';
+  expect(reviewProviderText(provider, 'Title')).toEqual({ full: 'Useful rationale.', rationale: 'Useful rationale.' });
+});
+
+it('ends compact technical sections at their Markdown container boundary', () => {
+  const detail = '> ## Diagnostics\n> Private tool output.\n> ### Measurement\n> Still private.\n\nPublic impact.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: 'Public impact.' });
+  const nested = '> ## Diagnostics\n> > ## Impact\n> > Still private.\n> Private again.\n> ## Impact\n> Public quote.';
+  expect(reviewProviderText(nested, 'Title').rationale).toBe('> ## Impact\n> Public quote.');
+  const list = '- ## Diagnostics\n  Tool output.\n- Public sibling.';
+  expect(reviewProviderText(list, 'Title').rationale).toBe('- Public sibling.');
+});

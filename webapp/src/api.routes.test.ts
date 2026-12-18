@@ -132,46 +132,49 @@ afterEach(() => {
 });
 
 describe('native routed finding browser reads', () => {
-  it('preserves source facts and separate pending, rejected and fixed receiver facts using one bound GET', async () => {
-    const client = await connected();
-    for (const disposition of ['unadjudicated', 'accepted', 'rejected', 'fixed']) {
-      const value = routedDetail();
-      if (disposition !== 'unadjudicated')
-        Object.assign(route(value), {
-          disposition: disposition === 'fixed' ? 'accepted' : disposition,
-          reason: 'Receiving decision <literal>',
-          actor: 'principal_receiver',
-          decided_at: at,
-          revision: 2,
+  it.each([at, '2026-11-01T1:00:00Z', '2026-11-01T01:00:00,1Z'])(
+    'preserves source facts and separate pending, rejected and fixed receiver facts using one bound GET (%s)',
+    async (retainedAt) => {
+      const client = await connected();
+      for (const disposition of ['unadjudicated', 'accepted', 'rejected', 'fixed']) {
+        const value = routedDetail();
+        if (disposition !== 'unadjudicated')
+          Object.assign(route(value), {
+            disposition: disposition === 'fixed' ? 'accepted' : disposition,
+            reason: 'Receiving decision <literal>',
+            actor: 'principal_receiver',
+            decided_at: at,
+            revision: 2,
+          });
+        if (disposition === 'fixed')
+          Object.assign(route(value), {
+            fix_sha: 'f'.repeat(40),
+            proof_note: 'Focused receiving proof <script>literal</script>',
+            fixed_at: at,
+            revision: 3,
+          });
+        const fetchMock = vi.fn().mockResolvedValueOnce(json(value));
+        vi.stubGlobal('fetch', fetchMock);
+        const got = await client.reviewRun(runID, snapshotID);
+        expect(got).toEqual(value);
+        expect(got.run).toMatchObject({ found: 1, accepted: 0, routed: 1, fixed: 0 });
+        expect(got.findings[0]).toMatchObject({
+          actor: 'principal_source',
+          decision_reason: 'Owned by receiving PR',
+          fix_sha: '',
+          proof_note: '',
         });
-      if (disposition === 'fixed')
-        Object.assign(route(value), {
-          fix_sha: 'f'.repeat(40),
-          proof_note: 'Focused receiving proof <script>literal</script>',
-          fixed_at: at,
-          revision: 3,
-        });
-      const fetchMock = vi.fn().mockResolvedValueOnce(json(value));
-      vi.stubGlobal('fetch', fetchMock);
-      const got = await client.reviewRun(runID, snapshotID);
-      expect(got).toEqual(value);
-      expect(got.run).toMatchObject({ found: 1, accepted: 0, routed: 1, fixed: 0 });
-      expect(got.findings[0]).toMatchObject({
-        actor: 'principal_source',
-        decision_reason: 'Owned by receiving PR',
-        fix_sha: '',
-        proof_note: '',
-      });
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-      expect(new URL(url).pathname).toBe(`/api/v1/projects/project_one/reviews/runs/${runID}`);
-      expect(new URL(url).searchParams.get('snapshot')).toBe(snapshotID);
-      expect(init).toMatchObject({ method: 'GET', cache: 'no-store', redirect: 'error' });
-      expect(new Headers(init.headers).get('x-fc-instance')).toBe('instance_one');
-      expect(url).not.toContain('synthetic-private-token');
-    }
-    client.close();
-  });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+        expect(new URL(url).pathname).toBe(`/api/v1/projects/project_one/reviews/runs/${runID}`);
+        expect(new URL(url).searchParams.get('snapshot')).toBe(snapshotID);
+        expect(init).toMatchObject({ method: 'GET', cache: 'no-store', redirect: 'error' });
+        expect(new Headers(init.headers).get('x-fc-instance')).toBe('instance_one');
+        expect(url).not.toContain('synthetic-private-token');
+      }
+      client.close();
+    },
+  );
 
   it('keeps explicit unassigned and assigned routes in the same retained review run', async () => {
     const client = await connected();
