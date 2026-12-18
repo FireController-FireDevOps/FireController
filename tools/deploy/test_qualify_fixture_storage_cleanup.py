@@ -20,7 +20,7 @@ sudo() {
     [[ "$1" == umount ]] || exit 99
     printf '%s\n' 'stub unmount'
     if [[ "$allow_unmount" == yes ]]; then
-        mount_status=32
+        mount_status=$post_unmount_status
         return 0
     fi
     return 1
@@ -32,17 +32,20 @@ cleanup
             volume = Path(root) / 'volume'
             volume.mkdir()
             cases = (
-                ('already unmounted', '32', 'no', 0, ['stub remove']),
-                ('mounted and can unmount', '0', 'yes', 0, ['stub unmount', 'stub remove']),
-                ('mounted and unmount fails', '0', 'no', 1, ['stub unmount']),
-                ('mount state unknown', '1', 'no', 1, []),
+                ('already unmounted', '32', 'no', '32', 0, ['stub remove']),
+                ('mounted and can unmount', '0', 'yes', '32', 0, ['stub unmount', 'stub remove']),
+                ('mounted and unmount fails', '0', 'no', '32', 1, ['stub unmount']),
+                ('mount state unknown', '1', 'no', '32', 1, []),
+                ('successful unmount still mounted', '0', 'yes', '0', 1, ['stub unmount']),
+                ('successful unmount but state unknown', '0', 'yes', '1', 1, ['stub unmount']),
             )
-            for label, status, allowed, code, calls in cases:
+            for label, status, allowed, post_status, code, calls in cases:
                 with self.subTest(label=label):
                     result = subprocess.run(
                         [shutil.which('bash'), '-c', helpers + stubs],
                         env={'LC_ALL': 'C', 'PATH': '', 'parent': root, 'mount_path': str(volume),
-                             'mount_status': status, 'allow_unmount': allowed},
+                             'mount_status': status, 'allow_unmount': allowed,
+                             'post_unmount_status': post_status},
                         text=True, capture_output=True, check=False, timeout=3,
                     )
                     self.assertEqual((result.returncode, result.stdout.splitlines()), (code, calls))

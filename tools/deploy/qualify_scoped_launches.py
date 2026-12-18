@@ -32,7 +32,7 @@ def digest(path):
 
 
 CASE_NAME = re.compile(
-    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|fg-(?:wal|temp)-full-kernel-write|unit-scoped-failure-recovery|unit-scoped-success-witness"
+    r"(?:fg|unit)-(?:wal|temp)-(?:ok|full)(?:-after-reclaim)?|fg-(?:wal|temp)-full-kernel-write|unit-scoped-failure-recovery|unit-scoped-(?:observed-)?success-witness"
 )
 
 
@@ -191,8 +191,8 @@ class SupervisedPressureCustody:
     def verify(self, refusal):
         # Nonempty output is intentional. Any earlier refusal or any other
         # later refusal does not create a qualified disposable pressure case.
-        if (self.launches != 1 or self.proof is None or refusal is None
-                or str(refusal) != "scoped failure output remains unresolved"):
+        if (self.launches != 1 or self.proof is None
+                or not isinstance(refusal, ScopedFailureOutputUnresolved)):
             raise RuntimeError("supervised pressure custody not qualified") from refusal
         operation.require_current_lease(self.lease, self.lease_stat, "fixture pressure")
         fcntl.flock(self.consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -557,27 +557,27 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
 def main():
     if not __debug__:
         raise SystemExit("fixture qualification requires Python assertions enabled")
-    trace_foreground = len(sys.argv) == 6 and sys.argv[5] == "--trace-foreground"
-    recover_supervised = len(sys.argv) == 6 and sys.argv[5] == "--settle-supervised-failure"
-    witness_supervised = len(sys.argv) == 6 and sys.argv[5] == "--witness-supervised-success"
-    root, outside, wrapper, runner = map(Path, sys.argv[1:5])
-    if len(sys.argv) != (6 if trace_foreground or recover_supervised or witness_supervised else 5):
+    if len(sys.argv) not in (5, 6):
         raise SystemExit("unexpected fixture qualification arguments")
+    root, outside, wrapper, runner = map(Path, sys.argv[1:5])
+    mode = sys.argv[5] if len(sys.argv) == 6 else None
     if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
             or os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() == 0):
         raise SystemExit("refusing non-disposable or privileged fixture")
-    if witness_supervised:
+    if mode in ("--witness-supervised-success", "--witness-observed-supervised-success"):
         from qualify_supervised_report_witness import qualify
-        qualify(root, outside, wrapper, runner)
-    elif recover_supervised:
+        qualify(root, outside, wrapper, runner, observed=mode == "--witness-observed-supervised-success")
+    elif mode == "--settle-supervised-failure":
         qualify_supervised_failure_recovery(root, outside, wrapper, runner)
-    elif trace_foreground:
+    elif mode == "--trace-foreground":
         for kind in ("wal", "temp"):
             launch(root, outside, wrapper, runner, supervised=False, kind=kind,
                    pressure=True, trace_observer=True)
-    else:
+    elif mode is None:
         run_matrix(root, outside, wrapper, runner)
+    else:
+        raise SystemExit("unexpected fixture qualification arguments")
 
 
 def run_matrix(root, outside, wrapper, runner):

@@ -46,3 +46,8 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.sha }}
         run: bash tools/deploy/qualify_fixture_storage.sh supervised-success
+      - name: Prove original observed-v2 success and report recovery
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash tools/deploy/qualify_fixture_storage.sh supervised-observed-success

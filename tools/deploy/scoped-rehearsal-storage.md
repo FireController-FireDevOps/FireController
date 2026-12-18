@@ -14,7 +14,9 @@ migration runner digests. The actual runner is supplied by the installation,
 not built by this repository's test fixture. Do not enroll a digest merely
 because the binary exists. Before qualifying a supervised launcher digest,
 the installation owner must demonstrate that the staged launcher starts in the
-same supervised `RootDirectory` and execution environment. A host-side launcher
+same supervised `RootDirectory` and execution environment. Supervised failure
+evidence also requires systemd 255 or newer with exact invocation receipts; a
+successful start does not establish that capability. A host-side launcher
 probe is not this evidence; host-linked interpreters or libraries may be absent
 inside the supervised root. ABI v1 keeps the existing argument names and
 consumer lease inode/flock but requires a locally mounted read-only lease

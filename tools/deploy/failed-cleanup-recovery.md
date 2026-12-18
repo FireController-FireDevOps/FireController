@@ -39,6 +39,12 @@ or prove their authority.
 | Exact terminal receipt with matching intent and proof | Use the owning validator. Foreground repair can resync the exact receipt; supervised continuation refuses an existing receipt. |
 | Mismatched custody, conflicting receipt, or interrupted v1 intent | Leave fenced; never replace evidence or retry the original action. |
 
+Foreground v2 absent-output repair is currently an original Python owner
+operation, not a supported `bounded_rehearsal.py --settle-*` command. The
+original owner must supply the original operation and all three custody leases.
+Do not substitute another settlement mode. The repair never removes output
+that remains present.
+
 Ordinary admission is not explicit settlement. Successful duplicate
 disposition has its own intent and validator, not fallback authority for
 failed or supervised operations.
@@ -65,9 +71,12 @@ To finish only the original, verified duplicate removal, invoke
 `bounded_rehearsal.py --settle-success --operation ORIGINAL` with that operation's
 original `--root`, `--budget-lease`, `--source-lease`, and `--lease` paths (and
 applicable original UID options). Do not pass new runner or source inputs. Recovery
-uses the retained intent and rechecks the lease identities, original source and
-runner, retained proof, and any remaining duplicate identities. It does not run a
-rehearsal, adopt a different workspace, or authorize disposal of unique artifacts.
+uses the retained intent and rechecks the lease identities, original source,
+retained proof, and any remaining duplicate identities. It also rechecks the
+original runner when the intent records a staged runner copy. A foreground
+intent has no staged runner identity, so settlement does not recheck its original
+runner. Recovery does not run a rehearsal, adopt a different workspace, or
+authorize disposal of unique artifacts.
 Bounded admission and explicit recovery both take the workspace directory lock
 before their receipt checks and hold it until they finish; the three separate
 leases still govern their original custody domains.

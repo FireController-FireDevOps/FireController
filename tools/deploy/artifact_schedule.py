@@ -16,7 +16,10 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 from artifact_retention import (Refuse, bounded_json, bounded_regular_file, collect_locked,
-                                open_lease, require_entrypoint_stdio)
+                                open_lease, require_descriptor, require_entrypoint_stdio, require_report_stream)
+
+
+REFUSAL_REPORT = '{"state":"refused","action":"inspect enrollment custody"}'
 
 
 def unique_fields(items):
@@ -105,16 +108,21 @@ def main():
     try:
         require_entrypoint_stdio()
     except Refuse as exc:
-        if sys.stderr is not None:
-            try:
-                print(str(exc), file=sys.stderr)
-            except (OSError, ValueError):
-                pass
+        try:
+            require_descriptor(1, readable=False, purpose="writable stdout required for operation report")
+            require_report_stream()
+            print(REFUSAL_REPORT, flush=True)
+        except (OSError, ValueError):
+            if sys.stderr is not None:
+                try:
+                    print(str(exc), file=sys.stderr)
+                except (OSError, ValueError):
+                    pass
         raise SystemExit(1) from None
     try:
         result = inspect(a.config, a.lock_file)
     except (OSError, ValueError):
-        print('{"state":"refused","action":"inspect enrollment custody"}')
+        print(REFUSAL_REPORT)
         raise SystemExit(1)
     print(json.dumps(result, sort_keys=True))
     if result["headroom_alert"]:

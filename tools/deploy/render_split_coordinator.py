@@ -13,13 +13,25 @@ def render(original, fresh_root, expected_sha256, old_root):
             not re.fullmatch(root_pattern, old_root) or fresh_root == old_root):
         raise ValueError('fresh canonical operation root required')
     text=original.decode()
-    prefix, _, main = text.partition("if __name__=='__main__':")
-    if not main:
-        raise ValueError('coordinator template main entry is missing')
     try:
-        statements = ast.parse(prefix).body
+        statements = ast.parse(text).body
     except SyntaxError as exc:
-        raise ValueError('coordinator template prefix is not Python') from exc
+        raise ValueError('coordinator template is not Python') from exc
+    guards = []
+    for node in statements:
+        if not isinstance(node, ast.If) or not isinstance(node.test, ast.Compare):
+            continue
+        condition = node.test
+        if (isinstance(condition.left, ast.Name) and condition.left.id == '__name__'
+                and len(condition.ops) == 1 and isinstance(condition.ops[0], ast.Eq)
+                and isinstance(condition.comparators[0], ast.Constant)
+                and condition.comparators[0].value == '__main__'):
+            guards.append(node)
+    if len(guards) != 1 or guards[0] is not statements[-1] or guards[0].orelse:
+        raise ValueError('coordinator template must have a single trailing main entry')
+    guard = guards[0]
+    prefix = '\n'.join(text.split('\n', guard.lineno - 1)[:guard.lineno - 1]) + '\n'
+    statements = statements[:-1]
     executable = [
         node for node in statements
         if isinstance(node, ast.Assign)
@@ -30,7 +42,20 @@ def render(original, fresh_root, expected_sha256, old_root):
         r"""^R[ \t]*=[ \t]*Path\([ \t]*(?P<quote>['"])(?P<root>"""
         + root_pattern + r""")(?P=quote)[ \t]*\)[ \t]*$""", re.MULTILINE)
     bindings = list(binding.finditer(prefix))
-    if (len(bindings) != 1 or len(executable) != 1 or
+    root_targets = [
+        node for stmt in statements for node in ast.walk(stmt)
+        if (isinstance(node, ast.Name) and node.id == 'R'
+            and isinstance(node.ctx, (ast.Store, ast.Del)))
+        or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                              ast.ExceptHandler))
+            and node.name == 'R')
+        or (type(node).__name__ in {'MatchAs', 'MatchStar'} and node.name == 'R')
+        or (type(node).__name__ == 'MatchMapping' and node.rest == 'R')
+        or (isinstance(node, ast.alias) and (node.asname or node.name.split('.')[0]) in {'R', '*'})
+        or (isinstance(node, ast.Global) and 'R' in node.names)
+    ]
+    if (len(bindings) != 1 or len(executable) != 1 or len(root_targets) != 1 or
+            root_targets[0] not in executable[0].targets or
             prefix.count('\n', 0, bindings[0].start()) + 1 != executable[0].lineno or
             bindings[0]['root'] != old_root or prefix.count(old_root) != 1):
         raise ValueError('coordinator template must bind the exact original operation root')
