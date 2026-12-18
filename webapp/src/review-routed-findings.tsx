@@ -114,7 +114,7 @@ function ReadFailure({
 export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindingDetail }) {
   const { route, source_finding: source } = value;
   const finding: ReviewFinding = {
-    source_finding_id: route.id,
+    source_finding_id: '',
     title: source.title,
     detail: source.detail,
     severity: source.severity,
@@ -133,7 +133,7 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
         <EditorialMarkdown passiveLinks headingBase={4}>{route.routing_reason}</EditorialMarkdown>
       </section>
       <ul className="review-routed-finding-content">
-        <CompactReviewFinding finding={finding} />
+        <CompactReviewFinding finding={finding} originalSource={source} />
       </ul>
       <details className="review-routed-source">
         <summary>Original comparison</summary>
@@ -374,16 +374,26 @@ function RoutedFindingsList({ number }: { number?: number }) {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
   const page = query.data;
-  if (
-    number === undefined &&
-    !query.error &&
-    (!page ||
-      (paging.number === 1 &&
-        !page.items.length &&
-        !page.has_more &&
-        Object.values(page.counts).every((count) => count === 0)))
-  )
-    return null;
+  const refresh = () => {
+    void query.refetch();
+  };
+  if (number === undefined && !query.error) {
+    if (!page) return null;
+    if (
+      paging.number === 1 &&
+      !page.items.length &&
+      !page.has_more &&
+      Object.values(page.counts).every((count) => count === 0)
+    ) {
+      // Keep the attention list hidden when empty, but don't require a row
+      // before the reader can check for newly routed work.
+      return (
+        <button type="button" disabled={query.isFetching} onClick={refresh}>
+          Refresh routed findings requiring attention
+        </button>
+      );
+    }
+  }
   return (
     <section
       className="panel review-routed-findings"
@@ -419,9 +429,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
         <>
           <ReadFailure
             error={query.error}
-            retry={() => {
-              void query.refetch();
-            }}
+            retry={refresh}
             busy={query.isFetching}
           />
           {paging.number > 1 && !isTerminalReadFailure(query.error) && (
@@ -441,17 +449,20 @@ function RoutedFindingsList({ number }: { number?: number }) {
                   key={`${item.kind}:${item.id}`}
                   item={item}
                   number={number}
-                  refresh={() => {
-                    void query.refetch();
-                  }}
+                  refresh={refresh}
                   refreshing={query.isFetching}
                 />
               ))}
             </ul>
           ) : (
-            <p className="review-routed-empty">
-              {paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}
-            </p>
+            <>
+              <p className="review-routed-empty">
+                {paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}
+              </p>
+              <button type="button" disabled={query.isFetching} onClick={refresh}>
+                Refresh routed findings
+              </button>
+            </>
           )}
           {(paging.number > 1 || page.has_more) && (
             <Pager paging={paging} page={page} label="routed findings" busy={query.isFetching} />

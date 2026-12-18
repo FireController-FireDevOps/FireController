@@ -11,7 +11,14 @@ function label(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export function CompactReviewFinding({ finding }: { finding: ReviewFinding }) {
+export function CompactReviewFinding({
+  finding,
+  originalSource,
+}: {
+  finding: ReviewFinding;
+  originalSource?: object;
+}) {
+  const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session } = useWorkspace();
   const repository = githubRepositoryURL(session.project.repository);
   const text = reviewProviderText(finding.detail, finding.title);
@@ -48,7 +55,7 @@ export function CompactReviewFinding({ finding }: { finding: ReviewFinding }) {
         </EditorialMarkdown>
       )}
       <div className="review-finding-compact-decision">
-        <strong>Decision</strong>
+        <strong>{decisionLabel}</strong>
         <EditorialMarkdown passiveLinks headingBase={4}>
           {decision.text ||
             (finding.decision_reason.trim() ? 'Decision details recorded below.' : 'No decision reason recorded.')}
@@ -64,7 +71,7 @@ export function CompactReviewFinding({ finding }: { finding: ReviewFinding }) {
         </details>
       )}
       <details className="review-finding-disclosure review-finding-technical">
-        <summary>Decision and fix details</summary>
+        <summary>{decisionLabel} and fix details</summary>
         <EditorialMarkdown passiveLinks headingBase={4}>{finding.decision_reason || 'No decision reason recorded.'}</EditorialMarkdown>
         <dl>
           <div>
@@ -163,7 +170,7 @@ export function CompactReviewFinding({ finding }: { finding: ReviewFinding }) {
       </details>
       <details className="review-finding-disclosure review-finding-raw">
         <summary>Original source fields</summary>
-        <pre>{JSON.stringify(finding, null, 2)}</pre>
+        <pre>{JSON.stringify(originalSource ?? finding, null, 2)}</pre>
       </details>
     </li>
   );

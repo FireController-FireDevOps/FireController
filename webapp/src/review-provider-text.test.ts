@@ -480,3 +480,25 @@ describe('provider text respects Markdown containers', () => {
     expect(reviewProviderText(text, 'Title')).toEqual({ full: expected, rationale: expected });
   });
 });
+
+it('compares repeated headings with exact inline literals', () => {
+  const detail = '**Fix `<input>`**\n\nKeep this.';
+  expect(reviewProviderText(detail, 'Fix `<label>`')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText(detail, 'Fix `<input>`')).toEqual({ full: 'Keep this.', rationale: 'Keep this.' });
+});
+
+it('does not match inline delimiters across sibling items', () => {
+  const detail = '- First item with an unmatched `\n- <strong>Second item</strong>` done.';
+  const expected = '- First item with an unmatched `\n- **Second item**` done.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+});
+
+it('bounds a disclosure under a comment-only list opener', () => {
+  const detail = '- <!-- provider -->\n  <details><summary>Diagnostics</summary>\n  Hide this.\n- Keep this item.';
+  expect(reviewProviderText(detail, 'Title').rationale).toBe('- Keep this item.');
+});
+
+it('preserves quoted paragraph separators but not orphan markers', () => {
+  const detail = '> First paragraph.\n>\n> Second paragraph.';
+  expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
+});
