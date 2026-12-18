@@ -87,7 +87,7 @@ operator inspection. Recovery never deletes the database copy, retires a unit
 or enrolls artifacts. This command is separate from equivalent-copy disposal.
 
 For the supported interrupted v2 supervised equivalent-copy disposition, use
-ounded_rehearsal.py --settle-supervised --operation ORIGINAL with the original
+`bounded_rehearsal.py --settle-supervised --operation ORIGINAL` with the original
 root, all three leases, and applicable UID options. Do not pass launch inputs or
 a storage policy. This continuation requires the exact original failure proof,
 the database copy already removed, and the original staged runner still present.

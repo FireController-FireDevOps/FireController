@@ -180,6 +180,7 @@ def verify_disposed(work):
             or (receipt['bytes']==0 and proof['output_sha256']!=hashlib.sha256(b'').hexdigest())
             or type(intent.get('version')) is not int or intent!=dict(receipt,state='failed_equivalent_disposal_prepared')
             or proof.get('operation')!=work.name or proof.get('root')!=str(work.parent)
+            or proof.get('work_identity')!=identity(work)
             or proof.get('state')!='failed_foreground_reaped'
             or proof.get('output_sha256')!=proof.get('source_sha256')):
         raise Refuse('unproven failed disposition')

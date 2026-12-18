@@ -262,9 +262,9 @@ class ReportTests(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(resume_report_handoff(self.root, self.revision, **authority,
                                                   require_current=lambda: None), authority["report_hashes"])
-        self.assertEqual(observed(), (False, False, 1))
-        self.assertEqual(inode(self.target), authority["report_identity"])
-        self.assertEqual(op.checked_report(self.target, self.revision), authority["report_hashes"])
+            self.assertEqual(observed(), (False, False, 1))
+            self.assertEqual(inode(self.target), authority["report_identity"])
+            self.assertEqual(op.checked_report(self.target, self.revision), authority["report_hashes"])
 
     def test_resume_report_after_link_before_work_sync(self):
         self._assert_report_handoff_recovers("linked")
