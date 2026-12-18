@@ -10,6 +10,8 @@ import (
 type ciWatchInvocation struct {
 	targets []client.CIWatchTarget
 	seconds int
+	// A return-on-start wait enrolls a success notice unless opted out.
+	noSuccessNotice bool
 }
 
 func parseCIWatch(args []string) (*ciWatchInvocation, bool) {
@@ -23,6 +25,13 @@ func parseCIWatch(args []string) (*ciWatchInvocation, bool) {
 		args = append([]string{"--pr"}, args...)
 	}
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--no-success-notice" {
+			if call.noSuccessNotice {
+				return nil, false
+			}
+			call.noSuccessNotice = true
+			continue
+		}
 		flag, raw, assigned := strings.Cut(args[i], "=")
 		if flag != "--pr" && flag != "--target" && flag != "--wait-seconds" && flag != "--after-observation" && flag != "--failure-workflow" && flag != "--main-job" && flag != "--return-on-start" {
 			return nil, false

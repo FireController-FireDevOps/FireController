@@ -97,16 +97,25 @@ not that a runner shortage or start time was verified. `running` and
 means the run is known but no exact job status was proven. Missing detail
 does not prove that no run exists.
 
-## Optional durable named-job success notice (native API)
+## Durable named-job success notice
 
-This is separate from the temporary CI wait and is **disabled by default**.
-To make the endpoint available, an operator may set
-`named_ci_watch_reader_account_id` to the independently verified numeric
-GitHub **user** account ID on the project's already-selected capability in
-the existing private review-adapter catalog. Do not grant a new permission
-or supply a replacement credential. An omitted pin, missing configured
-reader, disabled providers, or a mismatched reader will not fall back to
-any other adapter. The project must have active review configuration.
+This is separate from the temporary CI wait and is **on by default**. When a
+CLI `reviews ci-wait --main-job PR:ID:NAME --return-on-start PR` returns because
+that exact job is running, the CLI enrolls a success notice for the calling
+worker: the Controller sends that worker one notice when the job succeeds, so
+the worker can stop waiting. A failed job sends no notice. The target's
+`success_notice` reports `enrolled` with the watch ID and expiry, or
+`unavailable` with a reason; the CI result itself is unchanged. Pass
+`--no-success-notice` to skip it. MCP `wait_for_ci` does not enroll, because
+OAuth connectors cannot.
+
+The reader is the project's selected capability credential. With no operator
+setting, the first enrollment reads that credential's GitHub account and uses
+it only when it is a **user** account; any other credential leaves the notice
+unavailable. An operator may still pin `named_ci_watch_reader_account_id` in
+the private review-adapter catalog; a pinned reader never adopts another
+account. A mismatched reader or disabled provider does not fall back to any
+other adapter. The project must have active review configuration.
 
 Request `POST /api/v1/projects/{project_id}/reviews/ci/named-watch` via the
 native API as the existing selected static connector worker with write
@@ -123,8 +132,8 @@ SHAs in place of the placeholders):
 Choose a TTL from 300 to 86,400 seconds. Enrollment returns a watch ID and
 expiry only after the exact current pull-request test-merge attempt and
 named job are independently proven running. Exact retries keep the same
-receipt and do not extend expiry. CLI `--return-on-start`, MCP `wait_for_ci`
-and the ordinary temporary watch do **not** enroll or change permissions.
+receipt and do not extend expiry. MCP `wait_for_ci` and CLI waits without
+`--return-on-start` do not enroll.
 Admin-only, browser, OAuth, paused or retired worker access is not supported.
 
 The one bounded instance-local supervisor can resume eligible work after

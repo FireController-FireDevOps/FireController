@@ -19,6 +19,7 @@ const namedCIWatchEnrollmentPath = "POST /api/v1/projects/{project_id}/reviews/c
 type namedCIWatchProvider interface {
 	QualifyNamedWatchRegistration(context.Context, reviewprovider.CITarget, reviewprovider.CIMainJobSelector, int64) (core.NamedCIWatchIdentity, reviewprovider.NamedWaitRegistration, error)
 	QualifyNamedWatchSuccess(context.Context, core.NamedCIWatchIdentity, int64) (reviewprovider.NamedWaitSuccess, bool, error)
+	CurrentActor(context.Context) (reviewprovider.Author, error)
 }
 type namedCIWatchReader struct {
 	provider    namedCIWatchProvider
@@ -26,6 +27,7 @@ type namedCIWatchReader struct {
 	account     int64
 }
 type namedCIWatchRuntime struct {
+	mu       sync.Mutex // guards readers: an unpinned reader learns its account on first use
 	readers  map[string]namedCIWatchReader
 	flight   chan struct{}
 	start    sync.Once
@@ -34,10 +36,11 @@ type namedCIWatchRuntime struct {
 	now      func() time.Time        // optional deterministic clock, set before use
 }
 
-// SetNamedCIWatchReader is boot-only. Only the explicitly enabled existing
-// capability may be used, with the exact server-configured reader account.
+// SetNamedCIWatchReader is boot-only and on by default for every GitHub
+// capability. An operator pin fixes the reader account; account 0 adopts the
+// capability credential's own GitHub user on first use (see reader).
 func (e *Engine) SetNamedCIWatchReader(capability string, account int64, provider *reviewprovider.GitHub) {
-	if provider == nil || account < 1 {
+	if provider == nil || account < 0 {
 		return
 	}
 	existing, ok := e.capabilities[capability]
@@ -48,6 +51,25 @@ func (e *Engine) SetNamedCIWatchReader(capability string, account int64, provide
 		e.namedCIWatches = &namedCIWatchRuntime{readers: make(map[string]namedCIWatchReader), flight: make(chan struct{}, 1)}
 	}
 	e.namedCIWatches.readers[capability] = namedCIWatchReader{provider, existing.Fingerprint, account}
+}
+
+// reader returns the capability's reader with a known account. An unpinned
+// reader reads its credential's actor once; only a GitHub user qualifies, and
+// a failed read leaves it unpinned for a later attempt.
+func (n *namedCIWatchRuntime) reader(ctx context.Context, capability string) (namedCIWatchReader, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	r, ok := n.readers[capability]
+	if !ok || r.account > 0 {
+		return r, ok
+	}
+	actor, err := r.provider.CurrentActor(ctx)
+	if err != nil || actor.Kind != "User" || actor.ID < 1 {
+		return namedCIWatchReader{}, false
+	}
+	r.account = actor.ID
+	n.readers[capability] = r
+	return r, true
 }
 func unavailableNamedCIWatch() error {
 	return core.Fail("named_ci_watch_unavailable", "Durable named CI watches are not enabled for this reader.", 409)
@@ -138,19 +160,24 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
-		capability, ok := e.capabilities[config.CapabilityID]
-		reader, exists := e.namedCIWatches.readers[config.CapabilityID]
-		if config.Paused || !ok || !exists || reader.fingerprint != capability.Fingerprint {
+		if config.Paused {
 			return unavailableNamedCIWatch()
 		}
-		pin = core.NamedCIWatchReaderPin{Capability: config.CapabilityID, Fingerprint: reader.fingerprint, Revision: revision, Account: reader.account}
+		pin = core.NamedCIWatchReaderPin{Capability: config.CapabilityID, Revision: revision}
 		return nil
 	})
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	reader := e.namedCIWatches.readers[pin.Capability]
+	// Outside the read transaction: an unpinned reader may read its actor.
+	capability, known := e.capabilities[pin.Capability]
+	reader, exists := e.namedCIWatches.reader(ctx, pin.Capability)
+	if !known || !exists || reader.fingerprint != capability.Fingerprint {
+		core.WriteError(w, unavailableNamedCIWatch())
+		return
+	}
+	pin.Fingerprint, pin.Account = reader.fingerprint, reader.account
 	owner, err := e.store.PreflightNamedCIWatchEnrollment(ctx, scope, pin)
 	if err != nil {
 		core.WriteError(w, err)
@@ -257,7 +284,7 @@ func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {
 	if err != nil {
 		return namedCIWatchSweepError(err)
 	}
-	reader, ok := n.readers[candidate.ReaderPin.Capability]
+	reader, ok := n.reader(ctx, candidate.ReaderPin.Capability)
 	if !ok || reader.fingerprint != candidate.ReaderPin.Fingerprint || reader.account != candidate.ReaderPin.Account {
 		return nil
 	}

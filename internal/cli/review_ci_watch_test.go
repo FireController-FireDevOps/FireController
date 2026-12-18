@@ -88,3 +88,16 @@ func TestCIWatchExactMainJobFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCIWatchSuccessNoticeOptOut(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	if got, ok := parseCIWatch([]string{"--target", "2:" + head}); !ok || got.noSuccessNotice {
+		t.Fatal("success notice must be on by default")
+	}
+	if got, ok := parseCIWatch([]string{"--no-success-notice", "--target", "2:" + head}); !ok || !got.noSuccessNotice {
+		t.Fatal("--no-success-notice not honored")
+	}
+	if _, ok := parseCIWatch([]string{"--no-success-notice", "--no-success-notice", "--target", "2:" + head}); ok {
+		t.Fatal("a repeated opt-out must be refused")
+	}
+}

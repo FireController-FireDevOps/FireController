@@ -18,6 +18,14 @@ type syntheticNamedCIReader struct {
 	observationErr              error
 	onRegister                  func()
 	exact                       core.NamedCIWatchIdentity
+	actor                       reviewprovider.Author
+	actorErr                    error
+	actorReads                  int
+}
+
+func (r *syntheticNamedCIReader) CurrentActor(context.Context) (reviewprovider.Author, error) {
+	r.actorReads++
+	return r.actor, r.actorErr
 }
 
 func (r *syntheticNamedCIReader) QualifyNamedWatchRegistration(context.Context, reviewprovider.CITarget, reviewprovider.CIMainJobSelector, int64) (core.NamedCIWatchIdentity, reviewprovider.NamedWaitRegistration, error) {
@@ -184,5 +192,34 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	step()
 	if fake.observations != 4 {
 		t.Fatal("project configuration changed; retained watch must not poll")
+	}
+}
+
+func TestNamedCIWatchUnpinnedReaderAdoptsCredentialUserOnce(t *testing.T) {
+	fake := &syntheticNamedCIReader{actorErr: context.DeadlineExceeded}
+	n := &namedCIWatchRuntime{readers: map[string]namedCIWatchReader{"cap": {fake, "fp", 0}}, flight: make(chan struct{}, 1)}
+	if _, ok := n.reader(t.Context(), "cap"); ok {
+		t.Fatal("failed actor read enabled the reader")
+	}
+	fake.actorErr, fake.actor = nil, reviewprovider.Author{ID: 77, Login: "bot", Kind: "Bot"}
+	if _, ok := n.reader(t.Context(), "cap"); ok {
+		t.Fatal("a non-user credential became a reader")
+	}
+	fake.actor = reviewprovider.Author{ID: 88, Login: "person", Kind: "User"}
+	for range 2 {
+		if r, ok := n.reader(t.Context(), "cap"); !ok || r.account != 88 {
+			t.Fatalf("user credential not adopted: %+v %v", r, ok)
+		}
+	}
+	if fake.actorReads != 3 {
+		t.Fatalf("adopted account should be read once after success; reads=%d", fake.actorReads)
+	}
+	pinned := &syntheticNamedCIReader{}
+	n.readers["pinned"] = namedCIWatchReader{pinned, "fp", 5}
+	if r, ok := n.reader(t.Context(), "pinned"); !ok || r.account != 5 || pinned.actorReads != 0 {
+		t.Fatal("an operator pin must not be replaced or reread")
+	}
+	if _, ok := n.reader(t.Context(), "missing"); ok {
+		t.Fatal("unknown capability became a reader")
 	}
 }

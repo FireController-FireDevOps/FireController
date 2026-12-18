@@ -14,6 +14,8 @@ type CIWatchTargetOutput struct {
 	OwnPendingFixesAction string `json:"own_pending_fixes_action,omitempty"`
 	// The PR's own undecided findings, independent of the CI verdict.
 	OwnUndecidedFindingsAction string `json:"own_undecided_findings_action,omitempty"`
+	// Set only when a return-on-start wait enrolled (or tried to) a success notice.
+	SuccessNotice *CISuccessNotice `json:"success_notice,omitempty"`
 }
 
 type CIWatchOutput struct {
@@ -49,7 +51,7 @@ func AgentCIWatch(value CIWatchResult) CIWatchOutput {
 				diagnostic = &copy
 			}
 		}
-		out.Targets = append(out.Targets, CIWatchTargetOutput{item, phase, diagnostic, IncomingRoutesAction(item.PullNumber, item.IncomingRoutesPending), OwnPendingFixesAction(item.PullNumber, item.OwnPendingFixes, item.OwnPendingFixItems), OwnUndecidedFindingsAction(item.PullNumber, item.OwnUndecidedFindings, item.OwnUndecidedItems)})
+		out.Targets = append(out.Targets, CIWatchTargetOutput{item, phase, diagnostic, IncomingRoutesAction(item.PullNumber, item.IncomingRoutesPending), OwnPendingFixesAction(item.PullNumber, item.OwnPendingFixes, item.OwnPendingFixItems), OwnUndecidedFindingsAction(item.PullNumber, item.OwnUndecidedFindings, item.OwnUndecidedItems), nil})
 	}
 	return out
 }
