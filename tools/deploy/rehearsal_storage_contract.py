@@ -242,6 +242,10 @@ def read_installer_policy(path):
 SCOPED_FAILURE_RECORD_MAX_BYTES = 64 * 1024
 
 
+class ScopedFailureOutputUnresolved(Refuse):
+    """Qualified output directory held nonempty; no cleanup authorized."""
+
+
 def _require_scoped_failure_record_size(record):
     # Match publish_new_json's canonical settings; it writes no newline.
     if len(json.dumps(record, sort_keys=True).encode("utf-8")) > SCOPED_FAILURE_RECORD_MAX_BYTES:
@@ -252,8 +256,12 @@ def _failed_scaffold_identity(path, *, directory):
     operation = __import__("rehearsal_operation")
     info = path.lstat()
     if directory:
-        if (not stat.S_ISDIR(info.st_mode) or path.is_mount() or any(path.iterdir())
+        if (not stat.S_ISDIR(info.st_mode) or path.is_mount()
                 or info.st_uid != os.geteuid() or info.st_mode & 0o022):
+            raise Refuse("scoped failure output remains unresolved")
+        if any(path.iterdir()):
+            if path.name == "output":
+                raise ScopedFailureOutputUnresolved("scoped failure output remains unresolved")
             raise Refuse("scoped failure output remains unresolved")
     elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise Refuse("scoped failure launcher has another link or is unavailable")
@@ -429,13 +437,13 @@ def publish_scoped_launch_failure(work, launcher_sha256, evidence, *, recovery=N
             _resume_failed_scaffold(work, intent["scaffold"], launcher_sha256)
         else:
             _resume_failed_scaffold(work, intent["scaffold"], launcher_sha256, require_current=check)
+        if not completed:
+            check()
+            publish(completion_path, evidence)
     except Refuse:
         raise
     except (OSError, ValueError) as exc:
         raise Refuse("scoped failure cleanup remains unresolved") from exc
-    if not completed:
-        check()
-        publish(completion_path, evidence)
     try:
         if operation.file_identity(pending.lstat()) != operation.file_identity(pending_info):
             raise Refuse("scoped failure intent changed")

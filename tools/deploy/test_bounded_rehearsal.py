@@ -438,6 +438,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             (self.root/'first/data/firecontroller.sqlite').write_bytes(b'x'*(limit+1))
             return result
         fdopen = bounded.operation.os.fdopen
+        os_read = bounded.operation.os.read
         output = self.root / 'first/data/firecontroller.sqlite'
         opened = []
 
@@ -451,12 +452,21 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     opened.append(source.read)
             return source
 
+        def watched_read(fd, *args, **kwargs):
+            if output.exists():
+                info = output.stat()
+                observed = bounded.operation.os.fstat(fd)
+                if (info.st_dev, info.st_ino, info.st_size) == (observed.st_dev, observed.st_ino, limit + 1):
+                    raise AssertionError('oversized output reached a raw read')
+            return os_read(fd, *args, **kwargs)
+
         with (patch.object(bounded.operation,'execute',side_effect=completed),
-              patch.object(bounded.operation.os,'fdopen',side_effect=watched_fdopen)):
+              patch.object(bounded.operation.os,'fdopen',side_effect=watched_fdopen),
+              patch.object(bounded.operation.os,'read',side_effect=watched_read)):
             with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
                 self.bounded(max_database_bytes=limit)
-        self.assertEqual(len(opened), 1)
-        opened[0].assert_not_called()
+        for read in opened:
+            read.assert_not_called()
         self.assertFalse((self.root/'first/equivalent-output-disposal.json').exists())
 
     def test_same_workspace_serializes_distinct_lease_sets_through_disposition(self):

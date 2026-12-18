@@ -13,7 +13,7 @@ class ContentTest(unittest.TestCase):
         self.binary_hash = hashlib.sha256(self.binary).hexdigest()
         self.prepare(self.binary)
 
-    def prepare(self, binary, *, diff_id=None, prior_diff=None, command=None, replace=False, qualified=True):
+    def prepare(self, binary, *, diff_id=None, prior_diff=None, command=None, replace=False, qualified=True, terminal_blocks=None):
         self.blobs = {}
         def add(raw):
             digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
@@ -25,6 +25,8 @@ class ContentTest(unittest.TestCase):
             member.size, member.mode = len(binary), 0o555
             archive.addfile(member, io.BytesIO(binary))
         plain = out.getvalue()
+        if terminal_blocks is not None:
+            plain = plain[:terminal_blocks * tarfile.BLOCKSIZE]
         self.layer = {'mediaType': GZIP_LAYER, **add(gzip.compress(plain, mtime=0))}
         base = {'mediaType': 'application/vnd.oci.image.layer.v1.tar', **add(b'trusted prior base bytes')}
         base_diff = base['digest']
@@ -79,6 +81,12 @@ class ContentTest(unittest.TestCase):
                 validate_tar_end(aligned + tail, end)
         with self.assertRaisesRegex(ValueError, 'tar termination'):
             validate_tar_end(data + bytes(block - 8) + b'x' + bytes(2 * block), end)
+
+    def test_public_verifier_rejects_overlay_with_one_tar_end_block(self):
+        self.assertEqual(self.verify(), self.report['image'])
+        self.prepare(self.binary, terminal_blocks=3)
+        with self.assertRaisesRegex(ValueError, 'tar termination'):
+            self.verify()
 
     def test_expected_build_does_not_match_a_different_build_fixture(self):
         self.prepare(b'different ordinary build fixture')

@@ -65,11 +65,27 @@ def require_topology(mounts, root, mount_id, device, protected_device):
     return m
 
 
+def opened_mount_id(fd):
+    """Identify a pinned Linux descriptor's mount, not merely its device."""
+    try:
+        with open(f'/proc/self/fdinfo/{fd}', encoding='ascii') as info:
+            ids = [int(line.split()[1]) for line in info if line.startswith('mnt_id:')]
+    except (OSError, ValueError, IndexError) as exc:
+        raise StorageRefusal('unable to pin rehearsal mount ID') from exc
+    if len(ids) != 1 or ids[0] <= 0:
+        raise StorageRefusal('unable to pin rehearsal mount ID')
+    return ids[0]
+
+
 @contextmanager
 def inspect_candidate(root, *, protected_root, max_bytes):
     """Pin the inspected mount with a read-only descriptor; no launch."""
     root, protected = Path(root), Path(protected_root)
-    if any(not p.is_absolute() or p.resolve() != p for p in (root, protected)):
+    try:
+        canonical = all(p.is_absolute() and p.resolve() == p for p in (root, protected))
+    except (OSError, RuntimeError) as exc:
+        raise StorageRefusal('cannot resolve rehearsal and protected paths') from exc
+    if not canonical:
         raise StorageRefusal('canonical rehearsal and protected paths required')
     if root == protected or root in protected.parents:
         raise StorageRefusal('protected area is inside rehearsal storage')
@@ -80,15 +96,12 @@ def inspect_candidate(root, *, protected_root, max_bytes):
         opened = os.fstat(fd)
         if opened.st_uid != os.geteuid() or stat.S_IMODE(opened.st_mode) != 0o700:
             raise StorageRefusal('private operator-owned mount root required')
-        with open(f'/proc/self/fdinfo/{fd}', encoding='ascii') as info:
-            ids = [int(line.split()[1]) for line in info if line.startswith('mnt_id:')]
-        if len(ids) != 1:
-            raise StorageRefusal('unable to pin rehearsal mount ID')
+        mount_id = opened_mount_id(fd)
         with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as info:
             mounts = parse_mounts(info)
         protected_dev = protected.stat().st_dev
         device = (os.major(opened.st_dev), os.minor(opened.st_dev))
-        require_topology(mounts, root, ids[0], device,
+        require_topology(mounts, root, mount_id, device,
                          (os.major(protected_dev), os.minor(protected_dev)))
         fs = os.fstatvfs(fd)
         if not 0 < fs.f_blocks * fs.f_frsize <= max_bytes:

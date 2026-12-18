@@ -19,6 +19,7 @@ import bounded_rehearsal
 import supervised_failure
 import rehearsal_operation as operation
 from rehearsal_storage import parse_mounts
+from rehearsal_storage_contract import ScopedFailureOutputUnresolved
 from scoped_sqlite_foreground import foreground_trace_hook, trace_owned_foreground
 
 
@@ -147,7 +148,9 @@ def reclaim_case(root, work, *, supervised):
 
 
 def known_foreground_pressure(refusal):
-    owner = refusal if isinstance(refusal, operation.KnownForegroundFailure) else refusal.__cause__
+    if not isinstance(refusal, ScopedFailureOutputUnresolved):
+        return False
+    owner = refusal.__cause__
     return (isinstance(owner, operation.KnownForegroundFailure)
             and owner.evidence.get("state") == "failed_foreground_reaped"
             and owner.evidence.get("exit_code") == 45)

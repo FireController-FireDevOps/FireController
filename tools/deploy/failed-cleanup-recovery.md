@@ -20,6 +20,40 @@ synchronized without replacement; a conflicting receipt is refused. Interrupted 
 intents do not bind the original budget and source leases and remain fenced. Already completed,
 valid version-1 receipts remain readable during ordinary admission.
 
+## Durable intent and receipt checkpoints
+
+These are the current owner outcomes, not permission to widen recovery.
+A durable start or intent must precede side effects. File sync preserves
+record contents, but a published or removed directory entry is not durable
+until its parent is synced. Link, rename, and pathname visibility do not
+replace that sync. Absence after interruption does not identify the remover
+or prove their authority.
+
+| Last reliable checkpoint | Authorized outcome after interruption |
+| --- | --- |
+| Before durable disposition intent | No disposition replay or inference. Preserve the original evidence; admission refuses unresolved work. |
+| Foreground v2 intent synced, exact output already absent | Explicit original-owner repair rechecks all three leases, proof, source, and empty data. It can sync the data directory and publish or resync the receipt without removing anything. |
+| Supervised v2 intent synced, both copies still present | Leave fenced; the supported continuation does not retry database removal. |
+| Supervised v2 intent synced, database absent and exact staged runner retained | Explicit original-owner settlement rechecks custody, syncs the data directory, removes the exact retained runner, and syncs its parent before publishing a receipt. |
+| Supervised v2 intent synced, both copies absent, no valid receipt | Leave fenced. The v2 intent does not record independent durable authorization for the final removal, and absence cannot establish it. |
+| Exact terminal receipt with matching intent and proof | Use the owning validator. Foreground repair can resync the exact receipt; supervised continuation refuses an existing receipt. |
+| Mismatched custody, conflicting receipt, or interrupted v1 intent | Leave fenced; never replace evidence or retry the original action. |
+
+Ordinary admission is not explicit settlement. Successful duplicate
+disposition has its own intent and validator, not fallback authority for
+failed or supervised operations.
+
+Prepared-image admission likewise has a separate no-replay fence and
+publishes its completion witness only after syncing the prepared receipt.
+If completion publication and its rollback both fail, presence alone
+cannot establish completion. Preserve the original preparation custody and
+do not apply the rehearsal recovery paths to that case.
+
+Interrupted-operation descriptor custody and verified executable retention
+remain with the disposition owner. The independent preparation sync
+boundary and durable final runner-removal authority remain separate
+follow-ups.
+
 ## Interrupted successful duplicate disposition
 
 A new bounded rehearsal never finishes a previous operation's interrupted cleanup.

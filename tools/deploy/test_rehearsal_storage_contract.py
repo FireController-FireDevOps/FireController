@@ -141,6 +141,26 @@ class ReportTests(unittest.TestCase):
                 else:
                     self.assertTrue((self.root / "scoped-failure-intent.json").exists())
 
+    def test_final_supervised_custody_error_preserves_pending_without_completion(self):
+        (self.root / "tmp").mkdir()
+        self.staged.unlink()
+        launcher = self.root / "write-scope"
+        launcher.write_bytes(b"inert fixture launcher")
+        digest = hashlib.sha256(launcher.read_bytes()).hexdigest()
+        failure = OSError(errno.EIO, "fixture custody check failed")
+        evidence = {"state": "qualified_supervised_failure_evidence_only", "exit_code": 45}
+
+        def require_current():
+            if not launcher.exists():
+                raise failure
+
+        with self.assertRaisesRegex(Refuse, "cleanup remains unresolved") as caught:
+            publish_scoped_launch_failure(self.root, digest, evidence, require_current=require_current)
+        self.assertIs(caught.exception.__cause__, failure)
+        intent = self.root / "scoped-failure-intent.json"
+        self.assertEqual(json.loads(intent.read_bytes())["evidence"], evidence)
+        self.assertFalse((self.root / "supervised-failure.json").exists())
+
     def test_scoped_failure_records_evidence_before_cleanup_failure(self):
         (self.root / "tmp").mkdir()
         self.staged.unlink()

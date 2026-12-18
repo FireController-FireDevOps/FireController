@@ -33,6 +33,13 @@ class RenderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact original operation root'):
             render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT.removesuffix('-template'))
 
+    def test_root_binding_must_be_executable_top_level(self):
+        original = f"R=Path('{OLD_ROOT}')".encode()
+        fixture = TEMPLATE.replace(original, b"'''\n" + original + b"\n'''\nR=Path('/unrelated')")
+        with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+            render(fixture, '/root/firecontroller-operations/release-new',
+                   hashlib.sha256(fixture).hexdigest(), OLD_ROOT)
+
     def test_verified_import_and_refusal_before_any_fixture_module_load(self):
         fresh = '/root/firecontroller-operations/release-new'
         rendered = render(TEMPLATE, fresh, hashlib.sha256(TEMPLATE).hexdigest(), OLD_ROOT)

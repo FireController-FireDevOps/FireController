@@ -50,6 +50,8 @@ def workspace_custody(root):
 
 def admit(root, *, reserve_new=False):
     """Small receipts may remain; one unresolved workspace blocks another copy."""
+    # This inspector is pathname-based. It cannot prove descriptor-relative
+    # staging through a root replacement; rechecks are not a substitute.
     root = Path(root)
     root_identity(root)
     with os.scandir(root) as children:
