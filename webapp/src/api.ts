@@ -519,7 +519,8 @@ function validCalendarTimestamp(value: unknown): value is string {
   calendar.setUTCFullYear(date[0], date[1] - 1, date[2]);
   return calendar.getUTCFullYear() === date[0] && calendar.getUTCMonth() === date[1] - 1 && calendar.getUTCDate() === date[2] && Number(value.slice(11, 13)) <= 23 && Number(value.slice(14, 16)) <= 59 && Number(value.slice(17, 19)) <= 59;
 }
-function validRetainedDecisionTimestamp(value: string): boolean {
+function validRetainedDecisionTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
   const parsed = retainedTimestampForParse(value);
   return validCalendarTimestamp(retainedWideOffset(parsed)?.local ?? parsed);
 }
@@ -582,11 +583,11 @@ function validReviewPull(value: unknown, projected = false): value is ReviewPull
   return new Set(value.recent_runs.map(item => item.id)).size === value.recent_runs.length && new Set(value.latest_attempts.map(item => item.channel)).size === value.latest_attempts.length;
 }
 function validFindingRoute(value: unknown): boolean {
-  if (!record(value) || !keys(value, ['id','target_pull_number','revision','state','disposition','reason','actor','decided_at','fix_sha','proof_note','fixed_at']) || typeof value.id !== 'string' || !/^review_route_[a-f0-9]{32}$/u.test(value.id) || (value.target_pull_number !== 0 && !pullNumber(value.target_pull_number)) || !positive(value.revision) || typeof value.state !== 'string' || !['active','superseded'].includes(value.state) || typeof value.disposition !== 'string' || !['unadjudicated','accepted','rejected','deferred'].includes(value.disposition) || !checkpointText(value.reason,2048,false) || !checkpointText(value.actor,128,false) || !maybeTimestamp(value.decided_at) || !sha(value.fix_sha) || !checkpointText(value.proof_note,2048,false) || !maybeTimestamp(value.fixed_at)) return false;
+  if (!record(value) || !keys(value, ['id','target_pull_number','revision','state','disposition','reason','actor','decided_at','fix_sha','proof_note','fixed_at']) || typeof value.id !== 'string' || !/^review_route_[a-f0-9]{32}$/u.test(value.id) || (value.target_pull_number !== 0 && !pullNumber(value.target_pull_number)) || !positive(value.revision) || typeof value.state !== 'string' || !['active','superseded'].includes(value.state) || typeof value.disposition !== 'string' || !['unadjudicated','accepted','rejected','deferred'].includes(value.disposition) || !checkpointText(value.reason,2048,false) || !checkpointText(value.actor,128,false) || !sha(value.fix_sha) || !checkpointText(value.proof_note,2048,false)) return false;
   if (value.disposition === 'unadjudicated') return value.reason === '' && value.actor === '' && value.decided_at === '' && value.fix_sha === '' && value.proof_note === '' && value.fixed_at === '';
-  if (!checkpointText(value.reason,2048,true) || !id(value.actor) || !timestamp(value.decided_at)) return false;
+  if (!checkpointText(value.reason,2048,true) || !id(value.actor) || !validRetainedDecisionTimestamp(value.decided_at)) return false;
   if (value.fix_sha === '') return value.proof_note === '' && value.fixed_at === '';
-  return value.disposition === 'accepted' && checkpointText(value.proof_note,2048,true) && timestamp(value.fixed_at);
+  return value.disposition === 'accepted' && checkpointText(value.proof_note,2048,true) && validRetainedDecisionTimestamp(value.fixed_at);
 }
 function validReviewFinding(value: unknown, channel: ReviewRunSummary['channel']): value is ReviewFinding {
   if (!(record(value) && keys(value, ['source_finding_id', 'title', 'detail', 'severity', 'disposition', 'decision_reason', 'actor', 'decided_at', 'fix_sha', 'proof_note', 'resolved_at'], ['route', 'operational_proof']) && (value.route === undefined || value.disposition === 'routed' && validFindingRoute(value.route)) && checkpointText(value.source_finding_id, 256, true) && checkpointText(value.title, channel === 'cli' ? 4096 : 500, true) && checkpointText(value.detail, 16 << 10, false) && typeof value.severity === 'string' && ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(value.severity) && typeof value.disposition === 'string' && ['unadjudicated', 'accepted', 'routed', 'rejected', 'deferred'].includes(value.disposition) && checkpointText(value.decision_reason, 2048, false) && checkpointText(value.actor, 128, false) && maybeTimestamp(value.decided_at) && sha(value.fix_sha) && checkpointText(value.proof_note, 2048, false) && maybeTimestamp(value.resolved_at) && (value.disposition === 'accepted' || value.fix_sha === '' && value.proof_note === '' && value.resolved_at === '') && (value.resolved_at === '' || value.fix_sha !== ''))) return false;
@@ -1291,7 +1292,7 @@ export class Api {
           pullNumber(item.pull_number) &&
           nonnegative(item.finding) &&
           typeof item.actor === 'string' &&
-          (item.decided_at === '' || (typeof item.decided_at === 'string' && validRetainedDecisionTimestamp(item.decided_at))) &&
+          (item.decided_at === '' || validRetainedDecisionTimestamp(item.decided_at)) &&
           (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
           (options.pullNumber === undefined || item.pull_number === options.pullNumber || item.target_pull_number === options.pullNumber),
       )
@@ -1674,10 +1675,10 @@ function validRoutedFindingDetail(
     checkpointText(route.routing_reason, 2048, true) &&
     checkpointText(route.reason, 2048, false) &&
     (typeof route.actor_id === 'string' && /^[A-Za-z0-9_-]{0,128}$/u.test(route.actor_id)) &&
-    maybeTimestamp(route.decided_at) &&
+    (route.decided_at === '' || validRetainedDecisionTimestamp(route.decided_at)) &&
     sha(route.fix_sha) &&
     checkpointText(route.proof_note, 2048, false) &&
-    maybeTimestamp(route.fixed_at) &&
+    (route.fixed_at === '' || validRetainedDecisionTimestamp(route.fixed_at)) &&
     typeof severity === 'string' &&
     ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(severity) &&
     typeof finding.title === 'string' &&

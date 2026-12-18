@@ -13,11 +13,18 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { ReviewRoutedFindings } from '/src/review-routed-findings.tsx';
 import { WorkspaceContext } from '/src/workspace.tsx';
+import { ApiError } from '/src/api.ts';
+import { terminalBrowserSession } from '/src/browser-session.ts';
 
 const client = new QueryClient();
 const project = { id: 'project-test', repository: 'fixture/repository' };
 const reads = window.fixtureReads = { list: 0, detail: 0 };
+const scenario = location.hash.slice(1);
 let receiver = 12;
+let visible = !scenario.startsWith('empty-');
+let failedContinuation = false;
+window.showRouteFixture = () => { visible = true; };
+const cursors = window.fixtureCursors = [];
 window.rerouteFixture = () => { receiver = 17; };
 const item = () => ({
   id: 'route-' + receiver, kind: 'native', state: 'open', title: 'Fixture finding',
@@ -27,29 +34,43 @@ const session = {
   project,
   controller: new AbortController(),
   api: {
-    reviewRoutedFindings: async () => {
+    reviewRoutedFindings: async ({ cursor }) => {
       reads.list++;
-      return { items: [item()], counts: { open: 1, fixed: 0, rejected: 0, resolved: 0 }, has_more: false };
+      if (scenario === 'continuation') {
+        cursors.push(cursor ?? null);
+        if (cursor && !failedContinuation) {
+          failedContinuation = true;
+          throw new ApiError('store_unavailable', 'fixture continuation fails once', 503);
+        }
+        return {
+          items: [{ ...item(), id: cursor ? 'route-second' : 'route-first', title: cursor ? 'Second route' : 'First route' }],
+          counts: { open: 2, fixed: 0, rejected: 0, resolved: 0 },
+          cursor: cursor ? undefined : 'second-page',
+          has_more: !cursor,
+        };
+      }
+      return { items: visible ? [item()] : [], counts: { open: visible ? 1 : 0, fixed: 0, rejected: 0, resolved: 0 },
+        has_more: false };
     },
     reviewRoute: async (id) => {
       reads.detail++;
       return {
-        route: { ...item(), id, project_id: project.id, source_pull_number: 9, routing_reason: 'Fixture reason', disposition: 'unadjudicated', reason: '' },
-        source_finding: { title: 'Original finding', detail: 'Original detail', severity: 'low' },
+        route: { ...item(), id, project_id: project.id, source_pull_number: 9, routing_reason: 'Fixture reason', disposition: 'accepted', reason: 'Receiving reason' },
+        source_finding: { finding: 6, title: 'Original finding', detail: 'Original detail', severity: 'low', path: 'fixture.go', start_line: 4, end_line: 7 },
         source_anchor: { repository: 'fixture/repository', candidate_sha: 'old-head', base_sha: 'old-base' },
       };
     },
   },
 };
-const workspace = { key: ['route-test'], home: '/fixture', session, fail: error => { throw error; } };
+const workspace = { key: ['route-test'], home: '/fixture', session, fail: error => { if (terminalBrowserSession(error)) throw error; } };
 createRoot(document.getElementById('fixture')).render(
   h(QueryClientProvider, { client },
     h(MemoryRouter, null,
-      h(WorkspaceContext.Provider, { value: workspace }, h(ReviewRoutedFindings, { number: 9 })))),
+      h(WorkspaceContext.Provider, { value: workspace }, h(ReviewRoutedFindings, { number: scenario === 'empty-attention' ? undefined : 9 })))),
 );
 `;
 
-test('cached native assignment reads as a snapshot and refresh finds its replacement', async () => {
+async function withRoutedFixture(scenario, run) {
   const server = await createServer({
     root,
     configFile: false,
@@ -78,12 +99,32 @@ test('cached native assignment reads as a snapshot and refresh finds its replace
     });
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
-    await page.goto('http://127.0.0.1:' + port + '/routed-findings-test');
+    await page.goto('http://127.0.0.1:' + port + '/routed-findings-test#' + scenario);
+    await run(page);
+  } finally {
+    try { await browser?.close(); } finally { await server.close(); }
+  }
+}
+
+test('cached native assignment reads as a snapshot and refresh finds its replacement', async () => {
+  await withRoutedFixture('', async (page) => {
     const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
     const toggle = panel.getByRole('button', { name: 'Fixture finding' });
     assert.match(await panel.locator('.review-routed-direction').innerText(), /Receiving in this snapshot:\s*PR #12/);
     await toggle.click();
     await panel.getByRole('heading', { name: 'Original finding' }).waitFor();
+    await panel.getByText('Original source fields', { exact: true }).click();
+    assert.deepEqual(JSON.parse(await panel.locator('.review-finding-raw pre').innerText()), {
+      finding: 6,
+      title: 'Original finding',
+      detail: 'Original detail',
+      severity: 'low',
+      path: 'fixture.go',
+      start_line: 4,
+      end_line: 7,
+    });
+    await panel.getByText('Receiving decision', { exact: true }).waitFor();
+    await panel.getByText('Receiving reason', { exact: true }).first().waitFor();
     await toggle.click();
     await page.evaluate(() => window.rerouteFixture());
     await toggle.click();
@@ -99,7 +140,50 @@ test('cached native assignment reads as a snapshot and refresh finds its replace
     await toggle.click();
     await panel.getByRole('heading', { name: 'Original finding' }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 2, detail: 2 });
-  } finally {
-    try { await browser?.close(); } finally { await server.close(); }
-  }
+  });
 });
+
+for (const scenario of ['empty-pull', 'empty-attention']) {
+  test('an initially empty ' + scenario + ' still permits an explicit refresh', async () => {
+    await withRoutedFixture(scenario, async (page) => {
+      const attention = scenario === 'empty-attention';
+      const panel = page.getByRole('region', {
+        name: attention ? 'Routed findings requiring attention' : 'PR #9 routed findings',
+      });
+      const refresh = page.getByRole('button', {
+        name: attention ? 'Refresh routed findings requiring attention' : 'Refresh routed findings',
+        exact: true,
+      });
+      await refresh.waitFor();
+      if (attention) assert.equal(await panel.count(), 0);
+      else await panel.getByText('No routes recorded.').waitFor();
+      await page.evaluate(() => window.showRouteFixture());
+      await refresh.click();
+      await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 2, detail: 0 });
+    });
+  });
+}
+
+for (const recovery of ['retry', 'previous']) {
+  test('a failed continuation recovers through ' + recovery, async () => {
+    await withRoutedFixture('continuation', async (page) => {
+      const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+      await panel.getByRole('button', { name: 'Next routed findings' }).click();
+      await panel.getByRole('alert').getByText(/Routed findings could not be checked/).waitFor();
+      await panel.getByText('Page 2', { exact: true }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.fixtureCursors), [null, 'second-page']);
+      if (recovery === 'retry') {
+        await panel.getByRole('button', { name: 'Retry routed findings' }).click();
+        await panel.getByRole('button', { name: 'Second route' }).waitFor();
+        assert.deepEqual(await page.evaluate(() => window.fixtureCursors), [null, 'second-page', 'second-page']);
+      } else {
+        await panel.getByRole('button', { name: 'Previous routed findings' }).click();
+        await panel.getByRole('button', { name: 'First route' }).waitFor();
+        await panel.getByText(/Page 1/).waitFor();
+        assert.deepEqual(await page.evaluate(() => window.fixtureCursors), [null, 'second-page']);
+      }
+      assert.equal(await panel.getByRole('alert').count(), 0);
+    });
+  });
+}
