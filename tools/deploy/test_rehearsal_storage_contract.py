@@ -118,7 +118,7 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(launcher.is_file())
 
         spare.unlink()
-        with self.assertRaises(ScopedFailureOutputUnresolved):
+        with self.assertRaisesRegex(ScopedFailureOutputUnresolved, "scoped failure output remains unresolved"):
             retire_failed_launch_scaffold(self.root, sha)
 
     def test_scoped_failure_only_retires_empty_exact_scaffold(self):

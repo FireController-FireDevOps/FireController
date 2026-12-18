@@ -9,6 +9,9 @@ import hashlib
 import io
 import tarfile
 import unittest
+from unittest.mock import patch
+
+import image_layers
 
 from image_layers import PREFIX, replacement_base
 from prepared_image_content import verify_binary_layer
@@ -83,6 +86,13 @@ def verifier_accepts(layer, diff, packed):
 
 
 class OverlayRuleParityTests(unittest.TestCase):
+    def test_producer_reports_decoder_failure_as_value_error(self):
+        layer, diff, packed = overlay()
+        for failure in (gzip.BadGzipFile("inert"), EOFError("inert"), OSError("inert")):
+            with self.subTest(error=type(failure).__name__):
+                with patch.object(image_layers.gzip, "GzipFile", side_effect=failure):
+                    self.assertFalse(producer_accepts(layer, diff, packed))
+
     def test_producer_and_verifier_agree_on_every_overlay(self):
         for case, options in CASES.items():
             with self.subTest(case=case):

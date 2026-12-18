@@ -570,3 +570,34 @@ it('stops inline backtick matching at an equals Setext heading', () => {
   const multiline = 'Keep the `<strong>\nliteral</strong>` example.';
   expect(reviewProviderText(multiline, 'Unrelated')).toEqual({ full: multiline, rationale: multiline });
 });
+
+it("compares ordinary heading expressions without deleting them", () => {
+  const value = reviewProviderText("**Check a < b > c**\n\nKeep spacing.", "Check a < d > c");
+  expect(value.rationale).toContain("**Check a < b > c**");
+  expect(value.full).toContain("**Check a < b > c**");
+});
+
+it("keeps a quoted diagnostic active across omitted disclosures", () => {
+  const value = reviewProviderText("> ## Diagnostics\n> <details>\n> <summary>Tools</summary>\n> Tool log.\n> </details>\n> More diagnostic output.\n\nKeep public rationale.", "Different");
+  expect(value.rationale).not.toContain("More diagnostic output.");
+  expect(value.full).toContain("More diagnostic output.");
+  expect(value.rationale).toContain("Keep public rationale.");
+});
+
+it("keeps inline code in a lazy quote continuation", () => {
+  const value = reviewProviderText("> Use `<img src=\"example\">\nand inspect` here.", "Different");
+  expect(value.rationale).toContain("<img src=\"example\">");
+  expect(value.full).toContain("<img src=\"example\">");
+});
+
+it("keeps a list marker with an indented continuation", () => {
+  const value = reviewProviderText("-\n  Keep this item.\n- Next item.", "Different");
+  expect(value.rationale).toContain("-\n  Keep this item.");
+  expect(value.full).toContain("-\n  Keep this item.");
+});
+
+it("keeps the Setext marker following a paragraph", () => {
+  const value = reviewProviderText("Impact\n-\n\nThe decoder drops keys.", "Different");
+  expect(value.rationale).toContain("Impact\n-");
+  expect(value.full).toContain("Impact\n-");
+});

@@ -17,6 +17,7 @@ const listMarker = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+|$)/u;
 const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
 const codeIndent = /^(?: {4}| {0,3}\t)/u;
 const equalsSetextUnderline = /^ {0,3}=+[ \t]*$/u;
+const dashSetextUnderline = /^ {0,3}-+[ \t]*$/u;
 
 function stripIndent(line: string, wanted: number, column: number) {
   let width = 0,
@@ -131,7 +132,24 @@ function protectCode(source: string) {
   let containers = noContainers;
   let previous: MarkdownContainer | undefined;
   for (let i = 0; i < lines.length; i++) {
-    const scan = scanMarkdownLine(lines[i], containers);
+    let scan = scanMarkdownLine(lines[i], containers);
+    if (!boundary && scan.matched === containers.items.length) {
+      const continued = continueMarkdownLine(lines[i], containers);
+      if (dashSetextUnderline.test(continued.body)) {
+        scan = { ...scan, body: continued.body, containers };
+      }
+    }
+    // Only an already-open paragraph can accept a lazy continuation.
+    // Keep explicit sibling markers and block starts as separate chunks.
+    if (!boundary && containers.firstQuote >= 0 && scan.matched < containers.items.length) {
+      const partial = continueMarkdownLine(lines[i], containers);
+      if (scan.containers.items.length === partial.matched && partial.body.trim()
+          && !heading.test(partial.body) && !thematicBreak.test(partial.body)
+          && !equalsSetextUnderline.test(partial.body) && !listMarker.test(partial.body)
+          && !/^ {0,3}(?:`{3,}|~{3,}|<(?:!--|[!/?:]|\/?[a-z]))/iu.test(partial.body)) {
+        scan = { ...scan, containers };
+      }
+    }
     containers = scan.containers;
     const { body, firstLineListCode } = scan;
     const current = containers.items.at(-1);
@@ -179,8 +197,9 @@ function protectCode(source: string) {
         boundary = true;
       } else {
         // Keep a Setext title's own inline lines together, but stop before the following block.
-        const setext: boolean = !boundary && current === previous && equalsSetextUnderline.test(body);
-        const blockBoundary = heading.test(body) || thematicBreak.test(body);
+        const setext: boolean = !boundary && current === previous &&
+          (equalsSetextUnderline.test(body) || dashSetextUnderline.test(body));
+        const blockBoundary: boolean = heading.test(body) || (!setext && thematicBreak.test(body));
         if (blockBoundary) {
           inlineBoundaries.add(blocks.length);
           inlineBoundaries.add(blocks.length + 1);
@@ -288,26 +307,15 @@ function protectCode(source: string) {
   };
 }
 
-// Match the same angle-delimited spans as /<[^>]*>/gu, but do not
-// retry the search for a closing bracket after reaching the end.
-function stripAngleSpans(value: string): string {
+// Strip recognized tag syntax, not ordinary comparisons or autolinks.
+function stripHeadingTags(value: string): string {
   const parts: string[] = [];
-  let start = 0, scan = 0;
-  while (scan < value.length) {
-    const open = value.indexOf('<', scan);
-    if (open < 0) break;
-    let slash = open;
-    while (slash > 0 && value[slash - 1] === '\\') slash--;
-    if ((open - slash) % 2) {
-      scan = open + 1;
-      continue;
-    }
-    const close = value.indexOf('>', open + 1);
-    if (close < 0) break;
-    parts.push(value.slice(start, open));
-    start = scan = close + 1;
+  let from = 0;
+  for (const tag of providerTags(value)) {
+    parts.push(value.slice(from, tag.start));
+    from = tag.end;
   }
-  parts.push(value.slice(start));
+  parts.push(value.slice(from));
   return parts.join('');
 }
 
@@ -320,7 +328,7 @@ function stripTrailingHeadingPunctuation(value: string): string {
 }
 
 function headingText(value: string, preserveCode = false): string {
-  return stripTrailingHeadingPunctuation(stripAngleSpans(value
+  return stripTrailingHeadingPunctuation(stripHeadingTags(value
     .trim()
     .replace(/^(?:>[ \t]*)+/u, '')
     .replace(/^#{1,6}\s+/u, ''))
@@ -489,7 +497,10 @@ function omitTechnicalDetails(text: string, blockSourceLine: (value: string) => 
   for (const tag of tags) {
     const range = ends.get(tag.start);
     if (!range || range.start < from) continue;
-    parts.push(text.slice(from, range.start), '\n\n');
+    const quote = range.start < tag.start ? text.slice(range.start, tag.start) : '';
+    const separator = !emptyQuote.test(quote) ? '\n\n'
+      : quote.trimEnd() + (text[range.end] === '\n' ? '' : '\n');
+    parts.push(text.slice(from, range.start), separator);
     from = range.end;
   }
   parts.push(text.slice(from));
@@ -625,6 +636,12 @@ function cleanedLines(
   let containers = noContainers;
   const result: string[] = [];
   const lines = unwrapProviderHTML(text).split('\n');
+  const nextNonblank: (string | undefined)[] = [];
+  let nextLine: string | undefined;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    nextNonblank[i] = nextLine;
+    if (lines[i].trim()) nextLine = lines[i];
+  }
   for (const [index, line] of lines.entries()) {
     if (compact) {
       const sourceLine = blockSourceLine?.(line) ?? line;
@@ -655,8 +672,20 @@ function cleanedLines(
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
     if (/^[ \t]*(?:>[ \t]*)*(?:[-+*]|\d{1,9}[.)])[ \t]*$/u.test(line)) {
-      result.push('');
-      continue;
+      const parent = scanMarkdownLine(line, noContainers);
+      const marker = parent.containers.items.at(-1);
+      const rawPrevious = result.at(-1) ?? '';
+      const before = scanMarkdownLine(rawPrevious, noContainers);
+      const isSetext = line.trimEnd().endsWith('-') && quoteDepth(rawPrevious) === quoteDepth(line)
+        && before.body.trim() && before.containers.items.every((item) => item.kind === 'quote')
+        && !/^ {0,3}#{1,6}(?:[ \t]|$)/u.test(before.body) && !codeIndent.test(before.body)
+        && !thematicBreak.test(before.body);
+      const next = nextNonblank[index];
+      const continuation = next === undefined ? undefined : continueMarkdownLine(next, parent.containers);
+      if (!isSetext && !(marker?.kind === 'list' && continuation?.matched === parent.containers.items.length)) {
+        result.push('');
+        continue;
+      }
     }
     if (emptyQuote.test(line)) {
       result.push(line);

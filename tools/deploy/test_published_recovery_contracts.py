@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 import stat
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, mock_open, patch
 
 import bounded_rehearsal as bounded
 import rehearsal_storage_contract as storage
@@ -108,6 +108,10 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     if outcome == "unverified-disposition":
                         raise bounded.Refuse("inert disposition mismatch")
                 prepare = Mock(side_effect=verify_existing)
+                stack.enter_context(patch.object(
+                    bounded.failed_equivalent, "open",
+                    mock_open(read_data="1 0 0:1 / / rw - tmpfs tmpfs rw\n"), create=True,
+                ))
                 for module, replacements in (
                     (bounded, dict(Path=self.path, operation=io,
                                    os=NS(geteuid=lambda: 7, fstat=lambda _: inode(1),
@@ -223,6 +227,10 @@ class PublishedRecoveryContracts(unittest.TestCase):
                         checked_digest=Mock(return_value=(digest, inode(9))), checked_report=Mock(return_value=report_hashes),
                         sync_directory=Mock(), execute=Mock(), new_json=Mock(side_effect=publish_receipt))
                 link = Mock(side_effect=link_report)
+                stack.enter_context(patch.object(
+                    bounded.failed_equivalent, "open",
+                    mock_open(read_data="1 0 0:1 / / rw - tmpfs tmpfs rw\n"), create=True,
+                ))
                 for module, replacements in (
                     (bounded, dict(Path=self.path, operation=io,
                                    os=NS(geteuid=lambda: 7, fstat=lambda _: inode(1),
@@ -279,12 +287,16 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     for attr, value in dict(Path=self.path, _resume_failed_scaffold=scaffold).items():
                         stack.enter_context(patch.object(storage, attr, value))
                     stack.enter_context(patch.dict("sys.modules", {"rehearsal_operation": operation}))
+                    ordering = Mock()
+                    ordering.attach_mock(operation.sync_directory, "sync_directory")
+                    ordering.attach_mock(self.retire, "unlink")
                     args = dict(recovery=recovery, require_current=current)
                     if outcome == "matching":
                         storage.publish_scoped_launch_failure(self.work, launcher, evidence, **args)
                         self.retire.assert_called_once_with(pending)
-                        self.assertEqual([call.args for call in operation.sync_directory.call_args_list],
-                                         [(self.work,), (self.work,)])
+                        self.assertEqual(ordering.mock_calls, [call.sync_directory(self.work),
+                                                               call.unlink(pending),
+                                                               call.sync_directory(self.work)])
                     else:
                         with self.assertRaisesRegex(storage.Refuse, "conflicting scoped failure completion" if outcome == "different-record"
                                                 else "original fixture owner unavailable"):

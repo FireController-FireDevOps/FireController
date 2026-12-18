@@ -1,18 +1,18 @@
 from contextlib import nullcontext
 import os
 from pathlib import Path
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from artifact_test_fixtures import temporary_directory
 from qualify_scoped_launches import _BALLAST_FLOOR, _ForegroundBallastCustody, _owned_trace_ballast
 
 
 class ScopedTraceBallastTest(unittest.TestCase):
     def test_bounded_allocation_retained_until_owner_reaps(self):
         for disposition in ("reaped_group_empty", "refused_leader_only", "unrelated_proof", "not_terminal"):
-            with self.subTest(disposition=disposition), tempfile.TemporaryDirectory() as path:
+            with self.subTest(disposition=disposition), temporary_directory() as path:
                 custody = _ForegroundBallastCustody()
                 owner = SimpleNamespace(returncode=None)
                 custody.record_owner(owner)
@@ -50,7 +50,7 @@ class ScopedTraceBallastTest(unittest.TestCase):
                     os.close(root_fd)
 
     def test_no_allocation_below_floor_and_preserves_existing_entry(self):
-        with tempfile.TemporaryDirectory() as path:
+        with temporary_directory() as path:
             root = Path(path)
             root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
             try:
