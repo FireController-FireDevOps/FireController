@@ -39,7 +39,12 @@ An intent without the final `supervised-equivalent-disposal.json` receipt remain
 Inspect the two named duplicate paths against the durable intent:
 
 - Both present: no retry of deletion is authorized by this protocol; retain the operation for explicit disposition after fresh equivalence checks.
-- Database absent, runner present: database unlink happened but runner disposition is incomplete. Preserve the runner and original inputs. The next bounded rehearsal remains fenced.
+- Database absent, runner present: database unlink happened but runner disposition is incomplete.
+  For a version-2 prepared intent, use the explicit supervised settlement for the same original
+  operation with its original root and all three original leases. The owner rechecks the recorded
+  terminal invocation, remaining runner and protected inputs before recording completion. Version-1
+  interrupted intents do not bind all original leases and remain fenced; preserve the runner and
+  inputs. Do not supply new source/runner paths or infer disposal authority from absence.
 - Both absent, receipt missing: an unlink or synchronization may have finished, but completion was not recorded. Preserve all evidence; there is no automatic supervised settlement adapter yet. Do not synthesize a receipt from absence alone.
 - Complete, valid receipt: the bounded producer accepts the retained small proof/scaffolding as a resolved slot. This does not authorize removing the canonical source, application rollback image or any other operation.
 
