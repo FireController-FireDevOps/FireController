@@ -182,6 +182,8 @@ def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
         _, original_runner = operation.checked_file(runner, proof['runner_sha256'], 128*1024**2)
         inventory(work, removed=False, database_removed=True)
         runner_copy = work / 'migration-runner'
+        # A v2 intent never proves that the final runner removal was
+        # authorized before an interruption. Keep refusing absent-only proof.
         def require_staged_runner():
             _, staged = operation.checked_file(runner_copy, proof['runner_sha256'], 128*1024**2)
             staged_id = [staged.st_dev, staged.st_ino]

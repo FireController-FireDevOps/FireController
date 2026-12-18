@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from artifact_test_fixtures import captured_report, temporary_root
+
 UNFILTERED_PROC_MOUNT = b"1 0 0:1 / /proc rw - proc proc rw\n"
 
 spec = importlib.util.spec_from_file_location("retention", Path(__file__).with_name("artifact_retention.py"))
@@ -28,9 +30,7 @@ def fixture_attestation(receipt, manifest, lease):
 
 class RetentionTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
+        self.root = temporary_root(self)
         (self.root / "old").write_bytes(b"reproducible")
         (self.root / "safe").write_bytes(b"reproducible")
         self.entry = dict(path="old", recovery_path="safe", revision="3" * 40,
@@ -144,7 +144,6 @@ class RetentionTests(unittest.TestCase):
                     self.assertEqual((self.root / name).read_bytes(), b"reproducible")
 
     def test_apply_reports_partial_removal_and_stops(self):
-        from contextlib import redirect_stdout
         from unittest.mock import patch
 
         rows = [self.entry]
@@ -177,9 +176,8 @@ class RetentionTests(unittest.TestCase):
         args = ["retention", "--root", str(self.root), "--manifest", str(self.root / "manifest"),
                 "--lock-file", str(lease), "--current-revision", "1" * 40,
                 "--verified-rollback-revision", "2" * 40, "--apply"]
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, \
-                patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=result), \
-                redirect_stdout(output):
+        with captured_report() as output, \
+                patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=result):
             with self.assertRaises(SystemExit) as stopped:
                 r.main()
             output.seek(0)
@@ -187,7 +185,6 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 1)
 
     def test_apply_cli_reports_dispositions_when_headroom_unavailable(self):
-        from contextlib import redirect_stdout
         from unittest.mock import patch
 
         rows = [self.entry]
@@ -222,11 +219,10 @@ class RetentionTests(unittest.TestCase):
                 raise PermissionError("fixture unlink refused")
             return unlink(path)
 
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, \
+        with captured_report() as output, \
                 patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]), \
                 patch.object(Path, "unlink", unlink_selected), \
-                patch.object(r.os, "statvfs", side_effect=OSError("fixture measurement unavailable")), \
-                redirect_stdout(output):
+                patch.object(r.os, "statvfs", side_effect=OSError("fixture measurement unavailable")):
             with self.assertRaises(SystemExit) as stopped:
                 r.main()
             output.seek(0)
@@ -247,7 +243,6 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual((self.root / name).read_bytes(), b"reproducible")
 
     def test_headroom_error_alone_exits_nonzero(self):
-        from contextlib import redirect_stdout
         from unittest.mock import patch
 
         lease = self.root / "lease"
@@ -262,9 +257,8 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(actual["files"], [{"path": "old", "state": "removed"}])
         self.assertTrue(actual["headroom_unavailable"])
         self.assertNotIn("removal_failed", actual)
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, \
-                patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=actual), \
-                redirect_stdout(output):
+        with captured_report() as output, \
+                patch.object(sys, "argv", args), patch.object(r, "collect_locked", return_value=actual):
             with self.assertRaises(SystemExit) as stopped:
                 r.main()
             output.seek(0)
@@ -509,7 +503,6 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual((self.root / source).read_bytes(), b"reproducible")
 
     def test_held_operator_lock_refuses_apply(self):
-        from contextlib import redirect_stdout
         from unittest.mock import patch
 
         manifest = self.root / "manifest.json"
@@ -534,7 +527,7 @@ class RetentionTests(unittest.TestCase):
                          fixture_attestation(self.root / "receipt.json", manifest, lock_path)])
             # Isolate only ambient process enumeration. The public CLI entry,
             # lock, receipt, manifest and filesystem mutations are real.
-            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, redirect_stdout(output), \
+            with captured_report() as output, \
                     patch.object(sys, "argv", args), patch.object(r, "active_paths", return_value=[]) as inventory:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with self.assertRaises(BlockingIOError) as busy:
@@ -577,9 +570,7 @@ class RetentionTests(unittest.TestCase):
 
 class LeaseSafetyTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root=Path(self.tmp.name).resolve()
+        self.root = temporary_root(self)
         self.lock=self.root/"lease"
         self.lock.touch(mode=0o600)
 

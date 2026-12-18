@@ -9,14 +9,67 @@ import stat
 from unittest.mock import patch
 import subprocess
 import time
-import tempfile
 import unittest
 
+from artifact_test_fixtures import captured_report, temporary_root
+
 import artifact_operation as operation
+import artifact_retention as retention
+import artifact_schedule as schedule
 from artifact_retention import Refuse
 
 
 class OperationTests(unittest.TestCase):
+    def test_cli_standard_descriptor_refusals_precede_side_effects(self):
+        cli = (
+            (operation, ["--root", ".", "--lock-file", "lease", "--producer-only", "--", "synthetic"],
+             "execute"),
+            (retention, ["--root", ".", "--lock-file", "lease", "--manifest", "manifest",
+                         "--current-revision", "current", "--verified-rollback-revision", "rollback",
+                         "--apply"], "open_lease"),
+            (schedule, ["--lock-file", "lease", "--config", "config"], "inspect"),
+        )
+        for module, args, effect in cli:
+            for failed_fd, name, swapped in ((0, "stdin", os.O_WRONLY),
+                                             (1, "stdout", os.O_RDONLY),
+                                             (2, "stderr", os.O_RDONLY)):
+                for invalid in (None, swapped, getattr(os, "O_PATH", swapped)):
+                    with self.subTest(tool=module.__name__, descriptor=name, mode=invalid):
+                        def flags(fd, request):
+                            self.assertEqual(request, fcntl.F_GETFL)
+                            if fd == failed_fd:
+                                if invalid is None:
+                                    raise OSError("fixture standard descriptor is closed")
+                                return invalid
+                            return os.O_RDONLY if fd == 0 else os.O_WRONLY
+
+                        error = SystemExit if module is schedule else Refuse
+                        with (captured_report() as report, patch.object(sys, "argv", [module.__name__, *args]),
+                              patch.object(sys, "stderr", None),
+                              patch.object(fcntl, "fcntl", side_effect=flags),
+                              patch.object(module, effect) as mutation,
+                              patch.object(operation.subprocess, "Popen") as launch,
+                              self.assertRaises(error) as refused):
+                            module.main()
+                        if module is schedule:
+                            self.assertEqual(refused.exception.code, 1)
+                        else:
+                            self.assertIn(name, str(refused.exception))
+                        mutation.assert_not_called()
+                        launch.assert_not_called()
+
+    def test_cli_producer_emits_terminal_report_to_real_descriptor(self):
+        args = ["artifact_operation", "--root", ".", "--lock-file", "fixture.lock",
+                "--manifest", "fixture.json", "--", "synthetic"]
+        result = {"state": "terminal", "publication_attestation": "a" * 64}
+        with (captured_report() as report, patch.object(sys, "argv", args),
+              patch.object(operation, "execute", return_value=result) as execute):
+            operation.main()
+            self.assertGreater(os.fstat(report.fileno()).st_size, 0)
+            report.seek(0)
+            self.assertEqual(json.load(report), result)
+        execute.assert_called_once()
+
     def test_enrollment_refuses_when_handoff_stream_unavailable(self):
         args = ["artifact_operation", "--root", ".", "--lock-file", "fixture.lock",
                 "--manifest", "fixture.json", "--", "synthetic"]
@@ -53,9 +106,7 @@ class OperationTests(unittest.TestCase):
                 operation.enrolled_source_identities(Path("."), entries, info(1), info(2))
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
+        self.root = temporary_root(self)
         self.lock = self.root / "lease"
         self.lock.touch(mode=0o600)
         self.manifest = self.root / "manifest.json"

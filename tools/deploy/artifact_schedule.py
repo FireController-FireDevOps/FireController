@@ -16,7 +16,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 from artifact_retention import (Refuse, bounded_json, bounded_regular_file, collect_locked,
-                                open_lease, require_writable_stdout)
+                                open_lease, require_entrypoint_stdio)
 
 
 def unique_fields(items):
@@ -103,9 +103,13 @@ def main():
     p.add_argument("--lock-file", type=Path, required=True)
     a = p.parse_args()
     try:
-        require_writable_stdout()
+        require_entrypoint_stdio()
     except Refuse as exc:
-        print(str(exc), file=sys.stderr)
+        if sys.stderr is not None:
+            try:
+                print(str(exc), file=sys.stderr)
+            except (OSError, ValueError):
+                pass
         raise SystemExit(1) from None
     try:
         result = inspect(a.config, a.lock_file)

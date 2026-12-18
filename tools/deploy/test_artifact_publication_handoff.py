@@ -8,9 +8,10 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
+
+from artifact_test_fixtures import captured_report, temporary_root
 from unittest.mock import patch
 
 import artifact_operation as operation
@@ -19,9 +20,7 @@ import artifact_retention as retention
 
 class PublicationHandoffTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
+        self.root = temporary_root(self)
         self.lease = self.root / "lease"
         self.lease.touch(mode=0o600)
         self.manifest = self.root / "manifest.json"
@@ -72,10 +71,9 @@ class PublicationHandoffTests(unittest.TestCase):
 
         argv = [operation.__file__, "--root", str(self.root), "--lock-file", str(self.lease),
                 "--manifest", str(self.manifest), "--", sys.executable, "-c", "pass"]
-        from contextlib import redirect_stdout
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout:
+        with captured_report() as stdout:
             with patch.object(sys, "argv", argv), patch.object(os, "fsync", side_effect=fail_witness_parent_sync), \
-                    patch.object(os, "unlink", side_effect=fail_witness_unlink), redirect_stdout(stdout), \
+                    patch.object(os, "unlink", side_effect=fail_witness_unlink), \
                     self.assertRaisesRegex(OSError, "witness rollback failure"):
                 operation.main()
             stdout.seek(0)

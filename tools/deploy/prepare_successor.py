@@ -69,6 +69,9 @@ def shell_operands(value, depth=0):
 
 
 def references_root(text, root):
+    # Owner-supplied manifests can include supported literal shell wrappers.
+    # Retire those forms only after checking the exact package and operands;
+    # a stricter grammar must still reject incomplete old-root replacement.
     # Inspect decoded Python literals rather than treating punctuation in
     # filenames (e.g. "/srv/slot:next") as a path separator.
     root = Path(posixpath.normpath('/' + str(root).lstrip('/')))

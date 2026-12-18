@@ -23,15 +23,32 @@ MAX_TERMINAL_RECEIPT_BYTES = 128 * 1024
 MAX_EXPIRY_TIMESTAMP = 253402300799  # 9999-12-31T23:59:59Z
 
 
-def require_writable_stdout():
+def require_descriptor(fd, *, readable, purpose):
+    """Check access without consuming input, emitting output, or taking ownership."""
+    allowed = (os.O_RDONLY, os.O_RDWR) if readable else (os.O_WRONLY, os.O_RDWR)
+    try:
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        if flags & getattr(os, "O_PATH", 0) or flags & os.O_ACCMODE not in allowed:
+            raise OSError("standard descriptor has incorrect access mode")
+    except (OSError, ValueError) as exc:
+        raise Refuse(purpose) from exc
+
+
+def require_entrypoint_stdio():
+    """Refuse before an open can recycle a missing standard descriptor."""
+    require_descriptor(0, readable=True, purpose="readable stdin required")
+    require_descriptor(1, readable=False, purpose="writable stdout required for operation report")
+    require_descriptor(2, readable=False, purpose="writable stderr required for operation output")
+    # Validate the stream that actually carries the JSON report as well as FD 1.
+    # The two descriptors may differ under a supported in-process capture.
     try:
         if sys.stdout is None or not sys.stdout.writable():
             raise OSError("stdout unavailable")
-        flags = fcntl.fcntl(sys.stdout.fileno(), fcntl.F_GETFL)
-        if flags & os.O_ACCMODE == os.O_RDONLY:
-            raise OSError("stdout descriptor is read-only")
+        fd = sys.stdout.fileno()
     except (OSError, ValueError) as exc:
         raise Refuse("writable stdout required for operation report") from exc
+    if fd != 1:
+        require_descriptor(fd, readable=False, purpose="writable stdout required for operation report")
 
 
 def bounded_regular_file(path, limit, *, private_mask=None):
@@ -533,6 +550,9 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         result["verified_bytes"] += cost
         source_hash, verified_stat = digest(path, source_stat)
         try:
+            # Syncing the exact recovery identity is not an independent
+            # attestation of persistent mount backing. Extending apply to
+            # unqualified recovery storage requires a separate owner proof.
             recovery_hash, verified_recovery_stat = digest(recovery, recovery_stat, durable_root=root if apply else None)
         except OSError as exc:
             if not apply:
@@ -606,7 +626,7 @@ def main():
     a = p.parse_args()
     if a.max_verify_bytes <= 0 or a.min_free_bytes < 0:
         p.error("invalid byte budget")
-    require_writable_stdout()
+    require_entrypoint_stdio()
     # Use an existing operator-owned lock; never silently create a different lock.
     with open_lease(a.lock_file) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

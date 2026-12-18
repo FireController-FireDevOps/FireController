@@ -13,7 +13,7 @@ import time
 from artifact_retention import (
     MAX_MANIFEST_BYTES, MAX_TERMINAL_RECEIPT_BYTES, Refuse, artifact_identity, bounded_json, bounded_regular_file,
     canonical_relative, lease_environment, open_lease, publish_new_json, regular, validate_lease,
-    publication_attestation, receipt_witness, receipt_witness_path, require_writable_stdout, validated_entries,
+    publication_attestation, receipt_witness, receipt_witness_path, require_descriptor, require_entrypoint_stdio, validated_entries,
 )
 
 
@@ -95,15 +95,8 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
     root = Path(root)
     if root.resolve() != root or not root.is_dir() or not command:
         raise Refuse("canonical existing root and command required")
-    # Child stdout is intentionally directed to stderr so the wrapper's
-    # stdout contains only its report. Validate that stream before allocating
-    # the lease, since a closed standard descriptor can otherwise be reused.
-    try:
-        flags = fcntl.fcntl(2, fcntl.F_GETFL)
-        if flags & os.O_ACCMODE == os.O_RDONLY:
-            raise OSError("stderr descriptor is read-only")
-    except OSError as exc:
-        raise Refuse("writable stderr required for operation output") from exc
+    # Direct library calls also route child stdout to FD 2.
+    require_descriptor(2, readable=False, purpose="writable stderr required for operation output")
     with open_lease(lock_path) as lock:
         fcntl.flock(lock, (fcntl.LOCK_SH if consumer else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         lock_stat = os.fstat(lock.fileno())
@@ -186,7 +179,7 @@ def main():
     p.add_argument("command", nargs=argparse.REMAINDER)
     a = p.parse_args()
     command = a.command[1:] if a.command[:1] == ["--"] else a.command
-    require_writable_stdout()
+    require_entrypoint_stdio()
     print(json.dumps(execute(a.root, a.lock_file, command, a.manifest, a.consumer, a.producer_only)), flush=True)
 
 
