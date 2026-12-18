@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ReviewScoreGraphs, roundScores } from './review-score-graphs';
+import type { ReviewAcceptedSeverity, ReviewRunSummary } from './types';
+
+const severity = (major: number, minor: number, trivial: number, complete = true): ReviewAcceptedSeverity => ({
+  critical: 0,
+  major,
+  minor,
+  trivial,
+  unknown: 0,
+  complete,
+});
+const run = (
+  id: string,
+  finished: string,
+  counts?: ReviewAcceptedSeverity,
+  channel: ReviewRunSummary['channel'] = 'cli',
+): ReviewRunSummary => ({
+  id,
+  channel,
+  source: 'producer',
+  pull_number: 7,
+  source_run_id: id,
+  head_sha: 'head',
+  reviewer: 'Reviewer',
+  scope: 'Selected comparison',
+  outcome: 'completed',
+  complete: true,
+  attributable: true,
+  finalized: true,
+  found: 0,
+  accepted: 0,
+  routed: 0,
+  fixed: 0,
+  started_at: finished,
+  finished_at: finished,
+  coverage_limits: [],
+  accepted_severity: counts,
+});
+
+describe('review score graphs', () => {
+  it('weights accepted findings, numbers loaded rounds from the total and smooths over three rounds', () => {
+    const runs = [
+      run('c', '2026-12-03T00:00:00Z', severity(0, 1, 1)),
+      run('a', '2026-12-01T00:00:00Z', severity(2, 1, 0)),
+      run('b', '2026-12-02T00:00:00Z', severity(0, 0, 0, false)),
+      run('d', '2026-12-04T00:00:00Z', severity(1, 0, 0)),
+      run('h', '2026-12-04T00:00:00Z', severity(1, 0, 0), 'hosted'),
+    ];
+    const points = roundScores(runs, 'cli', 6);
+    expect(points.map((point) => [point.round, point.score])).toEqual([
+      [3, 8],
+      [4, undefined],
+      [5, 3],
+      [6, 3],
+    ]);
+    expect(points[2].smoothed).toBeCloseTo(5.5);
+    expect(points[3].smoothed).toBeCloseTo(3);
+  });
+
+  it('prefers the current accepted split once later decisions changed it', () => {
+    const changed = {
+      ...run('a', '2026-12-01T00:00:00Z', severity(2, 0, 0)),
+      current_accepted_severity: severity(0, 0, 1),
+    };
+    expect(roundScores([changed], 'cli', 1)[0].score).toBe(1);
+  });
+
+  it('renders one graph per CodeRabbit lane', () => {
+    const html = renderToStaticMarkup(
+      <ReviewScoreGraphs
+        runs={[run('a', '2026-12-01T00:00:00Z', severity(1, 0, 0))]}
+        channelTotals={{ hosted: 0, cli: 1, subagent: 0, manual: 0 }}
+        partial={false}
+      />,
+    );
+    expect(html).toContain('Hosted CodeRabbit');
+    expect(html).toContain('CLI CodeRabbit');
+    expect(html).toContain('Latest round 1: 3');
+  });
+});

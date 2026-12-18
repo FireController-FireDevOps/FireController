@@ -1,0 +1,158 @@
+import type { ReviewAcceptedSeverity, ReviewChannel, ReviewRunCounts, ReviewRunSummary } from './types';
+
+// Accepted-finding score per review round: major 3, minor 2, trivial 1
+// (critical counts as major). Weights from Ben, 12 Dec 2026.
+export const SCORE_WEIGHTS = { critical: 3, major: 3, minor: 2, trivial: 1 } as const;
+const SMOOTHING_ROUNDS = 3;
+
+export interface RoundScore {
+  round: number;
+  /** Undefined when the run's accepted severities are not fully known. */
+  score?: number;
+  unrated: number;
+  smoothed?: number;
+}
+
+function severityOf(run: ReviewRunSummary): ReviewAcceptedSeverity | undefined {
+  const current = run.current_accepted_severity;
+  if (current?.complete) return current;
+  return run.accepted_severity?.complete ? run.accepted_severity : undefined;
+}
+
+export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewChannel, total: number): RoundScore[] {
+  const completed = runs
+    .filter((run) => run.channel === channel && run.outcome === 'completed')
+    .sort((a, b) => Date.parse(a.finished_at || a.started_at) - Date.parse(b.finished_at || b.started_at));
+  // Loaded runs are the newest ones; number them from the channel's total.
+  const first = Math.max(1, total - completed.length + 1);
+  const points: RoundScore[] = completed.map((run, index) => {
+    const counts = severityOf(run);
+    return {
+      round: first + index,
+      score: counts
+        ? counts.critical * SCORE_WEIGHTS.critical +
+          counts.major * SCORE_WEIGHTS.major +
+          counts.minor * SCORE_WEIGHTS.minor +
+          counts.trivial * SCORE_WEIGHTS.trivial
+        : undefined,
+      unrated: counts?.unknown ?? 0,
+    };
+  });
+  points.forEach((point, index) => {
+    const window = points
+      .slice(Math.max(0, index - SMOOTHING_ROUNDS + 1), index + 1)
+      .flatMap((item) => (item.score === undefined ? [] : [item.score]));
+    if (point.score !== undefined && window.length) point.smoothed = window.reduce((a, b) => a + b, 0) / window.length;
+  });
+  return points;
+}
+
+const WIDTH = 480;
+const HEIGHT = 160;
+const PAD = { left: 34, right: 12, top: 12, bottom: 26 };
+
+function niceStep(raw: number): number {
+  const power = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map((factor) => factor * power).find((step) => step >= raw) ?? 10 * power;
+}
+
+function ScoreGraph({ title, points }: { title: string; points: RoundScore[] }) {
+  const scored = points.filter((point) => point.score !== undefined);
+  const max = Math.max(3, ...scored.map((point) => point.score ?? 0));
+  const step = niceStep(max / 3);
+  const top = Math.ceil(max / step) * step;
+  const plotW = WIDTH - PAD.left - PAD.right;
+  const plotH = HEIGHT - PAD.top - PAD.bottom;
+  const x = (index: number) => PAD.left + (points.length <= 1 ? plotW / 2 : (index / (points.length - 1)) * plotW);
+  const y = (value: number) => PAD.top + plotH - (value / top) * plotH;
+  const line = points
+    .map((point, index) => (point.smoothed === undefined ? undefined : `${x(index)},${y(point.smoothed)}`))
+    .filter(Boolean)
+    .join(' ');
+  const latest = scored.at(-1);
+  const ticks = Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step);
+  const labelEvery = Math.max(1, Math.ceil(points.length / 8));
+  return (
+    <figure className="review-score-graph">
+      <figcaption>
+        <span className="review-score-title">{title}</span>
+        <span className="review-score-latest">
+          {latest ? `Latest round ${latest.round}: ${latest.score}` : 'No scored rounds yet'}
+        </span>
+      </figcaption>
+      {points.length ? (
+        <svg
+          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+          role="img"
+          aria-label={`${title} accepted-finding score by round: ${points
+            .map((point) => `round ${point.round} ${point.score ?? 'unknown'}`)
+            .join(', ')}`}
+        >
+          {ticks.map((tick) => (
+            <g key={tick} className="review-score-grid">
+              <line x1={PAD.left} x2={WIDTH - PAD.right} y1={y(tick)} y2={y(tick)} />
+              <text x={PAD.left - 6} y={y(tick)} dy="0.32em" textAnchor="end">
+                {tick}
+              </text>
+            </g>
+          ))}
+          {points.map((point, index) =>
+            index % labelEvery === 0 || index === points.length - 1 ? (
+              <text key={point.round} className="review-score-axis" x={x(index)} y={HEIGHT - 8} textAnchor="middle">
+                {point.round}
+              </text>
+            ) : null,
+          )}
+          {line && <polyline className="review-score-line" points={line} />}
+          {points.map((point, index) => (
+            <g key={point.round} className="review-score-point">
+              <title>
+                {point.score === undefined
+                  ? `Round ${point.round}: severities not fully known`
+                  : `Round ${point.round}: score ${point.score}` +
+                    (point.smoothed !== undefined ? ` · trend ${point.smoothed.toFixed(1)}` : '') +
+                    (point.unrated ? ` · ${point.unrated} unrated not scored` : '')}
+              </title>
+              {point.score === undefined ? (
+                <text className="review-score-unknown" x={x(index)} y={y(0) - 4} textAnchor="middle">
+                  ?
+                </text>
+              ) : (
+                <circle cx={x(index)} cy={y(point.score)} r={4} />
+              )}
+              <rect className="review-score-hit" x={x(index) - 10} y={PAD.top} width={20} height={plotH} />
+            </g>
+          ))}
+        </svg>
+      ) : (
+        <p className="review-empty">No completed rounds.</p>
+      )}
+    </figure>
+  );
+}
+
+export function ReviewScoreGraphs({
+  runs,
+  channelTotals,
+  partial,
+}: {
+  runs: readonly ReviewRunSummary[];
+  channelTotals: ReviewRunCounts;
+  partial: boolean;
+}) {
+  const hosted = roundScores(runs, 'hosted', channelTotals.hosted);
+  const cli = roundScores(runs, 'cli', channelTotals.cli);
+  if (!hosted.length && !cli.length) return null;
+  return (
+    <div className="review-score-graphs">
+      <p className="small-label">
+        Accepted-finding score per round (major 3, minor 2, trivial 1); the line is a {SMOOTHING_ROUNDS}-round average.
+        {partial && ' Earlier rounds load with the list below.'}
+      </p>
+      <div className="review-score-graph-row">
+        <ScoreGraph title="Hosted CodeRabbit" points={hosted} />
+        <ScoreGraph title="CLI CodeRabbit" points={cli} />
+      </div>
+    </div>
+  );
+}
