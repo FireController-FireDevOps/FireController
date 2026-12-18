@@ -161,7 +161,7 @@ The private mode-0600 JSON configuration has this shape (replace every illustrat
 
 `valid_until: 0` intentionally refuses collection. Set a finite future Unix timestamp within 24 hours only after verifying current and usable rollback custody. Deployment and rollback owners must acquire the same exclusive lease, update these revisions before changing release selection, and atomically refresh this configuration after actual verification. All manual release selection changes must participate too. Expiry is a fail-closed backstop, not a substitute for that custody protocol. The timer reads configuration after acquiring the lease and retains it through collection. Omitted or false `apply` means dry-run. The scheduled configuration cannot carry an independently witnessed producer success attestation, so `apply: true` refuses before collection. Unknown fields, stale custody, noncanonical paths, unsafe permissions and excess verification budgets refuse the run.
 
-### Concrete enrollment sequence
+### Concrete enrollment sequence for the scheduled collector
 
 1. Select a bounded reproducible **local copy operation**, for example copying an already hash-verified build artifact to a temporary rehearsal input. Retain the independent verified recovery file. Exclude original/unique archives, canonical backups and any file serving a persistent or remote consumer.
 2. Under the existing exclusive lease, prepare a new immutable enrollment manifest before starting the operation. Bind the exact planned relative source/recovery paths, expected recovery SHA-256, full source revision, expiry, supported kind and a new unique top-level `workflow_receipt`. The producer must reproduce the planned bytes. Do not invent terminal receipts for old or failed operations.
@@ -173,7 +173,7 @@ Results are compact aggregates, never private filenames or exception text. At mo
 
 Production remains gated on installing these templates, migrating the actual audited copy/consumer callsites, maintaining protected release custody and confirming one dry-run then one authorized exact enrollment. No live timer or cleanup was enabled by the source implementation.
 
-### Existing lease ownership
+### Existing lease ownership for the scheduled collector
 
 Every producer and collector opens the same pre-existing canonical absolute lease path. Symlink leaves or ancestors, nonregular files (including FIFOs), a different effective owner, and group/world-writable leases are refused before commands or collection. The collector also revalidates the opened lease before reading enrollment. Lock identity remains bound into the terminal receipt. The root and every ancestor directory must be controlled by the trusted installation operator and unavailable for replacement by provider workers or other untrusted users. These checks do not claim protection against a hostile same-UID operator replacing directory entries or deliberately unlocking inherited descriptors. Never unlink or replace the lease during deployment; changing its inode invalidates existing receipts and breaks cooperating custody.
 
@@ -197,7 +197,7 @@ are changed by this test. Before using the workflow for a real local rehearsal, 
 operator must verify the actual foreground consumer and every descendant preserve
 the lease, and retain a separately verified recovery copy outside deletion eligibility.
 
-### Migration rehearsal is not automatically an equivalent copy
+### Migration rehearsal is not automatically an equivalent copy for the scheduled collector
 
 A successful consumer may legitimately mutate its input. In particular, the current
 release-specific migration rehearsal opens the copied SQLite database and runs schema
@@ -213,7 +213,7 @@ the local lease workflow. Actual adoption requires a repository-owned, audited l
 call site and a separately verified equivalent recovery artifact, or a separately
 reviewed disposal policy for changed derived data. Neither is supplied by this proof.
 
-### Host-local rehearsal provenance prototype
+### Host-local rehearsal provenance prototype for the scheduled collector
 
 `rehearsal_operation.py` is a separate non-deleting operation entry point. Run it on the same Linux host and in the same process/mount namespace as its existing private lease and the foreground runner. It verifies a standalone immutable snapshot and exact runner hashes, creates a new private operation directory, copies the source, and invokes the real runner using `--data-dir` and `--report` while retaining the exclusive lease. The runner inherits the lease descriptor; all descendants must preserve it and must not escape their process group. A killed wrapper therefore does not release custody while its cooperating child remains alive. The runner is trusted installation code, not a sandboxed provider command. The default foreground mode does not support systemd dispatch, remote SSH dispatch or daemonizing consumers. The separately selected supervised mode below has an explicit host-local handoff; it never forwards a lease over SSH.
 
@@ -225,7 +225,7 @@ Recovery means repeating the exact pinned runner on a new copy of the preserved 
 
 This establishes a repository-owned local entry point and synthetic recovery/custody proof only. The existing remote deployment wrapper has not been switched to it, no timer or enrollment has been enabled, and no historical operation is eligible because this utility exists. Actual remote adoption still needs the deployment owner to qualify the same-host lease boundary, the immutable source/runner retention policy and resource controls. Until then, automatic artifact retention remains disabled.
 
-### Supervised remote-host callsite
+### Supervised remote-host callsite for the scheduled collector
 
 The `--supervised` mode is intended to replace only the isolated-copy/run/final-validation portion of the deployment owner's existing remote rehearsal. It executes **on the remote host**, after that owner has acquired the existing deployment lock, verified actual backup/worker inactivity and headroom, and completed the exact candidate's full backup inspection. It does not acquire deployment authority, select a backup, stop timers, change the running release, or inspect provider state. Those existing callsite safeguards remain mandatory and are not replaced by an input hash.
 
@@ -239,7 +239,7 @@ Qualification covers real exclusive lease acquisition and expected inode rejecti
 
 The typed runner's v2 logical digest streams each typed row into a SHA-256 digest and orders those fixed-size digests in a private disk-backed SQLite index. Duplicate multiplicities, ordered column names and all table names/counts remain part of comparison. Row and final proof identity rely on SHA-256 collision resistance; digest bytes are versioned and are not interchangeable with the older whole-table JSON digest. Only before/after proofs from the same runner are compared. The scratch index contains row digests/counts, not source payloads, uses a 1 MiB page-cache target and a 256 MiB scratch-file ceiling, and is removed on ordinary return/error. Memory scales with the largest decoded/encoded row plus fixed cache/driver overhead, not aggregate table payload; scratch disk scales with distinct row digests up to that ceiling, after which the proof fails closed. Cancellation, scratch I/O failure or unsupported SQLite values fail the proof rather than skip rows. The existing isolated operation owns any scratch left after forced termination. This does not enlarge the 512 MiB deployment limit or authorize artifact collection; realistic deployment qualification remains required.
 
-### Disposable successful rehearsal outputs
+### Disposable successful rehearsal outputs for the scheduled collector
 
 `rehearsal_operation.py --discard-passed-output` is a separate, explicit temporary-output policy. After this invocation creates a new operation, the isolated runner has terminated, the lease is reacquired, immutable inputs are revalidated and the semantic report is accepted, the helper durably writes terminal provenance and removes only its newly created temporary `data/firecontroller.sqlite`. It then writes a compact disposal receipt with the discarded output hash and size, logical proof and preserved source/runner identities. This is not a claim of byte-equivalent recovery and does not expand the redundant-file collector. Replaying the pinned runner against the retained source can reproduce the logical rehearsal proof, not necessarily the exact discarded bytes.
 
