@@ -106,7 +106,10 @@ export function HealthBanner({ list, projectID }: { list?: HealthIssueList; proj
       )}
       {rows.length > 0 && (
         <details className={`health-banner stuck-work ${groupedCritical ? 'health-banner-critical' : 'health-banner-warning'}`}>
-          <summary>{stuckSummary}</summary>
+          <summary>
+            {stuckSummary}
+            {!summary && visible?.operators_configured === false ? ' · No operator assigned' : ''}
+          </summary>
           <ul>
             {rows.map(work => (
               <li key={work.id}>
