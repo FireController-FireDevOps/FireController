@@ -11,11 +11,13 @@ fc reviews ci-wait --target 42:FULL_HEAD_SHA --target 43:FULL_HEAD_SHA:FULL_BASE
 
 With a shell, run one bounded CLI wait in the background and keep doing useful work instead of polling or spawning repeated wait workers. Use full head and base SHAs for an already known comparison. `--wait-seconds` defaults to 300 and accepts 0–900; use `reviews ci-wait --help` on the installed client. Without a shell, use MCP `wait_for_ci`; each call waits at most 180 seconds, and `wait_capped` marks a shortened request. A returned MCP result ends that watch. A shell handle is not a notification, and neither form creates a durable wake or survives a restart. Use your host's verified completion delivery if you need the shell result while doing other work.
 
+A GitHub Actions `pull_request` run identifies the event family, not whether the triggering action edited metadata or changed what was tested. A PR-edit webhook is a refresh hint, not proof that any particular run or failed check came from that edit. If provenance is missing, treat the trigger cause as unknown and leave the existing CI verdict or refusal intact. A matching head SHA, nearby edit timestamp, skipped job, or similar run title is not proof of metadata-only failure. Do not dismiss a required red on that basis.
+
 Each target also reports open findings routed to that PR from other PRs as `incoming_routes_pending`, the PR's own accepted findings without a fix as `own_pending_fixes`, and its own findings with no decision yet as `own_undecided_findings`, all independent of the CI result; see [routed-finding agent attention](review-routes.md#agent-attention) and [pending-fix agent attention](review-controls.md#agent-attention-for-pending-fixes).
 
 The default gate comes from the repository's final merge branch, represented by GitHub's default branch. For a stacked PR targeting an unprotected feature branch, this selects the final branch's required contexts while checking the PR's actual head/base or verified test merge. It does not claim the PR was tested against the final branch. Optional preview and deploy workflows do not join the required gate unless that gate requires them; explicit workflow selection below supplies early attention only. The ordinary stored [CI assessment](review-ci.md) continues to describe its selected PR base; the watch reports its distinct `gate_ref` explicitly.
 
-FireController's own same-repository stacks can also return the scoped `stack-validate` check when the default `validate` context is unresolved. The read binds the native Actions job and its current attempt to the current verified merge, PR number, and base ref. A scoped result reports the actual stack base as `gate_ref` and the tested synthetic merge as its CI commit. Protected `main` and `develop` targets still use the ordinary `validate` observation. The source CI assessment and merge policy make their own required-check decisions.
+FireController's own same-repository stacks can also return the light `stack-validate` check when the default `validate` context is unresolved. The read binds the native Actions job and its current attempt to the current verified merge, PR number, and base ref. A light result reports the actual stack base as `gate_ref` and the tested synthetic merge as its CI commit. Protected `main` and `develop` targets still use the ordinary `validate` observation. The source CI assessment and merge policy make their own required-check decisions.
 
 By default, one call returns when any target passes, fails, closes or is superseded, or when a verified empty gate returns `unconfigured`. Missing results and unknown requirements remain pending with an explicit reason; neither becomes a pass. A proven failure of an applicable required check ends the watch as failed even when another required check is missing; the result retains both failure and unproven counts. A changed or otherwise unproven comparison cannot establish failure. The exception is positively bound head CI under non-strict required-check authority: a proven merge-base mismatch can keep its merge state `unproven` while an independently proven failed required check still produces `failed`, even when another required check is missing. This grants no failure credit to other unproven comparisons. Results include actual observed comparison, gate, CI commit, counts and bounded required-check details. Current workflow, attempt and check identities follow the existing [CI proof rules](review-ci.md#current-workflow-identity). The outer `state` identifies the wake condition and can be `passed` while other targets remain pending. CLI/MCP add `all_targets_passed`, which is true only for a nonempty batch where every target passed; inspect `targets` for individual outcomes. Passing CI does not authorize merging or imply review completion.
 
@@ -97,16 +99,25 @@ not that a runner shortage or start time was verified. `running` and
 means the run is known but no exact job status was proven. Missing detail
 does not prove that no run exists.
 
-## Optional durable named-job success notice (native API)
+## Durable named-job success notice
 
-This is separate from the temporary CI wait and is **disabled by default**.
-To make the endpoint available, an operator may set
-`named_ci_watch_reader_account_id` to the independently verified numeric
-GitHub **user** account ID on the project's already-selected capability in
-the existing private review-adapter catalog. Do not grant a new permission
-or supply a replacement credential. An omitted pin, missing configured
-reader, disabled providers, or a mismatched reader will not fall back to
-any other adapter. The project must have active review configuration.
+This is separate from the temporary CI wait and is **on by default**. When a
+CLI `reviews ci-wait --main-job PR:ID:NAME --return-on-start PR` returns because
+that exact job is running, the CLI enrolls a success notice for the calling
+worker: the Controller sends that worker one notice when the job succeeds, so
+the worker can stop waiting. A failed job sends no notice. The target's
+`success_notice` reports `enrolled` with the watch ID and expiry, or
+`unavailable` with a reason; the CI result itself is unchanged. Pass
+`--no-success-notice` to skip it. MCP `wait_for_ci` does not enroll, because
+OAuth connectors cannot.
+
+The reader is the project's selected capability credential. With no operator
+setting, the first enrollment reads that credential's GitHub account and uses
+it only when it is a **user** account; any other credential leaves the notice
+unavailable. An operator may still pin `named_ci_watch_reader_account_id` in
+the private review-adapter catalog; a pinned reader never adopts another
+account. A mismatched reader or disabled provider does not fall back to any
+other adapter. The project must have active review configuration.
 
 Request `POST /api/v1/projects/{project_id}/reviews/ci/named-watch` via the
 native API as the existing selected static connector worker with write
@@ -123,8 +134,8 @@ SHAs in place of the placeholders):
 Choose a TTL from 300 to 86,400 seconds. Enrollment returns a watch ID and
 expiry only after the exact current pull-request test-merge attempt and
 named job are independently proven running. Exact retries keep the same
-receipt and do not extend expiry. CLI `--return-on-start`, MCP `wait_for_ci`
-and the ordinary temporary watch do **not** enroll or change permissions.
+receipt and do not extend expiry. MCP `wait_for_ci` and CLI waits without
+`--return-on-start` do not enroll.
 Admin-only, browser, OAuth, paused or retired worker access is not supported.
 
 The one bounded instance-local supervisor can resume eligible work after

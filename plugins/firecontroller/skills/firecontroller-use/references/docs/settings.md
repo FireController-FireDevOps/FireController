@@ -59,7 +59,7 @@ The existing [routine wake interval](worker-wake.md#routine-wake-interval) uses 
 
 ## Access and tools
 
-Project read permission allows discovery, effective values and history. A project manager can set or reset a project override; settings marked `project_write` need only project write. Instance mutations require the instance administrator's bearer credential. Browser sessions retain project scope. The browser Settings page groups the settings and lets managers edit project values; instance-only settings show their value and are changed by an instance administrator with `fc settings set`. Project readers see hold notices on Delivery and Reviews.
+Project read permission allows discovery, effective values and history. A project manager can set or reset a project override; settings marked `project_write` need only project write. Instance mutations require the instance administrator's bearer credential. Browser sessions retain project scope. The browser Settings page groups the settings and shows a project value control with Save and Reset wherever the sign-in has the setting's project write authority (`project_write` or a project manager); no worker needs to be selected. Elsewhere it says why the value cannot be changed there. Instance-only settings show their value and are changed by an instance administrator with `fc settings set`. Project readers see hold notices on Delivery and Reviews.
 
 | HTTP route within `/api/v1/projects/{project_id}` | Result |
 | --- | --- |
