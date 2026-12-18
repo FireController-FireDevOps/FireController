@@ -872,6 +872,9 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
   );
 }
 
+/** The merge control stays off until the PR's review closes; the merge pill says so too. */
+export const reviewsOpenMergeHold = 'Reviews must be closed before using this control.';
+
 type PullMergeControl = {
   pull: Pick<ReviewPullSummary, 'number' | 'state' | 'head_sha' | 'base_ref' | 'merge_status'>;
   reviewClosed: boolean;
@@ -910,7 +913,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
         }[intent]
       : undefined;
   const reason = !reviewClosed
-    ? 'Reviews must be closed before using this control.'
+    ? reviewsOpenMergeHold
     : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
       ? 'The current PR head or base is unavailable.'
       : unavailableReason;

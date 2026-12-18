@@ -12,6 +12,7 @@ import { ReviewAttemptBadge, ReviewLaneDetailsBadge } from './review-attempt-bad
 import { useReviewPillCapacity } from './review-pill-capacity';
 import { useReloadWindow, validQueueWindow, type QueueWindow } from './reload-window';
 import {
+  reviewsOpenMergeHold,
   ReviewSchedulingBar,
   ReviewPullScheduleBlock,
   useInCardSchedule,
@@ -612,7 +613,12 @@ export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): 
   const when = autoMerge.enabled_at ? ` ${relativeAge(autoMerge.enabled_at, now)}` : '';
   return `Auto-merge on: ${autoMergeMethods[autoMerge.method]}, enabled by ${autoMerge.enabled_by}${when}`;
 }
-export function ReviewMergeStatus({ pull }: { pull: ReviewPullSummary }) {
+/**
+ * `reviewClosed` is the same fact the queue merge control is gated on. When it
+ * is known to be false, a GitHub-ready PR shows **After reviews** rather than
+ * Ready, because FireController's merge control is still off.
+ */
+export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSummary; reviewClosed?: boolean }) {
   if (pull.state === 'merged' || pull.state === 'closed') return null;
   const status = pull.merge_status ?? { state: 'unknown' as const, reason: 'merge_state_unknown' };
   if (pull.parent_base_moved && status.state === 'ready')
@@ -638,7 +644,20 @@ export function ReviewMergeStatus({ pull }: { pull: ReviewPullSummary }) {
   const tones = { ready: 'ok', blocked: 'bad', pending: 'waiting', unknown: 'none' };
   // Auto-merge renames the pill only; its width share stays the same.
   const autoMerge = status.auto_merge;
-  const text = `${autoMerge ? 'Auto-merge' : 'Merge'}: ${labels[status.reason] ?? states[status.state]}`;
+  const prefix = autoMerge ? 'Auto-merge' : 'Merge';
+  // Only a plain Ready contradicts the switched-off control; a named GitHub
+  // reason such as Hooks or Optional checks already reads as not ready.
+  if (reviewClosed === false && status.state === 'ready' && !labels[status.reason])
+    return (
+      <span
+        title={`${prefix}: After reviews. GitHub allows the merge. ${reviewsOpenMergeHold}`}
+        data-tone="waiting"
+        className="badge review-fact-pill review-mergeability review-fact-pending"
+      >
+        {prefix}: After reviews
+      </span>
+    );
+  const text = `${prefix}: ${labels[status.reason] ?? states[status.state]}`;
   const reasons: Record<string, string> = {
     github_blocked: 'Open the PR on GitHub to see what’s blocking the merge.',
     github_behind: 'This PR needs changes from its base branch.',
@@ -841,7 +860,7 @@ export function ReviewPullFacts({ pull, status }: { pull: ReviewPullSummary; sta
           )}
         </span>
       )}
-      <ReviewMergeStatus pull={pull} />
+      <ReviewMergeStatus pull={pull} reviewClosed={status ? status.kind === 'closed' : undefined} />
       <ReviewObservationBadge value={pull.observation} />
       {missing.length > 0 && (
         <details className="review-missing-facts">

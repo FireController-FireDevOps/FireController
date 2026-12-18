@@ -1067,6 +1067,16 @@ describe('truthful stored review presentation', () => {
     expect(aligned).toContain('>Required CI: Success · main</span>');
     expect(aligned).toContain('>Merge: Ready</span>');
     expect(aligned).not.toContain('previous base');
+
+    // The merge control is off until reviews close, so the pill must not say Ready.
+    const front = { kind: 'front' as const, text: 'Review front', description: '' };
+    const open = markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} status={front} />);
+    expect(open).toContain('>Merge: After reviews</span>');
+    expect(open).not.toContain('>Merge: Ready</span>');
+    const closedLanes = { kind: 'closed' as const, text: 'Review closed', description: '' };
+    expect(
+      markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} status={closedLanes} />),
+    ).toContain('>Merge: Ready</span>');
   });
   it('preserves a retained verdict during an inconclusive refresh on a moved parent', () => {
     const observation = {
