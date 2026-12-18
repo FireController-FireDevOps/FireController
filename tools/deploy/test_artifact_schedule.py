@@ -245,8 +245,11 @@ class InspectorTests(unittest.TestCase):
 
     def test_ambiguous_duplicate_apply_flag_fails_closed(self):
         self.write(apply=False)
-        self.config.write_text('{"apply": true, ' + self.config.read_text()[1:])
-        with patch.object(inspector, "collect_locked") as collect, self.assertRaises(Refuse):
+        self.config.write_text('{"apply": false, ' + self.config.read_text()[1:])
+        with (
+            patch.object(inspector, "collect_locked") as collect,
+            self.assertRaisesRegex(Refuse, "duplicate collector configuration field"),
+        ):
             inspector.inspect(self.config, self.lease)
         collect.assert_not_called()
 

@@ -258,7 +258,9 @@ def dispose(args, failure, held_locks, *, _consumer=None):
         operation.new_json(work/INTENT,intent)
         custody();inventory(work,removed=False)
         if common.identity(output)!=proof['output_identity']:raise Refuse('database identity changed')
-        operation.checked_file(output,args['source_sha256'],args.get('max_database_bytes',1024**3))
+        _,verified=operation.checked_file(output,args['source_sha256'],args.get('max_database_bytes',1024**3))
+        if [verified.st_dev,verified.st_ino]!=proof['output_identity'] or verified.st_nlink!=1:
+            raise Refuse('database identity changed')
         output.unlink();sync(work/'data')
         custody()
         require_unmounted_recovery_workspace(work)

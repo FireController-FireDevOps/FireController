@@ -99,6 +99,10 @@ def require_report_stream():
         if sys.stdout is None or not sys.stdout.writable():
             raise OSError("stdout unavailable")
         fd = sys.stdout.fileno()
+        # A text report must not silently short-write and return after dispatch.
+        # Read the shared descriptor's mode; never change it or probe by writing.
+        if not os.get_blocking(fd):
+            raise OSError("nonblocking report descriptor is unsupported")
         check_report_pipe(fd)
     except (OSError, ValueError) as exc:
         raise Refuse("writable stdout required for operation report") from exc

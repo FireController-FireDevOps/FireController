@@ -60,20 +60,11 @@ Every producer and collector opens the same pre-existing canonical absolute leas
 
 ### Local custody checks and qualification boundary
 
-The artifact tests above separately check terminal receipts bound to manifest bytes
-and lock identity, child-held custody, dry-run retention, and removal of a verified
-redundant copy while preserving its recovery copy. The combined copy/consumer/apply
-qualification is not part of this checkout. Host-wide reference inspection, audited
-real callsites and an owner's dry-run are still required; these tests do not establish
-remote, Kubernetes or production proof.
+The artifact tests above separately check terminal receipts bound to manifest bytes and lock identity, child-held custody, dry-run retention, and removal of a verified redundant copy while preserving its recovery copy. The combined copy/consumer/apply qualification is not part of this checkout. Host-wide reference inspection, audited real callsites and an owner's dry-run are still required; these tests do not establish remote, Kubernetes or production proof.
 
 ### Migration rehearsal is not automatically an equivalent copy
 
-A successful consumer may legitimately mutate its input. In particular, the current
-release-specific migration rehearsal opens the copied SQLite database and runs schema
-initializers. Logical row preservation does not establish byte equality with the
-pre-rehearsal recovery file. A terminal copy receipt and successful consumer exit do
-not override the collector's independent source/recovery hash comparison.
+A successful consumer may legitimately mutate its input. In particular, the current release-specific migration rehearsal opens the copied SQLite database and runs schema initializers. Logical row preservation does not establish byte equality with the pre-rehearsal recovery file. A terminal copy receipt and successful consumer exit do not override the collector's independent source/recovery hash comparison.
 
 The SQLite consumer regression runs a real schema change on a copied database, preserves the original row, and verifies that fresh replay yields the same logical proof. It preserves the source and outputs and does not invoke the collector. The collector's separate source/recovery hash check rejects changed output. Do not enroll changed rehearsal output using its pre-rehearsal hash, refresh that hash to hide the mismatch, or claim the remote rehearsal participates in the local lease workflow. Actual adoption requires a repository-owned, audited local call site and a separately verified equivalent recovery artifact, or a separately reviewed disposal policy for changed derived data. Neither is supplied by this proof.
 
@@ -85,7 +76,7 @@ A terminal receipt is issued only after foreground success with no surviving pro
 
 While the wrapper is alive, the default foreground deadline is 180 seconds, never more than ten minutes; output streams are discarded rather than publishing private failure text. Wrapper death is not a hard aggregate deadline: a surviving child deliberately retains the inherited lease, and may keep it indefinitely. The installation must enforce an external process-group or control-group deadline, terminate surviving consumers and verify custody before recovery; this prototype does not install that supervisor. The one-MiB report bound and input/output size checks bound validation. Before copying, free space must cover the configured maximum database size plus report budget and reserve. This is admission accounting, not a filesystem quota or protection against unrelated writers or a runner that temporarily expands beyond its eventual output. A live adopter must retain the existing process/filesystem resource controls and qualify actual peak usage. Failed or timed-out runs are not cleaned automatically.
 
-Recovery means repeating the exact pinned runner on a new copy of the preserved source. The real SQLite fixture mutates physical bytes, then independently repeats the operation from the original source and verifies the same logical table proof and retained original row. Receipts explicitly state `byte_equivalent_recovery: false` and `kind: replayable-rehearsal-not-enrolled`. They are not the terminal receipts accepted by the equivalent-copy collector, and no deletion eligibility follows from this proof. Current and rollback release files, source recovery files, and all outputs remain untouched. A different derived-output disposal policy would require its own reviewed implementation and authorized adoption, not a changed hash or a broader existing collector.
+Recovery means repeating the exact pinned runner on a new copy of the preserved source. The real SQLite fixture mutates physical bytes, then independently repeats the operation from the original source and verifies the same logical table proof and retained original row. Receipts explicitly state `byte_equivalent_recovery: false` and `kind: replayable-rehearsal-not-enrolled`. They are not the terminal receipts accepted by the equivalent-copy collector, and no deletion eligibility follows from this proof. Current and rollback release files and source recovery files remain untouched. The default retains all rehearsal outputs. Explicit disposable mode can remove only the temporary rehearsal database after terminal publication under the policy below; it retains the runner, source and reports. This policy does not alter the collector or its deletion eligibility.
 
 This establishes a repository-owned local entry point and synthetic recovery/custody proof only. Its receipt publication requires the same private local filesystem support described above. The existing remote deployment wrapper has not been switched to it, no timer or enrollment has been enabled, and no historical operation is eligible because this utility exists. Actual remote adoption still needs the deployment owner to qualify the same-host lease boundary, the immutable source/runner retention policy and resource controls. Until then, automatic artifact retention remains disabled.
 
@@ -103,12 +94,7 @@ For a bounded, storage-scoped ordinary supervised rehearsal, successful report h
 
 `bounded_rehearsal.py --settle-scoped-report` can finish the original qualified foreground or supervised handoff, using the same workspace, leases, mount and checked report and database bytes. It does not look up or start a systemd unit, adopt an old supervised report without the witness, or produce a second terminal receipt. The hosted qualification fixture exercises this contract against an interrupted synthetic handoff; it does not install or configure the production caller.
 
-The checked-in suite covers real local exclusive lease acquisition and inode rejection,
-plus a modeled systemd-dispatch handoff with a local subprocess/SQLite consumer.
-It checks service isolation/resource arguments but does not run a privileged systemd
-unit or establish actual mount/network namespaces, cgroup custody or the remote timeout.
-The deployment owner must qualify those properties for the exact runtime package before
-adoption. The local receipts are rehearsal provenance, not disposal authority.
+The checked-in suite covers real local exclusive lease acquisition and inode rejection, plus a modeled systemd-dispatch handoff with a local subprocess/SQLite consumer. It checks service isolation/resource arguments but does not run a privileged systemd unit or establish actual mount/network namespaces, cgroup custody or the remote timeout. The deployment owner must qualify those properties for the exact runtime package before adoption. The local receipts are rehearsal provenance, not disposal authority.
 
 The helper validates the supplied runner's report, including its size and declared table proofs. It does not implement the runner's logical digest or enforce limits on the runner's SQLite page cache or scratch files. A replacement runner must define and version its logical proof, preserve duplicate multiplicities and table/column identity, and fail closed on cancellation, scratch I/O errors and unsupported data. Qualify its peak memory and scratch usage under the existing isolation limits before adoption. Do not compare proofs across incompatible runners, enlarge the 512 MiB service limit or infer artifact-collection authority from a rehearsal report.
 
