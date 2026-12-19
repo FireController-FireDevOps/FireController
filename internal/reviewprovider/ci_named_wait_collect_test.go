@@ -147,3 +147,46 @@ func TestNamedWaitCollectorRechecksLatestRunAcrossSuites(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedWaitCollectorRechecksLiveComparisonAfterFinalInventory(t *testing.T) {
+	for _, fixture := range []string{"merge", "fallback"} {
+		for _, changed := range []bool{false, true} {
+			name := fixture + "/stable"
+			if changed {
+				name = fixture + "/base-moves-during-inventory"
+			}
+			t.Run(name, func(t *testing.T) {
+				finalInventory, checkedAfter := false, false
+				f := newNamedWaitInMemoryFixture(t, fixture, func(f *ciObservationFixture, req *http.Request) *http.Response {
+					_, counts := f.snapshot()
+					if req.URL.Path == actionsRunsPath && req.URL.Query().Get("head_sha") == candidateHead &&
+						req.URL.Query().Get("check_suite_id") == "" &&
+						counts["/repos/owner/repo/branches/main/protection"] == 6 {
+						finalInventory = true
+					}
+					// The last inventory still carries the old attribution.
+					// Only the independent live base witness now changes.
+					if !finalInventory || req.URL.Path != candidateBranchPath {
+						return nil
+					}
+					checkedAfter = true
+					if !changed {
+						return nil
+					}
+					out := httptest.NewRecorder()
+					branch := candidateBranchFixture()
+					branch["commit"].(map[string]any)["sha"] = strings.Repeat("d", 40)
+					_ = json.NewEncoder(out).Encode(branch)
+					return out.Result()
+				})
+				request := namedWaitRequest{target: ciObservationTarget(), gate: "main", merge: candidateMerge,
+					selector: CIMainJobSelector{WorkflowID: 30, Name: "test [linux]"}, run: 50, attempt: 2, checkName: "build", checkApp: 10, readerAccount: 112}
+				identity := namedWaitIdentity{job: 70, check: 1070, suite: 40}
+				proof, ok, err := f.g.observeSuccessfulNamedWait(t.Context(), request, identity)
+				if err != nil || ok == changed || (proof.witness != nil) != ok || !checkedAfter {
+					t.Fatalf("expected live comparison after final inventory: moved=%v proof=%v checkedAfter=%v err=%v", changed, ok, checkedAfter, err)
+				}
+			})
+		}
+	}
+}

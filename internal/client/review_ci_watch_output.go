@@ -121,7 +121,11 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 			"completed":          "The exact named job completed; required CI still has its separate pending verdict.",
 			"not_observed":       "The run is known but no exact selected job status was proven.",
 		}[job.Status]
-		return job.Status, &ReviewOperationDiagnostic{explanation, "Open main_job.run_url for this attempt. Start another bounded wait with the same pins for newer evidence; this did not rerun CI."}
+		action := "Open main_job.run_url for this attempt. "
+		if job.Status == "running" {
+			action += "To wait for the required verdict, omit return_on_start. "
+		}
+		return job.Status, &ReviewOperationDiagnostic{explanation, action + ciWatchContinuation(item) + " This did not rerun CI."}
 	}
 	phase, explanation := "observation_unproven", "The controller has not established a current required-CI result. Zero counts do not mean no checks are required or that CI passed; any collected counts remain informational."
 	switch {

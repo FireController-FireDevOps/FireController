@@ -1,10 +1,12 @@
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import patch
@@ -12,6 +14,37 @@ from unittest.mock import patch
 import artifact_schedule as schedule
 from artifact_retention import Refuse
 from artifact_test_fixtures import temporary_root
+
+
+class ScheduleHeadroomRefusalTests(unittest.TestCase):
+    def test_measurement_failure_reports_fixed_refusal(self):
+        config, lease, results = (Path("/fixture") / name for name in ("config", "lease", "results"))
+        lock = object()
+        custody = SimpleNamespace(root=Path("/fixture/enrolled"), apply=False, valid_until=float("inf"))
+        directory = SimpleNamespace(st_mode=0o040700, st_uid=os.geteuid())
+        report = io.StringIO()
+        with (
+            redirect_stdout(report),
+            patch.object(sys, "argv", ["schedule", "--config", str(config), "--lock-file", str(lease),
+                                      "--results", str(results)]),
+            patch.object(schedule.Path, "lstat", return_value=directory),
+            patch.object(schedule.Path, "resolve", autospec=True, side_effect=lambda path: path),
+            patch.object(schedule, "open_lease", return_value=nullcontext(lock)),
+            patch.object(schedule.fcntl, "flock"),
+            patch.object(schedule, "configuration", return_value=custody),
+            patch.object(schedule, "validate_result_store"),
+            patch.object(schedule, "collect_locked", side_effect=OSError("synthetic headroom failure")) as collect,
+            patch.object(schedule, "save_result") as save,
+            self.assertRaises(SystemExit) as exit_result,
+        ):
+            schedule.main()
+        self.assertEqual(exit_result.exception.code, 1)
+        self.assertEqual(report.getvalue(), '{"state":"refused","action":"inspect collector custody and latest result"}\n')
+        collect.assert_called_once_with(custody, lock)
+        save.assert_called_once()
+        self.assertEqual(save.call_args.args[0], results)
+        self.assertEqual(save.call_args.args[1]["state"], "refused")
+        self.assertNotIn("free_bytes", save.call_args.args[1])
 
 
 class ScheduleTests(unittest.TestCase):
