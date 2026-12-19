@@ -45,6 +45,16 @@ class RenderTest(unittest.TestCase):
                 )
                 self.assertIs(_literal_path_has_original_root(node, root), expected)
 
+    def test_constructor_refuses_composed_component_even_with_literal_prefix(self):
+        for expression in (
+            "Path('/fixture', 'report' + '.txt')",
+            "Path('/fixture' + '/notes')",
+        ):
+            with self.subTest(expression=expression), self.assertRaisesRegex(
+                ValueError, 'unsupported coordinator literal Path join',
+            ):
+                _literal_path_has_original_root(ast.parse(expression, mode='eval').body, '/fixture/archive')
+
     def test_nested_literal_path_operands_preserve_component_boundaries(self):
         for expression, root, expected in (
             ("Path('/fixture', Path('archive'), 'notes')", '/fixture/archive', True),
