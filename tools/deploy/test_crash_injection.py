@@ -8,8 +8,8 @@ admission and the documented settle command either finish or refuse (never
 crash), an output is removed only under a published intent, and a removed output
 can always be settled to a receipt that admission accepts.
 
-Supervised flows need root and systemd; their crash points are covered by the
-root-only interruption tests.
+Supervised flows need root and systemd. The supervised equivalent-copy
+checkpoints in failed-cleanup-recovery.md remain unqualified by these tests.
 """
 import json
 import os

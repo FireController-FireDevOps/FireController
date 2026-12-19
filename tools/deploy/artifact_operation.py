@@ -81,9 +81,10 @@ def enrolled_source_identities(root, entries, lock_stat, manifest_stat):
                 raise Refuse("enrolled sources alias the same file")
             sources.add(identity)
             identities.append(artifact_identity(info))
-    for entry in entries:
+    # Recovery paths may be shared. Keep each identity pass independent.
+    for recovery_path in dict.fromkeys(entry["recovery_path"] for entry in entries):
         try:
-            _, info = regular(root, entry["recovery_path"])
+            _, info = regular(root, recovery_path)
         except FileNotFoundError:
             continue
         if (info.st_dev, info.st_ino) in sources:

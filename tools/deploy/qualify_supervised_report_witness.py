@@ -104,6 +104,9 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
             or (work / "write-scope").exists() or digest(staged) != digest(canonical)
             or digest(source) != args["source_sha256"] or control.read_bytes() != b"fixture independently protected"):
         raise RuntimeError("interrupted handoff lost original custody evidence")
+    database = work / "data" / "firecontroller.sqlite"
+    database_stat = database.stat()
+    database_digest = digest(database)
     original = canonical.stat()
     original_digest = digest(canonical)
     recover_args = dict(root=root, operation_name=name, source_lease=source_lease,
@@ -124,8 +127,12 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
                 or digest(canonical) != original_digest
                 or terminal.get("report_sha256") != original_digest):
             raise RuntimeError("original supervised report did not settle exactly")
+        recovered_database = database.stat()
+        if ((recovered_database.st_dev, recovered_database.st_ino) != (database_stat.st_dev, database_stat.st_ino)
+                or digest(database) != database_digest):
+            raise RuntimeError("report recovery changed the retained database")
         terminal_path = work / "terminal.json"
-        settled = [(path, path.stat(), digest(path)) for path in (canonical, terminal_path)]
+        settled = [(path, path.stat(), digest(path)) for path in (canonical, terminal_path, database)]
         try:
             bounded.recover_scoped_report(**recover_args)
         except FileNotFoundError as exc:
@@ -137,7 +144,7 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
             current_stat = path.stat()
             if ((current_stat.st_dev, current_stat.st_ino) != (original_stat.st_dev, original_stat.st_ino)
                     or digest(path) != original_digest):
-                raise RuntimeError("rejected report replay changed the settled report or receipt")
+                raise RuntimeError("rejected report replay changed the settled report, receipt or database")
     reclaim_case(root, work, supervised=True)
     if observed:
         print("Original observed-v2 success and exact report recovery after an injected handoff interruption qualified without relaunch", flush=True)

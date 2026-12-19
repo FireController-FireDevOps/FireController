@@ -252,8 +252,12 @@ def open_lease(path, *, readonly=False):
         opened = os.fstat(fd)
         if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
             raise Refuse("lease changed during open")
-    except Exception:
-        lease.close()
+    except BaseException:
+        try:
+            lease.close()
+        except BaseException:
+            # Cleanup must not replace the interrupted or refused validation.
+            pass
         raise
     return lease
 

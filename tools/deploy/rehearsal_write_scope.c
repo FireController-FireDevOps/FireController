@@ -42,6 +42,11 @@ int main(int argc, char **argv) {
     }
     if (argv[2][0] != '-' || argv[2][1] != '\0') {
         const char *identity = getenv("FC_ARTIFACT_LEASE_IDENTITY");
+        size_t digits = strspn(argv[2], "0123456789");
+        if (digits == 0 || digits > 10 || argv[2][digits] != '\0') {
+            errno = EINVAL;
+            refuse("invalid rehearsal lease");
+        }
         errno = 0;
         lease = strtol(argv[2], &end, 10);
         if (errno || end == argv[2] || *end || lease < 3 || lease > 1048575 || !identity) {
