@@ -276,6 +276,13 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin:** Ben, 19 Dec 2026, job_e64bf13a.
 - **Pinned by:** `cmd/fcd/handover_test.go`: `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; `tools/deploy/test_kubernetes.py`: `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`; `tools/deploy/test_deploy.py`: `test_slow_schema_change_refuses_before_helpers_or_rollout`; `cmd/fcd/handover_test.go`: `TestSchemaChangeValidatesSourceAfterServing`.
 
+### B35 Routing a finding out of a PR releases that PR's merge gate
+
+- **Rule:** the [merge gate](github-merge-gate.md#what-the-signal-proves) holds a PR on open work routed to it, not on work routed out of it. An unassigned route, the default when no fixing PR is obvious, stays visible as backlog and in readiness's `unassigned_routes_pending` warning but does not hold its source PR, the same as a route assigned to another PR.
+- **Why:** routing exists so a finding can leave its source PR. On 19 Dec 2026 #203 was held by its own 90 unassigned routes while assigning them anywhere would have released it.
+- **Origin:** Ben, 19 Dec 2026 ("route if still needs fixing; unassigned is normal/default").
+- **Pinned by:** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges` (outbound unassigned and assigned routes pass; the receiving PR is held).
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.

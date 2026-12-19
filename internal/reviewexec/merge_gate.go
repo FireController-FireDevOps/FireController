@@ -112,15 +112,13 @@ func mergeGatePullReviewReason(ctx context.Context, tx *sql.Tx, project MergeGat
 		}
 		return "", err
 	}
-	unassigned, err := pendingUnassignedSourceRoutes(ctx, tx, projectID, number)
-	if err != nil {
-		return "", err
-	}
+	// Only work routed to this PR holds it. A route out of this PR, including
+	// an unassigned one, has left it (as in combined readiness).
 	incoming, capacity, err := incomingRoutePolicyFacts(ctx, tx, projectID, number)
 	if err != nil {
 		return "", err
 	}
-	if unassigned > 0 || incoming > 0 || capacity {
+	if incoming > 0 || capacity {
 		return "routed_findings_pending", nil
 	}
 	var active bool

@@ -44,6 +44,13 @@ func TestMergeGateUsesLaneCompletionAcrossComparisonChanges(t *testing.T) {
 	}
 	assertReasons(other)
 
+	// Work routed out of a PR, unassigned or to another PR, does not hold it.
+	// Work routed to it does.
+	routeEntryCreate(t, f, "gate-unassigned-out", RouteEntryRequest{Unassigned: true, Title: "Backlog gap", OriginPullNumber: number, Reason: "No receiver yet"})
+	routeEntryCreate(t, f, "gate-assigned-out", RouteEntryRequest{Title: "Gap for the next PR", OriginPullNumber: number, TargetPullNumber: other, Reason: "Next PR owns it"})
+	assertReasons(number)
+	assertReasons(other, "routed_findings_pending")
+
 	assessmentPolicy(t, f, 2, []string{"cli", "hosted"})
 	assertReasons(number, "review_configuration_changed")
 }
