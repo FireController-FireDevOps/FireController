@@ -93,10 +93,10 @@ class PublicationHandoffTests(unittest.TestCase):
     def observed_success_token(self):
         argv = [operation.__file__, "--root", str(self.root), "--lock-file", str(self.lease),
                 "--manifest", str(self.manifest), "--", "fixture-producer"]
-        process = SimpleNamespace(pid=1, wait=lambda: 0)
+        process = SimpleNamespace(pid=1)
         with captured_report() as stdout, patch.object(sys, "argv", argv), \
                 patch.object(operation.subprocess, "Popen", return_value=process) as spawn, \
-                patch.object(operation.os, "killpg", side_effect=ProcessLookupError):
+                patch.object(operation.owned_group, "wait", return_value=(0, False)):
             operation.main()
             spawn.assert_called_once()
             stdout.seek(0)

@@ -150,9 +150,7 @@ class EntrypointContracts(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(OSError, "inert report write failure"):
                                 module.main()
-                        self.assertEqual(events[0], "report")
-                        self.assertEqual(events[-1], "write")
-                        self.assertTrue(all(name in events[:-1] for _, name, _ in effects))
+                        self.assertEqual(events, ["report", *(name for _, name, _ in effects), "write"])
                         stdout.seek(0)
                         self.assertEqual(stdout.read(), "")
                     else:
@@ -172,10 +170,18 @@ class EntrypointContracts(unittest.TestCase):
             hashes = supply_scoped_policy(package, policy, config["runner_sha256"])
             self.assertIn("artifact_retention.py", hashes)
             body = prepare_rehearsal.render(config, policy, package)
-        for valid in (False, True):
+        for valid in (False, True, "write-failure"):
             with self.subTest(valid=valid):
                 sequence = []
-                stdout = io.StringIO()
+                stdout = Mock() if valid == "write-failure" else io.StringIO()
+                if valid == "write-failure":
+                    stdout.fileno.return_value = 7
+
+                def fail_write(fd, pending):
+                    self.assertEqual(fd, 7)
+                    self.assertEqual(bytes(pending), b'{"state": "inert"}\n')
+                    sequence.append("write")
+                    raise OSError("inert generated report write failure")
 
                 def check_report():
                     sequence.append("report")
@@ -189,7 +195,13 @@ class EntrypointContracts(unittest.TestCase):
                 with (patch.object(sys, "path", list(sys.path)), redirect_stdout(stdout),
                       patch.object(retention, "require_entrypoint_report", side_effect=check_report),
                       patch.dict(sys.modules, {"bounded_rehearsal": SimpleNamespace(execute=execute)})):
-                    if valid:
+                    if valid == "write-failure":
+                        with (patch.object(retention.os, "write", side_effect=fail_write) as write,
+                              self.assertRaisesRegex(OSError, "inert generated report write failure")):
+                            exec(compile(body, "generated-owner-fixture", "exec"), {})
+                        write.assert_called_once()
+                        self.assertEqual(sequence, ["report", "execute", "write"])
+                    elif valid:
                         exec(compile(body, "generated-owner-fixture", "exec"), {})
                         self.assertEqual(json.loads(stdout.getvalue()), {"state": "inert"})
                         self.assertEqual(sequence, ["report", "execute"])

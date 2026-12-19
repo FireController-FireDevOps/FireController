@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import time
 
+import owned_group
 from artifact_retention import (
     MAX_MANIFEST_BYTES, MAX_TERMINAL_RECEIPT_BYTES, Refuse, artifact_identity, bounded_json, bounded_regular_file,
     canonical_relative, lease_environment, open_lease, publish_new_json, regular, validate_lease,
@@ -139,13 +140,14 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
         env = dict(os.environ, **lease_environment(lock, exclusive=not consumer))
         process = subprocess.Popen(command, cwd=root, start_new_session=True,
                                    stdout=2, pass_fds=(lock.fileno(),), env=env)
-        code = process.wait()
+        # Ctrl-C, errors and leftover members all stop the group while the
+        # lease is still held.
         try:
-            os.killpg(process.pid, 0)
-        except ProcessLookupError:
-            pass
-        else:
-            raise Refuse("operation left descendants; no terminal receipt issued")
+            code, left = owned_group.wait(process)
+        except owned_group.Unsettled:
+            raise Refuse("operation group did not stop; lease custody unresolved") from None
+        if left:
+            raise Refuse("operation left descendants; they were stopped; no terminal receipt issued")
         if code != 0:
             raise Refuse("operation failed; no terminal receipt issued")
         if consumer or producer_only:

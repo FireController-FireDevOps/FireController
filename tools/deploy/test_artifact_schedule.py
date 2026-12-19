@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import json
@@ -8,7 +9,7 @@ import sys
 import unittest
 
 from artifact_test_fixtures import captured_report, temporary_root
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import artifact_operation as operation
 import artifact_retention
@@ -65,6 +66,24 @@ class InspectorTests(unittest.TestCase):
                 self.assertEqual(result["free_bytes"], 100)
                 self.assertNotIn("private/", json.dumps(result))
                 self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, before)
+
+    def test_inspection_requests_a_read_only_lease(self):
+        lock = object()
+        path = Path("/fixture/lease")
+        custody = Mock(valid_until=float("inf"))
+        result = {
+            "mode": "dry-run", "files": [], "verified_bytes": 0,
+            "removed_attributed_allocated_bytes": 0, "free_bytes": 10, "headroom_alert": False,
+        }
+        with (
+            patch.object(inspector, "open_lease", return_value=nullcontext(lock)) as lease,
+            patch.object(inspector.fcntl, "flock"),
+            patch.object(inspector, "configuration", return_value=custody),
+            patch.object(inspector, "collect_locked", return_value=result) as collect,
+        ):
+            inspector.inspect(Path("/fixture/config"), path)
+        lease.assert_called_once_with(path, readonly=True)
+        collect.assert_called_once_with(custody, lock)
 
     def test_apply_and_unproven_custody_never_reach_collection(self):
         cases = (

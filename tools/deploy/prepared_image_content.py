@@ -125,9 +125,11 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
             or diffs[:-1] != prior_diffs[:retained]):
         raise ValueError('prepared inherited layer/diff identity changed')
     if len(prior_layers) > retained:
-        history = prior_cfg.get('history', [])
+        history = prior_cfg.get('history')
+        if history is None:
+            history = []
         if not isinstance(history, list) or any(
-            not isinstance(entry, dict) or type(entry.get('empty_layer', False)) is not bool
+            not isinstance(entry, dict) or (entry.get('empty_layer') is not None and type(entry['empty_layer']) is not bool)
             for entry in history
         ):
             raise ValueError('prepared image removed unqualified layers')
