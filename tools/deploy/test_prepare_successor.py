@@ -38,6 +38,23 @@ class SuccessorPathTests(unittest.TestCase):
         terminated = ['bash', '-c', '--', 'sh -c "cat /fixture/old/data"']
         self.assertTrue(prepare_successor.references_root(source(terminated), '/fixture/old'))
 
+    def test_shell_command_index_allows_only_modeled_options(self):
+        benign = (
+            (['sh', '-c', 'echo marker'], 2),
+            (['sh', '-e', '-c', 'echo marker'], 3),
+            (['sh', '-ec', 'echo marker'], 2),
+            (['bash', '-o', 'pipefail', '-c', '--', 'echo marker'], 5),
+            (['sh', '/fixture/script'], None),
+        )
+        for argv, expected in benign:
+            with self.subTest(argv=argv):
+                self.assertEqual(prepare_successor.shell_command_index(argv, 1), expected)
+        for options in (['--unmodeled'], ['-Q'], ['-o', 'placeholder']):
+            argv = ['sh', *options, '-c', 'echo marker']
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(ValueError, 'unsupported successor shell invocation options'):
+                    prepare_successor.shell_command_index(argv, 1)
+
     def test_root_binding_distinguishes_literal_siblings_from_original_paths(self):
         original, fresh = "/fixture/op1", "/fixture/new"
         prefix = f"from pathlib import Path\nR = Path({original!r})\n"

@@ -558,6 +558,8 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             bounded.admit(good)
 
     def test_completed_read_uses_same_bound_before_hashing(self):
+        from pathlib import Path
+
         execute=bounded.operation.execute
         limit=64*1024
         def completed(**args):
@@ -566,6 +568,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             return result
         fdopen = bounded.operation.os.fdopen
         os_read = bounded.operation.os.read
+        path_open = Path.open
         output = self.root / 'first/data/firecontroller.sqlite'
         opened = []
 
@@ -588,9 +591,15 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     raise AssertionError('oversized output reached a raw read')
             return os_read(fd, *args, **kwargs)
 
+        def watched_path_open(path, mode='r', *args, **kwargs):
+            if path == output and mode.startswith('r') and output.exists() and output.stat().st_size == limit + 1:
+                raise AssertionError('oversized output reached a path-based read')
+            return path_open(path, mode, *args, **kwargs)
+
         with (patch.object(bounded.operation,'execute',side_effect=completed),
               patch.object(bounded.operation.os,'fdopen',side_effect=watched_fdopen),
-              patch.object(bounded.operation.os,'read',side_effect=watched_read)):
+              patch.object(bounded.operation.os,'read',side_effect=watched_read),
+              patch.object(Path, 'open', new=watched_path_open)):
             with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
                 self.bounded(max_database_bytes=limit)
         for read in opened:
