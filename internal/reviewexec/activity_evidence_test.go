@@ -1,6 +1,7 @@
 package reviewexec
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -295,4 +296,54 @@ func TestHostedSubmissionEvidenceActiveAndExactReplay(t *testing.T) {
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events WHERE event_type='review.activity_observed' AND resource_id=?`, a.ID).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("submission published %d refresh events: %v", events, err)
 	}
+}
+
+func TestSubmissionEvidenceOrdersCanonicalOperationTime(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only the retained read projection is needed; no provider or scheduler.
+	exec(`CREATE TABLE review_operations(id,project_id,pull_number,channel,state,head_sha,attempt_id,reason,created_at);
+		CREATE INDEX review_round_operations_scope ON review_operations(project_id,pull_number,channel,state,id);
+		CREATE TABLE review_execution_attempts(id,operation_id,project_id,state,external_id);
+		CREATE TABLE review_hosted_submission_evidence(attempt_id,project_id,head_sha,trigger_id,submitted_at,observed_at);
+		CREATE TABLE review_execution_transitions(attempt_id,revision,state,reason,external_id,created_at);`)
+	const base = "2026-01-02T12:00:00Z"
+	const later = "2026-01-02T12:00:00.000000001Z"
+	const ack = "2026-01-02T12:00:01Z"
+	older, newer := "review_attempt_"+strings.Repeat("a", 32), "review_attempt_"+strings.Repeat("b", 32)
+	head := strings.Repeat("c", 40)
+	for _, row := range []struct{ op, attempt, state, reason, at, trigger string }{
+		{"review_operation_" + strings.Repeat("f", 32), older, "failed", HostedFinishedIncompleteReason, base, "101"},
+		{"review_operation_" + strings.Repeat("e", 32), newer, "active", "", later, "102"},
+	} {
+		exec(`INSERT INTO review_operations VALUES (?, ?, 2, 'hosted', ?, ?, ?, ?, ?)`,
+			row.op, attemptProject, row.state, head, row.attempt, row.reason, row.at)
+		exec(`INSERT INTO review_execution_attempts VALUES (?, ?, ?, ?, ?)`, row.attempt, row.op, attemptProject, row.state, row.trigger)
+		exec(`INSERT INTO review_execution_transitions VALUES (?, 3, 'active', 'trigger_recorded', ?, ?)`, row.attempt, row.trigger, ack)
+	}
+	assertPicked := func(attemptID, trigger string) {
+		t.Helper()
+		got, err := readSubmissionEvidence(ctx, tx, attemptProject, 2, "hosted")
+		if err != nil || got == nil || got.AttemptID != attemptID || got.TriggerID != trigger || got.HeadSHA != head || got.SubmittedAt != ack {
+			t.Fatalf("submission selection = %+v, %v; want %s / %s", got, err, attemptID, trigger)
+		}
+	}
+	assertPicked(newer, "102")
+	exec(`UPDATE review_operations SET created_at=? WHERE attempt_id=?`, later, older)
+	assertPicked(older, "101") // Identical timestamps retain descending operation ID.
 }

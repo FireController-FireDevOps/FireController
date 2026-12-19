@@ -408,6 +408,8 @@ func ValidateHostedSubmissionEvidenceSnapshot(ctx context.Context, tx *sql.Tx) e
 	return rows.Err()
 }
 
+// Operation creation is stamped in canonical UTC RFC3339Nano. Removing Z
+// makes fractional suffixes sort after the whole second without rounding.
 const submissionEvidenceSQL = `SELECT a.id,o.head_sha,a.external_id,s.submitted_at,s.observed_at,admission.created_at,t.created_at
  FROM review_operations o INDEXED BY review_round_operations_scope JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id
  LEFT JOIN review_hosted_submission_evidence s ON s.attempt_id=a.id AND s.project_id=o.project_id AND s.head_sha=o.head_sha AND s.trigger_id=a.external_id
@@ -416,7 +418,7 @@ const submissionEvidenceSQL = `SELECT a.id,o.head_sha,a.external_id,s.submitted_
  WHERE o.project_id=? AND o.pull_number=? AND o.channel='hosted' AND a.state=o.state
  AND (o.state IN ('active','uncertain') OR (o.state='failed' AND o.reason=?))
  AND (s.attempt_id IS NOT NULL OR t.attempt_id IS NOT NULL)
- ORDER BY o.created_at DESC,o.id DESC,t.revision ASC LIMIT 1`
+ ORDER BY rtrim(o.created_at,'Z') DESC,o.id DESC,t.revision ASC LIMIT 1`
 
 func readSubmissionEvidence(ctx context.Context, tx *sql.Tx, project string, number int64, channel string) (*SubmissionEvidence, error) {
 	if channel != "hosted" {
