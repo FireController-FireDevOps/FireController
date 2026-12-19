@@ -88,7 +88,7 @@ def require_unmounted_disposition_workspace(work):
             raise Refuse('disposition workspace or data is mounted or noncanonical')
     # is_mount() cannot identify a bind mount that leaves device/inode unchanged.
     try:
-        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape", newline="\n") as table:
             mounts = parse_mounts(table)
     except (OSError, StorageRefusal) as exc:
         raise Refuse("cannot establish disposition mount inventory") from exc
