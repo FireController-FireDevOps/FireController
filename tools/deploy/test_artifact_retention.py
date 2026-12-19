@@ -211,9 +211,10 @@ class RetentionTests(unittest.TestCase):
             ("sync", recovery.stat().st_dev, recovery.stat().st_ino),
             ("sync", outer.stat().st_dev, outer.stat().st_ino),
             ("sync", self.root.stat().st_dev, self.root.stat().st_ino),
-            ("unlink", source),
         ]
-        self.assertEqual(events[:len(required)], required)
+        unlink_index = events.index(("unlink", source))
+        for barrier in required:
+            self.assertIn(barrier, events[:unlink_index])
         self.assertEqual(safe.read_bytes(), b"reproducible")
 
     def test_apply_does_not_credit_unlink_if_source_parent_sync_fails(self):

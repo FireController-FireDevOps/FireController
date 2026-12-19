@@ -164,10 +164,13 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
     def test_valid_live_result_survives_final_manager_lookup_failure(self):
         self.exercise_scoped_client(final_lookup_fails=True, interrupt=False)
 
+    def test_valid_live_result_with_changed_final_manager_has_no_witness(self):
+        self.exercise_scoped_client(final_lookup_fails=False, interrupt=False, final_manager=":1.43")
+
     def test_interrupt_stops_only_owned_client_and_reraises(self):
         self.exercise_scoped_client(final_lookup_fails=False, interrupt=True)
 
-    def exercise_scoped_client(self, *, final_lookup_fails, interrupt, receipt=None, name_only=False, refuse=False):
+    def exercise_scoped_client(self, *, final_lookup_fails, interrupt, receipt=None, name_only=False, refuse=False, final_manager=None):
         from contextlib import nullcontext
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock, patch
@@ -181,7 +184,8 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
             process.poll.return_value = None
             process.wait.return_value = 0
             owner_lookup = Mock(side_effect=[
-                self.manager, OSError("manager unavailable") if final_lookup_fails else self.manager,
+                self.manager,
+                OSError("manager unavailable") if final_lookup_fails else (final_manager or self.manager),
             ])
             live = dict(LoadState="loaded", ActiveState="active", ControlGroup="/system.slice/" + unit,
                         InvocationID=self.invocation)
@@ -206,7 +210,7 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                         return
                     result, witness = supervisor.run_scoped_report(work, work / "lease", None, command)
                     self.assertEqual(result, 0)
-                    if final_lookup_fails or name_only:
+                    if final_lookup_fails or name_only or (final_manager is not None and final_manager != self.manager):
                         self.assertIsNone(witness)
                     else:
                         self.assertEqual(witness["unit"], unit)
