@@ -63,6 +63,11 @@ func validateObservationShapeWithInheritedTime(req *ObservationRequest, retained
 		parseObservedTime = parseTimestamp
 	}
 	observed, err := parseObservedTime(req.ObservedAt, true)
+	if err != nil && !retainedTime && !inheritedObservedAt {
+		if suggestion := observedAtHourSuggestion(req.ObservedAt, time.Now().Add(5*time.Minute)); suggestion != "" {
+			return validationError("observed_at has a single-digit hour; for a new import, resend observed_at as " + suggestion + ".")
+		}
+	}
 	if err != nil || !retainedTime && observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
@@ -317,6 +322,24 @@ func oneOf(value string, options ...string) bool {
 	return false
 }
 
+// observedAtHourSuggestion only explains a strict rejection. Do not rewrite
+// a request: timestamp spelling participates in preview and receipt identity.
+func observedAtHourSuggestion(value string, latest time.Time) string {
+	if len(value) < 19 || len(value) >= 64 || value[11] < '0' || value[11] > '9' || value[12] != ':' {
+		return ""
+	}
+	suggestion := value[:11] + "0" + value[11:]
+	canonical, err := parseCanonicalObservationTime(suggestion, true)
+	if err != nil || canonical.After(latest) {
+		return ""
+	}
+	legacy, err := parseTimestamp(value, true)
+	if err != nil || !legacy.Equal(canonical) {
+		return ""
+	}
+	return suggestion
+}
+
 func parseCanonicalObservationTime(value string, required bool) (time.Time, error) {
 	if value != "" && !apicontract.Timestamp(value) {
 		return time.Time{}, errors.New("invalid timestamp")
@@ -365,32 +388,25 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 		core.WriteError(w, err)
 		return
 	}
-	requestBytes, validationErr := normalizeFullObservation(&req)
-	key, keyErr := core.IdempotencyKey(r, "validation_failed")
-	if validationErr != nil {
-		// Older clients can recover an exact retained receipt, but the legacy
-		// timestamp parser must never admit a new observation.
-		if keyErr == nil && validateObservationShape(&req, true, true) == nil {
-			if _, err := marshalBoundedObservation(&req); err == nil {
-				result, found, err := store.Replay(r.Context(), scope, observationMutation(key, req))
-				if err != nil {
-					core.WriteError(w, err)
-					return
-				}
-				if found {
-					core.WriteJSON(w, http.StatusCreated, result)
-					return
-				}
-			}
-		}
-		core.WriteError(w, validationErr)
+	key, err := core.IdempotencyKey(r, "validation_failed")
+	if err != nil {
+		core.WriteError(w, err)
 		return
 	}
-	if keyErr != nil {
-		core.WriteError(w, keyErr)
+	mutation, err := observationMutation(key, "direct", req)
+	if err != nil {
+		core.WriteError(w, err)
 		return
 	}
-	result, err := recordObservation(r.Context(), store, scope, key, req, requestBytes)
+	if replayObservation(w, r, store, scope, mutation) {
+		return
+	}
+	requestBytes, err := normalizeFullObservation(&req)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	result, err := recordObservation(r.Context(), store, scope, mutation, req, requestBytes)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -423,13 +439,37 @@ func marshalBoundedObservation(req *ObservationRequest) ([]byte, error) {
 	return body, nil
 }
 
-func observationMutation(key string, req ObservationRequest) core.Mutation {
-	return core.Mutation{Operation: "reviews.observe", Target: "workspace", Key: key, Request: req}
+// Freeze the full typed request, including its endpoint, before normalization
+// can change the observation or any nested records. The receipt lookup key and
+// transaction target stay the same for both endpoints.
+func observationMutation[T ObservationRequest | ImportApplyRequest](key, endpoint string, req T) (core.Mutation, error) {
+	identity, err := json.Marshal(struct {
+		Endpoint string `json:"endpoint"`
+		Request  T      `json:"request"`
+	}{endpoint, req})
+	if err != nil {
+		return core.Mutation{}, validationError("The observation request cannot be encoded.")
+	}
+	return core.Mutation{Operation: "reviews.observe", Target: "workspace", Key: key, Request: json.RawMessage(identity)}, nil
 }
 
-func recordObservation(ctx context.Context, store *core.Store, scope core.Scope, key string, req ObservationRequest, requestBytes []byte) (json.RawMessage, error) {
+// A retained exact request may replay before normalization. Replay performs its
+// own current-scope authorization; Mutate repeats the check after admission.
+func replayObservation(w http.ResponseWriter, r *http.Request, store *core.Store, scope core.Scope, mutation core.Mutation) bool {
+	result, found, err := store.Replay(r.Context(), scope, mutation)
+	if err != nil {
+		core.WriteError(w, err)
+		return true
+	}
+	if found {
+		core.WriteJSON(w, http.StatusCreated, result)
+	}
+	return found
+}
+
+func recordObservation(ctx context.Context, store *core.Store, scope core.Scope, mutation core.Mutation, req ObservationRequest, requestBytes []byte) (json.RawMessage, error) {
 	payloadHash := sha256.Sum256(requestBytes)
-	return store.Mutate(ctx, scope, observationMutation(key, req), func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return store.Mutate(ctx, scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		currentRevision, unchanged, stable, err := admitObservationWithRepeat(ctx, tx, scope.ProjectID, req)
 		if err != nil {
 			return nil, err

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,7 +163,7 @@ func TestQueueImportReplayAndSnapshotStableCursor(t *testing.T) {
 	}
 }
 
-func TestLegacyObservationOnlyReplaysAnExactStoredReceipt(t *testing.T) {
+func TestObservationPreChangeReceiptConflictsWithoutWriting(t *testing.T) {
 	f := newTemplateAPIFixture(t)
 	base := "/api/v1/projects/" + f.project + "/reviews/observations"
 	req := reviewRequest(0, []PullInput{samplePull(4, "Prior receipt")})
@@ -183,16 +184,14 @@ func TestLegacyObservationOnlyReplaysAnExactStoredReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prior, err := recordObservation(t.Context(), f.store, scope, "legacy-observe", req, raw)
-	if err != nil {
+	oldMutation := core.Mutation{Operation: "reviews.observe", Target: "workspace", Key: "legacy-observe", Request: req}
+	if _, err := recordObservation(t.Context(), f.store, scope, oldMutation, req, raw); err != nil {
 		t.Fatal(err)
 	}
-
-	replay := f.call(http.MethodPost, base, f.admin, "legacy-observe", req)
-	var got, want map[string]any
-	if replay.Code != http.StatusCreated || json.Unmarshal(replay.Body.Bytes(), &got) != nil ||
-		json.Unmarshal(prior, &want) != nil || got["id"] == nil || got["id"] != want["id"] {
-		t.Fatalf("exact retained reply: %d %s, want %s", replay.Code, replay.Body.String(), prior)
+	before := importDatabaseState(t, f)
+	requireImportResponse(t, f.call(http.MethodPost, base, f.admin, "legacy-observe", req), http.StatusConflict, "idempotency_conflict")
+	if !reflect.DeepEqual(before, importDatabaseState(t, f)) {
+		t.Fatal("pre-change receipt conflict changed stored state")
 	}
 
 	changed := req
@@ -205,7 +204,7 @@ func TestLegacyObservationOnlyReplaysAnExactStoredReceipt(t *testing.T) {
 	}
 	invalid := req
 	invalid.ObservedAt = "2026-02-30T3:04:06,1Z"
-	if response := f.call(http.MethodPost, base, f.admin, "legacy-observe", invalid); response.Code != http.StatusBadRequest {
+	if response := f.call(http.MethodPost, base, f.admin, "legacy-observe", invalid); response.Code != http.StatusConflict {
 		t.Fatalf("invalid retained timestamp was not rejected: %d %s", response.Code, response.Body.String())
 	}
 	if _, err := f.store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-other-test','Other test',702,'owner/other'); INSERT INTO project_handles VALUES('project-other-test','project-other-test')`); err != nil {
