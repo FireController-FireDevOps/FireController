@@ -65,6 +65,12 @@ def deferred_interrupt():
         raise KeyboardInterrupt()
 
 
+def require_waitable_child():
+    """An ignored SIGCHLD may discard the leader before the owner can wait."""
+    if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+        raise Unsettled("owned child requires a waitable SIGCHLD disposition")
+
+
 def leader_exited(process):
     observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
     return observed is not None

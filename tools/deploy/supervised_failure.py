@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import re
 import select
+import signal
 import time
 import subprocess
 import tempfile
+import threading
 from typing import Optional
 from artifact_retention import Refuse, bounded_json, bounded_regular_file
 from rehearsal_operation import new_json, supervised_command, unique_report_fields
@@ -308,12 +310,50 @@ def _stop_scoped_report_client(process):
             process.wait(timeout=5)
 
 
-def _reap_scoped_report_client(process, deadline):
+@contextmanager
+def _owned_supervisor_client(command, receipt):
+    # Capture SIGINT while Popen returns the handle. Do not block it in the
+    # child. After restoring the original handler, replay any deferred signal
+    # within the exception scope that owns this client.
+    process = None
+    pending = None
+
+    def defer_interrupt(signum, frame):
+        nonlocal pending
+        pending = signum, frame
+
+    original = signal.getsignal(signal.SIGINT) if threading.current_thread() is threading.main_thread() else None
     try:
-        return process.wait(timeout=max(.01, deadline - time.monotonic()))
+        try:
+            if callable(original):
+                signal.signal(signal.SIGINT, defer_interrupt)
+            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=receipt,
+                env=dict(os.environ, LC_ALL="C", LANG="C", SYSTEMD_COLORS="off", SYSTEMD_LOG_COLOR="0",
+                         SYSTEMD_LOG_TARGET="console", SYSTEMD_LOG_LEVEL="info",
+                         SYSTEMD_LOG_LOCATION="0", SYSTEMD_LOG_TIME="0", SYSTEMD_LOG_TID="0"))
+        finally:
+            if callable(original):
+                signal.signal(signal.SIGINT, original)
+        if pending is not None:
+            original(*pending)
+        yield process
+    except BaseException:
+        if process is not None:
+            _stop_scoped_report_client(process)
+        raise
+
+
+def _reap_scoped_report_client(process, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise Refuse("supervisor client deadline; service unresolved")
+    try:
+        code = process.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
-        _stop_scoped_report_client(process)
         raise Refuse("supervisor client deadline; service unresolved") from None
+    if time.monotonic() >= deadline:
+        raise Refuse("supervisor client deadline; service unresolved")
+    return code
 
 
 def wait_scoped_cgroup_empty(process, groupfd, events, identity, invocation, deadline):
@@ -383,29 +423,16 @@ def run_scoped_report(work, lease, lease_stat, command):
         raise Refuse("scoped supervisor unit already exists")
     deadline = time.monotonic() + 210
     with observe_optional_manager() as (owner, current_manager), tempfile.TemporaryFile(dir=work) as receipt:
-        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=receipt,
-            env=dict(os.environ, LC_ALL="C", LANG="C", SYSTEMD_COLORS="off", SYSTEMD_LOG_COLOR="0",
-                     SYSTEMD_LOG_TARGET="console", SYSTEMD_LOG_LEVEL="info",
-                     SYSTEMD_LOG_LOCATION="0", SYSTEMD_LOG_TIME="0", SYSTEMD_LOG_TID="0"))
         observation_error = None
         sample = None
-        try:
-            # A fast or already-vanished process cannot qualify. The producer
-            # does not infer an empty cgroup from a later missing name.
-            sample = observe_original_scoped_group(process, unit, group, owner, current_manager, deadline)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-            observation_error = exc
-        except KeyboardInterrupt:
-            _stop_scoped_report_client(process)
-            raise
-        except BaseException:
-            _reap_scoped_report_client(process, deadline)
-            raise
-        try:
+        with _owned_supervisor_client(command, receipt) as process:
+            try:
+                # A fast or already-vanished process cannot qualify. The producer
+                # does not infer an empty cgroup from a later missing name.
+                sample = observe_original_scoped_group(process, unit, group, owner, current_manager, deadline)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                observation_error = exc
             code = _reap_scoped_report_client(process, deadline)
-        except KeyboardInterrupt:
-            _stop_scoped_report_client(process)
-            raise
         if code != 0:
             return code, None
         receipt.seek(0)
@@ -474,32 +501,20 @@ def _run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_u
     sample = None
     with manager as (owner, current_manager), tempfile.TemporaryFile(dir=work) as launcher_output:
         deadline = time.monotonic() + timeout if success_scope is not None else None
-        child=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=launcher_output,
-            env=dict(os.environ, LC_ALL='C', LANG='C', SYSTEMD_COLORS='off', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
-                     SYSTEMD_LOG_LEVEL='info', SYSTEMD_LOG_LOCATION='0',
-                     SYSTEMD_LOG_TIME='0', SYSTEMD_LOG_TID='0'))
-        try:
+        with _owned_supervisor_client(command, launcher_output) as child:
             if owner is not None:
                 try:
                     sample = observe_original_scoped_group(child, unit, cgroup, owner, current_manager, deadline)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                     # A missing success proof must not change the failure observer.
                     sample = None
-            code=child.wait(timeout=timeout if deadline is None else max(.01, deadline - time.monotonic()))
-        except BaseException as error:
-            # Reap only the waiting client. This says nothing about whether
-            # systemd's service or descendants stopped.
-            if child.poll() is None:
-                child.terminate()
-                try:child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=5)
+            if deadline is not None:
+                code = _reap_scoped_report_client(child, deadline)
             else:
-                child.wait()
-            if isinstance(error, subprocess.TimeoutExpired):
-                raise Refuse('supervisor client deadline; service unresolved') from None
-            raise
+                try:
+                    code = child.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    raise Refuse("supervisor client deadline; service unresolved") from None
         if code<0:
             return ObservedScopedExit(code)
         launcher_output.seek(0)
