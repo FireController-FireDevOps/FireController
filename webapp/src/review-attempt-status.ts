@@ -134,6 +134,14 @@ function replyWaitStatus(
 ): ReviewAttemptStatus | undefined {
   const wait = progress?.reply_wait;
   if (!wait || wait.attempt_id !== attempt.source_attempt_id) return undefined;
+  if (wait.state === 'expired' && wait.outcome === 'replacement_request_capacity') {
+    return {
+      text: 'Review request capacity was full',
+      kind: 'attention',
+      description:
+        'The Hosted wait expired without queuing a replacement. Once capacity frees up, you can make one fresh Hosted review request.',
+    };
+  }
   if (wait.outcome === 'reply_cooldown_window_elapsed' && (wait.state === 'waiting' || wait.state === 'expired')) {
     return wait.state === 'waiting'
       ? {

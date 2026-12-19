@@ -141,6 +141,22 @@ describe('attempt activity is separate from a PR review verdict', () => {
         reply_wait: { ...replyWait, state: 'expired', next_check_at: undefined, outcome: 'generation_limit' },
       }),
     ).toMatchObject({ text: 'Allowance retry limit reached', kind: 'attention' });
+    expect(
+      reviewAttemptStatus(pending, {
+        ...hostedProgress,
+        reply_wait: {
+          ...replyWait,
+          state: 'expired',
+          next_check_at: undefined,
+          outcome: 'replacement_request_capacity',
+        },
+      }),
+    ).toMatchObject({
+      text: 'Review request capacity was full',
+      kind: 'attention',
+      description:
+        'The Hosted wait expired without queuing a replacement. Once capacity frees up, you can make one fresh Hosted review request.',
+    });
     const cooldownWindow = { ...replyWait, outcome: 'reply_cooldown_window_elapsed' };
     expect(reviewAttemptStatus(pending, { ...hostedProgress, reply_wait: cooldownWindow })).toMatchObject({
       text: 'Allowance cooldown reaches deadline',

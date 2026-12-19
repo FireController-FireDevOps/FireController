@@ -546,6 +546,8 @@ func blockedReviews(ctx context.Context, tx *sql.Tx, now time.Time) (finding, er
 		}
 		if p.Reason == reviewexec.HostedReplyWaitReason && p.HostedReplyOutcome == reviewexec.HostedReplyCooldownElapsed {
 			detail += " CodeRabbit replied with a cooldown that left no time for a follow-up before the deadline. No review started. Check CodeRabbit, then make one fresh Hosted review request."
+		} else if p.Reason == reviewexec.HostedReplyWaitReason && p.HostedReplyOutcome == reviewexec.HostedReplyReplacementRequestCapacity {
+			detail += " The Hosted wait expired, and FireController could not queue its replacement because review request capacity was full. If you still want the review, make one fresh Hosted review request after capacity frees up."
 		} else if p.Reason == reviewexec.HostedReplyWaitReason {
 			detail += " CodeRabbit did not answer FireController's rate-limit query through the reply wait and its one re-ask, or the retry chain reached its cap. Check CodeRabbit on the PR, then make one fresh Hosted review request; a newer request, a new push or closing the PR clears this."
 		}

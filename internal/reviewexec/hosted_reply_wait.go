@@ -22,11 +22,12 @@ import (
 // replacement is an owned blocked-review condition for the PR's review owner
 // (BlockedPulls).
 const (
-	HostedReplyCallTimeout     = 30 * time.Second // Existing per-check provider timeout.
-	HostedReplyCooldownElapsed = "reply_cooldown_window_elapsed"
-	HostedReplyWaitReason      = "hosted_allowance_reply_pending"
-	hostedReplyWaitWindow      = 2 * time.Hour
-	hostedReplyWaitGenerations = 3
+	HostedReplyCallTimeout                = 30 * time.Second // Existing per-check provider timeout.
+	HostedReplyReplacementRequestCapacity = "replacement_request_capacity"
+	HostedReplyCooldownElapsed            = "reply_cooldown_window_elapsed"
+	HostedReplyWaitReason                 = "hosted_allowance_reply_pending"
+	hostedReplyWaitWindow                 = 2 * time.Hour
+	hostedReplyWaitGenerations            = 3
 	// CodeRabbit does not answer a query it dropped, so a silent query is
 	// re-asked once after hostedReplyFirstWait; the re-ask waits longer, then
 	// the lane alerts as a stuck review (Ben, 8 Dec 2026).
@@ -330,7 +331,7 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_reply_waits WHERE replacement_operation_id=? AND outcome=?)`, check.OperationID, hostedReplyReasked).Scan(&reasked); err != nil || reasked {
 					return err
 				}
-				replacement, outcome, err := e.fileHostedReplyReplacement(ctx, tx, check)
+				replacement, outcome, err := e.fileExpiredHostedReplyReplacement(ctx, tx, check)
 				if err != nil {
 					return err
 				}
@@ -390,6 +391,29 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 		}
 	}
 	return result, err
+}
+
+// Keep expiry outside the replacement savepoint. Ordinary capacity refusal
+// must not retain any writes staged by replacement admission.
+func (e *Engine) fileExpiredHostedReplyReplacement(ctx context.Context, tx *sql.Tx, check HostedReplyCheck) (string, string, error) {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT hosted_reply_expired_replacement`); err != nil {
+		return "", "", err
+	}
+	replacement, outcome, err := e.fileHostedReplyReplacement(ctx, tx, check)
+	if err != nil {
+		var refusal *core.Error
+		if !errors.As(err, &refusal) || refusal.Status != 503 || refusal.Code != "overloaded" || refusal.Message != reviewRequestCapacityMessage {
+			return "", "", err
+		}
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO hosted_reply_expired_replacement`); err != nil {
+			return "", "", err
+		}
+		replacement, outcome = "", HostedReplyReplacementRequestCapacity
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE hosted_reply_expired_replacement`); err != nil {
+		return "", "", err
+	}
+	return replacement, outcome, nil
 }
 
 // fileHostedReplyReplacement files one ordinary request under the original

@@ -255,3 +255,87 @@ func TestHostedReplyCooldownWithNoFullCallSlotSettlesAtDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedReplyWaitExpiredReplacementCapacitySettlement(t *testing.T) {
+	for _, kind := range []string{"capacity", "storage failure", "ordinary replacement"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			f := newAttemptFixture(t)
+			f.configure(t, attemptProject, "test-capability", 0, false)
+			markHeld := func(key string, pull int64) string {
+				t.Helper()
+				o := f.enqueue(t, attemptProject, key, "hosted", pull, 1)
+				a := f.start(t, attemptProject, o)
+				if _, err := f.e.Advance(ctx, attemptProject, a.ID, a.Revision, "held", HostedReplyWaitReason, ""); err != nil {
+					t.Fatal(err)
+				}
+				return o.ID
+			}
+			other := markHeld("unrelated-hosted-expiry", 4)
+			// Enqueueing #2 normally adopts pending holds. Reset the unrelated
+			// fixture row so replacement admission must adopt it again.
+			op := markHeld("terminal-hosted-expiry", 2)
+			admissionSQL(t, f, `DELETE FROM review_hosted_reply_waits WHERE operation_id=?`, other)
+			now := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
+			e, err := New(f.store, attemptCapabilities, WithExecutionClock(func() time.Time { return now }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := now.Format(time.RFC3339Nano)
+			admissionSQL(t, f, `INSERT INTO review_hosted_reply_waits
+				(operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,updated_at)
+				SELECT id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,0,'waiting',0,?,?,? FROM review_operations WHERE id=?`, at, at, at, op)
+			switch kind {
+			case "capacity":
+				// Reuse this ordinary fixture's configured worker rather than
+				// the run-selection fixture's differently named worker.
+				admissionSQL(t, f, `WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?)
+					INSERT INTO review_operations(id,project_id,actor_id,worker_id,configuration_revision,policy_revision,capability_fingerprint,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at)
+					SELECT 'expired-wait-capacity-'||n.x,o.project_id,o.actor_id,o.worker_id,o.configuration_revision,o.policy_revision,o.capability_fingerprint,4,'hosted',o.head_sha,'queued',1,'','',?,?
+					FROM n, review_operations o WHERE o.id=?`, requestProjectCapacity, at, at, op)
+			case "storage failure":
+				admissionSQL(t, f, `CREATE TRIGGER test_expired_reply_storage BEFORE INSERT ON review_hosted_reply_waits
+					WHEN NEW.pull_number=4 BEGIN SELECT RAISE(ABORT, 'synthetic adoption storage failure'); END`)
+			}
+			waitCount := func() int {
+				return attemptCount(t, f.store, `SELECT count(*) FROM review_hosted_reply_waits WHERE operation_id=?`, other)
+			}
+			replacementCount := func() int {
+				return attemptCount(t, f.store, `SELECT count(*) FROM review_operations WHERE project_id=? AND pull_number=2 AND id<>?`, attemptProject, op)
+			}
+			if waitCount() != 0 || replacementCount() != 0 {
+				t.Fatal("fixture did not begin with an unadopted hold and no replacement")
+			}
+
+			head := strings.Repeat("a", 40)
+			result, err := e.RecordHostedReplyCheck(ctx, HostedReplyCheck{OperationID: op, ProjectID: attemptProject, PullNumber: 2, HeadSHA: head},
+				HostedReplyObservation{Open: true, CurrentHeadSHA: head})
+			var state, outcome, replacement string
+			if readErr := f.store.DB().QueryRowContext(ctx, `SELECT state,outcome,replacement_operation_id FROM review_hosted_reply_waits WHERE operation_id=?`, op).Scan(&state, &outcome, &replacement); readErr != nil {
+				t.Fatal(readErr)
+			}
+			switch kind {
+			case "capacity":
+				if err != nil || state != "expired" || outcome != HostedReplyReplacementRequestCapacity || replacement != "" ||
+					result.State != state || result.Outcome != outcome || result.ReplacementOperationID != "" || waitCount() != 0 || replacementCount() != 0 {
+					t.Fatalf("capacity did not retain only terminal expiry: result=%+v err=%v row=(%q,%q,%q)", result, err, state, outcome, replacement)
+				}
+				due, err := e.DueHostedReplyChecks(ctx, "test-capability")
+				if err != nil || slices.ContainsFunc(due, func(check HostedReplyCheck) bool { return check.OperationID == op }) {
+					t.Fatalf("terminal expiry reentered automatic polling: %+v (%v)", due, err)
+				}
+			case "storage failure":
+				attemptCode(t, err, "storage_unavailable")
+				if state != "waiting" ||
+					outcome != "" || replacement != "" || waitCount() != 0 || replacementCount() != 0 {
+					t.Fatalf("storage failure did not roll back expiry: err=%v row=(%q,%q,%q)", err, state, outcome, replacement)
+				}
+			case "ordinary replacement":
+				if err != nil || state != "expired" || outcome != hostedReplyReasked || replacement == "" ||
+					result.ReplacementOperationID != replacement || waitCount() != 1 || replacementCount() != 1 {
+					t.Fatalf("ordinary replacement changed: result=%+v err=%v row=(%q,%q,%q)", result, err, state, outcome, replacement)
+				}
+			}
+		})
+	}
+}

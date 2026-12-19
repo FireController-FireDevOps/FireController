@@ -14,6 +14,8 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
+const reviewRequestCapacityMessage = "Review request capacity is occupied; recover or finish existing operations."
+
 func validateConfigurationShape(c Configuration) error {
 	if c.QueueSortMode != "" && c.QueueSortMode != "auto" && c.QueueSortMode != "manual" {
 		return invalid()
@@ -363,7 +365,7 @@ func (e *Engine) enqueueRequestTx(ctx context.Context, tx *sql.Tx, scope core.Sc
 		return Receipt{}, err
 	}
 	if local >= requestProjectCapacity || total >= requestGlobalCapacity {
-		return Receipt{}, core.Fail("overloaded", "Review request capacity is occupied; recover or finish existing operations.", 503)
+		return Receipt{}, core.Fail("overloaded", reviewRequestCapacityMessage, 503)
 	}
 	id, at := core.NewID("review_operation"), stamp()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO review_operations(id,project_id,actor_id,worker_id,configuration_revision,policy_revision,capability_fingerprint,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,allow_out_of_order,override_file_limit) VALUES(?,?,?,?,?,?,?,?,?,?,'queued',1,'','',?,?,?,?)`, id, scope.ProjectID, scope.PrincipalID, scope.WorkerID, revision, policy.Revision, binding, r.PullNumber, r.Channel, r.HeadSHA, at, at, r.AllowOutOfOrder, r.OverrideFileLimit); err != nil {
