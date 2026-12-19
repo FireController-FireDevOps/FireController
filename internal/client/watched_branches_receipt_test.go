@@ -26,3 +26,17 @@ func TestWatchedBranchesClientKeepsOrderedSelectionAndProject(t *testing.T) {
 		t.Fatalf("watched branch selection changed: %+v, %v", got, err)
 	}
 }
+
+func TestWatchedBranchClientUsesPlainNamePolicy(t *testing.T) {
+	for _, branch := range []string{"develop", "topic/feature", "topic/HEAD", "head"} {
+		if !client.ValidWatchedBranch(branch) {
+			t.Errorf("ordinary branch %q was refused", branch)
+		}
+	}
+	if client.ValidWatchedBranch("HEAD") || client.ValidWatchedBranches([]string{"develop", "HEAD"}) {
+		t.Fatal("reserved HEAD was accepted as a watched branch")
+	}
+	if !client.ValidWatchedBranches(nil) || !client.ValidWatchedBranches([]string{"develop", "topic/feature"}) {
+		t.Fatal("existing client list semantics changed")
+	}
+}
