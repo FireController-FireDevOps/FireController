@@ -11,6 +11,7 @@ func TestValidBranchName(t *testing.T) {
 		want bool
 	}{
 		{"develop", true}, {"topic/feature", true}, {" release", false}, {"refs/heads/topic", false},
+		{"HEAD", false}, {"topic/HEAD", true}, {"head", true},
 		{"topic/branch.lock", false}, {"topic//branch", false}, {"topic/.branch", false},
 		{"branch..name", false}, {"branch@{name", false}, {"@", false}, {"-branch", false},
 		{"topic\\branch", false}, {"topic\u0007", false}, {"topic\u00a0branch", false},

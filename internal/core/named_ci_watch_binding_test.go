@@ -93,6 +93,21 @@ func TestNamedCIWatchBindingV8PreservesExplicitProjectAndWorker(t *testing.T) {
 	if _, _, err := s.ReplayNamedCIWatchEnrollment(ctx, scope, "fixture-enrollment", preflight, changed); err == nil {
 		t.Fatal("altered intent replayed the original receipt")
 	}
+	// The new key must neither return a watch that expires too soon nor
+	// change the original receipt's expiry.
+	longer := intent
+	longer.TTL = time.Hour
+	tooShort, err := s.enrollNamedCIWatch(ctx, scope, "fixture-longer-enrollment", preflight, candidate, qualified, longer)
+	var conflict *Error
+	if !errors.As(err, &conflict) || conflict.Code != "conflict" || tooShort.ID != "" {
+		t.Fatalf("longer enrollment did not explicitly conflict: %#v %v", tooShort, err)
+	}
+	shorter := intent
+	shorter.TTL = 5 * time.Minute
+	reused, err := s.enrollNamedCIWatch(ctx, scope, "fixture-shorter-enrollment", preflight, candidate, qualified, shorter)
+	if err != nil || reused.ID != first.ID || reused.ExpiresAt != first.ExpiresAt {
+		t.Fatalf("equivalent watch covering the requested lifetime was not reused: %#v %v", reused, err)
+	}
 	if _, _, err := s.ReplayNamedCIWatchEnrollment(ctx, otherWorker, "fixture-enrollment", preflight, intent); err == nil {
 		t.Fatal("another worker replayed the original receipt")
 	}
@@ -160,6 +175,36 @@ func TestNamedCIWatchBindingV8PreservesExplicitProjectAndWorker(t *testing.T) {
 	multiConnectorExec(t, s, `UPDATE worker_pause_state SET revision=2,paused=0 WHERE project_id=? AND worker_id='worker'`, p)
 	if _, err := s.ReadNamedCIWatchStatus(ctx, scope, id, pin); err == nil {
 		t.Fatal("pause/unpause epoch retained old consent")
+	}
+	// Four pending rows from the original epoch remain physically present.
+	// The original enrollment is pending; add three canonical retained rows.
+	for _, staleID := range []string{
+		"ci_watch_22222222222222222222222222222222",
+		"ci_watch_33333333333333333333333333333333",
+		"ci_watch_44444444444444444444444444444444",
+	} {
+		multiConnectorExec(t, s, `INSERT INTO named_ci_watches(id,instance_id,project_id,worker_id,credential_id,identity_json,expires_at) VALUES(?,?,?,?,?,?,?)`, staleID, s.InstanceID(), p, "worker", "connector", string(body), exp)
+	}
+	current, err := s.PreflightNamedCIWatchEnrollment(ctx, scope, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !namedCIWatchPastPauseEpoch(string(body), current.pauseRevision) ||
+		namedCIWatchPastPauseEpoch(string(body), preflight.pauseRevision) ||
+		namedCIWatchPastPauseEpoch(string(body)+" ", current.pauseRevision) ||
+		namedCIWatchPastPauseEpoch(`{"enrollment_pause_revision":0}`, current.pauseRevision) {
+		t.Fatal("only a canonical older pause epoch can release a slot")
+	}
+	newWatch, err := s.enrollNamedCIWatch(ctx, scope, "fixture-current-enrollment", current, candidate, qualified, intent)
+	if err != nil || newWatch.ID == "" || newWatch.ID == first.ID {
+		t.Fatalf("a prior epoch blocked current enrollment: %#v %v", newWatch, err)
+	}
+	var kept int
+	if err := s.DB().QueryRow("SELECT COUNT(*) FROM named_ci_watches WHERE instance_id=? AND settled_at IS NULL", s.InstanceID()).Scan(&kept); err != nil || kept != 5 {
+		t.Fatalf("prior consent rows were not retained: %d %v", kept, err)
+	}
+	if _, err := s.ReadNamedCIWatchStatus(ctx, scope, first.ID, pin); err == nil {
+		t.Fatal("released slot revived the old watch")
 	}
 	multiConnectorExec(t, s, `UPDATE grants SET can_write=0,can_manage=0 WHERE credential_id='connector' AND project_id=?`, p)
 	if _, err := s.PreflightNamedCIWatchEnrollment(ctx, scope, pin); err == nil {

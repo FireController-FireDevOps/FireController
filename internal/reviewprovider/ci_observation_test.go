@@ -145,7 +145,8 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 				checks = append(checks, map[string]any{"context": fmt.Sprintf("build-%d", i), "app_id": 10})
 			}
 		}
-		body = map[string]any{"required_status_checks": map[string]any{"strict": true, "checks": checks, "contexts": []string{}}}
+		strict := f.mode != "named_wait_between_snapshots_authority_moves" || call <= 3
+		body = map[string]any{"required_status_checks": map[string]any{"strict": strict, "checks": checks, "contexts": []string{}}}
 	case r.URL.Path == "/repos/owner/repo/rules/branches/main":
 		body = []any{}
 	case r.URL.Path == candidatePullPath:
