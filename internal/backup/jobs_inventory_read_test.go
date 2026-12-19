@@ -85,7 +85,10 @@ func TestJobsSchemaInventoryAcceptsCleanAbsentAndCurrentJobs(t *testing.T) {
 		t.Fatal("install current Jobs domain", err)
 	}
 	if err := validateJobsOwnedSchema(ctx, s.DB(), map[string]int{
-		"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1,
+		"jobs":                          jobs.SchemaVersion,
+		jobs.ProgressRetentionDomain:    1,
+		jobs.AssignmentProvenanceDomain: 1,
+		jobs.TypedWaitAuditDomain:       jobs.TypedWaitAuditSchemaVersion,
 	}); err != nil {
 		t.Fatal("current Jobs domain", err)
 	}

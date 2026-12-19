@@ -6,6 +6,11 @@ export interface JobSummary {id: string; title: string; worker_id: string; statu
 export interface JobProgress {summary: string; next: string; blocker: string; evidence: string[]}
 export interface JobResumeChecklist {revision: number; remaining: ChecklistItem[]; completed: number; total: number}
 export interface Job extends JobSummary {project_id: string; brief: string; created_at: string; updated_at: string; progress?: JobProgress; checklist?: JobResumeChecklist; notes?: Page<NoteSummary>; blocked_by?: string[]}
+export interface JobAuthoredSummary { job_id: string; job_revision: number; revision: number; title: string; body: string }
+export interface JobWait {id: string; kind: "job" | "person" | "text" | "ci" | "pr_merged"; job_id?: string; worker_id?: string; text?: string; pull_number?: number}
+export interface JobWaitView extends Job { blockers: JobWait[] }
+export interface JobRevisionState { id: string; project_id: string; title: string; brief: string; worker_id: string; status: JobSummary["status"]; revision: number; created_at: string; updated_at: string; progress?: JobProgress }
+export interface JobHistoryEntry { revision: number; actor_id: string; state: JobRevisionState; created_at: string }
 export interface Checkpoint {id: string; project_id: string; job_id: string; job_revision: number; sequence: number; actor_id: string; worker_id: string; done: string; next: string; blocker: string; evidence: string[]; created_at: string}
 export interface LatestCheckpoint {job_id: string; job_revision: number; checkpoint: Checkpoint|null}
 export interface JobUpdate {id: string; project_id: string; job_id: string; job_revision: number; sequence: number; actor_id: string; worker_id: string; body: string; evidence: string[]; created_at: string}
@@ -22,7 +27,7 @@ export interface ProjectMapRevision extends ProjectMapHistorySummary {state: Pro
 export interface ProjectMapOptions extends PageOptions {kind?: ProjectMapKind; archived?: boolean}
 export interface JobWorkstream {job_id: string; workstream_id: string; workstream_title: string; revision: number}
 export interface JobWorkstreamHistoryEntry {revision: number; workstream_id: string; workstream_title: string; job_revision: number; actor_id: string; created_at: string}
-export interface JobOptions extends PageOptions {worker_id?: string; status?: JobSummary['status']}
+export interface JobOptions extends PageOptions {worker_id?: string; status?: JobSummary['status'] | 'open'}
 export interface InboxOptions extends PageOptions {unread?: boolean; unacknowledged?: boolean}
 export interface InboxItem {id: string; conversation_id: string; sender_worker_id: string; recipient_worker_id: string; preview: string; preview_truncated: boolean; seen: boolean; acknowledged: boolean; created_at: string}
 export interface Message {id: string; conversation_id: string; sender_worker_id: string; recipient_worker_id: string; reply_to_message_id?: string; body: string; created_at: string}

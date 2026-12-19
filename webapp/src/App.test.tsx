@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, MemoryRouter } from 'react-router';
-import { ArchivedHostedAttemptControl, HostedAttemptDetails, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, restoreReviewQueuePage, restoreReviewQueueScroll, saveReviewQueuePage, scheduleReviewQueueScroll } from './App';
+import { ArchivedHostedAttemptControl, HostedAttemptDetails, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, readJobPanel, restoreReviewQueuePage, restoreReviewQueueScroll, saveReviewQueuePage, scheduleReviewQueueScroll } from './App';
 
 describe('health poll session ownership', () => {
   it('forwards an authoritative terminal failure only to the active owner', () => {
@@ -17,6 +17,29 @@ describe('health poll session ownership', () => {
     expect(fail).toHaveBeenCalledExactlyOnceWith(ended);
     session.abort();
     forwardTerminalHealthFailure(ended, session.signal, fail);
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('job optional panel session ownership', () => {
+  it('forwards current terminal errors, preserving local errors and abort ownership', async () => {
+    const request = new AbortController();
+    const project = new AbortController();
+    const scope = AbortSignal.any([request.signal, project.signal]);
+    const fail = vi.fn();
+    const missing = new ApiError('not_found', 'missing job panel', 404);
+    const denied = new ApiError('forbidden', 'access ended', 403);
+    const read = vi.fn(async (_signal: AbortSignal) => { throw missing; });
+    await expect(readJobPanel(scope, read, fail)).rejects.toBe(missing);
+    expect(read).toHaveBeenCalledWith(scope);
+    expect(fail).not.toHaveBeenCalled();
+    await expect(readJobPanel(scope, async () => { throw denied; }, fail)).rejects.toBe(denied);
+    expect(fail).toHaveBeenCalledExactlyOnceWith(denied);
+    const stale = readJobPanel(scope, async () => {
+      project.abort();
+      throw denied;
+    }, fail);
+    await expect(stale).rejects.toBe(denied);
     expect(fail).toHaveBeenCalledTimes(1);
   });
 });

@@ -286,11 +286,7 @@ const jobContextKeys = ['progress', 'checklist', 'notes', 'blocked_by'];
 function validJobContext(value: Record<string, unknown>, projectId: string): boolean {
   if (!jobContextKeys.some(key => Object.hasOwn(value, key))) return true;
   const {progress, checklist, notes, blocked_by: blockers} = value;
-  return record(progress) && keys(progress, ['summary', 'next', 'blocker', 'evidence']) &&
-    checkpointText(progress.summary, 8 << 10, false) && checkpointText(progress.next, 8 << 10, false) &&
-    checkpointText(progress.blocker, 4 << 10, false) && Array.isArray(progress.evidence) && progress.evidence.length <= 10 &&
-    progress.evidence.every(ref => checkpointText(ref, 1024, true)) &&
-    [progress.summary, progress.next, progress.blocker, ...progress.evidence].reduce((size, field) => size + new TextEncoder().encode(field).length, 0) <= 16 << 10 &&
+  return validJobProgress(progress) &&
     record(checklist) && keys(checklist, ['revision', 'remaining', 'completed', 'total']) &&
     nonnegative(checklist.revision) && nonnegative(checklist.completed) && nonnegative(checklist.total) &&
     Number(checklist.total) <= 100 && (checklist.revision !== 0 || checklist.total === 0) &&
@@ -298,6 +294,52 @@ function validJobContext(value: Record<string, unknown>, projectId: string): boo
     Number(checklist.completed) + checklist.remaining.length === Number(checklist.total) &&
     typeof value.id === 'string' && validNotePage(notes, 5, projectId, {job_id: value.id}) &&
     Array.isArray(blockers) && blockers.length <= 20 && blockers.every(retainedBlockerID) && new Set(blockers).size === blockers.length;
+}
+function validJobProgress(progress: unknown): progress is import("./types").JobProgress {
+  return record(progress) && keys(progress, ['summary', 'next', 'blocker', 'evidence']) &&
+    checkpointText(progress.summary, 8 << 10, false) && checkpointText(progress.next, 8 << 10, false) &&
+    checkpointText(progress.blocker, 4 << 10, false) && Array.isArray(progress.evidence) && progress.evidence.length <= 10 &&
+    progress.evidence.every(ref => checkpointText(ref, 1024, true)) &&
+    [progress.summary, progress.next, progress.blocker, ...progress.evidence].reduce((size, field) => size + new TextEncoder().encode(field).length, 0) <= 16 << 10;
+}
+// Historical waits are retained data, never navigation selectors or live wait edits.
+function validArchivedWait(value: unknown): value is import("./types").JobWait {
+  const archivedID = (candidate: unknown): candidate is string =>
+    contentText(candidate, 128) && !/^\p{White_Space}|\p{White_Space}$|\p{Cc}/u.test(candidate);
+  if (!record(value) || !archivedID(value.id)) return false;
+  if (value.kind === 'job') return keys(value, ['id', 'kind', 'job_id']) && archivedID(value.job_id);
+  if (value.kind === 'person') return keys(value, ['id', 'kind', 'worker_id', 'text']) && archivedID(value.worker_id) && checkpointText(value.text, 4096, true);
+  if (value.kind === 'text') return keys(value, ['id', 'kind', 'text']) && checkpointText(value.text, 4096, true);
+  return (value.kind === 'ci' || value.kind === 'pr_merged') && keys(value, ['id', 'kind', 'pull_number']) &&
+    Number.isSafeInteger(value.pull_number) && Number(value.pull_number) > 0 && Number(value.pull_number) <= 2147483647;
+}
+
+function validArchivedWaitMetadata(state: Record<string, unknown>): boolean {
+  // Match the explicit metadata accepted by the Go retained-history reader.
+  const {blockers, quiet_timeout_seconds: timeout, cleared_blocker: clear} = state;
+  if (Object.hasOwn(state, 'blockers') &&
+      (!Array.isArray(blockers) || blockers.length > 21 || !blockers.every(validArchivedWait) ||
+        new Set(blockers.map(blocker => blocker.id)).size !== blockers.length)) return false;
+  if (Object.hasOwn(state, 'quiet_timeout_seconds') &&
+      (!Number.isSafeInteger(timeout) || Number(timeout) < 0 || Number(timeout) > 30 * 24 * 60 * 60)) return false;
+  return !Object.hasOwn(state, 'cleared_blocker') ||
+    record(clear) && keys(clear, ['blocker', 'outcome'], ['evidence']) && validArchivedWait(clear.blocker) &&
+    contentText(clear.outcome, 4 << 20) && (!Object.hasOwn(clear, 'evidence') || contentText(clear.evidence, 4 << 20, true));
+}
+function validJobHistoryEntry(value: unknown, projectId: string, jobId: string): value is import("./types").JobHistoryEntry {
+  if (!record(value) || !keys(value, ["revision", "actor_id", "state", "created_at"]) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || !id(value.actor_id) || !timestamp(value.created_at) || !record(value.state)) return false;
+  const state = value.state;
+  return keys(state, ["id","project_id","title","brief","worker_id","status","revision","created_at","updated_at"], ["progress", "blockers", "quiet_timeout_seconds", "cleared_blocker"]) && validArchivedWaitMetadata(state) && state.project_id === projectId && state.id === jobId && state.revision === value.revision && contentText(state.title,240) && contentText(state.brief,32768,true) && jobOwner(state.worker_id) && typeof state.status === "string" && jobStatuses.has(state.status) && timestamp(state.created_at) && timestamp(state.updated_at) && (!Object.hasOwn(state,"progress") || validJobProgress(state.progress));
+}
+// Keep in sync with jobblocker.MaxReadableEntries; only the opt-in live read uses this recovery limit.
+const maxReadableLiveJobWaits = 41;
+
+function validLiveJobWait(value: unknown): value is import("./types").JobWait {
+  if (!record(value) || !id(value.id)) return false;
+  if (value.kind === "job") return keys(value, ["id", "kind", "job_id"]) && id(value.job_id);
+  if (value.kind === "person") return keys(value, ["id", "kind", "worker_id", "text"]) && workerIdentity(value.worker_id) && checkpointText(value.text, 4096, true);
+  if (value.kind === "text") return keys(value, ["id", "kind", "text"]) && checkpointText(value.text, 4096, true);
+  return (value.kind === "ci" || value.kind === "pr_merged") && keys(value, ["id", "kind", "pull_number"]) && Number.isSafeInteger(value.pull_number) && Number(value.pull_number) > 0 && Number(value.pull_number) <= 2147483647;
 }
 function validJob(value: unknown, projectId: string): value is Job {
   return record(value) && keys(value, ['id', 'project_id', 'title', 'brief', 'worker_id', 'status', 'revision', 'created_at', 'updated_at'], jobContextKeys) && validJobContext(value, projectId) && value.project_id === projectId && id(value.id) && contentText(value.title, 240) && contentText(value.brief, 32768, true) && jobOwner(value.worker_id) && typeof value.status === 'string' && jobStatuses.has(value.status) && Number.isSafeInteger(value.revision) && Number(value.revision) > 0 && timestamp(value.created_at) && timestamp(value.updated_at);
@@ -1000,7 +1042,7 @@ export class Api {
   async jobs(options: JobOptions = {}, signal?: AbortSignal): Promise<Page<JobSummary>> {
     const query = pageOptions(options);
     if (options.worker_id !== undefined) { if (!workerIdentity(options.worker_id)) throw new ApiError('invalid_request', 'The worker filter is invalid.'); query.set('worker_id', options.worker_id); }
-    if (options.status !== undefined) { if (!jobStatuses.has(options.status)) throw new ApiError('invalid_request', 'The job status filter is invalid.'); query.set('status', options.status); }
+    if (options.status !== undefined) { if (options.status !== 'open' && !jobStatuses.has(options.status)) throw new ApiError('invalid_request', 'The job status filter is invalid.'); query.set('status', options.status); }
     const value = await this.finiteGet(withQuery(this.projectRoute('jobs'), query), signal);
     if (!validPage(value, defaultLimit(options)) || !value.items.every(validSummary)) throw new ApiError('invalid_response', 'The service returned an invalid job page.');
     return value as Page<JobSummary>;
@@ -1009,6 +1051,41 @@ export class Api {
     if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(this.projectRoute(`jobs/${encodeURIComponent(jobId)}`), signal);
     if (!validJob(value, this.projectId) || value.id !== jobId) throw new ApiError('invalid_response', 'The service returned a job outside this binding.');
+    return value;
+  }
+  async jobAuthoredSummary(jobId: string, signal?: AbortSignal): Promise<import("./types").JobAuthoredSummary> {
+    if (!id(jobId)) throw new ApiError("invalid_request", "The job identifier is invalid.");
+    const value = await this.finiteGet(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/summary`), signal, undefined, 16 << 10);
+    if (!record(value) || !keys(value,["job_id","job_revision","revision","title","body"]) || value.job_id !== jobId || !Number.isSafeInteger(value.job_revision) || Number(value.job_revision) < 1 || !nonnegative(value.revision) || !(value.title === "" && value.body === "" || Number(value.revision) > 0 && contentText(value.title,240) && checkpointText(value.body,2000,true))) throw new ApiError("invalid_response", "The service returned an invalid authored job summary.");
+    return value as unknown as import("./types").JobAuthoredSummary;
+  }
+  async jobWithBlockers(jobId: string, signal?: AbortSignal): Promise<import("./types").JobWaitView> {
+    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    const path = this.projectRoute(`jobs/${encodeURIComponent(jobId)}`);
+    const value = await this.finiteGet(`${path}?include_blockers=true`, signal, undefined, 2 << 20);
+    if (!record(value)) throw new ApiError('invalid_response', 'The service returned an invalid job wait view.');
+    const { blockers, ...job } = value;
+    if (!validJob(job, this.projectId) || job.id !== jobId || !Array.isArray(blockers) || blockers.length > maxReadableLiveJobWaits || !blockers.every(validLiveJobWait) || new Set(blockers.map(wait => wait.id)).size !== blockers.length || blockers.some(wait => wait.job_id === jobId)) throw new ApiError('invalid_response', 'The service returned an invalid job wait view.');
+    return { ...job, blockers };
+  }
+  async jobHistory(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<import("./types").JobHistoryEntry>> {
+    if (!id(jobId)) throw new ApiError("invalid_request", "The job identifier is invalid.");
+    const path = this.projectRoute(`jobs/${encodeURIComponent(jobId)}/history`);
+    const value = await this.finiteGet(withQuery(path, pageOptions(options)), signal, undefined, 4 << 20);
+    if (!validPage(value, defaultLimit(options))) throw new ApiError("invalid_response", "The service returned invalid job revision history.");
+    // The retained history cursor advances from the last emitted revision.
+    let previous = 0;
+    for (const item of value.items) {
+      if (!validJobHistoryEntry(item, this.projectId, jobId) || item.revision <= previous) throw new ApiError("invalid_response", "The service returned invalid job revision history.");
+      previous = item.revision;
+    }
+    return value as Page<import("./types").JobHistoryEntry>;
+  }
+  async jobRevision(jobId: string, revision: number, signal?: AbortSignal): Promise<import("./types").JobHistoryEntry> {
+    if (!id(jobId) || !Number.isSafeInteger(revision) || revision < 1) throw new ApiError("invalid_request", "Select a valid job revision.");
+    const path = this.projectRoute(`jobs/${encodeURIComponent(jobId)}/history/${revision}`);
+    const value = await this.finiteGet(path, signal, undefined, 4 << 20);
+    if (!validJobHistoryEntry(value, this.projectId, jobId) || value.revision !== revision) throw new ApiError("invalid_response", "The service returned the wrong job revision.");
     return value;
   }
   async checkpointLatest(jobId: string, signal?: AbortSignal): Promise<LatestCheckpoint> {

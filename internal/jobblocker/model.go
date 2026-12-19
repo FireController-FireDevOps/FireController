@@ -14,9 +14,13 @@ const (
 	Person   = "person"
 	Text     = "text"
 
-	MaxEntries      = 20
-	MaxTextBytes    = 4096
-	MaxQuietSeconds = 30 * 24 * 60 * 60
+	MaxEntries = 20
+	// MaxReadableEntries accommodates the old independent prerequisite limit
+	// plus retained non-job waits and the one historically migrated wait.
+	// It is not a write or archive limit.
+	MaxReadableEntries = 2*MaxEntries + 1
+	MaxTextBytes       = 4096
+	MaxQuietSeconds    = 30 * 24 * 60 * 60
 )
 
 type Input struct {

@@ -97,7 +97,12 @@ func TestRetainedJobSchemaCanceledReadIsUnavailable(t *testing.T) {
 			return validateUnifiedJobProgressPhysicalSchema(ctx, f.store.DB(), true)
 		}},
 		{"shared", func(ctx context.Context) error {
-			return validateJobsOwnedSchema(ctx, f.store.DB(), map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1})
+			return validateJobsOwnedSchema(ctx, f.store.DB(), map[string]int{
+				"jobs":                          jobs.SchemaVersion,
+				jobs.ProgressRetentionDomain:    1,
+				jobs.AssignmentProvenanceDomain: 1,
+				jobs.TypedWaitAuditDomain:       jobs.TypedWaitAuditSchemaVersion,
+			})
 		}},
 	} {
 		t.Run(check.name, func(t *testing.T) {

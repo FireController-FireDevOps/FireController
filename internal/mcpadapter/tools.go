@@ -34,6 +34,8 @@ type arguments struct {
 	ownerManagement            *ownerManagementInvocation
 	existingManagement         *existingManagementArgs
 	includeRetired             bool
+	includeBlockers            bool
+	jobRevision                int64
 	reviewRun                  client.ReviewRunRequest
 	reviewOperations           client.ReviewOperationsOptions
 	operationStatus            *operationStatusInput
@@ -437,9 +439,17 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "job_primary_replace":
 				value, err = service.ReplacePrimaryJob(ctx, args.key, args.primary)
 			case "job_read":
-				value, err = service.Job(ctx, args.id)
+				if args.includeBlockers {
+					value, err = service.JobWithBlockers(ctx, args.id)
+				} else {
+					value, err = service.Job(ctx, args.id)
+				}
 			case "job_history":
-				value, err = service.JobHistory(ctx, args.id, options)
+				if args.jobRevision > 0 {
+					value, err = service.JobRevision(ctx, args.id, args.jobRevision)
+				} else {
+					value, err = service.JobHistory(ctx, args.id, options)
+				}
 			case "job_update":
 				value, err = service.UpdateJob(ctx, args.key, args.id, args.patch)
 			case "job_progress_history":

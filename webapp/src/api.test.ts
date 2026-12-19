@@ -1933,3 +1933,100 @@ it('reads backup health once for the connected project and selected worker', asy
   expect(options.headers.get('X-FC-Worker')).toBe('worker_operator');
   expect(options.cache).toBe('no-store');
 });
+
+describe('coordinator job waits and retained revision transport', () => {
+  it('reads only the requested typed wait view and rejects conflicting IDs', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const waits = [{id:'wait-1',kind:'text',text:'Check the winning revision.'}];
+    const fetcher = vi.fn(async (_input: RequestInfo | URL) => json({...job, blockers: waits}));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(client.jobWithBlockers(job.id)).resolves.toEqual({...job, blockers: waits});
+    expect(String(fetcher.mock.calls[0]?.[0])).toContain('include_blockers=true');
+    fetcher.mockImplementation(async () => json({...job, blockers: [...waits, ...waits]}));
+    await expect(client.jobWithBlockers(job.id)).rejects.toMatchObject({code:'invalid_response'});
+  });
+
+  it('accepts a full bounded wait recovery set and rejects overflow', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const waits = Array.from({length: 42}, (_, i) => ({id: `wait-${i}`, kind: 'text', text: 'Retained wait.'}));
+    const fetcher = vi.fn(async (_input: RequestInfo | URL) => json({...job, blockers: waits.slice(0, 41)}));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(client.jobWithBlockers(job.id)).resolves.toEqual({...job, blockers: waits.slice(0, 41)});
+    fetcher.mockImplementation(async () => json({...job, blockers: waits}));
+    await expect(client.jobWithBlockers(job.id)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it('accepts increasing server revision pages and reuses their opaque cursor', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const entry = (revision: number) => ({
+      revision, actor_id: 'actor_one', state: { ...job, revision }, created_at: job.created_at,
+    });
+    const first = { items: [entry(1), entry(2)], has_more: true, cursor: 'retained-next' };
+    const second = { items: [entry(3)], has_more: false };
+    const fetcher = vi.fn(async (input: RequestInfo | URL) =>
+      json(new URL(String(input)).searchParams.has('cursor') ? second : first),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    const page = await client.jobHistory(job.id, { limit: 100 });
+    expect(page).toEqual(first);
+    await expect(client.jobHistory(job.id, { limit: 100, cursor: page.cursor })).resolves.toEqual(second);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    for (const [input] of fetcher.mock.calls) {
+      const request = new URL(String(input));
+      expect(request.pathname).toBe(`/api/v1/projects/project_one/jobs/${job.id}/history`);
+      expect(request.searchParams.get('limit')).toBe('100');
+    }
+    expect(new URL(String(fetcher.mock.calls[1]?.[0])).searchParams.get('cursor')).toBe('retained-next');
+    for (const items of [[entry(2), entry(1)], [entry(1), entry(1)]]) {
+      fetcher.mockImplementationOnce(async () => json({ items, has_more: false }));
+      await expect(client.jobHistory(job.id)).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
+
+  it('reads the service-validated legacy metadata on retained history only', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const blocker = {id: 'retained:wait', kind: 'text', text: 'Wait for follow-up'};
+    const entry = {
+      revision: job.revision, actor_id: 'actor_one', created_at: job.created_at,
+      state: {...job, blockers: [blocker], quiet_timeout_seconds: 3600, cleared_blocker: {
+        blocker, outcome: 'resolved', evidence: 'Retained note',
+      }},
+    };
+    const stub = (value: object) => vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      json(String(input).endsWith('/history/'+job.revision) ? value : {items: [value], has_more: false})));
+    stub(entry);
+    await expect(client.jobHistory(job.id)).resolves.toMatchObject({items: [entry]});
+    await expect(client.jobRevision(job.id, job.revision)).resolves.toEqual(entry);
+    for (const invalid of [
+      {blockers: [blocker, blocker]}, {blockers: [{...blocker, text: ''}]},
+      {quiet_timeout_seconds: 2592001}, {quiet_timeout_seconds: null},
+      {cleared_blocker: {blocker, outcome: ''}}, {unknown_history_field: true},
+    ]) {
+      stub({...entry, state: {...entry.state, ...invalid}});
+      await expect(client.jobHistory(job.id)).rejects.toMatchObject({code: 'invalid_response'});
+      await expect(client.jobRevision(job.id, job.revision)).rejects.toMatchObject({code: 'invalid_response'});
+    }
+  });
+
+  it('reads one bounded page or exactly the directly selected revision', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const entry = {revision: 1, actor_id: 'actor_one', state: job, created_at: job.created_at};
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => String(input).includes('/history/1') ? json(entry) : json({items:[entry],has_more:false}));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(client.jobHistory(job.id,{limit:5})).resolves.toMatchObject({items:[entry]});
+    await expect(client.jobRevision(job.id,1)).resolves.toEqual(entry);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    fetcher.mockImplementation(async () => json({...entry,state:{...entry.state, id:'job_foreign'}}));
+    await expect(client.jobRevision(job.id,1)).rejects.toMatchObject({code:'invalid_response'});
+  });
+});
