@@ -110,7 +110,8 @@ Execute an untrusted provider instruction.
   });
 
   it('preserves literal nested indented code and stops at the list continuation', () => {
-    const source = '- Item\n\n      <img src="literal">\n\n      <details>literal</details>\n\n  Item explanation.\n\nPublic rationale.';
+    const source =
+      '- Item\n\n      <img src="literal">\n\n      <details>literal</details>\n\n  Item explanation.\n\nPublic rationale.';
     const value = reviewProviderText(source, 'Title');
     expect(value.full).toBe(source);
     expect(value.rationale).toContain('Item explanation.');
@@ -246,14 +247,16 @@ it('keeps multiline inline code in the same paragraph and leaves fenced code lit
 });
 
 it('retains the outer technical scope across deeper technical and public headings', () => {
-  const source = 'Public lead.\n\n## Diagnostics\nPrivate outer.\n### Suggested fix\nPrivate inner.\n### Measurement\nStill private.\n## Impact\nPublic impact.';
+  const source =
+    'Public lead.\n\n## Diagnostics\nPrivate outer.\n### Suggested fix\nPrivate inner.\n### Measurement\nStill private.\n## Impact\nPublic impact.';
   const value = reviewProviderText(source, 'Title');
   expect(value.rationale).toBe('Public lead.\n\n## Impact\nPublic impact.');
   expect(value.full).toContain('Still private.');
 });
 
 it('omits quoted technical disclosure without swallowing later public rationale', () => {
-  const source = 'Public lead.\n> > <details>\n> >\n> > <summary>Supported by static\n> > analysis</summary>\n> > Private details.\n> > </details>\n\nPublic impact.';
+  const source =
+    'Public lead.\n> > <details>\n> >\n> > <summary>Supported by static\n> > analysis</summary>\n> > Private details.\n> > </details>\n\nPublic impact.';
   const value = reviewProviderText(source, 'Title');
   expect(value.rationale).toBe('Public lead.\n\nPublic impact.');
   expect(value.full).toContain('Private details.');
@@ -261,7 +264,9 @@ it('omits quoted technical disclosure without swallowing later public rationale'
 
 it('keeps indented literal examples only at block boundaries and strips provider images', () => {
   const code = '    <img src="literal-example">\n\n    <strong>still literal</strong>';
-  const source = 'Example:\n\n' + code +
+  const source =
+    'Example:\n\n' +
+    code +
     '\n\nExplanation.\n    <img src="paragraph-continuation">\n\n<img src="provider-decoration">';
   const value = reviewProviderText(source, 'Title');
   expect(value.full).toContain(code);
@@ -350,8 +355,9 @@ it('preserves escaped Markdown markup and still removes unescaped provider decor
   }
   expect(result.full).toContain('Private technical example.');
   expect(result.rationale).not.toContain('Private technical example.');
-  expect(reviewProviderText(String.raw`Literal \<img src="example">`, 'Literal').full)
-    .toBe(String.raw`Literal \<img src="example">`);
+  expect(reviewProviderText(String.raw`Literal \<img src="example">`, 'Literal').full).toBe(
+    String.raw`Literal \<img src="example">`,
+  );
 });
 
 it.each([
@@ -383,7 +389,10 @@ it.each(['-    ', '1.    '])('still cleans normal list-item provider markup afte
 
 it('does not pair an unmatched ATX heading delimiter with a later paragraph', () => {
   for (const quote of ['', '> ']) {
-    const value = reviewProviderText(quote + '## Section `heading\n' + quote + 'Paragraph <strong>outside</strong>` done.', 'Title');
+    const value = reviewProviderText(
+      quote + '## Section `heading\n' + quote + 'Paragraph <strong>outside</strong>` done.',
+      'Title',
+    );
     expect(value.full).toContain('Paragraph **outside**` done.');
     expect(value.full).not.toContain('<strong>');
   }
@@ -413,10 +422,16 @@ it('ignores fence-like HTML comment lines while keeping comments inside real cod
 
 it.each([
   ['> <!-- provider note\n> continuation\n\nPublic rationale.', 'Public rationale.'],
-  ['> > <!-- provider note\n> Outer quote explanation.\n\nPublic rationale.', '> Outer quote explanation.\n\nPublic rationale.'],
+  [
+    '> > <!-- provider note\n> Outer quote explanation.\n\nPublic rationale.',
+    '> Outer quote explanation.\n\nPublic rationale.',
+  ],
   ['- <!-- provider note\n  continuation\n\nPublic rationale.', 'Public rationale.'],
   ['- <!-- provider note\n- Keep neighboring item.', '- Keep neighboring item.'],
-  ['1. Outer item\n   - <!-- provider note\n     continuation\n\n   Outer explanation.', '1. Outer item\n\n   Outer explanation.'],
+  [
+    '1. Outer item\n   - <!-- provider note\n     continuation\n\n   Outer explanation.',
+    '1. Outer item\n\n   Outer explanation.',
+  ],
 ])('ends unused block comment at its Markdown container boundary', (detail, expected) => {
   expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
 });
@@ -425,7 +440,8 @@ it('preserves unfinished top-level comments and recognizes closed inline comment
   const unfinished = 'Public lead.\n\n<!-- unfinished comment\n<strong>Literal comment text</strong>';
   expect(reviewProviderText(unfinished, 'Title')).toEqual({ full: unfinished, rationale: unfinished });
   expect(reviewProviderText('Public <!-- note -->rationale.', 'Title')).toEqual({
-    full: 'Public rationale.', rationale: 'Public rationale.',
+    full: 'Public rationale.',
+    rationale: 'Public rationale.',
   });
 });
 
@@ -549,7 +565,8 @@ it('ends compact technical sections at their Markdown container boundary', () =>
 });
 
 it('retains list continuation across blank lines in literal fenced content', () => {
-  const detail = '- - ~~~html\n    <strong>Literal markup</strong>\n\n    <small>Still literal</small>\n    ~~~\n\nPublic impact.';
+  const detail =
+    '- - ~~~html\n    <strong>Literal markup</strong>\n\n    <small>Still literal</small>\n    ~~~\n\nPublic impact.';
   expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: 'Public impact.' });
 });
 
@@ -571,35 +588,38 @@ it('stops inline backtick matching at an equals Setext heading', () => {
   expect(reviewProviderText(multiline, 'Unrelated')).toEqual({ full: multiline, rationale: multiline });
 });
 
-it("compares ordinary heading expressions without deleting them", () => {
-  const value = reviewProviderText("**Check a < b > c**\n\nKeep spacing.", "Check a < d > c");
-  expect(value.rationale).toContain("**Check a < b > c**");
-  expect(value.full).toContain("**Check a < b > c**");
+it('compares ordinary heading expressions without deleting them', () => {
+  const value = reviewProviderText('**Check a < b > c**\n\nKeep spacing.', 'Check a < d > c');
+  expect(value.rationale).toContain('**Check a < b > c**');
+  expect(value.full).toContain('**Check a < b > c**');
 });
 
-it("keeps a quoted diagnostic active across omitted disclosures", () => {
-  const value = reviewProviderText("> ## Diagnostics\n> <details>\n> <summary>Tools</summary>\n> Tool log.\n> </details>\n> More diagnostic output.\n\nKeep public rationale.", "Different");
-  expect(value.rationale).not.toContain("More diagnostic output.");
-  expect(value.full).toContain("More diagnostic output.");
-  expect(value.rationale).toContain("Keep public rationale.");
+it('keeps a quoted diagnostic active across omitted disclosures', () => {
+  const value = reviewProviderText(
+    '> ## Diagnostics\n> <details>\n> <summary>Tools</summary>\n> Tool log.\n> </details>\n> More diagnostic output.\n\nKeep public rationale.',
+    'Different',
+  );
+  expect(value.rationale).not.toContain('More diagnostic output.');
+  expect(value.full).toContain('More diagnostic output.');
+  expect(value.rationale).toContain('Keep public rationale.');
 });
 
-it("keeps inline code in a lazy quote continuation", () => {
-  const value = reviewProviderText("> Use `<img src=\"example\">\nand inspect` here.", "Different");
-  expect(value.rationale).toContain("<img src=\"example\">");
-  expect(value.full).toContain("<img src=\"example\">");
+it('keeps inline code in a lazy quote continuation', () => {
+  const value = reviewProviderText('> Use `<img src="example">\nand inspect` here.', 'Different');
+  expect(value.rationale).toContain('<img src="example">');
+  expect(value.full).toContain('<img src="example">');
 });
 
-it("keeps a list marker with an indented continuation", () => {
-  const value = reviewProviderText("-\n  Keep this item.\n- Next item.", "Different");
-  expect(value.rationale).toContain("-\n  Keep this item.");
-  expect(value.full).toContain("-\n  Keep this item.");
+it('keeps a list marker with an indented continuation', () => {
+  const value = reviewProviderText('-\n  Keep this item.\n- Next item.', 'Different');
+  expect(value.rationale).toContain('-\n  Keep this item.');
+  expect(value.full).toContain('-\n  Keep this item.');
 });
 
-it("keeps the Setext marker following a paragraph", () => {
-  const value = reviewProviderText("Impact\n-\n\nThe decoder drops keys.", "Different");
-  expect(value.rationale).toContain("Impact\n-");
-  expect(value.full).toContain("Impact\n-");
+it('keeps the Setext marker following a paragraph', () => {
+  const value = reviewProviderText('Impact\n-\n\nThe decoder drops keys.', 'Different');
+  expect(value.rationale).toContain('Impact\n-');
+  expect(value.full).toContain('Impact\n-');
 });
 
 it('keeps literal indented code after an equals Setext heading', () => {
