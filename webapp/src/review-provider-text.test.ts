@@ -583,6 +583,24 @@ it('preserves quoted paragraph separators but not orphan markers', () => {
   expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
 });
 
+it.each([
+  ['Use <code>&lt;input&gt;</code>.', 'Use `<input>`.'],
+  ['Use <code>&#96;a&#x60; &amp; &copy;</code>.', 'Use `` `a` & © ``.'],
+  ['Use <code>&#96;&#96;</code>.', 'Use ``` `` ```.'],
+  ['Use <code>  spaced  </code>.', 'Use `   spaced   `.'],
+  ['Use <code>&amp;lt;</code> beside `<code>&lt;</code>`.', 'Use `&lt;` beside `<code>&lt;</code>`.'],
+])('keeps HTML inline code visible text literal (%s)', (detail, formatted) => {
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: formatted, rationale: formatted });
+});
+
+it.each([
+  '> > Nested example.\n>\n> Outer explanation.',
+  '> Outer introduction.\n>\n> > Nested example.',
+  '> > Nested example.\n>\n> > Another nested paragraph.',
+])('keeps an outer quote separator beside nested content (%s)', (detail) => {
+  expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
+});
+
 it('preserves distinct leading code-only headings and omits literal matches', () => {
   const detail = '## `decode`\n\nPublic impact.';
   expect(reviewProviderText(detail, '`encode`')).toEqual({ full: detail, rationale: detail });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
@@ -106,16 +106,42 @@ function isTerminalReadFailure(error: unknown) {
   return error instanceof ApiError && terminalBrowserSession(error);
 }
 
+// Ref detachment runs before the focused node is removed. Restore after the
+// DOM commit only if the user has not focused something else in the meantime.
+export function focusAfterRoutedControlRemoval(previous: HTMLButtonElement | null, fallback: () => HTMLElement | null) {
+  if (!previous || previous.isConnected) return;
+  const { activeElement, body } = previous.ownerDocument;
+  if (activeElement === body || activeElement === previous) fallback()?.focus();
+}
+
+function useReplacementFocus(fallback: () => HTMLElement | null) {
+  const control = useRef<HTMLButtonElement>(null);
+  const retiring = useRef<HTMLButtonElement>(null);
+  const ref = useCallback((next: HTMLButtonElement | null) => {
+    const previous = control.current;
+    if (!next && previous && previous.ownerDocument.activeElement === previous) retiring.current = previous;
+    control.current = next;
+  }, []);
+  useLayoutEffect(() => {
+    const previous = retiring.current;
+    retiring.current = null;
+    focusAfterRoutedControlRemoval(previous, () => fallback() ?? control.current);
+  });
+  return ref;
+}
+
 function ReadFailure({
   error,
   retry,
   busy,
   detail = false,
+  controlRef,
 }: {
   error: unknown;
   retry: () => void;
   busy: boolean;
   detail?: boolean;
+  controlRef: (node: HTMLButtonElement | null) => void;
 }) {
   const terminal = isTerminalReadFailure(error);
   return (
@@ -125,7 +151,14 @@ function ReadFailure({
         {errorText(error)}
       </p>
       {!terminal && (
-        <button type="button" disabled={busy} onClick={retry}>
+        <button
+          ref={controlRef}
+          type="button"
+          aria-disabled={busy}
+          onClick={() => {
+            if (!busy) retry();
+          }}
+        >
           {detail ? 'Retry routed detail' : 'Retry routed findings'}
         </button>
       )}
@@ -221,6 +254,8 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
 
 export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFindingItem }) {
   const { session, key, fail } = useWorkspace();
+  const content = useRef<HTMLParagraphElement>(null);
+  const retryRef = useReplacementFocus(() => content.current);
   const query = useQuery({
     queryKey: [...key, 'reviews', 'current', 'routed-findings', 'detail', item.kind, item.id, item.revision],
     queryFn: async ({ signal }) => {
@@ -271,6 +306,7 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
           void query.refetch();
         }}
         busy={query.isFetching}
+        controlRef={retryRef}
         detail
       />
     );
@@ -283,13 +319,15 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
   const detailRevision = query.data.kind === 'native' ? query.data.value.route.revision : query.data.value.revision;
   if (detailRevision !== item.revision)
     return (
-      <div className="review-routed-error" role="status">
-        <p>This summary is out of date. Refresh routed findings to check the current receiver and details.</p>
-      </div>
+      <p ref={content} tabIndex={-1} className="review-routed-error" role="status">
+        This summary is out of date. Refresh routed findings to check the current receiver and details.
+      </p>
     );
   return (
     <>
-      <p className="item-meta">This assignment reflects the last loaded snapshot.</p>
+      <p ref={content} tabIndex={-1} className="item-meta">
+        This assignment reflects the last loaded snapshot.
+      </p>
       {query.data.kind === 'entry' ? (
         <RouteEntryContent value={query.data.value} />
       ) : query.data.kind === 'native' ? (
@@ -391,6 +429,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
   const paging = usePaging(JSON.stringify([key, number ?? 'attention']));
   const [hasNavigated, setHasNavigated] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const refreshRef = useReplacementFocus(() => heading.current);
   const movePage = (move: () => void) => {
     // The pager can disappear on an uncached read. Focus the persistent
     // section heading before changing the cursor, not after the async read.
@@ -429,6 +468,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
   // fresh page instead of showing the old snapshot; the current cursor
   // reloads in place and keeps its rows until the new read arrives.
   const refresh = () => {
+    if (query.isFetching) return;
     queryClient.removeQueries({
       queryKey: viewKey,
       predicate: (cached) => cached.queryKey[viewKey.length] !== paging.cursor,
@@ -487,7 +527,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
           </div>
         )}
         {!query.error && page && (
-          <button type="button" disabled={query.isFetching} onClick={refresh}>
+          <button ref={refreshRef} type="button" aria-disabled={query.isFetching} onClick={refresh}>
             Refresh routed findings
           </button>
         )}
@@ -496,7 +536,12 @@ function RoutedFindingsList({ number }: { number?: number }) {
         <ReviewDeferredFindings number={number} />
       ) : query.error ? (
         <>
-          <ReadFailure error={query.error} retry={() => void query.refetch()} busy={query.isFetching} />
+          <ReadFailure
+            error={query.error}
+            retry={() => void query.refetch()}
+            busy={query.isFetching}
+            controlRef={refreshRef}
+          />
           {paging.number > 1 && !isTerminalReadFailure(query.error) && (
             <Pager paging={pagerPaging} label="routed findings" busy={query.isFetching} />
           )}
