@@ -145,6 +145,7 @@ func safeManaged(err error) error {
 	}
 	return unavailable()
 }
+
 // ManagerOption adjusts how NewManager starts.
 type ManagerOption func(*managerOptions)
 
