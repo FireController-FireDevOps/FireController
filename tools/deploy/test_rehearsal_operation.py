@@ -897,6 +897,29 @@ class ForegroundOwnerWaitTests(unittest.TestCase):
         notify.assert_not_called()
 
 
+class ForegroundCustodyCallbackTests(unittest.TestCase):
+    def test_settled_callback_is_after_owner_wait_and_never_claims_uncertain_state(self):
+        for returncode, descendants, cancelled, error in (
+            (0, False, False, None),
+            (0, False, True, "foreground rehearsal cancelled"),
+            (None, False, False, "owner reap unconfirmed"),
+            (0, True, False, "left descendants"),
+        ):
+            with self.subTest(returncode=returncode, descendants=descendants, cancelled=cancelled):
+                child = Mock(returncode=returncode, left_members=descendants)
+                calls = Mock()
+                calls.wait.return_value = 0
+                with patch.object(operation, "wait_foreground", calls.wait):
+                    if error:
+                        with self.assertRaisesRegex(Refuse, error):
+                            operation.wait_and_notify_foreground(child, 5, lambda: cancelled, calls.notify)
+                    else:
+                        self.assertEqual(operation.wait_and_notify_foreground(
+                            child, 5, lambda: cancelled, calls.notify), 0)
+                expected = ["wait", "notify"] if returncode is not None and not descendants else ["wait"]
+                self.assertEqual([entry[0] for entry in calls.mock_calls], expected)
+
+
 class FixtureWorkspaceCleanupTests(unittest.TestCase):
     def test_workspace_cleanup_requires_returned_fixture_custody(self):
         fixture = RehearsalOperationTests()

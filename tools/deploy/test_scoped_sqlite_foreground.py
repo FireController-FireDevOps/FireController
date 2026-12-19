@@ -162,6 +162,36 @@ class ForegroundHookTest(unittest.TestCase):
                 self.assertIs(caught.exception.__cause__, cause)
                 self.assertIsNotNone(child.returncode)
 
+    def test_observer_refusal_does_not_replace_reaper_cause(self):
+        from unittest.mock import patch
+
+        owner_cause = OSError("inert owner witness")
+        observer = ValueError("inert private observer details")
+        refusal = RuntimeError("foreground reap unconfirmed")
+
+        def reap(_child, _timeout, cancelled):
+            self.assertTrue(cancelled())
+            raise refusal from owner_cause
+
+        def observe(*_args):
+            raise observer
+
+        operation = SimpleNamespace(wait_foreground=reap)
+        child = SimpleNamespace(pid=42)
+        with (
+            patch.object(Path, "resolve", lambda path: path),
+            patch("scoped_sqlite_foreground.os.getpgid", return_value=42),
+            patch("scoped_sqlite_foreground.os.pidfd_open", return_value=7, create=True),
+            patch("scoped_sqlite_foreground.os.close"),
+            foreground_trace_hook(operation, private_work=Path("/fixture"), observe=observe),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "reap unconfirmed") as caught:
+                operation.wait_foreground(child, 5, lambda: False)
+        self.assertIs(caught.exception, refusal)
+        self.assertIs(caught.exception.__cause__, owner_cause)
+        if hasattr(refusal, "add_note"):
+            self.assertEqual(refusal.__notes__, ["Disposable foreground observer refused: ValueError"])
+
     def test_closed_diagnostic_pipe_still_reaps_preserving_refusal(self):
         from unittest.mock import patch
 
