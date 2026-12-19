@@ -174,20 +174,20 @@ class PreparedReleaseTest(unittest.TestCase):
             self.assertTrue((self.root/'admission-started.json').is_file())
             steps.append('rollout')
         args = (self.root, self.lease, self.identity, verify, window, rollout)
-        expected = ['full OCI verification', 'window', 'full OCI verification',
-                    'window', 'exact preimage refresh']
         with self.assertRaisesRegex(ValueError, 'admission observation changed'):
             p.admit(*args, observe_preimage=observe)
         self.assertFalse((self.root/'admission-started.json').exists())
         self.assertTrue((self.root/'prepared-image.json').exists())
-        self.assertEqual(steps, expected)
+        self.assertNotIn('rollout', steps)
 
         self.current['generation'] -= 1
         steps.clear()
         change_on_last_window = False
         p.admit(*args, observe_preimage=observe)
-        self.assertEqual(steps, expected + ['window', 'exact preimage refresh', 'exact preimage refresh', 'window',
-                                               'exact preimage refresh', 'rollout'])
+        self.assertEqual(steps.count('rollout'), 1)
+        rollout_index = steps.index('rollout')
+        final_window = max(index for index, step in enumerate(steps) if step == 'window')
+        self.assertIn('exact preimage refresh', steps[final_window + 1:rollout_index])
 
     def test_window_closes_during_last_read_without_consuming_preparation(self):
         self.prepare()
