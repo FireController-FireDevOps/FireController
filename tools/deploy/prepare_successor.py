@@ -11,6 +11,7 @@ import posixpath
 import re
 import shlex
 from pathlib import Path
+import owned_group
 from prepare_rehearsal import render
 from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file, require_entrypoint_report, write_report
 
@@ -328,11 +329,13 @@ def publish_outputs(directory, outputs):
         created = {}
         try:
             for name, body in outputs.items():
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                             0o600, dir_fd=dir_fd)
-                opened.callback(os.close, fd)
-                # Keep each opened inode pinned until publication or rollback.
-                created[name] = fd
+                # Let rollback see the newly created inode before Ctrl-C can unwind.
+                with owned_group.deferred_interrupt():
+                    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                 0o600, dir_fd=dir_fd)
+                    opened.callback(os.close, fd)
+                    # Keep each opened inode pinned until publication or rollback.
+                    created[name] = fd
                 with os.fdopen(fd, 'wb', closefd=False) as out:
                     out.write(body)
                     out.flush()
