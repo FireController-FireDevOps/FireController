@@ -462,6 +462,11 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     supervisor.require_invocation_launcher(command[0])
         if scope:
             scoped_storage.require_pinned_root(root, storage[0])
+        if not supervised:
+            try:
+                owned_group.require_waitable_child()
+            except owned_group.Unsettled as error:
+                raise Refuse(str(error)) from error
         work.mkdir(mode=0o700)  # Existing, failed and crashed operations are never adopted.
         sync_directory(root)
         identity = {"version": 1, "kind": "replayable-rehearsal-not-enrolled",

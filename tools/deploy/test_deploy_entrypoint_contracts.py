@@ -215,16 +215,16 @@ class EntrypointContracts(unittest.TestCase):
                     if valid == "write-failure":
                         with (patch.object(retention.os, "write", side_effect=fail_write) as write,
                               self.assertRaisesRegex(OSError, "inert generated report write failure")):
-                            exec(compile(body, "generated-owner-fixture", "exec"), {})
+                            exec(compile(body, "generated-owner-fixture", "exec"), {"__name__": "__main__"})
                         write.assert_called_once()
                         self.assertEqual(sequence, ["report", "execute", "write"])
                     elif valid:
-                        exec(compile(body, "generated-owner-fixture", "exec"), {})
+                        exec(compile(body, "generated-owner-fixture", "exec"), {"__name__": "__main__"})
                         self.assertEqual(json.loads(stdout.getvalue()), {"state": "inert"})
                         self.assertEqual(sequence, ["report", "execute"])
                     else:
                         with self.assertRaisesRegex(retention.Refuse, "invalid generated report stream"):
-                            exec(compile(body, "generated-owner-fixture", "exec"), {})
+                            exec(compile(body, "generated-owner-fixture", "exec"), {"__name__": "__main__"})
                         self.assertEqual(sequence, ["report"])
                         self.assertEqual(stdout.getvalue(), "")
 
