@@ -144,12 +144,16 @@ Admin-only, browser, OAuth, paused or retired worker access is not supported.
 
 New enrollment also needs enough lifetime for a full serial sweep of the
 unsettled watches, without taking capacity reserved by an earlier expiry. The
-instance admits at most 64 unsettled watches and budgets 75 seconds per watch
-(the 30-second pause between passes, up to 40 seconds of provider work and 5
-seconds of local overhead). A short TTL or an earlier existing expiry can
-therefore return `429 overloaded` below the count limit. This reserves nominal
-scheduling capacity, not a wall-clock guarantee during provider cooldown,
-outages or controller downtime. Expiry sends no notice. Enrollment and success
+instance admits at most 64 unsettled watches and budgets 120 seconds per watch
+(the 30-second pause between passes, up to 45 seconds for an already-admitted
+enrollment to release the reader permit, up to 40 seconds of the sweep's
+provider work and 5 seconds of local overhead). A short TTL or an earlier
+existing expiry can therefore return `429 overloaded` below the count limit.
+This reserves nominal scheduling capacity, not a wall-clock guarantee during
+provider cooldown, outages or controller downtime. A scheduled provider read
+honors a proven service-unavailable retry floor on the shared named reader
+cooldown; a response without proven timing adds no such floor. Expiry sends no
+notice. Enrollment and success
 also require GitHub's explicit association of the run with this PR's exact
 head and base.
 

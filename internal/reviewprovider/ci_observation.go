@@ -180,9 +180,11 @@ func sameCIActions(a, b ActionsHeadInventory) bool {
 	// Named-pull attribution is only used by the named watch.
 	for i := range a.Runs {
 		a.Runs[i].namedPull = namedRunPull{}
+		a.Runs[i].mainJobPull = 0
 	}
 	for i := range b.Runs {
 		b.Runs[i].namedPull = namedRunPull{}
+		b.Runs[i].mainJobPull = 0
 	}
 	slices.SortFunc(a.Runs, func(a, b ActionsHeadRun) int { return compareCIID(a.ID, b.ID) })
 	slices.SortFunc(b.Runs, func(a, b ActionsHeadRun) int { return compareCIID(a.ID, b.ID) })

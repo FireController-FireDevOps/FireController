@@ -217,13 +217,35 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatal("provider did not resume after fake clock elapsed")
 	}
 
-	fake.observationErr = &reviewprovider.Error{Code: "provider_unavailable", Message: "fixture raw diagnostic"}
-	if err := f.e.sweepNamedCIWatchOnce(t.Context()); err == nil ||
-		!strings.Contains(err.Error(), "could not verify") || strings.Contains(err.Error(), "fixture raw diagnostic") {
-		t.Fatalf("unexpected provider error not safely reported: %v", err)
+	before := fake.observations
+	unavailable := &reviewprovider.Error{Code: "provider_unavailable", Status: http.StatusServiceUnavailable, Message: "fixture raw diagnostic"}
+	fake.observationErr = unavailable
+	failedStep := func() {
+		t.Helper()
+		if err := f.e.sweepNamedCIWatchOnce(t.Context()); err == nil ||
+			!strings.Contains(err.Error(), "could not verify") || strings.Contains(err.Error(), "fixture raw diagnostic") {
+			t.Fatalf("unexpected provider error not safely reported: %v", err)
+		}
 	}
+	failedStep()
+	clock = clock.Add(namedCIWatchInterval)
+	unavailable.RetryTiming = reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: clock, NotBefore: clock.Add(2 * time.Minute)}
+	failedStep()
+	if fake.observations != before+2 {
+		t.Fatal("503 without proven timing delayed the next provider read")
+	}
+	clock = clock.Add(namedCIWatchInterval)
+	step()
+	if fake.observations != before+2 {
+		t.Fatal("scheduled read ignored the proven provider retry floor")
+	}
+	clock = unavailable.RetryTiming.NotBefore
 	fake.observationErr = nil
-	fake.observations-- // Preserve the remaining fixture's consent counter expectations.
+	step()
+	if fake.observations != before+3 {
+		t.Fatal("provider did not resume at the proven retry floor")
+	}
+	fake.observations = before // Preserve the remaining fixture's consent counter expectations.
 
 	exec(`INSERT INTO worker_pause_state VALUES(?,?,1,1,'bounded fixture pause')`, attemptProject, worker)
 	exec(`UPDATE worker_pause_state SET revision=2,paused=0,reason='' WHERE project_id=? AND worker_id=?`, attemptProject, worker)
@@ -301,5 +323,64 @@ func TestNamedCIWatchUnpinnedReaderAdoptsCredentialUserOnce(t *testing.T) {
 	}
 	if _, ok := n.reader(t.Context(), "missing"); ok {
 		t.Fatal("unknown capability became a reader")
+	}
+}
+
+type namedWatchWaitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c namedWatchWaitContext) Done() <-chan struct{} {
+	close(c.waiting)
+	return c.Context.Done()
+}
+
+func TestNamedCIWatchSweepReservesNextPermit(t *testing.T) {
+	for _, cancelSweep := range []bool{false, true} {
+		name := "reserve"
+		if cancelSweep {
+			name = "cancel"
+		}
+		t.Run(name, func(t *testing.T) {
+			n := &namedCIWatchRuntime{flight: make(chan struct{}, 1)}
+			if !n.acquire() {
+				t.Fatal("initial enrollment could not acquire permit")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			waiting := make(chan struct{})
+			acquired := make(chan bool, 1)
+			go func() { acquired <- n.acquireSweep(namedWatchWaitContext{ctx, waiting}) }()
+			select {
+			case <-waiting:
+			case <-ctx.Done():
+				t.Fatal("sweep did not reserve")
+			}
+			if n.acquireSweep(ctx) {
+				t.Fatal("concurrent sweep replaced existing reservation")
+			}
+			if cancelSweep {
+				cancel()
+			} else {
+				<-n.flight
+				if n.acquire() {
+					t.Fatal("new enrollment overtook due sweep")
+				}
+			}
+			select {
+			case got := <-acquired:
+				if got == cancelSweep {
+					t.Fatalf("sweep acquired = %t, cancellation = %t", got, cancelSweep)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("reserved sweep did not resolve")
+			}
+			<-n.flight // held by the initial enrollment or the acquired sweep
+			if !n.acquire() {
+				t.Fatal("reservation or permit leaked")
+			}
+			<-n.flight
+		})
 	}
 }

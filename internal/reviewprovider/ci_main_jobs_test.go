@@ -60,7 +60,7 @@ func TestLatestMainJobRunsRanksOnlyEligibleEvents(t *testing.T) {
 		{true, pr},
 		{false, push},
 	} {
-		got, err := latestMainJobRuns(in, tc.headOnly, 42)
+		got, err := latestMainJobRuns(in, tc.headOnly, 42, []CIMainJobSelector{{WorkflowID: 30, Name: "Smoke"}})
 		if err != nil || len(got.Runs) != 1 || got.Runs[0] != tc.want {
 			t.Fatalf("headOnly=%v: got %+v, %v; want %+v", tc.headOnly, got.Runs, err, tc.want)
 		}
@@ -73,7 +73,7 @@ func TestLatestMainJobRunsRanksOnlyEligibleEvents(t *testing.T) {
 	corrupt.ID = 0
 	in.Runs[0] = corrupt
 	for _, headOnly := range []bool{true, false} {
-		got, err := latestMainJobRuns(in, headOnly, 42)
+		got, err := latestMainJobRuns(in, headOnly, 42, []CIMainJobSelector{{WorkflowID: 30, Name: "Smoke"}})
 		if err == nil || got.Runs != nil {
 			t.Fatalf("headOnly=%v: invalid excluded row gave %+v, %v", headOnly, got, err)
 		}
@@ -87,7 +87,7 @@ func TestLatestMainJobRunsExcludesExplicitlyDifferentPRBeforeRanking(t *testing.
 	other := latestActionsRun(71, 30, 2)
 	other.namedPull.number = 43
 	in.Runs = []ActionsHeadRun{other, own}
-	got, err := latestMainJobRuns(in, true, 42)
+	got, err := latestMainJobRuns(in, true, 42, []CIMainJobSelector{{WorkflowID: 30, Name: "Smoke"}})
 	if err != nil || len(got.Runs) != 1 || got.Runs[0] != own {
 		t.Fatalf("different PR suppressed the correct run: %+v, %v", got.Runs, err)
 	}
@@ -96,8 +96,67 @@ func TestLatestMainJobRunsExcludesExplicitlyDifferentPRBeforeRanking(t *testing.
 		t.Fatalf("ordinary selection changed: %+v, %v", ordinary.Runs, err)
 	}
 	in.Runs[0].namedPull = namedRunPull{}
-	fallback, err := latestMainJobRuns(in, true, 42)
+	fallback, err := latestMainJobRuns(in, true, 42, []CIMainJobSelector{{WorkflowID: 30, Name: "Smoke"}})
 	if err != nil || len(fallback.Runs) != 1 || fallback.Runs[0].ID != other.ID {
 		t.Fatalf("absent attribution no longer falls back: %+v, %v", fallback.Runs, err)
+	}
+}
+
+func TestLatestMainJobRunsUsesExplicitAssociationWithoutChangingOrdinaryRanking(t *testing.T) {
+	for _, tt := range []struct {
+		name, payload string
+		wantID        int64
+		wantError     bool
+	}{
+		{"missing", "", 71, false},
+		{"empty", "[]", 71, false},
+		{"target", `[{"number":42}]`, 71, false},
+		{"foreign", `[{"number":43}]`, 70, false},
+		{"multiple foreign", `[{"number":43},{"number":44}]`, 70, false},
+		{"mixed", `[{"number":42},{"number":43}]`, 70, false},
+		{"unknown", `[{"number":null}]`, 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := latestActionsFixture()
+			own := latestActionsRun(70, 30, 1)
+			own.mainJobPull = 42
+			newest := latestActionsRun(71, 30, 2)
+			newest.mainJobPull = mainJobPullAssociation(githubActionsRun{Event: "pull_request", pullRequests: []byte(tt.payload)})
+			in.Runs = []ActionsHeadRun{own, newest}
+			got, err := latestMainJobRuns(in, true, 42, []CIMainJobSelector{{WorkflowID: 30, Name: "Smoke"}})
+			if tt.wantError {
+				if err == nil || len(got.Runs) != 0 {
+					t.Fatalf("unknown association supplied evidence: %+v, %v", got.Runs, err)
+				}
+			} else if err != nil || len(got.Runs) != 1 || got.Runs[0].ID != tt.wantID {
+				t.Fatalf("informational ranking: %+v, %v", got.Runs, err)
+			}
+			ordinary, err := LatestActionsRuns(in)
+			if err != nil || len(ordinary.Runs) != 1 || ordinary.Runs[0].ID != newest.ID {
+				t.Fatalf("ordinary ranking changed: %+v, %v", ordinary.Runs, err)
+			}
+		})
+	}
+}
+
+func TestLatestMainJobRunsChecksUnknownAssociationOnlyForRequestedWorkflows(t *testing.T) {
+	in := latestActionsFixture()
+	own := latestActionsRun(70, 40, 1)
+	own.mainJobPull = 42
+	unknown := latestActionsRun(71, 30, 2)
+	unknown.mainJobPull = mainJobPullUnknown
+	in.Runs = []ActionsHeadRun{unknown, own}
+	selectors := []CIMainJobSelector{{WorkflowID: 40, Name: "Smoke"}}
+	got, err := latestMainJobRuns(in, true, 42, selectors)
+	if err != nil || len(got.Runs) != 2 || got.Runs[1] != own {
+		t.Fatalf("unrelated attribution suppressed the selected run: %+v, %v", got.Runs, err)
+	}
+	in.Runs[0].WorkflowID = 40
+	if got, err := latestMainJobRuns(in, true, 42, selectors); err == nil || len(got.Runs) != 0 {
+		t.Fatalf("newer unknown run in requested workflow allowed fallback: %+v, %v", got.Runs, err)
+	}
+	in.Runs[0].WorkflowID, in.Runs[0].ID = 30, 0
+	if got, err := latestMainJobRuns(in, true, 42, selectors); err == nil || len(got.Runs) != 0 {
+		t.Fatalf("unrelated malformed run avoided structural validation: %+v, %v", got.Runs, err)
 	}
 }
