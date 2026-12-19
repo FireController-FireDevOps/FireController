@@ -187,6 +187,55 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(events[:len(required)], required)
         self.assertEqual(safe.read_bytes(), b"reproducible")
 
+    def test_apply_does_not_credit_unlink_if_source_parent_sync_fails(self):
+        root = Path("/fixture")
+        first, second = root / "first", root / "second"
+        safe_first, safe_second = root / "safe-first", root / "safe-second"
+        properties = dict(st_dev=1, st_mode=0o100600, st_size=1, st_mtime_ns=2,
+                          st_ctime_ns=3, st_nlink=1, st_blocks=1)
+        paths = {path.name: (path, SimpleNamespace(st_ino=i, **properties))
+                 for i, path in enumerate((first, second, safe_first, safe_second), 1)}
+        parent_info = SimpleNamespace(st_dev=1, st_ino=42)
+        rows = [dict(path=source.name, recovery_path=safe.name, kind="build",
+                     terminal=True, expires_at=0, sha256="digest")
+                for source, safe in ((first, safe_first), (second, safe_second))]
+        for failed in (False, True):
+            events = []
+            def sync(fd):
+                events.append(("sync", fd))
+                if failed:
+                    raise OSError(errno.EIO, "fixture")
+            def lookup(path):
+                return parent_info if path == root else paths[path.name][1]
+            with (self.subTest(failed=failed),
+                  patch.object(Path, "is_dir", return_value=True),
+                  patch.object(Path, "resolve", return_value=root),
+                  patch.object(Path, "lstat", lookup),
+                  patch.object(Path, "unlink", lambda path: events.append(("unlink", path))),
+                  patch.object(r, "regular", side_effect=lambda _, name: paths[name]),
+                  patch.object(r, "validated_entries", return_value=rows),
+                  patch.object(r, "digest", side_effect=lambda _, info, **_kw: ("digest", info)),
+                  patch.object(r.os, "open", return_value=17) as opened,
+                  patch.object(r.os, "fstat", return_value=parent_info),
+                  patch.object(r.os, "close") as closed,
+                  patch.object(r.os, "fsync", side_effect=sync),
+                  patch.object(r.os, "statvfs", return_value=SimpleNamespace(f_bavail=9, f_frsize=512))):
+                result = r.run(root, {}, "1" * 40, "2" * 40, [], now=20, apply=True)
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            self.assertTrue(all(call.args == (root, flags) for call in opened.call_args_list))
+            self.assertEqual(closed.call_count, 1 if failed else 2)
+            self.assertEqual(events, [("unlink", first), ("sync", 17)] +
+                             ([] if failed else [("unlink", second), ("sync", 17)]))
+            self.assertEqual(result["removed_attributed_allocated_bytes"], 0 if failed else 1024)
+            if failed:
+                self.assertTrue(result["removal_failed"])
+                self.assertEqual(result["files"], [
+                    dict(path="first", state="failed", reason="unlinked_removal_durability_unconfirmed"),
+                    dict(path="second", state="retained", reason="not_attempted_after_failure"),
+                ])
+            else:
+                self.assertEqual([row["state"] for row in result["files"]], ["removed", "removed"])
+
     def test_recovery_sync_failure_for_later_pair_removes_nothing(self):
         from unittest.mock import patch
         later = self.root / "later"
@@ -818,7 +867,7 @@ sys.stdin.buffer.read(1)
         def fixture_stat(path):
             self.assertTrue(path.is_relative_to(proc), path)
             mode = 0o040700 if path == proc / "cwd" else 0o100400
-            return SimpleNamespace(st_mode=mode, st_dev=1, st_ino=2)
+            return SimpleNamespace(st_mode=mode, st_dev=1, st_ino=2, st_nlink=1)
 
         def fixture_readlink(path):
             return "/working" if path == proc / "cwd" else target
