@@ -138,6 +138,30 @@ class RenderTest(unittest.TestCase):
             ):
                 _literal_path_has_original_root(ast.parse(expression, mode='eval').body, old_root)
 
+    def test_reverse_path_literals_and_absolute_join_suffixes(self):
+        root = '/fixture/archive'
+
+        def path(value):
+            return ast.Call(func=ast.Name(id='Path', ctx=ast.Load()),
+                            args=[ast.Constant(value=value)], keywords=[])
+
+        receiver = ast.Name(id='R', ctx=ast.Load())
+        unknown_prefix = ast.Name(id='folder', ctx=ast.Load())
+        for part, expected in (('archive', True), ('archive-backup', False)):
+            with self.subTest(part=part):
+                reverse = ast.BinOp(left=ast.Constant(value='/fixture'), op=ast.Div(), right=path(part))
+                reset = ast.BinOp(left=receiver, op=ast.Div(), right=ast.Constant(value='/fixture'))
+                division = ast.BinOp(left=reset, op=ast.Div(), right=ast.Constant(value=part))
+                join = ast.Call(
+                    func=ast.Attribute(value=receiver, attr='joinpath', ctx=ast.Load()),
+                    args=[unknown_prefix, ast.Constant(value='/fixture'), ast.Constant(value=part)],
+                    keywords=[],
+                )
+                for node in (reverse, division, join):
+                    self.assertIs(_literal_path_has_original_root(node, root), expected)
+        relative = ast.BinOp(left=receiver, op=ast.Div(), right=ast.Constant(value='archive'))
+        self.assertFalse(_literal_path_has_original_root(relative, root))
+
     def test_keeps_a_distinct_lexical_sibling(self):
         before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
         sibling = OLD_ROOT + '-rollback'

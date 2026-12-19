@@ -1,6 +1,5 @@
 import errno
 import signal
-import time
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +23,11 @@ class FakeOS:
 
 
 class LinuxFixtureObserverTest(unittest.TestCase):
+    def setUp(self):
+        clock = self.enterContext(patch("scoped_sqlite_linux.time"))
+        clock.monotonic.return_value = 1
+        clock.monotonic_ns.return_value = 1_000_000_000
+
     def test_wait_stop_observes_cancel_while_polling(self):
         ops = LinuxFixtureTraceOS.__new__(LinuxFixtureTraceOS)
         ops.tid, ops.stopped = 42, None
@@ -46,6 +50,39 @@ class LinuxFixtureObserverTest(unittest.TestCase):
             with self.assertRaisesRegex(ScopeRefused, "cancelled"):
                 ops.wait_stop(2, check_cancelled=check)
         self.assertEqual(ops.stopped, (signal.SIGTRAP | 0x80, 0))
+
+    def test_consumed_stop_must_be_in_time_to_qualify(self):
+        status = (128 << 16) | (signal.SIGTRAP << 8) | 0x7f
+        for observed in (1.99, 2.0, 2.01):
+            with self.subTest(observed=observed):
+                ops = LinuxFixtureTraceOS.__new__(LinuxFixtureTraceOS)
+                ops.tid, ops.stopped = 42, None
+                with (patch("scoped_sqlite_linux.os.waitpid", return_value=(42, status)) as waitpid,
+                      patch("scoped_sqlite_linux.time.monotonic", side_effect=[1, observed]),
+                      patch.object(ops, "_ptrace") as ptrace):
+                    if observed < 2:
+                        ops.require_interrupt_stop(2)
+                    else:
+                        with self.assertRaisesRegex(ScopeRefused, "deadline expired"):
+                            ops.require_interrupt_stop(2)
+                    waitpid.assert_called_once()
+                    ptrace.assert_not_called()
+                    self.assertEqual(ops.stopped, (signal.SIGTRAP, 128))
+                    ops.detach_after_refusal(2)
+                    ptrace.assert_called_once_with(17, data=0)
+
+    def test_refusal_can_detach_from_late_stop_consumed_during_cleanup(self):
+        ops = LinuxFixtureTraceOS.__new__(LinuxFixtureTraceOS)
+        ops.tid, ops.stopped = 42, None
+        status = (128 << 16) | (signal.SIGTRAP << 8) | 0x7f
+        with (patch("scoped_sqlite_linux.os.waitpid", return_value=(42, status)) as waitpid,
+              patch("scoped_sqlite_linux.time.monotonic", side_effect=[1, 2]),
+              patch.object(ops, "_ptrace") as ptrace):
+            ops.detach_after_refusal(2)
+        waitpid.assert_called_once()
+        self.assertEqual(ptrace.call_args_list, [
+            unittest.mock.call(0x4207), unittest.mock.call(17, data=0),
+        ])
 
     def test_initial_interrupt_stop_propagates_cancel_before_and_after_wait(self):
         for reported_stop in (False, True):
@@ -71,7 +108,7 @@ class LinuxFixtureObserverTest(unittest.TestCase):
             fds.append(fd)
             return 3, 4
         opts = dict(tid=42, birth=7, check_identity=lambda: None,
-                    pin_descriptor=pin, deadline=time.monotonic()+3)
+                    pin_descriptor=pin, deadline=4)
         fake = FakeOS(("entry", 285, 8), ("exit", -errno.ENOSPC, 1),
                       ("entry", 18, 9), ("exit", -errno.ENOSPC, 1))
         event = observe_capacity_stop(fake, **opts)
@@ -111,7 +148,7 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         pinned = []
         opts = dict(tid=42, birth=7, check_identity=lambda: checks.append(True),
                     pin_descriptor=lambda fd: (pinned.append(fd) or 3, 4),
-                    deadline=time.monotonic()+3)
+                    deadline=4)
         fake = FakeOS(("entry", 18, 9), ("exit", -errno.ENOSPC, 1),
                       stops=((signal.SIGURG, 0), syscall_stop, syscall_stop))
         event = observe_capacity_stop(fake, **opts)
@@ -167,7 +204,7 @@ class LinuxFixtureObserverTest(unittest.TestCase):
                 expected[:0] = [(0x4207, 0, 0), ("wait", 123)]
             self.assertEqual(recovering.calls, expected)
 
-        deadline = time.monotonic() + 3
+        deadline = 4
         preempted = FakeTrace(None)
         stops = iter(((signal.SIGURG, 0), (signal.SIGTRAP, 128)))
 
@@ -185,7 +222,7 @@ class LinuxFixtureObserverTest(unittest.TestCase):
         self.assertEqual(preempted.stopped, (signal.SIGTRAP, 128))
         expired = FakeTrace(None, (signal.SIGURG, 0))
         with self.assertRaisesRegex(ScopeRefused, "deadline expired"):
-            expired.require_interrupt_stop(time.monotonic() - 1)
+            expired.require_interrupt_stop(0)
         self.assertEqual(len(expired.calls), 1)  # wait only, no resume or arming
 
         with self.assertRaisesRegex(ScopeRefused, "interrupt stop"):
@@ -204,5 +241,5 @@ class LinuxFixtureObserverTest(unittest.TestCase):
             observe_capacity_stop(
                 fake, tid=42, birth=7, check_identity=lambda: None,
                 pin_descriptor=lambda fd: self.fail("Successful write cannot prove exhaustion"),
-                deadline=time.monotonic() + 3, max_stops=2,
+                deadline=4, max_stops=2,
             )
