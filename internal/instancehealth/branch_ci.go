@@ -118,7 +118,10 @@ func watchedPushChecks(inv reviewprovider.CIResultInventory, runs reviewprovider
 // branchVerdict is one head's CI: red names the failed checks; pending means
 // not every check finished; neither with no checks means unknown.
 type branchVerdict struct {
-	failed  []string
+	failed []string // sorted: the failure set compared between passes
+	// shown lists the same checks, earliest finished first: a failure that
+	// stops other jobs early (one source check, then every race shard) leads.
+	shown   []string
 	pending bool
 	checks  int
 	passed  bool
@@ -158,6 +161,7 @@ func verdictOf(inv reviewprovider.CIResultInventory) branchVerdict {
 		keep("status:"+s.Context, run{s.UpdatedAt, s.ID, s.State == "failure" || s.State == "error", s.Context, s.State != "pending", s.State == "success"})
 	}
 	var v branchVerdict
+	var failedRuns []run
 	for _, r := range newest {
 		v.checks++
 		if !r.done {
@@ -167,10 +171,22 @@ func verdictOf(inv reviewprovider.CIResultInventory) branchVerdict {
 		v.passed = v.passed || r.pass
 		if r.fail {
 			v.failed = append(v.failed, r.label)
+			failedRuns = append(failedRuns, r)
 		}
 	}
 	sort.Strings(v.failed)
 	v.failed = slices.Compact(v.failed)
+	sort.Slice(failedRuns, func(i, j int) bool {
+		if !failedRuns[i].at.Equal(failedRuns[j].at) {
+			return failedRuns[i].at.Before(failedRuns[j].at)
+		}
+		return failedRuns[i].label < failedRuns[j].label
+	})
+	for _, r := range failedRuns {
+		if !slices.Contains(v.shown, r.label) {
+			v.shown = append(v.shown, r.label)
+		}
+	}
 	return v
 }
 
@@ -275,6 +291,15 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 					continue
 				}
 			}
+			if len(v.failed) > 0 && len(state.Failed) == 0 {
+				// Pushes land faster than CI finishes, so the last head seen
+				// green can be far behind a newer green commit; name the
+				// newest one as the start of the break (19 Dec 2026: alert
+				// said 7d947cae while 7ed96a776 had passed).
+				if green, found := newestGreenBehind(ctx, reader, w, branch, head, state.Green); found {
+					state.Green = green
+				}
+			}
 			switch {
 			case len(v.failed) > 0:
 				// A new failure set while already red is a new break: tell
@@ -282,7 +307,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				changed := len(state.Failed) > 0 && !slices.Equal(state.Failed, v.failed)
 				state.Failed = v.failed
 				redHeads[subject] = head
-				o := observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.failed)}
+				o := observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.shown)}
 				if contact := contacts[w.ProjectID]; contact != "" {
 					// A red branch is the project's work, not an instance
 					// fault: its contact owns it, with no banner and no push.
@@ -379,6 +404,27 @@ func recoveredBehind(ctx context.Context, reader BranchCIReader, w core.ProjectB
 			return "", false
 		}
 		if !v.pending && v.passed {
+			return parent, true
+		}
+		at = parent
+	}
+	return "", false
+}
+
+// newestGreenBehind walks first parents back from a newly red head and
+// returns the newest finished green commit, passing over running, cancelled
+// and red ones. The last green head already known, an unreadable step or the
+// depth bound stops the walk.
+func newestGreenBehind(ctx context.Context, reader BranchCIReader, w core.ProjectBranchWatch, branch, head, lastGreen string) (string, bool) {
+	at := head
+	for range branchCIRecoveryDepth {
+		parent, err := reader.FirstParent(ctx, w.Repository, at)
+		if err != nil || parent == "" || parent == lastGreen || ctx.Err() != nil {
+			return "", false
+		}
+		if v, ok := headVerdict(ctx, reader, w, branch, parent); !ok {
+			return "", false
+		} else if len(v.failed) == 0 && !v.pending && v.passed {
 			return parent, true
 		}
 		at = parent

@@ -391,3 +391,44 @@ func TestWatchedBranchCIDropsVerdictOfABranchThatMovedDuringThePass(t *testing.T
 		t.Fatal("a green verdict for a superseded head cleared the issue")
 	}
 }
+
+// A branch turning red names the newest green commit behind its head, not
+// the last head the monitor happened to see green: pushes land faster than
+// CI finishes (19 Dec 2026: the alert named 7d947cae while 7ed96a776 had
+// passed, two pushes before the red head). Its failed checks are listed
+// earliest first, so the one that stopped the rest leads.
+func TestWatchedBranchCINamesNewestGreenBehindANewBreak(t *testing.T) {
+	f := setup(t)
+	f.route()
+	game := f.create("/api/v1/projects", map[string]any{"name": "Game", "repository": "example/game", "watched_branches": []string{"develop"}})
+	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", game); err != nil {
+		t.Fatal(err)
+	}
+	seen, unseen, cancelled, red := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	t0 := time.Now().UTC().Add(-time.Hour)
+	reader := &fakeBranches{heads: map[string]string{"develop": seen}, results: map[string]reviewprovider.CIResultInventory{
+		seen:      {Checks: []reviewprovider.CICheckRun{checkRun(1, "Validation", "completed", "success", t0)}},
+		unseen:    {Checks: []reviewprovider.CICheckRun{checkRun(2, "Validation", "completed", "success", t0)}},
+		cancelled: {Checks: []reviewprovider.CICheckRun{checkRun(3, "Validation", "completed", "cancelled", t0)}},
+		// The source check fails first and stops the race shards after it.
+		red: {Checks: []reviewprovider.CICheckRun{checkRun(4, "Go race (0)", "completed", "failure", t0.Add(2*time.Minute)),
+			checkRun(5, "Source checks", "completed", "failure", t0.Add(time.Minute))}},
+	}, runs: map[string]reviewprovider.ActionsHeadInventory{}, parents: map[string]string{red: cancelled, cancelled: unseen, unseen: seen}}
+	for _, head := range []string{seen, unseen, cancelled, red} {
+		reader.runs[head] = reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{{CheckSuiteID: 1, Event: "push"}}}
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: time.Now, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return reader }})
+	_ = m.Check(t.Context())
+	reader.heads["develop"] = red
+	_ = m.Check(t.Context())
+	var detail string
+	_ = f.store.DB().QueryRow(`SELECT detail FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'`, game+" develop").Scan(&detail)
+	if !strings.Contains(detail, "red at "+red[:12]+": Source checks, Go race (0) failed.") {
+		t.Fatal("want the earliest failure first", detail)
+	}
+	if !strings.Contains(detail, "Last green "+unseen[:12]) || !strings.Contains(detail, "compare/"+unseen[:12]+"..."+red[:12]) {
+		t.Fatal("want the newest green commit behind the break", detail)
+	}
+}
