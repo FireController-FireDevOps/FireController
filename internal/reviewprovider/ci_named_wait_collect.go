@@ -81,16 +81,6 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 		if !sameCIAuthority(authority, current) {
 			return CIObservation{}, nil
 		}
-		// The head-keyed evidence may have been collected after the ordinary
-		// gate's final comparison read. Unchanged policy or PR head does not
-		// pin the live base tip or its exact test-merge parents.
-		candidate, err := g.PullCICandidate(ctx, p.target.Repository, p.target.RepositoryID, p.target.PullNumber, p.target.HeadSHA)
-		if err != nil {
-			return CIObservation{}, err
-		}
-		if !sameCICandidate(*o.Candidate, candidate) {
-			return CIObservation{}, nil
-		}
 		// The attempt read fences only its selected suite. Re-read the
 		// bounded head inventory to detect a newer eligible suite without
 		// treating the separate reads as one atomic provider snapshot.
@@ -108,10 +98,20 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 			}
 			// The head branch label is not a named-watch proof field.
 			run.HeadBranch, selected.HeadBranch = "", ""
-			if run == selected {
-				return o, nil
+			if run != selected {
+				return CIObservation{}, nil
 			}
-			break
+			// The inventory walks only head-keyed facts. Check the live
+			// comparison last so a base movement during that walk
+			// cannot leave an older exact merge eligible.
+			candidate, err := g.PullCICandidate(ctx, p.target.Repository, p.target.RepositoryID, p.target.PullNumber, p.target.HeadSHA)
+			if err != nil {
+				return CIObservation{}, err
+			}
+			if !sameCICandidate(*o.Candidate, candidate) {
+				return CIObservation{}, nil
+			}
+			return o, nil
 		}
 		return CIObservation{}, nil
 	}

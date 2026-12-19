@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -203,7 +204,18 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		var refusal *reviewprovider.Error
-		if errors.As(err, &refusal) && refusal.RetryableSourceRead() {
+		if errors.As(err, &refusal) && (refusal.RetryableSourceRead() ||
+			!refusal.OutcomeUnknown && refusal.Code == "provider_unavailable" && refusal.Status == http.StatusServiceUnavailable) {
+			// Classification is separate from immediate retry eligibility. Relay
+			// only a validated provider floor, rounded up rather than shortened.
+			if timing := refusal.RetryTiming; timing.State == "proven" {
+				delay := timing.NotBefore.Sub(timing.ObservedAt)
+				seconds := time.Duration(0)
+				if delay > 0 {
+					seconds = (delay-1)/time.Second + 1
+				}
+				w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+			}
 			core.WriteError(w, core.Fail("provider_unavailable", "The named CI provider is temporarily unavailable; retry the same enrollment.", http.StatusServiceUnavailable))
 			return
 		}

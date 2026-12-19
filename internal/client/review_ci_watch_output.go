@@ -90,7 +90,7 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 	if job := item.MainJob; job != nil && job.Status == "running" {
 		return "main_job_running", &ReviewOperationDiagnostic{
 			"The exact named job is running in the shown run and attempt. This does not establish that required CI passed.",
-			"To wait for the required verdict, keep the original comparison pins and omit return_on_start.",
+			"To wait for the required verdict, omit return_on_start. " + ciWatchContinuation(item),
 		}
 	}
 	if item.State != "pending" {

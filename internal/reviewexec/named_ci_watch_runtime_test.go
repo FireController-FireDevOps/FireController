@@ -141,6 +141,28 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	fake.registrationErr = nil
 	f.e.namedCIWatches.cooldown = time.Time{}
 
+	observed := time.Now()
+	for _, tc := range []struct {
+		name   string
+		timing reviewprovider.RetryTimingEvidence
+		header string
+	}{
+		{"no delay", reviewprovider.RetryTimingEvidence{State: "unknown", ObservedAt: observed}, ""},
+		{"explicit delay", reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: observed, NotBefore: observed.Add(120 * time.Second)}, "120"},
+		{"fractional floor", reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: observed, NotBefore: observed.Add(119*time.Second + time.Millisecond)}, "120"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := fake.registrations
+			fake.registrationErr = &reviewprovider.Error{Code: "provider_unavailable", Status: http.StatusServiceUnavailable, RetryTiming: tc.timing}
+			r := request(f.writer, true)
+			if r.Code != http.StatusServiceUnavailable || r.Header().Get("Retry-After") != tc.header ||
+				!strings.Contains(r.Body.String(), "provider_unavailable") || fake.registrations != before+1 {
+				t.Fatalf("provider unavailable: status=%d headers=%v body=%s calls=%d", r.Code, r.Header(), r.Body.String(), fake.registrations-before)
+			}
+		})
+	}
+	fake.registrationErr = nil
+
 	var revision int64
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT max(revision) FROM review_execution_config WHERE project_id=?`, attemptProject).Scan(&revision); err != nil {
 		t.Fatal(err)

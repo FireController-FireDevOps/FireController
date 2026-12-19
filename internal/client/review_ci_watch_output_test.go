@@ -100,6 +100,18 @@ func TestAgentCIWatchPendingContinuationKeepsOnlyTrustedBase(t *testing.T) {
 				!strings.Contains(target.Diagnostic.NextAction, test.want) {
 				t.Fatal("continuation changed the raw result or failed to retain the existing comparison", out)
 			}
+			t.Run("running main job", func(t *testing.T) {
+				item.MainJob = &client.CIMainJobObservation{Status: "running"}
+				out := client.AgentCIWatch(client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}})
+				target := out.Targets[0]
+				if out.AllTargetsPassed || target.Phase != "main_job_running" ||
+					!reflect.DeepEqual(target.CIWatchTargetResult, item) || target.Diagnostic == nil ||
+					!strings.Contains(target.Diagnostic.Explanation, "does not establish that required CI passed") ||
+					!strings.Contains(target.Diagnostic.NextAction, "omit return_on_start") ||
+					!strings.Contains(target.Diagnostic.NextAction, test.want) {
+					t.Fatal("running wake changed the raw result, verdict or exact comparison guidance", out)
+				}
+			})
 		})
 	}
 }
