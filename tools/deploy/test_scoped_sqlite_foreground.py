@@ -15,6 +15,7 @@ class ForegroundHookTest(unittest.TestCase):
         for reject in (False, True):
             with self.subTest(reject=reject), temporary_directory() as temp:
                 calls = []
+                refusal = ValueError("no qualified capacity write")
                 def reap(child, timeout, cancelled):
                     calls.append(("reap", child.pid, cancelled()))
                     child.terminate()
@@ -29,14 +30,15 @@ class ForegroundHookTest(unittest.TestCase):
                         calls.append(("observe", pid, work))
                         self.assertGreaterEqual(pidfd, 0)
                         if reject:
-                            raise ValueError("no qualified capacity write")
+                            raise refusal
                         return "inert exact proof"
                     with foreground_trace_hook(
                         operation, private_work=Path(temp), observe=observe
                     ) as results:
                         if reject:
-                            with self.assertRaises(RuntimeError):
+                            with self.assertRaises(RuntimeError) as caught:
                                 operation.wait_foreground(child, 5, lambda: False)
+                            self.assertIs(caught.exception.__cause__, refusal)
                             self.assertEqual(results, [])
                         else:
                             operation.wait_foreground(child, 5, lambda: False)

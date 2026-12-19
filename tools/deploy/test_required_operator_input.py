@@ -1,4 +1,5 @@
 import io
+import json
 import unittest
 from unittest.mock import patch
 
@@ -60,7 +61,7 @@ class RequiredOperatorInputTest(unittest.TestCase):
                 else:
                     self.assertIsNone(artifact_inspect.main())
                 inspect.assert_called_once()
-                self.assertEqual(stdout.getvalue(), '{"headroom_alert": ' + str(alert).lower() + '}\n')
+                self.assertEqual(json.loads(stdout.getvalue()), {"headroom_alert": alert})
 
     def test_operation_modes_refuse_before_dispatch(self):
         for mode in ([], ["--producer-only"], ["--consumer"]):
