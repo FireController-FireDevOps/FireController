@@ -118,19 +118,20 @@ def prepare(root, release_lease, identity, verify, build):
         if os.path.lexists(root / 'admission-started.json'):
             raise ValueError('admission already started')
         refuse_existing_start(root, 'preparation-started.json')
-        before = verify(fd)
+        before = encode_receipt(verify(fd))
+        preimage = json.loads(before)
         # Reserve the exact encoded completion envelope before marking or
         # invoking the producer. A SHA-256 hex digest is always 64 bytes.
-        encode_receipt({'identity': identity, 'preimage': before, 'manifest_sha256': '0' * 64})
+        encode_receipt({'identity': identity, 'preimage': preimage, 'manifest_sha256': '0' * 64})
         validate_custody(fd, release_lease)
         if os.path.lexists(root / 'admission-started.json'):
             raise ValueError('admission already started')
         durable_new(root / 'preparation-started.json', {'identity': identity})
         validate_custody(fd, release_lease)
         build(fd)
-        if verify(fd) != before:
+        if encode_receipt(verify(fd)) != before:
             raise ValueError('preimage changed during preparation')
-        receipt = {'identity': identity, 'preimage': before,
+        receipt = {'identity': identity, 'preimage': preimage,
                    'manifest_sha256': manifest_hash(root)}
         validate_custody(fd, release_lease)
         durable_new(root / 'prepared-image.json', receipt, completion=True)

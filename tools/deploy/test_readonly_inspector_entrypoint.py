@@ -21,6 +21,10 @@ def write_capable_open(flags):
             or bool(anonymous and flags & anonymous == anonymous))
 
 
+def directory_mutation_event(event):
+    return event in ("os.mkdir", "os.rmdir")
+
+
 def snapshot(root):
     state = {}
     for path in root.iterdir():
@@ -37,6 +41,14 @@ class ReadOnlyEntrypointTests(unittest.TestCase):
                       os.O_RDONLY | os.O_TRUNC, os.O_WRONLY | os.O_APPEND):
             with self.subTest(flags=flags):
                 self.assertTrue(write_capable_open(flags))
+
+    def test_inspection_directory_guard_classifies_mocked_audit_events(self):
+        for event in ("os.mkdir", "os.rmdir"):
+            with self.subTest(event=event):
+                self.assertTrue(directory_mutation_event(event))
+        for event in ("os.listdir", "os.scandir", "open"):
+            with self.subTest(event=event):
+                self.assertFalse(directory_mutation_event(event))
 
     def test_apply_and_retained_result_flags_cannot_modify_any_fixture(self):
         entry = Path(__file__).with_name("artifact_schedule.py")
@@ -71,12 +83,16 @@ import sys
 import time
 
 {inspect.getsource(write_capable_open)}
+{inspect.getsource(directory_mutation_event)}
 def defend(event, _args):
     # Block every write-capable open in this read-only child, including
     # relative openat paths whose directory fd is absent from the audit event.
     if event == 'open' and write_capable_open(_args[2]):
         os.write(2, b'unexpected inspector write open')
         os._exit(92)
+    if directory_mutation_event(event):
+        os.write(2, b'unexpected inspector directory mutation')
+        os._exit(93)
     if event in ('subprocess.Popen', 'os.exec', 'os.system', 'os.posix_spawn',
                  'os.fork', 'os.forkpty', 'os.spawn'):
         os.write(2, b'unexpected inspector child launch')
@@ -106,6 +122,7 @@ runpy.run_path({str(entry)!r}, run_name="__main__")
                 result = subprocess.run([*isolated, *extra], capture_output=True, text=True, timeout=5, env=env)
                 self.assertNotIn("unexpected inspector child launch", result.stderr)
                 self.assertNotIn("unexpected inspector write open", result.stderr)
+                self.assertNotIn("unexpected inspector directory mutation", result.stderr)
                 self.assertEqual(result.returncode, expected_code, result.stderr)
                 return result
 

@@ -18,7 +18,11 @@ func TestSyntheticTraceRendezvous(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- waitForFixtureTrace(ctx, dir) }()
+	pinnedTID := make(chan int, 1)
+	go runOnFixtureTraceThread(func() {
+		pinnedTID <- syscall.Gettid()
+		done <- waitForFixtureTrace(ctx, dir)
+	})
 	var ready traceReady
 	for {
 		raw, err := os.ReadFile(filepath.Join(dir, "trace-ready"))
@@ -30,7 +34,8 @@ func TestSyntheticTraceRendezvous(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if ready.PID != os.Getpid() || ready.TID <= 0 || len(ready.Nonce) != 32 {
+	wantTID := <-pinnedTID
+	if wantTID <= 0 || wantTID == os.Getpid() || ready.PID != os.Getpid() || ready.TID != wantTID || len(ready.Nonce) != 32 {
 		t.Fatalf("bad identity %+v", ready)
 	}
 	var monotonic unix.Timespec

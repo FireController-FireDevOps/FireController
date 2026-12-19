@@ -663,3 +663,48 @@ describe('parser-backed structure (review regressions)', () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 });
+
+
+it('keeps comments literal in wrapped Markdown code but removes real provider comments', () => {
+  const fence = '~~~html\n<!-- fence example -->\n~~~';
+  const inline = '`<!-- inline example -->`';
+  const detail =
+    '<details><summary>Notes</summary>\n' + fence + '\n\n' + inline + '\n</details>\n\n' +
+    '<!-- real provider note -->\n\nPublic rationale.';
+  const value = reviewProviderText(detail, 'Title');
+  expect(value.full).toContain(fence);
+  expect(value.full).toContain(inline);
+  expect(value.rationale).not.toContain('fence example');
+  expect(value.rationale).toContain(inline);
+  for (const result of [value.full, value.rationale]) {
+    expect(result).not.toContain('real provider note');
+    expect(result).toContain('Public rationale.');
+  }
+});
+
+it('keeps paragraphs that only start with a technical label', () => {
+  const detail =
+    'Tools\nare needed for the example.\n\nKeep this context.\n\n## Tools\n\nHide this log.\n\n## Impact\n\nKeep impact.';
+  const value = reviewProviderText(detail, 'Title');
+  expect(value.rationale).toContain('Tools\nare needed for the example.');
+  expect(value.rationale).toContain('Keep this context.');
+  expect(value.rationale).not.toContain('Hide this log.');
+  expect(value.rationale).toContain('Keep impact.');
+  expect(value.full).toContain('Hide this log.');
+});
+
+it.each(['=====', '-----'])('removes the whole repeated Setext heading with %s', (underline) => {
+  const detail = 'Decoder keys\n' + underline + '\n\nPublic rationale.';
+  expect(reviewProviderText(detail, 'Decoder keys')).toEqual({
+    rationale: 'Public rationale.',
+    full: 'Public rationale.',
+  });
+  expect(reviewProviderText(detail, 'Different title').full).toBe(detail);
+});
+
+it('keeps ordinary spaced containers structured and displays over-depth text as-is', () => {
+  const ordinary = '>  > Public rationale.\n\n<!-- provider note -->';
+  expect(reviewProviderText(ordinary, 'Title').full).not.toContain('provider note');
+  const tooDeep = '> '.repeat(33) + 'Example.\n\n<!-- provider note -->';
+  expect(reviewProviderText(tooDeep, 'Title')).toEqual({ rationale: tooDeep, full: tooDeep });
+});
