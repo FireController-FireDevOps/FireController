@@ -4,7 +4,7 @@ FireController can publish the GitHub commit status **FireController review gate
 
 ## What the signal proves
 
-- Required review lanes for the PR are finished or closed, with no pending review work, results, or obligations. Lane completion is selected by PR number and carries forward when the head or base changes. GitHub applies its own review and mergeability rules.
+- Required review lanes for the PR are finished or closed, with no pending review work, results, or obligations. Findings routed out of the PR, including unassigned routes, do not hold it ([B35](behaviour-register.md#b35-routing-a-finding-out-of-a-pr-releases-that-prs-merge-gate)). Lane completion is selected by PR number and carries forward when the head or base changes. GitHub applies its own review and mergeability rules.
 - The gate evaluates queued PRs whose base is the configured default branch. For a stack, each PR becomes eligible once it is retargeted to the default branch.
 - Native CI may come from the front PR's verified test merge or use the existing exact head fallback when that merge has no other results. A passing status requires a test merge against the independently verified current base. While GitHub still reports an attributable test merge against the previous base, that SHA receives a pending status. GitHub keys the status by commit SHA and context. Front PRs that share that SHA share one result, which passes when each of their lane and CI results passes. Red head statuses left by earlier builds are retired once to pending.
 - The journal records the exact approvals before publication. A later pass revokes moved, retargeted, dequeued or newly blocked comparisons and requalifies journaled approvals after startup; an approval whose basis is unchanged stays published until that first pass re-proves or revokes it. A fresh status supersedes the older status on the same SHA/context. Controller data-directory ownership and one daemon per repository are required.
@@ -14,7 +14,7 @@ A pass uses one bounded open-PR page for each inventory, limits the proof phase 
 
 When FireController review evidence holds a front PR, the GitHub status description names the PR and the specific reason in plain language. This also applies when the final proof recheck finds a hold. A failed evidence read gets a generic read-error message. Descriptions fit GitHub's 140-character limit and are shortened at a UTF-8 character boundary when needed.
 
-The gate reports `pending` while it waits for required CI, review rounds, running reviews, or review results. It reports `failure` for a failed required CI check, an open routed finding or source obligation, or a review configuration or policy error. A GitHub rule requiring this status blocks on either state. The gate confirms a blocking `pending` status before its first success on a comparison.
+The gate reports `pending` while it waits for required CI, review rounds, running reviews, or review results. It reports `failure` for a failed required CI check, an open finding routed to the PR or a source obligation, or a review configuration or policy error. A GitHub rule requiring this status blocks on either state. The gate confirms a blocking `pending` status before its first success on a comparison.
 
 ## Configuration
 

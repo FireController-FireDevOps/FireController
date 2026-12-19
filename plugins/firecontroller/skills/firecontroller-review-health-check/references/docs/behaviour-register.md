@@ -118,7 +118,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/6711c7ddbcec725d3817069b1ece9a92ad2bf243/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/e911eed596467a80b9df8920d91e193a972dec3e/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** Ben approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 Ben approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -271,10 +271,17 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B34 Deploys hand over without a gap
 
-- **Rule:** a deploy starts the new instance beside the old one. The new fcd holds requests, runs its read-only startup checks and reports ready, then waits for the daemon lock. The old fcd releases the lock when it exits, after a 1 s `preStop` while the ingress drops it. Requests are delayed by the handover, never refused. Only one daemon ever has the database open ([zero-gap handover](hosting.md#zero-gap-handover)). A rollout whose target or running image lacks the lock uses `Recreate`.
+- **Rule:** a deploy starts the new instance beside the old one. The new fcd holds requests, runs its read-only startup checks and reports ready, then waits for the daemon lock. The old fcd releases the lock when it exits, after a 1 s `preStop` while the ingress drops it. Requests are delayed by the handover, never refused. Only one daemon ever has the database open ([zero-gap handover](hosting.md#zero-gap-handover)). A rollout whose target or running image lacks the lock uses `Recreate`. A schema change whose rehearsed migration exceeds 5 s is refused unless the operator accepts the pause.
 - **Why:** the 19 Dec 2026 deploy of 8da92daf had a 13 s gap of 502 and 503 responses while the old pod stopped and the new one started.
 - **Origin:** Ben, 19 Dec 2026, job_e64bf13a.
-- **Pinned by:** `cmd/fcd/handover_test.go`: `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; `tools/deploy/test_kubernetes.py`: `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`.
+- **Pinned by:** `cmd/fcd/handover_test.go`: `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; `tools/deploy/test_kubernetes.py`: `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`; `tools/deploy/test_deploy.py`: `test_slow_schema_change_refuses_before_helpers_or_rollout`; `cmd/fcd/handover_test.go`: `TestSchemaChangeValidatesSourceAfterServing`.
+
+### B35 Routing a finding out of a PR releases that PR's merge gate
+
+- **Rule:** the [merge gate](github-merge-gate.md#what-the-signal-proves) holds a PR on open work routed to it, not on work routed out of it. An unassigned route, the default when no fixing PR is obvious, stays visible as backlog and in readiness's `unassigned_routes_pending` warning but does not hold its source PR, the same as a route assigned to another PR.
+- **Why:** routing exists so a finding can leave its source PR. On 19 Dec 2026 #203 was held by its own 90 unassigned routes while assigning them anywhere would have released it.
+- **Origin:** Ben, 19 Dec 2026 ("route if still needs fixing; unassigned is normal/default").
+- **Pinned by:** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges` (outbound unassigned and assigned routes pass; the receiving PR is held).
 
 ### Back from PR review history resumes the queue's reading position
 

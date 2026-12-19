@@ -51,7 +51,7 @@ All paths are under `/api/v1/projects/{project_id}/tracking` and use the existin
 | `GET /milestones` | Every milestone (at most 200), optional `state`, each with item counts by status. |
 | `GET /milestones/{key}` | `{milestone, counts, open_items, open_items_more}`: counts by status and up to 100 non-terminal items. |
 | `GET /milestones/{key}/history[/{revision}]` | As for items. |
-| `POST /batch` | `{milestones?, items?}`, up to 20 milestones then 100 items, each `{key, expected_revision?, milestone}` or `{key, expected_revision?, item}`. Applied in order in one transaction; any failure applies nothing and names the failing record. |
+| `POST /batch` | `{milestones?, items?}`, up to 20 milestones then 100 items within a 2 MiB aggregate request-body limit, each `{key, expected_revision?, milestone}` or `{key, expected_revision?, item}`. Applied in order in one transaction; any failure applies nothing and names the failing record. |
 
 Write receipts are `{kind, key, revision, outcome}` with outcome `created`, `updated` or `unchanged`; a batch returns `{results}` in request order. Counts are `{planned, active, blocked, deferred, done, dropped, total}` and are computed on read, never stored. Explicit JSON null is refused anywhere; omit a field instead.
 
