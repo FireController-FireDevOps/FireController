@@ -231,9 +231,15 @@ func TestCIWatchInvalidProviderResponsesKeepCanonicalGuidance(t *testing.T) {
 			}
 		})
 	}
-	out := client.AgentCIWatch(client.CIWatchResult{Targets: []client.CIWatchTargetResult{{State: "pending", Reason: "unrelated_reason"}}})
-	if out.Targets[0].Diagnostic.NextAction != "Start another bounded CI wait for the remaining targets when you need a newer result." {
-		t.Fatal("unrelated reason lost bounded-wait fallback", out)
+	item := client.CIWatchTargetResult{State: "pending", Reason: "unrelated_reason", HeadSHA: strings.Repeat("a", 40)}
+	out := client.AgentCIWatch(client.CIWatchResult{Targets: []client.CIWatchTargetResult{item}})
+	got := out.Targets[0]
+	if got.Phase != "observation_unproven" || got.Diagnostic == nil ||
+		!strings.Contains(got.Diagnostic.Explanation, "has not established a current required-CI result") ||
+		!strings.HasPrefix(got.Diagnostic.NextAction, "Start another bounded CI wait for the remaining targets when you need a newer result.") ||
+		!strings.Contains(got.Diagnostic.NextAction, "verify the original comparison and supply an explicit base_sha") ||
+		!reflect.DeepEqual(got.CIWatchTargetResult, item) {
+		t.Fatal("unrelated reason lost bounded-wait fallback or changed wire facts", got)
 	}
 }
 
