@@ -430,6 +430,49 @@ case "$*" in *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-sh
 	}
 }
 
+func TestFetchRejectsMissingExactBaseCommitBeforeClosureOrPins(t *testing.T) {
+	f := newFetchFixture(t, ":")
+	// Both cache lookups resolve the exact candidate but cannot resolve the base.
+	// The fake fetch reports success without supplying the missing object.
+	script := fmt.Sprintf(`printf 'CALL' >> %q
+for arg do printf '|%%s' "$arg" >> %q; done
+printf '\n' >> %q
+case "$*" in
+  *"init --bare"*) for cache do :; done; mkdir -p "$cache/objects" ;;
+  *"rev-parse --is-bare-repository"*) printf 'true\n' ;;
+  *"rev-parse --is-shallow-repository"*) printf 'false\n' ;;
+  *"rev-parse --verify %s^{commit}"*) printf '%%s\n' %q ;;
+  *"rev-parse --verify %s^{commit}"*) exit 1 ;;
+  *"fetch --no-tags"*) exit 0 ;;
+  *) exit 97 ;;
+esac
+`, f.log, f.log, f.log, f.candidate, f.candidate, f.base)
+	path := filepath.Join(filepath.Dir(f.root), "fake-git")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fetch(t.Context(), 45, "owner/repo", f.candidate, f.base, ""); !errors.Is(err, errMaterialize) {
+		t.Fatalf("missing base commit accepted: %v", err)
+	}
+	var attempted []string
+	for _, call := range f.calls(t) {
+		joined := strings.Join(call, " ")
+		switch {
+		case strings.Contains(joined, "rev-list"), strings.Contains(joined, "update-ref"):
+			t.Fatalf("missing base reached traversal or pinning: %q", call)
+		case strings.Contains(joined, "rev-parse --verify "+f.candidate+"^{commit}"):
+			attempted = append(attempted, "candidate")
+		case strings.Contains(joined, "rev-parse --verify "+f.base+"^{commit}"):
+			attempted = append(attempted, "base")
+		case strings.Contains(joined, "fetch --no-tags"):
+			attempted = append(attempted, "fetch")
+		}
+	}
+	if got := strings.Join(attempted, " "); got != "candidate base fetch candidate base" {
+		t.Fatalf("expected exact candidate and missing base on both checks, got %q", got)
+	}
+}
+
 func TestFetchCancellationBoundsAndCooperativeSerialization(t *testing.T) {
 	f := newFetchFixture(t, "sleep 30")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
