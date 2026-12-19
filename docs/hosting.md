@@ -107,6 +107,21 @@ Every domain migration remains one exclusive transaction, with complete retained
 
 A valid large retained history can exceed the default. After diagnosing the failure, confirming rollback and checking storage/resources, an operator can retry with an explicit larger budget, for example `fcd --data-dir /private/firecontroller --schema-migration-timeout 10m`. Allow the service manager or orchestrator enough startup time for all domains; the example is not a capacity guarantee. The failed domain restarts from the beginning and reruns all validation, rather than resuming or accepting partial work. Increasing the budget does not repair invalid retained authority, remove records, bypass validation or permit unbounded waits. Preserve the single-writer replacement strategy and the [validated backup and inactive-restore procedure](backups.md) when recovery is needed. Restarting with an unchanged insufficient budget or restoring identical over-budget data can repeat the failure.
 
+A step must stay small enough for that budget on the largest supported history: schema changes and small fixed-size updates only. Filling derived data for existing rows belongs in an [online backfill](#online-backfills), never in the step.
+
+### Online backfills
+
+A schema change whose derived data must cover rows that already exist runs that work after startup, not inside the startup transaction. The design lives in `internal/core/backfill.go`:
+
+- The upgrade step adds the new schema and appends `core.BackfillPendingSQL(name)`, which writes a `backfill:<name>` pending marker in `metadata` in the same transaction. A new database never has old rows and gets no marker. An absent marker means the backfill is complete.
+- From the same release on, every live writer writes the derived data, so only rows older than the step can lack it.
+- The backfill is listed in `daemonBackfills()` (`cmd/fcd/migrate.go`). Startup and `fcd migrate` refuse a database with a marker this binary does not list (`schema_unsupported`), or an unreadable one, the same way they refuse a newer domain schema.
+- Once the daemon has started every worker, one background runner drives pending backfills in name order. Each batch is an ordinary background write (2 s budget, the shared single writer) that processes source keys after the stored cursor in ascending bytewise order and stores the advanced cursor in the same transaction, so a shutdown, crash or deploy loses nothing and the next start resumes. Batches aim for 200 ms: a slower or failed batch halves its size, quick ones grow back to the backfill's maximum, and the runner leaves the writer idle at least as long as each batch held it. Failures are logged (`backfill_retrying`, at doubling counts) and retried with backoff up to a minute; they never stop the daemon. The last batch deletes the marker and logs `backfill_complete`.
+- Reads stay correct throughout: a reader trusts derived data for a key only when `core.BackfillCovered` says the backfill is complete or already past that key, read in the same transaction, and otherwise derives the answer from the source rows as the previous release did. Batches must be idempotent per key, because live writers and retention change rows while the backfill runs.
+- Remove the backfill, its marker handling and the readers' fallback once it completed live, like a live upgrade step.
+
+`fcd migrate --backfills` runs pending backfills to completion in the foreground, for planned maintenance on a stopped instance or a copy. Deploy rehearsal does not pass it, so a pending backfill never lengthens a deploy. Backups and the startup source validation accept a pending marker.
+
 A verified stopped-source backup and its exact matching pre-cutover executable establish a recovery point, not proof that the replacement can open the retained catalog. Check the supported forward step and the retained catalog separately before starting the replacement. Do not start an older executable against the changed database or rewrite schema stamps to make it appear compatible. Preserve the changed copy separately if recovery is needed.
 
 ## Optional history acquisition

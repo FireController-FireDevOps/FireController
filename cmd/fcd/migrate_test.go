@@ -179,3 +179,27 @@ func TestMigrateValidateSourceCatchesStartupRefusal(t *testing.T) {
 		t.Fatalf("orderly shutdown records: count %d error %v", boots, err)
 	}
 }
+
+// A pending backfill this binary does not run would leave its readers
+// trusting incomplete derived data, so migrate (and the daemon, which shares
+// ensureDaemonSchemas) refuses it before serving; --backfills accepts the flag.
+func TestMigrateRefusesUnknownPendingBackfill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--backfills"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("migrate code %d: %s", code, stderr.String())
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO metadata(key,value) VALUES('backfill:from_a_newer_binary','{"cursor":""}')`); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"migrate", "--data-dir", dir}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "schema_unsupported") {
+		t.Fatalf("unknown pending backfill: code %d, diagnostics %s", code, stderr.String())
+	}
+}

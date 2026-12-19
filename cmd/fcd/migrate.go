@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"strings"
@@ -42,7 +43,36 @@ func ensureDaemonSchemas(ctx context.Context, store *core.Store) error {
 			return err
 		}
 	}
+	return store.CheckBackfills(ctx, daemonBackfills())
+}
+
+// daemonBackfills lists the online backfills this binary runs after it starts
+// serving (docs/hosting.md#online-backfills). A schema step that leaves old
+// rows without derived data records a pending marker; its backfill must be
+// listed here in the same change, and startup refuses a marker it does not
+// know. Remove an entry, with its readers' fallback, once it completed live.
+func daemonBackfills() []core.Backfill {
 	return nil
+}
+
+// backfillReporter writes one log line per finished or failing backfill.
+func backfillReporter(stderr io.Writer) func(core.BackfillEvent) {
+	return func(event core.BackfillEvent) {
+		line := struct {
+			Event string `json:"event"`
+			core.BackfillEvent
+			Failure string `json:"failure,omitempty"`
+		}{Event: "backfill_" + event.State, BackfillEvent: event}
+		if event.Err != nil {
+			var failure *core.Error
+			if errors.As(event.Err, &failure) {
+				line.Failure = failure.Code
+			} else {
+				line.Failure = "internal"
+			}
+		}
+		_ = json.NewEncoder(stderr).Encode(line)
+	}
 }
 
 // runMigrateCommand migrates a data directory and exits without starting any
@@ -55,8 +85,9 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 	timeout := flags.Duration("timeout", 10*time.Minute, "maximum migration time")
 	domainTimeout := flags.Duration("domain-timeout", 0, "per-domain schema deadline, as at daemon startup; defaults to --timeout")
 	validateSource := flags.Bool("validate-source", false, "after migrating, run the daemon's startup backup-source validation, as a managed-backup daemon does")
+	runBackfills := flags.Bool("backfills", false, "after migrating, run pending online backfills to completion (planned maintenance; the daemon otherwise runs them after it starts serving)")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || strings.TrimSpace(*dataDir) == "" || *timeout <= 0 || *domainTimeout < 0 {
-		diagnostic(stderr, "configuration_invalid", "Use: fcd migrate --data-dir DIR [--timeout DURATION] [--domain-timeout DURATION].")
+		diagnostic(stderr, "configuration_invalid", "Use: fcd migrate --data-dir DIR [--timeout DURATION] [--domain-timeout DURATION] [--validate-source] [--backfills].")
 		return 2
 	}
 	if *domainTimeout == 0 {
@@ -78,6 +109,12 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 	if err = ensureDaemonSchemas(ctx, store); err != nil {
 		diagnosticError(stderr, err)
 		return 3
+	}
+	if *runBackfills {
+		if err = store.CompleteBackfills(ctx, daemonBackfills(), backfillReporter(stderr)); err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
 	}
 	var check string
 	if err = store.DB().QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&check); err != nil || check != "ok" {

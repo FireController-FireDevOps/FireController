@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/retention"
 )
 
@@ -46,5 +47,25 @@ func TestRetentionPassRecordPassesStartupSourceValidation(t *testing.T) {
 	}
 	if err := StartupGuard(ctx, f.store); err != nil {
 		t.Fatal("a recorded maintenance pass failed the startup guard", err)
+	}
+}
+
+// A pending online backfill marker is written by a schema step and left in
+// place across restarts and backups until the backfill finishes, so it must
+// pass the same startup source validation and guard.
+func TestPendingBackfillMarkerPassesStartupSourceValidation(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	if _, err := f.store.DB().ExecContext(ctx, core.BackfillPendingSQL("synthetic_backfill")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().ExecContext(ctx, `UPDATE metadata SET value='{"cursor":"k0042","rows":42,"batches":3,"started_at":"2026-12-19T10:00:00Z"}' WHERE key=?`, core.BackfillPrefix+"synthetic_backfill"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateSource(ctx, f.dir); err != nil {
+		t.Fatal("a pending backfill marker made the source invalid for startup", err)
+	}
+	if err := StartupGuard(ctx, f.store); err != nil {
+		t.Fatal("a pending backfill marker failed the startup guard", err)
 	}
 }

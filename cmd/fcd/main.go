@@ -497,6 +497,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
+	// Online backfills start only once every schema and worker is ready, so a
+	// large retained history never holds startup (docs/hosting.md#online-backfills).
+	backfillsDone := store.RunBackfills(reviewCtx, daemonBackfills(), backfillReporter(stderr))
+	defer func() {
+		cancelReviews()
+		select {
+		case <-backfillsDone:
+		case <-time.After(12 * time.Second):
+			diagnostic(stderr, "shutdown_failed", "Online backfills did not settle within the shutdown budget.")
+			exitCode = 3
+		}
+	}()
 	// Ensure result collectors detach before the worker and HTTP shutdown waits
 	// on every exit path, while ordinary in-flight mutations keep draining.
 	defer cancelOperationWaits()
