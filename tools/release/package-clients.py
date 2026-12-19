@@ -76,11 +76,12 @@ def installed_skill_guidance(files, revision, *, published_source=None):
                 if target not in files and not any(name.startswith(target.rstrip("/") + "/") for name in files):
                     raise ValueError("skill guidance links to missing release documentation: " + target)
                 output = "skills/" + skill + "/references/" + target
-            elif target.startswith("skills/") and not (
-                    skill in OPERATIONAL_SKILLS and target.startswith("skills/firecontroller-onboard/")):
+            elif target.startswith("skills/") and (skill not in OPERATIONAL_SKILLS or any(
+                    target.startswith("skills/" + name + "/") for name in OPERATIONAL_SKILLS)):
                 output = target
             else:
-                # Pin source references and optional onboarding to the release.
+                # Pin source references and plugin-only skills (onboarding, the
+                # review health check), which operational installs omit.
                 path = "/FireController-FireDevOps/FireController/blob/" + link_revision + "/" + quote(target, safe="/")
                 return urlunsplit(("https", "github.com", path, parsed.query, parsed.fragment))
             relative = posixpath.relpath(output, posixpath.dirname(destination))
