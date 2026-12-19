@@ -60,7 +60,7 @@ func TestLatestMainJobRunsRanksOnlyEligibleEvents(t *testing.T) {
 		{true, pr},
 		{false, push},
 	} {
-		got, err := latestMainJobRuns(in, tc.headOnly)
+		got, err := latestMainJobRuns(in, tc.headOnly, 42)
 		if err != nil || len(got.Runs) != 1 || got.Runs[0] != tc.want {
 			t.Fatalf("headOnly=%v: got %+v, %v; want %+v", tc.headOnly, got.Runs, err, tc.want)
 		}
@@ -73,9 +73,31 @@ func TestLatestMainJobRunsRanksOnlyEligibleEvents(t *testing.T) {
 	corrupt.ID = 0
 	in.Runs[0] = corrupt
 	for _, headOnly := range []bool{true, false} {
-		got, err := latestMainJobRuns(in, headOnly)
+		got, err := latestMainJobRuns(in, headOnly, 42)
 		if err == nil || got.Runs != nil {
 			t.Fatalf("headOnly=%v: invalid excluded row gave %+v, %v", headOnly, got, err)
 		}
+	}
+}
+
+func TestLatestMainJobRunsExcludesExplicitlyDifferentPRBeforeRanking(t *testing.T) {
+	in := latestActionsFixture()
+	own := latestActionsRun(70, 30, 1)
+	own.namedPull.number = 42
+	other := latestActionsRun(71, 30, 2)
+	other.namedPull.number = 43
+	in.Runs = []ActionsHeadRun{other, own}
+	got, err := latestMainJobRuns(in, true, 42)
+	if err != nil || len(got.Runs) != 1 || got.Runs[0] != own {
+		t.Fatalf("different PR suppressed the correct run: %+v, %v", got.Runs, err)
+	}
+	ordinary, err := LatestActionsRuns(in)
+	if err != nil || len(ordinary.Runs) != 1 || ordinary.Runs[0] != other {
+		t.Fatalf("ordinary selection changed: %+v, %v", ordinary.Runs, err)
+	}
+	in.Runs[0].namedPull = namedRunPull{}
+	fallback, err := latestMainJobRuns(in, true, 42)
+	if err != nil || len(fallback.Runs) != 1 || fallback.Runs[0].ID != other.ID {
+		t.Fatalf("absent attribution no longer falls back: %+v, %v", fallback.Runs, err)
 	}
 }

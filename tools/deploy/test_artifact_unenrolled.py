@@ -302,34 +302,39 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             self.assertTrue((self.root / 'worker-success').is_file(), 'leaf did not exit successfully')
             self.assertFalse(any(p.name.endswith('.json') for p in self.root.iterdir()))
         finally:
-            finish.touch(exist_ok=True)
-            # The worker is a separate session and can outlive a reaped wrapper.
-            # Give its foreground leaf a chance to see finish before removing root.
-            deadline = time.monotonic() + 3
-            worker_finished = self.root / 'worker-finished'
-            while (wrapper.poll() is None or (leader.exists() and not worker_finished.exists())):
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(.01)
-            if wrapper.poll() is None:
-                wrapper.kill()
-                wrapper.wait(timeout=3)
-            if leader.exists() and not worker_finished.exists():
-                try:
-                    os.killpg(int(leader.read_text()), signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            # Wait for the inherited lease to close, including after forced teardown.
-            deadline = time.monotonic() + 3
-            while True:
-                with open_lease(self.lock) as lease:
-                    try:
-                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
+            notified = False
+            try:
+                finish.touch(exist_ok=True)
+                notified = True
+            finally:
+                worker_finished = self.root / 'worker-finished'
+                if notified:
+                    # The worker is a separate session and can outlive a reaped wrapper.
+                    # Give its foreground leaf a chance to see finish before removing root.
+                    deadline = time.monotonic() + 3
+                    while (wrapper.poll() is None or (leader.exists() and not worker_finished.exists())):
                         if time.monotonic() >= deadline:
-                            self.fail('fixture worker retained the lease after teardown')
-                time.sleep(.01)
+                            break
+                        time.sleep(.01)
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                    wrapper.wait(timeout=3)
+                if leader.exists() and not worker_finished.exists():
+                    try:
+                        os.killpg(int(leader.read_text()), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                # Wait for the inherited lease to close, including after forced teardown.
+                deadline = time.monotonic() + 3
+                while True:
+                    with open_lease(self.lock) as lease:
+                        try:
+                            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                self.fail('fixture worker retained the lease after teardown')
+                    time.sleep(.01)
 
 
 if __name__ == '__main__':

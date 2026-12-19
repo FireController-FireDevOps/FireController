@@ -141,7 +141,9 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 				// An identical record on a later page can move across the page
 				// boundary during count drift. Still validate the entire page and
 				// its selector below before reporting the inventory incomplete.
-				if countChanged && prior == row {
+				comparison := row
+				prior.namedPull, comparison.namedPull = namedRunPull{}, namedRunPull{}
+				if countChanged && prior == comparison {
 					continue
 				}
 				return nil, invalidResponse(false, http.StatusOK)

@@ -3,6 +3,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 import unittest
 
 from artifact_test_fixtures import temporary_directory
@@ -14,6 +15,17 @@ def _stop_test_child(proc):
     # child's initial SIGSTOP; SIGKILL works on either side of that stop.
     proc.kill()
     proc.wait()
+
+
+def _wait_for_test_child_stop(pid, timeout=5):
+    deadline = time.monotonic() + timeout
+    while True:
+        observed, status = os.waitpid(pid, os.WUNTRACED | os.WNOHANG)
+        if observed:
+            return observed, status
+        if time.monotonic() >= deadline:
+            raise TimeoutError("fixture child did not reach its stop")
+        time.sleep(0.01)
 
 
 class ScopedSqliteProcTest(unittest.TestCase):
@@ -39,7 +51,7 @@ class ScopedSqliteProcTest(unittest.TestCase):
                 pass_fds=(fd.fileno(),),
             ) as proc:
                 try:
-                    pid, status = os.waitpid(proc.pid, os.WUNTRACED)
+                    pid, status = _wait_for_test_child_stop(proc.pid)
                     self.assertTrue(os.WIFSTOPPED(status))
                     task = Path("/proc") / str(pid)
                     _, birth = _birth(task)

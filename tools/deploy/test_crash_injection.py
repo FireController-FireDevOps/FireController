@@ -53,15 +53,15 @@ def staged_intent_bytes(fd):
 
 
 def intent_synced_before_unlink(events):
-    synced = set()
+    synced = {}
     current = None
     durable = False
     for event in events:
         match event:
             case ('staged-fsync', inode, published):
-                synced.add((inode, published))
+                synced[inode] = published
             case ('intent-link', staged, parent, published):
-                current = parent if published and (staged, published) in synced else None
+                current = parent if published and synced.get(staged) == published else None
                 durable = False
             case ('intent-unlink',):
                 current = None
@@ -181,6 +181,7 @@ class IntentOrderingTests(unittest.TestCase):
         for trace in (
             [('staged-fsync', staged, b''), link, parent_sync, unlink],
             [('staged-fsync', staged, b'{"fixture": false}'), link, parent_sync, unlink],
+            [file_sync, ('staged-fsync', staged, b'{"fixture": false}'), link, parent_sync, unlink],
             [link, file_sync, parent_sync, unlink],
             [file_sync, parent_sync, link, unlink],
             [file_sync, link, ('fsync', unrelated), unlink, parent_sync],
