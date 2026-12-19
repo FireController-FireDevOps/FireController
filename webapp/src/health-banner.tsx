@@ -170,6 +170,7 @@ export function HealthBannerView({
           criticalReviewIDs={criticalReviewIDs}
           session={session}
           badge={badge}
+          noOperator={open.length === 0 && !list.operators_configured}
         />
       )}
     </>
@@ -219,12 +220,15 @@ function StuckWorkLine({
   criticalReviewIDs,
   session,
   badge,
+  noOperator,
 }: {
   stuck: StuckWorkDisplay[];
   faults: Map<string, HealthIssue>;
   criticalReviewIDs: ReadonlySet<string>;
   session?: Session;
   badge: boolean;
+  // Shown here only while no instance health line carries the warning.
+  noOperator: boolean;
 }) {
   const hasItems = stuck.some(
     (work) => work.kind === 'legacy_review_attention' || work.kind === 'stuck_review_operation' || work.job_id,
@@ -241,6 +245,7 @@ function StuckWorkLine({
       <summary>
         {label}
         {critical ? ' (critical)' : ''}
+        {noOperator ? ' - no operator assigned' : ''}
       </summary>
       <ul>
         {stuck.map((work) =>
