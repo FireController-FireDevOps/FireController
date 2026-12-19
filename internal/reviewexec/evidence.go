@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/benhook1013/FireController/internal/apicontract"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
@@ -251,6 +252,10 @@ func (e *Engine) recordReviewEvidenceAt(ctx context.Context, project, attemptID 
 		// Inspect original input: JSON encoding replaces invalid UTF-8.
 		if err := validateNewCoverageLimits(input); err != nil {
 			return err
+		}
+		// Newly retained run clocks must be publishable without rewriting evidence.
+		if !apicontract.Timestamp(owned.StartedAt) || !apicontract.Timestamp(owned.FinishedAt) {
+			return invalid()
 		}
 		// Only a genuinely new capture is subject to the admission clock. Exact
 		// immutable replay above retains its original receipt after rollback.

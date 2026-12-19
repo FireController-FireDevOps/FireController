@@ -1,5 +1,5 @@
 import { EditorialMarkdown } from './editorial-markdown';
-import { reviewProviderText, reviewTextExcerpt } from './review-provider-text';
+import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
 import { useWorkspace } from './workspace';
 import { githubRepositoryURL } from './github-links';
 import { RelativeTime } from './relative-time';
@@ -9,6 +9,21 @@ import './review-deferred-findings.css';
 function label(value: string): string {
   const text = value.replaceAll('_', ' ');
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function FindingMarkdown({
+  children,
+  literal,
+  className,
+}: {
+  children: string;
+  literal?: true;
+  className?: string;
+}) {
+  if (literal || reviewMarkdownNeedsLiteral(children)) {
+    return <pre className={className} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{children}</pre>;
+  }
+  return <EditorialMarkdown passiveLinks headingBase={4} className={className}>{children}</EditorialMarkdown>;
 }
 
 export function CompactReviewFinding({
@@ -23,7 +38,8 @@ export function CompactReviewFinding({
   const repository = githubRepositoryURL(session.project.repository);
   const text = reviewProviderText(finding.detail, finding.title);
   const rationale = reviewTextExcerpt(text.rationale, 600);
-  const decision = reviewTextExcerpt(reviewProviderText(finding.decision_reason, '').rationale, 320);
+  const decisionText = reviewProviderText(finding.decision_reason, '');
+  const decision = reviewTextExcerpt(decisionText.rationale, 320);
   const severity = finding.severity;
   const severityLabel = {
     critical: 'Critical',
@@ -50,33 +66,29 @@ export function CompactReviewFinding({
         </span>
       </div>
       {rationale.text && (
-        <EditorialMarkdown passiveLinks headingBase={4} className="review-finding-compact-rationale">
+        <FindingMarkdown literal={text.literal} className="review-finding-compact-rationale">
           {rationale.text}
-        </EditorialMarkdown>
+        </FindingMarkdown>
       )}
       <div className="review-finding-compact-decision">
         <strong>{decisionLabel}</strong>
-        <EditorialMarkdown passiveLinks headingBase={4}>
+        <FindingMarkdown literal={decisionText.literal}>
           {decision.text ||
             (finding.decision_reason.trim() ? 'Decision details recorded below.' : 'No decision reason recorded.')}
-        </EditorialMarkdown>
+        </FindingMarkdown>
       </div>
       {!!finding.detail && (
         <details className="review-finding-disclosure">
           <summary>Full finding detail{rationale.truncated ? ' · continued' : ''}</summary>
-          {text.literal ? (
-            <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text.full}</pre>
-          ) : (
-            <EditorialMarkdown passiveLinks headingBase={4}>
-              {text.full ||
-                'No issue prose remains after provider presentation cleanup. Original source is available below.'}
-            </EditorialMarkdown>
-          )}
+          <FindingMarkdown literal={text.literal}>
+            {text.full ||
+              'No issue prose remains after provider presentation cleanup. Original source is available below.'}
+          </FindingMarkdown>
         </details>
       )}
       <details className="review-finding-disclosure review-finding-technical">
         <summary>{decisionLabel} and fix details</summary>
-        <EditorialMarkdown passiveLinks headingBase={4}>{finding.decision_reason || 'No decision reason recorded.'}</EditorialMarkdown>
+        <FindingMarkdown>{finding.decision_reason || 'No decision reason recorded.'}</FindingMarkdown>
         <dl>
           <div>
             <dt>Decision actor</dt>
@@ -103,7 +115,7 @@ export function CompactReviewFinding({
             <p>
               {label(route.disposition)} · {label(route.state)}
             </p>
-            <EditorialMarkdown passiveLinks headingBase={4}>{route.reason || 'Awaiting receiving decision.'}</EditorialMarkdown>
+            <FindingMarkdown>{route.reason || 'Awaiting receiving decision.'}</FindingMarkdown>
             <dl>
               <div>
                 <dt>Receiving actor</dt>
@@ -159,7 +171,7 @@ export function CompactReviewFinding({
                     : 'No fix commit recorded.'}
               </p>
             )}
-            <EditorialMarkdown passiveLinks headingBase={4}>{proof || 'No proof note recorded.'}</EditorialMarkdown>
+            <FindingMarkdown>{proof || 'No proof note recorded.'}</FindingMarkdown>
             <p>
               {resolved ? (
                 <>

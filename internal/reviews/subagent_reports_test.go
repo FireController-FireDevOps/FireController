@@ -42,6 +42,34 @@ func subagentWriter(t *testing.T, f *apiFixture) string {
 func subagentInput() SubagentRecordRequest {
 	return SubagentRecordRequest{PullNumber: 7, HeadSHA: strings.Repeat("b", 40), Reviewer: "Independent agent", Scope: "Database invariants", StartedAt: "2026-01-01T01:00:00Z", FinishedAt: "2026-01-01T01:02:00Z", Findings: []SubagentFindingInput{{Title: "Retain owner identity", Detail: "**Proof** in `source.go:12`.", Severity: "high"}}}
 }
+func TestSubagentRunRequiresCanonicalRecordingTimestamps(t *testing.T) {
+	for _, tc := range []struct {
+		name, started, finished string
+		valid                   bool
+	}{
+		{"canonical", "2026-01-01T01:00:00Z", "2026-01-01T01:02:00Z", true},
+		{"obsolete start spelling", "2026-01-01T1:00:00Z", "2026-01-01T01:02:00Z", false},
+		{"obsolete finish spelling", "2026-01-01T01:00:00Z", "2026-01-01T1:02:00Z", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := subagentInput()
+			in.StartedAt, in.FinishedAt = tc.started, tc.finished
+			run, err := subagentRun(in, "validation", "synthetic-reviewer", "2026-01-01T01:03:00Z")
+			if tc.valid {
+				if err != nil || run.StartedAt != in.StartedAt || run.FinishedAt != in.FinishedAt {
+					t.Fatalf("canonical run times were not retained: %v", err)
+				}
+				return
+			}
+			var refusal *core.Error
+			if !errors.As(err, &refusal) || refusal.Code != "validation_failed" ||
+				refusal.Message != "Review run timestamps must be empty or valid, ordered RFC3339Nano values." {
+				t.Fatalf("expected timestamp validation refusal, got %v", err)
+			}
+		})
+	}
+}
+
 func subagentRecord(t *testing.T, f *apiFixture, token, base, key string, in SubagentRecordRequest) SubagentReceipt {
 	t.Helper()
 	w := f.call(http.MethodPost, base, token, key, in)
