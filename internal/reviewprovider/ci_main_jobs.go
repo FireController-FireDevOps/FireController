@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,7 +27,7 @@ type CIMainJobObservation struct {
 }
 
 // Filter eligibility before ranking, while the shared selector validates every row.
-func latestMainJobRuns(in ActionsHeadInventory, headOnly bool, pullNumber int64) (ActionsHeadInventory, error) {
+func latestMainJobRuns(in ActionsHeadInventory, headOnly bool, pullNumber int64, selectors []CIMainJobSelector) (ActionsHeadInventory, error) {
 	eligible := func(run ActionsHeadRun) bool {
 		number := run.mainJobPull
 		if number == 0 {
@@ -45,7 +46,9 @@ func latestMainJobRuns(in ActionsHeadInventory, headOnly bool, pullNumber int64)
 	for _, run := range latest.Runs {
 		// Do not fall back to an older row when a newer eligible row's PR
 		// association could not be interpreted.
-		if run.mainJobPull == mainJobPullUnknown {
+		if run.mainJobPull == mainJobPullUnknown && slices.ContainsFunc(selectors, func(selector CIMainJobSelector) bool {
+			return selector.WorkflowID == run.WorkflowID
+		}) {
 			return ActionsHeadInventory{}, invalidResponse(false, http.StatusOK)
 		}
 	}
@@ -114,8 +117,8 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 			return o, failures, err
 		}
 		headOnly := len(inventories) == 2 && i == 0
-		before, beforeErr := latestMainJobRuns(inventory, headOnly, target.PullNumber)
-		after, afterErr := latestMainJobRuns(current, headOnly, target.PullNumber)
+		before, beforeErr := latestMainJobRuns(inventory, headOnly, target.PullNumber, selectors)
+		after, afterErr := latestMainJobRuns(current, headOnly, target.PullNumber, selectors)
 		if beforeErr != nil || afterErr != nil || !sameCIActions(before, after) {
 			return o, failures, err
 		}
@@ -159,7 +162,7 @@ func (g *GitHub) collectCurrentCIMainJobs(ctx context.Context, o CIObservation, 
 	}
 	for i, inventory := range inventories {
 		headOnly := len(inventories) == 2 && i == 0
-		latest, err := latestMainJobRuns(inventory, headOnly, target.PullNumber)
+		latest, err := latestMainJobRuns(inventory, headOnly, target.PullNumber, selectors)
 		if err != nil {
 			return rows, inventories, attempts, &CIWorkflowAttentionError{Cause: err}
 		}

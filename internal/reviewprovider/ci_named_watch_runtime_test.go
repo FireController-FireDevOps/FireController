@@ -117,8 +117,9 @@ func TestNamedRuntimeProvesActiveAndExactCompletion(t *testing.T) {
 		t.Fatal("sealed success rejected")
 	}
 	state(false, true)
-	if _, ok, _ := g.QualifyNamedWatchSuccess(t.Context(), exact, 112); ok {
-		t.Fatal("closed comparison delivered success")
+	closedProof, ok, err := g.QualifyNamedWatchSuccess(t.Context(), exact, 112)
+	if err != nil || ok || closedProof != (NamedWaitSuccess{}) {
+		t.Fatalf("closed comparison did not abstain cleanly: qualified=%t err=%v", ok, err)
 	}
 }
 
@@ -151,8 +152,15 @@ func TestNamedRuntimeAbstainsWithoutExactPRComparison(t *testing.T) {
 			target := ciObservationTarget()
 			selector := CIMainJobSelector{WorkflowID: 30, Name: "test [linux]"}
 			inventory, err := g.ActionsRunsForHead(t.Context(), target.Repository, target.RepositoryID, target.HeadSHA)
-			if err != nil || len(inventory.Runs) == 0 {
+			if err != nil {
 				t.Fatalf("optional metadata broke the ordinary Actions inventory: %v", err)
+			}
+			runCounts := make(map[int64]int)
+			for _, run := range inventory.Runs {
+				runCounts[run.ID]++
+			}
+			if len(runCounts) != 2 || runCounts[50] != 1 || runCounts[60] != 1 {
+				t.Fatalf("ordinary Actions inventory changed: got run counts %v, want one each of 50 and 60", runCounts)
 			}
 			if exact, _, err := g.QualifyNamedWatchRegistration(t.Context(), target, selector, 112); err != nil || exact.Valid() {
 				t.Fatalf("wanted clean abstention, got %+v %v", exact, err)
