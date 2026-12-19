@@ -312,10 +312,12 @@ def bounded_custody(root, *, budget_lease, source_lease, source_lease_uid, lease
         yield (held, root_fd) if return_root_fd else held
 
 
-def report_custody(root, held):
+def report_custody(root, held, *, require_single_links=False):
     leases = []
     for path, lock in held:
         opened = os.fstat(lock.fileno())
+        if require_single_links and opened.st_nlink != 1:
+            raise Refuse('bounded rehearsal lease must have a single link')
         identity = [opened.st_dev, opened.st_ino]
         if failed_equivalent.identity(path) != identity:
             raise Refuse('rehearsal custody lease replaced')
@@ -357,6 +359,15 @@ def require_canonical_report(work, revision, report):
             raise Refuse('canonical report proof changed')
     except OSError as exc:
         raise Refuse('canonical report is unavailable') from exc
+
+
+def _disposition_intent_present(path):
+    # A failed lookup cannot establish that a durable intent is absent.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_name,
@@ -472,7 +483,7 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
         else:
             operation.new_json(terminal_path, terminal)
         current_with_report()
-        verify_prepared_disposition = os.path.lexists(work / SUCCESS_INTENT)
+        verify_prepared_disposition = _disposition_intent_present(work / SUCCESS_INTENT)
         disposition_prepared = verify_prepared_disposition or prepare_equivalent_disposition
         if disposition_prepared:
             _prepare_success_disposition(
@@ -623,7 +634,7 @@ def _prepare_success_disposition(work, source, output, output_sha, terminal, arg
         raise Refuse('rehearsal consumer lease does not match completion')
     supervised = args.get('supervised') is True
     path = work / SUCCESS_INTENT
-    present = report_pending and os.path.lexists(path)
+    present = report_pending and _disposition_intent_present(path)
     if require_existing and not present:
         raise Refuse('original prepared disposition is missing')
     success_inventory(work, supervised=supervised, removed=False,
@@ -679,7 +690,7 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
                          source_lease_uid=source_lease_uid, lease=args['lease'],
                          readonly_consumer=storage_policy is not None) as held:
         consumer = held[-1][1]
-        original_custody = report_custody(root, held)
+        original_custody = report_custody(root, held, require_single_links=True)
         admit(root, reserve_new=True)
         prepared = None
         def before_scoped_disposition(work, source, output, output_sha, terminal,

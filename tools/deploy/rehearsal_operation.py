@@ -89,8 +89,10 @@ def copy_verified_input(path, expected, output, limit):
             chunk = original.read(min(65536, remaining))
             if not chunk:
                 raise Refuse("verified input shortened during copy")
-            output.write(chunk)
-            remaining -= len(chunk)
+            written = output.write(chunk)
+            if type(written) is not int or written != len(chunk):
+                raise Refuse("verified input copy did not accept a full chunk")
+            remaining -= written
         if (original.read(1) or file_identity(os.fstat(original.fileno())) != file_identity(before)
                 or file_identity(path.lstat()) != file_identity(before)):
             raise Refuse("verified input changed during copy")

@@ -13,7 +13,7 @@ import time
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import rehearsal_operation as operation
 from artifact_retention import Refuse
@@ -31,6 +31,97 @@ def fixture_interpreter_line(interpreter):
     if len(os.fsencode(line)) > _FIXTURE_SHEBANG_MAX_BYTES:
         raise ValueError("Test TMPDIR is too long for the rehearsal fixture interpreter")
     return line
+
+
+
+class SupervisorClientInterruptTests(unittest.TestCase):
+    def test_cleanup_finishes_before_replaying_mock_interrupt(self):
+        import supervised_failure as supervisor
+
+        for initiating in (RuntimeError("deadline"), KeyboardInterrupt()):
+            with self.subTest(initiating=type(initiating).__name__):
+                actions = []
+                signum = signal.SIGINT
+
+                def original(*_args):
+                    actions.append("interrupt")
+                    raise KeyboardInterrupt()
+
+                handler = original
+
+                def install(_signum, value):
+                    nonlocal handler
+                    handler = value
+
+                child = Mock()
+                child.poll.return_value = None
+                child.terminate.side_effect = lambda: actions.append("terminate")
+                child.kill.side_effect = lambda: actions.append("kill")
+
+                def wait(timeout):
+                    self.assertEqual(timeout, 5)
+                    actions.append("wait")
+                    if actions.count("wait") == 1:
+                        handler(signum, None)
+                        raise subprocess.TimeoutExpired(["synthetic"], timeout)
+                    return 0
+
+                child.wait.side_effect = wait
+                with (patch.object(supervisor.signal, "getsignal", side_effect=lambda _: handler),
+                      patch.object(supervisor.signal, "signal", side_effect=install),
+                      patch.object(supervisor.subprocess, "Popen", return_value=child),
+                      self.assertRaises(KeyboardInterrupt)):
+                    with supervisor._owned_supervisor_client(["synthetic"], None):
+                        raise initiating
+
+                self.assertEqual(actions, ["terminate", "wait", "kill", "wait", "interrupt"])
+                self.assertIs(handler, original)
+
+    def test_cleanup_without_interrupt_preserves_ordinary_exception(self):
+        import supervised_failure as supervisor
+
+        child = Mock()
+        child.poll.return_value = None
+        original = RuntimeError("ordinary cleanup origin")
+        with (patch.object(supervisor.signal, "getsignal", return_value=signal.default_int_handler),
+              patch.object(supervisor.signal, "signal") as install,
+              patch.object(supervisor.subprocess, "Popen", return_value=child),
+              self.assertRaises(RuntimeError) as raised):
+            with supervisor._owned_supervisor_client(["synthetic"], None):
+                raise original
+
+        self.assertIs(raised.exception, original)
+        self.assertIs(install.call_args.args[1], signal.default_int_handler)
+        child.terminate.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=5)
+        child.kill.assert_not_called()
+
+
+class CopyVerifiedInputTests(unittest.TestCase):
+    def test_copy_requires_whole_output_chunk(self):
+        payload = b"synthetic"
+        info = Mock(st_mode=stat.S_IFREG | 0o600, st_size=len(payload))
+        for count in (len(payload), len(payload) - 1, 0, None):
+            with self.subTest(count=count):
+                stream = MagicMock()
+                stream.read.side_effect = [payload, b""]
+                stream.fileno.return_value = 11
+                fake_os = Mock(O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+                fake_os.open.return_value = 11
+                fake_os.fstat.return_value = info
+                fake_os.fdopen.return_value = stream
+                path = Mock()
+                path.lstat.return_value = info
+                output = Mock()
+                output.write.return_value = count
+                with patch.object(operation, "os", fake_os):
+                    if count == len(payload):
+                        operation.copy_verified_input(path, info, output, len(payload))
+                    else:
+                        with self.assertRaisesRegex(Refuse, "did not accept a full chunk"):
+                            operation.copy_verified_input(path, info, output, len(payload))
+                output.write.assert_called_once_with(payload)
+                fake_os.open.assert_called_once_with(path, 3)
 
 
 class RehearsalFixture:
@@ -211,6 +302,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
 
         with patch.object(operation.subprocess,'Popen',return_value=child) as launch, \
                 patch.object(operation.os,'killpg') as kill_group, \
+                patch('owned_group.running_members', return_value=False), \
                 patch.object(operation.os,'waitid',side_effect=probe) as observe, \
                 patch.object(operation.os,'waitpid') as reap:
             def reap_owned(pid, options):
@@ -261,6 +353,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
 
         with patch.object(operation.subprocess, 'Popen', side_effect=launch), \
                 patch.object(operation.os, 'killpg') as kill_group, \
+                patch('owned_group.running_members', return_value=False), \
                 patch.object(operation.os, 'waitid', side_effect=lambda *_: object() if kill_group.called else None), \
                 patch.object(operation.os, 'waitpid', return_value=(child.pid, signal.SIGKILL)) as reap:
             with self.assertRaisesRegex(Refuse, 'foreground rehearsal cancelled'):

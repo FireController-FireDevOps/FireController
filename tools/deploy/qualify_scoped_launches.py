@@ -329,6 +329,8 @@ def qualify_supervised_failure_recovery(root, outside, wrapper, runner):
         raise RuntimeError("original supervised interruption was not retained exactly")
     database = work / "data/firecontroller.sqlite"
     before, db_sha = database.stat(), digest(database)
+    if db_sha != sha:
+        raise RuntimeError("clean-failure fixture changed the copied database before recovery")
     # The CLI has no explicit database cap; invoke its exact recovery handler
     # with the same fixture cap as launch. CLI routing is covered separately.
     from rehearsal_storage_contract import read_installer_policy
