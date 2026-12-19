@@ -9,9 +9,11 @@ normal exit, timeout, cancellation, Ctrl-C and errors. A caller that holds a
 lease around wait() therefore keeps it until no member is left running.
 """
 
+import contextlib
 import os
 import signal
 import subprocess
+import threading
 import time
 
 
@@ -21,6 +23,46 @@ class Cancelled(Exception):
 
 class Unsettled(Exception):
     """The group did not empty, or the leader could not be reaped."""
+
+
+class Interrupt:
+    def __init__(self):
+        self.received = False
+
+    def pending(self):
+        return self.received
+
+
+@contextlib.contextmanager
+def deferred_interrupt():
+    """Record Ctrl-C instead of raising it, so launch and settlement finish.
+
+    Pass the yielded Interrupt's pending as wait()'s cancelled. Ctrl-C is
+    raised as KeyboardInterrupt only when the block ends, after the group has
+    settled. Errors other than Cancelled keep propagating unchanged. Only the
+    default handler in the main thread is replaced; otherwise this defers
+    nothing.
+    """
+    interrupt = Interrupt()
+    if (threading.current_thread() is not threading.main_thread()
+            or signal.getsignal(signal.SIGINT) is not signal.default_int_handler):
+        yield interrupt
+        return
+
+    def record(signum, frame):
+        interrupt.received = True
+
+    signal.signal(signal.SIGINT, record)
+    try:
+        yield interrupt
+    except Cancelled as error:
+        if interrupt.received:
+            raise KeyboardInterrupt() from error
+        raise
+    finally:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    if interrupt.received:
+        raise KeyboardInterrupt()
 
 
 def leader_exited(process):
