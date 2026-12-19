@@ -2,7 +2,6 @@
 from contextlib import nullcontext
 import fcntl
 import hashlib
-import json
 import os
 import stat
 import re
@@ -23,7 +22,9 @@ def read_record(path):
     data, _ = bounded_regular_file(path, operation.MAX_REPORT, private_mask=0o077)
     try:
         body = bounded_json(data, object_pairs_hook=operation.unique_report_fields)
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+    except Refuse:
+        raise
+    except ValueError as error:
         raise Refuse('invalid failure record') from error
     if not isinstance(body, dict):
         raise Refuse('invalid failure record')
