@@ -212,6 +212,32 @@ func TestInventoryReferencesCannotBeResealedAroundMissingOrChangedRawBytes(t *te
 		})
 	}
 }
+func TestInventoryAcceptsRetainedHostedPruneSuffix(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	// Model the already-pruned snapshot rows without running retention.
+	for _, statement := range []string{
+		`CREATE TABLE review_execution_attempts (id TEXT PRIMARY KEY, state TEXT NOT NULL)`,
+		`CREATE TABLE review_hosted_observations (attempt_id TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (attempt_id, position))`,
+		`CREATE TABLE review_hosted_observation_prunes (attempt_id TEXT PRIMARY KEY, pruned_through INTEGER NOT NULL, pruned_at TEXT NOT NULL)`,
+		`INSERT INTO review_execution_attempts VALUES ('attempt', 'completed')`,
+		`INSERT INTO review_hosted_observations VALUES ('attempt', 3), ('attempt', 4)`,
+		`INSERT INTO review_hosted_observation_prunes VALUES ('attempt', 2, '2026-01-01T00:00:00Z')`,
+	} {
+		if _, err := db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := prunedHostedObservations(t.Context(), db); err != nil {
+		t.Fatalf("valid retained observation suffix was rejected: %v", err)
+	}
+}
+
 func TestInventoryAcceptsAgedReleaseOfEveryFinishedHostedCapture(t *testing.T) {
 	f := newRestoreFixture(t)
 	cli, hosted := bundleNativeReferences(t, f)
