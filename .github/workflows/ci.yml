@@ -176,9 +176,6 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -214,14 +211,6 @@ jobs:
           go test -count=1 ./internal/webui
           test "$(git ls-files -- internal/webui/assets)" = "internal/webui/assets/.gitkeep"
           git diff --exit-code -- internal/webui/assets
-      # A red source check already fails validate: stop the 12 race shards and
-      # the other heavy jobs instead of letting them hold runners for ~25 min.
-      # An admitted main push still finishes, so its full result stays visible.
-      - name: Stop the run after a source check failure
-        if: ${{ failure() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
 
   linux:
     name: Go race (${{ matrix.shard }})
@@ -233,6 +222,12 @@ jobs:
     # A shard normally takes 11-19 minutes; a stuck shard must not hold a
     # runner for hours.
     timeout-minutes: 45
+    # Long steps run under unless-source-failed.py: a red source check
+    # already fails validate, so they stop early and fail too, leaving the run
+    # failed (not cancelled) for the branch CI alert and deploys.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -253,9 +248,10 @@ jobs:
       # race processes on a hosted runner push request-deadline tests past their budgets.
       - name: Run fresh race tests
         env:
+          GH_TOKEN: ${{ github.token }}
           RACE_SHARDS: ${{ strategy.job-total }}
           RACE_SHARD: ${{ matrix.shard }}
-        run: make test-race GO_TEST_SHARDS="$RACE_SHARDS" GO_TEST_SHARD="$RACE_SHARD" GO_TEST_JOBS=1 GO_TEST_LOGS="$RUNNER_TEMP/go-test-logs"
+        run: python3 -I tools/ci/unless-source-failed.py -- make test-race GO_TEST_SHARDS="$RACE_SHARDS" GO_TEST_SHARD="$RACE_SHARD" GO_TEST_JOBS=1 GO_TEST_LOGS="$RUNNER_TEMP/go-test-logs"
       # Timing events only, for refreshing the shard balance with go-tests.py record.
       - name: Keep test durations
         if: ${{ !cancelled() }}
@@ -276,6 +272,9 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true' }}
     # Keep the browser dependency baseline explicit across hosted image rollouts.
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -295,12 +294,16 @@ jobs:
       - name: Build packaged binaries
         run: make build
       - name: Check ordinary-runtime limits
-        run: make test-budgets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/unless-source-failed.py -- make test-budgets
       - name: Check tagged provider-publication integration
         timeout-minutes: 10
         run: make test-cohort-integration
       - name: Smoke packaged binaries
-        run: make smoke
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/unless-source-failed.py -- make smoke
       - name: Install pinned optional backup transport
         timeout-minutes: 2
         run: python3 -I tools/install/qualified_rclone.py "$RUNNER_TEMP/rclone"
@@ -325,7 +328,9 @@ jobs:
       - name: Smoke embedded browser lifecycle
         # Four independently bounded Go invocations, plus compile/startup headroom.
         timeout-minutes: 6
-        run: make browser-smoke
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/unless-source-failed.py -- make browser-smoke
       - name: Check standalone Windows and macOS builds
         run: |
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fc-windows.exe ./cmd/fc
