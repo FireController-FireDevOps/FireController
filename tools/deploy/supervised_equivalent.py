@@ -56,7 +56,7 @@ def verify_root_scaffold(work, path, info, *, mounts=None):
             with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape", newline="\n") as table:
                 mounts = parse_mounts(table)
         common.reject_mounted_scaffold(path, mounts)
-        if any(path.iterdir()):
+        if not operation.directory_has_only(path):
             raise Refuse("nonempty systemd root scaffold")
         current = path.lstat()
     except (OSError, StorageRefusal) as exc:
@@ -71,26 +71,28 @@ def inventory(work, *, removed, database_removed=False):
     if not (work/'data').is_dir() or (work/'data').is_symlink():raise Refuse('missing sandbox data directory')
     allowed=RECORDS|EMPTY_DIRS|{'data','artifact.lease','rehearsal.json',INTENT,RECEIPT}
     if not removed:allowed.add('migration-runner')
-    for p in work.iterdir():
-        s=p.lstat()
-        if p.name=='root' and s.st_uid==0:
-            verify_root_scaffold(work, p, s, mounts=mounts)
-            continue
-        if p.name not in allowed or stat.S_ISLNK(s.st_mode) or s.st_uid!=os.geteuid():raise Refuse('unknown sandbox artifact')
-        if p.name in EMPTY_DIRS:
-            common.reject_mounted_scaffold(p, mounts)
-            if not stat.S_ISDIR(s.st_mode) or any(p.iterdir()):
-                raise Refuse('nonempty sandbox mountpoint')
-        elif p.name=='data':
-            expected = None if removed or database_removed else 'firecontroller.sqlite'
-            if not stat.S_ISDIR(s.st_mode) or not operation.directory_has_only(p, expected):
-                raise Refuse('unknown sandbox data')
-        elif p.name=='migration-runner':
-            if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1:raise Refuse('unsafe staged runner')
-        elif p.name=='artifact.lease':
-            if not stat.S_ISREG(s.st_mode) or s.st_size!=0 or s.st_nlink!=1:raise Refuse('unsafe lease mountpoint')
-        elif not stat.S_ISREG(s.st_mode) or s.st_size>operation.MAX_REPORT or s.st_nlink!=1:
-            raise Refuse('unsafe retained failure proof')
+    with os.scandir(work) as entries:
+        for entry in entries:
+            p = work / entry.name
+            s=p.lstat()
+            if p.name=='root' and s.st_uid==0:
+                verify_root_scaffold(work, p, s, mounts=mounts)
+                continue
+            if p.name not in allowed or stat.S_ISLNK(s.st_mode) or s.st_uid!=os.geteuid():raise Refuse('unknown sandbox artifact')
+            if p.name in EMPTY_DIRS:
+                common.reject_mounted_scaffold(p, mounts)
+                if not stat.S_ISDIR(s.st_mode) or not operation.directory_has_only(p):
+                    raise Refuse('nonempty sandbox mountpoint')
+            elif p.name=='data':
+                expected = None if removed or database_removed else 'firecontroller.sqlite'
+                if not stat.S_ISDIR(s.st_mode) or not operation.directory_has_only(p, expected):
+                    raise Refuse('unknown sandbox data')
+            elif p.name=='migration-runner':
+                if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1:raise Refuse('unsafe staged runner')
+            elif p.name=='artifact.lease':
+                if not stat.S_ISREG(s.st_mode) or s.st_size!=0 or s.st_nlink!=1:raise Refuse('unsafe lease mountpoint')
+            elif not stat.S_ISREG(s.st_mode) or s.st_size>operation.MAX_REPORT or s.st_nlink!=1:
+                raise Refuse('unsafe retained failure proof')
 
 
 def sync(path):

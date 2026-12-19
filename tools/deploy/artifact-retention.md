@@ -38,7 +38,7 @@ This adoption adds no archive copy, no enrollment, no collector, no new timer an
 
 Run `python3 -B tools/deploy/artifact_schedule.py --config PRIVATE_JSON --lock-file EXISTING_LOCK` to check one enrolled operation. Despite the filename, the wrapper does not install or invoke a scheduler, has no results-directory option, and writes only its report to stdout. It accepts absent or false `apply`, rejects true `apply`, and obtains the existing lease nonblockingly before checking the private configuration. This does not issue a terminal receipt or approve cleanup.
 
-The owner-private JSON configuration takes canonical absolute `root` and `manifest` paths, the distinct verified `current_revision` and `verified_rollback_revision`, a finite `valid_until` no more than 24 hours ahead, and optional `max_verify_bytes` and `min_free_bytes` budgets. A busy lease, malformed or stale state, and unsafe paths fail closed. Exit 2 reports insufficient headroom and still makes no changes.
+The owner-private JSON configuration takes canonical absolute `root` and `manifest` paths, the distinct verified `current_revision` and `verified_rollback_revision`, a finite JSON number `valid_until` in Unix seconds (not an ISO 8601 string or milliseconds), strictly after the current time and no more than 24 hours ahead, and optional `max_verify_bytes` and `min_free_bytes` budgets. A busy lease, malformed or stale state, and unsafe paths fail closed. Exit 2 reports insufficient headroom and still makes no changes.
 
 ### Concrete enrollment sequence
 

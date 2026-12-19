@@ -99,6 +99,24 @@ function stripHeadingTags(value: string): string {
   return parts.join('');
 }
 
+function stripParsedEmphasis(value: string): string {
+  const delimiters = new Edits();
+  const visit = (node: Nodes) => {
+    if (node.type === 'emphasis' || node.type === 'strong') {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      const width = node.type === 'strong' ? 2 : 1;
+      if (start !== undefined && end !== undefined) {
+        delimiters.add(start, start + width);
+        delimiters.add(end - width, end);
+      }
+    }
+    if ('children' in node) for (const child of (node as Parents).children) visit(child);
+  };
+  visit(fromMarkdown(value, { extensions: [{ disable: { null: ['htmlFlow'] } }] }));
+  return delimiters.apply(value);
+}
+
 const trailingHeadingPunctuation = /[\s:.]/u;
 
 function stripTrailingHeadingPunctuation(value: string): string {
@@ -109,14 +127,16 @@ function stripTrailingHeadingPunctuation(value: string): string {
 
 function headingText(value: string, preserveCode = false): string {
   return stripTrailingHeadingPunctuation(
-    stripHeadingTags(
-      value
-        .trim()
-        .replace(/^(?:>[ \t]*)+/u, '')
-        .replace(/^#{1,6}\s+/u, ''),
+    stripParsedEmphasis(
+      stripHeadingTags(
+        value
+          .trim()
+          .replace(/^(?:>[ \t]*)+/u, '')
+          .replace(/^#{1,6}\s+/u, ''),
+      ),
     )
-      .replace(/[*_`]/gu, '')
-      .replace(preserveCode ? /^[^\p{L}\p{N}]+/u : /^[^\p{L}\p{N}]+/u, ''),
+      .replace(/`/gu, '')
+      .replace(preserveCode ? /^[^\p{L}\p{N}*_]+/u : /^[^\p{L}\p{N}*_]+/u, ''),
   )
     .replace(/\s+/gu, ' ')
     .toLowerCase();
@@ -282,35 +302,52 @@ function cleanHTML(text: string, compact: boolean): string {
   const shape = outline(text);
   const mask = masked(text, shape.code);
   const edits = new Edits();
-  const inHTML = (offset: number) => shape.html.some((node) => node.start <= offset && offset < node.end);
-  const tags = providerTags(mask).filter((tag) => inHTML(tag.start) && !edits.covers(tag.start));
-  // Container bounds follow full CommonMark: an HTML block takes no lazy
-  // continuation, so a quoted disclosure ends with its own quote.
-  const blocks = outline(text, true).containers;
-  const container = (offset: number) => {
-    let found: Container | undefined;
-    for (const item of blocks)
-      if (item.start <= offset && offset < item.end && (!found || item.start >= found.start)) found = item;
-    return found;
-  };
+  let nextHTML = 0;
+  const tags = providerTags(mask).filter(({ start }) => {
+    // HTML leaves are nonoverlapping; both lists are in source order.
+    while (nextHTML < shape.html.length && shape.html[nextHTML].end <= start) nextHTML++;
+    const node = shape.html[nextHTML];
+    return node !== undefined && node.start <= start;
+  });
 
-  // Pair an opener with the next closer of the same name, counting nesting.
-  const closer = (index: number, limit = text.length, sameContainer = false) => {
-    const scope = sameContainer ? container(tags[index].start) : undefined;
-    let depth = 0;
-    for (let j = index + 1; j < tags.length && tags[j].start < limit; j++) {
-      if (tags[j].name !== tags[index].name || (sameContainer && container(tags[j].start) !== scope)) continue;
-      if (!tags[j].closing) depth++;
-      else if (depth-- === 0) return j;
+  // Container bounds follow full CommonMark: an HTML block takes no lazy
+  // continuation, so a quoted disclosure ends with its own quote. The outline
+  // is in source preorder: each container is pushed and popped at most once.
+  const blocks = outline(text, true).containers;
+  const active: Container[] = [];
+  let nextBlock = 0;
+  const scopes = tags.map(({ start }) => {
+    while (nextBlock < blocks.length && blocks[nextBlock].start <= start) {
+      const block = blocks[nextBlock++];
+      while (active.length > 0 && active[active.length - 1].end <= block.start) active.pop();
+      active.push(block);
     }
-    return -1;
-  };
+    while (active.length > 0 && active[active.length - 1].end <= start) active.pop();
+    return active[active.length - 1];
+  });
+
+  // Independent same-name stacks per container preserve nested pairs without
+  // scanning the rest of the tag list for every opener.
+  const closers = new Map<number, number>();
+  const byScope = new Map<Container | undefined, Map<string, number[]>>();
+  for (const [index, { name, closing }] of tags.entries()) {
+    const scope = scopes[index];
+    let stacks = byScope.get(scope);
+    if (!stacks) byScope.set(scope, stacks = new Map());
+    let stack = stacks.get(name);
+    if (!stack) stacks.set(name, stack = []);
+    if (!closing) stack.push(index);
+    else {
+      const opener = stack.pop();
+      if (opener !== undefined) closers.set(opener, index);
+    }
+  }
 
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
     if (tag.closing || !['script', 'style', 'picture'].includes(tag.name)) continue;
-    const close = closer(i, container(tag.start)?.end, true);
-    if (close >= 0) edits.add(tag.start, tags[close].end);
+    const close = closers.get(i);
+    if (close !== undefined) edits.add(tag.start, tags[close].end);
   }
 
   const visible = (start: number, end: number) => {
@@ -322,36 +359,38 @@ function cleanHTML(text: string, compact: boolean): string {
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
     if (tag.closing || tag.name !== 'summary' || edits.covers(tag.start)) continue;
-    const close = closer(i, container(tag.start)?.end, true);
-    if (close < 0) continue;
+    const close = closers.get(i);
+    if (close === undefined) continue;
     const label = visible(tag.end, tags[close].start).replace(/<\/?(?:picture|source|img)\b[^>]*>/giu, '');
     if (decoratedSummary.test(label)) edits.add(tag.start, tags[close].end, '\n\n');
   }
 
   if (compact) {
     const between = /^[ \t]*(?:\n[ \t]*(?:>[ \t]*)*)*$/u;
+    let boundary = tags.length;
+    const nextLabelBoundary = new Array<number>(tags.length);
+    for (let i = tags.length - 1; i >= 0; i--) {
+      nextLabelBoundary[i] = boundary;
+      if (tags[i].name === 'details' || tags[i].name === 'summary') boundary = i;
+    }
     for (let i = 0; i < tags.length; i++) {
       const tag = tags[i];
       if (tag.closing || tag.name !== 'details' || edits.covers(tag.start)) continue;
       const label = tags[i + 1];
-      if (!label || label.name !== 'summary' || label.closing || !between.test(mask.slice(tag.end, label.start)))
-        continue;
-      const labelCloseIndex = closer(i + 1);
+      if (!label || label.name !== 'summary' || label.closing || scopes[i] !== scopes[i + 1] ||
+          !between.test(mask.slice(tag.end, label.start))) continue;
+      const labelCloseIndex = closers.get(i + 1);
       // Inspect only the immediate label, never re-read a nested disclosure.
-      if (
-        labelCloseIndex < 0 ||
-        tags.slice(i + 2, labelCloseIndex).some((t) => t.name === 'details' || t.name === 'summary')
-      )
-        continue;
+      if (labelCloseIndex === undefined || nextLabelBoundary[i + 1] !== labelCloseIndex) continue;
       const labelClose = tags[labelCloseIndex];
       const heading = visible(label.end, labelClose.start).replace(/\n[ \t]*(?:>[ \t]*)+/gu, '\n');
       if (!technicalHeading(heading)) continue;
       // An unfinished disclosure ends with its quote or list item.
-      const limit = container(tag.start)?.end ?? text.length;
-      const close = closer(i, limit);
-      const end = close >= 0 ? tags[close].end : limit;
+      const scope = scopes[i];
+      const close = closers.get(i);
+      const end = close !== undefined ? tags[close].end : (scope?.end ?? text.length);
       const start = lineStart(text, tag.start);
-      const markerOnly = container(tag.start) !== undefined && markerPrefix.test(text.slice(start, tag.start));
+      const markerOnly = scope !== undefined && markerPrefix.test(text.slice(start, tag.start));
       const prefix = markerOnly ? text.slice(start, tag.start) : '';
       const separator = emptyQuote.test(prefix) ? prefix.trimEnd() + (text[end] === '\n' ? '' : '\n') : '\n\n';
       edits.add(markerOnly ? start : tag.start, end, separator);
@@ -374,7 +413,9 @@ function providerMetadata(line: string): boolean {
   for (const separator of [' · ', ' | ']) {
     const fields = source.split(separator);
     if (fields.length !== 3 || !fields.every((field) => /^\*\*.+\*\*$/u.test(field))) continue;
-    const [first, second, effort] = fields.map((field) => headingText(field));
+    // The exact metadata envelope can retain space from an elided icon inside
+    // its known bold wrappers. This exception is not used for finding titles.
+    const [first, second, effort] = fields.map((field) => headingText(field.slice(2, -2)));
     const severity = /^(?:critical|major|minor|trivial)$/u;
     const category =
       /^(?:functional correctness|stability & availability|maintainability & code quality|security & privacy|performance(?: & scalability)?|testing(?: & quality assurance)?|documentation|developer experience)$/u;
