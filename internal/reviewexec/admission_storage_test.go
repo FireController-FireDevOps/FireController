@@ -166,12 +166,16 @@ type observedReadDeadline struct {
 }
 
 func newObservedReadDeadline(parent context.Context) (*observedReadDeadline, func() bool) {
+	return newObservedReadDeadlineWithAfterFunc(parent, context.AfterFunc)
+}
+
+func newObservedReadDeadlineWithAfterFunc(parent context.Context, afterFunc func(context.Context, func()) func() bool) (*observedReadDeadline, func() bool) {
 	c := &observedReadDeadline{Context: parent, done: make(chan struct{})}
 	propagate := func() { c.finish(parent.Err()) }
 	if parent.Err() != nil {
 		propagate()
 	}
-	return c, context.AfterFunc(parent, propagate)
+	return c, afterFunc(parent, propagate)
 }
 
 func (c *observedReadDeadline) finish(err error) {
@@ -181,7 +185,13 @@ func (c *observedReadDeadline) finish(err error) {
 	})
 }
 
-func (c *observedReadDeadline) expire() { c.finish(context.DeadlineExceeded) }
+func (c *observedReadDeadline) expire() {
+	if err := c.Context.Err(); err != nil {
+		c.finish(err)
+		return
+	}
+	c.finish(context.DeadlineExceeded)
+}
 
 func (c *observedReadDeadline) Done() <-chan struct{} { return c.done }
 
@@ -206,28 +216,33 @@ func TestObservedReadDeadlineLatchesFirstError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			ctx, stop := newObservedReadDeadline(parent)
-			defer stop()
-			if err := ctx.Err(); err != nil {
-				t.Fatal("unsettled context has an error", err)
-			}
-			awaitDone := func() {
-				t.Helper()
-				select {
-				case <-ctx.Done():
-				case <-time.After(time.Second):
-					t.Fatal("context did not settle")
+			var propagate func()
+			ctx, stop := newObservedReadDeadlineWithAfterFunc(parent, func(observed context.Context, callback func()) func() bool {
+				if observed != parent || propagate != nil {
+					t.Fatal("wrong parent propagation subscription")
 				}
+				propagate = callback
+				return func() bool { return false }
+			})
+			defer stop()
+			if propagate == nil || ctx.Err() != nil {
+				t.Fatal("missing propagation or unsettled context has an error", ctx.Err())
 			}
 			if tc.deadlineFirst {
 				ctx.expire()
-				awaitDone()
+				if err := ctx.Err(); err != context.DeadlineExceeded {
+					t.Fatal("explicit expiry did not latch before cancellation", err)
+				}
 				cancel()
 			} else {
 				cancel()
-				awaitDone()
+				if err := ctx.Err(); err != nil {
+					t.Fatal("test unexpectedly ran the asynchronous callback", err)
+				}
 				ctx.expire()
 			}
+			// Run the queued callback synchronously, then read the final state.
+			propagate()
 			if err := ctx.Err(); err != tc.want {
 				t.Fatalf("Err after both signals = %v, want %v", err, tc.want)
 			}
