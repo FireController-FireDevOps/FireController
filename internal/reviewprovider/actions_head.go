@@ -11,7 +11,46 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/gitref"
 )
 
+// namedRunPull records a single explicit Actions association. Missing, malformed,
+// or ambiguous metadata is not an attribution witness.
+type namedRunPull struct {
+	number, baseRepositoryID int64
+	head, base, baseRef      string
+}
+
+func actionsRunPull(raw githubActionsRun) namedRunPull {
+	if raw.Event != "pull_request" {
+		return namedRunPull{}
+	}
+	type pullRef struct {
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref"`
+		Repo struct {
+			ID int64 `json:"id"`
+		} `json:"repo"`
+	}
+	var rows []struct {
+		Number int64   `json:"number"`
+		Head   pullRef `json:"head"`
+		Base   pullRef `json:"base"`
+	}
+	if decodeProviderJSON(raw.pullRequests, &rows) != nil || len(rows) != 1 {
+		return namedRunPull{}
+	}
+	pull := rows[0]
+	if !validPullNumber(pull.Number) || pull.Base.Repo.ID != raw.Repository.ID ||
+		pull.Head.SHA != raw.HeadSHA || !lowerCISHA(pull.Base.SHA) || !validRequiredBranch(pull.Base.Ref) {
+		return namedRunPull{}
+	}
+	return namedRunPull{pull.Number, pull.Base.Repo.ID, pull.Head.SHA, pull.Base.SHA, pull.Base.Ref}
+}
+
+func (r ActionsHeadRun) attributesNamedPull(target CITarget) bool {
+	return r.namedPull == (namedRunPull{target.PullNumber, target.RepositoryID, target.HeadSHA, target.BaseSHA, target.BaseRef})
+}
+
 type ActionsHeadRun struct {
+	namedPull                                                         namedRunPull
 	ID, CheckSuiteID, WorkflowID, RunNumber, RunAttempt, RepositoryID int64
 	Repository, HeadSHA, Event, Status, Conclusion                    string
 	HeadBranch                                                        string `json:"-"`
@@ -97,7 +136,7 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 					return nil, invalidResponse(false, http.StatusOK)
 				}
 			}
-			rows = append(rows, ActionsHeadRun{HeadBranch: branch, ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
+			rows = append(rows, ActionsHeadRun{HeadBranch: branch, namedPull: actionsRunPull(raw), ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, fixed)
 		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(rows)) >= total) {

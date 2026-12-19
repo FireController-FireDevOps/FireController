@@ -15,7 +15,7 @@ func namedWaitProofFixture(finished bool, offset time.Duration) (CIObservation, 
 	if finished {
 		state, conclusion, end = "completed", "success", start.Add(time.Minute)
 	}
-	run := ActionsHeadRun{ID: 50, CheckSuiteID: 40, WorkflowID: 30, RunNumber: 7, RunAttempt: 2, RepositoryID: 20, Repository: target.Repository, HeadSHA: target.HeadSHA, Event: "pull_request", Status: state, Conclusion: conclusion, CreatedAt: start, UpdatedAt: start.Add(90 * time.Second)}
+	run := ActionsHeadRun{namedPull: namedRunPull{target.PullNumber, target.RepositoryID, target.HeadSHA, target.BaseSHA, target.BaseRef}, ID: 50, CheckSuiteID: 40, WorkflowID: 30, RunNumber: 7, RunAttempt: 2, RepositoryID: 20, Repository: target.Repository, HeadSHA: target.HeadSHA, Event: "pull_request", Status: state, Conclusion: conclusion, CreatedAt: start, UpdatedAt: start.Add(90 * time.Second)}
 	job := ActionsJob{ID: 70, CheckRunID: 1070, Name: p.selector.Name, HeadSHA: target.HeadSHA, Status: state, Conclusion: conclusion, StartedAt: start, CompletedAt: end}
 	check := CICheckRun{ID: 1070, SuiteID: 40, AppID: 10, Name: p.checkName, HeadSHA: target.HeadSHA, Status: state, Conclusion: conclusion, StartedAt: start, CompletedAt: end}
 	return CIObservation{Target: target, SelectedCommitSHA: target.HeadSHA, Selection: "head", ObservedAt: now,

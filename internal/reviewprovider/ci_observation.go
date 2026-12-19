@@ -177,6 +177,13 @@ func sameCIResults(a, b CIResultInventory) bool {
 func sameCIActions(a, b ActionsHeadInventory) bool {
 	a.ObservedAt, b.ObservedAt = time.Time{}, time.Time{}
 	a.Runs, b.Runs = slices.Clone(a.Runs), slices.Clone(b.Runs)
+	// Named-pull attribution is only used by the named watch.
+	for i := range a.Runs {
+		a.Runs[i].namedPull = namedRunPull{}
+	}
+	for i := range b.Runs {
+		b.Runs[i].namedPull = namedRunPull{}
+	}
 	slices.SortFunc(a.Runs, func(a, b ActionsHeadRun) int { return compareCIID(a.ID, b.ID) })
 	slices.SortFunc(b.Runs, func(a, b ActionsHeadRun) int { return compareCIID(a.ID, b.ID) })
 	return reflect.DeepEqual(a, b)

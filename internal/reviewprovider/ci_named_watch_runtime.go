@@ -93,7 +93,7 @@ func (g *GitHub) QualifyNamedWatchRegistration(ctx context.Context, target CITar
 		return zero, denied, err
 	}
 	for _, run := range runs.Runs {
-		if run.WorkflowID != selector.WorkflowID || run.Event != "pull_request" || run.Status != "in_progress" {
+		if run.WorkflowID != selector.WorkflowID || run.Event != "pull_request" || run.Status != "in_progress" || !run.attributesNamedPull(target) {
 			continue
 		}
 		var attempt ActionsAttempt

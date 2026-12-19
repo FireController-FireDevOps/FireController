@@ -25,6 +25,7 @@ type syntheticNamedCIReader struct {
 	actor                       reviewprovider.Author
 	actorErr                    error
 	actorReads                  int
+	observed                    []core.NamedCIWatchIdentity
 }
 
 func (r *syntheticNamedCIReader) CurrentActor(context.Context) (reviewprovider.Author, error) {
@@ -39,8 +40,9 @@ func (r *syntheticNamedCIReader) QualifyNamedWatchRegistration(context.Context, 
 	}
 	return r.exact, reviewprovider.NamedWaitRegistration{}, r.registrationErr
 }
-func (r *syntheticNamedCIReader) QualifyNamedWatchSuccess(context.Context, core.NamedCIWatchIdentity, int64) (reviewprovider.NamedWaitSuccess, bool, error) {
+func (r *syntheticNamedCIReader) QualifyNamedWatchSuccess(_ context.Context, identity core.NamedCIWatchIdentity, _ int64) (reviewprovider.NamedWaitSuccess, bool, error) {
 	r.observations++
+	r.observed = append(r.observed, identity)
 	return reviewprovider.NamedWaitSuccess{}, false, r.observationErr
 }
 
@@ -136,18 +138,20 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := core.NamedCIWatchReaderPin{Capability: capability.ID, Fingerprint: capability.Fingerprint, Revision: revision, Account: exact.AccountID}
-	insert := func(instance string, expiry time.Time, pauseRevision int64) {
+	insert := func(instance string, expiry time.Time, pauseRevision int64, identity core.NamedCIWatchIdentity) {
 		data, _ := json.Marshal(struct {
 			core.NamedCIWatchIdentity
 			Pin                     core.NamedCIWatchReaderPin `json:"reader_pin"`
 			EnrollmentPauseRevision int64                      `json:"enrollment_pause_revision"`
-		}{exact, pin, pauseRevision})
+		}{identity, pin, pauseRevision})
 		exec(`INSERT INTO named_ci_watches VALUES(?,?,?,?,'exec-writer-cred',?,?,NULL)`, core.NewID("ci_watch"), instance, attemptProject, worker, string(data), core.ReceiptTimestamp(expiry))
 	}
 	now := time.Now()
-	insert("restored-other-instance", now.Add(time.Minute), 0)
-	insert(f.store.InstanceID(), now.Add(-time.Second), 0)
-	insert(f.store.InstanceID(), now.Add(time.Hour), 0)
+	restored, expired := exact, exact
+	restored.RunID, expired.RunID = exact.RunID+1, exact.RunID+2
+	insert("restored-other-instance", now.Add(time.Minute), 0, restored)
+	insert(f.store.InstanceID(), now.Add(-time.Second), 0, expired)
+	insert(f.store.InstanceID(), now.Add(time.Hour), 0, exact)
 	step := func() {
 		t.Helper()
 		if err := f.e.sweepNamedCIWatchOnce(t.Context()); err != nil {
@@ -169,8 +173,8 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	}
 	f.e.deploymentDrain("cancel")
 	step()
-	if fake.observations != 1 {
-		t.Fatal("same instance restart must discover only its eligible row")
+	if len(fake.observed) != 1 || fake.observed[0] != exact {
+		t.Fatalf("same instance restart must poll only the eligible row: %#v", fake.observed)
 	}
 	clock := time.Now()
 	f.e.namedCIWatches.now = func() time.Time { return clock }
@@ -205,7 +209,7 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	if fake.observations != 3 {
 		t.Fatal("a completed pause/resume revived old consent before startup scan")
 	}
-	insert(f.store.InstanceID(), now.Add(2*time.Hour), 2)
+	insert(f.store.InstanceID(), now.Add(2*time.Hour), 2, exact)
 	step()
 	if fake.observations != 4 {
 		t.Fatal("freshly opted-in current pause revision was not discovered")

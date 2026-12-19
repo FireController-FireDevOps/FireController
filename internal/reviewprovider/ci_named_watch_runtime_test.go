@@ -15,6 +15,23 @@ func (f namedRuntimeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error
 
 func NamedRuntimeFixture(t *testing.T) (*GitHub, func(bool, bool), func() int) {
 	t.Helper()
+	return namedRuntimeFixture(t, func() any {
+		return []any{namedRuntimePullAssociation()}
+	})
+}
+
+func namedRuntimePullAssociation() map[string]any {
+	target := ciObservationTarget()
+	return map[string]any{
+		"number": target.PullNumber,
+		"base": map[string]any{"sha": target.BaseSHA, "ref": target.BaseRef,
+			"repo": map[string]any{"id": target.RepositoryID}},
+		"head": map[string]any{"sha": target.HeadSHA},
+	}
+}
+
+func namedRuntimeFixture(t *testing.T, associations func() any) (*GitHub, func(bool, bool), func() int) {
+	t.Helper()
 	fixture := &ciObservationFixture{t: t, mode: "merge", counts: map[string]int{}}
 	active, closed := true, false
 	var requests atomic.Int64
@@ -46,6 +63,9 @@ func NamedRuntimeFixture(t *testing.T) (*GitHub, func(bool, bool), func() int) {
 						change(v)
 					}
 				case map[string]any:
+					if o["id"] == float64(50) && o["event"] == "pull_request" {
+						o["pull_requests"] = associations()
+					}
 					if active && (o["id"] == float64(50) || o["id"] == float64(70) || o["id"] == float64(1070)) {
 						o["status"], o["conclusion"] = "in_progress", nil
 						if _, ok := o["completed_at"]; ok {
@@ -99,5 +119,54 @@ func TestNamedRuntimeProvesActiveAndExactCompletion(t *testing.T) {
 	state(false, true)
 	if _, ok, _ := g.QualifyNamedWatchSuccess(t.Context(), exact, 112); ok {
 		t.Fatal("closed comparison delivered success")
+	}
+}
+
+func TestNamedRuntimeAbstainsWithoutExactPRComparison(t *testing.T) {
+	for name, invalid := range map[string]func(map[string]any) any{
+		"null association":      func(_ map[string]any) any { return nil },
+		"empty association":     func(_ map[string]any) any { return []any{} },
+		"malformed association": func(_ map[string]any) any { return "unusable" },
+		"another PR": func(row map[string]any) any {
+			row["number"] = 8
+			return []any{row}
+		},
+		"another base": func(row map[string]any) any {
+			row["base"].(map[string]any)["sha"] = row["head"].(map[string]any)["sha"]
+			return []any{row}
+		},
+		"ambiguous association": func(row map[string]any) any {
+			return []any{row, row}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalidNow := true
+			g, state, _ := namedRuntimeFixture(t, func() any {
+				association := namedRuntimePullAssociation()
+				if invalidNow {
+					return invalid(association)
+				}
+				return []any{association}
+			})
+			target := ciObservationTarget()
+			selector := CIMainJobSelector{WorkflowID: 30, Name: "test [linux]"}
+			inventory, err := g.ActionsRunsForHead(t.Context(), target.Repository, target.RepositoryID, target.HeadSHA)
+			if err != nil || len(inventory.Runs) == 0 {
+				t.Fatalf("optional metadata broke the ordinary Actions inventory: %v", err)
+			}
+			if exact, _, err := g.QualifyNamedWatchRegistration(t.Context(), target, selector, 112); err != nil || exact.Valid() {
+				t.Fatalf("wanted clean abstention, got %+v %v", exact, err)
+			}
+			invalidNow = false
+			exact, _, err := g.QualifyNamedWatchRegistration(t.Context(), target, selector, 112)
+			if err != nil || !exact.Valid() {
+				t.Fatalf("exact association refused: %+v %v", exact, err)
+			}
+			invalidNow = true
+			state(false, false)
+			if _, ok, err := g.QualifyNamedWatchSuccess(t.Context(), exact, 112); err != nil || ok {
+				t.Fatalf("wanted clean settlement abstention, got %v %v", ok, err)
+			}
+		})
 	}
 }

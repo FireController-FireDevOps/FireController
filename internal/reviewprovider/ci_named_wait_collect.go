@@ -85,7 +85,7 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 	}
 	for _, run := range latest.Runs {
 		if run.WorkflowID != p.selector.WorkflowID || run.ID != p.run || run.RunAttempt != p.attempt ||
-			run.Event != "pull_request" {
+			run.Event != "pull_request" || !run.attributesNamedPull(p.target) {
 			continue
 		}
 		for _, attempt := range o.Attempts {
