@@ -246,3 +246,62 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatal("project configuration changed; retained watch must not poll")
 	}
 }
+
+type namedWatchWaitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c namedWatchWaitContext) Done() <-chan struct{} {
+	close(c.waiting)
+	return c.Context.Done()
+}
+
+func TestNamedCIWatchSweepReservesNextPermit(t *testing.T) {
+	for _, cancelSweep := range []bool{false, true} {
+		name := "reserve"
+		if cancelSweep {
+			name = "cancel"
+		}
+		t.Run(name, func(t *testing.T) {
+			n := &namedCIWatchRuntime{flight: make(chan struct{}, 1)}
+			if !n.acquire() {
+				t.Fatal("initial enrollment could not acquire permit")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			waiting := make(chan struct{})
+			acquired := make(chan bool, 1)
+			go func() { acquired <- n.acquireSweep(namedWatchWaitContext{ctx, waiting}) }()
+			select {
+			case <-waiting:
+			case <-ctx.Done():
+				t.Fatal("sweep did not reserve")
+			}
+			if n.acquireSweep(ctx) {
+				t.Fatal("concurrent sweep replaced existing reservation")
+			}
+			if cancelSweep {
+				cancel()
+			} else {
+				<-n.flight
+				if n.acquire() {
+					t.Fatal("new enrollment overtook due sweep")
+				}
+			}
+			select {
+			case got := <-acquired:
+				if got == cancelSweep {
+					t.Fatalf("sweep acquired = %t, cancellation = %t", got, cancelSweep)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("reserved sweep did not resolve")
+			}
+			<-n.flight // held by the initial enrollment or the acquired sweep
+			if !n.acquire() {
+				t.Fatal("reservation or permit leaked")
+			}
+			<-n.flight
+		})
+	}
+}

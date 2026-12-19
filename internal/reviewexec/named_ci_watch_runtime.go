@@ -28,12 +28,14 @@ type namedCIWatchReader struct {
 	account     int64
 }
 type namedCIWatchRuntime struct {
-	readers  map[string]namedCIWatchReader
-	flight   chan struct{}
-	start    sync.Once
-	cursor   core.NamedCIWatchCursor // only the one sweep goroutine advances it
-	cooldown time.Time               // guarded by flight, shared across named reads only
-	now      func() time.Time        // optional deterministic clock, set before use
+	readers      map[string]namedCIWatchReader
+	flight       chan struct{}
+	permitMu     sync.Mutex
+	sweepPending bool // guarded by permitMu
+	start        sync.Once
+	cursor       core.NamedCIWatchCursor // only the one sweep goroutine advances it
+	cooldown     time.Time               // guarded by flight, shared across named reads only
+	now          func() time.Time        // optional deterministic clock, set before use
 }
 
 // SetNamedCIWatchReader is boot-only. Only the explicitly enabled existing
@@ -65,11 +67,44 @@ func unavailableNamedCIWatch() error {
 	return core.Fail("named_ci_watch_unavailable", "Durable named CI watches are not enabled for this reader.", 409)
 }
 func (n *namedCIWatchRuntime) acquire() bool {
+	n.permitMu.Lock()
+	defer n.permitMu.Unlock()
+	if n.sweepPending {
+		return false
+	}
 	select {
 	case n.flight <- struct{}{}:
 		return true
 	default:
 		return false
+	}
+}
+
+// The sole sweep owner reserves the next permit without changing enrollment's
+// nonblocking response or issuing any additional provider observations.
+func (n *namedCIWatchRuntime) acquireSweep(ctx context.Context) bool {
+	n.permitMu.Lock()
+	if n.sweepPending {
+		n.permitMu.Unlock()
+		return false
+	}
+	n.sweepPending = true
+	n.permitMu.Unlock()
+	defer func() {
+		n.permitMu.Lock()
+		n.sweepPending = false
+		n.permitMu.Unlock()
+	}()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case n.flight <- struct{}{}:
+		if ctx.Err() != nil {
+			<-n.flight
+			return false
+		}
+		return true
 	}
 }
 func (n *namedCIWatchRuntime) clock() time.Time {
@@ -268,10 +303,19 @@ func (e *Engine) StartNamedCIWatchSweep(ctx context.Context, report func(error))
 
 func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {
 	n := e.namedCIWatches
-	if n == nil || ctx.Err() != nil || !n.acquire() {
+	if n == nil || ctx.Err() != nil {
+		return nil
+	}
+	waitCtx, stopWait := context.WithTimeout(ctx, reviewprovider.CIObservationTimeout+5*time.Second)
+	acquired := n.acquireSweep(waitCtx)
+	stopWait()
+	if !acquired {
 		return nil
 	}
 	defer func() { <-n.flight }()
+	if ctx.Err() != nil {
+		return nil
+	}
 	if n.clock().Before(n.cooldown) {
 		return nil
 	}
