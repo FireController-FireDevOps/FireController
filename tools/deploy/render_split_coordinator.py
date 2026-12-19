@@ -52,6 +52,10 @@ def _other_root_literal(node, root_literal, old_root, sibling_literals):
     return node not in sibling_literals or not re.fullmatch(re.escape(old_root) + r'[a-z0-9-]+', value)
 
 
+def _is_path_constructor(node):
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'Path'
+
+
 def _literal_path_expression(node, *, in_join=False):
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
         left = _literal_path_expression(node.left, in_join=True)
@@ -73,17 +77,23 @@ def _literal_path_expression(node, *, in_join=False):
         ):
             raise ValueError('unsupported coordinator literal Path join')
         return posixpath.join(left, *(arg.value for arg in node.args))
-    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'Path'):
+    if not _is_path_constructor(node):
         return None
-    if not in_join and len(node.args) < 2:
+    nested = any(_is_path_constructor(arg) for arg in node.args)
+    if not in_join and len(node.args) < 2 and not nested:
         return None
     if node.keywords or not all(
-        isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args
+        _is_path_constructor(arg) or isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+        for arg in node.args
     ):
-        if in_join:
+        if in_join or nested:
             raise ValueError('unsupported coordinator literal Path join')
         return None
-    return posixpath.join(*(arg.value for arg in node.args)) if node.args else ''
+    parts = [
+        _literal_path_expression(arg, in_join=True) if _is_path_constructor(arg) else arg.value
+        for arg in node.args
+    ]
+    return posixpath.join(*parts) if parts else ''
 
 
 def _normalized_joined_literal_path(node):

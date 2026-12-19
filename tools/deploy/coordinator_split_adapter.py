@@ -235,7 +235,7 @@ def run(namespace, mode, manifest_bytes):
             raise ValueError('live proof missing')
         if call(['systemctl','is-active','firecontroller-offsite-batch.timer']).stdout.strip()!='active':
             raise ValueError('timer is not active')
-        prepared_release.durable_new(root/'coordinator-result.json',{'source':source,'state':'verified_timer_active'})
+        prepared_release.durable_new(root/'coordinator-result.json',{'source':source,'state':'verified_timer_active'},completion=True)
         return proof
 
     # Both modes take artifact custody inside the release custody callback,
