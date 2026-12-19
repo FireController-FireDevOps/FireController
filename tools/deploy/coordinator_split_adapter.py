@@ -27,49 +27,52 @@ CONTENT_CHUNK = 64 * 1024
 
 def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=None):
     """Read content under one deadline; stream descriptor checks without retaining bytes."""
-    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             start_new_session=True, pass_fds=tuple(fds))
-    try:
-        deadline = time.monotonic() + timeout
-        size = 0
-        out = bytearray()
-        err = bytearray()
-        digest = hashlib.sha256() if expected_digest is not None else None
+    with owned_group.deferred_interrupt() as interrupt:
+        child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 start_new_session=True, pass_fds=tuple(fds))
+        try:
+            deadline = time.monotonic() + timeout
+            size = 0
+            out = bytearray()
+            err = bytearray()
+            digest = hashlib.sha256() if expected_digest is not None else None
 
-        def remaining():
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise subprocess.TimeoutExpired(args, timeout)
-            return left
+            def remaining():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return left
 
-        with selectors.DefaultSelector() as streams:
-            streams.register(child.stdout, selectors.EVENT_READ, True)
-            streams.register(child.stderr, selectors.EVENT_READ, False)
-            while streams.get_map():
-                for key, _ in streams.select(remaining()):
-                    allowance = max_bytes - size if key.data else MAX_CONTENT_STDERR - len(err)
-                    block = os.read(key.fd, min(CONTENT_CHUNK, allowance + 1))
-                    if not block:
-                        streams.unregister(key.fileobj)
-                    elif len(block) > allowance:
-                        raise ValueError('content reader stdout exceeds its byte limit' if key.data
-                                         else 'content reader stderr exceeds its byte limit')
-                    elif key.data:
-                        size += len(block)
-                        if digest is None:
-                            out.extend(block)
+            with selectors.DefaultSelector() as streams:
+                streams.register(child.stdout, selectors.EVENT_READ, True)
+                streams.register(child.stderr, selectors.EVENT_READ, False)
+                while streams.get_map():
+                    if interrupt.pending():
+                        raise owned_group.Cancelled()
+                    for key, _ in streams.select(min(remaining(), 0.1)):
+                        allowance = max_bytes - size if key.data else MAX_CONTENT_STDERR - len(err)
+                        block = os.read(key.fd, min(CONTENT_CHUNK, allowance + 1))
+                        if not block:
+                            streams.unregister(key.fileobj)
+                        elif len(block) > allowance:
+                            raise ValueError('content reader stdout exceeds its byte limit' if key.data
+                                             else 'content reader stderr exceeds its byte limit')
+                        elif key.data:
+                            size += len(block)
+                            if digest is None:
+                                out.extend(block)
+                            else:
+                                digest.update(block)
                         else:
-                            digest.update(block)
-                    else:
-                        err.extend(block)
-        _, left = owned_group.wait(child, timeout=remaining())
-    except BaseException:
-        # Stop the group without waiting for EOF on pipes descendants may hold.
-        owned_group.settle(child, grace=5)
-        raise
-    finally:
-        child.stdout.close()
-        child.stderr.close()
+                            err.extend(block)
+            _, left = owned_group.wait(child, timeout=remaining(), cancelled=interrupt.pending)
+        except BaseException:
+            # Stop the group without waiting for EOF on pipes descendants may hold.
+            owned_group.settle(child, grace=5)
+            raise
+        finally:
+            child.stdout.close()
+            child.stderr.close()
     if left:
         raise RuntimeError('content reader left descendants; they were stopped')
     if child.returncode:

@@ -52,17 +52,29 @@ def _other_root_literal(node, root_literal, old_root, sibling_literals):
     return node not in sibling_literals or not re.fullmatch(re.escape(old_root) + r'[a-z0-9-]+', value)
 
 
-def _normalized_joined_literal_path(node):
-    if (
-        not isinstance(node, ast.Call)
-        or not isinstance(node.func, ast.Name)
-        or node.func.id != 'Path'
-        or len(node.args) < 2
-        or node.keywords
-        or not all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args)
-    ):
+def _literal_path_expression(node, *, in_join=False):
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _literal_path_expression(node.left, in_join=True)
+        if left is None:
+            return None
+        if not isinstance(node.right, ast.Constant) or not isinstance(node.right.value, str):
+            raise ValueError('unsupported coordinator literal Path join')
+        return posixpath.join(left, node.right.value)
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'Path'):
         return None
-    return _normalized_absolute_path(posixpath.join(*(arg.value for arg in node.args)))
+    if not in_join and len(node.args) < 2:
+        return None
+    if node.keywords or not all(
+        isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args
+    ):
+        if in_join:
+            raise ValueError('unsupported coordinator literal Path join')
+        return None
+    return posixpath.join(*(arg.value for arg in node.args)) if node.args else ''
+
+
+def _normalized_joined_literal_path(node):
+    return _normalized_absolute_path(_literal_path_expression(node))
 
 
 def _literal_path_has_original_root(node, old_root):
