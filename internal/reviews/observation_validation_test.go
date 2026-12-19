@@ -186,3 +186,43 @@ func TestObservationRetainsUnknownEmptySHA(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedObservationKeepsPreviouslyAdmittedTimestampSpelling(t *testing.T) {
+	const started = "2026-01-02T3:04:05,1Z"
+	const finished = "2026-01-02T3:04:06,1Z"
+	pull := samplePull(2, "Retained timing")
+	pull.Runs = []RunInput{{
+		SourceRunID: "retained", Channel: "cli", Scope: "bounded", Outcome: "completed",
+		StartedAt: started, FinishedAt: finished, Found: 1, Accepted: 1,
+		Findings: []Finding{{
+			SourceFindingID: "finding", Title: "Retained", Severity: "low",
+			Disposition: "accepted", DecidedAt: started, ResolvedAt: finished, FixSHA: strings.Repeat("a", 40),
+		}},
+	}}
+	pull.Attempts = []Attempt{{
+		SourceAttemptID: "retained-attempt", Channel: "cli", State: "completed",
+		StartedAt: started, FinishedAt: finished, SourceRunID: "retained",
+	}}
+	req := reviewRequest(0, []PullInput{pull})
+	req.ObservedAt = finished
+	if err := validateObservationWithRetainedTime(&req, true); err != nil {
+		t.Fatal(err)
+	}
+	run, attempt := req.Queue[0].Runs[0], req.Queue[0].Attempts[0]
+	if req.ObservedAt != finished || run.StartedAt != started || run.FinishedAt != finished ||
+		run.Findings[0].DecidedAt != started || run.Findings[0].ResolvedAt != finished ||
+		attempt.StartedAt != started || attempt.FinishedAt != finished {
+		t.Fatal("retained timestamp spelling changed")
+	}
+	if err := validateObservation(&req); err == nil {
+		t.Fatal("ordinary observed_at accepted retained-only spelling")
+	}
+	req.ObservedAt = "2026-01-02T03:04:06Z"
+	if err := validateObservation(&req); err == nil {
+		t.Fatal("ordinary record accepted retained-only spelling")
+	}
+	req.Queue[0].Runs[0].FinishedAt = "2026-01-02T3:04:04,1Z"
+	if err := validateObservationWithRetainedTime(&req, true); err == nil {
+		t.Fatal("retained recovery accepted unordered timestamps")
+	}
+}

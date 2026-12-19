@@ -151,8 +151,13 @@ def durable_failure_digest(path, limit):
 def require_no_source_sidecars(source, message):
     source = Path(source)
     for suffix in ('-wal', '-shm', '-journal'):
-        if os.path.lexists(str(source) + suffix):
-            raise Refuse(message)
+        try:
+            source.with_name(source.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise Refuse(message) from error
+        raise Refuse(message)
 
 
 def checked_file(path, expected, limit, owner_uid=None):
