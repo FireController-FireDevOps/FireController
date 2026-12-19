@@ -138,12 +138,14 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             require_unused_receipt_paths(receipt_path, witness_path)
             enrolled_source_identities(root, entries, lock_stat, manifest_stat)
         env = dict(os.environ, **lease_environment(lock, exclusive=not consumer))
-        process = subprocess.Popen(command, cwd=root, start_new_session=True,
-                                   stdout=2, pass_fds=(lock.fileno(),), env=env)
         # Ctrl-C, errors and leftover members all stop the group while the
-        # lease is still held.
+        # lease is still held. Ctrl-C during launch or settlement is raised
+        # only once the group has settled.
         try:
-            code, left = owned_group.wait(process)
+            with owned_group.deferred_interrupt() as interrupt:
+                process = subprocess.Popen(command, cwd=root, start_new_session=True,
+                                           stdout=2, pass_fds=(lock.fileno(),), env=env)
+                code, left = owned_group.wait(process, cancelled=interrupt.pending)
         except owned_group.Unsettled:
             raise Refuse("operation group did not stop; lease custody unresolved") from None
         if left:
