@@ -838,7 +838,34 @@ function hasDeepContainers(text: string): boolean {
   return false;
 }
 
-class DeepContainers extends Error {}
+// Count potentially expensive inline delimiter characters without parsing
+// them, including escaped and literal occurrences. Keep separate budgets for
+// emphasis and code/strike so ordinary HTML-to-emphasis cleanup and separate
+// fenced examples don't compete for the same allowance. These are conservative
+// display limits, not Markdown recognition or a wall-clock guarantee.
+const maxEmphasisDelimiters = 768;
+const maxCodeAndStrikeDelimiters = 1024;
+
+export function reviewMarkdownNeedsLiteral(value: string): boolean {
+  if (value.length > providerDisplayLimit) return true;
+  let emphasis = 0;
+  let codeAndStrike = 0;
+  for (let offset = 0; offset < value.length; offset++) {
+    switch (value[offset]) {
+      case '*':
+      case '_':
+        if (++emphasis > maxEmphasisDelimiters) return true;
+        break;
+      case '`':
+      case '~':
+        if (++codeAndStrike > maxCodeAndStrikeDelimiters) return true;
+        break;
+    }
+  }
+  return hasDeepContainers(value);
+}
+
+class ReviewMarkdownBudgetExceeded extends Error {}
 
 type ParseOptions = Parameters<typeof fromMarkdown>[1];
 
@@ -846,20 +873,19 @@ type ParseOptions = Parameters<typeof fromMarkdown>[1];
 // comments, unwrapped HTML), so every string is bounded here, not only the
 // original text.
 function parse(value: string, options?: ParseOptions) {
-  if (hasDeepContainers(value)) throw new DeepContainers();
+  if (reviewMarkdownNeedsLiteral(value)) throw new ReviewMarkdownBudgetExceeded();
   return fromMarkdown(value, options);
 }
 
 export function reviewProviderText(detail: string, title: string): ReviewProviderText {
   const truncated = detail.length > providerDisplayLimit;
   const plain = truncated ? displayExcerpt(detail) : detail;
-  // Too deep to structure safely: show the bounded text as it is.
+  // Outside the display's parser budget: show the bounded text as it is.
   const raw: ReviewProviderText = {
     literal: true,
     rationale: plain,
     full: truncated ? plain + '\n\n[Display text truncated.]' : plain,
   };
-  if (hasDeepContainers(plain)) return raw;
   try {
     const { text, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
     const boundedTitle = title.slice(0, providerDisplayLimit);
@@ -869,7 +895,7 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
       full: truncated ? full + '\n\n[Display text truncated.]' : full,
     };
   } catch (error) {
-    if (error instanceof DeepContainers) return raw;
+    if (error instanceof ReviewMarkdownBudgetExceeded) return raw;
     throw error;
   }
 }

@@ -1,6 +1,20 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { describe, expect, it } from 'vitest';
-import { reviewProviderText, reviewTextExcerpt } from './review-provider-text';
+import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
+
+it('counts a fixed budget of potential inline delimiters before parsing', () => {
+  const ordinary = '# Heading\n\n- A **bold** item, _emphasis_, `code`, and ~~a correction~~.';
+  const output = reviewProviderText(ordinary, 'Unrelated title');
+  expect(output.literal).toBeUndefined();
+  expect(output.full).toContain('**bold**');
+  const prose = 'a useful comment. '.repeat(300);
+  expect(reviewMarkdownNeedsLiteral(prose)).toBe(false);
+  const names = Array.from({ length: 768 }, (_, index) => `value_${index}`).join(' ');
+  expect(reviewMarkdownNeedsLiteral(names)).toBe(false);
+  expect(reviewMarkdownNeedsLiteral(names + ' another_name')).toBe(true);
+  const detail = names + ' another_name <!-- source note -->';
+  expect(reviewProviderText(detail, '')).toEqual({ full: detail, rationale: detail, literal: true });
+});
 
 describe('provider finding presentation', () => {
   it.each(['style', 'script'])('does not remove prose across a %s decoration container boundary', (tag) => {
