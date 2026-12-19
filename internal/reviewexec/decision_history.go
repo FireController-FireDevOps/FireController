@@ -183,10 +183,23 @@ func traceReason(ctx context.Context, reason string) {
 	}
 }
 
-// Compare legacy variable-width RFC3339 times without SQLite rounding
-// fractions to milliseconds. Normalize the instant using its zone suffix.
+// Retained history keeps the original Go RFC3339Nano spelling. SQLite's
+// timezone parser admits fewer offsets than Go's parser, and its fractions
+// round to milliseconds. Interpret the wall clock as UTC, subtract the
+// signed offset ourselves and compare fractional nanoseconds separately.
+// Go's compatibility parser also accepts a single-digit hour.
 const decisionTimeZoneLength = `(CASE WHEN substr(last_seen_at,-1)='Z' THEN 1 ELSE 6 END)`
-const decisionTimeKey = `(unixepoch(substr(last_seen_at,1,19)||substr(last_seen_at,-` + decisionTimeZoneLength + `)),CAST(substr((CASE WHEN substr(last_seen_at,20,1) IN ('.',',') THEN substr(last_seen_at,21,length(last_seen_at)-20-` + decisionTimeZoneLength + `) ELSE '' END)||'000000000',1,9) AS INTEGER))`
+const decisionTimeHourWidth = `(CASE WHEN substr(last_seen_at,13,1)=':' THEN 1 ELSE 2 END)`
+const decisionTimeSecondEnd = `(17+` + decisionTimeHourWidth + `)`
+const decisionTimeWallClock = `(substr(last_seen_at,1,11)||(CASE WHEN ` + decisionTimeHourWidth + `=1 THEN '0' ELSE '' END)||substr(last_seen_at,12,` + decisionTimeSecondEnd + `-11)||'Z')`
+const decisionTimeZoneSeconds = `(CASE WHEN substr(last_seen_at,-1)='Z' THEN 0 ELSE
+    (CASE substr(last_seen_at,-6,1) WHEN '+' THEN 1 WHEN '-' THEN -1 END)
+    *(CAST(substr(last_seen_at,-5,2) AS INTEGER)*3600+CAST(substr(last_seen_at,-2) AS INTEGER)*60)
+    END)`
+const decisionTimeKey = `(unixepoch(` + decisionTimeWallClock + `)-` + decisionTimeZoneSeconds + `,
+    CAST(substr((CASE WHEN substr(last_seen_at,` + decisionTimeSecondEnd + `+1,1) IN ('.',',')
+      THEN substr(last_seen_at,` + decisionTimeSecondEnd + `+2,length(last_seen_at)-` + decisionTimeSecondEnd + `-1-` + decisionTimeZoneLength + `)
+      ELSE '' END)||'000000000',1,9) AS INTEGER))`
 
 func writeSelectionDecision(ctx context.Context, tx *sql.Tx, project, channel string, d SelectionDecision, now time.Time) error {
 	if !validChannel(channel) || !validSelectionDecision(d) {
