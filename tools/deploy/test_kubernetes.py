@@ -336,7 +336,8 @@ class RolloutSequenceTests(unittest.TestCase):
     def exercise(self, forced=False, preflight_failure=False, replace_failure=False, memory=None,
                  remote_mode=None, controller_args=None, observed_args=None, invalid_args=False,
                  retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
-                 tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False):
+                 tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
+                 target_lock=True, running_image="old", running_lock=True):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -353,6 +354,8 @@ class RolloutSequenceTests(unittest.TestCase):
             original["spec"]["template"]["spec"]["containers"][0]["args"] = controller_args[:]
             current = copy.deepcopy(original)
         actions, http = [], []
+        checks = {}
+        beside = strategy == deployment.HANDOVER_STRATEGY and target_lock and (running_lock or running_image == image)
         state = {"draining": False, "active_dispatches": 1 if forced else 0}
 
         class Opener:
@@ -380,13 +383,19 @@ class RolloutSequenceTests(unittest.TestCase):
             if args[:2] == ["get", "deployment"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps(current))
             if args[:2] == ["get", "pods"]:
-                return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"spec": {"nodeName": "fixture-node"}, "status": {"phase": "Running"}}]}))
+                return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"spec": {"nodeName": "fixture-node", "containers": [{"name": "controller", "image": running_image}, {"name": "proxy", "image": "proxy"}]}, "status": {"phase": "Running"}}]}))
+            if args[0] == "logs":
+                checked = checks[args[1].removeprefix("pod/")]
+                locks = target_lock if checked == image else running_lock
+                return subprocess.CompletedProcess(command, 0, "git version\n" + deployment.LOCK_MARK + ("1" if locks else "0") + "\n")
             if args[0] == "create":
                 pod = json.loads(kwargs["input"])
                 self.assertNotIn("volumes", pod["spec"])
                 self.assertNotIn("env", pod["spec"]["containers"][0])
                 self.assertFalse(pod["spec"]["automountServiceAccountToken"])
-                self.assertEqual(pod["spec"]["containers"][0]["image"], image)
+                self.assertIn(pod["spec"]["containers"][0]["image"], (image, running_image))
+                self.assertIn("/fcd " + deployment.DAEMON_LOCK_CAPABILITY, pod["spec"]["containers"][0]["command"][-1])
+                checks[pod["metadata"]["name"]] = pod["spec"]["containers"][0]["image"]
                 return subprocess.CompletedProcess(command, int(preflight_failure), "")
             if args[0] == "replace":
                 self.assertIn(("POST", "deployment-drain"), http)
@@ -399,7 +408,7 @@ class RolloutSequenceTests(unittest.TestCase):
                 pre_stop = {"preStop": {"sleep": {"seconds": deployment.PRE_STOP_SECONDS}}}
                 self.assertEqual(changed["spec"]["template"]["spec"]["containers"][1], dict(original["spec"]["template"]["spec"]["containers"][1], lifecycle=pre_stop))
                 self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0]["lifecycle"], pre_stop)
-                self.assertEqual(changed["spec"]["strategy"], original["spec"]["strategy"])
+                self.assertEqual(changed["spec"]["strategy"], original["spec"]["strategy"] if beside else {"type": "Recreate"})
                 self.assertEqual(changed["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/source-commit"], revision)
                 self.assertNotIn("firecontroller.dev/binary-sha256", changed["spec"]["template"]["metadata"]["annotations"])
                 self.assertRegex(changed["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/rollout-id"], r"^[0-9a-f]{32}$")
@@ -448,7 +457,8 @@ class RolloutSequenceTests(unittest.TestCase):
                     result = json.loads(output.getvalue())
                     self.assertEqual(result["state"], "deployed")
                     self.assertEqual(result["drain_deadline_reached"], forced)
-                    self.assertEqual(result["rollout"], "handover" if strategy == deployment.HANDOVER_STRATEGY else "recreate")
+                    self.assertEqual(result["rollout"], "handover" if beside else "recreate")
+                    self.assertEqual(result["daemon_lock"], target_lock)
         return actions, http
 
     def test_first_lock_image_rolls_by_recreate_then_enables_handover(self):
@@ -465,6 +475,21 @@ class RolloutSequenceTests(unittest.TestCase):
         actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY)
         self.assertFalse(any(action[0] == "patch" for action in actions))
         self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+
+    def test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first(self):
+        actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY, target_lock=False)
+        self.assertFalse(any(action[0] == "patch" for action in actions), "rolling strategy restored for a lockless image")
+
+    def test_running_image_without_the_lock_is_never_run_beside(self):
+        actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY, running_lock=False)
+        checked = [action for action in actions if action[0] == "create"]
+        self.assertEqual(len(checked), 2, "the running image was not checked")
+        # The lock-taking target restores the rolling strategy after its Recreate rollout.
+        self.assertEqual(sum(action[0] == "patch" for action in actions), 1)
+
+    def test_running_image_is_checked_only_under_the_rolling_strategy(self):
+        actions, _ = self.exercise(running_lock=False)
+        self.assertEqual(sum(action[0] == "create" for action in actions), 1)
 
     def test_unknown_strategy_refuses_before_any_change(self):
         for strategy in ({"type": "RollingUpdate"}, {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 1}}):

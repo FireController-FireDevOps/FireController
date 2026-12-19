@@ -14,6 +14,10 @@ import (
 // releases the lock when the process exits, after the store is closed.
 const daemonLockName = "daemon.lock"
 
+// daemonLockCapability is both the fcd argument and its answer that tell the
+// deploy helper this image takes the daemon lock (tools/deploy/kubernetes.py).
+const daemonLockCapability = "daemon-lock-v1"
+
 // handoverHold bounds how long a request that arrives before the daemon
 // serves is held. A deploy handover normally takes a few seconds; past this
 // the request gets a retryable 503 instead of hanging.

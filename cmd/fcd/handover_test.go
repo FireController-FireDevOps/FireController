@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -162,5 +163,14 @@ func TestSuccessorWaitsForDaemonLockAndServesHeldRequests(t *testing.T) {
 	var first, second map[string]string
 	if json.Unmarshal([]byte(oldOut.String()), &first) != nil || json.Unmarshal([]byte(newOut.String()), &second) != nil || first["instance_id"] != second["instance_id"] {
 		t.Fatal("successor did not open the same installation", oldOut.String(), newOut.String())
+	}
+}
+
+// The deploy helper runs `fcd daemon-lock-v1` in a disposable pod; an image
+// that answers takes the daemon lock, an older one refuses the argument.
+func TestDaemonLockCapabilityAnswersWithoutState(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{daemonLockCapability}, &stdout, &stderr); code != 0 || stdout.String() != daemonLockCapability+"\n" {
+		t.Fatalf("capability not reported: code=%d out=%q err=%q", code, stdout.String(), stderr.String())
 	}
 }

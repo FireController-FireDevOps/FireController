@@ -58,6 +58,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if len(args) > 0 && (args[0] == "backup-installation-inspect" || args[0] == "backup-push-batch" || args[0] == "backup-push" || args[0] == "backup-fetch" || args[0] == "backup-offsite-status") {
 		return runOffsiteCommand(ctx, args[0], args[1:], stdout, stderr)
 	}
+	if len(args) == 1 && args[0] == daemonLockCapability {
+		// The deploy helper asks a candidate image whether it takes the daemon
+		// lock; older images refuse the unknown argument.
+		_, _ = io.WriteString(stdout, daemonLockCapability+"\n")
+		return 0
+	}
 	if len(args) > 0 && args[0] == "migrate" {
 		return runMigrateCommand(ctx, args[1:], stdout, stderr)
 	}

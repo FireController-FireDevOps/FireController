@@ -19,6 +19,9 @@ DEFAULT_DRAIN_SECONDS = 600
 # old daemon releases on exit. Only images that take that lock may roll this
 # way, so a Recreate deployment switches after its first such rollout.
 HANDOVER_STRATEGY = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}}
+# The fcd argument (and its answer) that marks an image taking the lock.
+DAEMON_LOCK_CAPABILITY = "daemon-lock-v1"
+LOCK_MARK = "fc-daemon-lock="
 # Keep serving while the endpoint removal reaches the ingress (measured well
 # under 250 ms on 19 Dec 2026), then stop and release the lock.
 PRE_STOP_SECONDS = 1
@@ -440,36 +443,57 @@ def main():
     nodes = {pod["spec"].get("nodeName") for pod in pods if pod.get("status", {}).get("phase") == "Running"}
     if len(nodes) != 1 or None in nodes:
         p.error("select a deployment with one current serving node")
-    name = "fc-image-check-" + uuid.uuid4().hex[:12]
+    node = next(iter(nodes))
+    lock_probe = "if /fcd " + DAEMON_LOCK_CAPABILITY + " >/dev/null 2>&1; then echo " + LOCK_MARK + "1; else echo " + LOCK_MARK + "0; fi"
+
+    def check_image(image, preflight):
+        """Run a disposable pod of image; report whether its fcd takes the daemon lock."""
+        name = "fc-image-check-" + uuid.uuid4().hex[:12]
+        spec = {
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": name},
+            "spec": {
+                "nodeName": node, "restartPolicy": "Never",
+                "automountServiceAccountToken": False, "activeDeadlineSeconds": 90,
+                "terminationGracePeriodSeconds": 5,
+                "imagePullSecrets": deployment["spec"]["template"]["spec"].get("imagePullSecrets", []),
+                "containers": [{
+                    "name": "check", "image": image,
+                    "command": ["/bin/sh", "-ec", preflight + "; " + lock_probe],
+                    "securityContext": {"runAsUser": 65532, "runAsGroup": 65532, "runAsNonRoot": True,
+                        "readOnlyRootFilesystem": True, "allowPrivilegeEscalation": False,
+                        "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}},
+                    "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"cpu": "1", "memory": "128Mi"}},
+                }],
+            },
+        }
+        try:
+            created = subprocess.run(k + ["create", "-f", "-"], input=json.dumps(spec), text=True, capture_output=True, timeout=30, **artifact_lease_options())
+            if created.returncode:
+                raise RuntimeError("image preflight could not start; live admission is unchanged")
+            command(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + name, "--timeout=95s"], timeout=100)
+            marks = [line for line in command(["logs", "pod/" + name, "-c", "check"]).splitlines() if line.startswith(LOCK_MARK)]
+            if len(marks) != 1 or marks[0] not in (LOCK_MARK + "0", LOCK_MARK + "1"):
+                raise RuntimeError("image preflight did not report its daemon lock capability; live admission is unchanged")
+            return marks[0] == LOCK_MARK + "1"
+        finally:
+            command(["delete", "pod", name, "--ignore-not-found", "--timeout=30s"], timeout=35)
+
     preflight = "git --version >/dev/null; /fcd --help >/dev/null 2>&1"
     if replacements is not None:
         preflight += "; /coderabbit --version >/dev/null 2>&1"
-    spec = {
-        "apiVersion": "v1", "kind": "Pod",
-        "metadata": {"name": name},
-        "spec": {
-            "nodeName": next(iter(nodes)), "restartPolicy": "Never",
-            "automountServiceAccountToken": False, "activeDeadlineSeconds": 90,
-            "terminationGracePeriodSeconds": 5,
-            "imagePullSecrets": deployment["spec"]["template"]["spec"].get("imagePullSecrets", []),
-            "containers": [{
-                "name": "check", "image": args.image,
-                "command": ["/bin/sh", "-ec", preflight],
-                "securityContext": {"runAsUser": 65532, "runAsGroup": 65532, "runAsNonRoot": True,
-                    "readOnlyRootFilesystem": True, "allowPrivilegeEscalation": False,
-                    "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}},
-                "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"cpu": "1", "memory": "128Mi"}},
-            }],
-        },
-    }
     started = time.monotonic()
-    try:
-        created = subprocess.run(k + ["create", "-f", "-"], input=json.dumps(spec), text=True, capture_output=True, timeout=30, **artifact_lease_options())
-        if created.returncode:
-            raise RuntimeError("image preflight could not start; live admission is unchanged")
-        command(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + name, "--timeout=95s"], timeout=100)
-    finally:
-        command(["delete", "pod", name, "--ignore-not-found", "--timeout=30s"], timeout=35)
+    target_locks = check_image(args.image, preflight)
+    # A successor may start beside the old pod only if both daemons take the
+    # lock. Check what actually runs, not the template: a manual rollback
+    # (kubectl rollout undo) can leave an older image under the rolling strategy.
+    running_lock = True
+    if handover:
+        running = {c.get("image") for pod in pods for c in pod.get("spec", {}).get("containers", []) if c.get("name") == args.container}
+        if not running or None in running:
+            raise RuntimeError("could not identify the running Controller image; live admission is unchanged")
+        running_lock = all(target_locks if image == args.image else check_image(image, "true") for image in sorted(running))
+    beside = handover and target_locks and running_lock
     seconds = {"image_preflight": round(time.monotonic() - started, 2)}
     began, replacing = False, False
     try:
@@ -489,6 +513,10 @@ def main():
         started = time.monotonic()
         # Prevent changing a deployment that another operator changed while we waited.
         deployment["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = 90
+        if not beside:
+            # A rollback to an image without the lock, or a running image
+            # without it, stops the old pod before the new one starts.
+            deployment["spec"]["strategy"] = {"type": "Recreate"}
         for c in containers:
             # Every container keeps serving until the ingress drops the pod.
             c.setdefault("lifecycle", {})["preStop"] = {"sleep": {"seconds": PRE_STOP_SECONDS}}
@@ -532,7 +560,7 @@ def main():
                 current["spec"]["template"]["spec"], args.container).get("sizeLimit") != args.tmp_size_limit:
             raise RuntimeError("selected Controller /tmp size changed during rollout")
         seconds["replace_and_rollout"] = round(time.monotonic() - started, 2)
-        if not handover:
+        if target_locks and not beside:
             # The image now running takes the daemon lock: later rollouts can
             # start the successor beside it. The template is unchanged, so
             # this starts no rollout.
@@ -542,7 +570,9 @@ def main():
         wait_for_recovery(lambda: (api("GET", "/api/v1/instance"), api("GET", "/api/v1/operator/deployment-drain")), args.instance_id)
         seconds["api_recovery"] = round(time.monotonic() - started, 2)
         receipt = {"state": "deployed", "image": args.image, "drain_deadline_reached": forced, "seconds": seconds,
-                   "rollout": "handover" if handover else "recreate"}
+                   "rollout": "handover" if beside else "recreate", "daemon_lock": target_locks}
+        if handover and not beside:
+            receipt["recreate_reason"] = "running image without the daemon lock" if not running_lock else "target image without the daemon lock"
         if args.recover_crashloop:
             receipt["recovered_crashloop"] = True
         print(json.dumps(receipt))
