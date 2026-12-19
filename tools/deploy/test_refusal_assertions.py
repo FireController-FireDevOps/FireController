@@ -50,42 +50,72 @@ def reason_checked(nodes, writes, name, after, caught_types):
                if isinstance(node, ast.Assign) and node.lineno > after and len(node.targets) == 1
                and isinstance(node.targets[0], ast.Name) and writes.count(node.targets[0].id) == 1
                and reads_exception(node.value)}
-    aliases = {key: node.lineno for key, node in assignments.items()}
-    alias_values = {key: node.value for key, node in assignments.items()}
+    def resolve_alias(node, line):
+        if isinstance(node, ast.Name) and node.id in assignments and assignments[node.id].lineno < line:
+            return assignments[node.id].value
+        return node
+
+    def direct_exception(node):
+        return (isinstance(node, ast.Attribute) and node.attr == "exception"
+                and isinstance(node.value, ast.Name) and node.value.id == name)
+
+    def exact_exception_type(node, line):
+        node = resolve_alias(node, line)
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "type"
+                and len(node.args) == 1 and not node.keywords
+                and direct_exception(resolve_alias(node.args[0], line)))
+
     for node in nodes:
         if not (isinstance(node, ast.Call) and node.lineno > after and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
                 and node.func.attr in ("assertIn", "assertEqual", "assertIs", "assertIsInstance",
                                        "assertRegex")):
             continue
-        if node.func.attr == "assertIsInstance" and len(node.args) >= 2:
-            subject, expected = node.args[:2]
-            if isinstance(subject, ast.Name) and aliases.get(subject.id, node.lineno) < node.lineno:
-                subject = alias_values[subject.id]
-            direct = (isinstance(subject, ast.Attribute) and subject.attr == "exception"
-                      and isinstance(subject.value, ast.Name) and subject.value.id == name)
-            if direct and caught_types <= type_names(expected):
+        if len(node.args) >= 2:
+            left, right = node.args[:2]
+            if (node.func.attr == "assertIsInstance" and caught_types <= type_names(right)
+                    and direct_exception(resolve_alias(left, node.lineno))):
                 continue
-        if any(reads_exception(arg) or any(isinstance(part, ast.Name)
-               and aliases.get(part.id, node.lineno) < node.lineno for part in ast.walk(arg))
-               for arg in node.args):
+            if node.func.attr in ("assertIs", "assertEqual") and any(
+                    caught_types <= type_names(expected) and exact_exception_type(subject, node.lineno)
+                    for subject, expected in ((left, right), (right, left))):
+                continue
+        if any(reads_exception(arg) or any(
+                isinstance(part, ast.Name) and resolve_alias(part, node.lineno) is not part
+                for part in ast.walk(arg)) for arg in node.args):
             return True
     return False
 
 
-def adjacent_binding_check(function, call, name, caught_types):
-    """For reused names, prove only a direct assertion in the same straight-line suite."""
-    for binding, following in zip(function.body, function.body[1:]):
-        if not (isinstance(binding, (ast.With, ast.AsyncWith)) and len(binding.items) == 1
-                and binding.items[0].context_expr is call
-                and isinstance(following, ast.Expr) and isinstance(following.value, ast.Call)):
-            continue
-        if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
-               or isinstance(n, ast.Name) and n.id == name
-               and isinstance(n.ctx, (ast.Store, ast.Del))
-               for statement in (*binding.body, following) for n in ast.walk(statement)):
-            return False
-        return reason_checked([following.value], [], name, binding.end_lineno, caught_types)
+def binding_suites(function, nodes):
+    for parent in (function, *nodes):
+        for _, suite in ast.iter_fields(parent):
+            if isinstance(suite, list):
+                for index, binding in enumerate(suite):
+                    if isinstance(binding, (ast.With, ast.AsyncWith)) and len(binding.items) == 1:
+                        yield id(binding.items[0].context_expr), (binding, suite[index + 1:])
+
+
+def suite_reason_checked(binding, following, writes, name, caught_types):
+    """Only an executed, straight-line assertion after the matching context counts."""
+    if any(isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
+           for statement in binding.body for node in ast.walk(statement)):
+        return False
+    checks = []
+    reused = writes.count(name) != 1
+    for statement in following:
+        # Do not infer control flow through a later branch, loop or handler,
+        # and do not follow a reused name past its immediate assertion.
+        direct = (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call))
+        simple_alias = (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                        and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id != name)
+        if not direct and (reused or not simple_alias):
+            break
+        checks.append(statement.value if direct else statement)
+        if reason_checked(checks, writes, name, binding.end_lineno, caught_types):
+            return True
+        if reused:
+            break
     return False
 
 
@@ -97,22 +127,27 @@ def unchecked_refusals(path):
             continue
         nodes = list(scope_nodes(function))
         writes = [n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
-        bound = {id(item.context_expr): item.optional_vars.id
-                 for node in nodes if isinstance(node, (ast.With, ast.AsyncWith))
-                 for item in node.items if isinstance(item.optional_vars, ast.Name)}
+        suites = dict(binding_suites(function, nodes))
         for call in nodes:
             if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                    and call.func.attr == "assertRaises" and call.args):
+                    and call.func.attr in ("assertRaises", "assertRaisesRegex") and call.args):
                 continue
             caught_types = type_names(call.args[0])
             if not caught_types & REFUSAL_TYPES:
                 continue
-            name = bound.get(id(call))
-            if name is None or not (
-                    reason_checked(nodes, writes, name, call.lineno, caught_types)
-                    if writes.count(name) == 1
-                    else adjacent_binding_check(function, call, name, caught_types)):
-                found.append((path.name, function.name, call.lineno))
+            if call.func.attr == "assertRaisesRegex":
+                if (len(call.args) >= 2 and isinstance(call.args[1], ast.Constant)
+                        and call.args[1].value in ("", b"")):
+                    found.append((path.name, function.name, call.lineno))
+                continue
+            location = suites.get(id(call))
+            if location is not None:
+                binding, following = location
+                name = binding.items[0].optional_vars
+                if isinstance(name, ast.Name) and suite_reason_checked(
+                        binding, following, writes, name.id, caught_types):
+                    continue
+            found.append((path.name, function.name, call.lineno))
     return found
 
 
@@ -187,6 +222,39 @@ class RefusalAssertionTest(unittest.TestCase):
             "    self.assertRaises(Refuse, run)\n"
         )
         self.assertEqual([line for _, _, line in unchecked_refusals(path)], [8, 12])
+
+    def test_scan_uses_the_binding_suite_and_requires_unconditional_reason(self):
+        path = temporary_root(self) / "refusal_scan_nested.py"
+        path.write_text(
+            "def test_x(self):\n"
+            "    with self.subTest():\n"
+            "        with self.assertRaises(Refuse) as raised:\n            run()\n"
+            "        self.assertIn('first', str(raised.exception))\n"
+            "        with self.assertRaises(Refuse) as raised:\n            run()\n"
+            "        self.assertIn('second', str(raised.exception))\n"
+            "        with self.assertRaises(Refuse) as branched:\n            run()\n"
+            "        if verbose:\n            self.assertIn('branch', str(branched.exception))\n"
+            "        with self.assertRaises(Refuse) as early:\n            run()\n"
+            "            self.assertIn('inside', str(early.exception))\n"
+            "        with self.assertRaises(Refuse) as diagnosed:\n            run()\n"
+            "        error = diagnosed.exception\n"
+            "        self.assertIn('reason', str(error))\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [9, 13])
+
+    def test_scan_rejects_empty_regex_and_redundant_exact_class(self):
+        path = temporary_root(self) / "refusal_scan_pattern.py"
+        path.write_text(
+            "def test_x(self):\n"
+            "    self.assertRaisesRegex(Refuse, '', run)\n"
+            "    self.assertRaisesRegex(Refuse, 'reason', run)\n"
+            "    with self.assertRaises(Refuse) as raised:\n        run()\n"
+            "    error = raised.exception\n"
+            "    self.assertIs(type(error), storage.Refuse)\n"
+            "    with self.assertRaises(Refuse) as diagnosed:\n        run()\n"
+            "    self.assertIs(type(diagnosed.exception), SpecificRefusal)\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [2, 4])
 
 
 if __name__ == "__main__":

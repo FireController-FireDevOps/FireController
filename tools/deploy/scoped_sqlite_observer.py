@@ -35,7 +35,8 @@ def _read_ready(output):
         raise ValueError("fixture ready record exceeds bound")
     obj = json.loads(raw)
     if (
-        set(obj) != {"pid", "tid", "nonce", "deadline_ns"}
+        not isinstance(obj, dict)
+        or set(obj) != {"pid", "tid", "nonce", "deadline_ns"}
         or type(obj["pid"]) is not int
         or type(obj["tid"]) is not int
         or type(obj["deadline_ns"]) is not int

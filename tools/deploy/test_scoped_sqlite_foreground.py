@@ -125,7 +125,7 @@ class ForegroundHookTest(unittest.TestCase):
                 expected = "exited before trace readiness" if exited else "trace cancelled"
                 with self.assertRaisesRegex(ScopeRefused, expected):
                     trace_owned_foreground(
-                        7, 9, work, time.monotonic() + 5, lambda: ready_attempted,
+                        7, 9, work, time.monotonic() + 5, lambda: not exited and ready_attempted,
                         root=root, lease=lease, runner=runner, kind="wal",
                         before_arm=lambda: self.fail("cancelled observer armed"),
                     )
