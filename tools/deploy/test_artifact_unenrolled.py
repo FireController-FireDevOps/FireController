@@ -14,6 +14,15 @@ import artifact_operation as operation
 from artifact_retention import Refuse, lease_environment, open_lease
 
 
+def process_start(pid):
+    """Return the kernel start time of pid, or None once it has gone."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat:
+            return int(stat.read().rpartition(b")")[2].split()[19])
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
 def start_tracked_fixture(spawn, marker, terminate_group, *args, **kwargs):
     if kwargs.get("start_new_session") is not True:
         raise ValueError("tracked fixture requires its own session")
@@ -22,7 +31,9 @@ def start_tracked_fixture(spawn, marker, terminate_group, *args, **kwargs):
     process = spawn(*args, **kwargs)
     try:
         pending = marker.with_suffix(".tmp")
-        pending.write_text(str(process.pid))
+        # The unreaped child's PID and start time name it uniquely, so teardown
+        # can tell whether this group leader still exists.
+        pending.write_text(f"{process.pid} {process_start(process.pid)}")
         pending.replace(marker)
     except OSError as publication:
         # This is the fresh session leader returned by spawn. Nothing has
@@ -76,10 +87,11 @@ class FixtureMarkerPublicationTests(unittest.TestCase):
     def test_success_returns_child_without_termination_or_wait(self):
         process = Mock(pid=7)
         spawn, marker, terminate = Mock(return_value=process), Mock(), Mock()
-        self.assertIs(start_tracked_fixture(
-            spawn, marker, terminate, ["inert"], start_new_session=True), process)
+        with patch(__name__ + ".process_start", return_value=1234):
+            self.assertIs(start_tracked_fixture(
+                spawn, marker, terminate, ["inert"], start_new_session=True), process)
         pending = marker.with_suffix.return_value
-        pending.write_text.assert_called_once_with("7")
+        pending.write_text.assert_called_once_with("7 1234")
         pending.replace.assert_called_once_with(marker)
         terminate.assert_not_called()
         process.wait.assert_not_called()
@@ -315,10 +327,14 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
                 wrapper.kill()
                 wrapper.wait(timeout=3)
             if leader.exists() and not worker_finished.exists():
-                try:
-                    os.killpg(int(leader.read_text()), signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                # The leader is not this test's child, so signal its group only
+                # while that same process still exists and holds the group ID.
+                pid, started = map(int, leader.read_text().split())
+                if process_start(pid) == started:
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
             # Wait for the inherited lease to close, including after forced teardown.
             deadline = time.monotonic() + 3
             while True:
