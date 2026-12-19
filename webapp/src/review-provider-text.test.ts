@@ -845,3 +845,11 @@ it('pairs ordinary decoration independently across adjacent and nested container
   expect(value.rationale).toContain('Explain the change.');
   expect(value.rationale).toContain('Public rationale.');
 });
+
+it('preserves technical-looking literal headings while removing plain provider sections', () => {
+  const literal = '## `Tools`\n\nThis explains the symbol.';
+  const provider = '## Tools\n\nHide provider output.';
+  const impact = '## Impact\n\nKeep this.';
+  expect(reviewProviderText([literal, provider, impact].join('\n\n'), 'Unrelated title').rationale)
+    .toBe([literal, impact].join('\n\n'));
+});

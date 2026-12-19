@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
@@ -334,6 +334,15 @@ function RoutedFindingRow({
 function RoutedFindingsList({ number }: { number?: number }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging();
+  const [hasNavigated, setHasNavigated] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const movePage = (move: () => void) => {
+    // The pager can disappear on an uncached read. Focus the persistent
+    // section heading before changing the cursor, not after the async read.
+    heading.current?.focus();
+    setHasNavigated(true);
+    move();
+  };
   const queryClient = useQueryClient();
   const viewKey = [...key, 'reviews', 'current', 'routed-findings', number ?? 'attention'];
   const query = useQuery({
@@ -353,6 +362,11 @@ function RoutedFindingsList({ number }: { number?: number }) {
   useEffect(() => {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
+  const pagerPaging = {
+    ...paging,
+    previous: () => movePage(paging.previous),
+    next: (cursor: string) => movePage(() => paging.next(cursor)),
+  };
   const page = query.data;
   // Refresh drops every other cached page of this view, so Previous loads a
   // fresh page instead of showing the old snapshot; the current cursor
@@ -364,7 +378,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
     });
     void query.refetch();
   };
-  if (number === undefined && !query.error) {
+  if (number === undefined && !query.error && !hasNavigated) {
     if (!page) return null;
     if (
       paging.number === 1 &&
@@ -387,7 +401,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
       aria-label={number === undefined ? 'Routed findings requiring attention' : `PR #${number} routed findings`}
     >
       <div className="review-routed-heading">
-        <h3>Routed Findings</h3>
+        <h3 ref={heading} tabIndex={-1}>Routed Findings</h3>
         {!query.error && page && (
           <div className="review-routed-counts" aria-label="All matching routed finding counts">
             <span className="review-routed-count review-routed-count-open">
@@ -425,7 +439,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
             busy={query.isFetching}
           />
           {paging.number > 1 && !isTerminalReadFailure(query.error) && (
-            <Pager paging={paging} label="routed findings" busy={query.isFetching} />
+            <Pager paging={pagerPaging} label="routed findings" busy={query.isFetching} />
           )}
         </>
       ) : !page ? (
@@ -450,7 +464,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
             </p>
           )}
           {(paging.number > 1 || page.has_more) && (
-            <Pager paging={paging} page={page} label="routed findings" busy={query.isFetching} />
+            <Pager paging={pagerPaging} page={page} label="routed findings" busy={query.isFetching} />
           )}
         </>
       )}

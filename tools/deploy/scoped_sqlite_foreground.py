@@ -18,10 +18,11 @@ def _safe_observer_refusal(failure):
     return f"{failure}{inner}{counters}{cleanup}"
 
 
-def _retain_observer_diagnostic(failure: BaseException) -> None:
+def _retain_observer_diagnostic(failure: BaseException, *, attach_to: BaseException | None = None) -> None:
     # The owner has already been called; exception notes need no pipe I/O.
     try:
-        failure.add_note("Disposable foreground observer refused: " + _safe_observer_refusal(failure))
+        target = failure if attach_to is None else attach_to
+        target.add_note("Disposable foreground observer refused: " + _safe_observer_refusal(failure))
     except Exception:
         pass
 
@@ -70,11 +71,14 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
                 lambda: cancelled() or failure is not None,
             )
         except Exception as reap_failure:
-            if failure is not None:
-                _retain_observer_diagnostic(failure)
             if failure is not None and not isinstance(failure, Exception):
+                _retain_observer_diagnostic(failure)
                 raise failure from reap_failure
             if failure is not None:
+                if reap_failure.__cause__ is not None or reap_failure.__suppress_context__:
+                    _retain_observer_diagnostic(failure, attach_to=reap_failure)
+                    raise
+                _retain_observer_diagnostic(failure)
                 raise reap_failure from failure
             raise
         if failure is not None:
