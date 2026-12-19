@@ -197,13 +197,20 @@ func (s *Store) EnrollNamedCIWatch(ctx context.Context, scope Scope, key string,
 			return nil, Fail("conflict", "Fresh exact running CI proof is required.", 409)
 		}
 		now := time.Now()
-		var existing, owner string
-		err = tx.QueryRowContext(ctx, `SELECT id,credential_id FROM named_ci_watches
+		deadline := now.Add(intent.TTL)
+		stamp := ReceiptTimestamp(now)
+		var existing, owner, expires string
+		err = tx.QueryRowContext(ctx, `SELECT id,credential_id,expires_at FROM named_ci_watches
    WHERE instance_id=? AND project_id=? AND worker_id=? AND expires_at>? AND identity_json=? ORDER BY id LIMIT 1`,
-			s.instanceID, scope.ProjectID, scope.WorkerID, ReceiptTimestamp(now), string(data)).Scan(&existing, &owner)
+			s.instanceID, scope.ProjectID, scope.WorkerID, stamp, string(data)).Scan(&existing, &owner, &expires)
 		if err == nil {
 			if owner != credential {
 				return nil, Fail("conflict", "An equivalent named CI watch is already enrolled.", 409)
+			}
+			// A new key may reuse an equivalent watch only if it lasts as long as asked.
+			expiry, parseErr := time.Parse(time.RFC3339Nano, expires)
+			if parseErr != nil || ReceiptTimestamp(expiry) != expires || expiry.Before(deadline) {
+				return nil, Fail("conflict", "The equivalent named CI watch does not cover the requested lifetime.", 409)
 			}
 			return existing, nil
 		}
@@ -212,16 +219,26 @@ func (s *Store) EnrollNamedCIWatch(ctx context.Context, scope Scope, key string,
 		}
 		var total, own int
 		err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN project_id=? AND worker_id=? THEN 1 END)
-   FROM named_ci_watches WHERE instance_id=? AND expires_at>? AND settled_at IS NULL`, scope.ProjectID, scope.WorkerID, s.instanceID, ReceiptTimestamp(now)).Scan(&total, &own)
+   FROM named_ci_watches WHERE instance_id=? AND expires_at>? AND settled_at IS NULL`, scope.ProjectID, scope.WorkerID, s.instanceID, stamp).Scan(&total, &own)
 		if err != nil {
 			return nil, err
 		}
-		if total >= 64 || own >= 4 {
+		if total >= 64 {
+			return nil, Fail("overloaded", "The durable named CI watch limit is reached.", 429)
+		}
+		if own >= 4 && expected.pauseRevision > 0 {
+			stale, err := s.countPastPauseNamedCIWatches(ctx, tx, scope, expected.pauseRevision, stamp)
+			if err != nil {
+				return nil, err
+			}
+			own -= stale
+		}
+		if own >= 4 {
 			return nil, Fail("overloaded", "The durable named CI watch limit is reached.", 429)
 		}
 		id := NewID("ci_watch")
 		_, err = tx.ExecContext(ctx, `INSERT INTO named_ci_watches(id,instance_id,project_id,worker_id,credential_id,identity_json,expires_at) VALUES(?,?,?,?,?,?,?)`,
-			id, s.instanceID, scope.ProjectID, scope.WorkerID, credential, string(data), ReceiptTimestamp(now.Add(intent.TTL)))
+			id, s.instanceID, scope.ProjectID, scope.WorkerID, credential, string(data), ReceiptTimestamp(deadline))
 		return id, err
 	})
 	if err != nil {
@@ -253,4 +270,39 @@ func (s *Store) SettleNamedCIWatchCandidate(ctx context.Context, c NamedCIWatchC
 		return NamedCIWatch{}, namedCIWatchNotFound()
 	}
 	return s.settleSealedStaticNamedCIWatch(ctx, c.retained, proof)
+}
+
+// Only a positively identified earlier pause epoch frees one of the current
+// owner's slots, never the instance limit. Old rows and receipts are kept.
+func (s *Store) countPastPauseNamedCIWatches(ctx context.Context, tx *sql.Tx, scope Scope, revision int64, stamp string) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT identity_json FROM named_ci_watches
+ WHERE instance_id=? AND project_id=? AND worker_id=? AND settled_at IS NULL AND expires_at>?`, s.instanceID, scope.ProjectID, scope.WorkerID, stamp)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return 0, err
+		}
+		if namedCIWatchPastPauseEpoch(raw, revision) {
+			count++
+		}
+	}
+	return count, rows.Err()
+}
+
+func namedCIWatchPastPauseEpoch(raw string, revision int64) bool {
+	var stored registeredNamedCIWatchIdentity
+	if len(raw) > 4096 || json.Unmarshal([]byte(raw), &stored) != nil ||
+		!stored.NamedCIWatchIdentity.Valid() || stored.ReaderPin == nil || !stored.ReaderPin.valid() ||
+		stored.AccountID != stored.ReaderPin.Account || stored.EnrollmentPauseRevision == nil ||
+		*stored.EnrollmentPauseRevision < 0 || *stored.EnrollmentPauseRevision >= revision {
+		return false
+	}
+	// Noncanonical, malformed or ambiguous retained rows keep their slot.
+	canonical, err := json.Marshal(stored)
+	return err == nil && string(canonical) == raw
 }

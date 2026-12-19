@@ -54,15 +54,20 @@ func TestNamedRuntimeEnrollmentSettlementEndToEnd(t *testing.T) {
 	engine.SetNamedCIWatchReader(capability.ID, 112, reader)
 	mux := http.NewServeMux()
 	engine.Register(mux)
-	query := func(key string) core.NamedCIWatch {
+	enroll := func(key, ttl string) *httptest.ResponseRecorder {
 		t.Helper()
-		body := `{"notify_on_success":true,"ttl_seconds":900,"pull_number":7,"workflow_id":30,"job_name":"test [linux]","head_sha":"` + strings.Repeat("a", 40) + `","base_sha":"` + strings.Repeat("b", 40) + `"}`
+		body := `{"notify_on_success":true,"ttl_seconds":` + ttl + `,"pull_number":7,"workflow_id":30,"job_name":"test [linux]","head_sha":"` + strings.Repeat("a", 40) + `","base_sha":"` + strings.Repeat("b", 40) + `"}`
 		req := httptest.NewRequest("POST", "/api/v1/projects/fixture/reviews/ci/named-watch", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("X-FC-Worker", worker)
 		req.Header.Set("Idempotency-Key", key)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
+		return w
+	}
+	queryTTL := func(key, ttl string) core.NamedCIWatch {
+		t.Helper()
+		w := enroll(key, ttl)
 		var watch core.NamedCIWatch
 		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &watch) != nil || watch.ID == "" || watch.ExpiresAt == "" {
 			t.Fatalf("enroll returned %d: %s", w.Code, w.Body.String())
@@ -72,9 +77,14 @@ func TestNamedRuntimeEnrollmentSettlementEndToEnd(t *testing.T) {
 		}
 		return watch
 	}
+	query := func(key string) core.NamedCIWatch { t.Helper(); return queryTTL(key, "900") }
 	watch := query("fixture-key")
-	if again := query("different-key"); again.ID != watch.ID || again.ExpiresAt != watch.ExpiresAt {
+	// A new key reuses an equivalent watch only when it covers the requested lifetime.
+	if again := queryTTL("different-key", "600"); again.ID != watch.ID || again.ExpiresAt != watch.ExpiresAt {
 		t.Fatal("duplicate enrollment created a second watch")
+	}
+	if w := enroll("longer-key", "1800"); w.Code != 409 || !strings.Contains(w.Body.String(), "requested lifetime") {
+		t.Fatalf("an equivalent watch expiring too soon was reused: %d %s", w.Code, w.Body.String())
 	}
 	candidate, err := store.ReadNamedCIWatchCandidate(ctx, watch.ID)
 	if err != nil {
