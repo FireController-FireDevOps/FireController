@@ -927,3 +927,51 @@ it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
   expect(full.match(/fenced \d+/gu)).toHaveLength(100);
   expect(full).toContain('\x60inline code\x60');
 });
+
+describe('inherited container depth', () => {
+  const note = '<!-- provider note -->';
+  const structured = (detail: string) => expect(reviewProviderText(detail, 'Title').full).not.toContain(note);
+  const raw = (detail: string) =>
+    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
+  const ladder = (depth: number, marker: string, width: number, prefix = '') =>
+    Array.from({ length: depth }, (_, level) => prefix + ' '.repeat(level * width) + marker + 'Item.').join('\n') +
+    '\n\n' +
+    note;
+
+  it('counts list items inherited by indentation', () => {
+    structured(ladder(32, '- ', 2));
+    raw(ladder(33, '- ', 2));
+  });
+
+  it('counts ordered items at their content columns', () => {
+    // Two columns count a level, so deep ordered nesting falls back early (from
+    // about 22 levels): the bound may be high, never low.
+    structured(ladder(4, '1. ', 3));
+    raw(ladder(33, '1. ', 3));
+    structured('1.  Item.\n    1. Nested.\n\n' + note);
+  });
+
+  it('counts tab indentation by tab stops', () => {
+    structured('-\tItem.\n\t- Nested.\n\n' + note);
+    const tabs = Array.from({ length: 33 }, (_, level) => '\t'.repeat(level >> 1) + '  '.repeat(level & 1) + '- Item.');
+    raw(tabs.join('\n') + '\n\n' + note);
+  });
+
+  it('counts lists inherited inside quotes', () => {
+    structured('> - Item.\n>   - Nested.\n\n' + note);
+    structured(ladder(31, '- ', 2, '> '));
+    raw(ladder(32, '- ', 2, '> '));
+  });
+
+  it('keeps lazy continuation and indented code from adding depth', () => {
+    structured('> - Item.\nlazy text\n>   - Nested.\n\n' + note);
+    structured('- Item.\n\n          - literal code\n\n' + note);
+  });
+
+  it('bounds text the cleanup produces, not only the original', () => {
+    // Each line is shallow until the comments between its markers are removed.
+    const split = Array.from({ length: 33 }, () => '- <!-- c -->').join('') + 'Item.';
+    expect(split.split('\n').length).toBe(1);
+    raw(split + '\n\n' + note);
+  });
+});
