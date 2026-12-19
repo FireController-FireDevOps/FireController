@@ -1120,7 +1120,7 @@ var baselineSchema = []string{
 	`CREATE UNIQUE INDEX review_selections_pending_channel ON review_selections(project_id,channel) WHERE state IN ('queued','selecting')`,
 	`CREATE INDEX review_selections_pending ON review_selections(state,created_at,id)`,
 	`CREATE INDEX review_source_retries_group ON review_source_retries(source_group,substr(retry_not_before,1,19) DESC,CASE WHEN substr(retry_not_before,20,1)='.' THEN substr(substr(retry_not_before,21,length(retry_not_before)-21)||'000000000',1,9) ELSE '000000000' END DESC)`,
-	`CREATE INDEX review_source_retries_due ON review_source_retries(julianday(retry_not_before))`,
+	reviewSourceRetriesDueIndexSQL,
 	`CREATE INDEX review_hosted_reply_waits_pull ON review_hosted_reply_waits(project_id,pull_number,state)`,
 	`CREATE INDEX review_hosted_reply_waits_replacement ON review_hosted_reply_waits(replacement_operation_id)`,
 	`CREATE INDEX review_automatic_selections_settled ON review_automatic_selections(project_id,settled_basis_sha256)`,
@@ -1315,7 +1315,7 @@ var baselineDomainVersions = map[string]int{
 	"review_comparison":                 2,
 	"review_evidence":                   6,
 	"review_execution":                  13,
-	"review_execution_indexes":          5,
+	"review_execution_indexes":          6,
 	"review_fronts":                     1,
 	"review_hosted_capture_releases":    1,
 	"review_hosted_continuations":       1,
@@ -1351,6 +1351,13 @@ const (
 	routeEntriesPendingIndexSQL = `CREATE INDEX review_route_entries_target ON review_route_entries(project_id,target_pull_number,pending,created_at,id)`
 )
 
+// Indexed times are parsed by SQLite, so an index stays valid only while every
+// engine that reads the database computes the same value. SQLite 3.45 and 3.54
+// round nanosecond fractions differently (2026-12-08T14:39:05.999825183Z), which
+// a host integrity_check reported as a missing index row (restore proof, 19 Dec
+// 2026). Indexed times are therefore truncated to whole milliseconds first, which
+// every version parses exactly.
+
 // reviewCLIPreflightObservedIndexSQL orders CLI quota observations by time so
 // the capacity forecast reads only the newest few, not every retained record
 // (it held the reader pool on each supervisor pass, 19 Dec 2026). Damaged or
@@ -1359,7 +1366,13 @@ const reviewCLIPreflightObservedIndexSQL = `CREATE INDEX review_cli_preflight_ob
 
 // ReviewCLIPreflightObservedSQL is the indexed observation time of a CLI quota
 // record, in the column form queries must repeat to use the index.
-const ReviewCLIPreflightObservedSQL = `CASE WHEN json_valid(body_json) AND length(CAST(body_json AS BLOB))<=8192 AND json_type(body_json,'$.observation.observed_at')='text' THEN julianday(json_extract(body_json,'$.observation.observed_at')) END`
+const ReviewCLIPreflightObservedSQL = `CASE WHEN json_valid(body_json) AND length(CAST(body_json AS BLOB))<=8192 AND json_type(body_json,'$.observation.observed_at')='text' THEN julianday(substr(json_extract(body_json,'$.observation.observed_at'),1,23)) END`
+
+const reviewSourceRetriesDueIndexSQL = `CREATE INDEX review_source_retries_due ON review_source_retries(` + ReviewSourceRetryDueSQL + `)`
+
+// ReviewSourceRetryDueSQL is the indexed retry time, in the column form
+// queries must repeat to use the index.
+const ReviewSourceRetryDueSQL = `julianday(substr(retry_not_before,1,23))`
 
 // reviewFindingDeferredIndexSQL keeps the deferred-findings list on deferred
 // and routed rows instead of every finding version in the project (127 ms per
@@ -1371,9 +1384,15 @@ const reviewFindingDeferredIndexSQL = `CREATE INDEX review_finding_versions_defe
 // that index. Remove it after it is live.
 var FindingDeferredStep = []string{reviewFindingDeferredIndexSQL}
 
-// CLIPreflightObservedStep upgrades review_execution_indexes v3 to v4 by adding
-// that index. Remove it after it is live.
-var CLIPreflightObservedStep = []string{reviewCLIPreflightObservedIndexSQL}
+// VersionStableTimeIndexesStep upgrades review_execution_indexes v5 to v6 by
+// rebuilding both time indexes on millisecond-truncated times. Remove it after
+// it is live.
+var VersionStableTimeIndexesStep = []string{
+	`DROP INDEX review_cli_preflight_observed`,
+	reviewCLIPreflightObservedIndexSQL,
+	`DROP INDEX review_source_retries_due`,
+	reviewSourceRetriesDueIndexSQL,
+}
 
 // RouteEntriesStep upgrades review_route_policy v2 to v3 by adding route
 // entries. Remove it after it is live.

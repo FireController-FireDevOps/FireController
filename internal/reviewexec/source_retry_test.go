@@ -484,7 +484,7 @@ func TestSourceRetryFiltersThrottledPrefixBeforeCandidateLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := f.store.DB().QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT DISTINCT source_group FROM review_source_retries INDEXED BY review_source_retries_due WHERE julianday(retry_not_before)>julianday(?)`, now.Format(time.RFC3339Nano))
+	rows, err := f.store.DB().QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT DISTINCT source_group FROM review_source_retries INDEXED BY review_source_retries_due WHERE `+core.ReviewSourceRetryDueSQL+`>julianday(?)`, now.Format(time.RFC3339Nano))
 	if err != nil {
 		t.Fatal(err)
 	}

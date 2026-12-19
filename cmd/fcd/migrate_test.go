@@ -62,8 +62,11 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 	if _, err := db.Exec(`ALTER TABLE connector_event_subscriptions DROP COLUMN last_reminder_at;
 		UPDATE metadata SET value='1' WHERE key='schema:connector_events';
 		DROP INDEX review_cli_preflight_observed;
+		CREATE INDEX review_cli_preflight_observed ON review_cli_preflight(julianday(json_extract(body_json,'$.observation.observed_at')));
+		DROP INDEX review_source_retries_due;
+		CREATE INDEX review_source_retries_due ON review_source_retries(julianday(retry_not_before));
 		DROP INDEX review_finding_versions_deferred;
-		UPDATE metadata SET value='3' WHERE key='schema:review_execution_indexes';
+		UPDATE metadata SET value='4' WHERE key='schema:review_execution_indexes';
 		DROP INDEX inbox_sender_unacknowledged_page;
 		ALTER TABLE inbox_messages DROP COLUMN close_reason;
 		ALTER TABLE inbox_messages DROP COLUMN question_state;
@@ -89,7 +92,7 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 	migrate()
 	var indexes string
 	if err := db.QueryRow(`SELECT (SELECT value FROM metadata WHERE key='schema:review_execution_indexes') ||
-		(SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('review_cli_preflight_observed','review_finding_versions_deferred'))`).Scan(&indexes); err != nil || indexes != "52" {
+		(SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('review_cli_preflight_observed','review_finding_versions_deferred','review_source_retries_due') AND sql LIKE '%substr(%' OR name='review_finding_versions_deferred')`).Scan(&indexes); err != nil || indexes != "63" {
 		t.Fatalf("review_execution_indexes upgrade left %q: %v", indexes, err)
 	}
 	var version string

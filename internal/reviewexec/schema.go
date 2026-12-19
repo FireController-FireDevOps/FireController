@@ -29,7 +29,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		case "review_route_policy":
 			steps = [][]string{core.RouteEntriesStep}
 		case "review_execution_indexes":
-			steps = [][]string{core.CLIPreflightObservedStep, core.FindingDeferredStep}
+			steps = [][]string{core.FindingDeferredStep, core.VersionStableTimeIndexesStep}
 		}
 		if err := store.EnsureSchema(ctx, domain, steps...); err != nil {
 			return err

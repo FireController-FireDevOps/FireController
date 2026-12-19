@@ -281,7 +281,7 @@ func (e *Engine) pendingSchedulingCandidatesWithQuotaBudget(ctx context.Context,
 	// Every CLI request of a login-list capability uses its pool row,
 	// whatever list was configured when it was queued.
 	query := `WITH installed(id,provider,account,fingerprint,source_group,cli_quota_held,cli_pool,pooled) AS (VALUES (NULL,NULL,NULL,NULL,NULL,0,0,0)` + strings.Repeat(`,(?,?,?,?,?,?,?,?)`, bindings) + `),
- source_limited AS MATERIALIZED (SELECT DISTINCT source_group FROM review_source_retries INDEXED BY review_source_retries_due WHERE julianday(retry_not_before)>julianday(?))
+ source_limited AS MATERIALIZED (SELECT DISTINCT source_group FROM review_source_retries INDEXED BY review_source_retries_due WHERE ` + core.ReviewSourceRetryDueSQL + `>julianday(?))
 	SELECT o.project_id,o.id,o.channel,o.reason FROM review_operations o
 	JOIN review_execution_config c ON c.project_id=o.project_id AND c.revision=o.configuration_revision
 	JOIN projects p ON p.id=o.project_id
