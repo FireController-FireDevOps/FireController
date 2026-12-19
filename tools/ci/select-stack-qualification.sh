@@ -3,23 +3,19 @@ set -euo pipefail
 
 case "${1:-}" in
     topology)
+        # Front-full, middle-light: a same-repository PR whose base is another
+        # PR branch runs no race. It reports stack-validate, which can never
+        # satisfy main's required validate; the PR gets full CI on the next
+        # event after it is retargeted to main or develop.
         policy=full
         if [[ "$GITHUB_EVENT_NAME" == pull_request && "$SAME_REPOSITORY" == true &&
               -n "$BASE_REF" && "$BASE_REF" != main && "$BASE_REF" != develop ]]; then
-            snapshot="$RUNNER_TEMP/firecontroller-open-pulls.json"
-            # A failed or incomplete provider read must never turn off full CI.
-            if timeout 20s gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" |
-                jq -e 'if length > 0 and all(.[]; type == "array") then add else error("invalid pull list") end' > "$snapshot" &&
-                selected="$(timeout 75s python3 tools/ci/stack-race-policy.py --event "$GITHUB_EVENT_PATH" --pulls "$snapshot" --repository "$GITHUB_REPOSITORY")" &&
-                [[ "$selected" == scoped ]]; then
-                policy=scoped
-            fi
+            policy=scoped
         fi
         printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
         ;;
     race)
-        # A stack comparison that a ready descendant fully qualifies runs no race:
-        # the descendant's full run covers its code. See tools/ci/scheduling.md.
+        # See tools/ci/scheduling.md.
         mode=full
         if [[ "$STACK_POLICY" == scoped ]]; then
             mode=light
