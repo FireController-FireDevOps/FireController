@@ -89,3 +89,71 @@ func TestJobHistoryStoredStateRefusalAndLegacyShape(t *testing.T) {
 		})
 	}
 }
+
+func TestJobHistoryNativeEmptyBlockerWireShape(t *testing.T) {
+	a, project, token, _, base := progressFixture(t)
+	jobID := strings.TrimPrefix(base, "/api/v1/projects/"+project+"/jobs/")
+	progressOK(t, a.call("PATCH", base, token, "archive-with-no-blocker", map[string]any{
+		"expected_revision": 1,
+		"progress":          map[string]any{"summary": "Ordinary update"},
+	}), 200)
+
+	progressFrom := func(raw json.RawMessage) map[string]json.RawMessage {
+		t.Helper()
+		var state map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &state); err != nil {
+			t.Fatal(err)
+		}
+		var progress map[string]json.RawMessage
+		if err := json.Unmarshal(state["progress"], &progress); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"summary", "next", "evidence"} {
+			if _, ok := progress[field]; !ok {
+				t.Fatalf("native progress lacks %s", field)
+			}
+		}
+		if _, ok := progress["blocker"]; ok {
+			t.Fatal("native empty blocker did not use omitted wire shape")
+		}
+		return progress
+	}
+
+	want := make(map[int64]map[string]json.RawMessage, 2)
+	for _, revision := range []int64{1, 2} {
+		var raw string
+		if err := a.store.DB().QueryRow(
+			"SELECT state_json FROM job_history WHERE project_id=? AND job_id=? AND revision=?",
+			project, jobID, revision,
+		).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		want[revision] = progressFrom(json.RawMessage(raw))
+	}
+	var summary string
+	if err := json.Unmarshal(want[2]["summary"], &summary); err != nil || summary != "Ordinary update" {
+		t.Fatalf("wrong native update snapshot summary: %q (%v)", summary, err)
+	}
+
+	response := a.call(http.MethodGet, base+"/history", token, "", nil)
+	progressOK(t, response, 200)
+	var page struct {
+		Items []struct {
+			Revision int64           `json:"revision"`
+			State    json.RawMessage `json:"state"`
+		} `json:"items"`
+	}
+	decodeResponse(t, response, &page)
+	if len(page.Items) != len(want) {
+		t.Fatalf("history returned %d revisions, want %d", len(page.Items), len(want))
+	}
+	for _, item := range page.Items {
+		if !reflect.DeepEqual(progressFrom(item.State), want[item.Revision]) {
+			t.Fatalf("history changed native progress for revision %d", item.Revision)
+		}
+		delete(want, item.Revision)
+	}
+	if len(want) != 0 {
+		t.Fatal("history omitted a native revision")
+	}
+}
