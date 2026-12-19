@@ -10,6 +10,7 @@ A role is a named responsibility in one project that points at one worker. Messa
 
 - `contact` receives messages sent to `project` and review notices for a PR nobody owns. It is normally the project's coordinator.
 - `review-queue-owner` receives every review notice in the project (see [PR inbox notifications](review-notifications.md#one-owner-per-notice)).
+- `integrator`, when held, receives [integration branch](review-source.md#integration-branch) conflicts and repeated failures in place of the PR's review owner, so one worker can merge stack heads into that branch for everyone.
 
 Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63) works as an address. A project has at most 64 roles.
 
