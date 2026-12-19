@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"slices"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 // BlockedPull is one open PR that an automatic review lane tried to review
@@ -77,9 +79,17 @@ func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPu
  WHERE c.project_id=? AND c.number=? AND v.state='open' AND v.head_sha=?)`, p.ProjectID, p.PullNumber, p.Head).Scan(&current); err != nil {
 			return nil, err
 		}
-		if current {
-			out = append(out, p)
+		if !current {
+			continue
 		}
+		// The integrator role, when held, resolves these instead of the
+		// PR's review owner.
+		holder, err := inbox.RoleHolder(ctx, tx, p.ProjectID, inbox.RoleIntegrator)
+		if err != nil {
+			return nil, err
+		}
+		p.Recipient = holder
+		out = append(out, p)
 	}
 	return out, nil
 }

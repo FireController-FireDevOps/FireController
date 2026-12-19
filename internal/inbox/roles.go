@@ -26,6 +26,9 @@ const (
 	RoleContact = "contact"
 	// RoleReviewQueueOwner receives every review notice of its project.
 	RoleReviewQueueOwner = "review-queue-owner"
+	// RoleIntegrator receives integration-branch conflicts in place of the
+	// PR's review owner.
+	RoleIntegrator = "integrator"
 	// ContactRecipient is the short address for the contact role.
 	ContactRecipient = "project"
 	maxRoles         = 64
