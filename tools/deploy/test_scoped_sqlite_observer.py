@@ -4,11 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 import errno
 import json
-import tempfile
 import time
 from unittest.mock import patch
 import unittest
 
+from artifact_test_fixtures import temporary_directory
 from scoped_sqlite_observer import observe_disposable_fixture
 from scoped_sqlite_trace import ScopedTracePin, ScopedTraceReceipt, WriteObservation
 
@@ -23,7 +23,7 @@ class ObserverTest(unittest.TestCase):
             (None, False, True),
             (expected, False, False),
         ]:
-            with self.subTest(event=event, arm=arm), tempfile.TemporaryDirectory() as temp:
+            with self.subTest(event=event, arm=arm), temporary_directory() as temp:
                 output = Path(temp)
                 (output / "trace-ready").write_text(json.dumps(dict(pid=41, tid=42, nonce="a" * 32, deadline_ns=time.monotonic_ns() + 5*10**9)))
                 (output / "trace-ready").chmod(0o600)
@@ -61,7 +61,7 @@ class ObserverTest(unittest.TestCase):
             ("scope", "identity changed"),
             ("deadline", "readiness deadline"),
         ]:
-            with self.subTest(drift=drift), tempfile.TemporaryDirectory() as temp:
+            with self.subTest(drift=drift), temporary_directory() as temp:
                 output = Path(temp)
                 ready = output / "trace-ready"
                 ready.write_text(json.dumps(dict(pid=41, tid=42, nonce="a" * 32, deadline_ns=20)))

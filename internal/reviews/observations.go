@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/benhook1013/FireController/internal/apicontract"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/publicsite"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -47,7 +48,7 @@ func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMe
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
-	observed, err := parseTimestamp(req.ObservedAt, true)
+	observed, err := parseCanonicalObservationTime(req.ObservedAt, true)
 	if err != nil || !retainedTime && observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
@@ -189,10 +190,10 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 				if ((finding.FixSHA != "" || finding.ProofNote != "") && finding.Disposition != "accepted") || (finding.ResolvedAt != "" && finding.FixSHA == "") {
 					return validationError("Fix evidence must belong to an accepted finding and include its fix SHA.")
 				}
-				if _, err := parseTimestamp(finding.DecidedAt, false); err != nil {
+				if _, err := parseCanonicalObservationTime(finding.DecidedAt, false); err != nil {
 					return validationError("Finding decision timestamps must be empty or RFC3339Nano.")
 				}
-				if _, err := parseTimestamp(finding.ResolvedAt, false); err != nil {
+				if _, err := parseCanonicalObservationTime(finding.ResolvedAt, false); err != nil {
 					return validationError("Finding resolution timestamps must be empty or RFC3339Nano.")
 				}
 			}
@@ -235,8 +236,8 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 }
 
 func validateRunTimes(run RunInput) error {
-	start, startErr := parseTimestamp(run.StartedAt, false)
-	finish, finishErr := parseTimestamp(run.FinishedAt, false)
+	start, startErr := parseCanonicalObservationTime(run.StartedAt, false)
+	finish, finishErr := parseCanonicalObservationTime(run.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (run.StartedAt != "" && run.FinishedAt != "" && finish.Before(start)) {
 		return validationError("Review run timestamps must be empty or valid, ordered RFC3339Nano values.")
 	}
@@ -251,8 +252,8 @@ func validateRunTimes(run RunInput) error {
 }
 
 func validateAttemptTimes(attempt Attempt) error {
-	start, startErr := parseTimestamp(attempt.StartedAt, false)
-	finish, finishErr := parseTimestamp(attempt.FinishedAt, false)
+	start, startErr := parseCanonicalObservationTime(attempt.StartedAt, false)
+	finish, finishErr := parseCanonicalObservationTime(attempt.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (attempt.FinishedAt != "" && attempt.StartedAt != "" && finish.Before(start)) {
 		return validationError("Review attempt timestamps must be valid and ordered.")
 	}
@@ -292,6 +293,13 @@ func oneOf(value string, options ...string) bool {
 		}
 	}
 	return false
+}
+
+func parseCanonicalObservationTime(value string, required bool) (time.Time, error) {
+	if value != "" && !apicontract.Timestamp(value) {
+		return time.Time{}, errors.New("invalid timestamp")
+	}
+	return parseTimestamp(value, required)
 }
 
 func parseTimestamp(value string, required bool) (time.Time, error) {

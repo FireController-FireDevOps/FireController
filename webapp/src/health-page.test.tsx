@@ -142,6 +142,21 @@ describe('confirmed Health resolution cache', () => {
 });
 
 describe('Health page', () => {
+  it('keeps a history-only open review visible without duplicating a displayed review', () => {
+    const displayed: HealthIssue = { ...open, kind: 'stuck_review_operation', detail: 'Already displayed in Stuck Work' };
+    const omitted: HealthIssue = {
+      ...displayed, id: 'health_issue_' + 'e'.repeat(32), detail: 'Outside the banner snapshot',
+    };
+    const projected: HealthIssue = {
+      ...displayed, id: 'health_issue_' + 'f'.repeat(32), detail: 'Represented by the banner projection only',
+    };
+    const html = render('?status=all', false, [displayed], 'project_home', { issues: [omitted, projected] },
+      displayed, undefined, exactReviewProjection(projected.id));
+    expect(html).toContain(omitted.detail);
+    expect(html).not.toContain(displayed.detail);
+    expect(html).not.toContain(projected.detail);
+  });
+
   it('shows independent reports and resolved history, without duplicating the exact active report', () => {
     const related: HealthIssue = { ...open, kind: 'controller_fault', detail: 'Exact linked report' };
     const unrelated: HealthIssue = { ...related, id: 'health_issue_' + 'd'.repeat(32), detail: 'Independent report' };

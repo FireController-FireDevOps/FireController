@@ -32,10 +32,10 @@ class SQLiteFixtureAdmissionTests(unittest.TestCase):
         data = Path("/fixture/operation/data")
         fake = SimpleNamespace(st_dev=22, st_ino=99)
         replacement = SimpleNamespace(st_dev=22, st_ino=100)
-        for mounts, access, current in (
-            ((5, 5, 6), (True, True), (fake, fake)),
-            ((5, 5, 5), (True, False), (fake, fake)),
-            ((5, 5, 5), (True, True), (fake, replacement)),
+        for mounts, access, current, reason in (
+            ((5, 5, 6), (True, True), (fake, fake), "fixture data and temp must be on the inspected mount"),
+            ((5, 5, 5), (True, False), (fake, fake), "fixture data and temp directories must be writable"),
+            ((5, 5, 5), (True, True), (fake, replacement), "fixture directory changed during admission"),
         ):
             with (self.subTest(mounts=mounts, access=access, current=current),
                   patch.object(fixture.os, "open", side_effect=(11, 12)),
@@ -44,7 +44,7 @@ class SQLiteFixtureAdmissionTests(unittest.TestCase):
                   patch.object(Path, "lstat", side_effect=current),
                   patch.object(fixture.os, "access", side_effect=access),
                   patch.object(fixture, "opened_mount_id", side_effect=mounts)):
-                with self.assertRaises(storage.StorageRefusal):
+                with self.assertRaisesRegex(storage.StorageRefusal, reason):
                     with fixture.fixture_temp_directory(data, 21):
                         self.fail("unexpected admission")
                 self.assertEqual([call.args[0] for call in close.call_args_list], [12, 11])

@@ -173,9 +173,15 @@ function id(value: unknown): value is string { return typeof value === 'string' 
 function cursor(value: unknown, optional = false): value is string | undefined {
   return optional && value === undefined || typeof value === 'string' && value.length > 0 && value.length <= 4096 && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
 }
+export function validTimestamp(value: unknown): value is string { return timestamp(value); }
 function timestamp(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 64 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) && Number.isFinite(Date.parse(value));
+  if (typeof value !== 'string' || value.length > 64 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) || !Number.isFinite(Date.parse(value))) return false;
+  const [year, month, day] = value.slice(0, 10).split('-').map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] && Number(value.slice(11, 13)) < 24;
 }
+
 // Go's native proof parser accepts a comma before fractional seconds. Keep
 // the retained string intact and normalize only for browser date handling.
 export function operationalProofDate(value: string): string {
@@ -295,10 +301,34 @@ function validJobProgress(progress: unknown): progress is import("./types").JobP
     progress.evidence.every(ref => checkpointText(ref, 1024, true)) &&
     [progress.summary, progress.next, progress.blocker, ...progress.evidence].reduce((size, field) => size + new TextEncoder().encode(field).length, 0) <= 16 << 10;
 }
+// Historical waits are retained data, never navigation selectors or live wait edits.
+function validArchivedWait(value: unknown): value is import("./types").JobWait {
+  const archivedID = (candidate: unknown): candidate is string =>
+    contentText(candidate, 128) && !/^\p{White_Space}|\p{White_Space}$|\p{Cc}/u.test(candidate);
+  if (!record(value) || !archivedID(value.id)) return false;
+  if (value.kind === 'job') return keys(value, ['id', 'kind', 'job_id']) && archivedID(value.job_id);
+  if (value.kind === 'person') return keys(value, ['id', 'kind', 'worker_id', 'text']) && archivedID(value.worker_id) && checkpointText(value.text, 4096, true);
+  if (value.kind === 'text') return keys(value, ['id', 'kind', 'text']) && checkpointText(value.text, 4096, true);
+  return (value.kind === 'ci' || value.kind === 'pr_merged') && keys(value, ['id', 'kind', 'pull_number']) &&
+    Number.isSafeInteger(value.pull_number) && Number(value.pull_number) > 0 && Number(value.pull_number) <= 2147483647;
+}
+
+function validArchivedWaitMetadata(state: Record<string, unknown>): boolean {
+  // Match the explicit metadata accepted by the Go retained-history reader.
+  const {blockers, quiet_timeout_seconds: timeout, cleared_blocker: clear} = state;
+  if (Object.hasOwn(state, 'blockers') &&
+      (!Array.isArray(blockers) || blockers.length > 21 || !blockers.every(validArchivedWait) ||
+        new Set(blockers.map(blocker => blocker.id)).size !== blockers.length)) return false;
+  if (Object.hasOwn(state, 'quiet_timeout_seconds') &&
+      (!Number.isSafeInteger(timeout) || Number(timeout) < 0 || Number(timeout) > 30 * 24 * 60 * 60)) return false;
+  return !Object.hasOwn(state, 'cleared_blocker') ||
+    record(clear) && keys(clear, ['blocker', 'outcome'], ['evidence']) && validArchivedWait(clear.blocker) &&
+    contentText(clear.outcome, 4 << 20) && (!Object.hasOwn(clear, 'evidence') || contentText(clear.evidence, 4 << 20, true));
+}
 function validJobHistoryEntry(value: unknown, projectId: string, jobId: string): value is import("./types").JobHistoryEntry {
   if (!record(value) || !keys(value, ["revision", "actor_id", "state", "created_at"]) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || !id(value.actor_id) || !timestamp(value.created_at) || !record(value.state)) return false;
   const state = value.state;
-  return keys(state, ["id","project_id","title","brief","worker_id","status","revision","created_at","updated_at"], ["progress"]) && state.project_id === projectId && state.id === jobId && state.revision === value.revision && contentText(state.title,240) && contentText(state.brief,32768,true) && jobOwner(state.worker_id) && typeof state.status === "string" && jobStatuses.has(state.status) && timestamp(state.created_at) && timestamp(state.updated_at) && (!Object.hasOwn(state,"progress") || validJobProgress(state.progress));
+  return keys(state, ["id","project_id","title","brief","worker_id","status","revision","created_at","updated_at"], ["progress", "blockers", "quiet_timeout_seconds", "cleared_blocker"]) && validArchivedWaitMetadata(state) && state.project_id === projectId && state.id === jobId && state.revision === value.revision && contentText(state.title,240) && contentText(state.brief,32768,true) && jobOwner(state.worker_id) && typeof state.status === "string" && jobStatuses.has(state.status) && timestamp(state.created_at) && timestamp(state.updated_at) && (!Object.hasOwn(state,"progress") || validJobProgress(state.progress));
 }
 // Keep in sync with jobblocker.MaxReadableEntries; only the opt-in live read uses this recovery limit.
 const maxReadableLiveJobWaits = 41;
@@ -551,6 +581,7 @@ const reviewOutcomes = new Set(['completed', 'active', 'prepared', 'posting', 'f
 const reviewAttemptStates = new Set([...reviewOutcomes, 'preparing', 'held']);
 function positive(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) > 0; }
 function nonnegative(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) >= 0; }
+export function validPullNumber(value: unknown): value is number { return pullNumber(value); }
 function pullNumber(value: unknown): value is number { return positive(value) && value <= 2147483647; }
 function reviewSnapshotID(value: unknown): value is string { return typeof value === 'string' && /^review_snapshot_[a-f0-9]{32}$/u.test(value); }
 function reviewRunID(value: unknown): value is string { return typeof value === 'string' && /^review_run_[a-f0-9]{32}$/u.test(value); }
@@ -679,6 +710,9 @@ function validHealthIssue(value: unknown): value is HealthIssue {
 type EnrollmentBounds = { minimum: number; maximum: number };
 type EnrollmentFallback = { cli: EnrollmentBounds; hosted: EnrollmentBounds };
 type EnrollmentTier = { max_files: number; cli_minimum: number; cli_maximum: number; hosted_minimum: number; hosted_maximum: number };
+export type EffectiveReviewPolicyResult =
+  EffectiveReviewPolicy | { project_id: string; state: 'unconfigured' };
+
 export type EffectiveReviewPolicy = {
   project_id: string;
   revision: number;
@@ -1270,11 +1304,12 @@ export class Api {
   async reviewDeferredFindings(options: ReviewDeferredOptions = {}, signal?: AbortSignal): Promise<ReviewDeferredPage> {
     if (options.pullNumber !== undefined && !pullNumber(options.pullNumber))
       throw new ApiError('invalid_request', 'Select a PR.');
-    const query = pageOptions(options);
+    const limit = options.limit ?? 20;
+    const query = pageOptions({ ...options, limit });
     if (options.pullNumber !== undefined) query.set('pull_number', String(options.pullNumber));
     const value = await this.finiteGet(withQuery(this.projectRoute('reviews/deferred'), query), signal);
     if (
-      !validFindingsPage(value, options.limit ?? 50) ||
+      !validFindingsPage(value, limit) ||
       value.project_id !== this.projectId ||
       !nonnegative(value.total) || value.items.length > Number(value.total) || (value.pull_number ?? 0) !== (options.pullNumber ?? 0) ||
       !value.items.every(
@@ -1407,9 +1442,13 @@ export class Api {
     if (value.findings.length > 100 || value.findings.length > run.found || run.complete && value.findings.length !== run.found || !value.findings.every(item => validReviewFinding(item, run.channel) && (item.route === undefined || item.route.target_pull_number !== value.pull_number) && (run.source !== 'native-executor' || item.disposition !== 'routed' || item.route?.state === 'active')) || new Set(value.findings.map(item => item.source_finding_id)).size !== value.findings.length || value.findings.filter(item => item.fix_sha !== '' || item.operational_proof !== undefined).length !== value.run.fixed) throw new ApiError('invalid_response', 'The service returned an invalid review run detail.');
     return value as unknown as ReviewRunDetail;
   }
-  async effectiveReviewPolicy(signal?: AbortSignal): Promise<EffectiveReviewPolicy> {
+  async effectiveReviewPolicy(signal?: AbortSignal): Promise<EffectiveReviewPolicyResult> {
     const path = withQuery(this.projectRoute('reviews/policy'), new URLSearchParams({ view: 'effective_round_defaults' }));
     const value = await this.finiteGet(path, signal, undefined, 8 << 10);
+    if (record(value) && keys(value, ['project_id', 'state']) &&
+        value.project_id === this.projectId && value.state === 'unconfigured') {
+      return { project_id: value.project_id, state: value.state };
+    }
     if (!validEffectiveReviewPolicy(value, this.projectId))
       throw new ApiError('invalid_response', 'The service returned invalid project review defaults.');
     return value;

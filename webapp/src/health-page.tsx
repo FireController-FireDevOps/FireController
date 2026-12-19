@@ -8,7 +8,7 @@ import {
   healthIssueLabel,
   healthQueryKey,
   healthVisible,
-  relatedReviewFaultIDs,
+  displayedStuckWorkIssueIDs,
   useHealthBannerIssues,
   useHealthIssue,
 } from './health-banner';
@@ -250,7 +250,7 @@ function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session
   });
 }
 
-function HealthList({ open, related }: { open: HealthIssue[]; related: ReadonlySet<string> }) {
+function HealthList({ open, displayed }: { open: HealthIssue[]; displayed: ReadonlySet<string> }) {
   const { home, session } = useWorkspace();
   const [search, setSearch] = useSearchParams();
   const selected = search.get('status');
@@ -270,8 +270,8 @@ function HealthList({ open, related }: { open: HealthIssue[]; related: ReadonlyS
   const issues = Array.from(byID.values()).filter((issue) => {
     if (status !== 'all' && issue.state !== status) return false;
     // Group only open rows. A completed report remains in the existing history view.
-    return issue.state !== 'open' || (issue.kind !== 'stuck_review_operation' &&
-      !(issue.kind === 'controller_fault' && related.has(issue.id)));
+    return issue.state !== 'open' || !displayed.has(issue.id) ||
+      (issue.kind !== 'stuck_review_operation' && issue.kind !== 'controller_fault');
   });
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
   return (
@@ -456,7 +456,7 @@ export function HealthPage() {
           ) : (
             <>
               {visibility.isSuccess && <BackupHealthSection session={session} />}
-              <HealthList open={visibility.data?.issues ?? []} related={relatedReviewFaultIDs(visibility.data)} />
+              <HealthList open={visibility.data?.issues ?? []} displayed={displayedStuckWorkIssueIDs(visibility.data)} />
             </>
           )
         ) : (

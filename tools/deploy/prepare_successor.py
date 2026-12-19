@@ -12,7 +12,7 @@ import re
 import shlex
 from pathlib import Path
 from prepare_rehearsal import render
-from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file, require_entrypoint_report
+from artifact_retention import MAX_MANIFEST_BYTES, bounded_regular_file, require_entrypoint_report, write_report
 
 
 _SHELL_NAMES = {'sh', 'bash', 'dash', 'ksh', 'zsh'}
@@ -61,6 +61,9 @@ def shell_command_index(argv, index):
             operand = index + 2 if index + 1 < len(argv) and argv[index + 1] == '--' else index + 1
             if operand >= len(argv):
                 raise ValueError('successor shell command operand missing')
+            candidate = argv[operand]
+            if operand == index + 1 and candidate is not None and candidate.startswith(('-', '+')):
+                raise ValueError('unsupported successor shell options after command switch')
             return operand
         index += 1
     return None
@@ -137,8 +140,11 @@ def references_root(text, root):
                     raise ValueError('unsupported successor shell argument sequence')
                 if shell_text and isinstance(arg, (ast.JoinedStr, ast.BinOp)):
                     raise ValueError('successor shell command must not be dynamically formatted or computed')
-                if isinstance(arg, ast.Constant) and shell_text and isinstance(arg.value, str):
-                    command_literals.add(arg)
+                if shell_text and isinstance(arg, ast.Constant):
+                    if isinstance(arg.value, bytes):
+                        raise ValueError('successor shell command must be a text literal')
+                    if isinstance(arg.value, str):
+                        command_literals.add(arg)
                 # Shell scripts supplied to an absolute executable in argv.
                 if (isinstance(arg, (ast.Tuple, ast.List)) and arg.elts
                         and isinstance(arg.elts[0], ast.Constant)
@@ -359,8 +365,8 @@ def main():
         p.add_argument('--'+name, required=True, type=Path)
     a=p.parse_args()
     require_entrypoint_report()
-    print(json.dumps(prepare(Path(__file__).resolve().parent, a.operation_dir,
-                            json.loads(a.rehearsal.read_text())), sort_keys=True))
+    write_report(prepare(Path(__file__).resolve().parent, a.operation_dir,
+                         json.loads(a.rehearsal.read_text())))
 
 if __name__ == '__main__':
     main()

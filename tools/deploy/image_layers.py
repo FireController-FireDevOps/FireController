@@ -8,6 +8,7 @@ import hashlib
 import io
 import re
 import tarfile
+import zlib
 
 PREFIX = 'Install qualified clean develop FireController '
 LEGACY_PREFIX = 'Install qualified FireController '
@@ -60,24 +61,34 @@ def replacement_base(manifest, config, get_blob):
         compressed = get_blob(layer['digest'])
         if len(compressed) != layer['size'] or 'sha256:' + hashlib.sha256(compressed).hexdigest() != layer['digest']:
             raise ValueError('daemon overlay content identity mismatch')
-        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
-            plain = stream.read(MAX_OVERLAY + 1)
-        if len(plain) > MAX_OVERLAY:
-            raise ValueError('daemon overlay expanded size exceeds bounds')
-        if 'sha256:' + hashlib.sha256(plain).hexdigest() != diffs[-1]:
-            raise ValueError('daemon overlay diff identity mismatch')
-        with tarfile.open(fileobj=io.BytesIO(plain), mode='r:') as archive:
-            entries = archive.getmembers()
-            if len(entries) != 1 or entries[0].name != 'fcd' or not entries[0].isreg() or entries[0].mode != 0o555 or not 1 <= entries[0].size <= MAX_OVERLAY:
-                raise ValueError('daemon overlay is not exclusively the replaced binary')
-            # Match the independent prepared-image reader without importing
-            # its operation-scoped module into the standalone producer.
-            member_end = entries[0].offset_data + entries[0].size
-            block = tarfile.BLOCKSIZE
-            padded_end = (member_end + block - 1) // block * block
-            if (len(plain) % block or len(plain) < padded_end + 2 * block
-                    or plain.count(0, member_end) != len(plain) - member_end):
-                raise ValueError('invalid daemon overlay tar termination')
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
+                plain = stream.read(MAX_OVERLAY + 1)
+            if len(plain) > MAX_OVERLAY:
+                raise ValueError('daemon overlay expanded size exceeds bounds')
+            if 'sha256:' + hashlib.sha256(plain).hexdigest() != diffs[-1]:
+                raise ValueError('daemon overlay diff identity mismatch')
+            with tarfile.open(fileobj=io.BytesIO(plain), mode='r:') as archive:
+                # Match the independent prepared-image reader without importing
+                # its operation-scoped module into the standalone producer.
+                member = archive.next()
+                if (member is None or member.name != 'fcd' or not member.isreg()
+                        or member.type != tarfile.REGTYPE or member.mode != 0o555
+                        or member.offset != 0 or member.offset_data != tarfile.BLOCKSIZE
+                        or member.pax_headers or member.sparse is not None
+                        or member.uid != 0 or member.gid != 0
+                        or member.uname not in ('', 'root') or member.gname not in ('', 'root')
+                        or member.linkname or member.devmajor or member.devminor
+                        or not 1 <= member.size <= MAX_OVERLAY or archive.next() is not None):
+                    raise ValueError('daemon overlay is not exclusively the replaced binary')
+                member_end = member.offset_data + member.size
+                block = tarfile.BLOCKSIZE
+                padded_end = (member_end + block - 1) // block * block
+                if (len(plain) % block or len(plain) < padded_end + 2 * block
+                        or plain.count(0, member_end) != len(plain) - member_end):
+                    raise ValueError('invalid daemon overlay tar termination')
+        except (EOFError, OSError, tarfile.TarError, zlib.error) as exc:
+            raise ValueError('cannot decode daemon overlay') from exc
         layers.pop()
         diffs.pop()
         del history[index]

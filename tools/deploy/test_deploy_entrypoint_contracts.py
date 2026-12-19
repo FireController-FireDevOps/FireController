@@ -39,14 +39,32 @@ class EntrypointContracts(unittest.TestCase):
         stdout.writable.return_value = True
         stdout.fileno.return_value = 7
         with (patch.object(retention.fcntl, "fcntl", return_value=retention.os.O_WRONLY) as flags,
+              patch.object(retention.os, "get_blocking", return_value=True) as blocking,
               patch.object(retention.os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG)) as stream_stat,
               patch.object(sys, "stdout", stdout)):
             retention.require_entrypoint_report()
+            blocking.assert_called_once_with(stdout.fileno.return_value)
             stream_stat.assert_called_once_with(stdout.fileno.return_value)
             self.assertEqual([call.args[0] for call in flags.call_args_list], [1, 7])
             flags.side_effect = [retention.os.O_WRONLY, retention.os.O_RDONLY]
             with self.assertRaisesRegex(retention.Refuse, "writable stdout"):
                 retention.require_entrypoint_report()
+            blocking.return_value = False
+            flags.reset_mock(side_effect=True)
+            stream_stat.reset_mock()
+            with self.assertRaisesRegex(retention.Refuse, "writable stdout"):
+                retention.require_entrypoint_report()
+            self.assertEqual([call.args[0] for call in flags.call_args_list], [1])
+            stream_stat.assert_not_called()
+
+    def test_installer_policy_rejects_duplicate_fields_from_verified_reader(self):
+        with patch.object(rehearsal_operation, "verified_file") as verified:
+            verified.return_value = (None, None, b'{"label": "one"}')
+            self.assertEqual(rehearsal_storage_contract.read_installer_policy("synthetic"), {"label": "one"})
+            verified.return_value = (None, None, b'{"label": "one", "label": "two"}')
+            with self.assertRaisesRegex(retention.Refuse, "cannot load installer storage policy") as caught:
+                rehearsal_storage_contract.read_installer_policy("synthetic")
+            self.assertIn("duplicate", str(caught.exception.__cause__))
 
     def test_operator_clis_preflight_before_custody_or_file_reads(self):
         patch_read = (rehearsal_storage_contract, "read_installer_policy", {})
@@ -82,10 +100,12 @@ class EntrypointContracts(unittest.TestCase):
         scenarios += tuple((bounded_rehearsal, "require_entrypoint_report", BOUNDED_ARGS + [flag] + extra, effects)
                            for flag, extra, effects in recoveries)
         for module, guard, args, effects in scenarios:
-            for valid in (False, True):
+            for valid in (False, True, "write-failure"):
                 with self.subTest(module=module.__name__, mode=args[-1], valid=valid), ExitStack() as stack:
                     events = []
-                    stdout, stderr = io.StringIO(), io.StringIO()
+                    failure = valid == "write-failure"
+                    stdout = stack.enter_context(tempfile.TemporaryFile(mode="w+")) if failure else io.StringIO()
+                    stderr = io.StringIO()
                     stack.enter_context(redirect_stdout(stdout))
                     stack.enter_context(redirect_stderr(stderr))
                     stack.enter_context(patch.object(sys, "argv", [module.__name__, *args]))
@@ -115,6 +135,26 @@ class EntrypointContracts(unittest.TestCase):
                                 module.main()
                         self.assertEqual(events, ["report"])
                         self.assertEqual(stdout.getvalue(), "")
+                    elif failure:
+                        def fail_write(fd, pending):
+                            self.assertEqual(fd, stdout.fileno())
+                            self.assertTrue(bytes(pending).endswith(b"\n"))
+                            events.append("write")
+                            raise OSError("inert report write failure")
+
+                        stack.enter_context(patch.object(retention.os, "write", side_effect=fail_write))
+                        if module in (artifact_schedule, retention):
+                            with self.assertRaises(SystemExit) as stopped:
+                                module.main()
+                            self.assertEqual(stopped.exception.code, 1)
+                        else:
+                            with self.assertRaisesRegex(OSError, "inert report write failure"):
+                                module.main()
+                        self.assertEqual(events[0], "report")
+                        self.assertEqual(events[-1], "write")
+                        self.assertTrue(all(name in events[:-1] for _, name, _ in effects))
+                        stdout.seek(0)
+                        self.assertEqual(stdout.read(), "")
                     else:
                         module.main()
                         self.assertEqual(events[0], "report")
@@ -158,6 +198,56 @@ class EntrypointContracts(unittest.TestCase):
                             exec(compile(body, "generated-owner-fixture", "exec"), {})
                         self.assertEqual(sequence, ["report"])
                         self.assertEqual(stdout.getvalue(), "")
+
+    def test_checked_writer_finishes_short_writes_and_does_not_retry_a_failed_descriptor(self):
+        import errno
+
+        stdout = Mock()
+        stdout.fileno.return_value = 7
+        seen = []
+
+        def partial(fd, pending):
+            self.assertEqual(fd, 7)
+            written = bytes(pending[:3])
+            seen.append(written)
+            return len(written)
+
+        with (patch.object(sys, "stdout", stdout),
+              patch.object(retention.os, "write", side_effect=partial)):
+            retention.write_report({"state": "inert"})
+        self.assertEqual(b"".join(seen), b'{"state": "inert"}\n')
+
+        with (patch.object(sys, "stdout", stdout),
+              patch.object(retention.os, "write", side_effect=OSError(errno.EBADF, "inert")) as write,
+              self.assertRaises(OSError) as caught):
+            retention.write_report('{"state":"inert"}')
+        self.assertEqual(caught.exception.errno, errno.EBADF)
+        write.assert_called_once()
+        stdout.write.assert_not_called()
+
+    def test_report_clis_write_only_through_the_checked_report_writer(self):
+        """A bare print can exit zero without delivering its JSON report."""
+        import ast
+        here = Path(__file__).resolve().parent
+        cli_modules = ("artifact_operation", "artifact_schedule", "artifact_retention",
+                       "rehearsal_operation", "bounded_rehearsal", "prepare_successor")
+        sources = {name: (here / (name + ".py")).read_text() for name in cli_modules}
+        # The bounded generated owner is a CLI too; render its text like the test above.
+        with tempfile.TemporaryDirectory() as scratch:
+            package = Path(scratch).resolve()
+            policy = {name: "/fixture/" + name for name in prepare_rehearsal.FIELDS}
+            policy["source_lease_uid"] = policy["source_owner_uid"] = 0
+            config = dict(mode="bounded", source="/fixture/source", source_sha256="a" * 64,
+                          runner="/fixture/runner", runner_sha256="b" * 64,
+                          revision="c" * 40, operation="fixture")
+            supply_scoped_policy(package, policy, config["runner_sha256"])
+            sources["generated bounded owner"] = prepare_rehearsal.render(config, policy, package)
+        for name, source in sources.items():
+            with self.subTest(module=name):
+                stdout_prints = [node.lineno for node in ast.walk(ast.parse(source))
+                                 if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "print"
+                                 and not any(keyword.arg == "file" for keyword in node.keywords)]
+                self.assertEqual(stdout_prints, [], "report through artifact_retention.write_report")
 
     def test_custody_fixture_roots_are_canonical_with_symlinked_temp_parent(self):
         from artifact_test_fixtures import temporary_root

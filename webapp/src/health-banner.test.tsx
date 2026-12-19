@@ -33,6 +33,29 @@ describe('health banner', () => {
     }
   });
 
+  it('keeps the missing-operator warning on exactly one available summary', () => {
+    const stamp = '2026-01-01T00:00:00Z';
+    const stuck: HealthIssue = {
+      id: 'stuck', kind: 'stuck_review_operation', state: 'open', severity: 'warning',
+      first_seen_at: stamp, last_seen_at: stamp, occurrences: 1, reminders: 0, detail: 'Review.',
+    };
+    const list: HealthIssueList = {
+      visible: true, operations_home_project_id: 'project_home', operators_configured: false,
+      issues: [stuck],
+    };
+    const render = (value: HealthIssueList) =>
+      renderToStaticMarkup(<HealthBanner list={value} projectID="project_home" />);
+    const grouped = render(list);
+    expect(grouped).toContain('<summary>1 stuck work item · No operator assigned</summary>');
+    expect(grouped.match(/No operator assigned/g)).toHaveLength(1);
+
+    const mixed = render({ ...list, issues: [stuck, { ...stuck, id: 'disk', kind: 'disk_low' }] });
+    expect(mixed).toContain('<summary>1 instance health issue is open · No operator assigned</summary>');
+    expect(mixed).toContain('<summary>1 stuck work item</summary>');
+    expect(mixed.match(/No operator assigned/g)).toHaveLength(1);
+    expect(render({ ...list, operators_configured: true })).not.toContain('No operator assigned');
+  });
+
   it('shows plain labels and relative times, never raw kinds, IDs or timestamps', () => {
     const firstSeen = new Date(Date.now() - 3 * 3600000).toISOString();
     const list = {

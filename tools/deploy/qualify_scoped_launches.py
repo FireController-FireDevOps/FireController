@@ -32,8 +32,9 @@ def verify_volume_pressure_witness(witness, mode, max_database_bytes):
     assert witness["mode"] == mode and witness["blocked_parent_write"] is True, witness
     assert witness["blocked_outside_write"] is True, witness
     assert 0 < witness["main_bytes"] < max_database_bytes, witness
-    # Quota exhaustion alone does not qualify this volume-space control.
-    # This control still does not prove causality for the preceding SQLite error.
+    # Require the runner's independent oversized-allocation marker. The probe
+    # requests 48 MiB on a 32 MiB fixture image; ENOSPC is expected even if
+    # empty. This checks marker consistency, not fullness or SQLite causality.
     assert witness["kernel_errno"] == errno.ENOSPC, witness
     if mode == "wal":
         assert witness["wal_peak"] > 0, witness
@@ -212,10 +213,8 @@ class SupervisedPressureCustody:
             self.work, self.lease, self.consumer, self.proof, 45)
 
 
-def _launch_supervised_pressure(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False):
-    name = f"{'unit' if supervised else 'fg'}-{kind}-{'full' if pressure else 'ok'}"
-    if fresh:
-        name += "-after-reclaim"
+def _prepare_launch_fixture(root, outside, wrapper, runner, *, name, kind, blocks, supervised):
+    """Create inputs only; the caller owns the lease and launch lifetime."""
     source = outside / (name + ".sqlite")
     lease = outside / (name + ".lock")
     lease.touch(mode=0o600, exist_ok=False)
@@ -225,7 +224,7 @@ def _launch_supervised_pressure(root, outside, wrapper, runner, *, supervised, k
     try:
         connection.execute("CREATE TABLE fixture(mode TEXT, blocks INTEGER, outside TEXT)")
         connection.execute("CREATE TABLE pressure(body BLOB)")
-        connection.execute("INSERT INTO fixture VALUES(?,?,?)", (kind, 256 if pressure else 8, str(control)))
+        connection.execute("INSERT INTO fixture VALUES(?,?,?)", (kind, blocks, str(control)))
         connection.commit()
     finally:
         connection.close()
@@ -236,6 +235,17 @@ def _launch_supervised_pressure(root, outside, wrapper, runner, *, supervised, k
                 runner=runner, runner_sha256=digest(runner), revision=REVISION,
                 operation=name, storage_policy=cfg, reserve_bytes=0,
                 max_database_bytes=8*1024**2, supervised=supervised)
+    return args, source, lease, control
+
+
+def _launch_supervised_pressure(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=False):
+    name = f"{'unit' if supervised else 'fg'}-{kind}-{'full' if pressure else 'ok'}"
+    if fresh:
+        name += "-after-reclaim"
+    args, source, lease, control = _prepare_launch_fixture(
+        root, outside, wrapper, runner, name=name, kind=kind,
+        blocks=256 if pressure else 8, supervised=supervised,
+    )
     # Fixture-only escalation of systemd client. The exact launcher's command
     # still executes the packaged runner with User=the unprivileged caller,
     # the existing chroot, private network, read-only bind and actual receipts.
@@ -345,26 +355,10 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
         name += "-after-reclaim"
     if trace_observer is not None:
         name += "-kernel-write"
-    source = outside / (name + ".sqlite")
-    lease = outside / (name + ".lock")
-    lease.touch(mode=0o600, exist_ok=False)
-    control = outside / "write-control"
-    control.write_bytes(name.encode())
-    connection = sqlite3.connect(source)
-    try:
-        connection.execute("CREATE TABLE fixture(mode TEXT, blocks INTEGER, outside TEXT)")
-        connection.execute("CREATE TABLE pressure(body BLOB)")
-        connection.execute("INSERT INTO fixture VALUES(?,?,?)", (kind, 257 if trace_observer is not None else 256 if pressure else 8, str(control)))
-        connection.commit()
-    finally:
-        connection.close()
-    cfg = dict(abi="fc-rehearsal-storage-v1", aggregate_bytes=MODE_LIMIT,
-               protected_root=str(outside), launcher=str(wrapper), launcher_sha256=digest(wrapper),
-               qualified_runner_sha256=digest(runner))
-    args = dict(root=root, lease=lease, source=source, source_sha256=digest(source),
-                runner=runner, runner_sha256=digest(runner), revision=REVISION,
-                operation=name, storage_policy=cfg, reserve_bytes=0,
-                max_database_bytes=8*1024**2, supervised=supervised)
+    blocks = 257 if trace_observer is not None else 256 if pressure else 8
+    args, source, lease, control = _prepare_launch_fixture(
+        root, outside, wrapper, runner, name=name, kind=kind, blocks=blocks, supervised=supervised,
+    )
     # Fixture-only escalation of systemd client. The exact launcher's command
     # still executes the packaged runner with User=the unprivileged caller,
     # the existing chroot, private network, read-only bind and actual receipts.

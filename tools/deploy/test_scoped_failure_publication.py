@@ -3,13 +3,13 @@
 import errno
 import json
 from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import rehearsal_operation as op
 import rehearsal_storage_contract as storage
 from artifact_retention import Refuse
+from artifact_test_fixtures import temporary_directory
 
 
 class ScopedFailurePublicationTest(unittest.TestCase):
@@ -75,6 +75,19 @@ class ScopedFailurePublicationTest(unittest.TestCase):
         self.assertEqual(known.evidence, self.evidence)
         self.assertIs(known.__cause__, error)
 
+    def test_initial_provenance_io_preserves_only_reaped_exit_diagnostic(self):
+        error = OSError(errno.EIO, "inert fdinfo unavailable")
+        observe = Mock(side_effect=error)
+        with (patch.object(storage, "publish_scoped_launch_failure") as publish,
+              self.assertRaisesRegex(Refuse, "recovery provenance unavailable") as caught):
+            op.read_reaped_scoped_failure_provenance(self.evidence, observe, "inert observation")
+        observe.assert_called_once_with("inert observation")
+        publish.assert_not_called()
+        exit_cause = caught.exception.__cause__
+        self.assertIsInstance(exit_cause, op.KnownForegroundFailure)
+        self.assertEqual(exit_cause.evidence, self.evidence)
+        self.assertIs(exit_cause.__cause__, error)
+
     def test_inventory_io_retains_known_exit_without_publishing(self):
         error = OSError(errno.EIO, "inert scaffold inspection unavailable")
         with (patch.object(Path, "exists", return_value=False),
@@ -92,7 +105,7 @@ class ScopedFailurePublicationTest(unittest.TestCase):
             "scaffold": {},
         }
         for stage in ("lstat", "unlink", "sync"):
-            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as root:
+            with self.subTest(stage=stage), temporary_directory() as root:
                 error = OSError(errno.EIO, "inert intent retirement unavailable")
                 stat = Path(root).stat()
                 stat = Mock(st_nlink=1, st_dev=stat.st_dev, st_ino=stat.st_ino, st_mode=stat.st_mode,
@@ -133,7 +146,7 @@ class ScopedFailurePublicationTest(unittest.TestCase):
             publish.assert_not_called()
             read.assert_not_called()
             remove.assert_not_called()
-        with (tempfile.TemporaryDirectory() as directory,
+        with (temporary_directory() as directory,
               patch.object(storage, "SCOPED_FAILURE_RECORD_MAX_BYTES", size)):
             path = Path(directory) / "intent.json"
             storage._require_scoped_failure_record_size(pending)

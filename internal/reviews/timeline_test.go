@@ -20,8 +20,8 @@ func TestTimelineChronologySnapshotAndScope(t *testing.T) {
 	p.Runs = []RunInput{
 		timelineFixtureRun("whole", "hosted", "", "2026-10-01T00:00:00Z"),
 		timelineFixtureRun("nano", "cli", "", "2026-10-01T00:00:00.000000001Z"),
-		timelineFixtureRun("offset", "manual", "", "2026-10-01T1:00:00.5+01:00"),
-		timelineFixtureRun("started", "subagent", "2026-10-01T0:00:01Z", ""),
+		timelineFixtureRun("offset", "manual", "", "2026-10-01T01:00:00.5+01:00"),
+		timelineFixtureRun("started", "subagent", "2026-10-01T00:00:01Z", ""),
 		timelineFixtureRun("late-ingested-old", "hosted", "", "2026-09-01T00:00:00Z"),
 		timelineFixtureRun("unknown", "hosted", "", ""),
 		timelineFixtureRun("same-instant-later-order", "cli", "", "2026-10-01T00:00:00.000Z"),
@@ -147,9 +147,13 @@ func TestTimelinePagesAcrossNormalizedHoursAndEarlyInstants(t *testing.T) {
 		timelineFixtureRun("padded", "hosted", "", "2026-10-01T01:00:00Z"),
 		timelineFixtureRun("early-older", "hosted", "", "0000-01-01T00:00:00+14:00"),
 		timelineFixtureRun("early-utc-midnight", "hosted", "", "0000-01-01T00:00:00Z"),
-		timelineFixtureRun("unpadded", "hosted", "", "2026-10-01T1:00:00Z"),
+		timelineFixtureRun("unpadded", "hosted", "", "2026-10-01T01:00:00Z"),
 	}
 	f.observe(t, reviewRequest(0, []PullInput{p}), "timeline-normalized-hours")
+	// Preserve the legacy reader coverage without asking a current writer to create it.
+	if _, err := f.store.DB().Exec(`UPDATE review_run_versions SET finished_at=? WHERE source_run_id=?`, "2026-10-01T1:00:00Z", "unpadded"); err != nil {
+		t.Fatal(err)
+	}
 	want := []string{"unpadded", "padded", "early-utc-midnight", "early-newer", "early-older"}
 	cursor := ""
 	for i, id := range want {
@@ -179,10 +183,14 @@ func TestTimelineCursorKeepsAdmittedPreBiasInstantAheadOfUndated(t *testing.T) {
 	// instant is below the SQL key's original bias.
 	const early = "0000-01-01T00:00:00+24:01"
 	p.Runs = []RunInput{
-		timelineFixtureRun("pre-bias", "hosted", "", early),
+		timelineFixtureRun("pre-bias", "hosted", "", "0000-01-01T00:00:00Z"),
 		timelineFixtureRun("undated", "hosted", "", ""),
 	}
 	f.observe(t, reviewRequest(0, []PullInput{p}), "timeline-pre-bias")
+	// Preserve the legacy reader coverage without asking a current writer to create it.
+	if _, err := f.store.DB().Exec(`UPDATE review_run_versions SET finished_at=? WHERE source_run_id=?`, early, "pre-bias"); err != nil {
+		t.Fatal(err)
+	}
 	const path = "/pulls/12/runs?view=timeline&limit=1"
 	var first, second RunsResponse
 	nativeRead(t, f, path, &first)
@@ -432,12 +440,23 @@ func TestTimelinePaginatesBeforeLegacyTimeBias(t *testing.T) {
 	p := samplePull(12, "Timeline bias boundary")
 	p.Runs = []RunInput{
 		timelineFixtureRun("ordinary", "cli", "", "2026-10-01T00:00:00Z"),
-		timelineFixtureRun("older", "cli", "", "0000-01-01T00:00:00+24:60"),
-		timelineFixtureRun("younger", "cli", "", "0000-01-01T0:00:00+24:01"),
-		timelineFixtureRun("legacy-zero-key", "cli", "", "0000-01-01T00:00:00+24:00"),
+		timelineFixtureRun("older", "cli", "", "0000-01-01T00:00:00Z"),
+		timelineFixtureRun("younger", "cli", "", "0000-01-01T00:00:00Z"),
+		timelineFixtureRun("legacy-zero-key", "cli", "", "0000-01-01T00:00:00Z"),
 		timelineFixtureRun("unknown", "cli", "", ""),
 	}
 	f.observe(t, reviewRequest(0, []PullInput{p}), "timeline-bias-boundary")
+	// Writers now store canonical times only; these spellings stand for rows
+	// retained from before, which the timeline must still order.
+	for id, retained := range map[string]string{
+		"older":           "0000-01-01T00:00:00+24:60",
+		"younger":         "0000-01-01T0:00:00+24:01",
+		"legacy-zero-key": "0000-01-01T00:00:00+24:00",
+	} {
+		if _, err := f.store.DB().Exec(`UPDATE review_run_versions SET finished_at=? WHERE source_run_id=?`, retained, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	path := "/pulls/12/runs?view=timeline&limit=1"
 	var page RunsResponse
 	nativeRead(t, f, path, &page)

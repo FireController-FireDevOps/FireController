@@ -59,14 +59,17 @@ class ObservedScopedReportTests(unittest.TestCase):
             verify = supervisor.checked_retained_scoped_supervisor_witness
             verify(self.work, self.lease, self.lease_stat, witness)
             old = {k: v for k, v in witness.items() if k not in {"launch_variant", "start_sha256"}}
-            for changed in (dict(old, version=1), dict(witness, launch_variant="ordinary"),
-                            dict(witness, start_sha256="f" * 64), dict(witness, version=3)):
-                with self.subTest(changed=changed), self.assertRaises(supervisor.Refuse):
+            for changed, reason in (
+                    (dict(old, version=1), "ordinary scoped witness cannot qualify an observed launch"),
+                    (dict(witness, launch_variant="ordinary"), "original observed scoped supervisor start digest changed"),
+                    (dict(witness, start_sha256="f" * 64), "original observed scoped supervisor start digest changed"),
+                    (dict(witness, version=3), "unknown original scoped supervisor witness version")):
+                with self.subTest(changed=changed), self.assertRaisesRegex(supervisor.Refuse, reason):
                     verify(self.work, self.lease, self.lease_stat, changed)
             for field, changed in (("lease_identity", [3, 9]), ("work_identity", [False, 8]),
                                    ("command_sha256", "f" * 64)):
                 with self.subTest(field=field), patch.dict(self.start, {field: changed}):
-                    with self.assertRaises(supervisor.Refuse):
+                    with self.assertRaisesRegex(supervisor.Refuse, "original scoped supervisor start changed"):
                         verify(self.work, self.lease, self.lease_stat, witness)
 
     def test_observed_scoped_flow_uses_one_fake_launcher_and_keeps_outcomes_separate(self):
@@ -80,7 +83,13 @@ class ObservedScopedReportTests(unittest.TestCase):
         for code, observed, final_owner, observer_error, expected in rows:
             with self.subTest(code=code, expected=expected, observed=observed):
                 process = SimpleNamespace(wait=Mock(return_value=code))
-                fake_launch = Mock(return_value=process)
+                record = Mock()
+
+                def launch(*_args, **_kwargs):
+                    record.assert_called_once_with(self.work / "supervisor-start.json", self.start)
+                    return process
+
+                fake_launch = Mock(side_effect=launch)
                 fake_subprocess = SimpleNamespace(Popen=fake_launch, DEVNULL=None,
                                                    SubprocessError=RuntimeError,
                                                    TimeoutExpired=TimeoutError)
@@ -88,13 +97,12 @@ class ObservedScopedReportTests(unittest.TestCase):
                 fake_temp = SimpleNamespace(TemporaryFile=lambda **_: nullcontext(fake_receipt))
                 watch = (Mock(side_effect=ValueError("fixture observation unavailable"))
                          if observer_error else Mock(return_value=observed))
-                record = Mock()
                 seal = Mock(return_value=success)
                 callback = Mock(return_value=final_owner)
                 with ExitStack() as stack:
                     for name, value in {
                         "Path": FixturePath, "subprocess": fake_subprocess, "tempfile": fake_temp,
-                        "ident": Mock(return_value=[3, 4]),
+                        "ident": Mock(side_effect=lambda path: [3, 4] if path == self.lease else [7, 8]),
                         "observed_command": Mock(return_value=self.command),
                         "properties": Mock(return_value={"LoadState": "not-found"}),
                         "observe_optional_manager": lambda: nullcontext((self.owner, callback)),

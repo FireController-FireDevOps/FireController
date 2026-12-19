@@ -44,23 +44,52 @@ describe('review enrollment settings', () => {
     client.close();
   });
 
-  it('distinguishes unconfigured policy from accidental missing policy response', async () => {
+  it('accepts only an exact project-scoped unconfigured response and renders the empty state', async () => {
     const client = await connected();
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ error: {
-      code: 'reviews_policy_unconfigured', message: 'No project policy.', action: 'Configure project policy.',
-    } }, 409)).mockResolvedValueOnce(json({ ...record, effective_round_defaults: undefined })));
+    const empty = { project_id: project.id, state: 'unconfigured' } as const;
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(json(empty))
+      .mockResolvedValueOnce(json({ ...empty, project_id: 'project_other' }))
+      .mockResolvedValueOnce(json({ ...empty, state: 'unknown' }))
+      .mockResolvedValueOnce(json({ ...empty, revision: 1 }))
+      .mockResolvedValueOnce(json({ ...record, effective_round_defaults: undefined }))
+      .mockResolvedValueOnce(json({ error: {
+        code: 'reviews_policy_unconfigured', message: 'No project policy.', action: 'Configure project policy.',
+      } }, 409)));
+    const result = await client.effectiveReviewPolicy();
+    expect(result).toEqual(empty);
+    const html = renderToStaticMarkup(<ReviewEnrollmentDefaultsSummary data={result} />);
+    expect(html).toContain('No project review policy is configured.');
+    expect(html).not.toContain('Policy revision');
+    for (let i = 0; i < 4; i++) {
+      await expect(client.effectiveReviewPolicy()).rejects.toMatchObject({ code: 'invalid_response' });
+    }
     await expect(client.effectiveReviewPolicy()).rejects.toMatchObject({ code: 'reviews_policy_unconfigured', status: 409 });
-    await expect(client.effectiveReviewPolicy()).rejects.toMatchObject({ code: 'invalid_response' });
     client.close();
   });
 
-  it('rejects cross-project, impossible and internally inconsistent tiers', () => {
+  it('rejects cross-project and internally inconsistent policies', () => {
     expect(validEffectiveReviewPolicy(record, project.id)).toBe(true);
     expect(validEffectiveReviewPolicy(record, 'project_other')).toBe(false);
-    expect(validEffectiveReviewPolicy({ ...record, round_size_tiers: [tiers[0], tiers[1], tiers[1]] }, project.id)).toBe(false);
-    expect(validEffectiveReviewPolicy({ ...record, round_size_tiers: tiers.map(row => ({ ...row, cli_minimum: 500 })) }, project.id)).toBe(false);
-    expect(validEffectiveReviewPolicy({ ...record, round_size_tiers: tiers.map(row => ({ ...row, cli_minimum: 0 })) }, project.id)).toBe(false);
+    const differentTiers = [{ ...tiers[0], cli_minimum: 0 }, ...tiers.slice(1)];
+    expect(validEffectiveReviewPolicy({ ...record, round_size_tiers: differentTiers }, project.id)).toBe(false);
     expect(validEffectiveReviewPolicy({ ...record, policy: { ...record.policy, paused_channels: ['cli','cli'] } }, project.id)).toBe(false);
+  });
+
+  it('allows a zero minimum but rejects invalid bounds even when both tier lists match', () => {
+    function validTiers(updated: typeof tiers): boolean {
+      return validEffectiveReviewPolicy({
+        ...record,
+        round_size_tiers: updated,
+        effective_round_defaults: { ...record.effective_round_defaults, tiers: updated },
+      }, project.id);
+    }
+
+    expect(validTiers([{ ...tiers[0], cli_minimum: 0 }, ...tiers.slice(1)])).toBe(true);
+    for (const [cli_minimum, cli_maximum] of [[-1, 1], [0, 0], [2, 1], [0, 1001]]) {
+      expect(validTiers([{ ...tiers[0], cli_minimum, cli_maximum }, ...tiers.slice(1)])).toBe(false);
+    }
+    expect(validTiers([tiers[0], tiers[1], tiers[1]])).toBe(false);
   });
 
   it('renders bounded defaults and thresholds with no form or editor', () => {

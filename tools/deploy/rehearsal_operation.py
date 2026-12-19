@@ -6,7 +6,7 @@ Explicit disposable mode removes only this successful invocation's temporary DB.
 The trusted foreground runner must preserve the lease in every descendant.
 """
 import argparse
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import fcntl
 import hashlib
 import json
@@ -21,11 +21,21 @@ import tempfile
 import threading
 import time
 
-from artifact_retention import Refuse, lease_environment, open_lease, require_entrypoint_report, validate_lease
+from artifact_retention import Refuse, bounded_json, lease_environment, open_lease, require_entrypoint_report, validate_lease, write_report
 
 
 MAX_REPORT = 1024 * 1024
 DEFAULT_MAX_DATABASE_BYTES = 1024**3
+
+
+
+def directory_has_only(directory, filename=None):
+    """Read only enough entries to prove emptiness or an exact singleton."""
+    with os.scandir(directory) as entries:
+        first = next(entries, None)
+        if filename is None:
+            return first is None
+        return first is not None and first.name == filename and next(entries, None) is None
 
 
 class KnownForegroundFailure(Refuse):
@@ -87,11 +97,17 @@ def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=Fa
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         raise Refuse("unable to open rehearsal file safely") from exc
-    with os.fdopen(fd, "rb") as source:
-        before = os.fstat(source.fileno())
+    try:
+        before = os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != (os.geteuid() if owner_uid is None else owner_uid)
                 or before.st_mode & 0o022 or before.st_size > limit):
             raise Refuse("unsafe or oversized input")
+        source = os.fdopen(fd, "rb")
+    except BaseException:
+        with suppress(OSError):
+            os.close(fd)
+        raise
+    with source:
         checksum = hashlib.sha256()
         remaining = limit
         body = bytearray() if retain_bytes else None
@@ -164,7 +180,7 @@ def unique_report_fields(pairs):
 
 def checked_report(path, revision):
     digest, _, body = verified_file(path, MAX_REPORT, durable=True, retain_bytes=True)
-    report = json.loads(body, object_pairs_hook=unique_report_fields)
+    report = bounded_json(body, object_pairs_hook=unique_report_fields)
     expected = {"state": "passed", "source_revision": revision,
                 "harness": "candidate-specific-schema-init-v1",
                 "existing_table_counts_unchanged": True,
@@ -322,6 +338,16 @@ def notify_failed_foreground_reap(process, notify):
         return
 
 
+def read_reaped_scoped_failure_provenance(evidence, read, *args):
+    """Report the reaped exit even if its separate recovery proof is unavailable."""
+    try:
+        return read(*args)
+    except OSError as error:
+        reaped = KnownForegroundFailure(evidence)
+        reaped.__cause__ = error
+        raise Refuse("scoped failure recovery provenance unavailable") from reaped
+
+
 def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recovery, *, require_current=None):
     try:
         storage.publish_scoped_launch_failure(
@@ -332,6 +358,11 @@ def publish_reaped_scoped_failure(storage, work, launcher_sha, evidence, recover
         reaped = KnownForegroundFailure(evidence)
         reaped.__cause__ = exc.__cause__
         raise exc from reaped
+
+
+def require_scoped_failure_database(copied, output_stat):
+    if file_identity(copied.lstat()) != file_identity(output_stat):
+        raise Refuse("scoped failure database identity changed")
 
 
 def require_scoped_retained_database(data, copied, data_stat, output_stat):
@@ -571,16 +602,17 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     output_sha256=output_sha)
                 if scope:
                     recovery = None
-                    check = None
                     if _bounded_report_custody is not None:
-                        recovery = scoped_storage.bounded_failure_provenance(
+                        recovery = read_reaped_scoped_failure_provenance(
+                            evidence, scoped_storage.bounded_failure_provenance,
                             root, data, storage[0], _bounded_report_custody, lock)
 
-                        def check():
-                            require_current_lease(lease, lock_stat, "foreground")
-                            if scoped_storage.bounded_failure_provenance(
-                                    root, data, storage[0], _bounded_report_custody, lock) != recovery:
-                                raise Refuse("foreground failure custody changed")
+                    def check():
+                        require_current_lease(lease, lock_stat, "foreground")
+                        if recovery is not None and scoped_storage.bounded_failure_provenance(
+                                root, data, storage[0], _bounded_report_custody, lock) != recovery:
+                            raise Refuse("foreground failure custody changed")
+                        require_scoped_failure_database(copied, output_stat)
 
                     publish_reaped_scoped_failure(
                         scoped_storage, work, storage_policy["launcher_sha256"], evidence,
@@ -602,16 +634,17 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     output_identity=[output_stat.st_dev, output_stat.st_ino])
                 if scope:
                     recovery = None
-                    check = None
                     if _bounded_report_custody is not None:
                         recovery = scoped_storage.bounded_failure_provenance(
                             root, data, storage[0], _bounded_report_custody, lock)
 
-                        def check():
+                    def check():
+                        if recovery is not None:
                             if scoped_storage.bounded_failure_provenance(
                                     root, data, storage[0], _bounded_report_custody, lock) != recovery:
                                 raise Refuse("supervised failure custody changed")
                             supervisor.revalidate_qualified_failure(work, Path(lease), lock, supervisor_proof, code)
+                        require_scoped_failure_database(copied, output_stat)
 
                     scoped_storage.publish_scoped_launch_failure(
                         work, storage_policy["launcher_sha256"], supervised_evidence,
@@ -624,7 +657,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
         checked_file(runner, runner_sha256, 128 * 1024**2)
         require_no_source_sidecars(source, "recovery source acquired a SQLite sidecar")
-        if sorted(p.name for p in data.iterdir()) != ["firecontroller.sqlite"]:
+        if not directory_has_only(data, "firecontroller.sqlite"):
             raise Refuse("unexpected rehearsal data or active SQLite sidecar")
         output_sha, output_stat = checked_digest(copied, max_database_bytes, durable=True)
         if (output_stat.st_dev, output_stat.st_ino) == (source_stat.st_dev, source_stat.st_ino):
@@ -649,6 +682,11 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     "supervisor_witness": report_supervisor_witness,
                 }
             scoped_data_stat = data.lstat()
+
+            def require_report_handoff_inputs():
+                require_report_custody()
+                require_scoped_retained_database(data, copied, scoped_data_stat, output_stat)
+
             pending_report, pending_stat, pins = scoped_storage.prepare_report_handoff(
                 work, revision, identity, {
                     "mode": mode, "exit_code": code, "finished_at": finished_at,
@@ -660,7 +698,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     "launcher_sha256": storage_policy["launcher_sha256"],
                     "launcher_identity": [wrapper_stat.st_dev, wrapper_stat.st_ino],
                     **report_supervisor,
-                }, require_report_custody)
+                }, require_report_handoff_inputs)
             require_report_custody()
             if file_identity(wrapper.lstat()) != file_identity(wrapper_stat):
                 raise Refuse("scoped report launcher changed")
@@ -751,7 +789,7 @@ def main():
     require_entrypoint_report()
     from rehearsal_storage_contract import read_installer_policy
     args["storage_policy"] = read_installer_policy(args.pop("storage_policy_file"))
-    print(json.dumps(execute(**args), sort_keys=True))
+    write_report(execute(**args))
 
 
 if __name__ == "__main__":

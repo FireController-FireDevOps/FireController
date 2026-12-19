@@ -99,6 +99,10 @@ def require_report_stream():
         if sys.stdout is None or not sys.stdout.writable():
             raise OSError("stdout unavailable")
         fd = sys.stdout.fileno()
+        # A text report must not silently short-write and return after dispatch.
+        # Read the shared descriptor's mode; never change it or probe by writing.
+        if not os.get_blocking(fd):
+            raise OSError("nonblocking report descriptor is unsupported")
         check_report_pipe(fd)
     except (OSError, ValueError) as exc:
         raise Refuse("writable stdout required for operation report") from exc
@@ -716,8 +720,14 @@ def run(root, manifest, current, rollback, references, *, apply=False,
     return result
 
 
-def write_collector_report(result):
-    line = json.dumps(result, sort_keys=True) + "\n"
+def write_report(report):
+    """Write one JSON report line completely, or raise; the only report writer.
+
+    Deploy report CLIs in this slice report through here (pinned by
+    test_deploy_entrypoint_contracts), so a lost or short write fails the
+    command instead of exiting zero without its report.
+    """
+    line = (report if isinstance(report, str) else json.dumps(report, sort_keys=True)) + "\n"
     stream = sys.stdout
     if isinstance(stream, io.StringIO):
         stream.write(line)
@@ -754,7 +764,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = collect_locked(a, lock)
     try:
-        write_collector_report(result)
+        write_report(result)
     except (OSError, ValueError):
         raise SystemExit(1) from None
     if result.get("removal_failed") or result.get("headroom_unavailable"):

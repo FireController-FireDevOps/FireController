@@ -27,6 +27,7 @@ export function useReviewArchive<T>(
   return {
     ...(state.snapshot === first?.snapshot_id ? state : { items: first?.items ?? [], busy: false, hasMore: false, error: undefined }),
     more: () => { void archive.more(); },
+    cancel: () => archive.cancel(),
   };
 }
 

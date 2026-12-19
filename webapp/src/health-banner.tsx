@@ -37,8 +37,8 @@ export function useHealthIssue(session: Session, id: string) {
   });
 }
 
-export function relatedReviewFaultIDs(list: HealthIssueList | undefined): ReadonlySet<string> {
-  return new Set(list?.stuck_work?.flatMap(work => work.related_issue_ids ?? []) ?? []);
+export function displayedStuckWorkIssueIDs(list: HealthIssueList | undefined): ReadonlySet<string> {
+  return list ? stuckReviewRows(list).displayed : new Set<string>();
 }
 
 function stuckReviewRows(list: HealthIssueList) {
@@ -106,7 +106,10 @@ export function HealthBanner({ list, projectID }: { list?: HealthIssueList; proj
       )}
       {rows.length > 0 && (
         <details className={`health-banner stuck-work ${groupedCritical ? 'health-banner-critical' : 'health-banner-warning'}`}>
-          <summary>{stuckSummary}</summary>
+          <summary>
+            {stuckSummary}
+            {!summary && visible?.operators_configured === false ? ' · No operator assigned' : ''}
+          </summary>
           <ul>
             {rows.map(work => (
               <li key={work.id}>

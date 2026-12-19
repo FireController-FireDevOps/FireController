@@ -4,7 +4,7 @@ The optional split coordinator separates one-time image preparation from later r
 
 ## Fresh operation contract
 
-An operator renders a new operation from an exact reviewed coordinator template. `render_split_coordinator.py` requires its expected source digest and original root, preserves the existing command/reaping, preimage and window functions, and changes only the fresh root and entrypoint. The caller's expected digest is provenance supplied by the release review, not independent approval. The resulting reviewed namespace must provide the existing release lease path as `RELEASE_LEASE`.
+An operator renders a new operation from an exact reviewed coordinator template. `render_split_coordinator.py` requires its expected source digest and original root, preserves the existing command/reaping, preimage and window functions, and changes only the fresh root and entrypoint. The caller's expected digest is provenance supplied by the release review, not independent approval. The resulting reviewed namespace must provide the existing release lease path as `RELEASE_LEASE`. It must also provide the existing prior image as a digest-pinned `IMAGE` before preparation starts.
 
 The coordinator is reviewed Python, not a literal-only file. Its one fresh-root binding has the exact top-level `R = Path('/root/firecontroller-operations/release-example')` shape; the renderer does not evaluate the template. Other reviewed bindings, imports, and functions are preserved as source. Keep helper locals distinct from `R`; ambiguous rebinding is refused rather than resolved by scope inference.
 
@@ -17,6 +17,8 @@ Before either mode, provision the existing owner-private regular `image-artifact
 `--prepare-reviewed-image` invokes the existing image producer once under release and artifact custody. A durable start marker fences interrupted or failed preparation. Only a successful producer, unchanged preimage and verified prepared content permit a completion receipt. Unknown preparation is never automatically retried or adopted from a historical operation.
 
 `--admit-reviewed-operation` reacquires release then artifact custody, verifies the prepared identity, archive and OCI manifest/configuration/layer content, including the digest-pinned prior runtime config (only the revision label can change), the exact retained descriptor/DiffID pairs, verified binary-only replacements and the terminal qualified daemon bytes, and rechecks the original live preimage and natural window. A closed window can defer admission without rebuilding. A durable admission-start marker is written before the original rollout; once present, it prohibits replay even if execution fails. The original rollout retains its own fresh custody, preimage, window and reconciliation checks.
+
+Known limitation: the window or the live deployment can change after admission's last window and preimage reads and before the admission-start marker is written. The window callback reports no validity deadline, so another read only moves that gap. If it happens, the marker fences a preparation whose rollout then refuses, and the image must be prepared again; nothing is deployed unverified. Closing the gap needs the deploy-window owner to supply a validity deadline that admission can check without another callback. Until then, findings that restate this gap are declined with this paragraph as the reason.
 
 ## Cost and recovery
 
