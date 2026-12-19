@@ -290,6 +290,20 @@ class ForegroundCancelled(Refuse):
     pass
 
 
+class ForegroundDescendants(Refuse):
+    """The settled foreground group had outlived its leader."""
+
+
+def finish_foreground_wait(cancelled, descendant_refusal):
+    """Report a recorded cancellation before a settled-descendant refusal."""
+    if cancelled:
+        if descendant_refusal is not None:
+            raise ForegroundCancelled("foreground rehearsal cancelled") from descendant_refusal
+        raise ForegroundCancelled("foreground rehearsal cancelled")
+    if descendant_refusal is not None:
+        raise descendant_refusal
+
+
 def wait_foreground(process, timeout, cancelled=lambda: False):
     """Wait for the owned foreground group; a refusal can leave cleanup unconfirmed."""
     try:
@@ -309,7 +323,7 @@ def require_foreground_group_gone(process):
     if process.returncode is None:
         raise Refuse("foreground rehearsal owner reap unconfirmed")
     if getattr(process, "left_members", False):
-        raise Refuse("rehearsal left descendants")
+        raise ForegroundDescendants("rehearsal left descendants")
 
 
 def notify_failed_foreground_reap(process, notify):
@@ -565,6 +579,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
 
             main_thread = threading.current_thread() is threading.main_thread()
             previous = {}
+            descendant_refusal = None
             try:
                 if main_thread:
                     for signum in (signal.SIGTERM, signal.SIGINT):
@@ -582,12 +597,15 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                                            env=dict(os.environ, **lease_environment(lock, exclusive=True)),
                                            stdin=subprocess.DEVNULL if scope else None,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                code = wait_and_notify_foreground(process, timeout, lambda: cancelled, _foreground_group_reaped)
+                try:
+                    code = wait_and_notify_foreground(process, timeout, lambda: cancelled, _foreground_group_reaped)
+                except ForegroundDescendants as refusal:
+                    # Keep the refusal pending until deferred handlers are restored.
+                    descendant_refusal = refusal
             finally:
                 for signum, handler in reversed(tuple(previous.items())):
                     signal.signal(signum, handler)
-            if cancelled:
-                raise ForegroundCancelled("foreground rehearsal cancelled")
+            finish_foreground_wait(cancelled, descendant_refusal)
             try:
                 staged_runner.unlink()
             except OSError as error:
