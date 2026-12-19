@@ -227,3 +227,20 @@ func TestPolicyHTTPStrictRequiredFieldsAndNoMutationOnFailure(t *testing.T) {
 	// Genuine zero and empty values are valid only when supplied explicitly.
 	evidenceHTTPReceipt(t, f.request("POST", path, f.admin, "valid-explicit-zero", policyHTTPInitial), attemptProject, "policy_configured", 1)
 }
+
+func TestPolicyHTTPEffectiveTierRoundTripKeepsLegacyAuthority(t *testing.T) {
+	f, path := policyHTTPFixture(t)
+	tier := `[{"max_files":10,"cli_minimum":1,"cli_maximum":1,"hosted_minimum":1,"hosted_maximum":1},{"max_files":40,"cli_minimum":2,"cli_maximum":2,"hosted_minimum":1,"hosted_maximum":1},{"max_files":100,"cli_minimum":2,"cli_maximum":3,"hosted_minimum":2,"hosted_maximum":2}]`
+	body := strings.TrimSuffix(policyHTTPInitial, "}") + `,"round_size_tiers":` + tier + "}"
+	evidenceHTTPRequire(t, f.request("POST", path, f.writer, "forbidden-tier", body), 403, "forbidden")
+	evidenceHTTPReceipt(t, f.request("POST", path, f.admin, "tier", body), attemptProject, "policy_configured", 1)
+	legacy := evidenceHTTPRequire(t, f.request("GET", path, f.reader, "", ""), 200, "")
+	if _, exists := legacy["effective_round_defaults"]; exists {
+		t.Fatal("legacy response changed")
+	}
+	current := evidenceHTTPRequire(t, f.request("GET", path+"?view=effective_round_defaults", f.reader, "", ""), 200, "")
+	if current["effective_round_defaults"].(map[string]any)["mode"] != "project_tiers" || len(current["round_size_tiers"].([]any)) != 3 || current["revision"] != float64(1) {
+		t.Fatal(current)
+	}
+	evidenceHTTPRequire(t, f.request("GET", path+"?view=effective_round_defaults", f.other, "", ""), 403, "forbidden")
+}

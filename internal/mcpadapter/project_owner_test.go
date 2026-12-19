@@ -95,6 +95,13 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 	decodeResult(t, call(t, session, "review_policy_configure", map[string]any{"expected_revision": 0, "paused_channels": []string{}, "required_channels": []string{"cli", "hosted"}, "max_review_files": 100, "round_defaults": map[string]any{"hosted": map[string]any{"minimum": 2, "maximum": 5}, "cli": map[string]any{"minimum": 0, "maximum": 8}}, "idempotency_key": "policy"}), &policy)
 	var current client.ReviewPolicyRecord
 	decodeResult(t, call(t, session, "review_policy_read", nil), &current)
+	var effective client.EffectiveReviewPolicyRecord
+	decodeResult(t, call(t, session, "review_policy_read", map[string]any{"include_effective_round_defaults": true}), &effective)
+	if effective.EffectiveRoundDefaults == nil || effective.EffectiveRoundDefaults.Mode != "fixed" ||
+		effective.EffectiveRoundDefaults.Fallback.CLI.Maximum != 8 || effective.RoundSizeTiers != nil {
+		t.Fatal(effective)
+	}
+
 	if current.Revision != policy.Revision || current.Policy.MaxReviewFiles != 100 || current.Policy.RoundDefaults == nil || current.Policy.RoundDefaults.Hosted.Maximum != 5 || current.Policy.RoundDefaults.CLI.Maximum != 8 {
 		t.Fatal(current)
 	}

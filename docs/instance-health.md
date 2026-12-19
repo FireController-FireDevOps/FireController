@@ -60,6 +60,8 @@ fc health test-push --key KEY
 fc health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] --key KEY
 ```
 
+The browser’s optional Stuck Work view groups an open detector with a controller-fault report only when the current operation or attempt and its retained typed report identity match. An unavailable or unrelated report remains an independent Health issue. The original issue details and resolved history remain available in Health; the open list avoids duplicate cards while a report is shown in Stuck Work; the grouping does not change delivery, severity, or resolution. The list endpoint returns this bounded, read-only projection when called with `stuck_work=true` under the existing operations-home access rule.
+
 The list defaults to open issues and a limit of 50 (range 1–100). `settings-set` replaces the full operator roster; omit `--operator` to set an empty roster. Use up to 16 distinct active workers. For reports, `KIND` is `wake_failed`, `wake_stuck` or `controller_fault`; only `controller_fault` takes `--reference`. If `--worker` is omitted, the client uses its bound worker. See the test-push retry exception above.
 
 The bound MCP server exposes `health_issues_list`, `health_issue_read`, `health_issue_resolve`, `health_settings_read`, `health_settings_replace`, `health_test_push` and `health_issue_report`.

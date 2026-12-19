@@ -158,3 +158,47 @@ func TestOwnerCredentialConflictFiltersPrivateDetails(t *testing.T) {
 		t.Fatal(string(raw))
 	}
 }
+
+func TestEffectiveReviewPolicyClientAcceptsConfiguredAndUnconfigured(t *testing.T) {
+	const unconfigured = `{"project_id":"project-one","state":"unconfigured"}`
+	const configured = `{"project_id":"project-one","revision":1,"actor_id":"worker-one","recorded_at":"2026-10-15T00:00:00Z","policy":{"paused_channels":[],"required_channels":["cli","hosted"],"max_review_files":99},"effective_round_defaults":{"mode":"legacy","fallback":{"hosted":{"minimum":1,"maximum":5},"cli":{"minimum":1,"maximum":8}}}}`
+	for _, tc := range []struct {
+		name, body, state string
+	}{
+		{"unconfigured", unconfigured, "unconfigured"},
+		{"configured", configured, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/api/v1/instance") {
+					handshake(w)
+					return
+				}
+				if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/api/v1/projects/project-one/reviews/policy") || r.URL.RawQuery != "view=effective_round_defaults" {
+					t.Error("unexpected effective-policy request")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			v, err := newClient(t, server).ReadEffectiveReviewPolicy(t.Context())
+			if err != nil || v.ProjectID != "project-one" || v.State != tc.state {
+				t.Fatalf("policy: %+v, %v", v, err)
+			}
+			if tc.state == "" && (v.Revision != 1 || v.EffectiveRoundDefaults == nil || v.EffectiveRoundDefaults.Mode != "legacy") {
+				t.Fatalf("configured fields not preserved: %+v", v)
+			}
+			var expected, actual map[string]any
+			if err := json.Unmarshal([]byte(tc.body), &expected); err != nil {
+				t.Fatal(err)
+			}
+			got, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(got, &actual); err != nil || !reflect.DeepEqual(actual, expected) {
+				t.Fatalf("changed JSON shape: %s (%v)", got, err)
+			}
+		})
+	}
+}

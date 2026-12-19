@@ -7,6 +7,9 @@ import (
 	"github.com/benhook1013/FireController/internal/strictjson"
 	"math"
 	"net/http"
+	"net/url"
+
+	"github.com/benhook1013/FireController/internal/reviewtiers"
 	"slices"
 	"strings"
 	"unicode"
@@ -28,6 +31,7 @@ type ReviewPolicyRecord struct {
 	Policy     ReviewPolicy `json:"policy"`
 }
 type ConfigureReviewPolicyRequest struct {
+	RoundSizeTiers                 *reviewtiers.Table   `json:"round_size_tiers,omitempty"`
 	ExpectedRevision               int64                `json:"expected_revision"`
 	PausedChannels                 []string             `json:"paused_channels"`
 	RequiredChannels               []string             `json:"required_channels"`
@@ -88,7 +92,7 @@ func ownerText(s string, max int, multiline bool) bool {
 	return true
 }
 func ValidateConfigureReviewPolicy(r ConfigureReviewPolicyRequest) error {
-	if r.PausedChannels == nil || len(r.PausedChannels) > 2 || !validPausedChannels(r.PausedChannels) || r.ExpectedRevision < 0 || r.ExpectedRevision == math.MaxInt64 || !ownerChannels(r.RequiredChannels) || r.MaxReviewFiles < 0 || r.MaxReviewFiles > 100000 || !validReviewRoundDefaults(r.RoundDefaults) {
+	if r.PausedChannels == nil || len(r.PausedChannels) > 2 || !validPausedChannels(r.PausedChannels) || r.ExpectedRevision < 0 || r.ExpectedRevision == math.MaxInt64 || !ownerChannels(r.RequiredChannels) || r.MaxReviewFiles < 0 || r.MaxReviewFiles > 100000 || !validReviewRoundDefaults(r.RoundDefaults) || !reviewtiers.Valid(r.RoundSizeTiers) || r.RoundDefaults != nil && r.RoundSizeTiers != nil {
 		return mutationValidation()
 	}
 	return nil
@@ -147,7 +151,7 @@ func (c *Client) ReviewPolicy(ctx context.Context) (ReviewPolicyRecord, error) {
 	if err != nil {
 		return v, err
 	}
-	if v.ProjectID != c.identity.ProjectID || v.Revision < 1 || !validID(v.ActorID) || !validJobProgressTime(v.RecordedAt) || !ownerChannels(v.Policy.RequiredChannels) || v.Policy.PausedChannels == nil || !validPausedChannels(v.Policy.PausedChannels) || v.Policy.MaxReviewFiles < 0 || v.Policy.MaxReviewFiles > 100000 || !validReviewRoundDefaults(v.Policy.RoundDefaults) {
+	if !c.validReviewPolicyRecord(v) {
 		return ReviewPolicyRecord{}, invalidResponse()
 	}
 	return v, nil
@@ -379,4 +383,96 @@ func validReviewRoundDefaults(value *ReviewRoundDefaults) bool {
 		}
 	}
 	return true
+}
+
+const effectivePolicyUnconfigured = "unconfigured"
+
+type unconfiguredEffectiveReviewPolicy struct {
+	ProjectID string `json:"project_id"`
+	State     string `json:"state"`
+}
+
+type EffectiveReviewPolicyRecord struct {
+	// State is "unconfigured" when there is no effective review policy.
+	// Configured responses do not carry a state field.
+	State string `json:"-"`
+	configuredEffectiveReviewPolicy
+}
+
+type configuredEffectiveReviewPolicy struct {
+	ProjectID              string             `json:"project_id"`
+	Revision               int64              `json:"revision"`
+	ActorID                string             `json:"actor_id"`
+	RecordedAt             string             `json:"recorded_at"`
+	Policy                 ReviewPolicy       `json:"policy"`
+	RoundSizeTiers         *reviewtiers.Table `json:"round_size_tiers,omitempty"`
+	EffectiveRoundDefaults *struct {
+		Mode     string              `json:"mode"`
+		Fallback ReviewRoundDefaults `json:"fallback"`
+		Tiers    *reviewtiers.Table  `json:"tiers,omitempty"`
+	} `json:"effective_round_defaults"`
+}
+
+func (v EffectiveReviewPolicyRecord) MarshalJSON() ([]byte, error) {
+	if v.State == effectivePolicyUnconfigured {
+		return json.Marshal(unconfiguredEffectiveReviewPolicy{ProjectID: v.ProjectID, State: v.State})
+	}
+	return json.Marshal(v.configuredEffectiveReviewPolicy)
+}
+
+func decodeEffectiveReviewPolicy(data []byte, dst any) error {
+	var unconfigured unconfiguredEffectiveReviewPolicy
+	if err := decodeResponse(data, &unconfigured); err == nil && unconfigured.State == effectivePolicyUnconfigured {
+		v := dst.(*EffectiveReviewPolicyRecord)
+		v.ProjectID, v.State = unconfigured.ProjectID, unconfigured.State
+		return nil
+	}
+	return decodeResponse(data, &dst.(*EffectiveReviewPolicyRecord).configuredEffectiveReviewPolicy)
+}
+
+func (c *Client) validReviewPolicyRecord(v ReviewPolicyRecord) bool {
+	return v.ProjectID == c.identity.ProjectID && v.Revision >= 1 && validID(v.ActorID) && validJobProgressTime(v.RecordedAt) && ownerChannels(v.Policy.RequiredChannels) &&
+		v.Policy.PausedChannels != nil && validPausedChannels(v.Policy.PausedChannels) && v.Policy.MaxReviewFiles >= 0 && v.Policy.MaxReviewFiles <= 100000 &&
+		validReviewRoundDefaults(v.Policy.RoundDefaults)
+}
+
+func (c *Client) ReadEffectiveReviewPolicy(ctx context.Context) (EffectiveReviewPolicyRecord, error) {
+	var v EffectiveReviewPolicyRecord
+	query := url.Values{"view": {"effective_round_defaults"}}
+	err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "policy"), query, true, "", nil, http.StatusOK, false, &v, 8<<10, decodeEffectiveReviewPolicy)
+	if err != nil {
+		return v, err
+	}
+	if v.State == effectivePolicyUnconfigured {
+		if v.ProjectID != c.identity.ProjectID {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+		return v, nil
+	}
+	d := v.EffectiveRoundDefaults
+	if !c.validReviewPolicyRecord(ReviewPolicyRecord{ProjectID: v.ProjectID, Revision: v.Revision, ActorID: v.ActorID, RecordedAt: v.RecordedAt, Policy: v.Policy}) || d == nil || !validReviewRoundDefaults(&d.Fallback) || !reviewtiers.Valid(d.Tiers) || !reviewtiers.Valid(v.RoundSizeTiers) {
+		return EffectiveReviewPolicyRecord{}, invalidResponse()
+	}
+	switch d.Mode {
+	case "fixed":
+		if v.Policy.RoundDefaults == nil || *v.Policy.RoundDefaults != d.Fallback || d.Tiers != nil || v.RoundSizeTiers != nil {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+	case "project_tiers":
+		if v.Policy.RoundDefaults != nil || d.Tiers == nil || v.RoundSizeTiers == nil || *d.Tiers != *v.RoundSizeTiers {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+	case "legacy":
+		if v.Policy.RoundDefaults != nil || d.Tiers != nil || v.RoundSizeTiers != nil {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+	case "product_tiers":
+		// Read compatible donors, but this slice does not activate product tiers.
+		if v.Policy.RoundDefaults != nil || d.Tiers == nil || v.RoundSizeTiers != nil || *d.Tiers != reviewtiers.BuiltIn() {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+	default:
+		return EffectiveReviewPolicyRecord{}, invalidResponse()
+	}
+	return v, nil
 }
