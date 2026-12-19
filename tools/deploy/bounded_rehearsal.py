@@ -374,6 +374,8 @@ def recover_scoped_report(*, root, budget_lease, source_lease, lease, operation_
                           source_lease_uid=None, source_owner_uid=None, max_database_bytes=1024**3,
                           prepare_equivalent_disposition=False):
     """Finish an exact scoped report already qualified by its original owner."""
+    if type(prepare_equivalent_disposition) is not bool:
+        raise Refuse('equivalent disposition preparation flag must be Boolean')
     from rehearsal_storage_contract import finish_report_handoff, report_mount_identity, resume_report_handoff
     if not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', operation_name):
         raise Refuse('invalid recovery operation identity')

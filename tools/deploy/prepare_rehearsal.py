@@ -34,6 +34,14 @@ def verify_failed_helpers(package, helpers=FAILED_HELPERS, *, checked_manifest=N
             raise Refuse('failed-cleanup helper hash mismatch')
 
 
+def _require_distinct_rehearsal_files(source, runner):
+    source, runner = Path(source), Path(runner)
+    if source == runner:
+        raise Refuse('bounded rehearsal source and runner must use distinct paths')
+    if source in runner.parents or runner in source.parents:
+        raise Refuse('bounded rehearsal source and runner paths must not contain one another')
+
+
 def render(config, policy, package, *, checked_manifest=None):
     if not isinstance(config, dict) or not isinstance(policy, dict) or set(policy) not in (FIELDS, FIELDS | {"storage_policy"}):
         raise Refuse('explicit bounded rehearsal policy required')
@@ -90,8 +98,7 @@ def render(config, policy, package, *, checked_manifest=None):
 
     for name in ('root', 'budget_lease', 'source_lease', 'lease', 'source', 'runner'):
         canonical_path(args[name], name)
-    if Path(args['source']) == Path(args['runner']):
-        raise Refuse('bounded rehearsal source and runner must use distinct paths')
+    _require_distinct_rehearsal_files(args['source'], args['runner'])
     for name, pattern in (('source_sha256', r'[0-9a-f]{64}'),
                           ('runner_sha256', r'[0-9a-f]{64}'),
                           ('revision', r'[0-9a-f]{40}'),

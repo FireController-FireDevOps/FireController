@@ -124,7 +124,13 @@ def main():
     # Outside the enforced launcher no CLI fixture may pressure a normal volume.
     from rehearsal_storage import inspect_candidate
 
-    if args.directory.name != "data" or args.directory.resolve() != args.directory:
+    if args.directory.name != "data":
+        parser.error("canonical per-operation data directory required")
+    try:
+        resolved = args.directory.resolve()
+    except (OSError, RuntimeError):
+        parser.error("canonical per-operation data directory required")
+    if resolved != args.directory:
         parser.error("canonical per-operation data directory required")
     # The exact job supplies a separately mounted, <= 48 MiB filesystem;
     # this independent metadata check is not the cap or an enforcement claim.
