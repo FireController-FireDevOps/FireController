@@ -57,8 +57,10 @@ exit "$qualification_status"
                 ('failed diagnostic after success', '1', 'no', '32', 0, 'yes', 0, 1, []),
                 ('failed removal after failure', '32', 'no', '32', 7, 'no', 4, 7, ['stub remove']),
                 ('failed removal after success', '32', 'no', '32', 0, 'no', 4, 1, ['stub remove']),
+                # A mount still in flight is kept even when every probe says unmounted.
+                ('interrupted mount', '32', 'no', '32', 0, 'no', 0, 1, [], '1'),
             )
-            for label, status, allowed, post_status, qualification, fail_diag, removal, code, calls in cases:
+            for label, status, allowed, post_status, qualification, fail_diag, removal, code, calls, *pending in cases:
                 with self.subTest(label=label):
                     result = subprocess.run(
                         [shutil.which('bash'), '-c', 'set -euo pipefail\n' + helpers + stubs],
@@ -66,7 +68,7 @@ exit "$qualification_status"
                              'mount_status': status, 'allow_unmount': allowed,
                              'post_unmount_status': post_status,
                              'qualification_status': str(qualification), 'fail_diagnostic': fail_diag,
-                             'removal_status': str(removal)},
+                             'removal_status': str(removal), 'mount_pending': ''.join(pending)},
                         text=True, capture_output=True, check=False, timeout=3,
                     )
                     self.assertEqual((result.returncode, result.stdout.splitlines()), (code, calls))
