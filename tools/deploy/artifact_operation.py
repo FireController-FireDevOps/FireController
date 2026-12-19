@@ -138,6 +138,10 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             require_unused_receipt_paths(receipt_path, witness_path)
             enrolled_source_identities(root, entries, lock_stat, manifest_stat)
         env = dict(os.environ, **lease_environment(lock, exclusive=not consumer))
+        try:
+            owned_group.require_waitable_child()
+        except owned_group.Unsettled as error:
+            raise Refuse(str(error)) from error
         # Ctrl-C, errors and leftover members all stop the group while the
         # lease is still held. Ctrl-C during launch or settlement is raised
         # only once the group has settled.
