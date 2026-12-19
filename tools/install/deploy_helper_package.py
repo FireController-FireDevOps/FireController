@@ -21,8 +21,8 @@ ORIGINAL_MODULES = frozenset('''
 '''.split())
 DEPLOY_MODULES = ORIGINAL_MODULES | {'browser_asset_binding', 'deploy', 'deploy_host'}
 MODULES = DEPLOY_MODULES | {
-    'helper_generation', 'rehearsal_launch_contract', 'rehearsal_storage',
-    'rehearsal_storage_contract',
+    'helper_generation', 'owned_group', 'rehearsal_launch_contract',
+    'rehearsal_storage', 'rehearsal_storage_contract',
 }
 # Tracked source intentionally not shipped: the checkout-only inspector and
 # the disposable qualification runner, fixtures and their support modules.
