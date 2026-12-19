@@ -25,8 +25,8 @@ _UNSUPPORTED_SHELL_CONTROL_WORDS = {
     'if', 'then', 'elif', 'else', 'fi', 'case', 'in', 'esac',
     'for', 'select', 'while', 'until', 'do', 'done', 'function', 'coproc', '!',
 }
-_SHELL_SWITCH = re.compile(r'-[a-zA-Z]*c[a-zA-Z]*')
-_SHELL_NAMED_OPTION = re.compile(r'[a-zA-Z][a-zA-Z0-9_-]*')
+_SHELL_SWITCH = re.compile(r'-[eu]*c[eu]*')
+_SHELL_LITERAL_FLAGS = {'-e', '-u', '-eu', '-ue'}
 _MAX_SHELL_NESTING = 4
 # Standard trailing redirects remain supported. Do not guess at punctuation
 # runs that could also include a shell command boundary.
@@ -57,9 +57,10 @@ def shell_command_index(argv, index, *, shell_text=False):
             raise ValueError('unsupported successor shell redirection before command operand')
         if not flag.startswith(('-', '+')) or flag in {'-', '+', '--'}:
             return None
-        if flag in {'-o', '+o', '-O', '+O'}:
-            if index + 1 < len(argv) and argv[index + 1] is not None and _SHELL_NAMED_OPTION.fullmatch(argv[index + 1]):
-                index += 1
+        if flag in _SHELL_LITERAL_FLAGS:
+            pass
+        elif flag == '-o' and following == 'pipefail':
+            index += 1
         elif _SHELL_SWITCH.fullmatch(flag):
             # Bash consumes a `--` terminator before selecting the -c operand.
             operand = index + 2 if index + 1 < len(argv) and argv[index + 1] == '--' else index + 1
@@ -69,6 +70,8 @@ def shell_command_index(argv, index, *, shell_text=False):
             if operand == index + 1 and candidate is not None and candidate.startswith(('-', '+')):
                 raise ValueError('unsupported successor shell options after command switch')
             return operand
+        else:
+            raise ValueError('unsupported successor shell invocation options')
         index += 1
     return None
 

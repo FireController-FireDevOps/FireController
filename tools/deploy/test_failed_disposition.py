@@ -141,9 +141,10 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
         self.assertFalse((work/'failed-equivalent-disposal.json').exists())
 
     def test_observed_flag_is_explicit_and_supervised_only(self):
-        for value in ('yes',1,True):
-            with self.assertRaisesRegex(Refuse,'observation mode'):
-                self.run_operation(observe_supervised_failure=value)
+        for supervised, value in ((False, 'yes'), (False, 1), (False, True), (True, 'yes'), (True, 1)):
+            with self.subTest(supervised=supervised, value=value):
+                with self.assertRaisesRegex(Refuse, 'observation mode'):
+                    self.run_operation(supervised=supervised, observe_supervised_failure=value)
         self.assertFalse((self.root/'first').exists())
 
     def test_supervised_disposal_matches_producer_paths_without_accepting_symlinks(self):
