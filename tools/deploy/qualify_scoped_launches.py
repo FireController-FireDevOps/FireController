@@ -437,6 +437,8 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
                 assert witness["wal_peak"] > 0, witness
     else:
         terminal = json.loads((work / "terminal.json").read_text())
+        if terminal.get("state") != "passed":
+            raise RuntimeError("positive scoped launch terminal receipt did not pass")
         report = work / "rehearsal.json"
         assert terminal["report_sha256"] == digest(report) and report.stat().st_nlink == 1
         assert not (work / "output").exists() and not (work / "write-scope").exists()
