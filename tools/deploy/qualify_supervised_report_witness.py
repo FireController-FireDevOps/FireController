@@ -118,6 +118,7 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
         final = canonical.stat()
         terminal = bounded.failed_equivalent.read_record(work / "terminal.json")
         if (result.get("state") != "passed" or result.get("enrolled") is not False
+                or terminal.get("state") != "passed"
                 or pending.exists() or staged.exists() or final.st_nlink != 1
                 or (original.st_dev, original.st_ino) != (final.st_dev, final.st_ino)
                 or digest(canonical) != original_digest
