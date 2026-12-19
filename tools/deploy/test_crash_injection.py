@@ -52,6 +52,15 @@ def staged_intent_bytes(fd):
         os.close(reader)
 
 
+def moves_intent(name, args, kwargs):
+    if name not in ('rename', 'replace'):
+        return False
+    source = args[0] if args else kwargs['src']
+    target = args[1] if len(args) > 1 else kwargs['dst']
+    return any(Path(os.fsdecode(path)).name == 'failed-disposal-intent.json'
+               for path in (source, target))
+
+
 def intent_synced_before_unlink(events):
     synced = {}
     current = None
@@ -64,6 +73,10 @@ def intent_synced_before_unlink(events):
                 current = parent if published and synced.get(staged) == published else None
                 durable = False
             case ('intent-unlink',):
+                current = None
+                durable = False
+            case ('intent-move',):
+                synced.clear()
                 current = None
                 durable = False
             case ('fsync', parent) if current is not None and parent == current:
@@ -121,6 +134,8 @@ def crash_child(record, crash_at, count_file):
                                    descriptor_identity(kw['dst_dir_fd']), staged_intent_bytes(fd)))
                 elif name == 'link' and a[1] == 'failed-equivalent-disposal.json':
                     events.append(('disposal-receipt-link',))
+                elif moves_intent(name, a, kw):
+                    events.append(('intent-move',))
                 elif name == 'unlink':
                     unlink_path = Path(a[0])
                     if unlink_path == output:
@@ -150,6 +165,31 @@ def crash_child(record, crash_at, count_file):
 
 
 class IntentOrderingTests(unittest.TestCase):
+    def test_intent_move_invalidates_previous_file_and_parent_sync(self):
+        staged, parent = (1, 1), (1, 2)
+        published = b'{"fixture": true}'
+        pending = 'failed-disposal-intent.json'
+        parent_sync = ('fsync', parent)
+        unlink = ('output-unlink',)
+        prefix = [('staged-fsync', staged, published),
+                  ('intent-link', staged, parent, published), parent_sync]
+        self.assertTrue(intent_synced_before_unlink(prefix + [unlink]))
+        for name in ('rename', 'replace'):
+            with self.subTest(name=name):
+                self.assertTrue(moves_intent(name, ('fixture-staged', pending), {}))
+                self.assertTrue(moves_intent(name, (), {'src': pending, 'dst': b'fixture-moved'}))
+                self.assertFalse(moves_intent(name, ('fixture-a', 'fixture-b'), {}))
+        moved = prefix + [('intent-move',), parent_sync]
+        self.assertFalse(intent_synced_before_unlink(moved + [unlink]))
+        self.assertFalse(intent_synced_before_unlink(moved + [
+            ('intent-link', staged, parent, published), parent_sync, unlink,
+        ]))
+        replacement = (1, 3)
+        self.assertTrue(intent_synced_before_unlink(moved + [
+            ('staged-fsync', replacement, published),
+            ('intent-link', replacement, parent, published), parent_sync, unlink,
+        ]))
+
     def test_output_unlink_requires_exact_parent_sync_before_receipt(self):
         data, other = (1, 7), (1, 8)
         unlink = ('output-unlink', data)
