@@ -853,3 +853,24 @@ it('preserves technical-looking literal headings while removing plain provider s
   expect(reviewProviderText([literal, provider, impact].join('\n\n'), 'Unrelated title').rationale)
     .toBe([literal, impact].join('\n\n'));
 });
+
+it('does not let an escaped unfinished opener hide later parsed disclosure tags', () => {
+  const source = 'The literal \\<img src=" is an example.\n\n' +
+    '<details><summary>Diagnostics</summary>Tool output</details>\n\n' +
+    'Keep <strong title="literal > delimiter">public impact</strong>.';
+  const output = reviewProviderText(source, 'Title');
+  expect(output.rationale).toContain('\\<img src="');
+  expect(output.rationale).toContain('public impact');
+  expect(output.rationale).not.toContain('Tool output');
+  expect(output.full).toContain('Tool output');
+});
+
+it('keeps disjoint wrapper text and nested edit precedence under dense HTML', () => {
+  const words = Array.from({ length: 180 }, (_, i) => 'finding-' + i);
+  const source = words.map(word => '<strong>' + word + '</strong>').join(' ') +
+    '\n\n<details><summary>Diagnostics</summary><picture><img src="ignored"></picture>tool trailer</details>';
+  const output = reviewProviderText(source, 'Title');
+  expect(output.rationale).toBe(words.map(word => '**' + word + '**').join(' '));
+  expect(output.full).toContain('tool trailer');
+  expect(output.full).not.toContain('ignored');
+});
