@@ -21,7 +21,11 @@ const (
 	// The local store shedding reads under load is as transient as a provider
 	// blip and happens before any provider work, so it retries the same way.
 	overloadedCLISourceHold = "preparation_source_resolution_overloaded"
-	transientSourceDelay    = 30 * time.Second
+	// The local store shedding the Hosted allowance-query read or journal write
+	// before any query exists: no provider comment was posted, so it retries
+	// the same way (19 Dec 2026, FireMUD #3585 held terminally instead).
+	overloadedHostedAllowanceHold = "hosted_allowance_overloaded"
+	transientSourceDelay          = 30 * time.Second
 	// hostedChatGateHold stops a Hosted preparation that met a live
 	// CodeRabbit chat cooldown; it retries when the cooldown has passed.
 	hostedChatGateHold = "hosted_chat_cooldown"
@@ -45,6 +49,8 @@ func retryableUnusedPreparationReason(channel, reason string) bool {
 	switch reason {
 	case transientCLISourceHold, overloadedCLISourceHold:
 		return channel == "cli" || channel == "hosted"
+	case overloadedHostedAllowanceHold:
+		return channel == "hosted"
 	case legacyCLISourceHold, cliAllowanceLookupHold, cliAllowanceTimeoutHold:
 		return channel == "cli"
 	}
@@ -54,7 +60,7 @@ func retryableUnusedPreparationReason(channel, reason string) bool {
 // unusedRetrySQL matches, for operation alias o and transition alias t, a
 // held reason that retries on unusedPreparationRetrySchedule.
 func unusedRetrySQL(o, reason string) string {
-	return `(` + reason + ` IN ('` + transientCLISourceHold + `','` + overloadedCLISourceHold + `') OR ` + o + `.channel='cli' AND ` + reason +
+	return `(` + reason + ` IN ('` + transientCLISourceHold + `','` + overloadedCLISourceHold + `') OR ` + o + `.channel='hosted' AND ` + reason + `='` + overloadedHostedAllowanceHold + `' OR ` + o + `.channel='cli' AND ` + reason +
 		` IN ('` + legacyCLISourceHold + `','` + cliAllowanceLookupHold + `','` + cliAllowanceTimeoutHold + `'))`
 }
 

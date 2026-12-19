@@ -148,8 +148,9 @@ func TestAutomaticCLITransientSourceRetryRefusesAttemptWithAllowance(t *testing.
 // lanes on 9 Dec 2026) retries on the shared schedule on both lanes; once it
 // runs out the lane stays held and counts as a stuck review.
 func TestAutomaticTransientSourceRetryBothLanesUntilScheduleEnds(t *testing.T) {
-	for _, channel := range []string{"cli", "hosted"} {
-		t.Run(channel, func(t *testing.T) {
+	for _, lane := range []struct{ channel, reason string }{{"cli", transientCLISourceHold}, {"hosted", transientCLISourceHold}, {"hosted", overloadedHostedAllowanceHold}} {
+		channel, reason := lane.channel, lane.reason
+		t.Run(channel+"/"+reason, func(t *testing.T) {
 			enable, generate := schedulingLaneHelpers(channel)
 			f := schedulingFixtureWithQueue(t, []int64{2})
 			enable(t, f, 0, true)
@@ -169,7 +170,7 @@ func TestAutomaticTransientSourceRetryBothLanesUntilScheduleEnds(t *testing.T) {
 				return n == 1
 			}
 			for i, delay := range unusedPreparationRetrySchedule {
-				held := holdAutomaticCLISource(t, f, cliWaitRead(t, f, o.ID), transientCLISourceHold)
+				held := holdAutomaticCLISource(t, f, cliWaitRead(t, f, o.ID), reason)
 				if faulty() {
 					t.Fatal("retrying hold alerted as stuck", i)
 				}
@@ -185,7 +186,7 @@ func TestAutomaticTransientSourceRetryBothLanesUntilScheduleEnds(t *testing.T) {
 					t.Fatal("transient hold did not retry", i, retried)
 				}
 			}
-			last := holdAutomaticCLISource(t, f, cliWaitRead(t, f, o.ID), transientCLISourceHold)
+			last := holdAutomaticCLISource(t, f, cliWaitRead(t, f, o.ID), reason)
 			now = now.Add(2 * time.Hour)
 			generate(t, f, false)
 			if final := cliWaitRead(t, f, o.ID); final.AttemptID != last.ID || final.State != "held" {

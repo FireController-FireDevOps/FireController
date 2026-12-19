@@ -352,7 +352,9 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 				}
 				continue
 			}
-			return preparation, reviewHold(hostedAllowanceFailureReason(observed.Reason, err))
+			reason := hostedAllowanceHoldReason(pass, observed, err)
+			slog.Warn("hosted allowance check held", "operation", operation.ID, "pull", operation.PullNumber, "reason", reason, "stage", observed.Reason, "query", observed.QueryID != "", "pass", pass+1, "cause", hostedFailureCause(err))
+			return preparation, reviewHold(reason)
 		}
 		if observed.Observation.State == "available_observed" {
 			break
@@ -555,6 +557,34 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 func hostedPostOutcomeUnknown(err error) bool {
 	var failure *reviewprovider.Error
 	return errors.As(err, &failure) && failure.OutcomeUnknown
+}
+
+// hostedAllowanceHoldReason picks the hold for a failed allowance check. When
+// the local store shed the first query read or journal write before any query
+// existed, nothing reached the provider: that is transient and retries on the
+// unused-preparation schedule instead of holding terminally.
+func hostedAllowanceHoldReason(pass int, observed ObservedHostedAllowance, err error) string {
+	if pass == 0 && observed.QueryID == "" && retryableHostedRetention(err) {
+		return "hosted_allowance_overloaded"
+	}
+	return hostedAllowanceFailureReason(observed.Reason, err)
+}
+
+// hostedFailureCause names a typed failure class for logs; provider text and
+// private paths stay out.
+func hostedFailureCause(err error) string {
+	var local *core.Error
+	if errors.As(err, &local) {
+		return local.Code
+	}
+	var provider *reviewprovider.Error
+	if errors.As(err, &provider) {
+		return provider.Code
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "context_ended"
+	}
+	return "other"
 }
 
 // Keep only maintained stage facts and typed failure classes. Provider text,

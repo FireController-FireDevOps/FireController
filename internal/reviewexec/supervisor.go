@@ -416,7 +416,7 @@ func preparationReason(err error) string {
 				}
 			}
 			switch reason := details["reason"]; reason {
-			case "hosted_allowance_history_invalid", "hosted_allowance_history_unavailable", "hosted_allowance_capture_invalid", "hosted_allowance_capture_unavailable", "hosted_allowance_query_post_unproven", "hosted_allowance_query_recording_pending", "hosted_allowance_capture_recording_pending":
+			case "hosted_allowance_history_invalid", "hosted_allowance_history_unavailable", "hosted_allowance_capture_invalid", "hosted_allowance_capture_unavailable", "hosted_allowance_query_post_unproven", "hosted_allowance_query_recording_pending", "hosted_allowance_capture_recording_pending", overloadedHostedAllowanceHold:
 				return reason
 			case "target_merged", "target_closed", "target_superseded", "pull_draft", "provider_activity_rate_limited", "provider_activity_unauthorized", "provider_activity_not_found", "provider_activity_response_invalid", "provider_activity_unavailable", "provider_activity_ambiguous", "provider_activity_state_unknown", "provider_activity_observation_invalid":
 				return reason

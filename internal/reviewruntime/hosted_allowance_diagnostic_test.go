@@ -176,3 +176,24 @@ func TestHostedAllowanceFailureReasonFiniteSafeStages(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedAllowanceHoldReasonRetriesOverloadBeforeAnyQuery(t *testing.T) {
+	overloaded := core.Fail("overloaded", "PRIVATE", 503)
+	for _, tc := range []struct {
+		pass     int
+		observed ObservedHostedAllowance
+		err      error
+		want     string
+	}{
+		{0, ObservedHostedAllowance{Reason: "allowance_not_proven"}, overloaded, "hosted_allowance_overloaded"},
+		{0, ObservedHostedAllowance{Reason: "allowance_not_proven"}, core.Fail("storage_unavailable", "PRIVATE", 500), "hosted_allowance_overloaded"},
+		// A query may already exist or have been posted: never retry blind.
+		{0, ObservedHostedAllowance{Reason: "allowance_not_proven", QueryID: "review_hosted_query_1"}, overloaded, "hosted_allowance_unproven"},
+		{1, ObservedHostedAllowance{Reason: "allowance_not_proven"}, overloaded, "hosted_allowance_unproven"},
+		{0, ObservedHostedAllowance{Reason: "allowance_not_proven"}, core.Fail("validation_failed", "PRIVATE", 400), "hosted_allowance_unproven"},
+	} {
+		if got := hostedAllowanceHoldReason(tc.pass, tc.observed, tc.err); got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+}
