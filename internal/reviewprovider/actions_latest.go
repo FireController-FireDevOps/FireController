@@ -18,9 +18,11 @@ func LatestActionsRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
 	return latestActionsRuns(in)
 }
 
-// Named waits select only pull_request runs, but validate the entire inventory.
-func latestNamedWaitRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
-	return latestActionsRuns(in, "pull_request")
+// Named waits rank only pull_request runs attributed to the exact comparison.
+func latestNamedWaitRuns(in ActionsHeadInventory, target CITarget) (ActionsHeadInventory, error) {
+	return latestActionsRunsMatching(in, func(run ActionsHeadRun) bool {
+		return validPullNumber(target.PullNumber) && run.attributesNamedPull(target)
+	}, "pull_request")
 }
 
 func latestActionsRuns(in ActionsHeadInventory, events ...string) (ActionsHeadInventory, error) {

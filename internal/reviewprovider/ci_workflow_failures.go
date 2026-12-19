@@ -68,7 +68,7 @@ func (g *GitHub) ObserveCIGateWithWorkflowAttention(ctx context.Context, target 
 	return g.observeCIGateWithWorkflowAttention(ctx, target, gateRef, workflowIDs, headWorkflowIDs, historicalWorkflowIDs)
 }
 
-func (g *GitHub) observeCIGateWithWorkflowAttention(ctx context.Context, target CITarget, gateRef string, workflowIDs, headWorkflowIDs, historicalWorkflowIDs []int64) (CIObservation, []CIWorkflowFailure, error) {
+func (g *GitHub) observeCIGateWithWorkflowAttention(ctx context.Context, target CITarget, gateRef string, workflowIDs, headWorkflowIDs, historicalWorkflowIDs []int64, beforeHistory ...func(CIObservation, []ActionsAttempt) ([]ActionsAttempt, error)) (CIObservation, []CIWorkflowFailure, error) {
 	failures := []CIWorkflowFailure{}
 	wanted := make(map[int64]bool, len(workflowIDs))
 	if ctx == nil || len(workflowIDs) > 16 {
@@ -100,11 +100,11 @@ func (g *GitHub) observeCIGateWithWorkflowAttention(ctx context.Context, target 
 	if err != nil || len(wanted) == 0 {
 		return observation, failures, err
 	}
-	return g.collectCIWorkflowAttention(ctx, target, observation, wanted, headWanted, historicalWanted)
+	return g.collectCIWorkflowAttention(ctx, target, observation, wanted, headWanted, historicalWanted, beforeHistory...)
 }
 
 // Keep optional collection separate from the completed required-gate read.
-func (g *GitHub) collectCIWorkflowAttention(ctx context.Context, target CITarget, observation CIObservation, wanted, headWanted, historicalWanted map[int64]bool) (CIObservation, []CIWorkflowFailure, error) {
+func (g *GitHub) collectCIWorkflowAttention(ctx context.Context, target CITarget, observation CIObservation, wanted, headWanted, historicalWanted map[int64]bool, beforeHistory ...func(CIObservation, []ActionsAttempt) ([]ActionsAttempt, error)) (CIObservation, []CIWorkflowFailure, error) {
 	failures := []CIWorkflowFailure{}
 	var err error
 	headOnly := len(headWanted) > 0 && ciHeadWorkflowCandidate(observation)
@@ -150,6 +150,12 @@ func (g *GitHub) collectCIWorkflowAttention(ctx context.Context, target CITarget
 	// Collect each selected latest run (and its direct failure) before any
 	// older skipped-run chain can spend the remaining shared attempt budget.
 	for _, history := range []bool{false, true} {
+		if history && len(beforeHistory) != 0 {
+			attempts, err = beforeHistory[0](observation, attempts)
+			if err != nil {
+				return observation, withoutUnrecheckedFallback(), err
+			}
+		}
 		for _, newest := range latest.Runs {
 			if !wanted[newest.WorkflowID] {
 				continue

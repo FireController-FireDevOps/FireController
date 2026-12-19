@@ -316,12 +316,12 @@ func namedCIWatchPastPauseEpoch(raw string, revision int64) bool {
 // Budget a complete pass without taking capacity already reserved by an earlier watch.
 func namedCIWatchHasSweepCapacity(now, deadline time.Time, unsettled int, earliest sql.NullString) bool {
 	horizon := now.Add(time.Duration(unsettled+1) * namedCIWatchSweepSlot)
-	if deadline.Before(horizon) || earliest.Valid != (unsettled > 0) {
+	if !deadline.After(horizon) || earliest.Valid != (unsettled > 0) {
 		return false
 	}
 	if !earliest.Valid {
 		return true
 	}
 	expiry, err := time.Parse(time.RFC3339Nano, earliest.String)
-	return err == nil && ReceiptTimestamp(expiry) == earliest.String && !expiry.Before(horizon)
+	return err == nil && ReceiptTimestamp(expiry) == earliest.String && expiry.After(horizon)
 }

@@ -171,3 +171,30 @@ func TestLatestActionsRunsNewerSkippedRunSupersedesExecutedRun(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestNamedWaitRunsAttributesBeforeRanking(t *testing.T) {
+	in := latestActionsFixture()
+	const base = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	target := CITarget{PullNumber: 42, RepositoryID: in.RepositoryID, HeadSHA: in.HeadSHA, BaseSHA: base, BaseRef: "main"}
+	watched := latestActionsRun(8, 30, 8)
+	watched.namedPull = namedRunPull{42, in.RepositoryID, in.HeadSHA, base, "main"}
+	other := latestActionsRun(9, 30, 9)
+	other.namedPull = namedRunPull{43, in.RepositoryID, in.HeadSHA, base, "main"}
+	unknown := latestActionsRun(10, 30, 10)
+	wrongBase := latestActionsRun(11, 30, 11)
+	wrongBase.namedPull = namedRunPull{42, in.RepositoryID, in.HeadSHA, base, "develop"}
+	in.Runs = []ActionsHeadRun{unknown, other, watched, wrongBase}
+
+	got, err := latestNamedWaitRuns(in, target)
+	if err != nil || !reflect.DeepEqual(got.Runs, []ActionsHeadRun{watched}) {
+		t.Fatal("other or unknown comparisons hid the watched run", got, err)
+	}
+	generic, err := LatestActionsRuns(in)
+	if err != nil || !reflect.DeepEqual(generic.Runs, []ActionsHeadRun{wrongBase}) {
+		t.Fatal("ordinary selection changed", generic, err)
+	}
+	in.Runs[0].CheckSuiteID = watched.CheckSuiteID
+	if _, err := latestNamedWaitRuns(in, target); err == nil {
+		t.Fatal("an unattributed row bypassed complete inventory validation")
+	}
+}

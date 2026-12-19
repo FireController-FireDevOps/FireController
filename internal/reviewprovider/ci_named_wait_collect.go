@@ -69,11 +69,11 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 	if o, err = g.headKeyedNamedWaitEvidence(ctx, o); err != nil {
 		return CIObservation{}, err
 	}
-	latest, err := latestNamedWaitRuns(*o.Actions)
+	latest, err := latestNamedWaitRuns(*o.Actions, p.target)
 	if err != nil {
 		return CIObservation{}, err
 	}
-	finalize := func() (CIObservation, error) {
+	finalize := func(selected ActionsHeadRun) (CIObservation, error) {
 		current, err := g.RequiredCheckAuthority(ctx, p.target.Repository, p.gate)
 		if err != nil {
 			return CIObservation{}, err
@@ -91,7 +91,29 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 		if !sameCICandidate(*o.Candidate, candidate) {
 			return CIObservation{}, nil
 		}
-		return o, nil
+		// The attempt read fences only its selected suite. Re-read the
+		// bounded head inventory to detect a newer eligible suite without
+		// treating the separate reads as one atomic provider snapshot.
+		inventory, err := g.ActionsRunsForHead(ctx, p.target.Repository, p.target.RepositoryID, p.target.HeadSHA)
+		if err != nil {
+			return CIObservation{}, err
+		}
+		currentLatest, err := latestNamedWaitRuns(inventory, p.target)
+		if err != nil {
+			return CIObservation{}, err
+		}
+		for _, run := range currentLatest.Runs {
+			if run.WorkflowID != selected.WorkflowID {
+				continue
+			}
+			// The head branch label is not a named-watch proof field.
+			run.HeadBranch, selected.HeadBranch = "", ""
+			if run == selected {
+				return o, nil
+			}
+			break
+		}
+		return CIObservation{}, nil
 	}
 	for _, run := range latest.Runs {
 		if run.WorkflowID != p.selector.WorkflowID || run.ID != p.run || run.RunAttempt != p.attempt ||
@@ -100,7 +122,7 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 		}
 		for _, attempt := range o.Attempts {
 			if matchingCIWorkflowAttempt(run, attempt) {
-				return finalize()
+				return finalize(run)
 			}
 		}
 		// A named watch can select a job that is not itself a required check.
@@ -110,7 +132,7 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 			return CIObservation{}, err
 		}
 		o.Attempts = append(o.Attempts, attempt)
-		return finalize()
+		return finalize(run)
 	}
 	return CIObservation{}, nil
 }
