@@ -32,7 +32,7 @@ class ScopedSqliteProcTest(unittest.TestCase):
     def test_cancellation_reaps_owned_child_before_it_can_stop(self):
         with subprocess.Popen(
             [sys.executable, "-c",
-             "import os,signal,sys; sys.stdin.buffer.read(1); os.kill(os.getpid(),signal.SIGSTOP)"],
+             "import os,signal,sys;\nif sys.stdin.buffer.read(1): os.kill(os.getpid(),signal.SIGSTOP)"],
             stdin=subprocess.PIPE,
         ) as proc:
             _stop_test_child(proc)
