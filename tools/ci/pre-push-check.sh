@@ -6,7 +6,19 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 base=${1:-$(git merge-base HEAD origin/develop 2>/dev/null || echo HEAD)}
-mapfile -t files < <( { git diff --name-only --diff-filter=ACMR "$base" HEAD; git diff --name-only --diff-filter=ACMR HEAD; } | sort -u)
+if [[ -n "${PRE_PUSH_COMMITTED:-}" ]]; then
+    # A push sends HEAD, but the checks read the checkout. Refuse when a pushed
+    # file differs from HEAD in the index or working tree, or a staged-only
+    # mistake passes on the reformatted checkout (develop went red, 19 Dec 2026).
+    mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base" HEAD)
+    if ((${#files[@]})) && ! { git diff --quiet HEAD -- "${files[@]}" && git diff --cached --quiet HEAD -- "${files[@]}"; }; then
+        echo 'pre-push: pushed files differ from the checkout; commit (or restore) these first, so the checks see what is pushed:' >&2
+        { git diff --name-only HEAD -- "${files[@]}"; git diff --cached --name-only HEAD -- "${files[@]}"; } | sort -u >&2
+        exit 1
+    fi
+else
+    mapfile -t files < <( { git diff --name-only --diff-filter=ACMR "$base" HEAD; git diff --name-only --diff-filter=ACMR HEAD; } | sort -u)
+fi
 go_files=() web_files=() md_files=()
 for f in "${files[@]}"; do
     [[ -f "$f" ]] || continue

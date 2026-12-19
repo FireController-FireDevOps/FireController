@@ -21,6 +21,6 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         fi
         continue
     fi
-    tools/ci/pre-push-check.sh "$base" || status=1
+    PRE_PUSH_COMMITTED=1 tools/ci/pre-push-check.sh "$base" || status=1
 done
 exit $status
