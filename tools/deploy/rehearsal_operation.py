@@ -462,6 +462,11 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     supervisor.require_invocation_launcher(command[0])
         if scope:
             scoped_storage.require_pinned_root(root, storage[0])
+        if not supervised:
+            try:
+                owned_group.require_waitable_child()
+            except owned_group.Unsettled as error:
+                raise Refuse(str(error)) from error
         work.mkdir(mode=0o700)  # Existing, failed and crashed operations are never adopted.
         sync_directory(root)
         identity = {"version": 1, "kind": "replayable-rehearsal-not-enrolled",
@@ -575,7 +580,16 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             # owner has returned a terminal status and its group is gone.
             if _foreground_group_reaped is not None and process.returncode is not None:
                 _foreground_group_reaped(process)
-            staged_runner.unlink()
+            try:
+                staged_runner.unlink()
+            except OSError as error:
+                if code != 0:
+                    diagnostic = f"Settled foreground runner exit code: {code}"
+                    if hasattr(error, "add_note"):
+                        error.add_note(diagnostic)
+                    else:
+                        raise error from RuntimeError(diagnostic)
+                raise
         if code != 0:
             # A systemd client exit does not prove the external unit is gone.
             # Only a reaped foreground child with no remaining process group

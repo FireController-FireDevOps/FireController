@@ -167,7 +167,8 @@ def dispose(args, failure, held_locks, *, _consumer=None):
                 if identity(path)!=[s.st_dev,s.st_ino]:raise Refuse('custody lease replaced')
             if identity(args['lease'])!=proof['lease_identity'] or identity(work)!=proof['work_identity']:
                 raise Refuse('failure custody identity changed')
-            if read_record(work/'failure.json')!=proof:raise Refuse('failure proof changed')
+            if not same_json_record(read_record(work/'failure.json'), proof):
+                raise Refuse('failure proof changed')
             started=read_record(work/'started.json')
             validate_proof(proof,started)
             allowed={'started.json','failure.json','rehearsal.json','data','failed-disposal-intent.json'}
@@ -231,7 +232,7 @@ def verify_disposed(work):
             raise Refuse('unproven original failed disposition leases')
     if (set(receipt)!=fields or type(receipt['version']) is not int or receipt['version'] not in (1,2)
             or receipt['state']!='failed_equivalent_output_removed'
-            or receipt['evidence']!=proof or type(receipt['bytes']) is not int or receipt['bytes']<0
+            or not same_json_record(receipt['evidence'], proof) or type(receipt['bytes']) is not int or receipt['bytes']<0
             or (receipt['bytes']==0 and proof['output_sha256']!=hashlib.sha256(b'').hexdigest())
             or type(intent.get('version')) is not int
             or not same_json_record(intent, dict(receipt, state='failed_equivalent_disposal_prepared'))

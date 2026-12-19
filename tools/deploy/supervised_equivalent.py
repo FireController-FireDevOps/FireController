@@ -121,7 +121,7 @@ def prepared_intent(work, intent, proof, held):
               'runner_identity', 'original_leases'}
     if (not isinstance(intent, dict) or set(intent) != fields
             or type(intent['version']) is not int or intent['version'] != 2
-            or intent['state'] != 'prepared' or intent['evidence'] != proof
+            or intent['state'] != 'prepared' or not common.same_json_record(intent['evidence'], proof)
             or proof['output_sha256'] != proof['source_sha256']
             or type(intent['database_bytes']) is not int or intent['database_bytes'] < 0
             or type(intent['runner_bytes']) is not int or intent['runner_bytes'] <= 0
@@ -186,7 +186,7 @@ def recover_prepared(*, root, budget_lease, source_lease, lease, operation_name,
             raise Refuse('protected supervised database changed')
         require_staged_runner()
         if (common.read_record(work / INTENT) != intent
-                or common.read_record(work / 'supervised-failure.json') != proof):
+                or not common.same_json_record(common.read_record(work / 'supervised-failure.json'), proof)):
             raise Refuse('retained supervised recovery evidence changed')
         prepared_intent(work, intent, proof, held)
         if supervisor.qualify_failure(work, lease, held[-1][1], observed, proof['exit_code']) != proof['supervisor']:
@@ -227,7 +227,8 @@ def dispose(args, failure, held_locks, *, _consumer=None):
             for path,fd in held_locks+[(args['lease'],consumer)]:
                 s=os.fstat(fd.fileno())
                 if common.identity(path)!=[s.st_dev,s.st_ino]:raise Refuse('supervised lease replaced')
-            if common.read_record(work/'supervised-failure.json')!=proof:raise Refuse('supervised failure changed')
+            if not common.same_json_record(common.read_record(work/'supervised-failure.json'), proof):
+                raise Refuse('supervised failure changed')
             validate_record(work,proof)
             if supervisor.qualify_failure(work,Path(args['lease']),consumer,observed,proof['exit_code'])!=proof['supervisor']:
                 raise Refuse('supervised terminal identity changed')
@@ -284,7 +285,7 @@ def verify_disposed(work):
     validate_record(work,proof)
     if receipt['version']==2 and receipt['original_leases'][-1][1:]!=proof['lease_identity']:
         raise Refuse('retained supervised consumer lease changed')
-    if (receipt['evidence'] != proof or proof['output_sha256'] != proof['source_sha256']
+    if (not common.same_json_record(receipt['evidence'], proof) or proof['output_sha256'] != proof['source_sha256']
             or (database_bytes == 0 and proof['output_sha256'] != hashlib.sha256(b'').hexdigest())):
         raise Refuse('invalid supervised equivalence')
     inventory(work,removed=True)
