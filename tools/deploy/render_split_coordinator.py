@@ -22,6 +22,13 @@ def _mentions_binding(node, names):
     return False
 
 
+def _normalized_absolute_path(value):
+    if isinstance(value, bytes):
+        value = value.decode('latin1')
+    return (posixpath.normpath('/' + value.lstrip('/'))
+            if isinstance(value, str) and value.startswith('/') else None)
+
+
 def _other_root_literal(node, root_literal, old_root, sibling_literals):
     if node is root_literal or not isinstance(node, ast.Constant):
         return False
@@ -30,8 +37,9 @@ def _other_root_literal(node, root_literal, old_root, sibling_literals):
         value = value.decode('latin1')
     if not isinstance(value, str):
         return False
-    if value.startswith('/'):
-        path = Path(posixpath.normpath('/' + value.lstrip('/')))
+    normalized = _normalized_absolute_path(value)
+    if normalized is not None:
+        path = Path(normalized)
         original = Path(old_root)
         if path == original or original in path.parents:
             return True
@@ -42,7 +50,7 @@ def _other_root_literal(node, root_literal, old_root, sibling_literals):
     return node not in sibling_literals or not re.fullmatch(re.escape(old_root) + r'[a-z0-9-]+', value)
 
 
-def _literal_path_has_original_root(node, old_root):
+def _normalized_joined_literal_path(node):
     if (
         not isinstance(node, ast.Call)
         or not isinstance(node.func, ast.Name)
@@ -51,12 +59,13 @@ def _literal_path_has_original_root(node, old_root):
         or node.keywords
         or not all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args)
     ):
-        return False
-    joined = posixpath.join(*(arg.value for arg in node.args))
-    if not joined.startswith('/'):
-        return False
-    normalized = posixpath.normpath('/' + joined.lstrip('/'))
-    return normalized == old_root or normalized.startswith(old_root + '/')
+        return None
+    return _normalized_absolute_path(posixpath.join(*(arg.value for arg in node.args)))
+
+
+def _literal_path_has_original_root(node, old_root):
+    normalized = _normalized_joined_literal_path(node)
+    return normalized is not None and (normalized == old_root or normalized.startswith(old_root + '/'))
 
 
 def render(original, fresh_root, expected_sha256, old_root):
@@ -114,12 +123,14 @@ def render(original, fresh_root, expected_sha256, old_root):
         if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
             continue
         value = statement.value
+        if _normalized_joined_literal_path(value) == fresh_root:
+            raise ValueError('fresh operation root matches a retained template reference')
         if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
                 and value.func.id == 'Path' and len(value.args) == 1 and not value.keywords):
             value = value.args[0]
         if isinstance(value, ast.Constant):
             sibling_literals.add(value)
-    if any(node.value in (fresh_root, fresh_root.encode('ascii')) for node in sibling_literals
+    if any(_normalized_absolute_path(node.value) == fresh_root for node in sibling_literals
            if node is not root_literal):
         raise ValueError('fresh operation root matches a retained template reference')
     if any(
