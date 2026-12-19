@@ -68,10 +68,13 @@ export function HealthBanner({ list, projectID }: { list?: HealthIssueList; proj
   const visible = healthVisible(list, projectID) ? list : undefined;
   const open = visible?.issues.filter((issue) => issue.state === 'open') ?? [];
   const { rows, displayed } = visible ? stuckReviewRows(visible) : { rows: [], displayed: new Set<string>() };
-  // Only subtract exact open rows included in this bounded snapshot.
+  // Critical severity is only known for grouped issues in this page.
   const grouped = open.filter(issue => displayed.has(issue.id));
   const independent = open.filter(issue => !displayed.has(issue.id));
-  const openCount = Math.max(0, (visible?.open_count ?? open.length) - grouped.length);
+  // The projection can represent open primaries outside the issue page.
+  const openCount = visible?.open_count === undefined
+    ? independent.length
+    : Math.max(0, visible.open_count - displayed.size);
   const criticalCount = open.filter(issue => issue.severity === 'critical').length;
   const groupedCritical = grouped.filter(issue => issue.severity === 'critical').length;
   const critical = (visible?.open_critical_count ?? criticalCount) > groupedCritical;

@@ -30,6 +30,24 @@ function fixture() {
 }
 
 describe('live private project views', () => {
+  it.each(['policy event', 'full replay'] as const)('refreshes only this project’s enrollment defaults on %s', async (trigger) => {
+    const f = fixture();
+    try {
+      const suffix = ['settings', 'review-enrollment-defaults'];
+      const defaults = f.add(suffix);
+      const unrelatedSetting = f.add(['settings', 'unrelated']);
+      const otherProject = f.add(suffix, true, ['fc', 'session', 'instance', 'other', 'worker']);
+      const signal = new AbortController().signal;
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'reviews.rounds_configured', resource_id: 'review' }]), signal);
+      expect(defaults.reads()).toBe(0);
+      const event = page([{ event_type: 'reviews.policy_configured', resource_id: 'project' }]);
+      await refreshProjectMetadata(f.client, key, trigger === 'policy event' ? event : undefined, signal);
+      expect(defaults.reads()).toBe(1);
+      expect(unrelatedSetting.reads()).toBe(0);
+      expect(otherProject.reads()).toBe(0);
+    } finally { f.close(); }
+  });
+
   it('coalesces job changes into affected active reads without fetching unrelated context or archives', async () => {
     const f = fixture();
     const jobs = f.add(['jobs', '', false, '']);

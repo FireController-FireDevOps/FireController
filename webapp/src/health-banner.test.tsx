@@ -136,6 +136,45 @@ describe('health banner', () => {
     expect(renderToStaticMarkup(<HealthBanner list={list} projectID="other" />)).not.toContain('Detector text');
   });
 
+  it('counts projected open issues outside the ordinary page without inventing independent issues', () => {
+    const since = '2026-12-18T10:00:00Z';
+    const primary = (i: number): HealthIssue => ({
+      id: `review_${i}`, kind: 'stuck_review_operation', detail: 'Stuck review.',
+      state: 'open', severity: 'warning', first_seen_at: since, last_seen_at: since,
+      occurrences: 1, reminders: 0,
+    });
+    const issues = Array.from({ length: 100 }, (_, i) => primary(i));
+    const list: HealthIssueList = {
+      visible: true, operations_home_project_id: 'project_home', operators_configured: true,
+      issues,
+      stuck_work: [0, 100].map(i => ({
+        kind: 'stuck_review_operation', issue_id: primary(i).id,
+        project_id: 'project_home', project_name: 'Home', channel: 'hosted',
+        operation_id: `review_operation_${i}`, pull_number: i + 1,
+        since, reminders: 0, detail: 'Stuck review.',
+      })),
+    };
+    const render = (value: HealthIssueList) =>
+      renderToStaticMarkup(<HealthBanner list={value} projectID="project_home" />);
+
+    for (const open_count of [101, undefined]) {
+      const html = render({ ...list, open_count });
+      expect(html).toContain('<summary>101 stuck work items</summary>');
+      expect(html).not.toContain('instance health issue');
+    }
+    expect(render({ ...list, open_count: 102 })).toContain('<summary>1 instance health issue is open</summary>');
+    const mixed = {
+      ...list,
+      issues: [...issues.slice(0, 99), { ...primary(99), id: 'disk', kind: 'disk_low', detail: 'Disk low.' }],
+    };
+    for (const open_count of [101, undefined]) {
+      const html = render({ ...mixed, open_count });
+      expect(html).toContain('<summary>100 stuck work items</summary>');
+      expect(html).toContain('<summary>1 instance health issue is open</summary>');
+      expect(html).toContain('Disk low.');
+    }
+  });
+
   it('labels issue kinds without using their subject', () => {
     expect(healthIssueLabel({ kind: 'backup_offsite' })).toBe('Offsite backup');
     expect(healthIssueLabel({ kind: 'wake_failed' })).toBe('Worker wake failed');

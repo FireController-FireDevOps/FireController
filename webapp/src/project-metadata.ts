@@ -186,6 +186,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'job-waits', 'job-authored-summary', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
+    add('settings', 'review-enrollment-defaults');
   }
   for (const { event_type: type, resource_id: id } of items) {
     if (type === 'project.presentation_changed') {
@@ -230,6 +231,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('notes'); add('note', id); add('note-history', id);
     } else if (type.startsWith('review.') || type.startsWith('reviews.')) {
       add('reviews', 'current'); add('reviews', 'policy-assessment');
+      if (type === 'reviews.policy_configured') add('settings', 'review-enrollment-defaults');
     }
   }
   // Prefixes within a page can overlap (for example a map rename and job

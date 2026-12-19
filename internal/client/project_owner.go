@@ -385,7 +385,21 @@ func validReviewRoundDefaults(value *ReviewRoundDefaults) bool {
 	return true
 }
 
+const effectivePolicyUnconfigured = "unconfigured"
+
+type unconfiguredEffectiveReviewPolicy struct {
+	ProjectID string `json:"project_id"`
+	State     string `json:"state"`
+}
+
 type EffectiveReviewPolicyRecord struct {
+	// State is "unconfigured" when there is no effective review policy.
+	// Configured responses do not carry a state field.
+	State string `json:"-"`
+	configuredEffectiveReviewPolicy
+}
+
+type configuredEffectiveReviewPolicy struct {
 	ProjectID              string             `json:"project_id"`
 	Revision               int64              `json:"revision"`
 	ActorID                string             `json:"actor_id"`
@@ -399,6 +413,23 @@ type EffectiveReviewPolicyRecord struct {
 	} `json:"effective_round_defaults"`
 }
 
+func (v EffectiveReviewPolicyRecord) MarshalJSON() ([]byte, error) {
+	if v.State == effectivePolicyUnconfigured {
+		return json.Marshal(unconfiguredEffectiveReviewPolicy{ProjectID: v.ProjectID, State: v.State})
+	}
+	return json.Marshal(v.configuredEffectiveReviewPolicy)
+}
+
+func decodeEffectiveReviewPolicy(data []byte, dst any) error {
+	var unconfigured unconfiguredEffectiveReviewPolicy
+	if err := decodeResponse(data, &unconfigured); err == nil && unconfigured.State == effectivePolicyUnconfigured {
+		v := dst.(*EffectiveReviewPolicyRecord)
+		v.ProjectID, v.State = unconfigured.ProjectID, unconfigured.State
+		return nil
+	}
+	return decodeResponse(data, &dst.(*EffectiveReviewPolicyRecord).configuredEffectiveReviewPolicy)
+}
+
 func (c *Client) validReviewPolicyRecord(v ReviewPolicyRecord) bool {
 	return v.ProjectID == c.identity.ProjectID && v.Revision >= 1 && validID(v.ActorID) && validJobProgressTime(v.RecordedAt) && ownerChannels(v.Policy.RequiredChannels) &&
 		v.Policy.PausedChannels != nil && validPausedChannels(v.Policy.PausedChannels) && v.Policy.MaxReviewFiles >= 0 && v.Policy.MaxReviewFiles <= 100000 &&
@@ -408,9 +439,15 @@ func (c *Client) validReviewPolicyRecord(v ReviewPolicyRecord) bool {
 func (c *Client) ReadEffectiveReviewPolicy(ctx context.Context) (EffectiveReviewPolicyRecord, error) {
 	var v EffectiveReviewPolicyRecord
 	query := url.Values{"view": {"effective_round_defaults"}}
-	err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "policy"), query, true, "", nil, http.StatusOK, false, &v, 8<<10, decodeResponse)
+	err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "policy"), query, true, "", nil, http.StatusOK, false, &v, 8<<10, decodeEffectiveReviewPolicy)
 	if err != nil {
 		return v, err
+	}
+	if v.State == effectivePolicyUnconfigured {
+		if v.ProjectID != c.identity.ProjectID {
+			return EffectiveReviewPolicyRecord{}, invalidResponse()
+		}
+		return v, nil
 	}
 	d := v.EffectiveRoundDefaults
 	if !c.validReviewPolicyRecord(ReviewPolicyRecord{ProjectID: v.ProjectID, Revision: v.Revision, ActorID: v.ActorID, RecordedAt: v.RecordedAt, Policy: v.Policy}) || d == nil || !validReviewRoundDefaults(&d.Fallback) || !reviewtiers.Valid(d.Tiers) || !reviewtiers.Valid(v.RoundSizeTiers) {
