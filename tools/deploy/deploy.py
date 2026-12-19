@@ -244,18 +244,43 @@ def develop_after_wait(head):
     return tip
 
 
+GREEN_LOOKBACK = 40
+
+
+def newest_green(candidates, passed, exact):
+    """First candidate (newest first) listed as passed whose exact proof holds."""
+    return next((c for c in candidates if c in passed and exact(c)), None)
+
+
 def require_develop_ci(source):
+    """Return the newest first-parent develop commit up to source with passing CI.
+
+    Develop pushes arrive faster than CI finishes, so the tip is often still
+    running. Deploying the newest green commit keeps deploys moving; the tip
+    follows in a later deploy once its own run passes.
+    """
     spec = importlib.util.spec_from_file_location(
         "fc_exact_ci_proof", REPO / "tools" / "ci" / "exact-ci-proof.py",
     )
     proof = importlib.util.module_from_spec(spec)
+    chosen = None
     try:
         spec.loader.exec_module(proof)
-        green = proof.exact_develop_push_green(source, proof.github_reader())
+        candidates = out(["git", "--no-replace-objects", "-C", str(REPO), "rev-list", "--first-parent",
+                          "--max-count=" + str(GREEN_LOOKBACK), source]).split()
+        passed = {run.get("head_sha") for run in proof.github_reader()(
+            f"repos/{proof.CANONICAL_REPOSITORY}/actions/workflows/{proof.CANONICAL_CI_WORKFLOW_ID}/runs"
+            "?event=push&branch=develop&status=success&per_page=100")["workflow_runs"]}
+        chosen = newest_green(candidates, passed, lambda c: proof.exact_develop_push_green(c, proof.github_reader()))
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
-        green = False
-    if not green:
-        raise SystemExit("refusing: exact canonical develop CI has not passed for " + source)
+        chosen = None
+    if chosen is None:
+        raise SystemExit("refusing: exact canonical develop CI has not passed for " + source
+                         + " or its last " + str(GREEN_LOOKBACK - 1) + " first-parent ancestors")
+    if chosen != source:
+        print("develop CI has not passed yet for", source, "; deploying", chosen,
+              "the newest develop commit whose CI passed", flush=True)
+    return chosen
 
 
 def run_pinned(a, head, args, ensure_queued):
@@ -281,7 +306,11 @@ def run_pinned(a, head, args, ensure_queued):
                     print(source, "already live at", live, flush=True)
                     return 0
                 if not a.dry_run:
-                    require_develop_ci(source)
+                    source = require_develop_ci(source)
+                    if already_live(source, live):
+                        ensure_queued()
+                        print(source, "already live at", live, flush=True)
+                        return 0
                 run(["git", "-C", str(REPO), "worktree", "add", "--quiet", "--detach", str(tree), source])
                 added = True
                 print("deploying", source, "from a pinned worktree; later changes to this checkout do not affect it", flush=True)

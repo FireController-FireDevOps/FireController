@@ -892,6 +892,15 @@ class WakeHelperRefresh(unittest.TestCase):
 
 
 class DeployQueue(unittest.TestCase):
+    def test_newest_green_skips_a_tip_whose_ci_has_not_passed(self):
+        tip, running, green, older = "d" * 40, "c" * 40, "b" * 40, "a" * 40
+        checked = []
+        exact = lambda c: checked.append(c) or c != running
+        self.assertEqual(deploy.newest_green([tip, running, green, older], {running, green, older}, exact), green)
+        self.assertEqual(checked, [running, green])  # never trusts a listed run without the exact proof
+        self.assertEqual(deploy.newest_green([tip, green], {green, tip}, exact), tip)
+        self.assertIsNone(deploy.newest_green([tip, running], {running}, exact))
+
     def test_after_the_wait_deploys_newest_develop_that_contains_this_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             origin, clone = Path(tmp) / "origin.git", Path(tmp) / "clone"
@@ -988,6 +997,7 @@ class DeployQueue(unittest.TestCase):
                 self.assertEqual(selected, source)
                 worktrees = subprocess.check_output(git + ["worktree", "list", "--porcelain"], text=True)
                 self.assertEqual(sum(line.startswith("worktree ") for line in worktrees.splitlines()), 1)
+                return selected
 
             def phase(command, pinned_env, name):
                 require_ci.assert_called_once_with(source)

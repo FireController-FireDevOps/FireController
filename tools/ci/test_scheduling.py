@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 SUPERSESSION = """concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
-  cancel-in-progress: ${{ github.event_name != 'push' || github.ref == 'refs/heads/develop' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 """
 PUBLICATION = """    concurrency:
       group: container-publication-${{ github.ref }}
@@ -86,7 +86,7 @@ def inventory(text):
 
 
 class WorkflowAdmission:
-    """PR and develop-push cancellation, ready-event isolation, latest pending main push."""
+    """PR cancellation, ready-event isolation, and latest pending branch push."""
     def __init__(self):
         self.active, self.pending, self.cancelled = {}, {}, []
 
@@ -94,7 +94,7 @@ class WorkflowAdmission:
         group = f'firecontroller-ci-{event}-{ref}'.lower() + ('-ready' if ready else '')
         if group not in self.active:
             self.active[group] = run
-        elif event == 'push' and ref != 'refs/heads/develop':
+        elif event == 'push':
             if group in self.pending:
                 self.cancelled.append(self.pending[group])
             self.pending[group] = run
@@ -227,23 +227,15 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(admission.cancelled, [])
         self.assertEqual(set(admission.active.values()), {'synchronize', 'ready'})
 
-    def test_main_pushes_finish_with_only_latest_pending_run(self):
+    def test_classic_pushes_finish_with_only_latest_pending_run(self):
         admission = WorkflowAdmission()
         for number in range(5):
-            admission.submit(number, 'push', 'refs/heads/main')
+            admission.submit(number, 'push', 'refs/heads/develop')
         self.assertEqual(list(admission.active.values()), [0])
         self.assertEqual(admission.cancelled, [1, 2, 3])
         admission.finish(0)
         self.assertEqual(list(admission.active.values()), [4])
         self.assertFalse(admission.pending)
-
-    def test_develop_push_cancels_the_older_develop_run(self):
-        admission = WorkflowAdmission()
-        for number in range(3):
-            admission.submit(number, 'push', 'refs/heads/develop')
-        admission.submit('main', 'push', 'refs/heads/main')
-        self.assertEqual(admission.cancelled, [0, 1])
-        self.assertEqual(set(admission.active.values()), {2, 'main'})
 
     def test_latest_arrival_cancels_only_same_pr(self):
         admission = WorkflowAdmission()
