@@ -132,8 +132,12 @@ SHAs in place of the placeholders):
 ```
 
 Choose a TTL from 300 to 86,400 seconds. Enrollment returns a watch ID and
-expiry only after the exact current pull-request test-merge attempt and
-named job are independently proven running. Exact retries keep the same
+expiry only after the exact current pull-request attempt and named job
+are independently proven running. GitHub records a `pull_request` run and
+its check runs on the PR head, not on the test merge it checks out, so the
+watch proves the named job on that exact head while the PR keeps the same
+head, base and verified test merge. It does not claim which merge commit the
+run tested; merge coverage stays with the required gate. Exact retries keep the same
 receipt and do not extend expiry. MCP `wait_for_ci` and CLI waits without
 `--return-on-start` do not enroll.
 Admin-only, browser, OAuth, paused or retired worker access is not supported.

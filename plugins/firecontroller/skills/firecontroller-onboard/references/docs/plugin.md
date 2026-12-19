@@ -1,6 +1,6 @@
 # Skills plugin
 
-**In short:** the `firecontroller` plugin installs the three FireController skills (`firecontroller-use`, `firecontroller-reviews`, `firecontroller-onboard`) in Claude Code and Codex and keeps them matched to the server. Install it once per machine; it replaces hand-installed skill copies.
+**In short:** the `firecontroller` plugin installs the FireController skills (`firecontroller-use`, `firecontroller-reviews`, `firecontroller-onboard`, `firecontroller-review-health-check`) in Claude Code and Codex and keeps them matched to the server. Install it once per machine; it replaces hand-installed skill copies.
 
 ## What it contains
 
@@ -29,7 +29,7 @@ claude plugin install firecontroller@firecontroller
 
 Then turn on auto-update for the marketplace (`/plugin`, Marketplaces tab), or set `"autoUpdate": true` on its `extraKnownMarketplaces` entry in `~/.claude/settings.json`. Third-party marketplaces do not auto-update by default. Claude Code refreshes auto-updating marketplaces in the background of an interactive session; `/reload-plugins` or a new session loads the update. `claude plugin update firecontroller@firecontroller` updates at once.
 
-Codex (CLI, app and IDE, on any machine signed in to the account): the skills ride in the operator's account plugin, the App-backed plugin that already carries the FireController connector. With `"codex_account_plugin": "<plugin_id>"` in the deploy settings' `plugin` object, deploy builds an overlay archive (`package-clients.py account-plugin-archive`: the plugin's name, app and interface kept, version `<major>.<minor>.<commit count>`, the three skills added). It compares the archive hash using the previous release's labels with the hash recorded after the last successful upload. A differing hash or missing comparison triggers an upload with the current labels through Plugin Creator's `update_plugin`. That tool must be allowed without a prompt in the deploying machine's `~/.codex/config.toml`:
+Codex (CLI, app and IDE, on any machine signed in to the account): the skills ride in the operator's account plugin, the App-backed plugin that already carries the FireController connector. With `"codex_account_plugin": "<plugin_id>"` in the deploy settings' `plugin` object, deploy builds an overlay archive (`package-clients.py account-plugin-archive`: the plugin's name, app and interface kept, version `<major>.<minor>.<commit count>`, the skills added). It compares the archive hash using the previous release's labels with the hash recorded after the last successful upload. A differing hash or missing comparison triggers an upload with the current labels through Plugin Creator's `update_plugin`. That tool must be allowed without a prompt in the deploying machine's `~/.codex/config.toml`:
 
 ```toml
 [apps.connector_openai_plugin_creator.tools.update_plugin]

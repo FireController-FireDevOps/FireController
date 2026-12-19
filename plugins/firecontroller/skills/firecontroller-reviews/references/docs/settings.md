@@ -5,6 +5,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | Key | Values | Default | Scopes | Effect |
 | --- | --- | --- | --- | --- |
 | `settings.review.auto_restack` | `on`, `off` | `off` | instance, project | `off` stops new automatic branch pushes. See [auto-restack](review-source.md#auto-restack). |
+| `settings.review.integration_branch` | a branch name, or empty | empty | project | While auto-restack is on, merges every queued PR head the named branch lacks into it. See [integration branch](review-source.md#integration-branch). |
 | `settings.review.hosted_dispatch` | `on`, `hold` | `on` | instance, project | `hold` stops new Hosted allowance queries and review posts. Issued queries and reviews can still be observed, recovered and settled. |
 | `settings.review.cli_dispatch` | `on`, `hold` | `on` | instance, project | `hold` stops new CLI provider processes, including allowance checks. Running attempts settle normally. |
 | `settings.review.summary_posts` | `on`, `hold` | `on` | instance, project | `hold` keeps finished review summaries queued instead of posting them to GitHub. Releasing the hold posts them oldest first. |
