@@ -64,7 +64,13 @@ function stuckReviewRows(list: HealthIssueList) {
   return { rows, displayed };
 }
 
-export function HealthBanner({ list, projectID }: { list?: HealthIssueList; projectID: string }) {
+export function HealthBanner({ list, projectID, healthStatus }: {
+  list?: HealthIssueList;
+  projectID: string;
+  healthStatus?: 'all' | 'resolved';
+}) {
+  const detailHref = (issueID: string) =>
+    `/projects/${encodeURIComponent(projectID)}/health/${encodeURIComponent(issueID)}${healthStatus ? `?status=${healthStatus}` : ''}`;
   const visible = healthVisible(list, projectID) ? list : undefined;
   const open = visible?.issues.filter((issue) => issue.state === 'open') ?? [];
   const { rows, displayed } = visible ? stuckReviewRows(visible) : { rows: [], displayed: new Set<string>() };
@@ -119,7 +125,7 @@ export function HealthBanner({ list, projectID }: { list?: HealthIssueList; proj
                 <strong>
                   {work.critical ? 'Critical: ' : ''}
                   {work.id ? (
-                    <a href={`/projects/${encodeURIComponent(projectID)}/health/${encodeURIComponent(work.id)}`}>
+                    <a href={detailHref(work.id)}>
                       Review needs attention
                     </a>
                   ) : 'Review needs attention'}.
@@ -129,7 +135,7 @@ export function HealthBanner({ list, projectID }: { list?: HealthIssueList; proj
                   <p key={issue.id}>
                     <strong>
                       {issue.severity === 'critical' ? 'Critical: ' : ''}
-                      <a href={`/projects/${encodeURIComponent(projectID)}/health/${encodeURIComponent(issue.id)}`}>
+                      <a href={detailHref(issue.id)}>
                         {healthIssueLabel(issue)}
                       </a>.
                     </strong>{' '}{issue.detail}

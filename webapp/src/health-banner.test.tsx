@@ -125,6 +125,12 @@ describe('health banner', () => {
     expect(html.match(/Exact attempt report/g)).toHaveLength(1);
     expect(html).toContain('href="/projects/project_home/health/related"');
     expect(html).toContain('<a href="/projects/project_home/health/detector">Review needs attention</a>');
+    for (const healthStatus of ['all', 'resolved'] as const) {
+      const filtered = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" healthStatus={healthStatus} />);
+      expect(filtered).toContain(`href="/projects/project_home/health/detector?status=${healthStatus}"`);
+      expect(filtered).toContain(`href="/projects/project_home/health/related?status=${healthStatus}"`);
+      expect(filtered.match(/Exact attempt report/g)).toHaveLength(1);
+    }
     const withoutRelated: HealthIssueList = {
       ...list,
       issues: [],
