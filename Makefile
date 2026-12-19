@@ -27,7 +27,7 @@ ORDINARY_BUDGET_TESTS := $(REVIEW_TRANSFER_BUDGET_TEST)|$(REVIEW_OBSERVATION_BUD
 COHORT_INTEGRATION_TESTS := TestLifecycleBatchedCohortDoesNotCreditLateWatch|TestLifecycleBatchedCohortStopsPartnerAfterProviderLimit|TestLifecycleCohortRealProviderPublication|TestLifecycleMetadataPairActualProviderPublication|TestLifecycleMetadataQualificationActualProvider|TestLifecycleRequiredCIBatchActualPublication|TestLifecycleSuiteQualificationLimitPreservesCooldownAndEvidence|TestLifecycleSuiteQualificationUsesActualCredentialAndReservation
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: check check-steps check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build smoke browser-smoke browser-snapshot offsite-smoke
+.PHONY: hooks pre-push-check check check-steps check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build smoke browser-smoke browser-snapshot offsite-smoke
 
 # Heavy local gates queue behind one machine-wide lock; see tools/ci/README.md#machine-lock.
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
@@ -69,6 +69,14 @@ ci-selection-check:
 	python3 -m unittest discover -s tools/release -p 'test_*.py'
 	python3 -m unittest discover -s tools/heartbeat -p 'test_*.py'
 	python3 tools/ci/test-coverage.py
+
+# One-time per clone: git runs .githooks/pre-push (format checks on pushed files).
+hooks:
+	git config core.hooksPath .githooks
+
+# The fast checks the pre-push hook runs: gofmt, Prettier and docs on changed files (BASE defaults to the merge base with origin/develop).
+pre-push-check:
+	tools/ci/pre-push-check.sh $(BASE)
 
 fmt-check:
 	@files="$$($(GOFMT) -l cmd internal tools)" || exit $$?; if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi

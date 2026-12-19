@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Fast format checks on the files a push changes: gofmt, Prettier and
+# markdownlint (the whole-tree link check stays in make docs-check, ~7 s). Run by .githooks/pre-push and `make pre-push-check`;
+# develop went red from unformatted pushes twice on 19 Dec 2026.
+# Usage: pre-push-check.sh [BASE]   (default: the merge base with origin/develop)
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+base=${1:-$(git merge-base HEAD origin/develop 2>/dev/null || echo HEAD)}
+mapfile -t files < <( { git diff --name-only --diff-filter=ACMR "$base" HEAD; git diff --name-only --diff-filter=ACMR HEAD; } | sort -u)
+go_files=() web_files=() md_files=()
+for f in "${files[@]}"; do
+    [[ -f "$f" ]] || continue
+    case "$f" in
+        *.go) go_files+=("$f") ;;
+        webapp/src/*.ts | webapp/src/*.tsx | webapp/src/*.css | webapp/snapshot/*.tsx) web_files+=("${f#webapp/}") ;;
+    esac
+    [[ "$f" == *.md ]] && md_files+=("$f")
+done
+status=0
+if ((${#go_files[@]})); then
+    gofmt=${GOFMT:-$(command -v gofmt || { command -v go >/dev/null && echo "$(go env GOROOT)/bin/gofmt"; } || true)}
+    if [[ -z "$gofmt" ]]; then
+        echo 'gofmt: not found (put Go on PATH or set GOFMT); Go files were not checked' >&2
+        exit 1
+    fi
+    unformatted=$("$gofmt" -l "${go_files[@]}")
+    if [[ -n "$unformatted" ]]; then
+        printf 'gofmt: run gofmt -w on:\n%s\n' "$unformatted" >&2
+        status=1
+    fi
+fi
+if ((${#web_files[@]})); then
+    if [[ -x webapp/node_modules/.bin/prettier ]]; then
+        if ! (cd webapp && node_modules/.bin/prettier --check --log-level warn "${web_files[@]}"); then
+            echo 'prettier: run npm --prefix webapp run format' >&2
+            status=1
+        fi
+    else
+        echo 'prettier: webapp/node_modules is missing (npm --prefix webapp ci); webapp files were not checked' >&2
+        status=1
+    fi
+fi
+if ((${#md_files[@]})); then
+    if [[ -x node_modules/.bin/markdownlint-cli2 ]]; then
+        node_modules/.bin/markdownlint-cli2 "${md_files[@]}" >/dev/null 2>&1 || {
+            node_modules/.bin/markdownlint-cli2 "${md_files[@]}" >&2 || true
+            status=1
+        }
+    else
+        echo 'markdownlint: node_modules is missing (npm ci); Markdown files were not checked' >&2
+        status=1
+    fi
+fi
+exit $status
