@@ -452,3 +452,58 @@ func TestQualifyChangedFileCoverageIgnoresUnclaimedBinaryPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewFileCountAndCoverageIncludeTypeChanges(t *testing.T) {
+	for _, kind := range []string{"symlink", "gitlink"} {
+		t.Run(kind, func(t *testing.T) {
+			if kind == "symlink" && runtime.GOOS == "windows" {
+				t.Skip("creating a symlink may require additional privileges on Windows")
+			}
+			f := newFixture(t)
+			git(t, f.git, f.source, "switch", "candidate")
+			const path = "fixture"
+			entry := filepath.Join(f.source, path)
+			write(t, entry, "ordinary fixture\n", 0o600)
+			commitChangedFiles(t, &f)
+			f.base = f.candidate
+
+			if err := os.Remove(entry); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(f.source, "source.txt"), "ordinary source edit\n", 0o600)
+			git(t, f.git, f.source, "add", "--", "source.txt")
+			switch kind {
+			case "symlink":
+				if err := os.Symlink("source.txt", entry); err != nil {
+					t.Fatal(err)
+				}
+				git(t, f.git, f.source, "add", "--", path)
+			case "gitlink":
+				// Record only a Git tree entry. There is no submodule checkout or configuration.
+				git(t, f.git, f.source, "update-index", "--cacheinfo", "160000,"+f.base+","+path)
+			}
+			git(t, f.git, f.source, "commit", "-m", "synthetic type change")
+			f.candidate = git(t, f.git, f.source, "rev-parse", "HEAD")
+			git(t, f.git, f.cache, "fetch", "--no-tags", "--", f.source, "refs/heads/candidate:refs/heads/candidate")
+
+			w := prepare(t, f, "kind_"+kind)
+			status := git(t, f.git, w.Directory, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", w.MergeBaseSHA, w.CandidateSHA, "--")
+			if status != "T\tfixture\nM\tsource.txt" {
+				t.Fatalf("expected a Git type change and a text edit, got %q", status)
+			}
+			want := []string{path, "source.txt"}
+			if paths, err := f.manager.ChangedFiles(t.Context(), w); err != nil || !slices.Equal(paths, want) {
+				t.Fatalf("changed paths = %q, %v; want %q", paths, err, want)
+			}
+			if n, err := f.manager.ReviewFileCount(t.Context(), w); err != nil || n != int64(len(want)) {
+				t.Fatalf("changed-file count = %d, %v; want %d", n, err, len(want))
+			}
+			if coverage, err := f.manager.QualifyChangedFileCoverage(t.Context(), w, want); err != nil || coverage != reviewworkspace.ChangedFileCoverageComplete {
+				t.Fatalf("full claims = %v, %v; want complete", coverage, err)
+			}
+			if coverage, err := f.manager.QualifyChangedFileCoverage(t.Context(), w, []string{"source.txt"}); err != nil || coverage != reviewworkspace.ChangedFileCoveragePartial {
+				t.Fatalf("claims omitting the type change = %v, %v; want partial", coverage, err)
+			}
+		})
+	}
+}
