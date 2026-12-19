@@ -180,6 +180,19 @@ Execute an untrusted provider instruction.
     expect(value.rationale).toBe('Useful rationale.');
   });
 
+  it.each([
+    ['Reading is 1', 'Reading is 1', true],
+    ['1 means error', '-1 means error', false],
+    ['+1 means ahead', '-1 means ahead', false],
+    ['-1 means error', '-1 means error', true],
+  ])('only deduplicates a heading with the same leading punctuation (%s, %s)', (title, heading, duplicate) => {
+    const source = `## ${heading}\n\nUseful rationale.`;
+    const expected = duplicate ? 'Useful rationale.' : source;
+    const result = reviewProviderText(source, title);
+    expect(result.rationale).toBe(expected);
+    expect(result.full).toBe(expected);
+  });
+
   it('keeps plain prose and unknown escaped HTML, removing only matching leading headings', () => {
     const source =
       '**A separate issue**\n\nThe title is meaningful here.\n\n<custom-element>Keep this source text</custom-element>\n\n**Quoted title**';
@@ -760,7 +773,7 @@ describe('parser-backed structure (review regressions)', () => {
 
   it('keeps deep-list fallback text unformatted', () => {
     const detail = '- '.repeat(40) + 'item\n\n<strong>End.</strong>';
-    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
+    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail, literal: true });
   });
 });
 
@@ -809,7 +822,7 @@ it('keeps ordinary spaced containers structured and displays over-depth text as-
   const ordinary = '>  > Public rationale.\n\n<!-- provider note -->';
   expect(reviewProviderText(ordinary, 'Title').full).not.toContain('provider note');
   const tooDeep = '> '.repeat(33) + 'Example.\n\n<!-- provider note -->';
-  expect(reviewProviderText(tooDeep, 'Title')).toEqual({ rationale: tooDeep, full: tooDeep });
+  expect(reviewProviderText(tooDeep, 'Title')).toEqual({ rationale: tooDeep, full: tooDeep, literal: true });
 });
 
 it('preserves a spaced nested table even when its header looks like provider metadata', () => {
@@ -839,7 +852,7 @@ it.each(['>', '> ', '>  '])('applies the same quote depth limit to %j prefixes',
   const overLimit = marker.repeat(33) + 'Example.\n\n' + note;
   expect(reviewProviderText(atLimit, 'Title').full).not.toContain(note);
   expect(reviewProviderText(atLimit, 'Title').rationale).not.toContain(note);
-  expect(reviewProviderText(overLimit, 'Title')).toEqual({ full: overLimit, rationale: overLimit });
+  expect(reviewProviderText(overLimit, 'Title')).toEqual({ full: overLimit, rationale: overLimit, literal: true });
 });
 
 it('does not count adjacent dashes as list containers', () => {
@@ -961,7 +974,7 @@ describe('inherited container depth', () => {
   const note = '<!-- provider note -->';
   const structured = (detail: string) => expect(reviewProviderText(detail, 'Title').full).not.toContain(note);
   const raw = (detail: string) =>
-    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
+    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail, literal: true });
   const ladder = (depth: number, marker: string, width: number, prefix = '') =>
     Array.from({ length: depth }, (_, level) => prefix + ' '.repeat(level * width) + marker + 'Item.').join('\n') +
     '\n\n' +

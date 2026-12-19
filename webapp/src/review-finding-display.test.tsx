@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ReviewFindingView } from './review-workspace';
 import { CompactReviewFinding } from './review-finding-display';
+import { reviewProviderText } from './review-provider-text';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
+
+vi.mock('./review-provider-text', { spy: true });
 
 const finding: ReviewFinding = {
   source_finding_id: 'synthetic-finding',
@@ -57,6 +60,20 @@ function renderFinding(value: ReviewFinding, repository = 'example/project'): st
 }
 
 describe('compact review finding', () => {
+  it('renders guarded provider detail as escaped, wrapping literal text in the disclosure', () => {
+    vi.mocked(reviewProviderText).mockReturnValueOnce({
+      rationale: 'Plain rationale.',
+      full: '**Notes**\n\nSize < limit & ready.',
+      literal: true,
+    });
+    const html = renderFinding({ ...finding, detail: 'Ordinary provider detail.' });
+    expect(initial(html)).toContain('Plain rationale.');
+    expect(visibleWithDisclosure(html)).not.toContain('**Notes**');
+    expect(visibleWithDisclosure(html, 'Full finding detail')).toContain(
+      '<pre style="white-space:pre-wrap;overflow-wrap:anywhere">**Notes**\n\nSize &lt; limit &amp; ready.</pre>',
+    );
+  });
+
   it('puts title, display severity, disposition, rationale and concise decision ahead of closed disclosures', () => {
     const html = renderFinding({ ...finding, display_severity: 'low' });
     expect(initial(html)).toContain('review-severity-low');

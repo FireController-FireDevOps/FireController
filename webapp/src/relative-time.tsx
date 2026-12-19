@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { retainedTimestampMillis } from './retained-timestamp';
+import { retainedTimestampForParse, retainedTimestampMillis } from './retained-timestamp';
 
 export function formatDurationMinutes(minutes: number): string {
   if (minutes < 60) return `${minutes}m`;
@@ -41,10 +41,28 @@ export function RelativeTime({ value, label }: { value: string; label?: string }
   const stamp = retainedTimestampMillis(value);
   const age = relativeAgeFromStamp(stamp, Date.now());
   const title = label ? `${label}: ${age}` : undefined;
-  if (!Number.isFinite(stamp)) return <span title={title}>{age}</span>;
-  return (
-    <time dateTime={new Date(stamp).toISOString().replace(/\.000Z$/u, 'Z')} title={title}>
+  const dateTime = Number.isFinite(stamp) ? htmlDateTime(value, stamp) : undefined;
+  return dateTime ? (
+    <time dateTime={dateTime} title={title}>
       {age}
     </time>
+  ) : (
+    <span title={title}>{age}</span>
   );
+}
+
+function htmlDateTime(value: string, stamp: number): string | undefined {
+  const utc = new Date(stamp).toISOString().replace(/\.000Z$/u, 'Z');
+  if (!utc.startsWith('0000-') && !utc.startsWith('-')) return utc.replace(/^\+/u, '');
+
+  // HTML local years must be positive, even when the corresponding UTC year
+  // is zero. Preserve an ordinary offset spelling for that same instant.
+  const local = retainedTimestampForParse(value).replace(/(\.\d{3})\d+(?=[+-])/u, '$1');
+  if (
+    /^(?!0000-)\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?[+-](?:[01]\d|2[0-3]):[0-5]\d(?![\s\S])/u.test(
+      local,
+    ) &&
+    Date.parse(local) === stamp
+  )
+    return local;
 }

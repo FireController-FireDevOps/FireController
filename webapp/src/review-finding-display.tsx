@@ -58,10 +58,14 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
       {!!finding.detail && (
         <details className="review-finding-disclosure">
           <summary>Full finding detail{rationale.truncated ? ' · continued' : ''}</summary>
-          <EditorialMarkdown compact>
-            {text.full ||
-              'No issue prose remains after provider presentation cleanup. Original source is available below.'}
-          </EditorialMarkdown>
+          {text.literal ? (
+            <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text.full}</pre>
+          ) : (
+            <EditorialMarkdown compact>
+              {text.full ||
+                'No issue prose remains after provider presentation cleanup. Original source is available below.'}
+            </EditorialMarkdown>
+          )}
         </details>
       )}
       <details className="review-finding-disclosure review-finding-technical">

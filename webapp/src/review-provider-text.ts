@@ -124,21 +124,19 @@ function stripTrailingHeadingPunctuation(value: string): string {
   return value.slice(0, end);
 }
 
-function headingText(value: string, preserveCode = false): string {
-  return stripTrailingHeadingPunctuation(
-    stripParsedEmphasis(
-      stripHeadingTags(
-        value
-          .trim()
-          .replace(/^(?:>[ \t]*)+/u, '')
-          .replace(/^#{1,6}\s+/u, ''),
-      ),
-    )
-      .replace(/`/gu, '')
-      .replace(preserveCode ? /^[^\p{L}\p{N}*_]+/u : /^[^\p{L}\p{N}*_]+/u, ''),
-  )
-    .replace(/\s+/gu, ' ')
-    .toLowerCase();
+function headingText(value: string, preserveCode = false, preserveLeadingPunctuation = false): string {
+  const text = stripParsedEmphasis(
+    stripHeadingTags(
+      value
+        .trim()
+        .replace(/^(?:>[ \t]*)+/u, '')
+        .replace(/^#{1,6}\s+/u, ''),
+    ),
+  ).replace(/`/gu, '');
+  const heading = preserveLeadingPunctuation
+    ? text.trimStart()
+    : text.replace(preserveCode ? /^[^\p{L}\p{N}*_]+/u : /^[^\p{L}\p{N}*_]+/u, '');
+  return stripTrailingHeadingPunctuation(heading).replace(/\s+/gu, ' ').toLowerCase();
 }
 
 function technicalHeading(value: string): boolean {
@@ -550,7 +548,7 @@ function markdownTableHeader(line: string, delimiter: string | undefined): boole
 }
 
 // Heading text with inline code kept literally, so `<input>` and `<label>` differ.
-function literalHeadingText(value: string): string {
+function literalHeadingText(value: string, preserveLeadingPunctuation = false): string {
   const spans = outline(value).code.filter((range) => !range.block);
   const used = new Set(Array.from(value.matchAll(/(\d+)/gu), (match) => match[1]));
   let base = 0;
@@ -564,7 +562,7 @@ function literalHeadingText(value: string): string {
     from = span.end;
   }
   protectedText += value.slice(from);
-  return headingText(protectedText, true).replace(/(\d+)/gu, (token, index: string) => {
+  return headingText(protectedText, true, preserveLeadingPunctuation).replace(/(\d+)/gu, (token, index: string) => {
     const literal = literals[Number(index) - base];
     return literal ?? token;
   });
@@ -672,7 +670,11 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       if (block && !block.inList && !table) {
         const isHeading = block.level !== undefined;
         const heading = isHeading ? blockText(block, number) : line;
-        if ((isHeading || block.endLine === number) && literalHeadingText(heading) === literalHeadingText(title)) {
+        // Provider section labels can ignore decorative prefixes; distinct titles cannot.
+        if (
+          (isHeading || block.endLine === number) &&
+          literalHeadingText(heading, true) === literalHeadingText(title, true)
+        ) {
           skipThrough = isHeading ? block.endLine : number;
           continue;
         }
@@ -709,6 +711,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
 export interface ReviewProviderText {
   rationale: string;
   full: string;
+  literal?: true;
 }
 
 // A display budget in UTF-16 code units, not bytes, and not a retained-evidence
@@ -851,7 +854,11 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
   const truncated = detail.length > providerDisplayLimit;
   const plain = truncated ? displayExcerpt(detail) : detail;
   // Too deep to structure safely: show the bounded text as it is.
-  const raw = { rationale: plain, full: truncated ? plain + '\n\n[Display text truncated.]' : plain };
+  const raw: ReviewProviderText = {
+    literal: true,
+    rationale: plain,
+    full: truncated ? plain + '\n\n[Display text truncated.]' : plain,
+  };
   if (hasDeepContainers(plain)) return raw;
   try {
     const { text, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
