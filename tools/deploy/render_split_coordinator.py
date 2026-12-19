@@ -79,6 +79,10 @@ def _literal_path_expression(node, *, in_join=False):
         return posixpath.join(left, *(arg.value for arg in node.args))
     if not _is_path_constructor(node):
         return None
+    # Do not give a partial prefix credit when a constructor operand
+    # composes a component outside the literal-only grammar.
+    if any(isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add) for arg in node.args):
+        raise ValueError('unsupported coordinator literal Path join')
     nested = any(_is_path_constructor(arg) for arg in node.args)
     if not in_join and len(node.args) < 2 and not nested:
         return None
