@@ -367,7 +367,7 @@ function cleanHTML(text: string, compact: boolean): string {
 }
 
 function providerMetadata(line: string): boolean {
-  const source = line.trim().replace(/^(?:>[ \t]*)+/u, '');
+  const source = line.slice(quotePrefix(line).end).trim();
   for (const separator of [' · ', ' | ']) {
     const fields = source.split(separator);
     if (fields.length !== 3 || !fields.every((field) => /^\*\*.+\*\*$/u.test(field))) continue;
@@ -391,12 +391,18 @@ function providerMetadata(line: string): boolean {
   );
 }
 
+function quotePrefix(line: string): { depth: number; end: number } {
+  const prefix = line.match(/^[ \t]*((?:>[ \t]*)*)/u)!;
+  return { depth: prefix[1].split('>').length - 1, end: prefix[0].length };
+}
+
 function quoteDepth(line: string): number {
-  return line.match(/^[ \t]*((?:>[ \t]?)*)/u)![1].split('>').length - 1;
+  return quotePrefix(line).depth;
 }
 
 function tableFields(line: string): { quoteDepth: number; fields: string[] } {
-  const source = line.replace(/^[ \t]*(?:>[ \t]?)*/u, '').trim();
+  const prefix = quotePrefix(line);
+  const source = line.slice(prefix.end).trim();
   const fields: string[] = [];
   let start = 0,
     escapes = 0;
@@ -408,7 +414,7 @@ function tableFields(line: string): { quoteDepth: number; fields: string[] } {
     escapes = source[i] === '\\' ? escapes + 1 : 0;
   }
   if (start < source.length) fields.push(source.slice(start).trim());
-  return { quoteDepth: quoteDepth(line), fields };
+  return { quoteDepth: prefix.depth, fields };
 }
 
 function markdownTableHeader(line: string, delimiter: string | undefined): boolean {
@@ -521,9 +527,11 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     }
     if (first && line.trim()) {
       first = false;
-      const heading = block?.level !== undefined ? blockText(block, number) : line;
-      if (!table && literalHeadingText(heading) === literalHeadingText(title)) {
-        skipThrough = block?.level !== undefined ? block.endLine : number;
+      const isHeading = block?.level !== undefined;
+      const heading = isHeading ? blockText(block, number) : line;
+      const standalone = isHeading || (block?.endLine ?? number) === number;
+      if (standalone && !table && literalHeadingText(heading) === literalHeadingText(title)) {
+        skipThrough = isHeading ? block.endLine : number;
         continue;
       }
     }
@@ -593,7 +601,7 @@ function hasDeepContainers(text: string): boolean {
         if (digits === 0 || digits > 9 || (text[offset] !== '.' && text[offset] !== ')')) break;
         offset++;
       }
-      if (!whitespace(text[offset])) break;
+      if (marker !== '>' && !whitespace(text[offset])) break;
       if (++depth > maxContainerDepth) return true;
       while (whitespace(text[offset])) offset++;
     }
