@@ -60,7 +60,7 @@ const kindLabel: Record<AdoptionObligationKind, string> = {
   result: 'Unsettled result',
 };
 
-function Evidence({ items }: { items: string[] }) {
+function Evidence({ items, emptyMessage }: { items: string[]; emptyMessage: string }) {
   return items.length ? (
     <ul>
       {items.map((item, index) => (
@@ -70,7 +70,7 @@ function Evidence({ items }: { items: string[] }) {
       ))}
     </ul>
   ) : (
-    <p className="muted">No original evidence pointers were retained.</p>
+    <p className="muted">{emptyMessage}</p>
   );
 }
 
@@ -106,14 +106,17 @@ export function CarriedObligationContent({
           : 'None assigned'}
       </p>
       <h4>Original evidence</h4>
-      <Evidence items={value.original.evidence} />
+      <Evidence items={value.original.evidence} emptyMessage="No original evidence pointers were retained." />
       {value.resolution && (
         <section aria-label="Carried work resolution">
           <h4>Resolution</h4>
           <EditorialMarkdown className="full-text" passiveLinks={receiverSnapshot}>
             {value.resolution.reason}
           </EditorialMarkdown>
-          <Evidence items={value.resolution.evidence} />
+          <Evidence
+            items={value.resolution.evidence}
+            emptyMessage="No evidence pointers were recorded for this resolution."
+          />
         </section>
       )}
       <details>

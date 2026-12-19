@@ -2,6 +2,36 @@ import { describe, expect, it } from 'vitest';
 import { reviewProviderText, reviewTextExcerpt } from './review-provider-text';
 
 describe('provider finding presentation', () => {
+  it('preserves provider metadata shaped lines inside multiline inline code only', () => {
+    const header = '**Minor** | **Functional Correctness** | **Quick win**';
+    const prose = ['Keep the literal `first', header, 'last` here.', '', header].join('\n');
+    const value = reviewProviderText(prose, '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain(['`first', header, 'last`'].join('\n'));
+      expect(output.split(header)).toHaveLength(2);
+    }
+  });
+
+  it('preserves quoted comment spells in HTML attributes and removes adjacent comments', () => {
+    const attr = '<custom-element data-note="<!-- literal attribute -->">';
+    const value = reviewProviderText('Keep ' + attr + '<!-- actual note -->value</custom-element>.', '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain(attr);
+      expect(output).not.toContain('actual note');
+      expect(output).toContain('value</custom-element>');
+    }
+  });
+
+  it('limits picture decoration pairing to its Markdown container', () => {
+    const value = reviewProviderText('> <picture>\n\nKeep this rationale.\n\n</picture>', '');
+    for (const output of [value.full, value.rationale]) expect(output).toContain('Keep this rationale.');
+    const inline = reviewProviderText('> <picture>Decorative figure</picture>\n\nKeep this rationale.', '');
+    for (const output of [inline.full, inline.rationale]) {
+      expect(output).not.toContain('Decorative figure');
+      expect(output).toContain('Keep this rationale.');
+    }
+  });
+
   it('unwraps provider media and structural HTML while keeping useful issue Markdown', () => {
     const source = `<picture><source srcset="https://example.invalid/badge>2.png"><img src="https://example.invalid/badge.png"></picture>
 _⚠️ Potential issue_ | _🟡 Minor_

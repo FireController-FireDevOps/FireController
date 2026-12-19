@@ -144,12 +144,16 @@ interface ProviderTag {
 
 // Advance through input and quoted attributes once. A new opener outside
 // quotes abandons the previous candidate without retrying its suffix.
-function providerTags(text: string): ProviderTag[] {
+function providerTags(text: string, comment?: (start: number) => number): ProviderTag[] {
   const head = /<(\/?)([a-z][\w-]*)(?=[\s/>])/iuy;
   const tags: ProviderTag[] = [];
   let scan = 0;
   while ((scan = text.indexOf('<', scan)) >= 0) {
     const start = scan++;
+    if (comment && text.startsWith('<!--', start)) {
+      scan = comment(start);
+      continue;
+    }
     head.lastIndex = start;
     const match = head.exec(text);
     if (!match) continue;
@@ -256,16 +260,14 @@ function removeComments(text: string): { text: string; restore: (value: string) 
       }
       continue;
     }
-    for (let from = 0; ;) {
-      const open = value.indexOf('<!--', from);
-      if (open < 0) break;
-      // Once outside-code text opens a real comment, its raw closer wins:
-      // fence-like lines inside that comment are not actual Markdown code.
+    providerTags(value, (open) => {
+      // The tag lexer skips quoted attributes. Once a real comment opens,
+      // its raw closer wins over any apparent Markdown code in the comment.
       const close = raw.indexOf('-->', open + 4);
-      if (close < 0) break;
+      if (close < 0) return value.length;
       edits.add(node.start + open, node.start + close + 3);
-      from = close + 3;
-    }
+      return close + 3;
+    });
   }
   const token = new RegExp(`\uE002${base}:(\\d+)\uE003`, 'gu');
   return {
@@ -293,10 +295,11 @@ function cleanHTML(text: string, compact: boolean): string {
   };
 
   // Pair an opener with the next closer of the same name, counting nesting.
-  const closer = (index: number, limit = text.length) => {
+  const closer = (index: number, limit = text.length, sameContainer = false) => {
+    const scope = sameContainer ? container(tags[index].start) : undefined;
     let depth = 0;
     for (let j = index + 1; j < tags.length && tags[j].start < limit; j++) {
-      if (tags[j].name !== tags[index].name) continue;
+      if (tags[j].name !== tags[index].name || (sameContainer && container(tags[j].start) !== scope)) continue;
       if (!tags[j].closing) depth++;
       else if (depth-- === 0) return j;
     }
@@ -306,7 +309,8 @@ function cleanHTML(text: string, compact: boolean): string {
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
     if (tag.closing || !['script', 'style', 'picture'].includes(tag.name)) continue;
-    const close = closer(i);
+    const picture = tag.name === 'picture';
+    const close = closer(i, picture ? container(tag.start)?.end : undefined, picture);
     if (close >= 0) edits.add(tag.start, tags[close].end);
   }
 
@@ -319,7 +323,7 @@ function cleanHTML(text: string, compact: boolean): string {
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
     if (tag.closing || tag.name !== 'summary' || edits.covers(tag.start)) continue;
-    const close = closer(i);
+    const close = closer(i, container(tag.start)?.end, true);
     if (close < 0) continue;
     const label = visible(tag.end, tags[close].start).replace(/<\/?(?:picture|source|img)\b[^>]*>/giu, '');
     if (decoratedSummary.test(label)) edits.add(tag.start, tags[close].end, '\n\n');
@@ -514,7 +518,8 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       result.push({ line, code: true });
       continue;
     }
-    const metadata = providerMetadata(line);
+    const metadata = !shape.code.some((range) => !range.block && range.startLine <= number && number <= range.endLine)
+      && providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
     if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
