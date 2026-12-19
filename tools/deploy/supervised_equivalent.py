@@ -262,6 +262,8 @@ def dispose(args, failure, held_locks, *, _consumer=None):
         _,verified=operation.checked_file(output,args['source_sha256'],args.get('max_database_bytes',1024**3))
         if [verified.st_dev,verified.st_ino]!=proof['output_identity'] or verified.st_nlink!=1:
             raise Refuse('database identity changed')
+        if supervisor.qualify_failure(work, Path(args['lease']), consumer, observed, proof['exit_code']) != proof['supervisor']:
+            raise Refuse('supervised terminal identity changed')
         output.unlink();sync(work/'data')
         custody()
         require_unmounted_recovery_workspace(work)
