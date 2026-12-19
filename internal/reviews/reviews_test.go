@@ -162,6 +162,65 @@ func TestQueueImportReplayAndSnapshotStableCursor(t *testing.T) {
 	}
 }
 
+func TestLegacyObservationOnlyReplaysAnExactStoredReceipt(t *testing.T) {
+	f := newTemplateAPIFixture(t)
+	base := "/api/v1/projects/" + f.project + "/reviews/observations"
+	req := reviewRequest(0, []PullInput{samplePull(4, "Prior receipt")})
+	req.ObservedAt = "2026-01-02T3:04:06,1Z"
+	if err := validateObservationShape(&req, true, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an earlier writer's receipt directly in the isolated fixture.
+	scopeRequest := httptest.NewRequest(http.MethodPost, base, nil)
+	scopeRequest.SetPathValue("project_id", f.project)
+	scopeRequest.Header.Set("Authorization", "Bearer "+f.admin)
+	scope, err := f.store.AdminScope(scopeRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, err := recordObservation(t.Context(), f.store, scope, "legacy-observe", req, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	replay := f.call(http.MethodPost, base, f.admin, "legacy-observe", req)
+	var got, want map[string]any
+	if replay.Code != http.StatusCreated || json.Unmarshal(replay.Body.Bytes(), &got) != nil ||
+		json.Unmarshal(prior, &want) != nil || got["id"] == nil || got["id"] != want["id"] {
+		t.Fatalf("exact retained reply: %d %s, want %s", replay.Code, replay.Body.String(), prior)
+	}
+
+	changed := req
+	changed.Source = "changed-request"
+	if response := f.call(http.MethodPost, base, f.admin, "legacy-observe", changed); response.Code != http.StatusConflict {
+		t.Fatalf("changed same-key request: %d %s", response.Code, response.Body.String())
+	}
+	if response := f.call(http.MethodPost, base, f.admin, "legacy-new-key", req); response.Code != http.StatusBadRequest {
+		t.Fatalf("new request accepted legacy spelling: %d %s", response.Code, response.Body.String())
+	}
+	invalid := req
+	invalid.ObservedAt = "2026-02-30T3:04:06,1Z"
+	if response := f.call(http.MethodPost, base, f.admin, "legacy-observe", invalid); response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid retained timestamp was not rejected: %d %s", response.Code, response.Body.String())
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-other-test','Other test',702,'owner/other'); INSERT INTO project_handles VALUES('project-other-test','project-other-test')`); err != nil {
+		t.Fatal(err)
+	}
+	other := "/api/v1/projects/project-other-test/reviews/observations"
+	if response := f.call(http.MethodPost, other, f.admin, "legacy-observe", req); response.Code != http.StatusBadRequest {
+		t.Fatalf("legacy request borrowed another project's receipt: %d %s", response.Code, response.Body.String())
+	}
+	var count int
+	if err := f.store.DB().QueryRow("SELECT COUNT(*) FROM review_snapshots").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("legacy request created an extra snapshot: count=%d err=%v", count, err)
+	}
+}
+
 func TestReviewDetailsKeepCompactAndFullBoundaries(t *testing.T) {
 	f := newTemplateAPIFixture(t)
 	base := "/api/v1/projects/" + f.project + "/reviews"

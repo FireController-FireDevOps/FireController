@@ -174,8 +174,9 @@ function cursor(value: unknown, optional = false): value is string | undefined {
   return optional && value === undefined || typeof value === 'string' && value.length > 0 && value.length <= 4096 && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 export function validTimestamp(value: unknown): value is string { return timestamp(value); }
-function timestamp(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > 64 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) || !Number.isFinite(Date.parse(value))) return false;
+const maxTimestampLength = 64;
+function timestamp(value: unknown, maxLength = maxTimestampLength): value is string {
+  if (typeof value !== 'string' || value.length > maxLength || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) || !Number.isFinite(Date.parse(value))) return false;
   const [year, month, day] = value.slice(0, 10).split('-').map(Number);
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -542,17 +543,18 @@ function reviewDisplayJSON(raw: string): unknown {
   }
   return value;
 }
-function validCalendarTimestamp(value: unknown): value is string {
-  if (!timestamp(value)) return false;
+function validCalendarTimestamp(value: unknown, maxLength = maxTimestampLength): value is string {
+  if (!timestamp(value, maxLength)) return false;
   const date = value.slice(0, 10).split('-').map(Number);
   const calendar = new Date(0);
   calendar.setUTCFullYear(date[0], date[1] - 1, date[2]);
   return calendar.getUTCFullYear() === date[0] && calendar.getUTCMonth() === date[1] - 1 && calendar.getUTCDate() === date[2] && Number(value.slice(11, 13)) <= 23 && Number(value.slice(14, 16)) <= 59 && Number(value.slice(17, 19)) <= 59;
 }
 function validRetainedDecisionTimestamp(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
+  if (typeof value !== 'string' || value.length > maxTimestampLength) return false;
   const parsed = retainedTimestampForParse(value);
-  return validCalendarTimestamp(retainedWideOffset(parsed)?.local ?? parsed);
+  // Padding one legacy hour digit may add one character to the bounded parse copy.
+  return validCalendarTimestamp(retainedWideOffset(parsed)?.local ?? parsed, maxTimestampLength + 1);
 }
 function assessmentTime(value: unknown): value is string {
   return validCalendarTimestamp(value) && (Date.parse(value) !== -62135596800000 || /\.\d*[1-9]\d*(?:Z|[+-])/u.test(value));
@@ -621,7 +623,7 @@ function validFindingRoute(value: unknown): boolean {
   return value.disposition === 'accepted' && checkpointText(value.proof_note,2048,true) && validRetainedDecisionTimestamp(value.fixed_at);
 }
 function validReviewFinding(value: unknown, channel: ReviewRunSummary['channel']): value is ReviewFinding {
-  if (!(record(value) && keys(value, ['source_finding_id', 'title', 'detail', 'severity', 'disposition', 'decision_reason', 'actor', 'decided_at', 'fix_sha', 'proof_note', 'resolved_at'], ['route', 'operational_proof']) && (value.route === undefined || value.disposition === 'routed' && validFindingRoute(value.route)) && checkpointText(value.source_finding_id, 256, true) && checkpointText(value.title, channel === 'cli' ? 4096 : 500, true) && checkpointText(value.detail, 16 << 10, false) && typeof value.severity === 'string' && ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(value.severity) && typeof value.disposition === 'string' && ['unadjudicated', 'accepted', 'routed', 'rejected', 'deferred'].includes(value.disposition) && checkpointText(value.decision_reason, 2048, false) && checkpointText(value.actor, 128, false) && maybeTimestamp(value.decided_at) && sha(value.fix_sha) && checkpointText(value.proof_note, 2048, false) && maybeTimestamp(value.resolved_at) && (value.disposition === 'accepted' || value.fix_sha === '' && value.proof_note === '' && value.resolved_at === '') && (value.resolved_at === '' || value.fix_sha !== ''))) return false;
+  if (!(record(value) && keys(value, ['source_finding_id', 'title', 'detail', 'severity', 'disposition', 'decision_reason', 'actor', 'decided_at', 'fix_sha', 'proof_note', 'resolved_at'], ['route', 'operational_proof']) && (value.route === undefined || value.disposition === 'routed' && validFindingRoute(value.route)) && checkpointText(value.source_finding_id, 256, true) && checkpointText(value.title, channel === 'cli' ? 4096 : 500, true) && checkpointText(value.detail, 16 << 10, false) && typeof value.severity === 'string' && ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(value.severity) && typeof value.disposition === 'string' && ['unadjudicated', 'accepted', 'routed', 'rejected', 'deferred'].includes(value.disposition) && checkpointText(value.decision_reason, 2048, false) && checkpointText(value.actor, 128, false) && (value.decided_at === '' || validRetainedDecisionTimestamp(value.decided_at)) && sha(value.fix_sha) && checkpointText(value.proof_note, 2048, false) && maybeTimestamp(value.resolved_at) && (value.disposition === 'accepted' || value.fix_sha === '' && value.proof_note === '' && value.resolved_at === '') && (value.resolved_at === '' || value.fix_sha !== ''))) return false;
   if (value.operational_proof === undefined) return true;
   const proof = value.operational_proof;
   return value.disposition === 'accepted' && value.fix_sha === '' && value.proof_note === '' && value.resolved_at === '' &&
