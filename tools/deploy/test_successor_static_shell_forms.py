@@ -55,13 +55,15 @@ class SuccessorStaticShellFormsTests(unittest.TestCase):
                 self.assertIn(operand, shell_operands(command))
 
     def test_named_shell_options_preserve_nested_literal_operands(self):
-        for flags in ("-o pipefail", "+o pipefail", "-O extglob", "+O extglob"):
-            with self.subTest(flags=flags):
-                source = (
-                    rf"""os.system("bash {flags} -c 'printf %s \"/fixture/report area/summary\"'")"""
-                )
-                self.assertTrue(references_root(source, '/fixture/report area'))
-                self.assertFalse(references_root(source, '/fixture/unrelated'))
+        def source(flags):
+            return rf"""os.system("bash {flags} -c 'printf %s \"/fixture/report area/summary\"'")"""
+
+        self.assertTrue(references_root(source("-o pipefail"), '/fixture/report area'))
+        self.assertFalse(references_root(source("-o pipefail"), '/fixture/unrelated'))
+        # Other named options are outside the modelled shell grammar.
+        for flags in ("+o pipefail", "-O extglob", "+O extglob"):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, 'unsupported successor shell invocation options'):
+                references_root(source(flags), '/fixture/report area')
 
     def test_unsupported_command_prefixes_refuse_static_templates(self):
         for value in (

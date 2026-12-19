@@ -299,23 +299,9 @@ def pin_scoped_report_cgroup(group):
         os.close(groupfd)
 
 
-def _stop_scoped_report_client(process):
-    # Process is the waiting client we started, not the service it observes.
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-
-
 @contextmanager
-def _owned_supervisor_client(command, receipt):
-    # Capture SIGINT while Popen returns the handle. Do not block it in the
-    # child. After restoring the original handler, replay any deferred signal
-    # within the exception scope that owns this client.
-    process = None
+def _defer_supervisor_client_interrupt():
+    """Defer an interrupt until the caller owns or has settled its client."""
     pending = None
 
     def defer_interrupt(signum, frame):
@@ -324,18 +310,38 @@ def _owned_supervisor_client(command, receipt):
 
     original = signal.getsignal(signal.SIGINT) if threading.current_thread() is threading.main_thread() else None
     try:
-        try:
-            if callable(original):
-                signal.signal(signal.SIGINT, defer_interrupt)
+        if callable(original):
+            signal.signal(signal.SIGINT, defer_interrupt)
+        yield
+    finally:
+        if callable(original):
+            signal.signal(signal.SIGINT, original)
+    if pending is not None:
+        original(*pending)
+
+
+def _stop_scoped_report_client(process):
+    # Process is the waiting client we started, not the service it observes.
+    with _defer_supervisor_client_interrupt():
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+@contextmanager
+def _owned_supervisor_client(command, receipt):
+    # Replay a launch interruption only within the scope that owns the handle.
+    process = None
+    try:
+        with _defer_supervisor_client_interrupt():
             process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=receipt,
                 env=dict(os.environ, LC_ALL="C", LANG="C", SYSTEMD_COLORS="off", SYSTEMD_LOG_COLOR="0",
                          SYSTEMD_LOG_TARGET="console", SYSTEMD_LOG_LEVEL="info",
                          SYSTEMD_LOG_LOCATION="0", SYSTEMD_LOG_TIME="0", SYSTEMD_LOG_TID="0"))
-        finally:
-            if callable(original):
-                signal.signal(signal.SIGINT, original)
-        if pending is not None:
-            original(*pending)
         yield process
     except BaseException:
         if process is not None:
