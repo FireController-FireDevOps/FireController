@@ -325,6 +325,21 @@ def notify_failed_foreground_reap(process, notify):
         return
 
 
+def wait_and_notify_foreground(process, timeout, cancelled, notify):
+    """Settle the foreground owner and notify custody under deferred handlers."""
+    try:
+        code = wait_foreground(process, timeout, cancelled)
+        if cancelled():
+            raise ForegroundCancelled("foreground rehearsal cancelled")
+    except BaseException:
+        notify_failed_foreground_reap(process, notify)
+        raise
+    require_foreground_group_gone(process)
+    if notify is not None:
+        notify(process)
+    return code
+
+
 def read_reaped_scoped_failure_provenance(evidence, read, *args):
     """Report the reaped exit even if its separate recovery proof is unavailable."""
     try:
@@ -567,24 +582,12 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                                            env=dict(os.environ, **lease_environment(lock, exclusive=True)),
                                            stdin=subprocess.DEVNULL if scope else None,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                try:
-                    code = wait_foreground(process, timeout, lambda: cancelled)
-                    if cancelled:
-                        raise ForegroundCancelled("foreground rehearsal cancelled")
-                except BaseException:
-                    notify_failed_foreground_reap(process, _foreground_group_reaped)
-                    raise
+                code = wait_and_notify_foreground(process, timeout, lambda: cancelled, _foreground_group_reaped)
             finally:
                 for signum, handler in reversed(tuple(previous.items())):
                     signal.signal(signum, handler)
             if cancelled:
-                notify_failed_foreground_reap(process, _foreground_group_reaped)
                 raise ForegroundCancelled("foreground rehearsal cancelled")
-            require_foreground_group_gone(process)
-            # Qualification-only custody notification, after the exact foreground
-            # owner has returned a terminal status and its group is gone.
-            if _foreground_group_reaped is not None and process.returncode is not None:
-                _foreground_group_reaped(process)
             try:
                 staged_runner.unlink()
             except OSError as error:

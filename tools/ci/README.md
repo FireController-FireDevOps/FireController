@@ -26,9 +26,7 @@ The [CI scheduling contract](scheduling.md) owns this workflow's job inventory a
 
 ## Full qualification after a stack topology change
 
-The [stack tip change workflow](../../.github/workflows/stack-tip-change.yml) reports qualifying close, draft and base-change events from the trusted default branch. It does not dispatch a branch-selected workflow or qualify a comparison. A PR moving to the front must synchronize its head, then pass the full protected comparison.
-
-An explicit stack dispatch, where used, verifies the exact current PR, workflow ref, head, base and synthetic merge before running full qualification. It uses `stack-tip-validate`, not the protected `validate` context. Each explicit dispatch has its own run-ID concurrency group, so a different dispatch does not cancel it before verification.
+A PR moving to the front must synchronize its head, then pass full CI on the exact protected comparison. An earlier stacked check or a rerun of the old event never qualifies the new comparison.
 
 ## Rerun CI on base change
 

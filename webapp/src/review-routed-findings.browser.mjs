@@ -12,6 +12,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { ReviewRoutedFindings } from '/src/review-routed-findings.tsx';
+import { ReviewObligations } from '/src/review-obligations.tsx';
 import { WorkspaceContext } from '/src/workspace.tsx';
 import { ApiError } from '/src/api.ts';
 import { terminalBrowserSession } from '/src/browser-session.ts';
@@ -34,12 +35,23 @@ const session = {
   project,
   controller: new AbortController(),
   api: {
+    reviewObligations: async (_number, { cursor }) => {
+      if (cursor) await new Promise((resolve) => { window.releaseKeyboardPage = resolve; });
+      return {
+        items: [{ id: cursor ? 'second' : 'first', source_key: cursor ? 'second' : 'first',
+          kind: 'finding', status: 'open', revision: 1, affected_pull_numbers: [9] }],
+        next_cursor: cursor ? undefined : 'second-page',
+      };
+    },
     reviewRoutedFindings: async ({ cursor }) => {
       reads.list++;
-      if (scenario === 'continuation' || scenario === 'continuation-retry-fails') {
+      if (scenario === 'keyboard-routes' && cursor) {
+        await new Promise((resolve) => { window.releaseKeyboardPage = resolve; });
+      }
+      if (scenario === 'continuation' || scenario === 'continuation-retry-fails' || scenario === 'keyboard-routes') {
         cursors.push(cursor ?? null);
         if (!cursor && window.firstPageGate) await window.firstPageGate;
-        if (cursor && failuresRemaining > 0) {
+        if (cursor && failuresRemaining > 0 && scenario !== 'keyboard-routes') {
           failuresRemaining--;
           throw new ApiError('store_unavailable', 'fixture continuation unavailable', 503);
         }
@@ -69,7 +81,9 @@ const workspace = { key: ['route-test'], home: '/fixture', session, fail: error 
 createRoot(document.getElementById('fixture')).render(
   h(QueryClientProvider, { client },
     h(MemoryRouter, null,
-      h(WorkspaceContext.Provider, { value: workspace }, h(ReviewRoutedFindings, { number: scenario === 'empty-attention' ? undefined : 9 })))),
+      h(WorkspaceContext.Provider, { value: workspace }, scenario === 'keyboard-obligations'
+        ? h(ReviewObligations, { number: 9 })
+        : h(ReviewRoutedFindings, { number: scenario === 'empty-attention' ? undefined : 9 })))),
 );
 `;
 
@@ -244,3 +258,21 @@ test('refresh on a later page rereads earlier pages instead of reusing the old s
       [null, 'second-page', 'second-page', 'second-page', null]);
   });
 });
+
+for (const [scenario, headingName, nextLabel, loading] of [
+  ['keyboard-routes', 'Routed Findings', 'Next routed findings', 'Checking routed findings…'],
+  ['keyboard-obligations', 'Carried review work', 'Next carried obligations', 'Loading carried review work…'],
+]) {
+  test('keyboard focus survives an uncached ' + scenario + ' page', async () => {
+    await withRoutedFixture(scenario, async (page) => {
+      const heading = page.getByRole('heading', { name: headingName });
+      await page.getByRole('button', { name: nextLabel }).press('Enter');
+      await page.getByText(loading, { exact: true }).waitFor();
+      assert.equal(await heading.evaluate((element) => element === document.activeElement), true);
+      await page.waitForFunction(() => Boolean(window.releaseKeyboardPage));
+      await page.evaluate(() => window.releaseKeyboardPage());
+      await page.getByText(/^Page 2/).waitFor();
+      assert.equal(await heading.evaluate((element) => element === document.activeElement), true);
+    });
+  });
+}

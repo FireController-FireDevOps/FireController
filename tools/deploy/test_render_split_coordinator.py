@@ -45,6 +45,24 @@ class RenderTest(unittest.TestCase):
                 )
                 self.assertIs(_literal_path_has_original_root(node, root), expected)
 
+    def test_mixed_constructor_checks_absolute_literal_runs(self):
+        root = '/fixture/archive'
+        for parts, expected in (
+            ((None, '/fixture', 'archive', 'notes'), True),
+            ((None, '/fixture', 'archive-backup', 'notes'), False),
+            ((None, '/fixture', 'archive', None, '/other'), True),
+            (('/fixture', 'archive', None, '/other'), True),
+            ((None, 'fixture', 'archive'), False),
+            (('/fixture', 'archive', '/other'), False),
+        ):
+            with self.subTest(parts=parts):
+                node = ast.Call(
+                    func=ast.Name(id='Path', ctx=ast.Load()),
+                    args=[ast.Name(id='name', ctx=ast.Load()) if part is None else ast.Constant(part) for part in parts],
+                    keywords=[],
+                )
+                self.assertIs(_literal_path_has_original_root(node, root), expected)
+
     def test_constructor_refuses_composed_component_even_with_literal_prefix(self):
         for expression in (
             "Path('/fixture', 'report' + '.txt')",

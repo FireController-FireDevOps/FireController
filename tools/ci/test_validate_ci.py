@@ -64,24 +64,7 @@ class ValidateCiTests(unittest.TestCase):
             0,
         )
 
-    def test_dispatch_requires_successful_full_race_and_native_smoke(self):
-        dispatch = {
-            "EVENT_NAME": "workflow_dispatch",
-            "BASE_REF": "",
-            "SAME_REPOSITORY": "false",
-            "SOURCE_REF": "refs/heads/feature/stack",
-            "DOCS_ONLY": "false",
-            "RACE_MODE": "full",
-            "HEAVY_REUSE": "",
-            "MACOS_REUSE": "",
-        }
-        result = self.gate(**dispatch)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for job in ("LINUX_RESULT", "NATIVE_RESULT"):
-            with self.subTest(job=job):
-                self.assert_rejected(**{**dispatch, job: "skipped"})
-
-    def test_docs_only_is_valid_for_an_ordinary_event_but_refused_for_dispatch(self):
+    def test_docs_only_is_valid_for_a_stack_event_but_refused_on_protected_bases(self):
         docs = {
             "DOCS_ONLY": "true",
             "LINUX_RESULT": "skipped",
@@ -91,17 +74,7 @@ class ValidateCiTests(unittest.TestCase):
         result = self.gate(**docs, BASE_REF="feature/stack")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_rejected(**docs, BASE_REF="Main")
-        self.assert_rejected(**docs, EVENT_NAME="workflow_dispatch", BASE_REF="", SAME_REPOSITORY="false")
-
-    def test_dispatch_rejects_reduced_modes_and_unknown_selector_values(self):
-        dispatch = {"EVENT_NAME": "workflow_dispatch", "BASE_REF": "", "SAME_REPOSITORY": "false"}
-        for field, value in (
-            ("RACE_MODE", "light"), ("RACE_MODE", "scoped"), ("RACE_MODE", "draft"), ("WEBSITE_ONLY", "true"),
-            ("HEAVY_REUSE", "true"), ("MACOS_REUSE", "true"),
-            ("HEAVY_REUSE", "unknown"), ("MACOS_REUSE", "unknown"), ("DEVELOPMENT", "unknown"),
-        ):
-            with self.subTest(field=field, value=value):
-                self.assert_rejected(**{**dispatch, field: value})
+        self.assert_rejected(**docs, BASE_REF="DeVeLoP")
 
     def test_selector_selects_light_without_provider_reads_for_same_repo_stack(self):
         with TemporaryDirectory() as path:
