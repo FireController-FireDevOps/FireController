@@ -126,22 +126,27 @@ class ArtifactReviewBoundsTests(unittest.TestCase):
         argv = ["collector", "--root", "/fixture", "--manifest", "/fixture/manifest",
                 "--lock-file", "/fixture/lease", "--current-revision", "a" * 40,
                 "--verified-rollback-revision", "b" * 40]
-        for outcome in ({"removal_failed": True}, {"headroom_unavailable": True}, {}):
-            with self.subTest(outcome=outcome):
+        for apply, outcome in ((False, {"removal_failed": True}),
+                               (False, {"headroom_unavailable": True}),
+                               (False, {}), (True, {})):
+            with self.subTest(apply=apply, outcome=outcome):
                 stream = Mock()
                 stream.fileno.return_value = 19
                 with (
-                    patch.object(sys, "argv", argv),
+                    patch.object(sys, "argv", argv + (["--apply"] if apply else [])),
                     patch.object(sys, "stdout", stream),
+                    patch.object(sys, "stderr", Mock()),
                     patch.object(artifact_retention, "require_entrypoint_stdio"),
                     patch.object(artifact_retention, "open_lease", return_value=nullcontext(17)),
                     patch.object(artifact_retention.fcntl, "flock"),
-                    patch.object(artifact_retention, "collect_locked", return_value=outcome),
+                    patch.object(artifact_retention, "collect_locked", return_value=outcome) as collect,
                     patch.object(artifact_retention.os, "write", side_effect=[2, OSError(errno.EFBIG, "fixture")]) as write,
                     self.assertRaises(SystemExit) as stopped,
                 ):
                     artifact_retention.main()
                 self.assertEqual(stopped.exception.code, 1)
+                collect.assert_called_once()
+                self.assertIs(collect.call_args.args[0].apply, apply)
                 self.assertEqual([call.args[0] for call in write.call_args_list], [19, 19])
                 first, rest = [bytes(call.args[1]) for call in write.call_args_list]
                 self.assertEqual(first[2:], rest)
