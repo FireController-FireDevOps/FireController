@@ -34,6 +34,27 @@ class RenderTest(unittest.TestCase):
                 )
                 self.assertIs(_literal_path_has_original_root(node, old_root), expected)
 
+    def test_literal_path_joins_are_resolved_only_for_literal_operands(self):
+        old_root = '/fixture/archive'
+        def fixture_path(name):
+            return ast.Call(func=ast.Name(id='Path', ctx=ast.Load()),
+                            args=[ast.Constant(value=name)], keywords=[])
+
+        for component, expected in (('archive', True), ('archive-backup', False)):
+            with self.subTest(component=component):
+                joined = ast.BinOp(left=fixture_path('/fixture'), op=ast.Div(),
+                                   right=ast.Constant(value=component))
+                self.assertIs(_literal_path_has_original_root(joined, old_root), expected)
+                nested = ast.BinOp(left=joined, op=ast.Div(), right=ast.Constant(value='note'))
+                self.assertIs(_literal_path_has_original_root(nested, old_root), expected)
+
+        name = ast.Name(id='placeholder', ctx=ast.Load())
+        unsupported = ast.BinOp(left=fixture_path('/fixture/other'), op=ast.Div(), right=name)
+        with self.assertRaisesRegex(ValueError, 'unsupported coordinator literal Path join'):
+            _literal_path_has_original_root(unsupported, old_root)
+        rebound = ast.BinOp(left=ast.Name(id='R', ctx=ast.Load()), op=ast.Div(), right=name)
+        self.assertFalse(_literal_path_has_original_root(rebound, old_root))
+
     def test_keeps_a_distinct_lexical_sibling(self):
         before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
         sibling = OLD_ROOT + '-rollback'

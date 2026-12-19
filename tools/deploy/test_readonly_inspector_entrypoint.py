@@ -21,8 +21,9 @@ def write_capable_open(flags):
             or bool(anonymous and flags & anonymous == anonymous))
 
 
-def directory_mutation_event(event):
-    return event in ("os.mkdir", "os.rmdir")
+def filesystem_entry_mutation_event(event):
+    # CPython uses os.remove for unlink and os.rename for replace.
+    return event in ("os.mkdir", "os.rmdir", "os.link", "os.symlink", "os.remove", "os.rename")
 
 
 def snapshot(root):
@@ -42,13 +43,13 @@ class ReadOnlyEntrypointTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 self.assertTrue(write_capable_open(flags))
 
-    def test_inspection_directory_guard_classifies_mocked_audit_events(self):
-        for event in ("os.mkdir", "os.rmdir"):
+    def test_inspection_entry_guard_classifies_mocked_audit_events(self):
+        for event in ("os.mkdir", "os.rmdir", "os.link", "os.symlink", "os.remove", "os.rename"):
             with self.subTest(event=event):
-                self.assertTrue(directory_mutation_event(event))
+                self.assertTrue(filesystem_entry_mutation_event(event))
         for event in ("os.listdir", "os.scandir", "open"):
             with self.subTest(event=event):
-                self.assertFalse(directory_mutation_event(event))
+                self.assertFalse(filesystem_entry_mutation_event(event))
 
     def test_apply_and_retained_result_flags_cannot_modify_any_fixture(self):
         entry = Path(__file__).with_name("artifact_schedule.py")
@@ -83,15 +84,15 @@ import sys
 import time
 
 {inspect.getsource(write_capable_open)}
-{inspect.getsource(directory_mutation_event)}
+{inspect.getsource(filesystem_entry_mutation_event)}
 def defend(event, _args):
     # Block every write-capable open in this read-only child, including
     # relative openat paths whose directory fd is absent from the audit event.
     if event == 'open' and write_capable_open(_args[2]):
         os.write(2, b'unexpected inspector write open')
         os._exit(92)
-    if directory_mutation_event(event):
-        os.write(2, b'unexpected inspector directory mutation')
+    if filesystem_entry_mutation_event(event):
+        os.write(2, b'unexpected inspector filesystem entry mutation')
         os._exit(93)
     if event in ('subprocess.Popen', 'os.exec', 'os.system', 'os.posix_spawn',
                  'os.fork', 'os.forkpty', 'os.spawn'):
@@ -122,7 +123,7 @@ runpy.run_path({str(entry)!r}, run_name="__main__")
                 result = subprocess.run([*isolated, *extra], capture_output=True, text=True, timeout=5, env=env)
                 self.assertNotIn("unexpected inspector child launch", result.stderr)
                 self.assertNotIn("unexpected inspector write open", result.stderr)
-                self.assertNotIn("unexpected inspector directory mutation", result.stderr)
+                self.assertNotIn("unexpected inspector filesystem entry mutation", result.stderr)
                 self.assertEqual(result.returncode, expected_code, result.stderr)
                 return result
 
