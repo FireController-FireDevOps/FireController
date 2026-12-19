@@ -20,6 +20,27 @@ from artifact_retention import Refuse
 
 
 class OperationTests(unittest.TestCase):
+    def test_shared_recovery_path_is_checked_once_in_each_identity_pass(self):
+        root = Path("/inert")
+        entries = [
+            {"path": "source-a", "recovery_path": "shared-copy"},
+            {"path": "source-b", "recovery_path": "shared-copy"},
+        ]
+        lock = Mock(st_dev=1, st_ino=10)
+        manifest = Mock(st_dev=1, st_ino=11)
+        first = Mock(st_dev=1, st_ino=12)
+        second = Mock(st_dev=1, st_ino=13)
+        shared = Mock(st_dev=1, st_ino=14)
+        with patch.object(operation, "regular", side_effect=[
+            (None, first), (None, second), (None, shared),
+            (None, first), (None, second), (None, first),
+        ]) as regular, patch.object(operation, "artifact_identity", side_effect=lambda info: info.st_ino):
+            self.assertEqual(operation.enrolled_source_identities(root, entries, lock, manifest), [12, 13])
+            with self.assertRaisesRegex(Refuse, "recovery copy aliases a deletion candidate"):
+                operation.enrolled_source_identities(root, entries, lock, manifest)
+        self.assertEqual([call.args[1] for call in regular.call_args_list],
+                         ["source-a", "source-b", "shared-copy"] * 2)
+
     def test_cli_standard_descriptor_refusals_precede_side_effects(self):
         cli = (
             (operation, ["--root", ".", "--lock-file", "lease", "--producer-only", "--", "synthetic"],

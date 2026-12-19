@@ -103,6 +103,18 @@ class DeferredInterruptTests(unittest.TestCase):
                                        getsignal=lambda _: self.handler, signal=set_handler)
         return patch.object(owned_group, "signal", their_signal)
 
+    def test_waitable_child_refuses_nondefault_sigchld_before_launch(self):
+        for disposition in (signal.SIG_DFL, signal.SIG_IGN, lambda *_: None, None):
+            with self.subTest(disposition=disposition):
+                fake = SimpleNamespace(SIGCHLD=signal.SIGCHLD, SIG_DFL=signal.SIG_DFL,
+                                       getsignal=lambda _: disposition)
+                with patch.object(owned_group, "signal", fake):
+                    if disposition == signal.SIG_DFL:
+                        owned_group.require_waitable_child()
+                    else:
+                        with self.assertRaisesRegex(owned_group.Unsettled, "waitable SIGCHLD"):
+                            owned_group.require_waitable_child()
+
     def test_interrupt_during_launch_settles_the_group_then_raises(self):
         process = SimpleNamespace(pid=41)
         with (self.mock_signals(signal.default_int_handler),
@@ -116,6 +128,7 @@ class DeferredInterruptTests(unittest.TestCase):
 
     def test_interrupt_during_settlement_is_raised_after_it(self):
         process = SimpleNamespace(pid=41)
+        result = None
 
         def interrupted_settle(*_args):
             self.handler(signal.SIGINT, None)
@@ -127,7 +140,8 @@ class DeferredInterruptTests(unittest.TestCase):
               patch.object(owned_group, "settle", side_effect=interrupted_settle) as settle):
             with self.assertRaises(KeyboardInterrupt):
                 with owned_group.deferred_interrupt() as interrupt:
-                    self.assertEqual(owned_group.wait(process, cancelled=interrupt.pending), (0, True))
+                    result = owned_group.wait(process, cancelled=interrupt.pending)
+            self.assertEqual(result, (0, True))
             settle.assert_called_once_with(process, 1.0)
             self.assertIs(self.handler, signal.default_int_handler)
 
