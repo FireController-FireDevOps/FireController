@@ -35,18 +35,19 @@ import (
 // URL given in events/subscribe. See docs/remote-mcp.md#events.
 
 const (
-	attentionEvent           = "worker.attention"
-	eventDefaultTTL          = 7 * 24 * time.Hour
-	eventMaxTTL              = 30 * 24 * time.Hour
-	eventMinTTL              = time.Hour
-	eventSubscriptionsPerKey = 8
-	eventPausedRecheck       = time.Minute
-	eventVerificationTTL     = 24 * time.Hour
-	eventVerificationLimit   = 1024
-	eventRotationOverlap     = 24 * time.Hour
-	eventDeliveryTimeout     = 10 * time.Second
-	eventPageLimit           = 100
-	eventIDsInPayload        = 10
+	attentionEvent            = "worker.attention"
+	eventDefaultTTL           = 7 * 24 * time.Hour
+	eventMaxTTL               = 30 * 24 * time.Hour
+	eventMinTTL               = time.Hour
+	eventSubscriptionsPerKey  = 8
+	eventPausedRecheck        = time.Minute
+	eventVerificationTTL      = 24 * time.Hour
+	eventVerificationLimit    = 1024
+	eventRotationOverlap      = 24 * time.Hour
+	eventDeliveryTimeout      = 10 * time.Second
+	eventPageLimit            = 100
+	eventSuppressedMaxRereads = 3
+	eventIDsInPayload         = 10
 )
 
 // Burst timing matches the local wake helper; tests shorten it.
@@ -350,6 +351,21 @@ func sleepCtx(ctx context.Context, wait time.Duration) bool {
 	}
 }
 
+// advanceSuppressedAttentionPage commits the inspected head before deciding
+// whether another immediate scan is worth doing. A full page may have hidden
+// later attention. Bound immediate scans so this never replaces the idle wait
+// for an arbitrarily long run of suppressed events.
+func advanceSuppressedAttentionPage(rereads *int, inspected int, after, head int64, advance func(int64) error, wait func()) {
+	if head > after {
+		if err := advance(head); err == nil && inspected == eventPageLimit && *rereads < eventSuppressedMaxRereads {
+			*rereads += 1
+			return
+		}
+	}
+	*rereads = 0
+	wait()
+}
+
 // run waits for attention, coalesces a burst like the local wake helper
 // (20 s of quiet, at most 60 s, deliveries at least 2 minutes apart) and
 // delivers one event per burst.
@@ -367,6 +383,7 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 	}
 	defer release()
 	var first, last time.Time
+	var suppressedRereads int
 	lastDelivery := sub.LastReminderAt
 	for ctx.Err() == nil {
 		sub, ok, err = d.store.ConnectorEventSubscriptionByID(ctx, id)
@@ -415,18 +432,19 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 		firstReminder, reminderEvery := inbox.ReminderCadenceDB(ctx, d.store.DB(), sub.ProjectID)
 		reminder := inbox.WakeReminderDue(now, digest.Oldest, sub.LastReminderAt, firstReminder, reminderEvery)
 		if len(pending) == 0 && !reminder {
-			if head > sub.After {
-				_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head, time.Time{})
-			}
 			first = time.Time{}
-			select {
-			case <-ctx.Done():
-				return
-			case <-hints:
-			case <-time.After(eventIdleRecheck):
-			}
+			advanceSuppressedAttentionPage(&suppressedRereads, len(items), sub.After, head, func(position int64) error {
+				return d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, position, time.Time{})
+			}, func() {
+				select {
+				case <-ctx.Done():
+				case <-hints:
+				case <-time.After(eventIdleRecheck):
+				}
+			})
 			continue
 		}
+		suppressedRereads = 0
 		if first.IsZero() {
 			first, last = now, now
 		}
