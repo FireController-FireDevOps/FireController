@@ -879,6 +879,47 @@ subprocess.Popen(
             self.assertFalse((self.root/('output'+str(index))/'terminal.json').exists())
 
 
+class ForegroundOwnerWaitTests(unittest.TestCase):
+    def test_cancellation_with_no_terminal_owner_status_retains_refusal(self):
+        child = Mock(pid=123, args=["fixture"], returncode=None)
+        notify = Mock()
+        with (patch.object(operation.os, "waitid", return_value=None),
+              patch.object(operation.os, "killpg"),
+              patch.object(operation.os, "waitpid") as reap,
+              patch.object(operation.time, "monotonic", side_effect=[0, 1, 1.25, 2]),
+              patch.object(operation.time, "sleep") as sleep):
+            with self.assertRaisesRegex(Refuse, "owner reap unconfirmed"):
+                operation.wait_foreground(child, 5, lambda: True)
+            operation.notify_failed_foreground_reap(child, notify)
+        reap.assert_not_called()
+        sleep.assert_called_once_with(.01)
+        self.assertIsNone(child.returncode)
+        notify.assert_not_called()
+
+
+class ForegroundCustodyCallbackTests(unittest.TestCase):
+    def test_settled_callback_is_after_owner_wait_and_never_claims_uncertain_state(self):
+        for returncode, descendants, cancelled, error in (
+            (0, False, False, None),
+            (0, False, True, "foreground rehearsal cancelled"),
+            (None, False, False, "owner reap unconfirmed"),
+            (0, True, False, "left descendants"),
+        ):
+            with self.subTest(returncode=returncode, descendants=descendants, cancelled=cancelled):
+                child = Mock(returncode=returncode, left_members=descendants)
+                calls = Mock()
+                calls.wait.return_value = 0
+                with patch.object(operation, "wait_foreground", calls.wait):
+                    if error:
+                        with self.assertRaisesRegex(Refuse, error):
+                            operation.wait_and_notify_foreground(child, 5, lambda: cancelled, calls.notify)
+                    else:
+                        self.assertEqual(operation.wait_and_notify_foreground(
+                            child, 5, lambda: cancelled, calls.notify), 0)
+                expected = ["wait", "notify"] if returncode is not None and not descendants else ["wait"]
+                self.assertEqual([entry[0] for entry in calls.mock_calls], expected)
+
+
 class FixtureWorkspaceCleanupTests(unittest.TestCase):
     def test_workspace_cleanup_requires_returned_fixture_custody(self):
         fixture = RehearsalOperationTests()

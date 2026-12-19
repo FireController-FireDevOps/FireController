@@ -101,6 +101,14 @@ class ScopeMatrixTests(unittest.TestCase):
             self.assertFalse(fixture.known_foreground_pressure(
                 fixture.operation.KnownForegroundFailure(evidence)))
 
+    def test_fresh_trace_is_rejected_without_creating_fixture_files(self):
+        with TemporaryDirectory() as scratch:
+            outside = Path(scratch)
+            with self.assertRaisesRegex(ValueError, "before reclamation"):
+                fixture.launch(None, outside, None, None, supervised=False,
+                               kind="wal", pressure=True, fresh=True, trace_observer=object())
+            self.assertEqual(list(outside.iterdir()), [])
+
     def test_supervised_pressure_refuses_unresolved_custody_despite_marker(self):
         with TemporaryDirectory() as scratch:
             work = Path(scratch).resolve()
