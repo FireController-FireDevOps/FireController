@@ -102,7 +102,7 @@ class BackupCancellation:
             # This is a distinct byte lock on the phase inode, independent of
             # the storage flock and the restore-proof OFD lock on the selector.
             region = struct.pack("@hhqqi0q", fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0)
-            fcntl.fcntl(self.fd, fcntl.F_OFD_SETLK, region)
+            fcntl.fcntl(self.fd, helper_generation.F_OFD_SETLK, region)
             self.deadline = now + BACKUP_CANCEL_GRACE_SECONDS
             log("backup_cancellation_requested", settle_seconds=BACKUP_CANCEL_GRACE_SECONDS)
         elif self.fd is not None and now >= self.deadline:

@@ -34,9 +34,9 @@ if "TEST_ACTIVE_BUDGET" in os.environ:
     helper_generation.RESTORE_PROOF_ACTIVE_SECONDS = float(os.environ["TEST_ACTIVE_BUDGET"])
 original = fcntl.fcntl
 def observe(fd, command, region):
-    if command == fcntl.F_OFD_SETLKW:
+    if command == helper_generation.F_OFD_SETLKW:
         try:
-            return original(fd, fcntl.F_OFD_SETLK, region)
+            return original(fd, helper_generation.F_OFD_SETLK, region)
         except BlockingIOError:
             marker.touch()
     return original(fd, command, region)

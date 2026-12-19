@@ -26,6 +26,10 @@ import sys
 import tempfile
 import time
 
+# Linux open-file-description locks. Some standalone Python builds omit the
+# fcntl names, so fall back to the Linux values the struct layout below assumes.
+F_OFD_SETLK = getattr(fcntl, "F_OFD_SETLK", 37)
+F_OFD_SETLKW = getattr(fcntl, "F_OFD_SETLKW", 38)
 SOURCE = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 IMAGE_REFERENCE = re.compile(r"localhost/[a-z0-9._/-]+@sha256:[0-9a-f]{64}\Z")
@@ -166,7 +170,7 @@ def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exc
             # flock and follows the open file description through fork and exec.
             # Queue before taking flock so a waiting batch cannot delay deploy.
             region = struct.pack("@hhqqi0q", fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0)
-            fcntl.fcntl(fd, fcntl.F_OFD_SETLKW, region)
+            fcntl.fcntl(fd, F_OFD_SETLKW, region)
             if on_backup_acquired is not None:
                 on_backup_acquired()
         fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
