@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -850,9 +851,11 @@ func (d *daemonProcess) stop(t *testing.T) {
 			var exit *exec.ExitError
 			validExit = errors.As(d.err, &exit) && exit.ExitCode() == 1
 		}
-		stderrValid := d.stderr.len() == 0
+		// A signalled stop logs one timing line (B34); anything else fails.
+		stderr := withoutShutdownReport(d.stderr.bytes())
+		stderrValid := len(stderr) == 0 && d.stderr.len() == len(d.stderr.bytes())
 		if d.acceptStderr != nil {
-			stderrValid = d.acceptStderr(d.stderr.bytes())
+			stderrValid = d.acceptStderr(stderr)
 		}
 		if !validExit || invalid || !stderrValid {
 			diagnostic := d.stderr.bytes()
@@ -863,6 +866,14 @@ func (d *daemonProcess) stop(t *testing.T) {
 		}
 	})
 }
+
+var shutdownReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO daemon_shutdown \{"total_ms":[0-9]+,"phases_ms":(?:null|\{[^\n]*\})\}\n`)
+
+// withoutShutdownReport drops the daemon's one shutdown timing line.
+func withoutShutdownReport(output []byte) []byte {
+	return shutdownReport.ReplaceAll(output, nil)
+}
+
 func health(t *testing.T, ctx context.Context, address string) {
 	t.Helper()
 	transport := &http.Transport{Proxy: nil}
