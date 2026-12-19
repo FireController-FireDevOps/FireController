@@ -382,3 +382,27 @@ func TestPolicyRestartRetainsHistoryAndReceipts(t *testing.T) {
 		t.Fatal("restart lost exact receipt", err)
 	}
 }
+
+func TestIncomingFindingPolicyKeepsDisabledWireShape(t *testing.T) {
+	const field = "block_reviews_on_incoming_findings"
+	for _, hold := range []bool{false, true} {
+		values := []any{
+			PolicyConfiguration{RequiredChannels: []string{"cli"}, BlockReviewsOnIncomingFindings: hold},
+			Policy{RequiredChannels: []string{"cli"}, BlockReviewsOnIncomingFindings: hold},
+		}
+		for _, value := range values {
+			body, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			raw, present := fields[field]
+			if present != hold || hold && string(raw) != "true" {
+				t.Fatalf("%T hold=%v: unexpected wire field %q (present=%v)", value, hold, raw, present)
+			}
+		}
+	}
+}

@@ -82,6 +82,16 @@ func setup(t *testing.T) *fixture {
 
 func (f *fixture) call(method, path, token string, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
+	var key string
+	if method != "GET" {
+		f.keys++
+		key = "key-" + strconv.Itoa(f.keys)
+	}
+	return f.callWithKey(method, path, token, key, body)
+}
+
+func (f *fixture) callWithKey(method, path, token, key string, body any) *httptest.ResponseRecorder {
+	f.t.Helper()
 	var raw []byte
 	switch b := body.(type) {
 	case nil:
@@ -99,9 +109,8 @@ func (f *fixture) call(method, path, token string, body any) *httptest.ResponseR
 	if f.worker != "" {
 		r.Header.Set("X-FC-Worker", f.worker)
 	}
-	if method != "GET" {
-		f.keys++
-		r.Header.Set("Idempotency-Key", "key-"+strconv.Itoa(f.keys))
+	if key != "" {
+		r.Header.Set("Idempotency-Key", key)
 	}
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
@@ -432,8 +441,36 @@ func TestTrackingTypedDeclarationAndGuardedReplay(t *testing.T) {
 		t.Fatal("explicit empty links didn't clear links")
 	}
 	body := map[string]any{"items": []map[string]any{{"key": "example", "expected_revision": 2, "item": tracking.ItemFields{Title: "Updated"}}}}
-	f.decode(f.call("POST", f.base()+"/batch", f.writer, body), 200, nil)
-	f.code(f.call("POST", f.base()+"/batch", f.writer, body), 409, "revision_conflict")
+	const key = "tracking-batch-replay"
+	batch := f.base() + "/batch"
+	original := f.callWithKey("POST", batch, f.writer, key, body)
+	f.decode(original, 200, nil)
+	if got := f.item("example").Item; got.Revision != 3 || got.Title != "Updated" {
+		t.Fatalf("first batch did not advance item: %+v", got)
+	}
+	f.receipt(put(tracking.ItemFields{Title: "Later edit"}), 4, "updated")
+	historyPath := f.base() + "/items/example/history"
+	before := f.call("GET", historyPath, f.reader, nil)
+	var history tracking.Page[tracking.HistorySummary]
+	f.decode(before, 200, &history)
+	if len(history.Items) != 4 || history.Items[0].Revision != 4 {
+		t.Fatalf("expected four revisions before replay: %+v", history)
+	}
+
+	replayed := f.callWithKey("POST", batch, f.writer, key, body)
+	f.decode(replayed, 200, nil)
+	if !bytes.Equal(original.Body.Bytes(), replayed.Body.Bytes()) {
+		t.Fatalf("exact replay changed receipt: got %s, want %s", replayed.Body, original.Body)
+	}
+	f.code(f.call("POST", batch, f.writer, body), 409, "revision_conflict")
+	if got := f.item("example").Item; got.Revision != 4 || got.Title != "Later edit" {
+		t.Fatalf("retry changed the current item: %+v", got)
+	}
+	after := f.call("GET", historyPath, f.reader, nil)
+	f.decode(after, 200, nil)
+	if !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
+		t.Fatalf("retry changed retained history: got %s, want %s", after.Body, before.Body)
+	}
 	bad := map[string]any{"items": []map[string]any{{"key": "bad-declaration", "item": tracking.ItemFields{}}}}
 	got := f.call("POST", f.base()+"/batch", f.writer, bad)
 	f.code(got, 400, "validation_failed")
