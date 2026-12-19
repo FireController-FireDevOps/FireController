@@ -117,25 +117,29 @@ case "$phase" in
     foreground)
         # Fail closed if the observer or the separate fixture's reap stalls. A timeout
         # is not a witness or evidence that the child is gone; the mount cleanup still
-        # refuses any unmount failure and retains its directory.
-        timeout --foreground --signal=TERM --kill-after=5s 75s \
+        # refuses any unmount failure and retains its directory. Each lane times out
+        # with INT, which unwinds Python through the owned-client cleanup (TERM
+        # would kill it with the client still running), and allows 15s for that
+        # cleanup's bounded terminate and kill waits before the hard kill. The lane
+        # still fails (124); a stopped client never proves the service stopped.
+        timeout --foreground --signal=INT --kill-after=15s 75s \
             python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
             "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --trace-foreground
         printf 'Independent foreground SQLite WAL/temp write proof passed at %s\n' "$EXPECTED_SHA"
         ;;
     supervised-failure)
-        timeout --foreground --signal=TERM --kill-after=5s 45s \
+        timeout --foreground --signal=INT --kill-after=15s 45s \
             python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
             "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --settle-supervised-failure
         printf 'Original supervised failure handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
         ;;
     supervised-success)
-        timeout --foreground --signal=TERM --kill-after=5s 45s \
+        timeout --foreground --signal=INT --kill-after=15s 45s \
             python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
             "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-supervised-success
         ;;
     supervised-observed-success)
-        timeout --foreground --signal=TERM --kill-after=5s 45s \
+        timeout --foreground --signal=INT --kill-after=15s 45s \
             python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
             "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-observed-supervised-success
         printf 'Original observed-v2 success handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
