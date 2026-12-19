@@ -68,7 +68,10 @@ jobs:
 
   changes:
     needs: [stack-comparison]
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || (needs.stack-comparison.result == 'success' && needs.stack-comparison.outputs.merge != '' && needs.stack-comparison.outputs.merge == inputs.merge)) }}
+    # A draft PR whose head is develop (the develop-into-stack PR) runs nothing:
+    # every develop push already gets its own full push run, which alone gates
+    # deploys. Marking it ready (ready_for_review) runs full CI as usual.
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'develop') && (github.event_name != 'workflow_dispatch' || (needs.stack-comparison.result == 'success' && needs.stack-comparison.outputs.merge != '' && needs.stack-comparison.outputs.merge == inputs.merge)) }}
     name: Select development checks
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -468,7 +471,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}
     runs-on: ubuntu-latest
     needs: [changes, static, linux, qualification, container, native-smoke]
-    if: ${{ always() }}
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'develop') }}
     steps:
       - name: Require a verified comparison
         if: github.event_name == 'workflow_dispatch'

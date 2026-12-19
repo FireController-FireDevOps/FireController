@@ -322,7 +322,7 @@ python3() { printf '%s\n' "$*" >> "$FIXTURE_TRACE"; command python3 "$@"; }
     def test_validation_rejects_each_unsuccessful_prerequisite(self):
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("\n  validate:\n", 1)[1].split("\n  publish:\n", 1)[0]
-        self.assertIn("    if: ${{ always() }}", gate)
+        self.assertIn("    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'develop') }}", gate)
         self.assertIn("    needs: [changes, static, linux, qualification, container, native-smoke]", gate)
         self.assertNotIn("continue-on-error", gate.split("      - name: Write exact full CI proof", 1)[0])
         self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
