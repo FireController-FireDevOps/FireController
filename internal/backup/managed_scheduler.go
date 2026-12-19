@@ -145,7 +145,24 @@ func safeManaged(err error) error {
 	}
 	return unavailable()
 }
-func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager, error) {
+// ManagerOption adjusts how NewManager starts.
+type ManagerOption func(*managerOptions)
+
+type managerOptions struct{ sourceValidated bool }
+
+// WithSourceValidated records that the daemon already ran ValidateSource on
+// this data directory before it took the daemon lock (a zero-gap handover
+// preflight), so startup does not repeat the full scan. Each backup attempt
+// still validates its source.
+func WithSourceValidated() ManagerOption {
+	return func(o *managerOptions) { o.sourceValidated = true }
+}
+
+func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig, options ...ManagerOption) (*Manager, error) {
+	var opts managerOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	if store == nil {
 		return nil, unavailable()
 	}
@@ -161,7 +178,7 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 	if err = StartupGuard(ctx, store); err != nil {
 		return nil, err
 	}
-	if cfg.Destination != "" {
+	if cfg.Destination != "" && !opts.sourceValidated {
 		if err = ValidateSource(ctx, dataDir); err != nil {
 			return nil, err
 		}

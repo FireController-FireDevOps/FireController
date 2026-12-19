@@ -160,12 +160,66 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	address := *listen
+	if host, port, _ := net.SplitHostPort(address); host == "localhost" {
+		address = net.JoinHostPort("127.0.0.1", port)
+	}
+	// Zero-gap handover (docs/hosting.md#zero-gap-handover): bind first and
+	// hold requests in the gate, check what can be checked read-only beside a
+	// running predecessor, report ready, then wait for the daemon lock before
+	// opening the database. Nothing is served until every startup step passes.
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(ctx, "tcp", address)
+	if err != nil {
+		diagnostic(stderr, "listen_failed", "The loopback listener could not be started.")
+		return 3
+	}
+	if !validateLoopbackListener(listener) {
+		diagnostic(stderr, "configuration_invalid", "The bound listener must use a loopback TCP address.")
+		return 2
+	}
+	defer listener.Close()
+	gate := newHandoverGate(handoverHold)
+	srv := newHTTPServer(ctx, gate)
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(listener) }()
+	defer srv.Close()
+	sourceValidated := false
+	heldLock := func() {}
+	if _, statErr := os.Lstat(filepath.Join(*dataDir, "firecontroller.sqlite")); statErr == nil && schedule.Destination != "" {
+		// The full source scan is read-only, so it runs before the lock while
+		// the predecessor still serves. An older schema is validated after
+		// this daemon migrates it, as before.
+		preflight, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err = backup.ValidateSource(preflight, *dataDir)
+		cancel()
+		// Any other refusal repeats after the lock, where startup records it.
+		sourceValidated = err == nil
+	}
+	gate.standby()
+	// The lock is taken just before the first database open: after the
+	// predecessor exits, and after a new installation's credential checks.
+	lockDaemon := func() error {
+		lockWait := time.Now()
+		releaseLock, waited, err := acquireDaemonLock(ctx, *dataDir)
+		if err != nil {
+			return err
+		}
+		if waited {
+			log.Printf("INFO daemon handover lock acquired waited_ms=%d", time.Since(lockWait).Milliseconds())
+		}
+		heldLock = releaseLock
+		return nil
+	}
 	// Existing restores must be fenced before reading any operator credential.
 	// New installations still validate optional credentials before creating state.
 	var store *core.Store
 	var boot *instancehealth.Boot
 	orderlyShutdown := false
 	openAndRecordBoot := func(stage instancehealth.BootStage) error {
+		if err := lockDaemon(); err != nil {
+			return err
+		}
 		var openErr error
 		store, openErr = openGuardedDaemonStore(ctx, *dataDir, storeOption)
 		if openErr != nil {
@@ -176,6 +230,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	// Registered before the worker joins below, so it runs after all of them.
 	defer func() {
+		// The daemon lock outlives the store.
+		defer heldLock()
 		if store == nil {
 			return
 		}
@@ -239,10 +295,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			}
 		}
 	}
-	address := *listen
-	if host, port, _ := net.SplitHostPort(address); host == "localhost" {
-		address = net.JoinHostPort("127.0.0.1", port)
-	}
 	if store == nil {
 		err = openAndRecordBoot(instancehealth.BootSchemas)
 	} else {
@@ -260,7 +312,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	backupManager, err := backup.NewManager(store, *dataDir, schedule)
+	var managerOptions []backup.ManagerOption
+	if sourceValidated {
+		managerOptions = append(managerOptions, backup.WithSourceValidated())
+	}
+	backupManager, err := backup.NewManager(store, *dataDir, schedule, managerOptions...)
 	if err != nil {
 		diagnosticError(stderr, err)
 		return 3
@@ -316,17 +372,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 3
 	}
 	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
-	var listenConfig net.ListenConfig
-	listener, err := listenConfig.Listen(ctx, "tcp", address)
-	if err != nil {
-		diagnostic(stderr, "listen_failed", "The loopback listener could not be started.")
-		return 3
-	}
-	if !validateLoopbackListener(listener) {
-		diagnostic(stderr, "configuration_invalid", "The bound listener must use a loopback TCP address.")
-		return 2
-	}
-	defer listener.Close()
 	if remoteMCP.Origin != "" {
 		handler, closeRemote, err := mcpadapter.NewRemoteHandler(ctx, store, remoteMCP, listener.Addr().String())
 		if err != nil {
@@ -516,11 +561,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	srv := newHTTPServer(ctx, core.CompressJSON(mux))
+	gate.open(core.CompressJSON(mux))
 	_ = json.NewEncoder(stdout).Encode(map[string]string{"event": "listening", "address": listener.Addr().String(), "instance_id": store.InstanceID()})
-	done := make(chan error, 1)
 	startLoopbackProfiler()
-	go func() { done <- srv.Serve(listener) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, http.ErrServerClosed) {

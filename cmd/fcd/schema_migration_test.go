@@ -33,7 +33,7 @@ func TestDaemonSchemaMigrationTimeoutRejectsBeforeState(t *testing.T) {
 	}
 }
 
-func TestDaemonSchemaMigrationFailurePrecedesListen(t *testing.T) {
+func TestDaemonSchemaMigrationFailureServesNothing(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private")
 	store, err := core.Open(t.Context(), dir)
 	if err != nil {
@@ -47,20 +47,21 @@ func TestDaemonSchemaMigrationFailurePrecedesListen(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// If startup tries to listen before finishing schemas, the occupied socket
-	// produces listen_failed instead of the required schema refusal.
-	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	// The listener is bound early for the handover gate, but no request is
+	// served and no listening event is reported before schemas finish.
+	free, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer occupied.Close()
+	address := free.Addr().String()
+	_ = free.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"--data-dir", dir, "--listen", occupied.Addr().String(), "--schema-migration-timeout", "24h"}, &stdout, &stderr)
+	code := run(t.Context(), []string{"--data-dir", dir, "--listen", address, "--schema-migration-timeout", "24h"}, &stdout, &stderr)
 	var diagnostic struct {
 		Error struct{ Code string } `json:"error"`
 	}
 	if err := json.Unmarshal(stderr.Bytes(), &diagnostic); err != nil || code != 3 || stdout.Len() != 0 || diagnostic.Error.Code != "schema_unsupported" {
-		t.Fatalf("migration failure did not precede listen: code%d diagnostics%s err%v", code, stderr.String(), err)
+		t.Fatalf("migration failure served or misreported: code%d diagnostics%s err%v", code, stderr.String(), err)
 	}
 	store, err = core.Open(t.Context(), dir)
 	if err != nil {

@@ -87,6 +87,26 @@ By default a deploy [requests cooperative backup cancellation](backups.md#coordi
 
 The SSH push is the current transport. Building the image in CI and having the server pull it from a registry is planned separately.
 
+### Zero-gap handover
+
+A deploy keeps the service answering while the new instance takes over. Before 19 Dec 2026 the deployment used `Recreate`: the old pod stopped, then the new pod started and fcd ran its startup, so for about 13 s nobody served (502, then 503 from the ingress).
+
+Now the [rollout helper](../tools/deploy/kubernetes.py) uses a rolling update with one surge pod and no unavailable pod, and fcd hands over in this order:
+
+1. The new pod starts beside the old one. fcd binds its loopback listener at once. A gate answers `/healthz` and holds every other request; `/readyz` answers 503 until step 2 passes.
+2. fcd runs the read-only checks that need no lock. Today that is the full backup source scan (`ValidateSource`), which was about 70% of startup on the live database. A database with an older schema is scanned after the migration, as before. Then `/readyz` answers 200 and Kubernetes marks the pod ready.
+3. Kubernetes starts stopping the old pod and drops it from the service. Every container in the pod waits 1 s in `preStop` while the ingress catches up, so the old pod still answers the requests already on their way to it. The new pod holds the requests that now reach it.
+4. The old fcd gets SIGTERM, shuts down as usual, closes the database and exits. The kernel then releases its lock on `<data-dir>/daemon.lock`.
+5. The new fcd was waiting on that lock before its first database open. It takes the lock, opens the database, runs migrations and the startup guards, starts its workers and opens the gate. The held requests are served. A request still held after 30 s gets a retryable 503 with `Retry-After: 1`.
+
+Only one daemon ever has the database open. fcd holds `daemon.lock` for as long as it runs, so a second `fcd` on the same data directory waits instead of writing beside the first. The lock file stays in place. Removing it would let a waiting daemon lock a different file.
+
+An image older than the lock does not take it. The first rollout of a lock-taking image therefore still uses `Recreate`. After that rollout is verified, the helper switches the deployment to the rolling strategy, which starts no rollout itself. Never roll back to an image older than the lock while the rolling strategy is set, for example with `kubectl rollout undo`: it would run beside the current daemon. The deploy helper of such an older revision refuses the rolling strategy.
+
+If the new pod never becomes ready, the rollout times out and the old pod keeps serving, with dispatch still drained by the deploy. A failure after the handover, for example a refused migration, is an outage, as it was with `Recreate`. The [migration rehearsal](#startup-schema-migrations) catches that before rollout.
+
+The handover pause is the `preStop` second, plus the old daemon's shutdown, plus the new daemon's startup after the lock. In a local run on a copy of the 19 Dec live database (1.27 GB), through a proxy that switched like the ingress, no probe request failed and the slowest took 0.99 s. The develop build of the same day had 16 failed requests out of 72 in the same run. The daemon logs `daemon handover lock acquired waited_ms=N` when it had to wait.
+
 ## Remote MCP route
 
 Install and verify the [exact Nginx location](../examples/remote-mcp.nginx.conf) for the canonical HTTPS host while remote MCP is still disabled in the daemon. Use the installation's loopback daemon port. Keep the outer ingress and proxy on the same Host and body limits, preserve the bearer header, forward `/.well-known/oauth-*` and `/oauth/*` to the daemon for [OAuth sign-in](remote-mcp.md#oauth-sign-in), and disable response buffering for this location. Allow 935 seconds for upstream reads. Sanitize or disable access and diagnostic logging for the route at every hop. A catch-all proxy route can otherwise forward `/mcp` as soon as the daemon enables it.

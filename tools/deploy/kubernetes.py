@@ -14,6 +14,14 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_DRAIN_SECONDS = 600
+# Zero-gap handover (docs/hosting.md#zero-gap-handover): the successor pod
+# starts beside the old one, holds requests and waits for the daemon lock the
+# old daemon releases on exit. Only images that take that lock may roll this
+# way, so a Recreate deployment switches after its first such rollout.
+HANDOVER_STRATEGY = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}}
+# Keep serving while the endpoint removal reaches the ingress (measured well
+# under 250 ms on 19 Dec 2026), then stop and release the lock.
+PRE_STOP_SECONDS = 1
 
 
 class OperatorUnavailable(RuntimeError):
@@ -396,8 +404,10 @@ def main():
         return result.stdout
 
     deployment = json.loads(command(["get", "deployment", args.deployment, "-o", "json"]))
-    if deployment["spec"].get("replicas") != 1 or deployment["spec"].get("strategy", {}).get("type") != "Recreate":
-        p.error("deployment must have one replica and Recreate strategy")
+    strategy = deployment["spec"].get("strategy", {})
+    handover = strategy == HANDOVER_STRATEGY
+    if deployment["spec"].get("replicas") != 1 or not (strategy == {"type": "Recreate"} or handover):
+        p.error("deployment must have one replica and a Recreate or zero-gap handover strategy")
     containers = deployment["spec"]["template"]["spec"]["containers"]
     if sum(c["name"] == args.container for c in containers) != 1:
         p.error("selected controller container is unavailable")
@@ -480,6 +490,8 @@ def main():
         # Prevent changing a deployment that another operator changed while we waited.
         deployment["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = 90
         for c in containers:
+            # Every container keeps serving until the ingress drops the pod.
+            c.setdefault("lifecycle", {})["preStop"] = {"sleep": {"seconds": PRE_STOP_SECONDS}}
             if c["name"] == args.container:
                 c["image"] = args.image
                 c["imagePullPolicy"] = "IfNotPresent"
@@ -520,10 +532,17 @@ def main():
                 current["spec"]["template"]["spec"], args.container).get("sizeLimit") != args.tmp_size_limit:
             raise RuntimeError("selected Controller /tmp size changed during rollout")
         seconds["replace_and_rollout"] = round(time.monotonic() - started, 2)
+        if not handover:
+            # The image now running takes the daemon lock: later rollouts can
+            # start the successor beside it. The template is unchanged, so
+            # this starts no rollout.
+            command(["patch", "deployment", args.deployment, "--type", "merge",
+                     "-p", json.dumps({"spec": {"strategy": HANDOVER_STRATEGY}})])
         started = time.monotonic()
         wait_for_recovery(lambda: (api("GET", "/api/v1/instance"), api("GET", "/api/v1/operator/deployment-drain")), args.instance_id)
         seconds["api_recovery"] = round(time.monotonic() - started, 2)
-        receipt = {"state": "deployed", "image": args.image, "drain_deadline_reached": forced, "seconds": seconds}
+        receipt = {"state": "deployed", "image": args.image, "drain_deadline_reached": forced, "seconds": seconds,
+                   "rollout": "handover" if handover else "recreate"}
         if args.recover_crashloop:
             receipt["recovered_crashloop"] = True
         print(json.dumps(receipt))

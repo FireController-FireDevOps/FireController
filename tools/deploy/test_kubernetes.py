@@ -336,11 +336,11 @@ class RolloutSequenceTests(unittest.TestCase):
     def exercise(self, forced=False, preflight_failure=False, replace_failure=False, memory=None,
                  remote_mode=None, controller_args=None, observed_args=None, invalid_args=False,
                  retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
-                 tmp_size=None, require_idle=False, hosted_pending=False):
+                 tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
-            "replicas": 1, "strategy": {"type": "Recreate"}, "selector": {"matchLabels": {"app": "fixture"}},
+            "replicas": 1, "strategy": copy.deepcopy(strategy or {"type": "Recreate"}), "selector": {"matchLabels": {"app": "fixture"}},
             "template": {"metadata": {"annotations": {"firecontroller.dev/binary-sha256": "old"}}, "spec": {
                 "containers": [{"name": "controller", "image": "old", "volumeMounts": [{"name": "private", "mountPath": "/data"}]}, {"name": "proxy", "image": "proxy"}],
                 "volumes": [{"name": "private", "hostPath": {"path": "/private"}}]}}}}
@@ -396,7 +396,10 @@ class RolloutSequenceTests(unittest.TestCase):
                 if tmp_size is not None:
                     expected_volumes[1]["emptyDir"]["sizeLimit"] = tmp_size
                 self.assertEqual(changed["spec"]["template"]["spec"]["volumes"], expected_volumes)
-                self.assertEqual(changed["spec"]["template"]["spec"]["containers"][1], original["spec"]["template"]["spec"]["containers"][1])
+                pre_stop = {"preStop": {"sleep": {"seconds": deployment.PRE_STOP_SECONDS}}}
+                self.assertEqual(changed["spec"]["template"]["spec"]["containers"][1], dict(original["spec"]["template"]["spec"]["containers"][1], lifecycle=pre_stop))
+                self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0]["lifecycle"], pre_stop)
+                self.assertEqual(changed["spec"]["strategy"], original["spec"]["strategy"])
                 self.assertEqual(changed["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/source-commit"], revision)
                 self.assertNotIn("firecontroller.dev/binary-sha256", changed["spec"]["template"]["metadata"]["annotations"])
                 self.assertRegex(changed["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/rollout-id"], r"^[0-9a-f]{32}$")
@@ -434,7 +437,9 @@ class RolloutSequenceTests(unittest.TestCase):
                   mock.patch.object(deployment.subprocess, "run", side_effect=run),
                   mock.patch.object(deployment.urllib.request, "build_opener", return_value=Opener()),
                   contextlib.redirect_stdout(output)):
-                if invalid_args:
+                if invalid_strategy:
+                    with self.assertRaises(SystemExit): deployment.main()
+                elif invalid_args:
                     with self.assertRaises(ValueError): deployment.main()
                 elif preflight_failure or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
                     with self.assertRaises(RuntimeError): deployment.main()
@@ -443,7 +448,30 @@ class RolloutSequenceTests(unittest.TestCase):
                     result = json.loads(output.getvalue())
                     self.assertEqual(result["state"], "deployed")
                     self.assertEqual(result["drain_deadline_reached"], forced)
+                    self.assertEqual(result["rollout"], "handover" if strategy == deployment.HANDOVER_STRATEGY else "recreate")
         return actions, http
+
+    def test_first_lock_image_rolls_by_recreate_then_enables_handover(self):
+        actions, _ = self.exercise()
+        patches = [action for action in actions if action[0] == "patch"]
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(json.loads(patches[0][patches[0].index("-p") + 1]), {"spec": {"strategy": deployment.HANDOVER_STRATEGY}})
+        replace = next(i for i, action in enumerate(actions) if action[0] == "replace")
+        rollout = next(i for i, action in enumerate(actions) if action[0] == "rollout")
+        self.assertLess(rollout, actions.index(patches[0]), "strategy changed before the lock-taking image was verified")
+        self.assertLess(replace, rollout)
+
+    def test_handover_strategy_rolls_beside_the_old_pod_without_patching(self):
+        actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY)
+        self.assertFalse(any(action[0] == "patch" for action in actions))
+        self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+
+    def test_unknown_strategy_refuses_before_any_change(self):
+        for strategy in ({"type": "RollingUpdate"}, {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 1}}):
+            with self.subTest(strategy=strategy):
+                actions, http = self.exercise(strategy=strategy, invalid_strategy=True)
+                self.assertEqual([action[0] for action in actions], ["get"])
+                self.assertEqual(http, [])
 
     def test_same_digest_rollout_preserves_private_bindings_and_reports_deadline(self):
         self.exercise()

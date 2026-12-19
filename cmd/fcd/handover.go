@@ -1,0 +1,82 @@
+package main
+
+import (
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+)
+
+// daemonLockName is the data-directory file whose exclusive lock a serving
+// daemon holds for its whole life. A successor started beside it waits here
+// before it opens the database, so only one daemon ever writes. The kernel
+// releases the lock when the process exits, after the store is closed.
+const daemonLockName = "daemon.lock"
+
+// handoverHold bounds how long a request that arrives before the daemon
+// serves is held. A deploy handover normally takes a few seconds; past this
+// the request gets a retryable 503 instead of hanging.
+const handoverHold = 30 * time.Second
+
+// handoverGate accepts connections from the moment the listener is bound.
+// Until the daemon is ready it answers /healthz and /readyz itself, so a
+// successor beside the old instance reports ready, and holds every other
+// request until the real routes are installed (docs/hosting.md#zero-gap-handover).
+type handoverGate struct {
+	handler  atomic.Pointer[http.Handler]
+	prepared atomic.Bool
+	ready    chan struct{}
+	hold     time.Duration
+}
+
+func newHandoverGate(hold time.Duration) *handoverGate {
+	return &handoverGate{ready: make(chan struct{}), hold: hold}
+}
+
+// standby reports ready once the read-only preflight passed: the successor
+// can take traffic, and holds it until the predecessor hands over.
+func (g *handoverGate) standby() { g.prepared.Store(true) }
+
+// open installs the daemon's routes and releases every held request.
+func (g *handoverGate) open(handler http.Handler) {
+	g.handler.Store(&handler)
+	close(g.ready)
+}
+
+func (g *handoverGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h := g.handler.Load(); h != nil {
+		(*h).ServeHTTP(w, r)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+		core.WriteJSON(w, 200, map[string]string{"status": "ok"})
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/readyz" {
+		// Before the preflight passes the old instance must keep the traffic.
+		if !g.prepared.Load() {
+			core.WriteError(w, core.Fail("service_starting", "The service is preparing to start.", 503))
+			return
+		}
+		core.WriteJSON(w, 200, map[string]string{"status": "starting"})
+		return
+	}
+	// The server's read and write timeouts started when the request arrived;
+	// give the hold its own budget, then the handler its usual one.
+	control := http.NewResponseController(w)
+	_ = control.SetReadDeadline(time.Now().Add(g.hold + 10*time.Second))
+	_ = control.SetWriteDeadline(time.Now().Add(g.hold + 10*time.Second))
+	timer := time.NewTimer(g.hold)
+	defer timer.Stop()
+	select {
+	case <-g.ready:
+		_ = control.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_ = control.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		(*g.handler.Load()).ServeHTTP(w, r)
+	case <-r.Context().Done():
+	case <-timer.C:
+		w.Header().Set("Retry-After", "1")
+		core.WriteError(w, core.Fail("service_starting", "The service is starting. Retry shortly.", 503))
+	}
+}
