@@ -143,7 +143,13 @@ func TestResolveLinkedSourcesRejectsUnavailableSources(t *testing.T) {
 	}
 	for name, manifest := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := resolveFixture(t, f, manifest()); err == nil {
+			_, err := resolveFixture(t, f, manifest())
+			if name == "cleared summary" {
+				var failure *core.Error
+				if !errors.As(err, &failure) || failure.Code != "publication_source_unavailable" || failure.Status != http.StatusConflict {
+					t.Fatalf("cleared summary error = %v, want publication_source_unavailable (409)", err)
+				}
+			} else if err == nil {
 				t.Fatal("unavailable source accepted")
 			}
 		})

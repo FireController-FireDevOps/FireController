@@ -158,7 +158,10 @@ func TestHistoryWriterRejectsReplacementAndRollsBackFailedPublication(t *testing
 	tx := historyWriterTx(t, f)
 	first := historyWriterSnapshot(t, tx, f.project, 1)
 	one := newHistorySnapshotWrite(f.project, 1)
-	historyWriterStage(t, tx, one, 7, 0, "superseded")
+	staged := historyWriterStage(t, tx, one, 7, 0, "superseded")
+	if replay, err := one.version(t.Context(), tx, historyWriterRetiredSpec, []any{int64(7)}, []any{"superseded"}, false); err != nil || replay != staged {
+		t.Fatal("exact staged body did not replay", replay, err)
+	}
 	if _, err := one.version(t.Context(), tx, historyWriterRetiredSpec, []any{int64(7)}, []any{"defunct"}, false); err == nil {
 		t.Fatal("replaced an already staged immutable body")
 	}
