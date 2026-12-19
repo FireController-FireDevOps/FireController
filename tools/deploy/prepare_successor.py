@@ -295,8 +295,14 @@ def prepare(base, operation_dir, rehearsal):
     r = Path(operation_dir)
     if not r.is_absolute() or r.resolve() != r or not r.is_dir():
         raise ValueError('existing canonical operation directory required')
-    outputs = {'image_layers.py':files['image_layers.py'],
-               'rehearse.py':render(rehearsal, manifest['rehearsal_policy'], base, checked_manifest=manifest).encode()}
+    policy = manifest['rehearsal_policy']
+    rehearsed = render(rehearsal, policy, base, checked_manifest=manifest)
+    if rehearsal['mode'] == 'bounded':
+        # The renderer has already validated that this is a canonical root.
+        root = Path(policy['root'])
+        if r == root or root in r.parents:
+            raise ValueError('operation directory must be outside the bounded rehearsal root')
+    outputs = {'image_layers.py':files['image_layers.py'], 'rehearse.py':rehearsed.encode()}
     for target, source in [('image.py','image-next-template.py'), ('rollout.py','rollout-next-template.py')]:
         text = bind_successor_root(files[source].decode('utf-8-sig'), original_operation, str(r))
         # The literal binding is deliberately narrow, not a Python sandbox.
