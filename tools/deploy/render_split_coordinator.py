@@ -121,13 +121,14 @@ manifest_bytes=(R/'execution-hashes.json').read_bytes()
 hashes=json.loads(manifest_bytes)
 if review['state']!='independently_reviewed' or review['source']!=SOURCE or review['hashes']!=hashes:
  raise SystemExit('exact independent execution review required')
-if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
+if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py','owned_group.py',
         'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
         'canonical-proof.json','release/bin/fcd'} <= set(hashes):
  raise SystemExit('execution manifest is incomplete')
 module_paths={'artifact_retention':'release/tools/deploy/artifact_retention.py',
               'prepared_release':'prepared_release.py',
               'prepared_image_content':'prepared_image_content.py',
+              'owned_group':'owned_group.py',
               'coordinator_split_adapter':'coordinator_split_adapter.py'}
 verified_sources={}
 for name,digest in hashes.items():

@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 
+import owned_group
 from artifact_retention import Refuse, bounded_json, lease_environment, open_lease, require_entrypoint_report, validate_lease, write_report
 
 
@@ -265,64 +266,25 @@ class ForegroundCancelled(Refuse):
 
 
 def wait_foreground(process, timeout, cancelled=lambda: False):
-    """Observe an owned, still-waitable leader until normal exit or cancellation."""
-    deadline = time.monotonic() + timeout
-    observe = os.WEXITED | os.WNOHANG | os.WNOWAIT
+    """Wait for the owned foreground group. Every outcome leaves it stopped and reaped."""
     try:
-        # Popen.wait catches KeyboardInterrupt by making a short further wait
-        # that can reap the leader before the caller can signal its group.
-        while True:
-            if cancelled():
-                raise ForegroundCancelled("foreground rehearsal cancelled")
-            observed = os.waitid(os.P_PID, process.pid, observe)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(process.args, timeout)
-            if observed is not None:
-                break
-            time.sleep(min(remaining, .01))
-        if cancelled():
-            raise ForegroundCancelled("foreground rehearsal cancelled")
-        _, status = os.waitpid(process.pid, 0)
-    except (subprocess.TimeoutExpired, KeyboardInterrupt, ForegroundCancelled) as error:
-        try:
-            os.waitid(os.P_PID, process.pid, observe)
-        except ChildProcessError:
-            # Never signal a numeric group after losing the child identity.
-            pass
-        else:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            # An attached nonleader can delay the leader's terminal status.
-            # Do not qualify cleanup until this owner observes a terminal status.
-            reap_deadline = time.monotonic() + 1
-            while True:
-                try:
-                    reaped, status = os.waitpid(process.pid, os.WNOHANG)
-                except ChildProcessError:
-                    raise Refuse("foreground rehearsal owner reap unconfirmed") from error
-                if reaped == process.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
-                    process.returncode = os.waitstatus_to_exitcode(status)
-                    break
-                remaining = reap_deadline - time.monotonic()
-                if remaining <= 0:
-                    raise Refuse("foreground rehearsal owner reap unconfirmed") from error
-                time.sleep(min(remaining, .01))
-        if not isinstance(error, subprocess.TimeoutExpired):
-            raise
+        code, process.left_members = owned_group.wait(process, timeout, cancelled)
+    except owned_group.Cancelled:
+        raise ForegroundCancelled("foreground rehearsal cancelled") from None
+    except subprocess.TimeoutExpired:
         raise Refuse("rehearsal deadline exceeded") from None
-    process.returncode = os.waitstatus_to_exitcode(status)
-    return process.returncode
+    except owned_group.Unsettled as error:
+        raise Refuse("foreground rehearsal owner reap unconfirmed") from error
+    return code
 
 
 def require_foreground_group_gone(process):
-    try:
-        os.killpg(process.pid, 0)
-    except ProcessLookupError:
-        return
-    raise Refuse("rehearsal left descendants")
+    # owned_group stops the group before it reaps the leader, so a reaped
+    # leader means the group is gone; members that outlived it still refuse.
+    if process.returncode is None:
+        raise Refuse("foreground rehearsal owner reap unconfirmed")
+    if getattr(process, "left_members", False):
+        raise Refuse("rehearsal left descendants")
 
 
 def notify_failed_foreground_reap(process, notify):

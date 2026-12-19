@@ -153,11 +153,12 @@ class RenderTest(unittest.TestCase):
                     b'def run(context, mode, manifest_bytes): context["received"] = (marker, mode, manifest_bytes)\n'),
                 'prepared_release.py': b'',
                 'prepared_image_content.py': b'',
+                'owned_group.py': b'',
                 'release/tools/deploy/artifact_retention.py': b'marker = "verified source"\n',
                 'image.py': b'', 'rollout.py': b'', 'canonical-proof.json': b'', 'release/bin/fcd': b'',
             }
             modules = {'coordinator_split_adapter.py', 'prepared_release.py',
-                       'prepared_image_content.py', 'release/tools/deploy/artifact_retention.py'}
+                       'prepared_image_content.py', 'owned_group.py', 'release/tools/deploy/artifact_retention.py'}
             load_markers = {name: root / ('loaded-' + Path(name).stem) for name in modules}
             hashes = {}
             for name, content in files.items():
@@ -172,7 +173,7 @@ class RenderTest(unittest.TestCase):
             (root / 'execution-hashes.json').write_bytes(manifest_bytes)
             (root / 'execution-review.json').write_text(json.dumps(
                 dict(state='independently_reviewed', source='fixture', hashes=hashes)))
-            names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'coordinator_split_adapter')
+            names = ('artifact_retention', 'prepared_release', 'prepared_image_content', 'owned_group', 'coordinator_split_adapter')
             code = compile('if True:' + body, '<rendered entrypoint>', 'exec')
             for tampered in (False, 'file', 'manifest', 'incomplete'):
                 with (self.subTest(tampered=tampered), patch.dict(sys.modules),

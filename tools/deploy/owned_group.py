@@ -1,0 +1,101 @@
+"""Own one process group, launched with start_new_session=True, until it is empty.
+
+The leader stays unreaped (waitid with WNOWAIT) until every other member has
+exited. While it is unreaped its PID, and so the group ID, cannot be reused,
+so signalling the group can only reach processes this owner launched.
+
+Every way out of wait() settles the group before returning or raising:
+normal exit, timeout, cancellation, Ctrl-C and errors. A caller that holds a
+lease around wait() therefore keeps it until no member is left running.
+"""
+
+import os
+import signal
+import subprocess
+import time
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Unsettled(Exception):
+    """The group did not empty, or the leader could not be reaped."""
+
+
+def leader_exited(process):
+    observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    return observed is not None
+
+
+def running_members(pgid):
+    """Report whether any process other than a zombie is in group pgid."""
+    try:
+        entries = os.listdir("/proc")
+    except OSError as error:
+        raise Unsettled("process table unavailable") from error
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "rb") as stat:
+                fields = stat.read().rsplit(b")", 1)[1].split()
+        except (OSError, IndexError):
+            continue  # exited while scanning
+        if int(fields[2]) == pgid and fields[0] not in (b"Z", b"X"):
+            return True
+    return False
+
+
+def settle(process, grace=1.0):
+    """Stop any remaining members, then reap the leader. Return its exit code."""
+    if process.returncode is not None:
+        return process.returncode  # reaped already: never signal by number
+    try:
+        leader_exited(process)
+    except ChildProcessError as error:
+        raise Unsettled("leader is no longer this owner's child") from error
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + grace
+    while running_members(process.pid) or not leader_exited(process):
+        if time.monotonic() >= deadline:
+            raise Unsettled("process group did not stop")
+        time.sleep(.01)
+    _, status = os.waitpid(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return process.returncode
+
+
+def wait(process, timeout=None, cancelled=lambda: False, grace=1.0):
+    """Wait for the leader, then settle the group.
+
+    Return (exit code, whether other members were still running when the
+    leader exited). Those members are stopped before this returns.
+    """
+    deadline = None if timeout is None else time.monotonic() + timeout
+    try:
+        while True:
+            if cancelled():
+                raise Cancelled()
+            exited = leader_exited(process)
+            # An exit first observed after the deadline does not count.
+            if deadline is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            if exited:
+                break
+            time.sleep(.01)
+        if cancelled():
+            raise Cancelled()
+        left = running_members(process.pid)
+    except BaseException as error:
+        try:
+            settle(process, grace)
+        except Unsettled as unsettled:
+            if isinstance(error, Exception):
+                raise unsettled from error
+            raise error from unsettled  # Ctrl-C and exit keep propagating
+        raise
+    return settle(process, grace), left

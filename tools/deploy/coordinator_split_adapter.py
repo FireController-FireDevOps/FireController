@@ -13,8 +13,8 @@ import sys
 import time
 from pathlib import Path
 import fcntl
-import signal
 
+import owned_group
 import prepared_release
 from prepared_image_content import DIGEST, MAX_CONTENT, verify_content
 
@@ -26,12 +26,6 @@ CONTENT_CHUNK = 64 * 1024
 
 def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=None):
     """Read content under one deadline; stream descriptor checks without retaining bytes."""
-    def stop_group():
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-
     child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              start_new_session=True, pass_fds=tuple(fds))
     try:
@@ -67,22 +61,16 @@ def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=N
                             digest.update(block)
                     else:
                         err.extend(block)
-        child.wait(timeout=remaining())
+        _, left = owned_group.wait(child, timeout=remaining())
     except BaseException:
-        stop_group()
-        # Do not wait for EOF on pipes that could still be held by descendants.
-        child.wait(timeout=5)
+        # Stop the group without waiting for EOF on pipes descendants may hold.
+        owned_group.settle(child, grace=5)
         raise
     finally:
         child.stdout.close()
         child.stderr.close()
-    try:
-        os.killpg(child.pid, 0)
-    except ProcessLookupError:
-        pass
-    else:
-        stop_group()
-        raise RuntimeError('content reader descendants remain; inspect custody')
+    if left:
+        raise RuntimeError('content reader left descendants; they were stopped')
     if child.returncode:
         raise subprocess.CalledProcessError(child.returncode, args, stderr=bytes(err))
     if digest is not None:
@@ -107,7 +95,7 @@ def run(namespace, mode, manifest_bytes):
     reject_original_coordinator()
     manifest_path = root/'execution-hashes.json'
     hashes=json.loads(manifest_bytes)
-    if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
+    if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py','owned_group.py',
          'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
          'canonical-proof.json','release/bin/fcd'} <= set(hashes):
         raise ValueError('execution manifest is incomplete')

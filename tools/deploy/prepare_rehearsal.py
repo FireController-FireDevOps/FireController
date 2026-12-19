@@ -10,10 +10,10 @@ from rehearsal_operation import DEFAULT_MAX_DATABASE_BYTES, MAX_REPORT, validate
 from rehearsal_storage_contract import validate_policy
 
 FIELDS = {'root', 'budget_lease', 'source_lease', 'source_lease_uid', 'source_owner_uid', 'lease'}
-SCOPED_HELPERS = {'artifact_retention.py','rehearsal_operation.py','bounded_rehearsal.py',
+SCOPED_HELPERS = {'artifact_retention.py','rehearsal_operation.py','owned_group.py','bounded_rehearsal.py',
     'rehearsal_storage.py','rehearsal_storage_contract.py','rehearsal_launch_contract.py'}
 INPUTS = {'source', 'source_sha256', 'runner', 'runner_sha256', 'revision', 'operation'}
-FAILED_HELPERS={'artifact_retention.py','rehearsal_operation.py','bounded_rehearsal.py',
+FAILED_HELPERS={'artifact_retention.py','rehearsal_operation.py','owned_group.py','bounded_rehearsal.py',
     'failed_equivalent.py','supervised_failure.py','supervised_equivalent.py'}
 
 

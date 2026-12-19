@@ -19,7 +19,7 @@ class AdapterTest(unittest.TestCase):
     def test_missing_prior_image_is_refused_before_preparation(self):
         root = Path('inert')
         manifest = dict.fromkeys((
-            'coordinator_split_adapter.py', 'prepared_release.py', 'prepared_image_content.py',
+            'coordinator_split_adapter.py', 'prepared_release.py', 'prepared_image_content.py', 'owned_group.py',
             'release/tools/deploy/artifact_retention.py', 'image.py', 'rollout.py',
             'canonical-proof.json', 'release/bin/fcd',
         ))
@@ -43,7 +43,7 @@ class AdapterTest(unittest.TestCase):
             (root/'release/bin').mkdir();(root/'release/bin/fcd').write_bytes(b'synthetic binary')
             (root/'canonical-proof.json').write_text(json.dumps({'state':'passed','source':'source'}))
             names=['release/bin/fcd','release/tools/deploy/artifact_retention.py','canonical-proof.json']
-            for name in ['coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py','image.py','rollout.py']:
+            for name in ['coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py','owned_group.py','image.py','rollout.py']:
                 (root/name).write_text('# synthetic independently reviewed fixture\n')
                 names.append(name)
             hashes={n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in names}
@@ -216,7 +216,7 @@ class AdapterBoundaryContractTest(unittest.TestCase):
 
         root = Path('inert')
         manifest = dict.fromkeys((
-            'coordinator_split_adapter.py', 'prepared_release.py', 'prepared_image_content.py',
+            'coordinator_split_adapter.py', 'prepared_release.py', 'prepared_image_content.py', 'owned_group.py',
             'release/tools/deploy/artifact_retention.py', 'image.py', 'rollout.py',
             'canonical-proof.json', 'release/bin/fcd',
         ))

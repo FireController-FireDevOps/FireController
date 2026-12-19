@@ -197,7 +197,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['first','fresh-recovery'])
 
     def test_operator_cancel_reaps_only_spawned_session_without_receipt(self):
-        child=Mock(pid=123)
+        child=Mock(pid=123, returncode=None)
         probes = []
 
         def probe(idtype, pid, flags):
@@ -206,8 +206,8 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             probes.append(pid)
             if len(probes) == 1:
                 raise KeyboardInterrupt()
-            self.assertEqual(len(probes), 2)
-            return None
+            # Still this owner's child; it has exited once the group is killed.
+            return object() if kill_group.called else None
 
         with patch.object(operation.subprocess,'Popen',return_value=child) as launch, \
                 patch.object(operation.os,'killpg') as kill_group, \
@@ -220,8 +220,8 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_operation()
         self.assertTrue(launch.call_args.kwargs['start_new_session'])
-        self.assertEqual(observe.call_count, 2)
-        reap.assert_called_once_with(child.pid, os.WNOHANG)
+        self.assertEqual(observe.call_count, 3)
+        reap.assert_called_once_with(child.pid, 0)
         child.wait.assert_not_called()
         work=self.root/'first'
         self.assertFalse((work/'terminal.json').exists())
@@ -249,7 +249,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                 self.assert_launch_cancellation(signum, Path(scope).name)
 
     def assert_launch_cancellation(self, signum, operation_name):
-        child = Mock(pid=123, args=['fixture'])
+        child = Mock(pid=123, args=['fixture'], returncode=None)
         previous = signal.getsignal(signum)
 
         def launch(argv, **kwargs):
@@ -261,12 +261,12 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
 
         with patch.object(operation.subprocess, 'Popen', side_effect=launch), \
                 patch.object(operation.os, 'killpg') as kill_group, \
-                patch.object(operation.os, 'waitid', return_value=None), \
+                patch.object(operation.os, 'waitid', side_effect=lambda *_: object() if kill_group.called else None), \
                 patch.object(operation.os, 'waitpid', return_value=(child.pid, signal.SIGKILL)) as reap:
             with self.assertRaisesRegex(Refuse, 'foreground rehearsal cancelled'):
                 self.run_operation(operation=operation_name + "-case")
         kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
-        reap.assert_called_once_with(child.pid, os.WNOHANG)
+        reap.assert_called_once_with(child.pid, 0)
         self.assertEqual(signal.getsignal(signum), previous)
         work = self.root / (operation_name + '-case')
         self.assertFalse((work / 'terminal.json').exists())
@@ -274,7 +274,7 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         self.assertTrue((work / 'data/firecontroller.sqlite').is_file())
 
     def test_operator_cancel_does_not_signal_reused_group(self):
-        child=Mock(pid=123)
+        child=Mock(pid=123, returncode=None)
         with patch.object(operation.subprocess,'Popen',return_value=child), \
                 patch.object(operation.os,'killpg') as kill_group, \
                 patch.object(operation.os,'waitid',side_effect=[KeyboardInterrupt(), ChildProcessError]), \
@@ -533,9 +533,8 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
 
         with (patch.object(operation.os, 'fsync', side_effect=sync),
               patch.object(operation, 'new_json', side_effect=publish),
-              patch.object(operation.subprocess, 'Popen', return_value=Mock(pid=1)),
-              patch.object(operation, 'wait_foreground', side_effect=finish_runner),
-              patch.object(operation.os, 'killpg', side_effect=ProcessLookupError)):
+              patch.object(operation.subprocess, 'Popen', return_value=Mock(pid=1, returncode=0, left_members=False)),
+              patch.object(operation, 'wait_foreground', side_effect=finish_runner)):
             self.run_operation()
         self.assertTrue((work/'terminal.json').exists())
 
@@ -685,9 +684,9 @@ subprocess.Popen(
                 with self.assertRaisesRegex(Refuse,'left descendants'):
                     self.run_operation()
             self.assertFalse((self.root/'first/terminal.json').exists())
+            # The refusal stopped the descendant, so nothing still holds the lease.
             with self.lease.open() as held:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
         finally:
             os.close(write_fd)
             os.close(read_fd)
@@ -793,13 +792,13 @@ class ForegroundOwnerWaitTests(unittest.TestCase):
         notify = Mock()
         with (patch.object(operation.os, "waitid", return_value=None),
               patch.object(operation.os, "killpg"),
-              patch.object(operation.os, "waitpid", side_effect=[(0, 0), (0, 0)]) as reap,
+              patch.object(operation.os, "waitpid") as reap,
               patch.object(operation.time, "monotonic", side_effect=[0, 1, 1.25, 2]),
               patch.object(operation.time, "sleep") as sleep):
             with self.assertRaisesRegex(Refuse, "owner reap unconfirmed"):
                 operation.wait_foreground(child, 5, lambda: True)
             operation.notify_failed_foreground_reap(child, notify)
-        self.assertEqual([call.args for call in reap.call_args_list], [(child.pid, os.WNOHANG)] * 2)
+        reap.assert_not_called()
         sleep.assert_called_once_with(.01)
         self.assertIsNone(child.returncode)
         notify.assert_not_called()
