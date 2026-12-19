@@ -104,7 +104,7 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 	}
 	if operation == "ci-wait" {
 		documentation = "docs/ci-wait.md"
-		usage = "<bound launcher> reviews ci-wait --target PR:HEAD[:BASE] [--after-observation PR:KEY] [--failure-workflow PR:ID] [--wait-seconds 0-900 (default 300)]"
+		usage = "<bound launcher> reviews ci-wait --target PR:HEAD[:BASE] [--after-observation PR:KEY] [--failure-workflow PR:ID] [--main-job PR:WORKFLOW_ID:EXACT_NAME] [--return-on-start PR] [--wait-seconds 0-900 (default 300)]"
 		semantics = "Read-only CI for the actual PR comparison, using required contexts from the default merge branch. The outer state reports the wake condition; all_targets_passed requires every target. With --after-observation, an unchanged passed or failed verdict stays quiet. Without that baseline, any terminal result returns immediately. Pending checks alone do not wake this terminal wait. No enrollment or review request."
 	}
 	if operation == "operation" {

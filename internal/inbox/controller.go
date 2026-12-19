@@ -109,7 +109,22 @@ func controllerMessageIdentifiers(identity ...string) (string, string) {
 	return "msg_" + suffix, "conv_" + suffix
 }
 
+// PublishNewControllerMessageAt writes the new immutable notice alongside a
+// specifically timestamped receipt. A pre-existing ID cannot stand in for an
+// atomic first publication. Existing unpinned producers keep their replay path.
+func PublishNewControllerMessageAt(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipientWorkerID, body, stamp string) (string, error) {
+	parsed, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil || core.ReceiptTimestamp(parsed) != stamp || parsed.After(time.Now()) {
+		return "", core.Fail("validation_failed", "An exact current receipt timestamp is required.", 400)
+	}
+	return publishControllerMessageAt(ctx, tx, scope, key, recipientWorkerID, body, true, nil, stamp)
+}
+
 func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipientWorkerID, body string, matchBody bool, selectRecipient func() (string, error)) (string, error) {
+	return publishControllerMessageAt(ctx, tx, scope, key, recipientWorkerID, body, matchBody, selectRecipient, "")
+}
+
+func publishControllerMessageAt(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipientWorkerID, body string, matchBody bool, selectRecipient func() (string, error), stamp string) (string, error) {
 	matchRecipient := matchBody && selectRecipient == nil
 	if ctx == nil || tx == nil || !cleanID(scope.ProjectID) || !validReplayActor(scope.PrincipalID) || selectRecipient == nil && !core.ValidMessageReplayID(recipientWorkerID) || len(key) < 1 || len(key) > 512 || !utf8.ValidString(key) || strings.TrimSpace(key) != key || strings.TrimSpace(body) == "" || len(body) > MaxBodyBytes || !utf8.ValidString(body) {
 		return "", core.Fail("validation_failed", "Controller notification input is invalid.", 400)
@@ -136,7 +151,7 @@ func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope,
 	 FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
 	 WHERE m.project_id=? AND m.id=?`, MaxBodyBytes, scope.ProjectID, id).Scan(&storedBody, &storedCreatedAt, &storedConversation, &storedRecipient, &origin, &sender, &reply, &validRoot, &seen, &acknowledged, &revision)
 	if err == nil {
-		if storedConversation != conversation || origin != "controller" || sender.Valid || reply.Valid {
+		if stamp != "" || storedConversation != conversation || origin != "controller" || sender.Valid || reply.Valid {
 			return "", core.Fail("idempotency_conflict", "The Controller notification key already identifies different immutable content.", 409)
 		}
 		_, validTime := preparedMessageTime(storedCreatedAt.String)
@@ -211,13 +226,23 @@ func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope,
 	if _, err = tx.ExecContext(ctx, `INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,?,?)`, scope.ProjectID, conversation, id); err != nil {
 		return "", err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,origin_kind) VALUES(?,?,?,NULL,?,NULL,?,?,'controller')`, scope.ProjectID, id, conversation, recipientWorkerID, body, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+	messageStamp := stamp
+	if messageStamp == "" {
+		messageStamp = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,origin_kind) VALUES(?,?,?,NULL,?,NULL,?,?,'controller')`, scope.ProjectID, id, conversation, recipientWorkerID, body, messageStamp); err != nil {
 		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)`, scope.ProjectID, id, recipientWorkerID); err != nil {
 		return "", err
 	}
-	if err = core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversation, "recipient_worker_id": recipientWorkerID, "sender_worker_id": "", "origin_kind": "controller"}); err != nil {
+	payload := map[string]string{"conversation_id": conversation, "recipient_worker_id": recipientWorkerID, "sender_worker_id": "", "origin_kind": "controller"}
+	if stamp != "" {
+		err = core.AppendEventAt(ctx, tx, scope, "message.sent", id, 1, payload, stamp)
+	} else {
+		err = core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, payload)
+	}
+	if err != nil {
 		return "", err
 	}
 	return id, nil

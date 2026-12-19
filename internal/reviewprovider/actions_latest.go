@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,22 @@ import (
 // Skipped runs (a PR title or body edit adds one) are newest too: GitHub
 // judges required checks from the newest suite, so they hide earlier runs.
 func LatestActionsRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
+	return latestActionsRuns(in)
+}
+
+// Named waits rank only pull_request runs attributed to the exact comparison.
+func latestNamedWaitRuns(in ActionsHeadInventory, target CITarget) (ActionsHeadInventory, error) {
+	return latestActionsRunsMatching(in, func(run ActionsHeadRun) bool {
+		return validPullNumber(target.PullNumber) && run.attributesNamedPull(target)
+	}, "pull_request")
+}
+
+func latestActionsRuns(in ActionsHeadInventory, events ...string) (ActionsHeadInventory, error) {
+	return latestActionsRunsMatching(in, nil, events...)
+}
+
+// The optional filter affects ranking only. Validate every run in the source.
+func latestActionsRunsMatching(in ActionsHeadInventory, eligible func(ActionsHeadRun) bool, events ...string) (ActionsHeadInventory, error) {
 	if !validRepositorySelector(in.Repository) || in.RepositoryID <= 0 || !validSHA(in.HeadSHA) || strings.ToLower(in.HeadSHA) != in.HeadSHA {
 		return ActionsHeadInventory{}, invalidSelector()
 	}
@@ -26,7 +43,6 @@ func LatestActionsRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
 	ids := make(map[int64]bool, len(in.Runs))
 	suites := make(map[int64]bool, len(in.Runs))
 	numbers := make(map[[2]int64]bool, len(in.Runs))
-	latest := make(map[int64]ActionsHeadRun)
 	for _, run := range in.Runs {
 		wire := actionsHeadRunWire(run)
 		number := [2]int64{run.WorkflowID, run.RunNumber}
@@ -34,6 +50,12 @@ func LatestActionsRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
 			return ActionsHeadInventory{}, invalidResponse(false, http.StatusOK)
 		}
 		ids[run.ID], suites[run.CheckSuiteID], numbers[number] = true, true, true
+	}
+	latest := make(map[int64]ActionsHeadRun)
+	for _, run := range in.Runs {
+		if len(events) != 0 && !slices.Contains(events, run.Event) || eligible != nil && !eligible(run) {
+			continue
+		}
 		if previous, exists := latest[run.WorkflowID]; !exists || run.RunNumber > previous.RunNumber {
 			latest[run.WorkflowID] = run
 		}

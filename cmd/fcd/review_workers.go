@@ -136,6 +136,15 @@ func startReviewWorkers(ctx context.Context, execution *reviewexec.Engine, drive
 			}
 		}
 	}
+	if startupErr == nil {
+		if done := execution.StartNamedCIWatchSweep(workerCtx, func(error) {
+			diagnostic(diagnostics, "named_ci_watch_error", "A named CI watch sweep could not finish; inspect retained watch storage.")
+		}); done != nil {
+			observerDone := make(chan error)
+			go func() { <-done; close(observerDone) }()
+			channels = append(channels, worker{done: observerDone})
+		}
+	}
 	result := make(chan error, 1)
 	var workers sync.WaitGroup
 	var mu sync.Mutex

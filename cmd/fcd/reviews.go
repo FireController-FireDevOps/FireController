@@ -75,6 +75,14 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 		if err != nil {
 			return nil, nil, err
 		}
+		if capability.NamedCIWatchReaderAccountID > 0 {
+			if !engine.NamedCIWatchEnabled() {
+				if err := core.EnsureNamedCIWatchSchema(context.Background(), store); err != nil {
+					return nil, nil, err
+				}
+			}
+			engine.SetNamedCIWatchReader(capability.ID, capability.NamedCIWatchReaderAccountID, provider)
+		}
 		var cli *reviewruntime.CLIDriver
 		var hosted *reviewruntime.HostedDriver
 		if slices.Contains(capability.Channels, "cli") {
