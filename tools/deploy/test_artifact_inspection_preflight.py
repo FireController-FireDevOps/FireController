@@ -8,7 +8,7 @@ import stat
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import artifact_retention as retention
 import artifact_schedule as inspector
@@ -47,10 +47,16 @@ class ArtifactInspectionPreflightTests(unittest.TestCase):
                 inputs = [(root / "out", source), (root / "out", source), (root / "safe", recovery),
                           (root / "out", source), last if isinstance(last, Exception) else (root / "safe", last)]
                 with patch.object(retention, "regular", side_effect=inputs) as regular, \
-                     patch.object(retention, "digest", side_effect=[("d" * 64, source), ("d" * 64, recovery)]), \
+                     patch.object(retention, "digest", side_effect=[("d" * 64, source), ("d" * 64, recovery)]) as digest, \
                      patch.object(retention.os, "statvfs", return_value=SimpleNamespace(f_bavail=1, f_frsize=1), create=True):
                     result = retention.run(root, manifest(entry("out", "safe")), "a" * 40, "b" * 40, [], now=1)
-                self.assertEqual(regular.call_args.args[1], "safe")
+                self.assertEqual(regular.call_args_list, [
+                    call(root, "out"), call(root, "out"), call(root, "safe"),
+                    call(root, "out"), call(root, "safe"),
+                ])
+                self.assertEqual(digest.call_args_list, [
+                    call(root / "out", source), call(root / "safe", recovery, durable_root=None),
+                ])
                 self.assertEqual(result["files"][0]["state"], expected)
                 if expected == "retained":
                     self.assertEqual(result["files"][0]["reason"], "changed_during_verification")
@@ -79,10 +85,11 @@ class ArtifactInspectionPreflightTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(sys, "argv", ["inspector", "--config", "x", "--lock-file", "y"]), redirect_stdout(output), \
              patch.object(inspector, "require_entrypoint_stdio"), \
-             patch.object(inspector, "inspect", return_value={"headroom_alert": True}), \
+             patch.object(inspector, "inspect", return_value={"headroom_alert": True}) as inspected, \
              self.assertRaises(SystemExit) as exit:
             inspector.main()
         self.assertEqual(exit.exception.code, 2)
+        inspected.assert_called_once_with(Path("x"), Path("y"))
         self.assertEqual(json.loads(output.getvalue()), {"headroom_alert": True})
 
     def test_report_write_failure_exits_one_without_buffered_output(self):
@@ -94,11 +101,15 @@ class ArtifactInspectionPreflightTests(unittest.TestCase):
                 with patch.object(sys, "argv", args), patch.object(sys, "stdout", stream), \
                      redirect_stderr(io.StringIO()), patch.object(inspector, "require_entrypoint_stdio"), \
                      patch.object(inspector, "require_descriptor"), patch.object(inspector, "require_report_stream"), \
-                     patch.object(inspector, "inspect", return_value={"headroom_alert": True}), \
+                     patch.object(inspector, "inspect", return_value={"headroom_alert": True}) as inspected, \
                      patch.object(inspector.os, "write", side_effect=[2, OSError(errno.EFBIG, "fixture")]) as write, \
                      self.assertRaises(SystemExit) as exit:
                     inspector.main()
                 self.assertEqual(exit.exception.code, 1)
+                if args == valid:
+                    inspected.assert_called_once_with(Path("x"), Path("y"))
+                else:
+                    inspected.assert_not_called()
                 self.assertEqual(write.call_count, 2)
                 original, rest = [bytes(call.args[1]) for call in write.call_args_list]
                 self.assertEqual(rest, original[2:])
