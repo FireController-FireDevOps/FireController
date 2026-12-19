@@ -268,7 +268,12 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 					waitCount int64
 					expire    func()
 				}
+				type readOutcome struct {
+					readError   error
+					callerError error
+				}
 				entered := make(chan readStart, 1)
+				deadlineOutcome := make(chan readOutcome, 1)
 				var providerPreparation atomic.Int32
 				driver := &controlledDriver{prepare: func(ctx context.Context, operation Operation, _ Configuration, attempt Attempt) (Preparation, error) {
 					conn, err := f.store.DB().Conn(ctx)
@@ -287,6 +292,9 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 					// its connection and immediately before the read starts.
 					entered <- readStart{conn, f.store.DB().Stats().WaitCount, expire}
 					current, err := f.e.ExecutionContext(ctx, operation.ProjectID, operation.ID)
+					if expire != nil {
+						deadlineOutcome <- readOutcome{readError: err, callerError: ctx.Err()}
+					}
 					if err != nil {
 						return Preparation{}, err
 					}
@@ -376,6 +384,20 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 					}
 				case <-time.After(completionBudget):
 					t.Fatal("supervisor did not record the local-read outcome within the test budget")
+				}
+				if outcome == "deadline" {
+					select {
+					case observed := <-deadlineOutcome:
+						if observed.callerError != context.DeadlineExceeded {
+							t.Fatalf("local read did not observe synthetic caller expiry: %v", observed.callerError)
+						}
+						var failure *core.Error
+						if !errors.As(observed.readError, &failure) || failure.Code != "overloaded" || failure.Status != 503 {
+							t.Fatalf("local read = %v, want normalized overloaded (503)", observed.readError)
+						}
+					default:
+						t.Fatal("supervisor settled without a local-read outcome")
+					}
 				}
 				// The retry primitive counts actual callback entries on cancellation
 				// in TestRunSelectionContentionBackoffCancellationAndFatalBoundary.

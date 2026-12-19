@@ -535,3 +535,33 @@ func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
 		t.Fatalf("last all-queue page returned cursor %q", cursor)
 	}
 }
+
+// The default queue must resume a cursor in the predecessor reader's wire
+// format, not just a cursor produced by the current reader.
+func TestQueueWindowDefaultAllAcceptsPredecessorCursor(t *testing.T) {
+	f := newAPIFixture(t)
+	f.observe(t, reviewRequest(0, []PullInput{
+		samplePull(4, "first"), samplePull(9, "second"), samplePull(2, "third"),
+	}), "all-predecessor-cursor")
+
+	first := windowRead(t, f, "?limit=1")
+	if !first.HasMore || first.Cursor == "" || first.SnapshotID == "" || !slices.Equal(windowNumbers(first), []int64{4}) {
+		t.Fatalf("first default queue page: %+v", first)
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.SetPathValue("project_id", f.project)
+	r.Header.Set("Authorization", "Bearer "+f.readToken)
+	scope, err := f.store.Scope(r, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The predecessor encoded the first retained row as snapshot|0.
+	// Do not use the current queue's filter or position helpers here.
+	predecessor := f.store.Cursor(scope, "reviews.queue:v1", first.SnapshotID+"|0")
+	page := windowRead(t, f, "?limit=2&cursor="+url.QueryEscape(predecessor))
+	current := windowRead(t, f, "?limit=2&cursor="+url.QueryEscape(first.Cursor))
+	if page.SnapshotID != first.SnapshotID || page.HasMore || page.Cursor != "" ||
+		!slices.Equal(windowNumbers(page), []int64{9, 2}) || !reflect.DeepEqual(page, current) {
+		t.Fatalf("predecessor continuation %+v, current continuation %+v", page, current)
+	}
+}

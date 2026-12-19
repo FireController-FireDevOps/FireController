@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -657,6 +658,26 @@ func TestPreparedCoordinationImportPreviewFitsApplyByteBudget(t *testing.T) {
 	}
 }
 
+// secondPageSnapshotReader observes the original job read made after the
+// snapshot validator has verified the retained provenance body and digest.
+type secondPageSnapshotReader struct {
+	*sql.Tx
+	jobID string
+	seen  int
+}
+
+func (r *secondPageSnapshotReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if strings.Contains(query, "FROM job_history") {
+		for _, arg := range args {
+			if id, ok := arg.(string); ok && id == r.jobID {
+				r.seen++
+				break
+			}
+		}
+	}
+	return r.Tx.QueryRowContext(ctx, query, args...)
+}
+
 func TestPreparedSnapshotRefusesImpossibleBatchTotals(t *testing.T) {
 	for _, dimensions := range []struct {
 		name              string
@@ -690,8 +711,41 @@ func TestPreparedSnapshotRefusesImpossibleBatchTotals(t *testing.T) {
 			if dimensions.checkpoints > 0 {
 				second = build(1, 3, "second")
 			}
-			checked[coordimport.Receipt](t, f.apply(second, f.preview(second), "second-batch"), 200)
+			secondReceipt := checked[coordimport.Receipt](t, f.apply(second, f.preview(second), "second-batch"), 200)
 			assertImportSnapshot(t, f)
+			if dimensions.name == "jobs" {
+				t.Run("second-page-item-validated", func(t *testing.T) {
+					if len(secondReceipt.Mappings) != len(second.Jobs) {
+						t.Fatal("second batch did not return all mappings")
+					}
+					want := secondReceipt.Mappings[0]
+					tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					var key, id, digest, body string
+					err = tx.QueryRowContext(t.Context(), `SELECT source_key,job_id,item_sha256,item_json
+						FROM coordination_import_records WHERE project_id=? AND source=?
+						ORDER BY source_key COLLATE BINARY LIMIT 1 OFFSET 25`, f.project, second.Source).
+						Scan(&key, &id, &digest, &body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var item coordimportmodel.PreparedJob
+					hash := sha256.Sum256([]byte(body))
+					if err := json.Unmarshal([]byte(body), &item); err != nil ||
+						key != "second-00" || key != want.SourceKey || id != want.JobID ||
+						item.SourceKey != key || item.Title != second.Jobs[0].Title ||
+						digest != hex.EncodeToString(hash[:]) {
+						t.Fatal("second page did not retain the expected item and digest", err)
+					}
+					reader := &secondPageSnapshotReader{Tx: tx, jobID: id}
+					if err := coordimport.ValidateSnapshot(t.Context(), reader); err != nil || reader.seen == 0 {
+						t.Fatal("snapshot did not validate the first item on the second page", err, reader.seen)
+					}
+				})
+			}
 			tx, err := f.store.DB().BeginTx(t.Context(), nil)
 			if err != nil {
 				t.Fatal(err)
