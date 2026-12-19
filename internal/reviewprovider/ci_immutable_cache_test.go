@@ -45,7 +45,7 @@ func TestImmutableCommitCachePreservesFullRefreshFacts(t *testing.T) {
 }
 func stripCIObservationDesignTimes(v *CIObservation) {
 	v.StartedAt = time.Time{}
-	v.ObservedAt = time.Time{}
+	v.ObservedAt, v.completedAt = time.Time{}, time.Time{}
 	v.Authority.ObservedAt = time.Time{}
 	if v.Candidate != nil {
 		v.Candidate.ObservedAt = time.Time{}

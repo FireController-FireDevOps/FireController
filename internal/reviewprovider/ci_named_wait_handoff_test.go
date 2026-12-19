@@ -165,3 +165,40 @@ func TestNamedWaitRegistrationConsumeExact(t *testing.T) {
 		}
 	})
 }
+
+func TestNamedWaitHandoffBeforeReturn(t *testing.T) {
+	stamp := time.Unix(123, 0)
+	for _, tt := range []struct {
+		age   time.Duration
+		fresh bool
+	}{
+		{-time.Nanosecond, false},
+		{0, true},
+		{namedWaitHandoffMaxAge - time.Nanosecond, true},
+		{namedWaitHandoffMaxAge, false},
+		{namedWaitHandoffMaxAge + time.Nanosecond, false},
+	} {
+		err := namedWaitHandoffErr(stamp, func(got time.Time) time.Duration {
+			if got != stamp {
+				t.Fatal("handoff timing did not use the original sample")
+			}
+			return tt.age
+		})
+		if tt.fresh {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			refusal, ok := err.(*Error)
+			if !ok || refusal.Code != "provider_unavailable" || refusal.Status != 503 || refusal.OutcomeUnknown {
+				t.Fatalf("age %s: want retryable currentness refusal, got %v", tt.age, err)
+			}
+		}
+	}
+	if err := namedWaitHandoffErr(time.Time{}, func(time.Time) time.Duration {
+		t.Fatal("missing sample must not consult the elapsed clock")
+		return 0
+	}); err == nil {
+		t.Fatal("missing sample was accepted")
+	}
+}

@@ -13,7 +13,7 @@ import (
 )
 
 func normalizeCohortObservation(o CIObservation) CIObservation {
-	o.StartedAt, o.ObservedAt = time.Time{}, time.Time{}
+	o.StartedAt, o.ObservedAt, o.completedAt = time.Time{}, time.Time{}, time.Time{}
 	o.Authority.ObservedAt = time.Time{}
 	if o.Candidate != nil {
 		v := *o.Candidate

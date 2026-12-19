@@ -186,6 +186,7 @@ func (s *Store) EnrollNamedCIWatch(ctx context.Context, scope Scope, key string,
 	if err != nil {
 		return NamedCIWatch{}, err
 	}
+	var inserted NamedCIWatch
 	raw, err := s.Mutate(ctx, scope, namedCIEnrollmentMutation(key, expected, intent), func(ctx context.Context, tx *sql.Tx) (any, error) {
 		credential, revision, err := s.staticNamedCIRegistrationOwner(ctx, tx, scope)
 		if err != nil {
@@ -245,12 +246,22 @@ func (s *Store) EnrollNamedCIWatch(ctx context.Context, scope Scope, key string,
 			return nil, Fail("overloaded", "The durable named CI watch limit is reached.", 429)
 		}
 		id := NewID("ci_watch")
+		expiresAt := ReceiptTimestamp(deadline)
 		_, err = tx.ExecContext(ctx, `INSERT INTO named_ci_watches(id,instance_id,project_id,worker_id,credential_id,identity_json,expires_at) VALUES(?,?,?,?,?,?,?)`,
-			id, s.instanceID, scope.ProjectID, scope.WorkerID, credential, string(data), ReceiptTimestamp(deadline))
-		return id, err
+			id, s.instanceID, scope.ProjectID, scope.WorkerID, credential, string(data), expiresAt)
+		if err != nil {
+			return nil, err
+		}
+		inserted = NamedCIWatch{ID: id, ExpiresAt: expiresAt}
+		return id, nil
 	})
 	if err != nil {
 		return NamedCIWatch{}, err
+	}
+	// A fresh insert and its receipt were committed together. Only this call
+	// may return that snapshot; existing rows and replays still recheck scope.
+	if inserted.ID != "" {
+		return inserted, nil
 	}
 	return s.readNamedCIEnrollmentReceipt(ctx, scope, raw, expected)
 }
