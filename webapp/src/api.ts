@@ -883,6 +883,7 @@ export interface HealthIssueList {
   // Agent work waits blocking the front of a queue, past several owner
   // reminders. Not health issues; never critical.
   stuck_work?: StuckWork[];
+  page?: { has_more: boolean; next_cursor?: string };
 }
 export interface StuckWork {
   project_id: string;
@@ -2154,6 +2155,37 @@ export class Api {
       262144,
     );
     if (!validHealthIssueList(value)) throw new ApiError('invalid_response', 'Instance health is unavailable.');
+    return value;
+  }
+
+  async healthIssuesPage(
+    options: { all?: boolean; limit?: number; cursor?: string } = {},
+    signal?: AbortSignal,
+    worker?: string,
+  ): Promise<HealthIssueList> {
+    const query = new URLSearchParams({ pagination: 'cursor-v1' });
+    if (options.all) query.set('state', 'all');
+    if (options.limit !== undefined) query.set('limit', String(options.limit));
+    if (options.cursor) query.set('cursor', options.cursor);
+    const value = await this.finiteGet(
+      this.projectRoute('health/issues') + '?' + query.toString(),
+      signal,
+      worker,
+      262144,
+    );
+    if (!validHealthIssueList(value)) throw new ApiError('invalid_response', 'Instance health is unavailable.');
+    const page = value.page;
+    if (
+      (value.visible &&
+        (!page ||
+          typeof page.has_more !== 'boolean' ||
+          (page.next_cursor !== undefined && (typeof page.next_cursor !== 'string' || !page.next_cursor)) ||
+          page.has_more !== (page.next_cursor !== undefined) ||
+          (page.has_more && value.issues.length === 0))) ||
+      (!value.visible && page !== undefined)
+    ) {
+      throw new ApiError('invalid_response', 'Instance health pagination is unavailable.');
+    }
     return value;
   }
 

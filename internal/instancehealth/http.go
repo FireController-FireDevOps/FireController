@@ -30,7 +30,13 @@ type IssueList struct {
 	Issues                  []Issue `json:"issues"`
 	// StuckWork is opt-in (stuck_work=true) so strict older clients keep
 	// their exact shape. Agent work waits are never in Issues.
-	StuckWork []StuckWork `json:"stuck_work,omitempty"`
+	StuckWork []StuckWork    `json:"stuck_work,omitempty"`
+	Page      *IssueListPage `json:"page,omitempty"`
+}
+
+type IssueListPage struct {
+	HasMore    bool   `json:"has_more"`
+	NextCursor string `json:"next_cursor,omitempty"`
 }
 
 type Operator struct {
@@ -230,7 +236,7 @@ func visible(ctx context.Context, tx *sql.Tx, scope core.Scope) (string, error) 
 
 func listIssues(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		query, err := core.QueryKeys(r, "validation_failed", "state", "limit", "stuck_work")
+		query, err := core.QueryKeys(r, "validation_failed", "state", "limit", "stuck_work", "pagination", "cursor")
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -264,6 +270,13 @@ func listIssues(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		paged := query.Has("pagination")
+		if (paged && (len(query["pagination"]) != 1 || query.Get("pagination") != "cursor-v1" || withStuck)) ||
+			(query.Has("cursor") && (!paged || len(query["cursor"]) != 1 || query.Get("cursor") == "")) {
+			core.WriteError(w, core.Fail("validation_failed", "Use pagination=cursor-v1 without stuck_work; cursor requires pagination.", 400))
+			return
+		}
+		filterKey := "health-issues/cursor-v1/" + state
 		result := IssueList{Issues: []Issue{}}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			home, err := visible(ctx, tx, scope)
@@ -292,7 +305,27 @@ func listIssues(store *core.Store) http.HandlerFunc {
 					return err
 				}
 			}
-			rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues `+filter+` ORDER BY state DESC,last_seen_at DESC LIMIT ?`, limit)
+			order, scanLimit := "state DESC,last_seen_at DESC", limit
+			args := []any{}
+			if paged {
+				order += ",id DESC"
+				scanLimit++
+				if cursor := query.Get("cursor"); cursor != "" {
+					after, err := store.ParseCursor(scope, filterKey, cursor)
+					if err != nil {
+						return err
+					}
+					var key []string
+					if json.Unmarshal([]byte(after), &key) != nil || len(key) != 3 ||
+						(key[0] != "open" && key[0] != "resolved") || key[1] == "" || !issueIDPattern.MatchString(key[2]) {
+						return core.Fail("validation_failed", "The cursor does not match this instance, principal, project and filter.", 400)
+					}
+					filter += ` AND (state,last_seen_at,id) < (?,?,?)`
+					args = append(args, key[0], key[1], key[2])
+				}
+			}
+			args = append(args, scanLimit)
+			rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues `+filter+` ORDER BY `+order+` LIMIT ?`, args...)
 			if err != nil {
 				return err
 			}
@@ -306,6 +339,18 @@ func listIssues(store *core.Store) http.HandlerFunc {
 			}
 			if err = rows.Err(); err != nil {
 				return err
+			}
+			if paged {
+				result.Page = &IssueListPage{HasMore: len(result.Issues) > limit}
+				if result.Page.HasMore {
+					result.Issues = result.Issues[:limit]
+					last := result.Issues[limit-1]
+					key, err := json.Marshal([3]string{last.State, last.LastSeenAt, last.ID})
+					if err != nil {
+						return err
+					}
+					result.Page.NextCursor = store.Cursor(scope, filterKey, string(key))
+				}
 			}
 			if withStuck {
 				if err = rows.Close(); err != nil {

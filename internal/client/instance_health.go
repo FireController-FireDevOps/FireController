@@ -54,10 +54,16 @@ type HealthTriage struct {
 }
 
 type HealthIssueList struct {
-	Visible                 bool          `json:"visible"`
-	OperationsHomeProjectID string        `json:"operations_home_project_id,omitempty"`
-	OperatorsConfigured     bool          `json:"operators_configured"`
-	Issues                  []HealthIssue `json:"issues"`
+	Visible                 bool             `json:"visible"`
+	OperationsHomeProjectID string           `json:"operations_home_project_id,omitempty"`
+	OperatorsConfigured     bool             `json:"operators_configured"`
+	Issues                  []HealthIssue    `json:"issues"`
+	Page                    *HealthIssuePage `json:"page,omitempty"`
+}
+
+type HealthIssuePage struct {
+	HasMore    bool   `json:"has_more"`
+	NextCursor string `json:"next_cursor,omitempty"`
 }
 
 type HealthOperator struct {
@@ -78,6 +84,16 @@ func validHealthIssue(i HealthIssue) bool {
 
 // HealthIssues lists open issues, or recent issues of every state with all.
 func (c *Client) HealthIssues(ctx context.Context, all bool, limit int) (HealthIssueList, error) {
+	return c.healthIssues(ctx, all, limit, false, "")
+}
+
+// HealthIssuesPage reads one page of operator-visible issues. Pass an empty
+// cursor for the first page and reuse NextCursor with the same state filter.
+func (c *Client) HealthIssuesPage(ctx context.Context, all bool, limit int, cursor string) (HealthIssueList, error) {
+	return c.healthIssues(ctx, all, limit, true, cursor)
+}
+
+func (c *Client) healthIssues(ctx context.Context, all bool, limit int, paged bool, cursor string) (HealthIssueList, error) {
 	if limit < 0 || limit > 100 {
 		return HealthIssueList{}, validation()
 	}
@@ -88,6 +104,12 @@ func (c *Client) HealthIssues(ctx context.Context, all bool, limit int) (HealthI
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
+	if paged {
+		q.Set("pagination", "cursor-v1")
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+	}
 	var result HealthIssueList
 	if err := c.get(ctx, c.projectPath("health", "issues"), q, true, &result); err != nil {
 		return HealthIssueList{}, err
@@ -97,6 +119,9 @@ func (c *Client) HealthIssues(ctx context.Context, all bool, limit int) (HealthI
 	}
 	if !result.Visible {
 		return HealthIssueList{}, fail("forbidden", "Instance health is visible to instance administrators and, in the operations home project, to its operator workers and project managers.", "Use an operator worker or a manager credential of the operations home project.", 403)
+	}
+	if paged && (result.Page == nil || result.Page.HasMore != (result.Page.NextCursor != "") || result.Page.HasMore && len(result.Issues) == 0) {
+		return HealthIssueList{}, invalidResponse()
 	}
 	for _, issue := range result.Issues {
 		if !validHealthIssue(issue) {
