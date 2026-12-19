@@ -9,24 +9,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-// PendingCLICaptureRecovery selects one issued CLI attempt whose raw artifact
-// may have survived a failed evidence write. It grants no process/provider work.
-// The caller must verify the original private capture and owned Git workspace.
-func (e *Engine) PendingCLICaptureRecovery(ctx context.Context, capabilityID string) (*Attempt, error) {
-	items, err := e.PendingCLICaptureRecoveries(ctx, capabilityID, "")
-	if err != nil || len(items) == 0 {
-		return nil, err
-	}
-	return &items[0], nil
-}
-
-// PendingCLICaptureRecoveries reads one bounded keyset page. Runtime rotates the
-// cursor after every candidate, so an unrecoverable capture cannot starve others.
-func (e *Engine) PendingCLICaptureRecoveries(ctx context.Context, capabilityID, after string) ([]Attempt, error) {
-	result, _, err := e.PendingCLICaptureRecoveryPage(ctx, capabilityID, after)
-	return result, err
-}
-
 // PendingCLICaptureRecoveryPage also returns the last examined attempt ID, so
 // the caller's cursor moves past damaged rows that were skipped.
 func (e *Engine) PendingCLICaptureRecoveryPage(ctx context.Context, capabilityID, after string) (result []Attempt, last string, err error) {
