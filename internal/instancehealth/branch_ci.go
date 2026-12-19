@@ -31,7 +31,15 @@ type BranchCIReader interface {
 	BranchHead(ctx context.Context, repository, branch string) (string, error)
 	CIResults(ctx context.Context, repository, head string) (reviewprovider.CIResultInventory, error)
 	ActionsRunsForHead(ctx context.Context, repository string, repositoryID int64, head string) (reviewprovider.ActionsHeadInventory, error)
+	FirstParent(ctx context.Context, repository, sha string) (string, error)
 }
+
+// branchCIRecoveryDepth bounds the walk back from a still-running head of a
+// red branch. Pushes can land faster than CI finishes, so the head itself is
+// rarely finished; the newest finished commit behind it says whether the
+// branch has recovered (FireController develop, 19 Dec 2026: green again at
+// 4ee4c8580 while the alert stayed open for ten hours).
+const branchCIRecoveryDepth = 8
 
 // watchedPushChecks attributes only exact push evidence for this branch. A
 // same-suite rerun cannot be joined to the reference check feed: that feed
@@ -189,10 +197,16 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	var unreadable map[string]bool
 	states, stored := map[string]branchState{}, map[string]string{}
 	redHeads := map[string]string{}
+	contacts := map[string]string{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		if watches, unreadable, err = core.WatchedBranchRoster(ctx, tx); err != nil {
 			return err
+		}
+		for _, w := range watches {
+			if contacts[w.ProjectID], err = inbox.RoleHolder(ctx, tx, w.ProjectID, inbox.RoleContact); err != nil {
+				return err
+			}
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT key,value FROM metadata WHERE key LIKE 'instance\_health:branch\_ci:%' ESCAPE '\'`)
 		if err != nil {
@@ -234,24 +248,20 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				f.keep[subject] = true
 				continue
 			}
-			inv, err := reader.CIResults(ctx, w.Repository, head)
-			if err != nil || !strings.EqualFold(inv.Repository, w.Repository) || inv.HeadSHA != head {
+			v, ok := headVerdict(ctx, reader, w, branch, head)
+			if !ok {
 				f.keep[subject] = true
 				continue
 			}
-			v := verdictOf(inv)
-			if len(inv.Checks) > 0 {
-				// A check run only counts after exact push attribution, including
-				// a candidate-green head. Use the existing bounded inventory once.
-				runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
-				if err != nil {
-					runs = reviewprovider.ActionsHeadInventory{}
-				}
-				filtered, incomplete := watchedPushChecks(inv, runs, w, branch, head)
-				v = verdictOf(filtered)
-				v.pending = v.pending || incomplete
-			}
 			state := states[subject]
+			if len(v.failed) == 0 && (v.pending || !v.passed) && len(state.Failed) > 0 {
+				// A red branch whose head is still running: judge it by the
+				// newest finished commit behind the head instead.
+				if green, found := recoveredBehind(ctx, reader, w, branch, head, state.Green); found {
+					states[subject] = branchState{Green: green}
+					continue
+				}
+			}
 			switch {
 			case len(v.failed) > 0:
 				// A new failure set while already red is a new break: tell
@@ -259,7 +269,13 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				changed := len(state.Failed) > 0 && !slices.Equal(state.Failed, v.failed)
 				state.Failed = v.failed
 				redHeads[subject] = head
-				f.problems = append(f.problems, observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.failed)})
+				o := observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.failed)}
+				if contact := contacts[w.ProjectID]; contact != "" {
+					// A red branch is the project's work, not an instance
+					// fault: its contact owns it, with no banner and no push.
+					o.project, o.recipient, o.escalate = w.ProjectID, contact, 0
+				}
+				f.problems = append(f.problems, o)
 			case v.pending || !v.passed:
 				f.keep[subject] = true
 			default:
@@ -271,6 +287,51 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	f.branches = &branchFindings{watches, states, stored, redHeads, unreadable}
 	f.ok = true
 	return f
+}
+
+// headVerdict reads one commit's own push CI on the branch. ok is false when
+// it cannot be read.
+func headVerdict(ctx context.Context, reader BranchCIReader, w core.ProjectBranchWatch, branch, head string) (branchVerdict, bool) {
+	inv, err := reader.CIResults(ctx, w.Repository, head)
+	if err != nil || !strings.EqualFold(inv.Repository, w.Repository) || inv.HeadSHA != head {
+		return branchVerdict{}, false
+	}
+	v := verdictOf(inv)
+	if len(inv.Checks) > 0 {
+		// A check run only counts after exact push attribution, including
+		// a candidate-green head. Use the existing bounded inventory once.
+		runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
+		if err != nil {
+			runs = reviewprovider.ActionsHeadInventory{}
+		}
+		filtered, incomplete := watchedPushChecks(inv, runs, w, branch, head)
+		v = verdictOf(filtered)
+		v.pending = v.pending || incomplete
+	}
+	return v, true
+}
+
+// recoveredBehind walks first parents back from a running head and returns
+// the newest finished commit if it is green. A finished red commit, an
+// unreadable step, the last green head already known, or the depth bound
+// stops the walk without a recovery.
+func recoveredBehind(ctx context.Context, reader BranchCIReader, w core.ProjectBranchWatch, branch, head, lastGreen string) (string, bool) {
+	at := head
+	for range branchCIRecoveryDepth {
+		parent, err := reader.FirstParent(ctx, w.Repository, at)
+		if err != nil || parent == "" || parent == lastGreen || ctx.Err() != nil {
+			return "", false
+		}
+		v, ok := headVerdict(ctx, reader, w, branch, parent)
+		if !ok || len(v.failed) > 0 {
+			return "", false
+		}
+		if !v.pending && v.passed {
+			return parent, true
+		}
+		at = parent
+	}
+	return "", false
 }
 
 type branchFindings struct {
