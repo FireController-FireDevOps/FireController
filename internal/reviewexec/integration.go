@@ -10,6 +10,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/gitref"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
@@ -36,7 +37,8 @@ type IntegrationTarget struct {
 
 // IntegrationOutcome reports one attempt. Outcome is contained (nothing to
 // do), pushed, conflict, unchanged (tip still the conflicting one), busy,
-// disabled or skipped (the PR is not eligible).
+// disabled, skipped (the PR is not eligible), ci_pending or ci_failed (the
+// head's own CI is not green yet, see IntegrationHeadCI).
 type IntegrationOutcome struct {
 	Outcome   string
 	Tip       string
@@ -72,7 +74,45 @@ var integrations = struct {
 const (
 	integrationRetryAfter = 15 * time.Minute
 	integrationFailingFor = time.Hour
+	// A head whose CI is still running is looked at again soon, so the
+	// branch takes it shortly after its CI turns green.
+	integrationCIPendingRetry = 2 * time.Minute
 )
+
+// IntegrationHeadCI is the head's own GitHub Actions verdict: green when the
+// latest run of every workflow and event on the exact head completed with
+// success, skipped or neutral; failed when any of those failed or was
+// cancelled; pending otherwise, including no runs yet. A head is merged into
+// the integration branch only when green, so a head that fails its own tests
+// never turns that branch red. Commit statuses are not read: an ancestry
+// status such as "Develop contains head" waits on this very merge.
+func IntegrationHeadCI(runs []reviewprovider.ActionsHeadRun) string {
+	type key struct {
+		workflow int64
+		event    string
+	}
+	latest := map[key]reviewprovider.ActionsHeadRun{}
+	for _, run := range runs {
+		k := key{run.WorkflowID, run.Event}
+		if have, ok := latest[k]; !ok || run.CreatedAt.After(have.CreatedAt) || run.CreatedAt.Equal(have.CreatedAt) && run.ID > have.ID {
+			latest[k] = run
+		}
+	}
+	if len(latest) == 0 {
+		return "pending"
+	}
+	verdict := "green"
+	for _, run := range latest {
+		switch {
+		case run.Status != "completed":
+			verdict = "pending"
+		case run.Conclusion == "success" || run.Conclusion == "skipped" || run.Conclusion == "neutral":
+		default:
+			return "failed"
+		}
+	}
+	return verdict
+}
 
 func integrationKey(project string, pull int64, head string) string {
 	return restackKey(project, pull, head)
@@ -150,6 +190,10 @@ func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repo
 				// Retried only once the branch moves, which is also how a
 				// conflict resolved by hand is noticed.
 				target.UnchangedTip = record.outcome.Tip
+			case "ci_pending":
+				if now.Sub(record.at) < integrationCIPendingRetry {
+					continue
+				}
 			default:
 				if now.Sub(record.at) < integrationRetryAfter {
 					continue

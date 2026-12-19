@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
@@ -151,6 +152,31 @@ func TestIntegrationBranchSettingNeedsABranchName(t *testing.T) {
 	for value, want := range map[string]bool{"": true, "develop": true, "release/1.0": true, "refs/heads/develop": false, "a..b": false, "has space": false} {
 		if desc.ValidValue(value) != want {
 			t.Errorf("ValidValue(%q) = %v", value, !want)
+		}
+	}
+}
+
+// Only a head whose own latest Actions runs all passed is integrated.
+func TestIntegrationHeadCI(t *testing.T) {
+	at := time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
+	run := func(id, workflow int64, event, status, conclusion string, minute int) reviewprovider.ActionsHeadRun {
+		return reviewprovider.ActionsHeadRun{ID: id, WorkflowID: workflow, Event: event, Status: status, Conclusion: conclusion, CreatedAt: at.Add(time.Duration(minute) * time.Minute)}
+	}
+	for _, tc := range []struct {
+		name string
+		runs []reviewprovider.ActionsHeadRun
+		want string
+	}{
+		{"no runs yet", nil, "pending"},
+		{"all passed", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "success", 0), run(2, 2, "pull_request", "completed", "skipped", 0)}, "green"},
+		{"one still running", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "success", 0), run(2, 2, "pull_request", "queued", "", 0)}, "pending"},
+		{"one failed while another runs", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "failure", 0), run(2, 2, "pull_request", "in_progress", "", 0)}, "failed"},
+		{"cancelled is not green", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "cancelled", 0)}, "failed"},
+		{"newer run replaces a failed one", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "failure", 0), run(2, 1, "pull_request", "completed", "success", 5)}, "green"},
+		{"each event counts", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "success", 5), run(2, 1, "push", "completed", "failure", 0)}, "failed"},
+	} {
+		if got := IntegrationHeadCI(tc.runs); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
 		}
 	}
 }
