@@ -3,11 +3,13 @@ package reviewruntime
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
@@ -193,8 +195,8 @@ func TestRetainHostedAnnotatedStandingZeroRefusesUnprovenBaseline(t *testing.T) 
 	for _, latestUpdate := range []bool{false, true} {
 		modes := []string{"missing", "late", "wrong_repository", "query_edited", "reused_run"}
 		if !latestUpdate {
-			// Exercise one provider source mismatch through the retained baseline.
-			modes = append(modes, "path_changed")
+			// Exercise source-content, path and timestamp mismatches once.
+			modes = append(modes, "path_changed", "review_changed", "annotation_after_finish")
 		}
 		for _, mode := range modes {
 			t.Run(mode, func(t *testing.T) {
@@ -227,6 +229,10 @@ func TestRetainHostedAnnotatedStandingZeroRefusesUnprovenBaseline(t *testing.T) 
 					}
 				case "path_changed":
 					record.Snapshot.ReviewComments[0].Path = "engine/moved.go"
+				case "review_changed":
+					record.Snapshot.Reviews[0].Body += " Edited synthetic review summary."
+				case "annotation_after_finish":
+					record.Snapshot.ReviewComments[0].UpdatedAt = record.FinishedAt.Add(time.Nanosecond)
 				}
 				before := cliAttemptState(t, f.f.store, f.a.ID)
 				strict, strictErr := reviewprovider.ExtractHostedFindings(record.Snapshot, record.Intent, record.PostingActor, record.ProviderActor, record.EarliestPosting)
@@ -234,6 +240,15 @@ func TestRetainHostedAnnotatedStandingZeroRefusesUnprovenBaseline(t *testing.T) 
 					t.Fatal("negative fixture must be strict incomplete", strict, strictErr)
 				}
 				result, err := RetainHosted(t.Context(), f.captures, f.f.engine, f.a, record)
+				if mode == "annotation_after_finish" {
+					var failure *core.Error
+					if !errors.As(err, &failure) || failure.Code != "validation_failed" || result.Complete ||
+						validHostedReference(result.Capture) || cliAttemptState(t, f.f.store, f.a.ID) != before ||
+						cliCount(t, f.f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, f.a.ID) != 0 {
+						t.Fatal("annotation after capture finish was not refused without changing the attempt", result, err)
+					}
+					return
+				}
 				if err != nil || result.Complete || !validHostedReference(result.Capture) || cliAttemptState(t, f.f.store, f.a.ID) != before || cliCount(t, f.f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, f.a.ID) != 0 {
 					t.Fatal("unproven annotation gained evidence or lost raw source", result, err)
 				}
