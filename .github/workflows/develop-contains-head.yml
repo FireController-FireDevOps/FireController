@@ -23,6 +23,8 @@ concurrency:
 jobs:
   contains:
     name: develop-contains-head report
+    # Title and body edits cannot change ancestry; only a base retarget can.
+    if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

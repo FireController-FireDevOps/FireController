@@ -8,6 +8,10 @@ on:
       - 'go.sum'
 permissions:
   contents: read
+# Restacks can fire two events for one head; only the newest needs a result.
+concurrency:
+  group: rehearsal-storage-proof-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   artifact-contract:
     runs-on: ubuntu-24.04
