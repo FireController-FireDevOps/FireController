@@ -190,6 +190,14 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatal("provider did not resume after fake clock elapsed")
 	}
 
+	fake.observationErr = &reviewprovider.Error{Code: "provider_unavailable", Message: "fixture raw diagnostic"}
+	if err := f.e.sweepNamedCIWatchOnce(t.Context()); err == nil ||
+		!strings.Contains(err.Error(), "could not verify") || strings.Contains(err.Error(), "fixture raw diagnostic") {
+		t.Fatalf("unexpected provider error not safely reported: %v", err)
+	}
+	fake.observationErr = nil
+	fake.observations-- // Preserve the remaining fixture's consent counter expectations.
+
 	exec(`INSERT INTO worker_pause_state VALUES(?,?,1,1,'bounded fixture pause')`, attemptProject, worker)
 	exec(`UPDATE worker_pause_state SET revision=2,paused=0,reason='' WHERE project_id=? AND worker_id=?`, attemptProject, worker)
 	restart(reader)
