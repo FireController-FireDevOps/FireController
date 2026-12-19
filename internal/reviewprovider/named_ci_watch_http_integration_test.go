@@ -123,8 +123,8 @@ func TestNamedCIWatchHTTPEnrollsAndSchedulerPublishesExactlyOnce(t *testing.T) {
 		}
 		return refuse
 	})
-	if err == nil {
-		t.Fatal("failed publication committed")
+	if !errors.Is(err, refuse) {
+		t.Fatalf("publication did not reach the rollback sentinel: %v", err)
 	}
 	var count int
 	var settled sql.NullString

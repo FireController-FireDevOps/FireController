@@ -56,52 +56,69 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 			return o, failures, nil
 		}
 	}
-	latest, err := LatestActionsRuns(*o.Actions)
-	if err != nil {
-		return o, failures, &CIWorkflowAttentionError{Cause: err}
-	}
 	attempts := append(append([]ActionsAttempt(nil), o.Attempts...), o.WorkflowAttempts...)
 	var rows []CIMainJobObservation
-	for _, run := range latest.Runs {
-		selected := false
-		for _, selector := range selectors {
-			selected = selected || selector.WorkflowID == run.WorkflowID
+	headWorkflows := map[int64]bool{}
+	inventories := []ActionsHeadInventory{*o.Actions}
+	if o.Actions.HeadSHA != target.HeadSHA {
+		head, readErr := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, target.HeadSHA)
+		if readErr != nil {
+			return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 		}
-		if !selected || (run.Event != "pull_request" && run.Event != "push") {
-			continue
+		inventories = append([]ActionsHeadInventory{head}, inventories...)
+	}
+	for i, inventory := range inventories {
+		headOnly := len(inventories) == 2 && i == 0
+		latest, err := LatestActionsRuns(inventory)
+		if err != nil {
+			return o, failures, &CIWorkflowAttentionError{Cause: err}
 		}
-		var attempt ActionsAttempt
-		matches := 0
-		for _, old := range attempts {
-			if matchingCIWorkflowAttempt(run, old) {
-				attempt, matches = old, matches+1
+		for _, run := range latest.Runs {
+			selected := false
+			for _, selector := range selectors {
+				selected = selected || selector.WorkflowID == run.WorkflowID
 			}
-		}
-		if matches > 1 {
-			continue
-		}
-		if matches == 0 && len(attempts) < 32 {
-			attempt, err = g.CurrentActionsAttempt(ctx, o.Actions.Repository, o.Actions.HeadSHA, run.CheckSuiteID)
-			if err != nil {
-				return o, failures, &CIWorkflowAttentionError{Cause: err}
+			if (headOnly && run.Event != "pull_request") || (!headOnly && headWorkflows[run.WorkflowID]) || !selected || (run.Event != "pull_request" && run.Event != "push") {
+				continue
 			}
-			attempts = append(attempts, attempt)
-		}
-		for _, selector := range selectors {
-			if selector.WorkflowID == run.WorkflowID {
-				rows = append(rows, projectCIMainJob(run, attempt, selector))
+			if headOnly {
+				headWorkflows[run.WorkflowID] = true
+			}
+			var attempt ActionsAttempt
+			matches := 0
+			for _, old := range attempts {
+				if matchingCIWorkflowAttempt(run, old) {
+					attempt, matches = old, matches+1
+				}
+			}
+			if matches > 1 {
+				continue
+			}
+			if matches == 0 && len(attempts) < 32 {
+				attempt, err = g.CurrentActionsAttempt(ctx, inventory.Repository, inventory.HeadSHA, run.CheckSuiteID)
+				if err != nil {
+					return o, failures, &CIWorkflowAttentionError{Cause: err}
+				}
+				attempts = append(attempts, attempt)
+			}
+			for _, selector := range selectors {
+				if selector.WorkflowID == run.WorkflowID {
+					rows = append(rows, projectCIMainJob(run, attempt, selector))
+				}
 			}
 		}
 	}
 	if len(rows) == 0 {
 		return o, failures, nil
 	}
-	current, err := g.ActionsRunsForHead(ctx, o.Actions.Repository, o.Actions.RepositoryID, o.Actions.HeadSHA)
-	if err != nil {
-		return o, failures, &CIWorkflowAttentionError{Cause: err}
-	}
-	if !sameCIActions(*o.Actions, current) {
-		return o, failures, nil
+	for _, inventory := range inventories {
+		current, err := g.ActionsRunsForHead(ctx, inventory.Repository, inventory.RepositoryID, inventory.HeadSHA)
+		if err != nil {
+			return o, failures, &CIWorkflowAttentionError{Cause: err}
+		}
+		if !sameCIActions(inventory, current) {
+			return o, failures, nil
+		}
 	}
 	final, err := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
 	if err != nil {

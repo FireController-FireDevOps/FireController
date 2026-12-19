@@ -15,6 +15,12 @@ class FixtureCleanupTests(unittest.TestCase):
         # the trap, mount, storage qualification, and all real external calls.
         helpers = script[script.index('retain_fixture() {'):script.index('trap cleanup EXIT')]
         stubs = r'''
+printf() {
+    if [[ "${2:-}" == 'Fixture volume not proven unmounted; leaving its directory in place' ]]; then
+        [[ "$fail_diagnostic" == no ]] || return 1
+    fi
+    builtin printf "$@"
+}
 mountpoint() {
     [[ "$#" == 3 && "$1" == -q && "$2" == -- && "$3" == "$mount_path" ]] || exit 98
     return "$mount_status"
@@ -31,6 +37,7 @@ sudo() {
 rm() {
     [[ "$#" == 3 && "$1" == -rf && "$2" == -- && "$3" == "$parent" ]] || exit 98
     printf '%s\n' 'stub remove'
+    return "$removal_status"
 }
 trap cleanup EXIT
 exit "$qualification_status"
@@ -39,22 +46,27 @@ exit "$qualification_status"
             volume = Path(root) / 'volume'
             volume.mkdir()
             cases = (
-                ('already unmounted', '32', 'no', '32', 0, ['stub remove']),
-                ('qualification already failed', '32', 'no', '32', 7, ['stub remove']),
-                ('mounted and can unmount', '0', 'yes', '32', 0, ['stub unmount', 'stub remove']),
-                ('mounted and unmount fails', '0', 'no', '32', 1, ['stub unmount']),
-                ('mount state unknown', '1', 'no', '32', 1, []),
-                ('successful unmount still mounted', '0', 'yes', '0', 1, ['stub unmount']),
-                ('successful unmount but state unknown', '0', 'yes', '1', 1, ['stub unmount']),
+                ('already unmounted', '32', 'no', '32', 0, 'no', 0, 0, ['stub remove']),
+                ('qualification already failed', '32', 'no', '32', 7, 'no', 0, 7, ['stub remove']),
+                ('mounted and can unmount', '0', 'yes', '32', 0, 'no', 0, 0, ['stub unmount', 'stub remove']),
+                ('mounted and unmount fails', '0', 'no', '32', 0, 'no', 0, 1, ['stub unmount']),
+                ('mount state unknown', '1', 'no', '32', 0, 'no', 0, 1, []),
+                ('successful unmount still mounted', '0', 'yes', '0', 0, 'no', 0, 1, ['stub unmount']),
+                ('successful unmount but state unknown', '0', 'yes', '1', 0, 'no', 0, 1, ['stub unmount']),
+                ('failed diagnostic after failure', '1', 'no', '32', 7, 'yes', 0, 7, []),
+                ('failed diagnostic after success', '1', 'no', '32', 0, 'yes', 0, 1, []),
+                ('failed removal after failure', '32', 'no', '32', 7, 'no', 4, 7, ['stub remove']),
+                ('failed removal after success', '32', 'no', '32', 0, 'no', 4, 1, ['stub remove']),
             )
-            for label, status, allowed, post_status, code, calls in cases:
+            for label, status, allowed, post_status, qualification, fail_diag, removal, code, calls in cases:
                 with self.subTest(label=label):
                     result = subprocess.run(
-                        [shutil.which('bash'), '-c', helpers + stubs],
+                        [shutil.which('bash'), '-c', 'set -euo pipefail\n' + helpers + stubs],
                         env={'LC_ALL': 'C', 'PATH': '', 'parent': root, 'mount_path': str(volume),
                              'mount_status': status, 'allow_unmount': allowed,
                              'post_unmount_status': post_status,
-                             'qualification_status': '7' if label == 'qualification already failed' else '0'},
+                             'qualification_status': str(qualification), 'fail_diagnostic': fail_diag,
+                             'removal_status': str(removal)},
                         text=True, capture_output=True, check=False, timeout=3,
                     )
                     self.assertEqual((result.returncode, result.stdout.splitlines()), (code, calls))

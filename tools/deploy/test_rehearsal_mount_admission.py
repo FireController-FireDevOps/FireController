@@ -70,6 +70,26 @@ class RehearsalMountAdmissionTests(unittest.TestCase):
                             contract.require_pinned_root(path, 19)
                         mount.assert_not_called()
 
+    def test_pinned_root_rejects_privacy_change_after_admission(self):
+        path = Mock()
+        admitted = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_dev=1, st_ino=2, st_uid=1000, st_gid=1000)
+        changed = SimpleNamespace(**(vars(admitted) | {"st_mode": stat.S_IFDIR | 0o755}))
+        for observed, current in ((changed, changed), (changed, admitted), (admitted, changed)):
+            with self.subTest(observed=observed.st_mode, current=current.st_mode):
+                path.lstat.return_value = current
+                with (
+                    patch.object(contract, "Path", return_value=path),
+                    patch.object(contract, "_open_current_root", return_value=21),
+                    patch.object(contract.os, "fstat", side_effect=[admitted, observed]),
+                    patch.object(contract.os, "geteuid", return_value=1000),
+                    patch.object(contract.os, "close") as close,
+                    patch.object(contract, "_opened_mount_identity") as mount,
+                    self.assertRaisesRegex(contract.Refuse, "operator-owned private"),
+                ):
+                    contract.require_pinned_root(path, 19)
+                mount.assert_not_called()
+                close.assert_called_once_with(21)
+
     def test_retained_database_custody_uses_exact_verified_identity(self):
         data, copied = Mock(), Mock()
         data.is_mount.return_value = False

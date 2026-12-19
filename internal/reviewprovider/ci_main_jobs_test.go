@@ -34,7 +34,7 @@ func TestCIMainJobObservationUsesExactCurrentProviderAttemptWithoutGateCredit(t 
 		t.Fatal(err)
 	}
 	got, failures, err := f.g.ObserveCIGateWithMainJobs(t.Context(), ciObservationTarget(), "main", nil, nil, nil, []CIMainJobSelector{{WorkflowID: 30, Name: "test [linux]"}})
-	if err != nil || len(failures) != 0 || len(got.MainJobs) != 1 || got.State != ordinary.State || got.Reason != ordinary.Reason {
+	if err != nil || len(failures) != 0 || len(got.MainJobs) != 1 || got.Actions == nil || got.Actions.HeadSHA != candidateMerge || got.State != ordinary.State || got.Reason != ordinary.Reason {
 		t.Fatalf("gate changed or job unavailable: %v; %+v; %+v", err, got.MainJobs, failures)
 	}
 	job := got.MainJobs[0]

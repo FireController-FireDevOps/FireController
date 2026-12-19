@@ -75,7 +75,10 @@ class ObservedScopedReportTests(unittest.TestCase):
     def test_observed_scoped_flow_uses_one_fake_launcher_and_keeps_outcomes_separate(self):
         sample = (self.invocation, [9, 10], [9, 10], 0)
         success = {"version": 2, "invocation": self.invocation}
+        name_only = self.receipt.replace(b"; invocation ID: " + self.invocation.encode("ascii"), b"")
+        self.assertNotEqual(name_only, self.receipt)
         rows = ((0, sample, self.owner, False, "success"),
+                (0, sample, self.owner, False, "name-only"),
                 (0, sample, ":1.5", False, "unknown"),
                 (0, None, self.owner, False, "unknown"),
                 (46, None, self.owner, True, "failure"),
@@ -93,7 +96,8 @@ class ObservedScopedReportTests(unittest.TestCase):
                 fake_subprocess = SimpleNamespace(Popen=fake_launch, DEVNULL=None,
                                                    SubprocessError=RuntimeError,
                                                    TimeoutExpired=TimeoutError)
-                fake_receipt = SimpleNamespace(seek=Mock(), read=Mock(return_value=self.receipt))
+                receipt = name_only if expected == "name-only" else self.receipt
+                fake_receipt = SimpleNamespace(seek=Mock(), read=Mock(return_value=receipt))
                 fake_temp = SimpleNamespace(TemporaryFile=lambda **_: nullcontext(fake_receipt))
                 watch = (Mock(side_effect=ValueError("fixture observation unavailable"))
                          if observer_error else Mock(return_value=observed))
@@ -136,3 +140,5 @@ class ObservedScopedReportTests(unittest.TestCase):
                     self.assertIsNone(result.failure_binding)
                     self.assertIsNone(result.success_witness)
                     seal.assert_not_called()
+                    if expected == "name-only":
+                        callback.assert_not_called()

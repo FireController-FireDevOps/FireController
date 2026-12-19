@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 const CIWatchMaxTargets = 20
@@ -285,7 +287,7 @@ func validCIWatchResult(value CIWatchResult, targets []CIWatchTarget) bool {
 	return value.State == state && value.TimedOut == (state == "pending")
 }
 
-var ciMainJobRunURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/actions/runs/([0-9]+)$`)
+var ciMainJobRunURL = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/actions/runs/([0-9]+)$`)
 
 func validCIMainJobObservation(item CIWatchTargetResult, pin CIWatchTarget) bool {
 	job := item.MainJob
@@ -300,7 +302,7 @@ func validCIMainJobObservation(item CIWatchTargetResult, pin CIWatchTarget) bool
 		return false
 	}
 	url := ciMainJobRunURL.FindStringSubmatch(job.RunURL)
-	if url == nil || url[1] != strconv.FormatInt(job.RunID, 10) {
+	if url == nil || !reviewprovider.ValidGitHubRepositoryFullName(url[1]) || url[2] != strconv.FormatInt(job.RunID, 10) {
 		return false
 	}
 	switch job.Status {

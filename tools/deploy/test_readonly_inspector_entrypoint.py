@@ -1,5 +1,6 @@
 """Process-level proof that the manual inspector cannot launch or apply by CLI."""
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,13 @@ import unittest
 import artifact_operation as operation
 
 
+def write_capable_open(flags):
+    access = flags & (os.O_WRONLY | os.O_RDWR)
+    anonymous = getattr(os, "O_TMPFILE", 0)
+    return (access != os.O_RDONLY or bool(flags & (os.O_CREAT | os.O_TRUNC | os.O_APPEND))
+            or bool(anonymous and flags & anonymous == anonymous))
+
+
 def snapshot(root):
     state = {}
     for path in root.iterdir():
@@ -22,6 +30,14 @@ def snapshot(root):
 
 
 class ReadOnlyEntrypointTests(unittest.TestCase):
+    def test_inspection_open_guard_classifies_mocked_audit_flags(self):
+        directory = getattr(os, "O_DIRECTORY", 0)
+        self.assertFalse(write_capable_open(os.O_RDONLY | directory))
+        for flags in (os.O_WRONLY, os.O_RDWR, os.O_RDONLY | os.O_CREAT,
+                      os.O_RDONLY | os.O_TRUNC, os.O_WRONLY | os.O_APPEND):
+            with self.subTest(flags=flags):
+                self.assertTrue(write_capable_open(flags))
+
     def test_apply_and_retained_result_flags_cannot_modify_any_fixture(self):
         entry = Path(__file__).with_name("artifact_schedule.py")
         with tempfile.TemporaryDirectory() as tmp:
@@ -54,7 +70,13 @@ import runpy
 import sys
 import time
 
+{inspect.getsource(write_capable_open)}
 def defend(event, _args):
+    # Block every write-capable open in this read-only child, including
+    # relative openat paths whose directory fd is absent from the audit event.
+    if event == 'open' and write_capable_open(_args[2]):
+        os.write(2, b'unexpected inspector write open')
+        os._exit(92)
     if event in ('subprocess.Popen', 'os.exec', 'os.system', 'os.posix_spawn',
                  'os.fork', 'os.forkpty', 'os.spawn'):
         os.write(2, b'unexpected inspector child launch')
@@ -83,6 +105,7 @@ runpy.run_path({str(entry)!r}, run_name="__main__")
                 env = os.environ | {"FC_TEST_INSPECTION_EXPIRES": "1" if expires else "0"}
                 result = subprocess.run([*isolated, *extra], capture_output=True, text=True, timeout=5, env=env)
                 self.assertNotIn("unexpected inspector child launch", result.stderr)
+                self.assertNotIn("unexpected inspector write open", result.stderr)
                 self.assertEqual(result.returncode, expected_code, result.stderr)
                 return result
 

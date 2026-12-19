@@ -129,7 +129,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			body = map[string]any{"required_status_checks": nil}
 			break
 		}
-		if f.mode == "move_authority" && call > 1 || f.mode == "named_wait_second_authority_moves" && call == 4 {
+		if f.mode == "move_authority" && call > 1 || f.mode == "named_wait_second_authority_moves" && call == 4 || f.mode == "named_wait_final_authority_moves" && call == 6 {
 			checks[0]["context"] = "changed-required-context"
 		}
 		if f.mode == "move_status_order" {

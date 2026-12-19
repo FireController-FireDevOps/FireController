@@ -170,12 +170,16 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	intent := core.NamedCIWatchIntent{PullNumber: input.PullNumber, WorkflowID: input.WorkflowID, HeadSHA: input.HeadSHA,
 		BaseSHA: input.BaseSHA, JobName: input.JobName, TTL: time.Duration(input.TTLSeconds) * time.Second}
-	if prior, ok, err := e.store.ReplayNamedCIWatchEnrollment(ctx, scope, key, owner, intent); ok || err != nil {
+	replay := func() bool {
+		prior, ok, err := e.store.ReplayNamedCIWatchEnrollment(ctx, scope, key, owner, intent)
 		if err != nil {
 			core.WriteError(w, err)
-		} else {
+		} else if ok {
 			core.WriteJSON(w, http.StatusAccepted, prior)
 		}
+		return ok || err != nil
+	}
+	if replay() {
 		return
 	}
 	if !e.namedCIWatches.acquire() {
@@ -183,6 +187,10 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer func() { <-e.namedCIWatches.flight }()
+	// A competing enrollment may have committed after our first read.
+	if replay() {
+		return
+	}
 	if e.namedCIWatches.clock().Before(e.namedCIWatches.cooldown) {
 		core.WriteError(w, core.Fail("overloaded", "The named CI reader is cooling down; retry the same enrollment later.", 429))
 		return

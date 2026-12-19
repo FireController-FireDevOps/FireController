@@ -10,10 +10,10 @@ from rehearsal_operation import DEFAULT_MAX_DATABASE_BYTES, MAX_REPORT, validate
 from rehearsal_storage_contract import validate_policy
 
 FIELDS = {'root', 'budget_lease', 'source_lease', 'source_lease_uid', 'source_owner_uid', 'lease'}
-SCOPED_HELPERS = {'artifact_retention.py','rehearsal_operation.py','bounded_rehearsal.py',
+SCOPED_HELPERS = {'artifact_retention.py','rehearsal_operation.py','owned_group.py','bounded_rehearsal.py',
     'rehearsal_storage.py','rehearsal_storage_contract.py','rehearsal_launch_contract.py'}
 INPUTS = {'source', 'source_sha256', 'runner', 'runner_sha256', 'revision', 'operation'}
-FAILED_HELPERS={'artifact_retention.py','rehearsal_operation.py','bounded_rehearsal.py',
+FAILED_HELPERS={'artifact_retention.py','rehearsal_operation.py','owned_group.py','bounded_rehearsal.py',
     'failed_equivalent.py','supervised_failure.py','supervised_equivalent.py'}
 
 
@@ -51,8 +51,22 @@ def render(config, policy, package, *, checked_manifest=None):
             serialized = json.dumps(proof, sort_keys=True, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise Refuse('invalid schema-unchanged JSON proof') from exc
+        # Self-contained: this mode packages no helpers, so it imports none.
+        # A closed or read-only stdout, or a failed write, exits nonzero.
+        line = (serialized + '\n').encode()
         return ('# Schema-unchanged deployment: no populated database copied.\n'
-                f'print({serialized!r})\n')
+                'import fcntl, os\n'
+                'try:\n'
+                '    if fcntl.fcntl(1, fcntl.F_GETFL) & os.O_ACCMODE not in (os.O_WRONLY, os.O_RDWR):\n'
+                '        raise OSError("stdout is not writable")\n'
+                f'    view = memoryview({line!r})\n'
+                '    while view:\n'
+                '        written = os.write(1, view)\n'
+                '        if written <= 0:\n'
+                '            raise OSError("stdout write made no progress")\n'
+                '        view = view[written:]\n'
+                'except OSError as error:\n'
+                '    raise SystemExit("schema-unchanged proof could not be reported: " + str(error))\n')
     extra={'failed_equivalent_cleanup'} if 'failed_equivalent_cleanup' in config else set()
     if set(config) != INPUTS | {'mode'} | extra or config['mode'] != 'bounded':
         raise Refuse('explicit bounded inputs or schema-unchanged mode required')
