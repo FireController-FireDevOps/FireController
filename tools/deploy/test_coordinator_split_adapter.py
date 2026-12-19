@@ -51,6 +51,7 @@ class AdapterTest(unittest.TestCase):
             blobs={};events=[];ready=[False]
             attempt = []
             generation=[1]; touch_next_window=[False]; advance_on_final_read=[False]
+            touch_last_window = [False]
             def blob(raw):
                 digest='sha256:'+hashlib.sha256(raw).hexdigest();blobs[digest]=raw
                 return {'digest':digest,'size':len(raw)}
@@ -79,6 +80,9 @@ class AdapterTest(unittest.TestCase):
                 if touch_next_window[0]:
                     advance_on_final_read[0] = True
                     touch_next_window[0] = False
+                if touch_last_window[0] and attempt.count('window') == 4:
+                    generation[0] += 1
+                    touch_last_window[0] = False
                 if not ready[0]:raise ValueError('original20m window closed')
             def rollout(path,**kw):
                 assert_artifact_held()
@@ -192,6 +196,15 @@ class AdapterTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'admission observation changed'):
                     start_attempt()
                 assert_order('content', 'preimage', 'window', 'content', 'preimage')
+                self.assertFalse((root/'admission-started.json').exists())
+                self.assertNotIn('rollout', attempt)
+                generation[0] = 1
+                touch_last_window[0] = True
+                with self.assertRaisesRegex(ValueError, 'admission observation changed'):
+                    start_attempt()
+                self.assertFalse(touch_last_window[0])
+                self.assertEqual(attempt.count('window'), 4, attempt)
+                self.assertEqual(attempt[-2:], ['window', 'preimage'])
                 self.assertFalse((root/'admission-started.json').exists())
                 self.assertNotIn('rollout', attempt)
                 generation[0] = 1
