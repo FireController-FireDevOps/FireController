@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
@@ -138,7 +138,7 @@ export function CarriedObligationContent({
   );
 }
 
-export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionObligationItem; pageKey: QueryKey }) {
+export function CarriedObligationDetail({ item }: { item: AdoptionObligationItem }) {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
   const query = useQuery({
@@ -147,10 +147,14 @@ export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionOblig
       const readSignal = signalFor(session, signal);
       const detail = await session.api.reviewObligation(item.id, readSignal);
       if (!readSignal.aborted && detail.id === item.id && detail.status === 'resolved') {
-        const page = client.getQueryData<AdoptionObligationPage>(pageKey);
-        if (page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) {
-          // The list only contains open work. Retire this exact stale row
-          // immediately, then refresh the same page to reconcile its cursor.
+        const prefix = [...key, 'reviews', 'current', 'adoption-obligations'];
+        const pages = client.getQueriesData<AdoptionObligationPage>({
+          queryKey: prefix,
+          predicate: ({ queryKey }) => queryKey.length === prefix.length + 2,
+        });
+        for (const [pageKey, page] of pages) {
+          if (!page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) continue;
+          // Retire stale rows immediately; refresh just the changed pages to reconcile their cursors.
           client.setQueryData<AdoptionObligationPage>(pageKey, {
             ...page,
             items: page.items.filter((current) => current.id !== detail.id || current.revision > detail.revision),
@@ -187,7 +191,7 @@ export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionOblig
   return <CarriedObligationContent value={query.data} />;
 }
 
-function CarriedObligationRow({ item, pageKey }: { item: AdoptionObligationItem; pageKey: QueryKey }) {
+function CarriedObligationRow({ item }: { item: AdoptionObligationItem }) {
   const [open, setOpen] = useState(false);
   return (
     <li className="review-history-row">
@@ -195,7 +199,7 @@ function CarriedObligationRow({ item, pageKey }: { item: AdoptionObligationItem;
         <summary aria-label={`Read carried ${kindLabel[item.kind].toLowerCase()} ${item.source_key}`}>
           <strong>{kindLabel[item.kind]}</strong> · <code>{item.source_key}</code>
         </summary>
-        {open && <CarriedObligationDetail item={item} pageKey={pageKey} />}
+        {open && <CarriedObligationDetail item={item} />}
       </details>
     </li>
   );
@@ -272,7 +276,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               </p>
               <ul className="review-history-run-list">
                 {page.items.map((item) => (
-                  <CarriedObligationRow key={item.id} item={item} pageKey={pageKey} />
+                  <CarriedObligationRow key={item.id} item={item} />
                 ))}
               </ul>
             </>

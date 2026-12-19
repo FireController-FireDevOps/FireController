@@ -874,3 +874,21 @@ it('keeps disjoint wrapper text and nested edit precedence under dense HTML', ()
   expect(output.full).toContain('tool trailer');
   expect(output.full).not.toContain('ignored');
 });
+
+it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
+  const lines = Array.from({ length: 100 }, (_, i) =>
+    '- Public ' + i + ' with \x60inline code\x60.\n\n' +
+    '  > ### Diagnostics\n' +
+    '  > Tool output ' + i + '.\n\n' +
+    '  \x60\x60\x60text\n' +
+    '  fenced ' + i + '\n' +
+    '  \x60\x60\x60'
+  );
+  const { full, rationale } = reviewProviderText('Rationale.\n----------\n\n' + lines.join('\n\n'), 'Rationale');
+  expect(rationale.match(/Public \d+ with/gu)).toHaveLength(100);
+  expect(rationale).not.toContain('Tool output');
+  expect(rationale).not.toContain('fenced ');
+  expect(full.match(/Tool output \d+\./gu)).toHaveLength(100);
+  expect(full.match(/fenced \d+/gu)).toHaveLength(100);
+  expect(full).toContain('\x60inline code\x60');
+});

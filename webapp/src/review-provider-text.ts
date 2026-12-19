@@ -532,14 +532,27 @@ function markerOnlyLine(line: string): boolean {
 function cleanedLines(text: string, title: string, compact: boolean): string {
   const shape = outline(text);
   const lines = text.split('\n');
-  const inCode = (line: number) =>
-    shape.code.some((range) => range.block && range.startLine <= line && line <= range.endLine);
-  const containerOf = (line: number) => {
-    let found: Container | undefined;
-    for (const item of shape.containers) {
-      if (item.startLine <= line && line <= item.endLine && (!found || item.start >= found.start)) found = item;
+  // Parser ranges arrive in source order. Advance only once per range,
+  // including across lines skipped with a title block.
+  let nextCode = 0;
+  let blockCodeThrough = 0;
+  let inlineCodeThrough = 0;
+  let nextContainer = 0;
+  const activeContainers: Container[] = [];
+  const discardEnded = (line: number) => {
+    while (activeContainers.length && activeContainers[activeContainers.length - 1].endLine < line) {
+      activeContainers.pop();
     }
-    return found;
+  };
+  const containerOf = (line: number) => {
+    while (nextContainer < shape.containers.length && shape.containers[nextContainer].startLine <= line) {
+      const item = shape.containers[nextContainer++];
+      discardEnded(item.startLine);
+      // Preorder puts the innermost/later container last, even on a shared line.
+      activeContainers.push(item);
+    }
+    discardEnded(line);
+    return activeContainers[activeContainers.length - 1];
   };
   let first = true;
   let skipThrough = 0;
@@ -561,7 +574,12 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
   for (const [index, line] of lines.entries()) {
     const number = index + 1;
     if (number <= skipThrough) continue;
-    const code = inCode(number);
+    while (nextCode < shape.code.length && shape.code[nextCode].startLine <= number) {
+      const range = shape.code[nextCode++];
+      if (range.block) blockCodeThrough = Math.max(blockCodeThrough, range.endLine);
+      else inlineCodeThrough = Math.max(inlineCodeThrough, range.endLine);
+    }
+    const code = number <= blockCodeThrough;
     const block = code ? undefined : shape.blocks.get(number);
     if (compact) {
       const container = containerOf(number);
@@ -581,8 +599,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       result.push({ line, code: true });
       continue;
     }
-    const metadata = !shape.code.some((range) => !range.block && range.startLine <= number && number <= range.endLine)
-      && providerMetadata(line);
+    const metadata = number > inlineCodeThrough && providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
     if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
