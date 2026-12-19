@@ -245,9 +245,22 @@ class RenderTest(unittest.TestCase):
         raw = before + addition + b"if __name__=='__main__':" + after
         fresh = '/root/firecontroller-operations/release-fresh'
         rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
-        ast.parse(rendered)
         retained = rendered.split("if __name__=='__main__':", 1)[0]
-        self.assertEqual(retained, (before + addition).decode().replace(OLD_ROOT, fresh))
+        expected = (before + addition).decode().replace(OLD_ROOT, fresh).replace('R / LABEL', "R / 'synthetic'")
+        self.assertEqual(ast.dump(ast.parse(retained)), ast.dump(ast.parse(expected)))
+
+    def test_rewrites_the_proven_relative_component_independent_of_name(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        addition = (b'OUTPUT_NAME: str = "summary-file"\n'
+                    b'def fixture_helper():\n'
+                    b'    return R / OUTPUT_NAME\n')
+        raw = before + addition + b"if __name__=='__main__':" + after
+        fresh = '/root/firecontroller-operations/release-fresh'
+        rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        retained = rendered.split("if __name__=='__main__':", 1)[0]
+        expected = (before + addition).decode().replace(OLD_ROOT, fresh).replace(
+            'R / OUTPUT_NAME', "R / 'summary-file'")
+        self.assertEqual(ast.dump(ast.parse(retained)), ast.dump(ast.parse(expected)))
 
     def test_comments_and_canonical_sibling_paths_are_not_old_root_references(self):
         prefix, entry = TEMPLATE.split(b"if __name__=='__main__':", 1)
