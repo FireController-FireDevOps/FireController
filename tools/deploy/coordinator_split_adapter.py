@@ -8,6 +8,7 @@ import json
 import os
 import runpy
 import selectors
+import stat
 import subprocess
 import sys
 import time
@@ -82,6 +83,33 @@ def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=N
     return bytes(out)
 
 
+def _manifest_member_digest(target):
+    """Hash ordinary package input from one verified read-only descriptor."""
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    changed = 'operation input changed: ' + str(target)
+    before = target.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(changed)
+    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if identity(os.fstat(fd)) != identity(before):
+            raise ValueError(changed)
+        digest = hashlib.sha256()
+        remaining = before.st_size
+        while block := os.read(fd, min(CONTENT_CHUNK, remaining + 1)):
+            remaining -= len(block)
+            if remaining < 0:
+                raise ValueError(changed)
+            digest.update(block)
+        if remaining or identity(os.fstat(fd)) != identity(before) or identity(target.lstat()) != identity(before):
+            raise ValueError(changed)
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def run(namespace, mode, manifest_bytes):
     if mode not in ('--prepare-reviewed-image', '--admit-reviewed-operation'):
         raise ValueError('explicit split operation mode required')
@@ -118,7 +146,7 @@ def run(namespace, mode, manifest_bytes):
             raise ValueError('unreviewed operation')
         for name,digest in hashes.items():
             target=root/name
-            if target.is_symlink() or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
+            if target.is_symlink() or not target.is_file() or _manifest_member_digest(target)!=digest:
                 raise ValueError('operation input changed: '+name)
         proof=json.loads((root/'canonical-proof.json').read_text())
         if proof['state']!='passed' or proof['source']!=source:

@@ -42,6 +42,23 @@ def _other_root_literal(node, root_literal, old_root, sibling_literals):
     return node not in sibling_literals or not re.fullmatch(re.escape(old_root) + r'[a-z0-9-]+', value)
 
 
+def _literal_path_has_original_root(node, old_root):
+    if (
+        not isinstance(node, ast.Call)
+        or not isinstance(node.func, ast.Name)
+        or node.func.id != 'Path'
+        or len(node.args) < 2
+        or node.keywords
+        or not all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args)
+    ):
+        return False
+    joined = posixpath.join(*(arg.value for arg in node.args))
+    if not joined.startswith('/'):
+        return False
+    normalized = posixpath.normpath('/' + joined.lstrip('/'))
+    return normalized == old_root or normalized.startswith(old_root + '/')
+
+
 def render(original, fresh_root, expected_sha256, old_root):
     if hashlib.sha256(original).hexdigest()!=expected_sha256 or not re.fullmatch(r'[0-9a-f]{64}',expected_sha256):
         raise ValueError('unqualified coordinator template')
@@ -102,7 +119,14 @@ def render(original, fresh_root, expected_sha256, old_root):
             value = value.args[0]
         if isinstance(value, ast.Constant):
             sibling_literals.add(value)
-    if any(_other_root_literal(node, root_literal, old_root, sibling_literals) for node in nodes):
+    if any(node.value in (fresh_root, fresh_root.encode('ascii')) for node in sibling_literals
+           if node is not root_literal):
+        raise ValueError('fresh operation root matches a retained template reference')
+    if any(
+        _other_root_literal(node, root_literal, old_root, sibling_literals)
+        or _literal_path_has_original_root(node, old_root)
+        for node in nodes
+    ):
         raise ValueError('coordinator template has another reference to the original operation root')
     if any(_mentions_binding(node, {'exec', 'globals', '__builtins__'}) for node in nodes):
         raise ValueError('coordinator template shadows split loader bootstrap names')

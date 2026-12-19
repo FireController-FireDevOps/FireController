@@ -236,8 +236,10 @@ class RetentionTests(unittest.TestCase):
             "identity_version": 1,
             "artifact_identities": [r.artifact_identity((self.root / row["path"]).stat()) for row in rows],
         }))
-        r.receipt_witness_path(receipt).write_text(json.dumps(
-            r.receipt_witness(receipt.read_bytes(), receipt.stat())))
+        receipt.chmod(0o600)
+        witness = r.receipt_witness_path(receipt)
+        witness.write_text(json.dumps(r.receipt_witness(receipt.read_bytes(), receipt.stat())))
+        witness.chmod(0o600)
         args = ["retention", "--root", str(self.root), "--manifest", str(manifest),
                 "--lock-file", str(lease), "--current-revision", "1" * 40,
                 "--verified-rollback-revision", "2" * 40, "--apply",
@@ -561,13 +563,16 @@ class RetentionTests(unittest.TestCase):
         lock_path.touch(mode=0o600)
         with lock_path.open("r+") as lock:
             inode = os.fstat(lock.fileno())
-            (self.root / "receipt.json").write_text(json.dumps({
+            receipt = self.root / "receipt.json"
+            receipt.write_text(json.dumps({
                 "state": "terminal", "manifest_sha256": hashlib.sha256(raw).hexdigest(),
                 "lock_identity": [inode.st_dev, inode.st_ino], "root": str(self.root.resolve()),
                 "identity_version": 1, "artifact_identities": [r.artifact_identity((self.root / "old").stat())],
             }))
-            r.receipt_witness_path((self.root / "receipt.json")).write_text(json.dumps(
-                r.receipt_witness((self.root / "receipt.json").read_bytes(), (self.root / "receipt.json").stat())))
+            receipt.chmod(0o600)
+            witness = r.receipt_witness_path(receipt)
+            witness.write_text(json.dumps(r.receipt_witness(receipt.read_bytes(), receipt.stat())))
+            witness.chmod(0o600)
             args.extend(["--publication-attestation",
                          fixture_attestation(self.root / "receipt.json", manifest, lock_path)])
             # Isolate only ambient process enumeration. The public CLI entry,

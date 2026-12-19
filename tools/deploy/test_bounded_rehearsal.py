@@ -790,7 +790,8 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         reported = subprocess.run([sys.executable, '-I', str(target/'rehearse.py')],
                                   capture_output=True, check=True, timeout=10)
         self.assertEqual(json.loads(reported.stdout), proof)
-        for broken in ('os.close(1)', 'os.dup2(os.open(os.devnull, os.O_RDONLY), 1)'):
+        for broken in ('os.close(1)', 'os.dup2(os.open(os.devnull, os.O_RDONLY), 1)',
+                       'os.write = lambda _fd, _buffer: 0'):
             with self.subTest(stdout=broken):
                 closed = subprocess.run(
                     [sys.executable, '-I', '-c', f'import os, runpy, sys; {broken}; runpy.run_path(sys.argv[1])',

@@ -28,7 +28,7 @@ These are the current owner outcomes, not permission to widen recovery. A durabl
 
 The failing foreground case in `test_crash_injection.py` stops a disposable test child after each completed `fsync`, `link`, `rename`, `replace`, `unlink` and `rmdir` it reaches. It covers intent publication and sync, temporary-database unlink, and the disposal receipt's staged-file sync, publication link and parent-directory sync. It does not stop between individual JSON writes. The uninterrupted run checks that the intent file sync, publication and parent sync precede database unlink. Recovery after process exit and syscall order do not prove power-loss persistence. The supervised equivalent-copy checkpoints in the table still need direct interruption qualification: both copies present, only the exact runner retained, both copies absent without a receipt, and interruptions around receipt publication. The hosted scoped-failure handoff and observed-success recovery checks do not cover those disposition checkpoints.
 
-Foreground v2 absent-output repair is currently an original Python owner operation, not a supported `bounded_rehearsal.py --settle-*` command. The original owner must supply the original operation and all three custody leases. Do not substitute another settlement mode. The repair never removes output that remains present.
+Foreground v2 absent-output repair is currently an original Python owner operation, not a supported `bounded_rehearsal.py --settle-*` command. The entrypoint is `failed_equivalent_repair.settle_absent`. Use the repair module from the same reviewed revision and verify it against that revision; if it is not in the immutable runtime package, provision it separately without replacing runtime package files. The original owner must supply the original operation and all three custody leases. Do not substitute another settlement mode. The repair never removes output that remains present.
 
 Ordinary admission is not explicit settlement. Successful duplicate disposition has its own intent and validator, not fallback authority for failed or supervised operations.
 
@@ -63,7 +63,7 @@ The two targeted child-process cases in `test_failed_equivalent_repair.py` stop 
 
 Run the checked-in helper tests from the repository root with Python 3.11 or later. This is the local test-suite minimum, not a substitute for qualifying the deployed host and its interpreter with the exact package:
 
-    python3 -m unittest discover -s tools/deploy -p 'test_*.py'
+    (umask 022; python3 -m unittest discover -s tools/deploy -p 'test_*.py')
 
 Before production adoption, qualify the exact immutable package with a guarded disposable supervised rehearsal against synthetic data and obtain explicit approval for the default-off option. Do not use a production runner or live database for local tests.
 

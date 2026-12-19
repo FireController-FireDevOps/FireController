@@ -61,7 +61,10 @@ def render(config, policy, package, *, checked_manifest=None):
                 '        raise OSError("stdout is not writable")\n'
                 f'    view = memoryview({line!r})\n'
                 '    while view:\n'
-                '        view = view[os.write(1, view):]\n'
+                '        written = os.write(1, view)\n'
+                '        if written <= 0:\n'
+                '            raise OSError("stdout write made no progress")\n'
+                '        view = view[written:]\n'
                 'except OSError as error:\n'
                 '    raise SystemExit("schema-unchanged proof could not be reported: " + str(error))\n')
     extra={'failed_equivalent_cleanup'} if 'failed_equivalent_cleanup' in config else set()
