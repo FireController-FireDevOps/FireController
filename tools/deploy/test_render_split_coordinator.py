@@ -34,6 +34,26 @@ class RenderTest(unittest.TestCase):
                 )
                 self.assertIs(_literal_path_has_original_root(node, old_root), expected)
 
+    def test_nested_literal_path_operands_preserve_component_boundaries(self):
+        for expression, root, expected in (
+            ("Path('/fixture', Path('archive'), 'notes')", '/fixture/archive', True),
+            ("Path(Path('/fixture', Path('archive')))", '/fixture/archive', True),
+            ("Path('/fixture', Path('archive-backup'), 'notes')", '/fixture/archive', False),
+            ("Path('/other', Path('/fixture', 'fresh'), 'notes')", '/fixture/fresh', True),
+            ("Path('/fixture', Path(), 'notes')", '/fixture/notes', True),
+        ):
+            with self.subTest(expression=expression):
+                node = ast.parse(expression, mode='eval').body
+                self.assertIs(_literal_path_has_original_root(node, root), expected)
+        for expression in (
+            "Path('/fixture', Path(placeholder))",
+            "Path('/fixture', Path('archive'), placeholder)",
+        ):
+            with self.subTest(expression=expression), self.assertRaisesRegex(
+                ValueError, 'unsupported coordinator literal Path join',
+            ):
+                _literal_path_has_original_root(ast.parse(expression, mode='eval').body, '/fixture/archive')
+
     def test_literal_path_joins_are_resolved_only_for_literal_operands(self):
         old_root = '/fixture/archive'
         def fixture_path(name):
