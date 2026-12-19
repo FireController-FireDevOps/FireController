@@ -77,6 +77,33 @@ def shell_command_index(argv, index, *, shell_text=False):
     return None
 
 
+_SHELL_LEXEME = re.compile(
+    r'''[ \t]+|[();<>|&]+|(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^ \t();<>|&'"\\])+'''
+)
+
+
+def _shell_boundary_provenance(value, tokens):
+    """Classify raw punctuation only after matching the existing token stream."""
+    raw = [match.group() for match in _SHELL_LEXEME.finditer(value)]
+    if ''.join(raw) != value:
+        raise ValueError('unsupported successor shell tokenization')
+    words = [word for word in raw if not all(ch in ' \t' for ch in word)]
+    # Keep shlex authoritative for decoding. Unmodeled or mismatched
+    # tokenization must not turn a real shell separator into an argument.
+    if len(words) != len(tokens):
+        raise ValueError('unsupported successor shell tokenization')
+    boundaries = []
+    for raw_word, token in zip(words, tokens):
+        is_operator = all(ch in '();<>|&' for ch in raw_word)
+        if is_operator:
+            if raw_word != token:
+                raise ValueError('unsupported successor shell tokenization')
+        elif shlex.split(raw_word) != [token]:
+            raise ValueError('unsupported successor shell tokenization')
+        boundaries.append(is_operator and all(ch in '();|&' for ch in raw_word))
+    return boundaries
+
+
 def shell_operands(value, depth=0):
     """Inspect bounded literal shell operands, never evaluate or execute text."""
     if depth > _MAX_SHELL_NESTING:
@@ -89,6 +116,7 @@ def shell_operands(value, depth=0):
     lexer.whitespace_split = True
     lexer.commenters = ""
     tokens = list(lexer)
+    boundaries = _shell_boundary_provenance(value, tokens)
     operands = []
     command_position = True
     i = 0
@@ -97,7 +125,7 @@ def shell_operands(value, depth=0):
         following = tokens[i + 1] if i + 1 < len(tokens) else ''
         _require_supported_redirection(token, following, command_position)
         operands.append(token)
-        if token and all(char in '();|&' for char in token):
+        if boundaries[i]:
             command_position = True
         elif command_position and token.split('=', 1)[0].isidentifier() and '=' in token:
             pass  # A literal environment assignment precedes the command.
@@ -295,8 +323,14 @@ def prepare(base, operation_dir, rehearsal):
     r = Path(operation_dir)
     if not r.is_absolute() or r.resolve() != r or not r.is_dir():
         raise ValueError('existing canonical operation directory required')
-    outputs = {'image_layers.py':files['image_layers.py'],
-               'rehearse.py':render(rehearsal, manifest['rehearsal_policy'], base, checked_manifest=manifest).encode()}
+    policy = manifest['rehearsal_policy']
+    rehearsed = render(rehearsal, policy, base, checked_manifest=manifest)
+    if rehearsal['mode'] == 'bounded':
+        # The renderer has already validated that this is a canonical root.
+        root = Path(policy['root'])
+        if r == root or root in r.parents:
+            raise ValueError('operation directory must be outside the bounded rehearsal root')
+    outputs = {'image_layers.py':files['image_layers.py'], 'rehearse.py':rehearsed.encode()}
     for target, source in [('image.py','image-next-template.py'), ('rollout.py','rollout-next-template.py')]:
         text = bind_successor_root(files[source].decode('utf-8-sig'), original_operation, str(r))
         # The literal binding is deliberately narrow, not a Python sandbox.

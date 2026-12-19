@@ -79,6 +79,10 @@ def _literal_path_expression(node, *, in_join=False):
         return posixpath.join(left, *(arg.value for arg in node.args))
     if not _is_path_constructor(node):
         return None
+    # Do not give a partial prefix credit when a constructor operand
+    # composes a component outside the literal-only grammar.
+    if any(isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add) for arg in node.args):
+        raise ValueError('unsupported coordinator literal Path join')
     nested = any(_is_path_constructor(arg) for arg in node.args)
     if not in_join and len(node.args) < 2 and not nested:
         return None
@@ -88,7 +92,14 @@ def _literal_path_expression(node, *, in_join=False):
     ):
         if in_join or nested:
             raise ValueError('unsupported coordinator literal Path join')
-        return None
+        # A dynamic suffix cannot qualify a known retained-root prefix.
+        # Preserve the prefix for both original- and fresh-root checks.
+        prefix = []
+        for arg in node.args:
+            if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+                break
+            prefix.append(arg.value)
+        return posixpath.join(*prefix) if prefix else None
     parts = [
         _literal_path_expression(arg, in_join=True) if _is_path_constructor(arg) else arg.value
         for arg in node.args

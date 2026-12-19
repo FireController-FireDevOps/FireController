@@ -10,6 +10,46 @@ import prepare_successor
 
 
 class SuccessorPathTests(unittest.TestCase):
+    def test_shell_boundaries_distinguish_quoted_argument_text(self):
+        for text in (
+            '/bin/printf "%s" "&&" "time"',
+            "/bin/printf '%s' '&&' time",
+            r'/bin/printf "%s" \&\& time',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(prepare_successor.shell_operands(text), ['/bin/printf', '%s', '&&', 'time'])
+        with self.assertRaisesRegex(ValueError, 'unsupported successor command prefix'):
+            prepare_successor.shell_operands('/bin/printf "%s" placeholder && time')
+
+    def test_bounded_publication_directory_is_outside_rehearsal_root(self):
+        root = '/fixture/rehearsals'
+        template = b'pass\n'
+        manifest = {
+            'source': 'fixture', 'original_operation': '/fixture/original',
+            'sha256': dict.fromkeys(('image_layers.py', 'image-next-template.py', 'rollout-next-template.py'),
+                                    hashlib.sha256(template).hexdigest()),
+            'rehearsal_policy': {'root': root},
+        }
+        for directory, refused in ((root, True), (root + '/child', True),
+                                    (root + '-sibling', False), ('/fixture/publish', False)):
+            with self.subTest(directory=directory), \
+                    patch.object(Path, 'resolve', lambda path: path), \
+                    patch.object(Path, 'is_dir', return_value=True), \
+                    patch.object(prepare_successor, 'bounded_regular_file',
+                                 side_effect=[(json.dumps(manifest).encode(), None)] + [(template, None)] * 3), \
+                    patch.object(prepare_successor, 'render', return_value='pass\n'), \
+                    patch.object(prepare_successor, 'bind_successor_root', return_value='pass\n'), \
+                    patch.object(prepare_successor, 'references_root', side_effect=[False, True] * 2), \
+                    patch.object(prepare_successor, 'publish_outputs') as publish:
+                args = (Path('/fixture/package'), Path(directory), {'mode': 'bounded'})
+                if refused:
+                    with self.assertRaisesRegex(ValueError, 'outside the bounded rehearsal root'):
+                        prepare_successor.prepare(*args)
+                    publish.assert_not_called()
+                else:
+                    self.assertEqual(prepare_successor.prepare(*args)['state'], 'prepared_only')
+                    self.assertEqual(publish.call_args.args[0], Path(directory))
+
     def test_literal_shell_command_requires_text(self):
         self.assertFalse(prepare_successor.references_root(
             'os.system("echo healthy")', '/fixture/retired'))
