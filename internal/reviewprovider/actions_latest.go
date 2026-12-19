@@ -14,6 +14,15 @@ import (
 // Skipped runs (a PR title or body edit adds one) are newest too: GitHub
 // judges required checks from the newest suite, so they hide earlier runs.
 func LatestActionsRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
+	return latestActionsRuns(in, "")
+}
+
+// Named waits select only pull_request runs, but validate the entire inventory.
+func latestNamedWaitRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
+	return latestActionsRuns(in, "pull_request")
+}
+
+func latestActionsRuns(in ActionsHeadInventory, event string) (ActionsHeadInventory, error) {
 	if !validRepositorySelector(in.Repository) || in.RepositoryID <= 0 || !validSHA(in.HeadSHA) || strings.ToLower(in.HeadSHA) != in.HeadSHA {
 		return ActionsHeadInventory{}, invalidSelector()
 	}
@@ -34,6 +43,9 @@ func LatestActionsRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
 			return ActionsHeadInventory{}, invalidResponse(false, http.StatusOK)
 		}
 		ids[run.ID], suites[run.CheckSuiteID], numbers[number] = true, true, true
+		if event != "" && run.Event != event {
+			continue
+		}
 		if previous, exists := latest[run.WorkflowID]; !exists || run.RunNumber > previous.RunNumber {
 			latest[run.WorkflowID] = run
 		}

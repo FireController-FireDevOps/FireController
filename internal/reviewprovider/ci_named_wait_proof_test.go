@@ -109,3 +109,35 @@ func TestNamedWaitProofSeparatesRegistrationAndSettlement(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedWaitProofIgnoresNewerPushAndAllowsNamedSuccessInFailedWorkflow(t *testing.T) {
+	for _, finished := range []bool{false, true} {
+		first, p := namedWaitProofFixture(finished, 0)
+		last, _ := namedWaitProofFixture(finished, time.Second)
+		for _, o := range []*CIObservation{&first, &last} {
+			if finished {
+				o.Actions.Runs[0].Conclusion = "failure"
+				o.Attempts[0].Conclusion = "failure"
+			}
+			push := o.Actions.Runs[0]
+			push.Event = "push"
+			push.ID++
+			push.CheckSuiteID++
+			push.RunNumber++
+			o.Actions.Runs = append(o.Actions.Runs, push)
+			gate, err := LatestActionsRuns(*o.Actions)
+			if err != nil || len(gate.Runs) != 1 || gate.Runs[0].Event != "push" {
+				t.Fatalf("ordinary CI gate selection changed: %#v %v", gate, err)
+			}
+		}
+		if !finished {
+			if _, ok := qualifyActiveNamedWait(first, last, p); !ok {
+				t.Fatal("newer push hid the active pull request run")
+			}
+			continue
+		}
+		if _, ok := qualifySuccessfulNamedWait(first, last, p, namedWaitIdentity{job: 70, check: 1070, suite: 40}); !ok {
+			t.Fatal("newer push or failed sibling hid exact named-job success")
+		}
+	}
+}

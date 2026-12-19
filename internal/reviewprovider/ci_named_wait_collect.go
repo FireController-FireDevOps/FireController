@@ -69,7 +69,7 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 	if o, err = g.headKeyedNamedWaitEvidence(ctx, o); err != nil {
 		return CIObservation{}, err
 	}
-	latest, err := LatestActionsRuns(*o.Actions)
+	latest, err := latestNamedWaitRuns(*o.Actions)
 	if err != nil {
 		return CIObservation{}, err
 	}

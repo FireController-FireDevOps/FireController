@@ -58,7 +58,7 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 	// Protected-gate authority and named-job evidence are separate. The
 	// named check need not be protected itself and never contributes credit
 	// to the ordinary gate; the provider must prove its exact native link.
-	latest, err := LatestActionsRuns(*o.Actions)
+	latest, err := latestNamedWaitRuns(*o.Actions)
 	if err != nil {
 		return z, false
 	}
@@ -135,8 +135,9 @@ func qualifyActiveNamedWait(first, last CIObservation, p namedWaitRequest) (acti
 func qualifySuccessfulNamedWait(first, last CIObservation, p namedWaitRequest, registered namedWaitIdentity) (successfulNamedWaitProof, bool) {
 	f, ok := stableNamedWaitFacts(first, last, p)
 	activeRun := f.run.Status == "in_progress" && f.run.Conclusion == ""
-	passedRun := f.run.Status == "completed" && f.run.Conclusion == "success"
-	if !ok || registered != f.identity || (!activeRun && !passedRun) || f.job.Status != "completed" || f.job.Conclusion != "success" {
+	// A sibling job may fail the workflow without invalidating this named job.
+	finishedRun := f.run.Status == "completed" && (f.run.Conclusion == "success" || f.run.Conclusion == "failure")
+	if !ok || registered != f.identity || (!activeRun && !finishedRun) || f.job.Status != "completed" || f.job.Conclusion != "success" {
 		return successfulNamedWaitProof{}, false
 	}
 	return successfulNamedWaitProof{p, f.identity, last.ObservedAt}, true
