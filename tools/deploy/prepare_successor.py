@@ -23,7 +23,7 @@ _UNSUPPORTED_COMMAND_PREFIXES = {'env', 'command', 'builtin', 'time', 'timeout',
 # The literal scanner does not model compound-command grammar.
 _UNSUPPORTED_SHELL_CONTROL_WORDS = {
     'if', 'then', 'elif', 'else', 'fi', 'case', 'in', 'esac',
-    'for', 'select', 'while', 'until', 'do', 'done', 'function', 'coproc', '!',
+    'for', 'select', 'while', 'until', 'do', 'done', 'function', 'coproc', '!', '{', '}',
 }
 _SHELL_SWITCH = re.compile(r'-[eu]*c[eu]*')
 _SHELL_LITERAL_FLAGS = {'-e', '-u', '-eu', '-ue'}
@@ -205,7 +205,7 @@ def references_root(text, root):
 def bind_successor_root(text, original, fresh):
     def canonical(value):
         return (isinstance(value, str)
-                and re.fullmatch(r'/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', value)
+                and re.fullmatch(r'/[A-Za-z0-9_.:-]+(?:/[A-Za-z0-9_.:-]+)*', value)
                 and all(part not in {'.', '..'} for part in value.split('/')[1:])
                 and posixpath.normpath(value) == value)
     if not canonical(original) or not canonical(fresh):
