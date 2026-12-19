@@ -145,7 +145,7 @@ function headingText(value: string, preserveCode = false): string {
 
 function technicalHeading(value: string): boolean {
   return /^(?:prompt for ai agents?|ai (?:agent )?prompt|suggested (?:change|fix|code)|code suggestion|committable suggestion|proposed (?:fix|refactor)|tools?|diagnostics?|analysis chain|verification (?:output|details)|script (?:output|executed)|supported by static analysis|learn more)$/u.test(
-    headingText(value),
+    literalHeadingText(value),
   );
 }
 

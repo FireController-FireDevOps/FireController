@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
@@ -204,6 +204,15 @@ function CarriedObligationRow({ item, pageKey }: { item: AdoptionObligationItem;
 function ReviewObligationList({ number, excludeRoutes }: { number: number; excludeRoutes: boolean }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging();
+  const [hasNavigated, setHasNavigated] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const movePage = (move: () => void) => {
+    // The pager can disappear on an uncached read. Focus the persistent
+    // section heading before changing the cursor, not after the async read.
+    heading.current?.focus();
+    setHasNavigated(true);
+    move();
+  };
   const pageKey = [...key, 'reviews', 'current', 'adoption-obligations', number, paging.cursor];
   const query = useQuery({
     queryKey: pageKey,
@@ -223,10 +232,10 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
     query.data &&
     (excludeRoutes ? { ...query.data, items: query.data.items.filter((item) => item.kind !== 'route') } : query.data);
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
-  if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error) return null;
+  if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error && !hasNavigated) return null;
   return (
     <section className="panel review-history" aria-label={`PR #${number} carried review work`}>
-      <h3>Carried review work</h3>
+      <h3 ref={heading} tabIndex={-1}>Carried review work</h3>
       {query.error ? (
         <>
           <div role="alert" className="notice">
@@ -244,7 +253,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
             )}
           </div>
           {paging.number > 1 && !terminal && (
-            <Pager paging={paging} label="carried obligations" busy={query.isFetching} />
+            <Pager paging={{ ...paging, previous: () => movePage(paging.previous) }} label="carried obligations" busy={query.isFetching} />
           )}
         </>
       ) : !page ? (
@@ -284,7 +293,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
                   type="button"
                   aria-label="Previous carried obligations"
                   disabled={paging.number === 1 || query.isFetching}
-                  onClick={paging.previous}
+                  onClick={() => movePage(paging.previous)}
                 >
                   Previous
                 </button>
@@ -293,7 +302,8 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
                   aria-label="Next carried obligations"
                   disabled={!page.next_cursor || query.isFetching}
                   onClick={() => {
-                    if (page.next_cursor) paging.next(page.next_cursor);
+                    const cursor = page.next_cursor;
+                    if (cursor) movePage(() => paging.next(cursor));
                   }}
                 >
                   Next
