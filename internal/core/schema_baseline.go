@@ -1083,6 +1083,7 @@ var baselineSchema = []string{
 	`CREATE INDEX review_operations_pending ON review_operations(state,created_at,id)`,
 	`CREATE INDEX review_operations_completed_comparison ON review_operations(project_id,channel,pull_number,id) WHERE state='completed'`,
 	`CREATE INDEX review_attempts_operation ON review_execution_attempts(operation_id,id)`,
+	reviewCLIPreflightObservedIndexSQL,
 	`CREATE UNIQUE INDEX review_attempts_live_operation ON review_execution_attempts(operation_id) WHERE state IN ('preparing','posting','active','uncertain')`,
 	`CREATE INDEX review_reservations_hosted_live ON review_execution_reservations(provider,account,repository_id) WHERE action_class='hosted'`,
 	`CREATE INDEX review_reservations_cli_live ON review_execution_reservations(provider,account) WHERE action_class='cli' AND execution_ended_at=''`,
@@ -1313,7 +1314,7 @@ var baselineDomainVersions = map[string]int{
 	"review_comparison":                 2,
 	"review_evidence":                   6,
 	"review_execution":                  13,
-	"review_execution_indexes":          3,
+	"review_execution_indexes":          4,
 	"review_fronts":                     1,
 	"review_hosted_capture_releases":    1,
 	"review_hosted_continuations":       1,
@@ -1348,6 +1349,20 @@ const (
 	routeEntryRevisionsTableSQL = `CREATE TABLE review_route_entry_revisions(entry_id TEXT NOT NULL REFERENCES review_route_entries(id),project_id TEXT NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),actor_id TEXT NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL,body_json TEXT NOT NULL,PRIMARY KEY(entry_id,revision))`
 	routeEntriesPendingIndexSQL = `CREATE INDEX review_route_entries_target ON review_route_entries(project_id,target_pull_number,pending,created_at,id)`
 )
+
+// reviewCLIPreflightObservedIndexSQL orders CLI quota observations by time so
+// the capacity forecast reads only the newest few, not every retained record
+// (it held the reader pool on each supervisor pass, 19 Dec 2026). Damaged or
+// oversized records index as NULL and stay out, as before.
+const reviewCLIPreflightObservedIndexSQL = `CREATE INDEX review_cli_preflight_observed ON review_cli_preflight(` + ReviewCLIPreflightObservedSQL + `)`
+
+// ReviewCLIPreflightObservedSQL is the indexed observation time of a CLI quota
+// record, in the column form queries must repeat to use the index.
+const ReviewCLIPreflightObservedSQL = `CASE WHEN json_valid(body_json) AND length(CAST(body_json AS BLOB))<=8192 AND json_type(body_json,'$.observation.observed_at')='text' THEN julianday(json_extract(body_json,'$.observation.observed_at')) END`
+
+// CLIPreflightObservedStep upgrades review_execution_indexes v3 to v4 by adding
+// that index. Remove it after it is live.
+var CLIPreflightObservedStep = []string{reviewCLIPreflightObservedIndexSQL}
 
 // RouteEntriesStep upgrades review_route_policy v2 to v3 by adding route
 // entries. Remove it after it is live.

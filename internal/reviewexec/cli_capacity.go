@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -145,18 +146,22 @@ func (e *Engine) cliAccountFree(ctx context.Context, q EvidenceQuery, provider, 
 	return min(free, quota), nil
 }
 
+// cliObservedSQL is the indexed observation time, qualified for alias p.
+var cliObservedSQL = strings.ReplaceAll(core.ReviewCLIPreflightObservedSQL, "body_json", "p.body_json")
+
 // The newest candidate is not necessarily valid or still bound to the
 // account. Validate a bounded set with the authoritative allowance reader,
 // skipping damaged records rather than laundering them into account state.
 func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, account string) (int64, time.Time, error) {
-	rows, err := q.QueryContext(ctx, `WITH candidates AS (
-		SELECT a.project_id, a.id, CASE WHEN json_valid(p.body_json) AND length(CAST(p.body_json AS BLOB))<=8192
-			THEN json_extract(p.body_json,'$.observation.observed_at') END AS observed
-		FROM review_cli_preflight p JOIN review_execution_attempts a ON a.id=p.attempt_id
-		WHERE a.provider=? AND a.account=?
-	)
-	SELECT project_id,id FROM candidates WHERE typeof(observed)='text' AND julianday(observed) IS NOT NULL
-	ORDER BY julianday(observed) DESC, observed DESC, id LIMIT ?`, provider, account, cliCapacityObservationCandidates)
+	// Walk the observation-time index newest first; the outer ordering keeps
+	// the exact tie-break among a margin of the newest records.
+	rows, err := q.QueryContext(ctx, `SELECT project_id,id FROM (
+		SELECT a.project_id, a.id, `+cliObservedSQL+` AS observed, json_extract(p.body_json,'$.observation.observed_at') AS text
+		FROM review_cli_preflight p INDEXED BY review_cli_preflight_observed
+		CROSS JOIN review_execution_attempts a ON a.id=p.attempt_id
+		WHERE a.provider=? AND a.account=? AND `+cliObservedSQL+` IS NOT NULL
+		ORDER BY `+cliObservedSQL+` DESC LIMIT ?
+	) ORDER BY observed DESC, text DESC, id LIMIT ?`, provider, account, 4*cliCapacityObservationCandidates, cliCapacityObservationCandidates)
 	if err != nil {
 		return 0, time.Time{}, err
 	}

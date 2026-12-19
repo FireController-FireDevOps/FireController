@@ -25,8 +25,11 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	}
 	for _, domain := range executionDomains {
 		var steps [][]string
-		if domain == "review_route_policy" {
+		switch domain {
+		case "review_route_policy":
 			steps = [][]string{core.RouteEntriesStep}
+		case "review_execution_indexes":
+			steps = [][]string{core.CLIPreflightObservedStep}
 		}
 		if err := store.EnsureSchema(ctx, domain, steps...); err != nil {
 			return err
