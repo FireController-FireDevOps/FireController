@@ -289,11 +289,35 @@ func TestTypedWaitOverflowAuditIsAtomicAndPrivate(t *testing.T) {
 			t.Fatal("request replay duplicated audit", count, err)
 		}
 	}
+	var hasPrivateReason func(any) bool
+	hasPrivateReason = func(value any) bool {
+		switch value := value.(type) {
+		case string:
+			return strings.Contains(value, "\u5b57&")
+		case []any:
+			for _, child := range value {
+				if hasPrivateReason(child) {
+					return true
+				}
+			}
+		case map[string]any:
+			for _, child := range value {
+				if hasPrivateReason(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	for _, suffix := range []string{"/history", "/history/3"} {
 		response := a.call(http.MethodGet, base+suffix, readToken, "", nil)
 		progressOK(t, response, http.StatusOK)
 		body := response.Body.String()
-		if strings.Contains(body, "\u5b57&") || strings.Contains(body, "reason_storage") ||
+		var decoded any
+		if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
+			t.Fatalf("ordinary history %s returned invalid JSON: %v", suffix, err)
+		}
+		if hasPrivateReason(decoded) || strings.Contains(body, "reason_storage") ||
 			strings.Contains(body, "reason_sha256") || strings.Contains(body, "cleared_blocker") {
 			t.Fatal("ordinary history widened visibility")
 		}

@@ -270,8 +270,9 @@ function HealthList({ open, displayed }: { open: HealthIssue[]; displayed: Reado
   }
   const issues = Array.from(byID.values()).filter((issue) => {
     if (status !== 'all' && issue.state !== status) return false;
-    // Do not hide a matching escalation while the banner still shows a warning.
-    if (issue.severity === 'critical' && openByID.get(issue.id)?.severity === 'warning') return true;
+    // A projected ID alone does not show critical severity in the banner.
+    const bannerIssue = openByID.get(issue.id);
+    if (issue.severity === 'critical' && (bannerIssue?.state !== 'open' || bannerIssue.severity !== 'critical')) return true;
     // Group only open rows. A completed report remains in the existing history view.
     return issue.state !== 'open' || !displayed.has(issue.id) ||
       (issue.kind !== 'stuck_review_operation' && issue.kind !== 'controller_fault');

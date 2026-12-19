@@ -45,12 +45,16 @@ def _require_supported_redirection(token, following, command_position):
         raise ValueError('unsupported successor shell redirection punctuation')
 
 
-def shell_command_index(argv, index):
+def shell_command_index(argv, index, *, shell_text=False):
     """Find the command operand without interpreting positional arguments as options."""
     while index < len(argv):
         flag = argv[index]
         if flag is None:
             raise ValueError('successor shell invocation options must be literal')
+        following = argv[index + 1] if index + 1 < len(argv) else ''
+        if shell_text and (_is_redirect_punctuation(flag)
+                           or flag.isascii() and flag.isdecimal() and _is_redirect_punctuation(following)):
+            raise ValueError('unsupported successor shell redirection before command operand')
         if not flag.startswith(('-', '+')) or flag in {'-', '+', '--'}:
             return None
         if flag in {'-o', '+o', '-O', '+O'}:
@@ -104,7 +108,7 @@ def shell_operands(value, depth=0):
                 raise ValueError('unsupported successor exec options')
         else:
             if command_position and posixpath.basename(token) in _SHELL_NAMES:
-                script_index = shell_command_index(tokens, i + 1)
+                script_index = shell_command_index(tokens, i + 1, shell_text=True)
                 if script_index is not None:
                     operands.extend(shell_operands(tokens[script_index], depth + 1))
                     i = script_index

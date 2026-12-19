@@ -637,12 +637,12 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         if enrolled_identities is not None and enrolled_identities[e["path"]] != artifact_identity(source_stat):
             item["reason"] = "artifact_instance_not_enrolled"
             continue
-        recovery, recovery_stat = regular(root, e["recovery_path"])
-        if (recovery_stat.st_dev, recovery_stat.st_ino) in source_identities:
-            raise Refuse("recovery copy aliases a deletion candidate")
         if reference_index.contains(path, source_stat):
             item["reason"] = "active_reference"
             continue
+        recovery, recovery_stat = regular(root, e["recovery_path"])
+        if (recovery_stat.st_dev, recovery_stat.st_ino) in source_identities:
+            raise Refuse("recovery copy aliases a deletion candidate")
         cost = source_stat.st_size + recovery_stat.st_size
         if cost > max_verify_bytes:
             item["reason"] = "pair_exceeds_verification_budget"

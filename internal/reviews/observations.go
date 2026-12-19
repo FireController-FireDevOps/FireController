@@ -37,7 +37,7 @@ func validateObservation(req *ObservationRequest) error {
 }
 
 // A trusted recovery may carry forward an already admitted observation time.
-// It still checks the timestamp's shape and every ordinary record invariant.
+// It still validates the previous RFC3339Nano grammar and every record invariant.
 func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime bool) error {
 	return validateObservationShape(req, retainedTime, false)
 }
@@ -48,7 +48,11 @@ func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMe
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
-	observed, err := parseCanonicalObservationTime(req.ObservedAt, true)
+	parseTime := parseCanonicalObservationTime
+	if retainedTime {
+		parseTime = parseTimestamp
+	}
+	observed, err := parseTime(req.ObservedAt, true)
 	if err != nil || !retainedTime && observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
@@ -58,7 +62,7 @@ func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMe
 	if req.Retired == nil {
 		req.Retired = []RetiredPull{}
 	}
-	return validateObservationRecordShape(req.Queue, req.Retired, true, false, allowFullMembership)
+	return validateObservationRecordShape(req.Queue, req.Retired, true, false, allowFullMembership, parseTime)
 }
 
 // validateObservationContent shares record admission without inventing retained
@@ -72,14 +76,14 @@ func validateObservationContent(queue []PullInput, retirements []RetiredPull, re
 // Its admission checks equality with exact retained rows and its writer skips
 // the entire group; this does not authorize another producer to write proof.
 func validateObservationRecords(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver bool) error {
-	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false)
+	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false, parseCanonicalObservationTime)
 }
 
 func boundedObservationCount() error {
 	return validationError("The observation exceeds the bounded queue or retirement count.")
 }
 
-func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver, allowFullMembership bool) error {
+func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver, allowFullMembership bool, parseTime func(string, bool) (time.Time, error)) error {
 	if !allowFullMembership && len(queue) > maxQueuePulls || len(retirements) > maxQueuePulls {
 		return boundedObservationCount()
 	}
@@ -155,7 +159,7 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 			if findingCount > maxSnapshotFindings {
 				return validationError("The observation exceeds the bounded finding count.")
 			}
-			if err := validateRunTimes(*run); err != nil {
+			if err := validateRunTimesWithParser(*run, parseTime); err != nil {
 				return err
 			}
 			titleLimit := 500
@@ -190,10 +194,10 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 				if ((finding.FixSHA != "" || finding.ProofNote != "") && finding.Disposition != "accepted") || (finding.ResolvedAt != "" && finding.FixSHA == "") {
 					return validationError("Fix evidence must belong to an accepted finding and include its fix SHA.")
 				}
-				if _, err := parseCanonicalObservationTime(finding.DecidedAt, false); err != nil {
+				if _, err := parseTime(finding.DecidedAt, false); err != nil {
 					return validationError("Finding decision timestamps must be empty or RFC3339Nano.")
 				}
-				if _, err := parseCanonicalObservationTime(finding.ResolvedAt, false); err != nil {
+				if _, err := parseTime(finding.ResolvedAt, false); err != nil {
 					return validationError("Finding resolution timestamps must be empty or RFC3339Nano.")
 				}
 			}
@@ -214,7 +218,7 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 					return validationError("An attempt source_run_id must refer to a run on the same pull request.")
 				}
 			}
-			if err := validateAttemptTimes(attempt); err != nil {
+			if err := validateAttemptTimesWithParser(attempt, parseTime); err != nil {
 				return err
 			}
 		}
@@ -236,8 +240,12 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 }
 
 func validateRunTimes(run RunInput) error {
-	start, startErr := parseCanonicalObservationTime(run.StartedAt, false)
-	finish, finishErr := parseCanonicalObservationTime(run.FinishedAt, false)
+	return validateRunTimesWithParser(run, parseCanonicalObservationTime)
+}
+
+func validateRunTimesWithParser(run RunInput, parseTime func(string, bool) (time.Time, error)) error {
+	start, startErr := parseTime(run.StartedAt, false)
+	finish, finishErr := parseTime(run.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (run.StartedAt != "" && run.FinishedAt != "" && finish.Before(start)) {
 		return validationError("Review run timestamps must be empty or valid, ordered RFC3339Nano values.")
 	}
@@ -251,9 +259,9 @@ func validateRunTimes(run RunInput) error {
 	return nil
 }
 
-func validateAttemptTimes(attempt Attempt) error {
-	start, startErr := parseCanonicalObservationTime(attempt.StartedAt, false)
-	finish, finishErr := parseCanonicalObservationTime(attempt.FinishedAt, false)
+func validateAttemptTimesWithParser(attempt Attempt, parseTime func(string, bool) (time.Time, error)) error {
+	start, startErr := parseTime(attempt.StartedAt, false)
+	finish, finishErr := parseTime(attempt.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (attempt.FinishedAt != "" && attempt.StartedAt != "" && finish.Before(start)) {
 		return validationError("Review attempt timestamps must be valid and ordered.")
 	}

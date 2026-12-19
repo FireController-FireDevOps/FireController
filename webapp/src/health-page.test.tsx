@@ -163,13 +163,29 @@ describe('Health page', () => {
       ...displayed, id: 'health_issue_' + 'e'.repeat(32), detail: 'Outside the banner snapshot',
     };
     const projected: HealthIssue = {
-      ...displayed, id: 'health_issue_' + 'f'.repeat(32), detail: 'Represented by the banner projection only',
+      ...displayed, id: 'health_issue_' + 'f'.repeat(32), severity: 'warning',
+      detail: 'Represented by the banner projection only',
     };
     const html = render('?status=all', false, [displayed], 'project_home', { issues: [omitted, projected] },
       displayed, undefined, exactReviewProjection(projected.id));
     expect(html).toContain(omitted.detail);
     expect(html).not.toContain(displayed.detail);
     expect(html).not.toContain(projected.detail);
+  });
+
+  it('keeps an open critical history row when a projection has no matching critical banner issue', () => {
+    const critical: HealthIssue = { ...open, kind: 'stuck_review_operation', detail: 'Critical outside the banner page' };
+    const history = { issues: [critical] };
+    const projection = exactReviewProjection(critical.id);
+    const renderWithProjection = (route: string, banner: HealthIssue[]) =>
+      render(route, false, banner, 'project_home', history, critical, undefined, projection);
+
+    const all = renderWithProjection('?status=all', []);
+    expect(all).toContain('badge status-blocked">Critical');
+    expect(all.split(critical.detail)).toHaveLength(2);
+    expect(renderWithProjection('?status=all', [critical])).not.toContain(critical.detail);
+    expect(renderWithProjection('?status=resolved', [])).not.toContain(critical.detail);
+    expect(renderWithProjection('', [])).not.toContain(critical.detail);
   });
 
   it('shows independent reports and resolved history, without duplicating the exact active report', () => {

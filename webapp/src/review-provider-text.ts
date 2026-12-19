@@ -19,8 +19,8 @@ interface Outline {
   html: { start: number; end: number; root: boolean }[];
   containers: Container[];
   liveMarkers: Set<number>;
-  // A heading or paragraph that starts on a line: its first source offset and level.
-  blocks: Map<number, { start: number; level: number | undefined }>;
+  // A heading or paragraph that starts on a line: its complete source range and level.
+  blocks: Map<number, { start: number; end: number; endLine: number; level: number | undefined }>;
 }
 
 function outline(text: string, htmlBlocks = false): Outline {
@@ -50,6 +50,8 @@ function outline(text: string, htmlBlocks = false): Outline {
         if (!result.blocks.has(range.startLine)) {
           result.blocks.set(range.startLine, {
             start: range.start,
+            end: range.end,
+            endLine: range.endLine,
             level: node.type === 'heading' ? node.depth : undefined,
           });
         }
@@ -230,7 +232,9 @@ function tagReplacement(name: string, tag: string): string {
 // for a token that later passes cannot read into, then restored.
 function removeComments(text: string): { text: string; restore: (value: string) => string } {
   const shape = outline(text, true);
-  const mask = masked(text, shape.code);
+  // A provider wrapper can make its Markdown one HTML block in the full
+  // parser. Also protect code recognized after treating those tags as inline.
+  const mask = masked(text, [...shape.code, ...outline(text).code]);
   const edits = new Edits();
   const literals: string[] = [];
   const used = new Set(Array.from(text.matchAll(/\uE002(\d+):/gu), (match) => match[1]));
@@ -240,7 +244,8 @@ function removeComments(text: string): { text: string; restore: (value: string) 
     let end = node.end;
     while (end > node.start && text[end - 1] === '\n') end--;
     const value = mask.slice(node.start, end);
-    if (value.startsWith('<!--') && !value.includes('-->')) {
+    const raw = text.slice(node.start, end);
+    if (value.startsWith('<!--') && !raw.includes('-->')) {
       if (node.root) {
         edits.add(node.start, end, `\uE002${base}:${literals.length}\uE003`);
         literals.push(text.slice(node.start, end));
@@ -254,7 +259,9 @@ function removeComments(text: string): { text: string; restore: (value: string) 
     for (let from = 0; ;) {
       const open = value.indexOf('<!--', from);
       if (open < 0) break;
-      const close = value.indexOf('-->', open + 4);
+      // Once outside-code text opens a real comment, its raw closer wins:
+      // fence-like lines inside that comment are not actual Markdown code.
+      const close = raw.indexOf('-->', open + 4);
       if (close < 0) break;
       edits.add(node.start + open, node.start + close + 3);
       from = close + 3;
@@ -466,26 +473,32 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     return found;
   };
   let first = true;
+  let skipThrough = 0;
   let technical: { level: number; container: Container | undefined } | undefined;
   const result: { line: string; code: boolean }[] = [];
   const holds = (container: Container, line: number) => container.startLine <= line && line <= container.endLine;
-  const lineEnd = (offset: number) => {
-    const end = text.indexOf('\n', offset);
-    return end < 0 ? text.length : end;
+  const blockText = (block: NonNullable<ReturnType<typeof shape.blocks.get>>, line: number) => {
+    // A multiline CommonMark heading is Setext: exclude its underline.
+    const setext = block.level !== undefined && block.endLine > line;
+    return text
+      .slice(block.start, setext ? lineStart(text, block.end) : block.end)
+      .replace(/^[ \t]*(?:>[ \t]*)+/gmu, '')
+      .trimEnd();
   };
   for (const [index, line] of lines.entries()) {
     const number = index + 1;
+    if (number <= skipThrough) continue;
     const code = inCode(number);
+    const block = code ? undefined : shape.blocks.get(number);
     if (compact) {
       const container = containerOf(number);
-      const block = code ? undefined : shape.blocks.get(number);
       const level = block?.level;
       if (technical?.container && !holds(technical.container, number)) technical = undefined;
       if (technical) {
         if (container !== technical.container || level === undefined || level > technical.level) continue;
         technical = undefined;
       }
-      if (block && technicalLabel(text.slice(block.start, lineEnd(block.start)), level !== undefined)) {
+      if (block && technicalLabel(blockText(block, number), level !== undefined)) {
         technical = { container, level: level ?? 7 };
         continue;
       }
@@ -508,7 +521,11 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     }
     if (first && line.trim()) {
       first = false;
-      if (!table && literalHeadingText(line) === literalHeadingText(title)) continue;
+      const heading = block?.level !== undefined ? blockText(block, number) : line;
+      if (!table && literalHeadingText(heading) === literalHeadingText(title)) {
+        skipThrough = block?.level !== undefined ? block.endLine : number;
+        continue;
+      }
     }
     result.push({ line, code: false });
   }
@@ -556,16 +573,44 @@ function displayExcerpt(value: string): string {
 
 // Parsing cost grows with container depth; no provider nests this deep.
 const maxContainerDepth = 32;
-const deepContainers = new RegExp(`^(?:[ \\t]*(?:>|[-+*]|\\d{1,9}[.)])[ \\t]+){${maxContainerDepth + 1}}`, 'mu');
+
+function hasDeepContainers(text: string): boolean {
+  const whitespace = (character: string) => character === ' ' || character === '\t';
+  const lineBreak = (character: string) =>
+    character === '\n' || character === '\r' || character === '\u2028' || character === '\u2029';
+  let offset = 0;
+  while (offset < text.length) {
+    while (whitespace(text[offset])) offset++;
+    let depth = 0;
+    while (offset < text.length) {
+      const marker = text[offset];
+      if (marker === '>' || marker === '-' || marker === '+' || marker === '*') {
+        offset++;
+      } else {
+        const start = offset;
+        while (offset < text.length && text[offset] >= '0' && text[offset] <= '9') offset++;
+        const digits = offset - start;
+        if (digits === 0 || digits > 9 || (text[offset] !== '.' && text[offset] !== ')')) break;
+        offset++;
+      }
+      if (!whitespace(text[offset])) break;
+      if (++depth > maxContainerDepth) return true;
+      while (whitespace(text[offset])) offset++;
+    }
+    while (offset < text.length && !lineBreak(text[offset])) offset++;
+    offset++;
+  }
+  return false;
+}
 
 export function reviewProviderText(detail: string, title: string): ReviewProviderText {
   const truncated = detail.length > providerDisplayLimit;
-  if (deepContainers.test(truncated ? displayExcerpt(detail) : detail)) {
+  const plain = truncated ? displayExcerpt(detail) : detail;
+  if (hasDeepContainers(plain)) {
     // Too deep to structure safely: show the bounded text as it is.
-    const plain = truncated ? displayExcerpt(detail) : detail;
     return { rationale: plain, full: truncated ? plain + '\n\n[Display text truncated.]' : plain };
   }
-  const { text, restore } = removeComments((truncated ? displayExcerpt(detail) : detail).replace(/\r\n?/gu, '\n'));
+  const { text, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
   const boundedTitle = title.slice(0, providerDisplayLimit);
   const full = restore(cleanedLines(cleanHTML(text, false), boundedTitle, false));
   return {

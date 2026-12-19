@@ -16,6 +16,18 @@ class SuccessorPathTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shell command must be a text literal'):
             prepare_successor.references_root('os.system(b"echo healthy")', '/fixture/retired')
 
+    def test_rejects_unmodeled_redirections_before_nested_shell_operand(self):
+        for command in ("sh >fixture.txt -c 'echo marker'",
+                        "sh 2>fixture.txt -c 'echo marker'",
+                        "sh -e >fixture.txt -c 'echo marker'"):
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(ValueError, "redirection before command operand"):
+                    prepare_successor.shell_operands(command)
+        trailing = prepare_successor.shell_operands("sh -c 'echo marker' >fixture.txt")
+        self.assertIn("marker", trailing)
+        self.assertIn("fixture.txt", trailing)
+        self.assertEqual(prepare_successor.shell_command_index(["sh", "-c", "echo marker"], 1), 2)
+
     def test_shell_command_parser_stops_at_first_command_operand(self):
         argv = ['bash', '-o', 'pipefail', '-c', 'printf ok', 'label', '-c', 'if']
         def source(arguments):
