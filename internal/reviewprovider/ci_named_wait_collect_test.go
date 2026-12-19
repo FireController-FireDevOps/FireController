@@ -11,12 +11,13 @@ func TestNamedWaitCollectorRechecksFreshAuthorityAndReusesAttempt(t *testing.T) 
 	}{
 		// GitHub records pull_request runs on the PR head: with head results the
 		// gate read's attempt is reused, with test-merge results the head is read too.
-		{"fallback", true, false, 4, 2, 2},
-		{"merge", true, false, 4, 4, 2},
-		{"named_wait_second_authority_moves", false, false, 4, 3, 2},
+		{"fallback", true, false, 6, 2, 2},
+		{"merge", true, false, 6, 4, 2},
+		{"named_wait_second_authority_moves", false, false, 4, 2, 2},
+		{"named_wait_final_authority_moves", false, false, 6, 4, 2},
 		{"partial_merge", false, true, 1, 0, 1},
 		{"named_wait_reader_mismatch", false, false, 0, 0, 1},
-		{"named_wait_reader_moves", false, false, 4, 4, 2},
+		{"named_wait_reader_moves", false, false, 6, 4, 2},
 		{"named_wait_reader_wrong_kind", false, false, 0, 0, 1},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {

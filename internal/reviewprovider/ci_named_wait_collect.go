@@ -73,6 +73,16 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 	if err != nil {
 		return CIObservation{}, err
 	}
+	finalize := func() (CIObservation, error) {
+		current, err := g.RequiredCheckAuthority(ctx, p.target.Repository, p.gate)
+		if err != nil {
+			return CIObservation{}, err
+		}
+		if !sameCIAuthority(authority, current) {
+			return CIObservation{}, nil
+		}
+		return o, nil
+	}
 	for _, run := range latest.Runs {
 		if run.WorkflowID != p.selector.WorkflowID || run.ID != p.run || run.RunAttempt != p.attempt ||
 			run.Event != "pull_request" {
@@ -80,7 +90,7 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 		}
 		for _, attempt := range o.Attempts {
 			if matchingCIWorkflowAttempt(run, attempt) {
-				return o, nil
+				return finalize()
 			}
 		}
 		// A named watch can select a job that is not itself a required check.
@@ -90,7 +100,7 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 			return CIObservation{}, err
 		}
 		o.Attempts = append(o.Attempts, attempt)
-		return o, nil
+		return finalize()
 	}
 	return CIObservation{}, nil
 }

@@ -116,6 +116,9 @@ func validRepositorySelector(repository string) bool {
 	return true
 }
 
+// ValidGitHubRepositoryFullName validates an owner/repository selector.
+func ValidGitHubRepositoryFullName(name string) bool { return validRepositorySelector(name) }
+
 func validPullNumber(number int64) bool { return number > 0 && number <= 2147483647 }
 
 func (g *GitHub) CurrentActor(ctx context.Context) (Author, error) {

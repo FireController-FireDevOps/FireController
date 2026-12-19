@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -16,8 +17,10 @@ func NamedRuntimeFixture(t *testing.T) (*GitHub, func(bool, bool), func() int) {
 	t.Helper()
 	fixture := &ciObservationFixture{t: t, mode: "merge", counts: map[string]int{}}
 	active, closed := true, false
+	var requests atomic.Int64
 	g := &GitHub{token: "synthetic-ci-observation-token", baseURL: "http://127.0.0.1:1",
 		httpClient: &http.Client{Transport: namedRuntimeRoundTrip(func(req *http.Request) (*http.Response, error) {
+			requests.Add(1)
 			// Windows wall time can otherwise give two instantaneous synthetic
 			// provider reads the same observability timestamp.
 			time.Sleep(time.Millisecond)
@@ -61,7 +64,7 @@ func NamedRuntimeFixture(t *testing.T) (*GitHub, func(bool, bool), func() int) {
 			_ = json.NewEncoder(out).Encode(item)
 			return out.Result(), nil
 		})}}
-	return g, func(a, c bool) { active, closed = a, c }, func() int { paths, _ := fixture.snapshot(); return len(paths) }
+	return g, func(a, c bool) { active, closed = a, c }, func() int { return int(requests.Load()) }
 }
 
 func TestNamedRuntimeProvesActiveAndExactCompletion(t *testing.T) {
