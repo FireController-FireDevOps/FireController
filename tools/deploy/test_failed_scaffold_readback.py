@@ -1,9 +1,10 @@
 """Pure mock coverage of retained failure input validation."""
-import tempfile
+from contextlib import nullcontext
+import stat
 import unittest
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from unittest.mock import mock_open, patch
+from unittest.mock import Mock, call, mock_open, patch
 
 import failed_equivalent as failed
 import supervised_equivalent as supervised
@@ -28,28 +29,43 @@ class FailedScaffoldReadbackTest(unittest.TestCase):
                             failed.require_unmounted_disposition_workspace(work)
 
     def test_supervised_uses_captured_mounts_before_inspecting_scaffold_content(self):
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory).resolve()
-            (work / "data").mkdir()
-            scaffold = work / "run"
-            scaffold.mkdir()
-            iterdir = type(work).iterdir
+        class StandInPath(PurePosixPath):
+            def is_dir(self):
+                return self == data
 
-            def children(path):
-                if path == scaffold:
-                    raise AssertionError("a mounted scaffold must not have its contents inspected")
-                return iterdir(path)
+            def is_symlink(self):
+                return False
 
+            def lstat(self):
+                return SimpleNamespace(st_mode=stat.S_IFDIR, st_uid=123)
+
+        work = StandInPath("/retained/operation")
+        scaffold, data = work / "run", work / "data"
+
+        def scandir(path):
+            if path == work:
+                return nullcontext(iter([SimpleNamespace(name="run"), SimpleNamespace(name="data")]))
+            if path in (scaffold, data):
+                return nullcontext(iter(()))
+            raise AssertionError(f"unexpected directory inspection: {path}")
+
+        scan = Mock(side_effect=scandir)
+        storage = SimpleNamespace(scandir=scan, geteuid=lambda: 123)
+        with (patch.object(supervised, "os", storage), patch.object(supervised.operation, "os", storage)):
             for target in (scaffold, scaffold / "child"):
-                with self.subTest(target=target), patch.object(
+                scan.reset_mock()
+                with (self.subTest(target=target), patch.object(
                         supervised, "require_unmounted_recovery_workspace",
-                        return_value=[SimpleNamespace(target=target)]), patch.object(
-                            type(work), "iterdir", new=children):
+                        return_value=[SimpleNamespace(target=target)])):
                     with self.assertRaisesRegex(Refuse, "unmounted failure scaffold"):
                         supervised.inventory(work, removed=True)
+                self.assertNotIn(call(scaffold), scan.call_args_list)
+                scan.assert_called_once_with(work)
+            scan.reset_mock()
             with patch.object(supervised, "require_unmounted_recovery_workspace",
                               return_value=[SimpleNamespace(target=PurePosixPath("/"))]):
                 supervised.inventory(work, removed=True)
+            self.assertEqual(scan.call_args_list, [call(work), call(scaffold), call(data)])
 
     def test_retained_record_decoding_preserves_refusal_and_unique_fields(self):
         path = Path("synthetic-receipt.json")

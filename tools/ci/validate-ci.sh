@@ -13,6 +13,13 @@ if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
     [[ -z "$MACOS_REUSE" || "$MACOS_REUSE" == false ]]
 fi
 
+# This stack workflow requires full checks for a protected pull-request comparison.
+# Retain the separate development workflow's existing docs-only contract.
+if [[ "$DEVELOPMENT" != true && "$EVENT_NAME" == pull_request &&
+      ( "$BASE_REF" == [Mm][Aa][Ii][Nn] || "$BASE_REF" == [Dd][Ee][Vv][Ee][Ll][Oo][Pp] ) ]]; then
+    [[ "$DOCS_ONLY" == false && "$RACE_MODE" == full ]]
+fi
+
 case "$DOCS_ONLY" in
     true)
         test "$QUALIFICATION_RESULT" = skipped
@@ -75,6 +82,13 @@ if [[ "$DEVELOPMENT" == true ]]; then
 fi
 
 case "$RACE_MODE" in
+    light)
+        require_stack_pr
+        [[ "$IS_DRAFT" == true || "$IS_DRAFT" == false ]]
+        test -z "$RACE_PACKAGES$RACE_SHARDS"
+        test "$LINUX_RESULT" = skipped
+        test "$NATIVE_OS" = '["windows-latest"]'
+        ;;
     scoped)
         require_stack_pr
         test -n "$RACE_PACKAGES"
