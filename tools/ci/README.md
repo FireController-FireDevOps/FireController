@@ -10,9 +10,9 @@ The current weights come from the twelve successful race jobs in [main CI run 49
 
 ## Go race scope
 
-Protected branch pushes and code PRs into `main` or `develop` require the full Go race matrix and native macOS check. Ordinary ready PR events run full qualification on their own exact comparison; they do not delegate race or native coverage to a ready descendant. Drafts remain a separate reduced mode. Exact-comparison proof reuse, described below, is distinct from descendant delegation.
+Protected branch pushes and pull requests into `main` or `develop` run full qualification. Same-repository pull requests behind the front, with an unprotected base, use light CI and do not delegate proof to a deepest descendant. Forks still use full mode.
 
-The scoped planner can select packages that directly own changed sources, tests or embeds in either tree, but the ordinary ready-PR workflow uses full race coverage, including downstream consumers. Browser source under `webapp/src/` also races the Go embed package. The packaged browser check runs its own driver. The MCP inventory document selects the Go package whose inventory test reads it. Platform-specific wake sources select the wake package, including files inactive on Linux. A ready PR whose package scope cannot be proved uses the full matrix. A verified non-protected draft receives source/browser, packaging and Windows checks. Its ready-for-review event selects the race and macOS checks for that comparison. Scoped comparison keeps source/browser, packaged qualification and Windows; macOS follows full race. The move into a protected base never inherits a scoped result. Documentation and release classifications keep their branch-specific policy.
+Light stack mode runs source/browser, packaged qualification, and Windows checks. It skips Go race and macOS. No changed-package planning is required to decide this mode. A retarget into a protected base never inherits a light result.
 
 A same-repository stack comparison can reuse an already successful direct attempt-one macOS job for the same immutable PR and merge SHA. When the exact predecessor also passed `validate`, all twelve race shards and every ordinary job in the branch’s full graph, later duplicates can reuse the heavy jobs while running fresh source/browser and `validate`. The selector checks the exact predecessor’s proof artifact and successful producing step. Missing, expired, conflicting, changed or in-flight proof leaves the normal jobs in place. A new direct full run publishes proof only after passing the full graph; a reuse result cannot seed a reuse chain. A failed macOS job supplies no reuse evidence. GitHub may preserve completed jobs on an exact failed-jobs-only rerun.
 
@@ -26,7 +26,7 @@ The [CI scheduling contract](scheduling.md) owns this workflow's job inventory a
 
 ## Full qualification after a stack topology change
 
-The [stack tip change workflow](../../.github/workflows/stack-tip-change.yml) reports qualifying close, draft and base-change events from the trusted default branch. It does not dispatch a branch-selected workflow or qualify a comparison. Ordinary ready PRs run full CI on their next comparison event.
+The [stack tip change workflow](../../.github/workflows/stack-tip-change.yml) reports qualifying close, draft and base-change events from the trusted default branch. It does not dispatch a branch-selected workflow or qualify a comparison. A PR moving to the front must synchronize its head, then pass the full protected comparison.
 
 An explicit stack dispatch, where used, verifies the exact current PR, workflow ref, head, base and synthetic merge before running full qualification. It uses `stack-tip-validate`, not the protected `validate` context. Each explicit dispatch has its own run-ID concurrency group, so a different dispatch does not cancel it before verification.
 
