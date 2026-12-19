@@ -41,6 +41,38 @@ def scope_nodes(function):
         pending.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
+ASSERTION_OPERANDS = {
+    "assertIn": ("member", "container"),
+    "assertEqual": ("first", "second"),
+    "assertIs": ("expr1", "expr2"),
+    "assertIsInstance": ("obj", "cls"),
+    "assertRegex": ("text", "expected_regex"),
+}
+
+
+def assertion_operand(call, index, keyword):
+    if index < len(call.args) and not any(isinstance(arg, ast.Starred) for arg in call.args[:index + 1]):
+        return call.args[index]
+    return next((arg.value for arg in call.keywords if arg.arg == keyword), None)
+
+
+def generic_refusal_regex(value):
+    # Deliberately recognize common vacuous literals, not arbitrary regex
+    # equivalence. A reason-bearing pattern with an optional prefix is fine.
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("ascii")
+        except UnicodeDecodeError:
+            return False
+    if not isinstance(value, str):
+        return False
+    for flags in ("(?s)", "(?m)", "(?sm)", "(?ms)"):
+        if value.startswith(flags):
+            value = value[len(flags):]
+            break
+    return value in ("", "^", "$", ".*", ".*?", "^.*", ".*$", "^.*$", "^.*?$")
+
+
 def reason_checked(nodes, writes, name, after, caught_types):
     def reads_exception(node):
         return any(isinstance(n, ast.Attribute) and n.attr == "exception"
@@ -68,11 +100,14 @@ def reason_checked(nodes, writes, name, after, caught_types):
     for node in nodes:
         if not (isinstance(node, ast.Call) and node.lineno > after and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
-                and node.func.attr in ("assertIn", "assertEqual", "assertIs", "assertIsInstance",
-                                       "assertRegex")):
+                and node.func.attr in ASSERTION_OPERANDS):
             continue
-        if len(node.args) >= 2:
-            left, right = node.args[:2]
+        left, right = (assertion_operand(node, index, keyword)
+                       for index, keyword in enumerate(ASSERTION_OPERANDS[node.func.attr]))
+        if left is not None and right is not None:
+            if (node.func.attr == "assertRegex" and isinstance(right, ast.Constant)
+                    and generic_refusal_regex(right.value)):
+                continue
             if (node.func.attr == "assertIsInstance" and caught_types <= type_names(right)
                     and direct_exception(resolve_alias(left, node.lineno))):
                 continue
@@ -82,7 +117,7 @@ def reason_checked(nodes, writes, name, after, caught_types):
                 continue
         if any(reads_exception(arg) or any(
                 isinstance(part, ast.Name) and resolve_alias(part, node.lineno) is not part
-                for part in ast.walk(arg)) for arg in node.args):
+                for part in ast.walk(arg)) for arg in (left, right) if arg is not None):
             return True
     return False
 
@@ -136,8 +171,8 @@ def unchecked_refusals(path):
             if not caught_types & REFUSAL_TYPES:
                 continue
             if call.func.attr == "assertRaisesRegex":
-                if (len(call.args) >= 2 and isinstance(call.args[1], ast.Constant)
-                        and call.args[1].value in ("", b"")):
+                pattern = assertion_operand(call, 1, "expected_regex")
+                if isinstance(pattern, ast.Constant) and generic_refusal_regex(pattern.value):
                     found.append((path.name, function.name, call.lineno))
                 continue
             location = suites.get(id(call))
@@ -255,6 +290,34 @@ class RefusalAssertionTest(unittest.TestCase):
             "    self.assertIs(type(diagnosed.exception), SpecificRefusal)\n"
         )
         self.assertEqual([line for _, _, line in unchecked_refusals(path)], [2, 4])
+
+    def test_scan_distinguishes_checked_operands_from_diagnostic_text(self):
+        path = temporary_root(self) / "refusal_scan_operands.py"
+        path.write_text(
+            "def test_x(self):\n"
+            "    with self.assertRaises(Refuse) as positional:\n        run()\n"
+            "    self.assertEqual(actual_state, 'blocked', str(positional.exception))\n"
+            "    with self.assertRaises(Refuse) as keyword:\n        run()\n"
+            "    self.assertEqual(first=actual_state, second='blocked', msg=str(keyword.exception))\n"
+            "    with self.assertRaises(Refuse) as inspected:\n        run()\n"
+            "    self.assertIn(member='headroom', container=str(inspected.exception))\n"
+            "    with self.assertRaises(Refuse) as checked:\n        run()\n"
+            "    self.assertRegex(str(checked.exception), 'headroom')\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [2, 5])
+
+    def test_scan_rejects_common_match_all_literal_patterns(self):
+        path = temporary_root(self) / "refusal_scan_match_all.py"
+        path.write_text(
+            "def test_x(self):\n"
+            "    self.assertRaisesRegex(Refuse, '.*', run)\n"
+            "    self.assertRaisesRegex(Refuse, b'.*?', run)\n"
+            "    with self.assertRaisesRegex(Refuse, '(?s)^.*$'):\n        run()\n"
+            "    with self.assertRaisesRegex(Refuse, expected_regex='.*$'):\n        run()\n"
+            "    self.assertRaisesRegex(Refuse, '.*headroom', run)\n"
+            "    with self.assertRaisesRegex(Refuse, expected_regex='headroom'):\n        run()\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [2, 3, 4, 6])
 
 
 if __name__ == "__main__":

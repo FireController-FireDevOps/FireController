@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import prepared_release as p
 
@@ -291,6 +291,57 @@ class PreparedReleaseTest(unittest.TestCase):
 
 
 class PreparedReleaseCallbackTest(unittest.TestCase):
+    def mock_admission(self, receipt, identity, verify, observe, *, error=None):
+        completed = {'receipt_sha256': p.hashlib.sha256(p.encode_receipt(receipt)).hexdigest()}
+        rollout = Mock(return_value='inert rollout callback')
+        with (
+            patch.object(p, 'custody', return_value=nullcontext(7)),
+            patch.object(p, 'validate_custody'),
+            patch.object(p, 'refuse_existing_start'),
+            patch.object(p, 'read_receipt', side_effect=[completed, receipt]),
+            patch.object(p, 'manifest_hash', return_value=receipt['manifest_sha256']),
+            patch.object(p, 'durable_new') as durable_new,
+        ):
+            def admit():
+                return p.admit(Path('unused'), 'unused-lock', identity, verify,
+                               lambda: None, rollout, observe_preimage=observe)
+
+            if error:
+                with self.assertRaisesRegex(ValueError, error):
+                    admit()
+                durable_new.assert_not_called()
+                rollout.assert_not_called()
+            else:
+                self.assertEqual(admit(), 'inert rollout callback')
+                durable_new.assert_called_once_with(Path('unused/admission-started.json'), {'identity': identity})
+                rollout.assert_called_once_with(7)
+
+    def test_admission_accepts_values_equivalent_to_the_recorded_json(self):
+        identity = {'selection': ('current', 'rollback'), 'generation': 1}
+        preimage = {'slots': ('current', 'rollback'), 'generation': 1}
+        receipt = p.json.loads(p.encode_receipt(
+            {'identity': identity, 'preimage': preimage, 'manifest_sha256': '0' * 64}))
+        verify, observe = Mock(return_value=preimage), Mock(return_value=preimage)
+        self.mock_admission(receipt, identity, verify, observe)
+        self.assertEqual((verify.call_count, observe.call_count), (2, 4))
+
+    def test_admission_refuses_other_json_types_at_each_comparison(self):
+        identity = {'generation': 1}
+        preimage = {'generation': 1}
+        changed = {'generation': True}
+        receipt = {'identity': identity, 'preimage': preimage, 'manifest_sha256': '0' * 64}
+        self.mock_admission(receipt, changed, Mock(return_value=preimage),
+                            Mock(return_value=preimage), error='prepared identity/output changed')
+        for phase in range(6):
+            with self.subTest(phase=phase):
+                observations = [preimage] * 6
+                observations[phase] = changed
+                self.mock_admission(
+                    receipt, identity, Mock(side_effect=observations[:2]),
+                    Mock(side_effect=observations[2:]),
+                    error='current preimage changed' if phase == 0 else 'admission observation changed',
+                )
+
     def test_final_window_preimage_change_preserves_preparation_and_refuses_fence(self):
         identity = {'source': 'reviewed-source'}
         current = {'uid': 'deployment', 'generation': 1}

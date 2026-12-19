@@ -160,25 +160,29 @@ def admit(root, release_lease, identity, verify, window, rollout, *, observe_pre
             raise ValueError('prepared completion witness changed')
         if set(receipt) != {'identity', 'preimage', 'manifest_sha256'}:
             raise ValueError('invalid prepared receipt')
-        if receipt['identity'] != identity or receipt['manifest_sha256'] != manifest_hash(root):
+        # Preparation records bounded canonical JSON, not Python's native
+        # equality (e.g. a tuple becomes an array, but true is not 1).
+        if (encode_receipt(receipt['identity']) != encode_receipt(identity)
+                or receipt['manifest_sha256'] != manifest_hash(root)):
             raise ValueError('prepared identity/output changed')
-        if verify(fd) != receipt['preimage']:
+        recorded_preimage = encode_receipt(receipt['preimage'])
+        if encode_receipt(verify(fd)) != recorded_preimage:
             raise ValueError('current preimage changed')
         window()
         # Recheck after the potentially slow window observation, under custody.
-        if verify(fd) != receipt['preimage'] or manifest_hash(root) != receipt['manifest_sha256']:
+        if encode_receipt(verify(fd)) != recorded_preimage or manifest_hash(root) != receipt['manifest_sha256']:
             raise ValueError('admission observation changed')
         # Full OCI verification can outlast the prior window observation.
         window()
         validate_custody(fd, release_lease)
-        if observe_preimage(fd) != receipt['preimage']:
+        if encode_receipt(observe_preimage(fd)) != recorded_preimage:
             raise ValueError('admission observation changed')
         window()
         validate_custody(fd, release_lease)
-        if observe_preimage(fd) != receipt['preimage']:
+        if encode_receipt(observe_preimage(fd)) != recorded_preimage:
             raise ValueError('admission observation changed')
         validate_custody(fd, release_lease)
-        if observe_preimage(fd) != receipt['preimage']:
+        if encode_receipt(observe_preimage(fd)) != recorded_preimage:
             raise ValueError('admission observation changed')
         validate_custody(fd, release_lease)
         # A slow final preimage read can consume the natural window. Do not
@@ -187,7 +191,7 @@ def admit(root, release_lease, identity, verify, window, rollout, *, observe_pre
         validate_custody(fd, release_lease)
         # The final window observation can itself outlast the verified
         # preimage. Refresh it before making this operation single-use.
-        if observe_preimage(fd) != receipt['preimage']:
+        if encode_receipt(observe_preimage(fd)) != recorded_preimage:
             raise ValueError('admission observation changed')
         validate_custody(fd, release_lease)
         durable_new(root / 'admission-started.json', {'identity': identity})
