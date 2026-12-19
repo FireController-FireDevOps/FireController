@@ -15,7 +15,8 @@ import (
 func TestReviewOperationControlSDKBoundWire(t *testing.T) {
 	binding := localContext()
 	id := "review_operation_" + strings.Repeat("a", 32)
-	var requests atomic.Int64
+	var requests, simulatedCommits atomic.Int64
+	var retained atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/v1/instance" {
@@ -27,6 +28,13 @@ func TestReviewOperationControlSDKBoundWire(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&input) != nil || input.ExpectedRevision != 3 || input.Action != "pause" || r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+binding.ProjectID+"/reviews/operations/"+id+"/control" || r.Header.Get("X-FC-Worker") != binding.WorkerID || r.Header.Get("X-FC-Instance") != binding.InstanceID || r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Idempotency-Key") != "pause-key" {
 			t.Error("control lost explicit action, key or bound scope", input)
 		}
+		// Model a committed control whose first receipt is unusable. No live
+		// operation is created: this adapter fixture owns the retained reply.
+		if retained.CompareAndSwap(false, true) {
+			simulatedCommits.Add(1)
+			_, _ = w.Write([]byte(`{"id":`))
+			return
+		}
 		_ = json.NewEncoder(w).Encode(client.ReviewOperationControlReceipt{ID: id, State: "queued", Revision: 4, Paused: true})
 	}))
 	defer server.Close()
@@ -34,10 +42,14 @@ func TestReviewOperationControlSDKBoundWire(t *testing.T) {
 	bound.ServerURL = server.URL
 	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": bound}, credential(t)), "chosen")
 	control := map[string]any{"operation_id": id, "expected_revision": 3, "action": "pause", "idempotency_key": "pause-key"}
+	unknown := diagnosticResult(t, call(t, session, "review_operation_control", control), "invalid_response", true)
+	if !strings.Contains(unknown.Action, "same idempotency key") || requests.Load() != 1 || simulatedCommits.Load() != 1 {
+		t.Fatal("unknown control lost exact-key recovery guidance or implicitly retried", unknown, requests.Load())
+	}
 	var receipt client.ReviewOperationControlReceipt
 	decodeResult(t, call(t, session, "review_operation_control", control), &receipt)
-	if receipt.ID != id || !receipt.Paused || receipt.Revision != 4 || requests.Load() != 1 {
-		t.Fatal(receipt)
+	if receipt.ID != id || !receipt.Paused || receipt.Revision != 4 || requests.Load() != 2 || simulatedCommits.Load() != 1 {
+		t.Fatal("explicit repeat did not return the retained result", receipt, requests.Load(), simulatedCommits.Load())
 	}
 }
 

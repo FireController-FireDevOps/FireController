@@ -231,7 +231,7 @@ func TestPreparedMessagesGraphAuthorityAndAtomicRefusals(t *testing.T) {
 	conserved(t, before, f.snapshot(false))
 }
 func TestPreparedMessagesMixedFailureRollsBackEverything(t *testing.T) {
-	for _, stage := range []string{"message-provenance", "event"} {
+	for _, stage := range []string{"message-provenance", "event", "resync-event"} {
 		t.Run(stage, func(t *testing.T) {
 			f := newImportFixture(t)
 			recipient := f.workerFor(f.project, "Recipient")
@@ -241,6 +241,9 @@ func TestPreparedMessagesMixedFailureRollsBackEverything(t *testing.T) {
 			trigger := `CREATE TRIGGER message_import_failure BEFORE INSERT ON coordination_import_messages BEGIN SELECT RAISE(ABORT,'controlled failure'); END`
 			if stage == "event" {
 				trigger = `CREATE TRIGGER message_import_failure BEFORE INSERT ON events WHEN NEW.event_type='coordination.imported' BEGIN SELECT RAISE(ABORT,'controlled failure'); END`
+			}
+			if stage == "resync-event" {
+				trigger = `CREATE TRIGGER message_import_failure BEFORE INSERT ON events WHEN NEW.event_type='inbox.resync' BEGIN SELECT RAISE(ABORT,'controlled failure'); END`
 			}
 			if _, err := f.store.DB().Exec(trigger); err != nil {
 				t.Fatal(err)

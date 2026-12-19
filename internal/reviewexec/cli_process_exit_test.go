@@ -53,6 +53,11 @@ func TestCLIExitedUncertainRetainsPRButFreesAccount(t *testing.T) {
 			if err != nil || len(pending) != 1 || pending[0].ID != queued.ID {
 				t.Fatal("independent PR still blocked", pending, err)
 			}
+			// A second request for the unresolved PR is still refused, even with account capacity free.
+			_, err = f.e.Enqueue(t.Context(), f.scope(t, a.ProjectID, f.writer, false), "same-pr-after-exit", Request{
+				ExpectedConfigurationRevision: 1, PullNumber: a.Anchor.PullNumber, Channel: "cli", HeadSHA: a.Anchor.CandidateSHA,
+			})
+			attemptCode(t, err, "review_inflight")
 			second := f.start(t, otherAttemptProject, queued)
 			// Admission accounting, not a physical constraint, now bounds live runs.
 			if free, err := f.e.cliAccountFree(t.Context(), f.store.DB(), a.Provider, a.Account); err != nil || free != 0 {
