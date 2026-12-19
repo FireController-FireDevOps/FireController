@@ -81,7 +81,7 @@ def _ballast_space(fd):
 
 
 @contextmanager
-def _owned_trace_ballast(root_fd, root_dev, name, *, may_release):
+def _owned_trace_ballast(root_fd, root_dev, name, *, may_release, observer_settled=None):
     # The caller holds the exact, independently verified private mount root.
     before, total = _ballast_space(root_fd)
     size = before - _BALLAST_FLOOR - _BALLAST_SLACK
@@ -110,8 +110,12 @@ def _owned_trace_ballast(root_fd, root_dev, name, *, may_release):
         raise
     finally:
         try:
-            if armed and not may_release():
-                diagnostic = RuntimeError("disposable owner reap unconfirmed; retained the ballast")
+            observer_unproven = observer_settled is not None and not observer_settled()
+            if observer_unproven or (armed and not may_release()):
+                diagnostic = RuntimeError(
+                    "disposable observer settlement unconfirmed; retained the ballast"
+                    if observer_unproven else "disposable owner reap unconfirmed; retained the ballast"
+                )
                 if primary is None:
                     raise diagnostic
                 if hasattr(primary, "add_note"):
@@ -130,7 +134,7 @@ def _owned_trace_ballast(root_fd, root_dev, name, *, may_release):
 
 
 @contextmanager
-def _trace_ballast(root, work, kind, *, may_release):
+def _trace_ballast(root, work, kind, *, may_release, observer_settled):
     if kind not in ("wal", "temp") or work.name != f"fg-{kind}-full-kernel-write":
         raise RuntimeError("ballast requires the named foreground write witness")
     work_info = require_unmounted_case(root, work)
@@ -142,7 +146,10 @@ def _trace_ballast(root, work, kind, *, may_release):
                 or actual.st_dev == root.parent.stat().st_dev or actual.st_uid != os.geteuid()
                 or stat.S_IMODE(actual.st_mode) != 0o700):
             raise RuntimeError("disposable ballast mount identity differs")
-        with _owned_trace_ballast(root_fd, actual.st_dev, f".{work.name}.ballast", may_release=may_release):
+        with _owned_trace_ballast(
+            root_fd, actual.st_dev, f".{work.name}.ballast", may_release=may_release,
+            observer_settled=observer_settled,
+        ):
             yield
     finally:
         os.close(root_fd)
@@ -399,12 +406,20 @@ def launch(root, outside, wrapper, runner, *, supervised, kind, pressure, fresh=
     if trace_observer is True:
         def trace_observer(pid, pidfd, private_work, deadline, cancelled):
             require_unmounted_case(root, private_work)
-            return trace_owned_foreground(
+            # This callback alone can allocate ballast. Start with no observer
+            # proof; only the existing successful return proves detachment.
+            settled = False
+            result = trace_owned_foreground(
                 pid, pidfd, private_work, deadline, cancelled, root=root, lease=lease, runner=runner, kind=kind,
                 before_arm=lambda: ballast.enter_context(
-                    _trace_ballast(root, private_work, kind, may_release=custody.may_release)
+                    _trace_ballast(
+                        root, private_work, kind, may_release=custody.may_release,
+                        observer_settled=lambda: settled,
+                    )
                 ),
             )
+            settled = True
+            return result
     foreground = (
         foreground_trace_hook(operation, private_work=work, observe=trace_observer, record_owner=custody.record_owner)
         if trace_observer is not None else nullcontext()
