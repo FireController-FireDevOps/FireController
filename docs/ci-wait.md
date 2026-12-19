@@ -69,7 +69,7 @@ fc reviews ci-wait --target 42:FULL_HEAD_SHA:FULL_BASE_SHA \
   --main-job '42:123456:Required Smoke' --return-on-start 42
 ```
 
-MCP and HTTP accept `main_job: {workflow_id, name, return_on_start}` on the target. HTTP callers need one `X-FC-CI-Watch: change-v3` and one `X-FC-CI-Workflow-Details: 4` header. The result names the exact workflow, run, numbered attempt and job when proven. A `started` result leaves required CI pending. Required terminal outcomes and selected workflow-failure attention take precedence. To wait for the required verdict, keep the comparison pins and omit return-on-start.
+MCP and HTTP accept `main_job: {workflow_id, name, return_on_start}` on the target. HTTP callers need one `X-FC-CI-Watch: change-v3` and one `X-FC-CI-Workflow-Details: 4` header. The result names the exact workflow, run, numbered attempt and job when proven. A `started` result leaves required CI pending. The optional result field `main_job.pr_attribution` is `exact_pr_comparison` only when both Actions inventory reads link the selected run and attempt to the pinned PR head and base; `unproven` (or an absent field from older servers) means the reported job is informational without that linkage. Neither value proves the tested merge commit or gives required CI credit. Required terminal outcomes and selected workflow-failure attention take precedence. To wait for the required verdict, keep the comparison pins and omit return-on-start.
 
 `queued` describes the workflow run, while `waiting_for_runner` describes the exact named job reporting queued. `running` and `completed` describe only that job. `not_observed` means the run was identified but the exact job state was not proven. This watch never dispatches or reruns CI and does not grant merge permission.
 

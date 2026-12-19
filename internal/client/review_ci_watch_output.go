@@ -88,8 +88,12 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 		return "waiting_for_change", &ReviewOperationDiagnostic{"Required CI still has the failure identified by after_observation_key. No changed result was observed before this response; the failed checks remain observed facts.", "Retain the original source comparison when rearming. A changed failure or a pass will return normally; this never reruns CI."}
 	}
 	if job := item.MainJob; job != nil && job.Status == "running" {
+		explanation := "The named job is running in the shown run and attempt, but attribution to the pinned PR comparison was not established. This is informational and does not establish that required CI passed."
+		if job.PRAttribution == "exact_pr_comparison" {
+			explanation = "The named job is running in the shown run and attempt. Both Actions observations link that run to the pinned PR comparison. This does not establish that required CI passed or which merge commit was tested."
+		}
 		return "main_job_running", &ReviewOperationDiagnostic{
-			"The exact named job is running in the shown run and attempt. This does not establish that required CI passed.",
+			explanation,
 			"To wait for the required verdict, omit return_on_start. " + ciWatchContinuation(item),
 		}
 	}

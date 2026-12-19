@@ -19,11 +19,12 @@ func (s CIMainJobSelector) Valid() bool {
 
 type CIMainJobObservation struct {
 	CIMainJobSelector
-	RunID      int64  `json:"run_id"`
-	RunAttempt int64  `json:"run_attempt"`
-	RunURL     string `json:"run_url"`
-	JobID      int64  `json:"job_id,omitempty"`
-	Status     string `json:"status"`
+	RunID         int64  `json:"run_id"`
+	RunAttempt    int64  `json:"run_attempt"`
+	RunURL        string `json:"run_url"`
+	JobID         int64  `json:"job_id,omitempty"`
+	Status        string `json:"status"`
+	PRAttribution string `json:"pr_attribution,omitempty"`
 }
 
 // Filter eligibility before ranking, while the shared selector validates every row.
@@ -105,6 +106,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	if len(rows) == 0 {
 		return o, failures, err
 	}
+	bound := make(map[[3]int64]bool)
 	for i, inventory := range inventories {
 		current, readErr := g.ActionsRunsForHead(ctx, inventory.Repository, inventory.RepositoryID, inventory.HeadSHA)
 		if readErr != nil {
@@ -122,6 +124,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 		if beforeErr != nil || afterErr != nil || !sameCIActions(before, after) {
 			return o, failures, err
 		}
+		recordMainJobPRAttribution(bound, before, after, target)
 	}
 	final, readErr := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
 	if readErr != nil {
@@ -131,9 +134,33 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 	}
 	if sameCICandidate(*o.Candidate, final) && matchesCITarget(final, target) {
+		for i := range rows {
+			row := &rows[i]
+			row.PRAttribution = "unproven"
+			if bound[[3]int64{row.WorkflowID, row.RunID, row.RunAttempt}] {
+				row.PRAttribution = "exact_pr_comparison"
+			}
+		}
 		o.MainJobs = rows
 	}
 	return o, failures, err
+}
+
+// Compare the original associations explicitly: sameCIActions intentionally
+// ignores them. A positive is informational and does not identify the tested merge.
+func recordMainJobPRAttribution(bound map[[3]int64]bool, before, after ActionsHeadInventory, target CITarget) {
+	matching := make(map[[3]int64]bool)
+	for _, run := range before.Runs {
+		if run.Event == "pull_request" && run.attributesNamedPull(target) {
+			matching[[3]int64{run.WorkflowID, run.ID, run.RunAttempt}] = true
+		}
+	}
+	for _, run := range after.Runs {
+		key := [3]int64{run.WorkflowID, run.ID, run.RunAttempt}
+		if matching[key] && run.Event == "pull_request" && run.attributesNamedPull(target) {
+			bound[key] = true
+		}
+	}
 }
 
 func canCollectCIMainJobs(o CIObservation, target CITarget, selectors []CIMainJobSelector) bool {
