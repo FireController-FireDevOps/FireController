@@ -21,6 +21,9 @@ type ciObservationFixture struct {
 	paths     []string
 	counts    map[string]int
 	headWalks int
+	// The commit of the latest Actions run query: a run's own resources
+	// carry the commit GitHub recorded it on.
+	runsHead string
 }
 
 func newCIObservationFixture(t *testing.T, mode string) *ciObservationFixture {
@@ -94,7 +97,10 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == actionsRunsPath && r.URL.Query().Get("check_suite_id") == "" {
 		f.headWalks++
 	}
-	headWalk := f.headWalks
+	if r.URL.Path == actionsRunsPath {
+		f.runsHead = r.URL.Query().Get("head_sha")
+	}
+	headWalk, runsHead := f.headWalks, f.runsHead
 	f.mu.Unlock()
 	if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic-ci-observation-token" {
 		f.t.Error("unrelated mutation or credential binding", r.Method, r.URL.Path)
@@ -266,7 +272,8 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("fetched irrelevant/superseded workflow", r.URL.Path)
 		}
 		head := candidateMerge
-		if f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge" || f.mode == "conflicting" {
+		if f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge" || f.mode == "conflicting" ||
+			runsHead == candidateHead {
 			head = candidateHead
 		}
 		if len(parts) == 1 {

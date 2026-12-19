@@ -63,8 +63,11 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 	if o.State != o.Assessment.State || o.Reason != o.Assessment.Reason ||
 		(o.State != "pending" && o.State != "failed" && o.State != "satisfied") ||
 		o.Candidate == nil || !matchesCITarget(*o.Candidate, p.target) ||
-		o.Selection != "test_merge" || o.SelectedCommitSHA != p.merge || o.Actions == nil {
+		o.Candidate.MergeState != "verified" || o.Candidate.MergeSHA != p.merge || o.Actions == nil {
 		return CIObservation{}, nil
+	}
+	if o, err = g.headKeyedNamedWaitEvidence(ctx, o); err != nil {
+		return CIObservation{}, err
 	}
 	latest, err := LatestActionsRuns(*o.Actions)
 	if err != nil {
@@ -123,4 +126,24 @@ func (g *GitHub) observeSuccessfulNamedWait(ctx context.Context, p namedWaitRequ
 		CheckName: r.checkName, CheckRunID: proof.identity.check, CheckSuiteID: proof.identity.suite, CheckAppID: r.checkApp, AccountID: r.readerAccount,
 	}
 	return NamedWaitSuccess{witness: &namedWaitSuccessWitness{exact: exact, observedAt: proof.at}}, true, nil
+}
+
+// headKeyedNamedWaitEvidence keeps named-job evidence on the PR head, where
+// GitHub records pull_request runs and their check runs. When the gate read
+// selected test-merge results, the head's own results and runs replace them;
+// attempts collected for the merge commit do not apply to the head.
+func (g *GitHub) headKeyedNamedWaitEvidence(ctx context.Context, o CIObservation) (CIObservation, error) {
+	if o.Selection == "head" && o.SelectedCommitSHA == o.Target.HeadSHA {
+		return o, nil
+	}
+	results, err := g.CIResults(ctx, o.Target.Repository, o.Target.HeadSHA)
+	if err != nil {
+		return CIObservation{}, err
+	}
+	actions, err := g.ActionsRunsForHead(ctx, o.Target.Repository, o.Target.RepositoryID, o.Target.HeadSHA)
+	if err != nil {
+		return CIObservation{}, err
+	}
+	o.Results, o.Actions, o.Attempts = &results, &actions, nil
+	return o, nil
 }
