@@ -1,4 +1,6 @@
+from contextlib import nullcontext
 import errno
+import io
 import hashlib
 import fcntl
 import importlib.util
@@ -10,6 +12,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 from artifact_test_fixtures import captured_report, temporary_root
 
@@ -27,6 +30,42 @@ def fixture_attestation(receipt, manifest, lease):
     return r.publication_attestation(receipt, receipt.read_bytes(), receipt.stat(),
                                     witness.read_bytes(), witness.stat(),
                                     hashlib.sha256(manifest.read_bytes()).hexdigest(), lease.stat())
+
+
+class RetentionReportFailureTests(unittest.TestCase):
+    def test_undelivered_report_uses_only_stderr_and_does_not_retry(self):
+        args = ["collector", "--root", "/synthetic/work", "--manifest", "/synthetic/enrollment",
+                "--lock-file", "/synthetic/lease", "--current-revision", "current",
+                "--verified-rollback-revision", "rollback"]
+        for apply, stderr_state in ((False, "ready"), (True, "ready"),
+                                    (True, "closed"), (True, "missing")):
+            with self.subTest(apply=apply, stderr=stderr_state):
+                stdout = io.StringIO()
+                stderr = io.StringIO() if stderr_state == "ready" else (
+                    Mock(write=Mock(side_effect=OSError("private stderr error")))
+                    if stderr_state == "closed" else None)
+                result = {"files": [], "removal_failed": False}
+                with (patch.object(r.sys, "argv", args + (["--apply"] if apply else [])),
+                      patch.object(r.sys, "stdout", stdout), patch.object(r.sys, "stderr", stderr),
+                      patch.object(r, "require_entrypoint_stdio"),
+                      patch.object(r, "open_lease", return_value=nullcontext("mock lease")),
+                      patch.object(r.fcntl, "flock"),
+                      patch.object(r, "collect_locked", return_value=result) as collect,
+                      patch.object(r, "write_report", side_effect=OSError("private report error")) as report,
+                      self.assertRaises(SystemExit) as stopped):
+                    r.main()
+                self.assertEqual(stopped.exception.code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                collect.assert_called_once()
+                report.assert_called_once_with(result)
+                if stderr_state == "ready":
+                    message = stderr.getvalue()
+                    self.assertIn("could not deliver its JSON report", message)
+                    self.assertEqual("Inspect the original enrollment" in message, apply)
+                    self.assertNotIn("private", message)
+                    self.assertEqual(len(message.splitlines()), 1)
+                elif stderr_state == "closed":
+                    stderr.write.assert_called_once()
 
 
 class RetentionTests(unittest.TestCase):

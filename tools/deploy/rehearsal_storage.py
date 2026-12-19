@@ -99,7 +99,7 @@ def inspect_candidate(root, *, protected_root, max_bytes, require_exec=False):
         if opened.st_uid != os.geteuid() or stat.S_IMODE(opened.st_mode) != 0o700:
             raise StorageRefusal('private operator-owned mount root required')
         mount_id = opened_mount_id(fd)
-        with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as info:
+        with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape', newline="\n") as info:
             mounts = parse_mounts(info)
         protected_dev = protected.stat().st_dev
         device = (os.major(opened.st_dev), os.minor(opened.st_dev))

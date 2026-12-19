@@ -10,7 +10,6 @@ from contextlib import nullcontext, suppress
 import fcntl
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -28,6 +27,14 @@ from artifact_retention import Refuse, bounded_json, lease_environment, open_lea
 MAX_REPORT = 1024 * 1024
 DEFAULT_MAX_DATABASE_BYTES = 1024**3
 
+
+
+def require_foreground_outcome(*, cancelled, left_members):
+    # Neither outcome permits a successful receipt; preserve explicit cancellation.
+    if cancelled:
+        raise ForegroundCancelled("foreground rehearsal cancelled")
+    if left_members:
+        raise Refuse("rehearsal left descendants")
 
 
 def directory_has_only(directory, filename=None):
@@ -360,7 +367,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
     if any(not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v)
            for v in (source_sha256, runner_sha256)):
         raise Refuse("exact input hashes required")
-    if (type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 600
+    if (type(timeout) not in (int, float) or not 0 < timeout <= 600
             or type(max_database_bytes) is not int or not 0 < max_database_bytes <= 8 * 1024**3
             or type(reserve_bytes) is not int or reserve_bytes < 0):
         raise Refuse("bounded operation budgets required")
@@ -517,6 +524,10 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     raise ForegroundCancelled("foreground rehearsal cancelled")
                 command = (scoped_launcher.foreground(work, lease_fd=lock.fileno()) if scope else
                            [str(staged_runner), "--data-dir", str(data), "--report", str(report)])
+                try:
+                    owned_group.require_waitable_child()
+                except owned_group.Unsettled as error:
+                    raise Refuse(str(error)) from error
                 process = subprocess.Popen(command,
                                            cwd=work, start_new_session=True, pass_fds=(lock.fileno(),),
                                            env=dict(os.environ, **lease_environment(lock, exclusive=True)),
@@ -527,10 +538,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 for signum, handler in reversed(tuple(previous.items())):
                     signal.signal(signum, handler)
             # owned_group stopped any member that outlived the leader.
-            if process.left_members:
-                raise Refuse("rehearsal left descendants")
-            if cancelled:
-                raise ForegroundCancelled("foreground rehearsal cancelled")
+            require_foreground_outcome(cancelled=cancelled, left_members=process.left_members)
             staged_runner.unlink()
         if code != 0:
             # A systemd client exit does not prove the external unit is gone.

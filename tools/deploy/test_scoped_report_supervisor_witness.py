@@ -221,3 +221,61 @@ class ScopedReportSupervisorWitness(unittest.TestCase):
                     process.terminate.assert_called_once_with()
                     process.wait.assert_called_once_with(timeout=5)
                     process.kill.assert_not_called()
+
+
+class ScopedSupervisorClientBoundaries(unittest.TestCase):
+    def test_deadline_is_checked_before_and_after_wait(self):
+        from unittest.mock import Mock, patch
+        import supervised_failure as supervisor
+
+        for times, should_wait, accepted in (
+            ((11,), False, False),
+            ((9, 10), True, False),
+            ((9, 11), True, False),
+            ((9, 9.5), True, True),
+        ):
+            with self.subTest(times=times):
+                client = Mock()
+                client.wait.return_value = 0
+                with patch.object(supervisor.time, "monotonic", side_effect=times):
+                    if accepted:
+                        self.assertEqual(supervisor._reap_scoped_report_client(client, 10), 0)
+                    else:
+                        with self.assertRaisesRegex(Refuse, "deadline; service unresolved"):
+                            supervisor._reap_scoped_report_client(client, 10)
+                if should_wait:
+                    client.wait.assert_called_once_with(timeout=1)
+                else:
+                    client.wait.assert_not_called()
+
+    def test_signal_during_launch_stops_only_the_returned_client(self):
+        from unittest.mock import Mock, patch
+        import supervised_failure as supervisor
+
+        client = Mock()
+        client.poll.return_value = None
+        restored = []
+
+        def interrupt(signum, frame):
+            self.assertIs(restored[-1], interrupt)
+            raise KeyboardInterrupt
+
+        def change_handler(signum, handler):
+            self.assertEqual(signum, supervisor.signal.SIGINT)
+            restored.append(handler)
+
+        def launch(*unused_args, **unused_kwargs):
+            # Queue the interruption before the caller can take the handle.
+            restored[-1](supervisor.signal.SIGINT, None)
+            return client
+
+        with (patch.object(supervisor.signal, "getsignal", return_value=interrupt),
+              patch.object(supervisor.signal, "signal", side_effect=change_handler),
+              patch.object(supervisor.subprocess, "Popen", side_effect=launch)):
+            with self.assertRaises(KeyboardInterrupt):
+                with supervisor._owned_supervisor_client([], None):
+                    self.fail("deferred interruption reached the client body")
+        client.terminate.assert_called_once_with()
+        client.wait.assert_called_once_with(timeout=5)
+        client.kill.assert_not_called()
+        self.assertIs(restored[-1], interrupt)
