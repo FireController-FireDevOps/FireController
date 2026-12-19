@@ -68,7 +68,7 @@ function outline(text: string, htmlBlocks = false): Outline {
     }
     if ('children' in node) for (const child of (node as Parents).children) visit(child, root, inList || node.type === 'listItem');
   };
-  visit(fromMarkdown(text, htmlBlocks ? undefined : { extensions: [{ disable: { null: ['htmlFlow'] } }] }), true, false);
+  visit(parse(text, htmlBlocks ? undefined : { extensions: [{ disable: { null: ['htmlFlow'] } }] }), true, false);
   return result;
 }
 
@@ -90,14 +90,11 @@ const markerPrefix = /^[ \t]*(?:(?:>|[-+*]|\d{1,9}[.)])[ \t]*)*$/u;
 
 // Remove actual HTML tags, not ordinary comparison expressions or autolinks.
 function stripHeadingTags(value: string): string {
-  const parts: string[] = [];
-  let from = 0;
-  for (const tag of providerTags(value)) {
-    parts.push(value.slice(from, tag.start));
-    from = tag.end;
+  const edits = new Edits();
+  for (const node of outline(value).html) {
+    for (const tag of providerTags(value, undefined, node.start, node.end)) edits.add(tag.start, tag.end);
   }
-  parts.push(value.slice(from));
-  return parts.join('');
+  return edits.apply(value);
 }
 
 function stripParsedEmphasis(value: string): string {
@@ -114,7 +111,7 @@ function stripParsedEmphasis(value: string): string {
     }
     if ('children' in node) for (const child of (node as Parents).children) visit(child);
   };
-  visit(fromMarkdown(value, { extensions: [{ disable: { null: ['htmlFlow'] } }] }));
+  visit(parse(value, { extensions: [{ disable: { null: ['htmlFlow'] } }] }));
   return delimiters.apply(value);
 }
 
@@ -238,6 +235,27 @@ class Edits {
     parts.push(source.slice(from));
     return parts.join('');
   }
+}
+
+const htmlCodeReference = /&(?:#[0-9]{1,7}|#x[A-Fa-f0-9]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});/giu;
+
+function htmlCodeSpan(body: string, references: Map<string, string>): string {
+  const value = body.replace(htmlCodeReference, (reference) => {
+    const cached = references.get(reference);
+    if (cached !== undefined) return cached;
+    // Sentinel letters make this one unambiguous Markdown text node. Decode
+    // only complete references, never Markdown escapes or the original body.
+    const paragraph = parse('x' + reference + 'x').children[0];
+    const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
+    const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
+    references.set(reference, decoded);
+    return decoded;
+  }).replace(/[\r\n]/gu, ' ');
+  let width = 1;
+  for (const run of value.matchAll(/`+/gu)) width = Math.max(width, run[0].length + 1);
+  const fence = '`'.repeat(width);
+  const pad = value.startsWith('`') || value.endsWith('`') || (/^ .* $/u.test(value) && /[^ ]/u.test(value));
+  return pad ? fence + ' ' + value + ' ' + fence : fence + value + fence;
 }
 
 function tagReplacement(name: string, tag: string): string {
@@ -419,10 +437,34 @@ function cleanHTML(text: string, compact: boolean): string {
     for (const block of shape.code) if (block.block) edits.add(block.start, block.end);
   }
 
-  for (const tag of tags) {
+  const references = new Map<string, string>();
+  const inlineCode = shape.code.filter((range) => !range.block);
+  const markdownCodeStarts = new Set(inlineCode.map(({ start }) => start));
+  const markdownCodeEnds = new Set(inlineCode.map(({ end }) => end));
+  let previousCodeEnd = -1;
+  for (const [index, tag] of tags.entries()) {
     if (edits.covers(tag.start)) continue;
-    const replacement = tagReplacement(tag.name, text.slice(tag.start, tag.end));
-    if (replacement !== text.slice(tag.start, tag.end)) edits.add(tag.start, tag.end, replacement);
+    if (tag.name === 'code' && !tag.closing && closers.get(index) === index + 1 && tags[index + 1] &&
+        !edits.covers(tags[index + 1].start) && !text.slice(tag.start, tag.end).endsWith('/>')) {
+      const close = tags[index + 1];
+      const body = text.slice(tag.end, close.start);
+      if (body && !/[<\r\n]/u.test(body)) {
+        const before = previousCodeEnd === tag.start || markdownCodeEnds.has(tag.start) ? ' ' : '';
+        const after = markdownCodeStarts.has(close.end) ? ' ' : '';
+        edits.add(tag.start, close.end, before + htmlCodeSpan(body, references) + after);
+        previousCodeEnd = close.end;
+        continue;
+      }
+    }
+    const raw = text.slice(tag.start, tag.end);
+    let replacement = tagReplacement(tag.name, raw);
+    if (tag.name === 'p' && scopes[index]) {
+      const before = text.slice(lineStart(text, tag.start), tag.start);
+      const prefix = quotePrefix(before);
+      // Keep generated paragraph separators inside the original quote.
+      if (prefix.depth > 0) replacement = replacement.replaceAll('\n', '\n' + before.slice(0, prefix.end));
+    }
+    if (replacement !== raw) edits.add(tag.start, tag.end, replacement);
   }
   return edits.apply(text);
 }
@@ -532,14 +574,27 @@ function markerOnlyLine(line: string): boolean {
 function cleanedLines(text: string, title: string, compact: boolean): string {
   const shape = outline(text);
   const lines = text.split('\n');
-  const inCode = (line: number) =>
-    shape.code.some((range) => range.block && range.startLine <= line && line <= range.endLine);
-  const containerOf = (line: number) => {
-    let found: Container | undefined;
-    for (const item of shape.containers) {
-      if (item.startLine <= line && line <= item.endLine && (!found || item.start >= found.start)) found = item;
+  // Parser ranges arrive in source order. Advance only once per range,
+  // including across lines skipped with a title block.
+  let nextCode = 0;
+  let blockCodeThrough = 0;
+  let inlineCodeThrough = 0;
+  let nextContainer = 0;
+  const activeContainers: Container[] = [];
+  const discardEnded = (line: number) => {
+    while (activeContainers.length && activeContainers[activeContainers.length - 1].endLine < line) {
+      activeContainers.pop();
     }
-    return found;
+  };
+  const containerOf = (line: number) => {
+    while (nextContainer < shape.containers.length && shape.containers[nextContainer].startLine <= line) {
+      const item = shape.containers[nextContainer++];
+      discardEnded(item.startLine);
+      // Preorder puts the innermost/later container last, even on a shared line.
+      activeContainers.push(item);
+    }
+    discardEnded(line);
+    return activeContainers[activeContainers.length - 1];
   };
   let first = true;
   let skipThrough = 0;
@@ -561,7 +616,12 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
   for (const [index, line] of lines.entries()) {
     const number = index + 1;
     if (number <= skipThrough) continue;
-    const code = inCode(number);
+    while (nextCode < shape.code.length && shape.code[nextCode].startLine <= number) {
+      const range = shape.code[nextCode++];
+      if (range.block) blockCodeThrough = Math.max(blockCodeThrough, range.endLine);
+      else inlineCodeThrough = Math.max(inlineCodeThrough, range.endLine);
+    }
+    const code = number <= blockCodeThrough;
     const block = code ? undefined : shape.blocks.get(number);
     if (compact) {
       const container = containerOf(number);
@@ -581,8 +641,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       result.push({ line, code: true });
       continue;
     }
-    const metadata = !shape.code.some((range) => !range.block && range.startLine <= number && number <= range.endLine)
-      && providerMetadata(line);
+    const metadata = number > inlineCodeThrough && providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
     if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
@@ -606,20 +665,20 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     }
     result.push({ line, code: false });
   }
-  // Keep an empty quote line only where it separates two lines at its depth.
+  // Keep an empty quote line only where it separates two lines at its depth or deeper.
   let next = '';
   const separators = new Set<number>();
   for (let i = result.length - 1; i >= 0; i--) {
     const item = result[i];
     if (!item.code && emptyQuote.test(item.line)) {
-      if (quoteDepth(item.line) === quoteDepth(next)) separators.add(i);
+      if (quoteDepth(item.line) <= quoteDepth(next)) separators.add(i);
     } else if (item.code || item.line.trim()) next = item.line;
   }
   let previous = '';
   const kept: { line: string; code: boolean }[] = [];
   for (const [i, item] of result.entries()) {
     if (!item.code && emptyQuote.test(item.line)) {
-      if (!separators.has(i) || quoteDepth(item.line) !== quoteDepth(previous)) continue;
+      if (!separators.has(i) || quoteDepth(item.line) > quoteDepth(previous)) continue;
     } else if (item.code || item.line.trim()) previous = item.line;
     const blank = !item.code && !item.line.trim();
     if (blank && (!kept.length || kept[kept.length - 1].line === '')) continue;
@@ -651,7 +710,77 @@ function displayExcerpt(value: string): string {
 // Parsing cost grows with container depth; no provider nests this deep.
 const maxContainerDepth = 32;
 
-function hasDeepContainers(text: string): boolean {
+// Defensive contract (checked against mdast-util-from-markdown 2.1.0, micromark
+// 4.0.3, micromark-core-commonmark 2.0.4). This is a defensive estimate of the
+// number of block containers open on one line, meant to err high. It is not a
+// CommonMark reader, makes no claim of parity and is not a proof; it relies on
+// these readings of the pinned parser:
+// - On a line that opens a container, the open containers are those the line
+//   matches plus those it opens; any it does not match close first. A lazy or
+//   blank line opens nothing and keeps at most what an earlier line opened.
+//   So the deepest point is reached on a line whose open containers are all
+//   matched or opened by its own prefix, and the bound only covers that.
+// - A quote is matched only by its own `>` on the line (up to three columns of
+//   indentation, then `>`, then at most one column of padding). Every `>` in
+//   the prefix counts one level, matched or new.
+// - A list item is matched only by indentation up to its content column. That
+//   column is at least two past the marker's start (marker and one column of
+//   padding; `1.` needs three). So every two columns of indentation count one
+//   inherited level, rounding down; ordered lists are overcounted.
+// - A new list item needs a marker (`-`, `+`, `*`, or 1-9 digits and `.` or
+//   `)`) followed by a space, tab or line end; every one counts one level.
+// - Columns follow CommonMark tab stops of four from the start of the line,
+//   including tabs only partly used as padding. Up to one column after `>` and
+//   up to four after a list marker belong to that marker and are not counted
+//   again as inherited indentation. Five or more columns after a list marker
+//   start indented code, where nothing more can open, yet they still count.
+// - Only spaces and tabs are indentation to the parser. Any other character
+//   ends the prefix. A thematic break, setext underline or code line that looks
+//   like markers is counted as markers.
+// Where a reading is uncertain (lazy text, code, a heading, a break), the line
+// is counted as if it opened every container it could. Erring high shows the
+// bounded text as it is. The earlier per-line marker count is kept alongside,
+// so nothing it refused is admitted.
+function containerDepthBound(line: string): number {
+  let depth = 0;
+  let column = 0;
+  let offset = 0;
+  // Indentation columns that are part of the previous marker, not inherited.
+  let allowance = 0;
+  for (;;) {
+    let indentation = 0;
+    while (line[offset] === ' ' || line[offset] === '\t') {
+      const width = line[offset] === '\t' ? 4 - (column % 4) : 1;
+      column += width;
+      indentation += width;
+      offset++;
+    }
+    depth += Math.floor(Math.max(0, indentation - allowance) / 2);
+    const marker = line[offset];
+    if (marker === '>') {
+      offset++;
+      column++;
+      depth++;
+      allowance = 1;
+      continue;
+    }
+    let end = offset;
+    if (marker === '-' || marker === '+' || marker === '*') {
+      end++;
+    } else {
+      while (end < line.length && line[end] >= '0' && line[end] <= '9') end++;
+      if (end === offset || end - offset > 9 || (line[end] !== '.' && line[end] !== ')')) return depth;
+      end++;
+    }
+    if (end < line.length && line[end] !== ' ' && line[end] !== '\t') return depth;
+    column += end - offset;
+    offset = end;
+    depth++;
+    allowance = 4;
+  }
+}
+
+function hasDeepMarkerRun(text: string): boolean {
   const whitespace = (character: string) => character === ' ' || character === '\t';
   const lineBreak = (character: string) =>
     character === '\n' || character === '\r' || character === '\u2028' || character === '\u2029';
@@ -680,20 +809,46 @@ function hasDeepContainers(text: string): boolean {
   return false;
 }
 
+function hasDeepContainers(text: string): boolean {
+  if (hasDeepMarkerRun(text)) return true;
+  // Split on every break the parser or the display might treat as one; an
+  // extra split only adds lines to check.
+  for (const line of text.split(/\r\n?|[\n\u2028\u2029]/u)) {
+    if (containerDepthBound(line) > maxContainerDepth) return true;
+  }
+  return false;
+}
+
+class DeepContainers extends Error {}
+
+type ParseOptions = Parameters<typeof fromMarkdown>[1];
+
+// The only parser entry. Cleanup transforms its input (line endings, removed
+// comments, unwrapped HTML), so every string is bounded here, not only the
+// original text.
+function parse(value: string, options?: ParseOptions) {
+  if (hasDeepContainers(value)) throw new DeepContainers();
+  return fromMarkdown(value, options);
+}
+
 export function reviewProviderText(detail: string, title: string): ReviewProviderText {
   const truncated = detail.length > providerDisplayLimit;
   const plain = truncated ? displayExcerpt(detail) : detail;
-  if (hasDeepContainers(plain)) {
-    // Too deep to structure safely: show the bounded text as it is.
-    return { rationale: plain, full: truncated ? plain + '\n\n[Display text truncated.]' : plain };
+  // Too deep to structure safely: show the bounded text as it is.
+  const raw = { rationale: plain, full: truncated ? plain + '\n\n[Display text truncated.]' : plain };
+  if (hasDeepContainers(plain)) return raw;
+  try {
+    const { text, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
+    const boundedTitle = title.slice(0, providerDisplayLimit);
+    const full = restore(cleanedLines(cleanHTML(text, false), boundedTitle, false));
+    return {
+      rationale: restore(cleanedLines(cleanHTML(text, true), boundedTitle, true)),
+      full: truncated ? full + '\n\n[Display text truncated.]' : full,
+    };
+  } catch (error) {
+    if (error instanceof DeepContainers) return raw;
+    throw error;
   }
-  const { text, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
-  const boundedTitle = title.slice(0, providerDisplayLimit);
-  const full = restore(cleanedLines(cleanHTML(text, false), boundedTitle, false));
-  return {
-    rationale: restore(cleanedLines(cleanHTML(text, true), boundedTitle, true)),
-    full: truncated ? full + '\n\n[Display text truncated.]' : full,
-  };
 }
 
 export function reviewTextExcerpt(text: string, limit: number): { text: string; truncated: boolean } {

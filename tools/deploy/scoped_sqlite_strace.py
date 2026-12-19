@@ -20,6 +20,13 @@ _WRITE_ARITY = {"write": 2, "writev": 2, "pwrite64": 3, "pwritev": 3, "pwritev2"
 _POINTER = re.compile(r"NULL|0x[0-9a-fA-F]+")
 _BUFFER = re.compile(r'"(?:[^"\\]|\\.)*"(?:\.\.\.)?')
 
+_RWF_NAME = r"RWF_(?:HIPRI|DSYNC|SYNC|NOWAIT|APPEND|NOAPPEND|ATOMIC|DONTCACHE|NOSIGNAL)"
+_RWF_HEX = r"0x[0-9a-fA-F]{1,16}"
+_PWRITEV2_FLAGS = re.compile(
+    rf"0|{_RWF_HEX}(?: /\* RWF_\?\?\? \*/)?|"
+    rf"{_RWF_NAME}(?:\|{_RWF_NAME}){{0,8}}(?:\|{_RWF_HEX})?"
+)
+
 
 def _write_arguments_complete(call, text):
     fields = []
@@ -56,7 +63,9 @@ def _write_arguments_complete(call, text):
             return False
     if not re.fullmatch(r'[0-9]+', count):
         return False
-    return not rest or re.fullmatch(r'-?[0-9]+', rest[0]) is not None
+    if rest and re.fullmatch(r'-?[0-9]+', rest[0]) is None:
+        return False
+    return call != 'pwritev2' or _PWRITEV2_FLAGS.fullmatch(rest[1]) is not None
 
 
 def decode_capacity_write(line, *, trace_to_monotonic, observe_descriptor):

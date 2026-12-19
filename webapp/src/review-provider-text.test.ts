@@ -1,3 +1,4 @@
+import { fromMarkdown } from 'mdast-util-from-markdown';
 import { describe, expect, it } from 'vitest';
 import { reviewProviderText, reviewTextExcerpt } from './review-provider-text';
 
@@ -560,6 +561,29 @@ describe('provider text respects Markdown containers', () => {
   });
 });
 
+it('preserves distinct escaped tags in repeated-heading comparison', () => {
+  const detail = '## Render \\<input>\n\nKeep this.';
+  expect(reviewProviderText(detail, 'Render \\<button>')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText(detail, 'Render \\<input>')).toEqual({ full: 'Keep this.', rationale: 'Keep this.' });
+});
+
+it.each([
+  ['Use <code>a</code><code>b</code>.', ['a', 'b']],
+  ['Use <code>a</code> <code>b</code>.', ['a', 'b']],
+  ['Use <code>a</code>`b`.', ['a', 'b']],
+  ['Use `a`<code>b</code>.', ['a', 'b']],
+  ['Use `a`<code>b</code>`c`.', ['a', 'b', 'c']],
+  ['Use <code>a</code>.', ['a']],
+])('preserves separate rendered HTML code spans in %s', (detail, expected) => {
+  const value = reviewProviderText(detail, 'Title');
+  for (const output of [value.full, value.rationale]) {
+    const paragraph = fromMarkdown(output).children[0];
+    expect(paragraph?.type).toBe('paragraph');
+    if (paragraph?.type !== 'paragraph') throw new Error('Expected a paragraph');
+    expect(paragraph.children.flatMap((child) => child.type === 'inlineCode' ? [child.value] : [])).toEqual(expected);
+  }
+});
+
 it('compares repeated headings with exact inline literals', () => {
   const detail = '**Fix `<input>`**\n\nKeep this.';
   expect(reviewProviderText(detail, 'Fix `<label>`')).toEqual({ full: detail, rationale: detail });
@@ -579,6 +603,24 @@ it('bounds a disclosure under a comment-only list opener', () => {
 
 it('preserves quoted paragraph separators but not orphan markers', () => {
   const detail = '> First paragraph.\n>\n> Second paragraph.';
+  expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
+});
+
+it.each([
+  ['Use <code>&lt;input&gt;</code>.', 'Use `<input>`.'],
+  ['Use <code>&#96;a&#x60; &amp; &copy;</code>.', 'Use `` `a` & © ``.'],
+  ['Use <code>&#96;&#96;</code>.', 'Use ``` `` ```.'],
+  ['Use <code>  spaced  </code>.', 'Use `   spaced   `.'],
+  ['Use <code>&amp;lt;</code> beside `<code>&lt;</code>`.', 'Use `&lt;` beside `<code>&lt;</code>`.'],
+])('keeps HTML inline code visible text literal (%s)', (detail, formatted) => {
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: formatted, rationale: formatted });
+});
+
+it.each([
+  '> > Nested example.\n>\n> Outer explanation.',
+  '> Outer introduction.\n>\n> > Nested example.',
+  '> > Nested example.\n>\n> > Another nested paragraph.',
+])('keeps an outer quote separator beside nested content (%s)', (detail) => {
   expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
 });
 
@@ -703,16 +745,21 @@ describe('parser-backed structure (review regressions)', () => {
     expect(reviewProviderText(detail, 'Title').rationale).toBe('Public paragraph.');
   });
 
+  it('keeps HTML paragraphs inside their diagnostic quote', () => {
+    const detail = '> ## Diagnostics\n> <p>Tool output.</p>\n\nPublic paragraph.';
+    const value = reviewProviderText(detail, 'Title');
+    expect(value.full).toContain('Tool output.');
+    expect(value.rationale).toBe('Public paragraph.');
+  });
+
   it('keeps fenced code literal inside a provider wrapper without a blank line', () => {
     const detail = '<details><summary>Notes</summary>\n```html\n<strong>literal</strong>\n```\n</details>\n\nPublic.';
     expect(reviewProviderText(detail, 'Title').full).toContain('```html\n<strong>literal</strong>\n```');
   });
 
-  it('formats deep lists with many blank lines in bounded time', () => {
-    const detail = '- '.repeat(4000) + 'item' + '\n'.repeat(4000) + 'End.';
-    const started = performance.now();
-    expect(reviewProviderText(detail, 'Title').rationale).toContain('End.');
-    expect(performance.now() - started).toBeLessThan(2000);
+  it('keeps deep-list fallback text unformatted', () => {
+    const detail = '- '.repeat(40) + 'item\n\n<strong>End.</strong>';
+    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
   });
 });
 
@@ -873,4 +920,22 @@ it('keeps disjoint wrapper text and nested edit precedence under dense HTML', ()
   expect(output.rationale).toBe(words.map(word => '**' + word + '**').join(' '));
   expect(output.full).toContain('tool trailer');
   expect(output.full).not.toContain('ignored');
+});
+
+it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
+  const lines = Array.from({ length: 100 }, (_, i) =>
+    '- Public ' + i + ' with \x60inline code\x60.\n\n' +
+    '  > ### Diagnostics\n' +
+    '  > Tool output ' + i + '.\n\n' +
+    '  \x60\x60\x60text\n' +
+    '  fenced ' + i + '\n' +
+    '  \x60\x60\x60'
+  );
+  const { full, rationale } = reviewProviderText('Rationale.\n----------\n\n' + lines.join('\n\n'), 'Rationale');
+  expect(rationale.match(/Public \d+ with/gu)).toHaveLength(100);
+  expect(rationale).not.toContain('Tool output');
+  expect(rationale).not.toContain('fenced ');
+  expect(full.match(/Tool output \d+\./gu)).toHaveLength(100);
+  expect(full.match(/fenced \d+/gu)).toHaveLength(100);
+  expect(full).toContain('\x60inline code\x60');
 });

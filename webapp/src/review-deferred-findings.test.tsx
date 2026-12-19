@@ -4,26 +4,35 @@ import { ApiError } from './api';
 import { ReviewDeferredFindings } from './review-deferred-findings';
 
 const fixture = vi.hoisted(() => ({
-  query: { data: undefined as undefined | { total: number; items: []; has_more: boolean }, error: null as ApiError | null, isFetching: false, refetch: vi.fn() },
+  query: { data: undefined as undefined | { total: number; items: []; has_more: boolean }, error: null as ApiError | null, isFetching: false, isSuccess: false, refetch: vi.fn() },
   paging: { cursor: 'continuation-token', number: 2, previous: vi.fn(), next: vi.fn() },
-  refresh: { isPending: false, error: null as ApiError | null, mutate: vi.fn(), reset: vi.fn() },
+  refresh: { isPending: false, isError: false, error: null as ApiError | null, mutate: vi.fn(), reset: vi.fn() },
   fetchQuery: vi.fn(), invalidateQueries: vi.fn(), resetPaging: vi.fn(),
-  mutation: { run: undefined as undefined | (() => Promise<unknown>), done: undefined as undefined | (() => Promise<void>) },
+  mutation: { run: undefined as undefined | (() => Promise<unknown>), done: undefined as undefined | (() => Promise<void>), failed: undefined as undefined | (() => void) },
   fail: vi.fn(),
+  queryState: { dataUpdateCount: 0 },
+  failedRefresh: { current: undefined as unknown },
+  disclosureOpen: true,
 }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => fixture.query,
-  useMutation: (options: { mutationFn: () => Promise<unknown>; onSuccess: () => Promise<void> }) => {
+  useMutation: (options: { mutationFn: () => Promise<unknown>; onSuccess: () => Promise<void>; onError: () => void }) => {
     fixture.mutation.run = options.mutationFn;
     fixture.mutation.done = options.onSuccess;
+    fixture.mutation.failed = options.onError;
     return fixture.refresh;
   },
-  useQueryClient: () => ({ fetchQuery: fixture.fetchQuery, invalidateQueries: fixture.invalidateQueries }),
+  useQueryClient: () => ({
+    fetchQuery: fixture.fetchQuery,
+    invalidateQueries: fixture.invalidateQueries,
+    getQueryState: () => fixture.queryState,
+  }),
 }));
 vi.mock('react', async load => ({
   ...await load<typeof import('react')>(),
-  useState: () => [true, vi.fn()],
+  useState: () => [fixture.disclosureOpen, vi.fn()],
+  useRef: () => fixture.failedRefresh,
   useEffect: (effect: () => void) => effect(),
 }));
 vi.mock('./workspace', async load => ({
@@ -39,6 +48,12 @@ describe('Deferred findings continuation error', () => {
     fixture.refresh.error = null;
     fixture.refresh.isPending = false;
     fixture.query.isFetching = false;
+    fixture.query.isSuccess = false;
+    fixture.queryState.dataUpdateCount = 0;
+    fixture.failedRefresh.current = undefined;
+    fixture.refresh.isError = false;
+    fixture.refresh.reset.mockClear();
+    fixture.disclosureOpen = true;
     fixture.paging.number = 2;
     fixture.fail.mockClear();
     fixture.fetchQuery.mockReset();
@@ -81,6 +96,30 @@ describe('Deferred findings continuation error', () => {
     expect(html).toContain('Page 2');
     expect(html).toContain('Refresh deferred findings');
     expect(html).toContain('Deferred findings could not be loaded');
+  });
+
+  it('clears a local refresh error only after a newer successful read of the same cursor', () => {
+    fixture.query.data = { total: 19, items: [], has_more: false };
+    fixture.query.isSuccess = true;
+    fixture.queryState.dataUpdateCount = 4;
+    renderToStaticMarkup(<ReviewDeferredFindings />);
+    fixture.refresh.error = new ApiError('store_unavailable', 'later', 503);
+    fixture.refresh.isError = true;
+    fixture.mutation.failed?.();
+    expect(renderToStaticMarkup(<ReviewDeferredFindings />)).toContain('Deferred findings could not be loaded');
+    expect(fixture.refresh.reset).not.toHaveBeenCalled();
+
+    fixture.queryState.dataUpdateCount += 1;
+    expect(renderToStaticMarkup(<ReviewDeferredFindings />)).not.toContain('Deferred findings could not be loaded');
+    expect(fixture.refresh.reset).toHaveBeenCalledOnce();
+  });
+
+  it('shows a continuation page error when the disclosure is collapsed', () => {
+    fixture.disclosureOpen = false;
+    fixture.query.error = new ApiError('store_unavailable', 'later', 503);
+    const html = renderToStaticMarkup(<ReviewDeferredFindings />);
+    expect(html).toContain('Deferred findings could not be loaded');
+    expect(html).not.toContain('Retry loading deferred findings');
   });
 
   it('keeps Previous and offers retry after a nonterminal continuation failure', () => {

@@ -3,6 +3,10 @@ import { retainedTimestampMillis } from './retained-timestamp';
 
 export function relativeAge(value: string, now = Date.now()): string {
   const stamp = retainedTimestampMillis(value);
+  return relativeAgeFromStamp(stamp, now);
+}
+
+function relativeAgeFromStamp(stamp: number, now: number): string {
   if (!Number.isFinite(stamp)) return 'Date unknown';
   const elapsed = now - stamp;
   if (elapsed <= -60000) return 'Future date';
@@ -30,9 +34,9 @@ export function RelativeTime({ value, label }: { value: string; label?: string }
     const timer = setInterval(() => refresh((tick) => tick + 1), 60000);
     return () => clearInterval(timer);
   }, []);
-  return (
-    <time dateTime={value} title={label ? `${label}: ${relativeAge(value)}` : undefined}>
-      {relativeAge(value)}
-    </time>
-  );
+  const stamp = retainedTimestampMillis(value);
+  const age = relativeAgeFromStamp(stamp, Date.now());
+  const title = label ? `${label}: ${age}` : undefined;
+  if (!Number.isFinite(stamp)) return <span title={title}>{age}</span>;
+  return <time dateTime={new Date(stamp).toISOString().replace(/\.000Z$/u, 'Z')} title={title}>{age}</time>;
 }
