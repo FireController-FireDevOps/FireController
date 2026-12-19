@@ -23,6 +23,21 @@ const finding: ReviewFinding = {
 function initial(html: string): string {
   return html.slice(0, html.indexOf('<details'));
 }
+function visibleWithDisclosure(html: string, expanded?: string): string {
+  let visible = '';
+  const hidden: boolean[] = [];
+  for (const token of html.split(/(<details(?:\s[^>]*)?>|<\/details>)/u)) {
+    if (token.startsWith('<details')) hidden.push(true);
+    else if (token === '</details>') hidden.pop();
+    else if (hidden.length) {
+      const summary = token.match(/^<summary[^>]*>(.*?)<\/summary>/u);
+      if (summary) hidden[hidden.length - 1] = summary[1] !== expanded;
+      if (!hidden.includes(true)) visible += token;
+      else if (summary && !hidden.slice(0, -1).includes(true)) visible += summary[0];
+    } else visible += token;
+  }
+  return visible;
+}
 function renderFinding(value: ReviewFinding, repository = 'example/project'): string {
   const session = { project: { repository } } as Session;
   return renderToStaticMarkup(
@@ -57,7 +72,8 @@ describe('compact review finding', () => {
     expect(html).not.toMatch(/<details[^>]*\bopen(?:=|[ >])/u);
     expect(html).toContain('UNTRUSTED_PROMPT');
     expect(html).toContain('LONG_CODE_EXAMPLE');
-    expect(html).toContain('Focused decoder checks passed.');
+    expect(visibleWithDisclosure(html)).not.toContain('Focused decoder checks passed.');
+    expect(visibleWithDisclosure(html, 'Decision and fix details')).toContain('Focused decoder checks passed.');
     expect(html).toContain('dateTime="2026-10-24T00:00:00Z"');
     expect(html).toContain('Resolved: <time dateTime="2026-10-24T01:00:00Z"');
     expect(html).toContain(`href="https://github.com/example/project/commit/${'a'.repeat(40)}"`);
