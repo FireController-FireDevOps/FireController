@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// Put explicit BINARY collation on the cursor values so SQLite can seek the
+// unadorned indexed columns as one range without changing the ordering.
+const snapshotMessageMappingPageSQL = `SELECT CASE WHEN length(CAST(project_id AS BLOB))<=128 THEN project_id END,CASE WHEN length(CAST(source AS BLOB))<=200 THEN source END,CASE WHEN length(CAST(source_key AS BLOB))<=200 THEN source_key END,import_revision,CASE WHEN length(CAST(source_sha256 AS BLOB))=64 THEN source_sha256 END,CASE WHEN length(CAST(created_at AS BLOB))<=64 THEN created_at END FROM coordination_import_messages WHERE (project_id,source,source_key)>(? COLLATE BINARY,? COLLATE BINARY,? COLLATE BINARY) ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`
+
 func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[string]int64) error {
 	type ref struct {
 		project, source, key, hash, at string
@@ -31,7 +35,7 @@ func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[s
 	}
 	lastProject, lastSource, lastKey := "", "", ""
 	for {
-		rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(project_id AS BLOB))<=128 THEN project_id END,CASE WHEN length(CAST(source AS BLOB))<=200 THEN source END,CASE WHEN length(CAST(source_key AS BLOB))<=200 THEN source_key END,import_revision,CASE WHEN length(CAST(source_sha256 AS BLOB))=64 THEN source_sha256 END,CASE WHEN length(CAST(created_at AS BLOB))<=64 THEN created_at END FROM coordination_import_messages WHERE (project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY)>(?,?,?) ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`, lastProject, lastSource, lastKey)
+		rows, err := db.QueryContext(ctx, snapshotMessageMappingPageSQL, lastProject, lastSource, lastKey)
 		if err != nil {
 			return err
 		}
