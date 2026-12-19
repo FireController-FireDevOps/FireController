@@ -31,13 +31,14 @@ type CIMainJobRequest struct {
 }
 
 type CIMainJobObservation struct {
-	WorkflowID int64  `json:"workflow_id"`
-	Name       string `json:"name"`
-	RunID      int64  `json:"run_id"`
-	RunAttempt int64  `json:"run_attempt"`
-	RunURL     string `json:"run_url"`
-	JobID      int64  `json:"job_id,omitempty"`
-	Status     string `json:"status"`
+	WorkflowID    int64  `json:"workflow_id"`
+	Name          string `json:"name"`
+	RunID         int64  `json:"run_id"`
+	RunAttempt    int64  `json:"run_attempt"`
+	RunURL        string `json:"run_url"`
+	JobID         int64  `json:"job_id,omitempty"`
+	Status        string `json:"status"`
+	PRAttribution string `json:"pr_attribution,omitempty"`
 }
 
 type CIWorkflowFailure struct {

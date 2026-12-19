@@ -88,7 +88,11 @@ fc reviews ci-wait --target 42:FULL_HEAD_SHA:FULL_BASE_SHA \
 MCP/API: send `main_job: {workflow_id, name, return_on_start}` on the target.
 API requests require `X-FC-CI-Watch: change-v3` and
 `X-FC-CI-Workflow-Details: 4`. A `started` result leaves the target pending; this
-is not a required-CI pass and does not authorize a merge. Required terminal
+is not a required-CI pass and does not authorize a merge. The optional result field
+`main_job.pr_attribution` is `exact_pr_comparison` only when both Actions
+inventory reads link the selected run and attempt to the pinned PR head and
+base; `unproven` means the job is informational without that linkage. Neither
+value proves the tested merge commit or gives required-CI credit. Required terminal
 outcomes and selected failed-workflow attention take precedence. To wait for
 the verdict, use the original comparison pins and omit return-on-start.
 
