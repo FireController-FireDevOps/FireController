@@ -284,9 +284,12 @@ def verify_disposed(work):
     rid=receipt['runner_identity']
     if not isinstance(rid,list) or len(rid)!=2 or any(type(x) is not int or x<0 for x in rid):raise Refuse('invalid runner identity')
     proof=common.read_record(work/'supervised-failure.json')
-    validate_record(work,proof)
-    if receipt['version']==2 and receipt['original_leases'][-1][1:]!=proof['lease_identity']:
-        raise Refuse('retained supervised consumer lease changed')
+    observed=validate_record(work,proof)
+    if receipt['version']==2:
+        consumer_path=observed.get('lease')
+        if (not isinstance(consumer_path,str)
+                or receipt['original_leases'][-1]!=[consumer_path,*proof['lease_identity']]):
+            raise Refuse('retained supervised consumer lease changed')
     if (not common.same_json_record(receipt['evidence'], proof) or proof['output_sha256'] != proof['source_sha256']
             or (database_bytes == 0 and proof['output_sha256'] != hashlib.sha256(b'').hexdigest())):
         raise Refuse('invalid supervised equivalence')
