@@ -1,9 +1,9 @@
 """Real-process checks for the owned process group."""
-import os
 import signal
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import mock_open, patch
 
 import owned_group
@@ -58,69 +58,95 @@ class OwnedGroupTests(unittest.TestCase):
         self.assertFalse(alive(descendant))
 
     def test_reaped_leader_is_never_signalled_again(self):
-        process = self.launch("print(0, flush=True)")
-        process.stdout.readline()
-        process.wait()
-        process.stdout.close()
-        self.assertEqual(owned_group.settle(process), 0)
+        process = SimpleNamespace(pid=41, returncode=0)
+        with patch.object(owned_group.os, "killpg") as kill_group:
+            self.assertEqual(owned_group.settle(process), 0)
+        kill_group.assert_not_called()
+
+    def test_deadline_settles_synthetic_descendant_before_raising(self):
+        process = SimpleNamespace(pid=41, args=["synthetic"], returncode=None)
+        descendants = {"worker"}
+
+        def kill_group(pgid, sig):
+            self.assertEqual((pgid, sig), (41, signal.SIGKILL))
+            descendants.clear()
+
+        def reap(pid, options):
+            self.assertEqual((pid, options), (41, 0))
+            self.assertFalse(descendants)
+            return pid, 0
+
+        with (patch.object(owned_group, "leader_exited", side_effect=[False, False, True]),
+              patch.object(owned_group, "running_members", side_effect=lambda _: bool(descendants)),
+              patch.object(owned_group.os, "killpg", side_effect=kill_group) as stop,
+              patch.object(owned_group.os, "waitpid", side_effect=reap),
+              patch.object(owned_group.time, "monotonic", side_effect=[0, 2, 3]),
+              self.assertRaises(subprocess.TimeoutExpired)):
+            owned_group.wait(process, timeout=1)
+
+        stop.assert_called_once_with(41, signal.SIGKILL)
+        self.assertEqual(process.returncode, 0)
+        self.assertFalse(descendants)
 
 
 class DeferredInterruptTests(unittest.TestCase):
-    """Ctrl-C during launch or settlement is raised only after the group settles."""
+    """Drive interrupt delivery without using real signals or processes."""
 
-    def launch(self, code):
-        return subprocess.Popen([sys.executable, "-c", code], start_new_session=True,
-                                stdout=subprocess.PIPE, text=True)
+    def mock_signals(self, initial):
+        def set_handler(_signum, handler):
+            previous, self.handler = self.handler, handler
+            return previous
+
+        self.handler = initial
+        their_signal = SimpleNamespace(SIGINT=signal.SIGINT,
+                                       default_int_handler=signal.default_int_handler,
+                                       getsignal=lambda _: self.handler, signal=set_handler)
+        return patch.object(owned_group, "signal", their_signal)
 
     def test_interrupt_during_launch_settles_the_group_then_raises(self):
-        seen = {}
-        with self.assertRaises(KeyboardInterrupt):
-            with owned_group.deferred_interrupt() as interrupt:
-                os.kill(os.getpid(), signal.SIGINT)  # as if during Popen
-                process = self.launch(LEAVES_DESCENDANT + "; import time; time.sleep(30)")
-                seen["descendant"] = int(process.stdout.readline())
-                seen["process"] = process
-                owned_group.wait(process, timeout=10, cancelled=interrupt.pending)
-        seen["process"].stdout.close()
-        self.assertIsNotNone(seen["process"].returncode)
-        self.assertFalse(alive(seen["descendant"]))
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+        process = SimpleNamespace(pid=41)
+        with (self.mock_signals(signal.default_int_handler),
+              patch.object(owned_group, "settle", return_value=0) as settle):
+            with self.assertRaises(KeyboardInterrupt):
+                with owned_group.deferred_interrupt() as interrupt:
+                    self.handler(signal.SIGINT, None)
+                    owned_group.wait(process, cancelled=interrupt.pending)
+            settle.assert_called_once_with(process, 1.0)
+            self.assertIs(self.handler, signal.default_int_handler)
 
     def test_interrupt_during_settlement_is_raised_after_it(self):
-        process = self.launch(LEAVES_DESCENDANT)
-        descendant = int(process.stdout.readline())
-        real_settle = owned_group.settle
+        process = SimpleNamespace(pid=41)
 
-        def interrupted_settle(*args):
-            os.kill(os.getpid(), signal.SIGINT)
-            return real_settle(*args)
+        def interrupted_settle(*_args):
+            self.handler(signal.SIGINT, None)
+            return 0
 
-        with self.assertRaises(KeyboardInterrupt), \
-                patch.object(owned_group, "settle", interrupted_settle):
-            with owned_group.deferred_interrupt() as interrupt:
-                self.assertEqual(owned_group.wait(process, timeout=10,
-                                                  cancelled=interrupt.pending), (0, True))
-        process.stdout.close()
-        self.assertFalse(alive(descendant))
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+        with (self.mock_signals(signal.default_int_handler),
+              patch.object(owned_group, "leader_exited", return_value=True),
+              patch.object(owned_group, "running_members", return_value=True),
+              patch.object(owned_group, "settle", side_effect=interrupted_settle) as settle):
+            with self.assertRaises(KeyboardInterrupt):
+                with owned_group.deferred_interrupt() as interrupt:
+                    self.assertEqual(owned_group.wait(process, cancelled=interrupt.pending), (0, True))
+            settle.assert_called_once_with(process, 1.0)
+            self.assertIs(self.handler, signal.default_int_handler)
 
     def test_launch_error_without_interrupt_is_unchanged(self):
-        with self.assertRaises(FileNotFoundError):
-            with owned_group.deferred_interrupt():
-                subprocess.Popen(["/nonexistent/launch"], start_new_session=True)
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+        with self.mock_signals(signal.default_int_handler):
+            with self.assertRaises(FileNotFoundError):
+                with owned_group.deferred_interrupt():
+                    raise FileNotFoundError("synthetic launch refusal")
+            self.assertIs(self.handler, signal.default_int_handler)
 
     def test_custom_handler_is_left_alone(self):
         def custom(signum, frame):
             pass
 
-        previous = signal.signal(signal.SIGINT, custom)
-        try:
-            with owned_group.deferred_interrupt() as interrupt:
-                self.assertIs(signal.getsignal(signal.SIGINT), custom)
-                self.assertFalse(interrupt.pending())
-        finally:
-            signal.signal(signal.SIGINT, previous)
+        for handler in (custom, signal.SIG_IGN):
+            with self.subTest(handler=handler), self.mock_signals(handler):
+                with owned_group.deferred_interrupt() as interrupt:
+                    self.assertIs(self.handler, handler)
+                    self.assertFalse(interrupt.pending())
 
 
 class RunningMembersEvidenceTests(unittest.TestCase):

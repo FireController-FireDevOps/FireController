@@ -21,6 +21,7 @@ import bounded_rehearsal
 import prepare_rehearsal
 import prepare_successor
 import rehearsal_operation
+import owned_group
 import rehearsal_storage_contract
 from rehearsal_storage_test_fixture import supply_scoped_policy
 
@@ -34,6 +35,22 @@ BOUNDED_ARGS = ROOT_ARGS + ["--budget-lease", "/fixture/budget", "--source-lease
 
 
 class EntrypointContracts(unittest.TestCase):
+    def test_owned_launcher_requires_not_ignored_sigchld(self):
+        with (patch.object(owned_group.signal, "getsignal",
+                           return_value=owned_group.signal.SIG_IGN) as disposition,
+              self.assertRaisesRegex(owned_group.Unsettled, "requires a waitable SIGCHLD")):
+            owned_group.require_waitable_child()
+        disposition.assert_called_once_with(owned_group.signal.SIGCHLD)
+        with patch.object(owned_group.signal, "getsignal", return_value=owned_group.signal.SIG_DFL):
+            owned_group.require_waitable_child()
+
+    def test_foreground_cancellation_precedes_leftover_refusal(self):
+        with self.assertRaisesRegex(rehearsal_operation.ForegroundCancelled, "rehearsal cancelled"):
+            rehearsal_operation.require_foreground_outcome(cancelled=True, left_members=True)
+        with self.assertRaisesRegex(retention.Refuse, "left descendants"):
+            rehearsal_operation.require_foreground_outcome(cancelled=False, left_members=True)
+        rehearsal_operation.require_foreground_outcome(cancelled=False, left_members=False)
+
     def test_report_guard_proves_fd_one_and_the_actual_stdout_stream_without_stdin(self):
         stdout = Mock()
         stdout.writable.return_value = True

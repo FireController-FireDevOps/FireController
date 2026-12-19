@@ -53,7 +53,7 @@ def verify_root_scaffold(work, path, info, *, mounts=None):
         raise Refuse("unexpected systemd root scaffold")
     try:
         if mounts is None:
-            with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+            with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape", newline="\n") as table:
                 mounts = parse_mounts(table)
         common.reject_mounted_scaffold(path, mounts)
         if any(path.iterdir()):
@@ -116,18 +116,6 @@ def lease_bindings(held):
     return bindings
 
 
-def valid_lease_bindings(bindings):
-    return (
-        isinstance(bindings, list) and len(bindings) == 3
-        and all(isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
-                and Path(item[0]).is_absolute()
-                and all(type(value) is int and value >= 0 for value in item[1:])
-                for item in bindings)
-        and len({item[0] for item in bindings}) == 3
-        and len({tuple(item[1:]) for item in bindings}) == 3
-    )
-
-
 def prepared_intent(work, intent, proof, held):
     fields = {'version', 'state', 'evidence', 'database_bytes', 'runner_bytes',
               'runner_identity', 'original_leases'}
@@ -140,7 +128,7 @@ def prepared_intent(work, intent, proof, held):
             or not isinstance(intent['runner_identity'], list)
             or len(intent['runner_identity']) != 2
             or any(type(n) is not int or n < 0 for n in intent['runner_identity'])
-            or not valid_lease_bindings(intent['original_leases'])
+            or not common.valid_lease_bindings(intent['original_leases'])
             or intent['original_leases'] != lease_bindings(held)
             or intent['original_leases'][-1][1:] != proof['lease_identity']):
         raise Refuse('invalid supervised continuation intent or original lease identity')
@@ -282,7 +270,7 @@ def verify_disposed(work):
     fields={'version','state','evidence','database_bytes','runner_bytes','runner_identity'}
     if receipt.get('version')==2:
         fields.add('original_leases')
-        if not valid_lease_bindings(receipt.get('original_leases')):
+        if not common.valid_lease_bindings(receipt.get('original_leases')):
             raise Refuse('invalid retained supervised lease bindings')
     if (not isinstance(receipt,dict) or set(receipt)!=fields or type(receipt['version']) is not int or receipt['version'] not in (1,2)
             or receipt['state']!='verified_supervised_equivalents_removed' or type(intent.get('version')) is not int

@@ -102,6 +102,66 @@ class InterruptedFailureTests(BoundedFixture, unittest.TestCase):
         self.assertEqual((work / 'tmp' / 'unexpected').read_text(), 'preserve')
 
 
+
+class RetainedReceiptSyncTests(unittest.TestCase):
+    def test_repeat_settlement_requires_receipt_directory_sync(self):
+        from pathlib import PurePosixPath
+        from types import SimpleNamespace
+        import stat
+
+        class FakePath(PurePosixPath):
+            def lstat(self):
+                return metadata
+
+            def resolve(self):
+                return self
+
+            def is_mount(self):
+                return False
+
+            def iterdir(self):
+                return iter(())
+
+        metadata = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=42, st_ino=17, st_size=12)
+        root = FakePath("/synthetic")
+        work = root / "op"
+        proof = {"output_sha256": "same", "lease_identity": [3, 5], "work_identity": "work"}
+        intent = {
+            "version": 2, "state": "failed_equivalent_disposal_prepared",
+            "evidence": proof, "bytes": 12, "original_leases": [["consumer", 3, 5]],
+        }
+        receipt_path = work / "failed-equivalent-disposal.json"
+        receipt = dict(intent, state="failed_equivalent_output_removed")
+        records = {"failure.json": proof, "started.json": {}, "failed-disposal-intent.json": intent,
+                   receipt_path.name: receipt}
+        fake_os = SimpleNamespace(
+            path=SimpleNamespace(lexists=lambda path: path == receipt_path),
+            O_RDONLY=0, O_DIRECTORY=1, O_NOFOLLOW=2, geteuid=lambda: 42,
+            fstat=lambda _fd: metadata, open=lambda *_args: 18, fsync=lambda _fd: None,
+            close=lambda _fd: None,
+        )
+        args = {"root": root, "operation": "op", "source": "source", "source_sha256": "same",
+                "runner": "runner", "runner_sha256": "runner-hash"}
+        with (patch.object(repair, "Path", FakePath), patch.object(repair, "os", fake_os),
+              patch.object(bounded, "root_identity", return_value=metadata),
+              patch.multiple(repair.failed, read_record=lambda path: records[path.name],
+                             validate_proof=lambda *_args: None, valid_lease_bindings=lambda _: True,
+                             invocation_identity=lambda *_args: {}, lease_bindings=lambda _: intent["original_leases"],
+                             identity=lambda _: "work", require_failure_artifacts=lambda *_args: None,
+                             require_bounded_report=lambda _: None, require_unmounted_disposition_workspace=lambda _: None,
+                             require_no_source_sidecars=lambda *_args: None, verify_disposed=lambda _: None),
+              patch.multiple(operation, file_identity=lambda info: info.st_ino,
+                             checked_file=lambda *_args, **_kw: (None, metadata)),
+              patch.object(operation, "new_json") as publish,
+              patch.object(operation, "sync_directory", side_effect=[OSError("synthetic sync refusal"), None]) as sync):
+            with self.assertRaisesRegex(OSError, "synthetic sync refusal"):
+                repair._settle_absent(args, object(), 19)
+            self.assertIs(records[receipt_path.name], receipt)
+            self.assertEqual(receipt_path.lstat().st_ino, 17)
+            self.assertTrue(repair._settle_absent(args, object(), 19)["failure_preserved"])
+        self.assertEqual([call.args for call in sync.call_args_list], [(work,), (work,)])
+        publish.assert_not_called()
+
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='crash':
         args=json.loads(Path(sys.argv[2]).read_text());boundary=sys.argv[3]
