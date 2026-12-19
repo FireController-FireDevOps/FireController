@@ -5,6 +5,13 @@ from prepare_successor import references_root, shell_command_index, shell_operan
 
 
 class SuccessorStaticShellFormsTests(unittest.TestCase):
+    def test_attached_short_option_absolute_operand_is_ambiguous(self):
+        for command in ("cp -C /fixture/current item", "cp -Crelative item", "cp --directory=/fixture/current item"):
+            with self.subTest(command=command):
+                self.assertFalse(references_root(f'os.system({command!r})', '/fixture/old'))
+        with self.assertRaisesRegex(ValueError, 'ambiguous attached absolute'):
+            references_root("os.system('cp -X/fixture/current item')", '/fixture/old')
+
     def test_command_operand_keeps_supported_boundaries(self):
         self.assertEqual(shell_command_index(['-c', 'printf ready'], 0), 1)
         self.assertEqual(shell_command_index(['-c', '--', 'printf ready'], 0), 2)

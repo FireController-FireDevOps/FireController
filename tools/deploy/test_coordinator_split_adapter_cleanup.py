@@ -14,6 +14,11 @@ class ReaderSetupCleanupTests(unittest.TestCase):
         # Replace the module's OS and subprocess boundaries. Nothing is launched
         # or signaled; the test only records calls to the existing cleanup.
         backend = MagicMock()
+
+        def wait_after_termination(**_kwargs):
+            backend.killpg.assert_called_once_with(child.pid, adapter.signal.SIGKILL)
+
+        child.wait.side_effect = wait_after_termination
         subprocess = SimpleNamespace(PIPE=object(), Popen=MagicMock(return_value=child))
         with (patch.object(adapter, "subprocess", subprocess),
               patch.object(adapter, "time", SimpleNamespace(monotonic=MagicMock(side_effect=error))),

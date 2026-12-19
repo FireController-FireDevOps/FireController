@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import fcntl
 import hashlib
+import json
 import os
 import stat
 import re
@@ -20,7 +21,10 @@ def identity(path):
 def read_record(path):
     # JSON escaping several canonical paths can exceed their pathname byte lengths.
     data, _ = bounded_regular_file(path, operation.MAX_REPORT, private_mask=0o077)
-    body = bounded_json(data, object_pairs_hook=operation.unique_report_fields)
+    try:
+        body = bounded_json(data, object_pairs_hook=operation.unique_report_fields)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise Refuse('invalid failure record') from error
     if not isinstance(body, dict):
         raise Refuse('invalid failure record')
     return body

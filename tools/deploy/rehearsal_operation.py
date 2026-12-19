@@ -64,12 +64,18 @@ def copy_verified_input(path, expected, output, limit):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         raise Refuse("unable to open verified input safely for copy") from exc
-    with os.fdopen(fd, "rb") as original:
-        before = os.fstat(original.fileno())
+    try:
+        before = os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= limit
                 or file_identity(before) != file_identity(expected)
                 or file_identity(path.lstat()) != file_identity(before)):
             raise Refuse("verified input changed before copy")
+        original = os.fdopen(fd, "rb")
+    except BaseException:
+        with suppress(OSError):
+            os.close(fd)
+        raise
+    with original:
         remaining = before.st_size
         while remaining:
             chunk = original.read(min(65536, remaining))
@@ -308,6 +314,11 @@ def read_reaped_scoped_failure_provenance(evidence, read, *args):
     """Report the reaped exit even if its separate recovery proof is unavailable."""
     try:
         return read(*args)
+    except Refuse as error:
+        # Keep the custody refusal terminal; the exit is diagnostic only.
+        reaped = KnownForegroundFailure(evidence)
+        reaped.__cause__ = error.__cause__
+        raise error from reaped
     except OSError as error:
         reaped = KnownForegroundFailure(evidence)
         reaped.__cause__ = error
@@ -533,19 +544,17 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                                            stdin=subprocess.DEVNULL if scope else None,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 code = wait_foreground(process, timeout, lambda: cancelled)
-                if cancelled:
-                    raise ForegroundCancelled("foreground rehearsal cancelled")
             finally:
                 for signum, handler in reversed(tuple(previous.items())):
                     signal.signal(signum, handler)
-            if cancelled:
-                raise ForegroundCancelled("foreground rehearsal cancelled")
             try:
                 os.killpg(process.pid, 0)
             except ProcessLookupError:
                 pass
             else:
                 raise Refuse("rehearsal left descendants")
+            if cancelled:
+                raise ForegroundCancelled("foreground rehearsal cancelled")
             staged_runner.unlink()
         if code != 0:
             # A systemd client exit does not prove the external unit is gone.
@@ -635,7 +644,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 require_current_lease(lease, lock_stat, mode)
             require_report_custody()
             _, wrapper_stat = checked_file(wrapper, storage_policy["launcher_sha256"], 32 * 1024**2)
-            if any((work / "tmp").iterdir()):
+            if not directory_has_only(work / "tmp"):
                 raise Refuse("scoped runner retained temporary files")
             report_supervisor = {}
             if report_supervisor_witness is not None:

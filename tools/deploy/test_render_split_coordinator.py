@@ -5,7 +5,7 @@ import tempfile
 from unittest.mock import patch
 from pathlib import Path
 import unittest
-from render_split_coordinator import render
+from render_split_coordinator import _literal_path_has_original_root, render
 from split_test_fixture import TEMPLATE, OLD_ROOT
 import hashlib
 
@@ -17,6 +17,23 @@ class RenderTest(unittest.TestCase):
         rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
         self.assertEqual(ast.parse(rendered).body[-1].test.left.id, '__name__')
 
+    def test_multi_segment_literal_path_uses_component_boundaries(self):
+        old_root = '/fixture/archive'
+        for parts, expected in (
+            (('/fixture', 'archive'), True),
+            (('/fixture', 'archive', 'notes'), True),
+            (('/fixture', 'archive-backup'), False),
+            (('/fixture', 'other'), False),
+            (('fixture', 'archive'), False),
+        ):
+            with self.subTest(parts=parts):
+                node = ast.Call(
+                    func=ast.Name(id='Path', ctx=ast.Load()),
+                    args=[ast.Constant(value=part) for part in parts],
+                    keywords=[],
+                )
+                self.assertIs(_literal_path_has_original_root(node, old_root), expected)
+
     def test_keeps_a_distinct_lexical_sibling(self):
         before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
         sibling = OLD_ROOT + '-rollback'
@@ -24,6 +41,13 @@ class RenderTest(unittest.TestCase):
         fresh = '/root/firecontroller-operations/release-fresh'
         rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
         self.assertIn(f"RELATED = Path({sibling!r})", rendered)
+
+    def test_fresh_root_cannot_alias_a_distinct_retained_sibling(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        sibling = OLD_ROOT + '-rollback'
+        raw = before + f"RELATED = Path({sibling!r})\n".encode() + b"if __name__=='__main__':" + after
+        with self.assertRaisesRegex(ValueError, 'fresh operation root matches'):
+            render(raw, sibling, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
 
     def test_exact_existing_functions_and_fresh_entry(self):
         raw=TEMPLATE
