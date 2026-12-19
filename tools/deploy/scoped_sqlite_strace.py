@@ -12,9 +12,51 @@ from scoped_sqlite_trace import WriteObservation
 _WRITE = re.compile(
     r"(?P<pid>[1-9][0-9]{0,9}) +(?P<sec>[0-9]{1,19})\.(?P<frac>[0-9]{9}) +"
     r"(?P<call>write|writev|pwrite64|pwritev|pwritev2)\("
-    r"(?P<fd>[0-9]{1,10})<(?P<path>/[^<>\n]+)>, .+\)"
+    r"(?P<fd>[0-9]{1,10})<(?P<path>/[^<>\n]+)>, (?P<arguments>[^\r\n]+)\)"
 )
 _CAPACITY_RESULT = re.compile(r"-1 (?P<errno>ENOSPC|EDQUOT) \([^()\r\n]+\)")
+
+_WRITE_ARITY = {"write": 2, "writev": 2, "pwrite64": 3, "pwritev": 3, "pwritev2": 4}
+_POINTER = re.compile(r"NULL|0x[0-9a-fA-F]+")
+_BUFFER = re.compile(r'"(?:[^"\\]|\\.)*"(?:\.\.\.)?')
+
+
+def _write_arguments_complete(call, text):
+    fields = []
+    stack = []
+    quoted = escaped = False
+    start = 0
+    for index, char in enumerate(text):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in '[{(':
+            stack.append({'[': ']', '{': '}', '(': ')'}[char])
+        elif char in ']})':
+            if not stack or char != stack.pop():
+                return False
+        elif char == ',' and not stack:
+            fields.append(text[start:index].strip())
+            start = index + 1
+    fields.append(text[start:].strip())
+    if quoted or stack or len(fields) != _WRITE_ARITY[call] or not all(fields):
+        return False
+    data, count, *rest = fields
+    if not _POINTER.fullmatch(data):
+        if call in {"write", "pwrite64"}:
+            if not _BUFFER.fullmatch(data):
+                return False
+        elif not (data.startswith('[') and data.endswith(']')):
+            return False
+    if not re.fullmatch(r'[0-9]+', count):
+        return False
+    return not rest or re.fullmatch(r'-?[0-9]+', rest[0]) is not None
 
 
 def decode_capacity_write(line, *, trace_to_monotonic, observe_descriptor):
@@ -29,6 +71,8 @@ def decode_capacity_write(line, *, trace_to_monotonic, observe_descriptor):
     if match is None:
         return None
     fields = match.groupdict()
+    if not _write_arguments_complete(fields["call"], fields["arguments"]):
+        return None
     pid, fd = int(fields["pid"]), int(fields["fd"])
     seconds = int(fields["sec"])
     # Linux PID/FD fields are signed int, and the seconds field is signed 64-bit.
