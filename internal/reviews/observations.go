@@ -320,17 +320,25 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 		core.WriteError(w, err)
 		return
 	}
-	requestBytes, err := normalizeObservation(&req)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
 	key, err := core.IdempotencyKey(r, "validation_failed")
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	result, err := recordObservation(r.Context(), store, scope, key, req, requestBytes)
+	mutation, err := observationMutation(key, "direct", req)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if replayObservation(w, r, store, scope, mutation) {
+		return
+	}
+	requestBytes, err := normalizeObservation(&req)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	result, err := recordObservation(r.Context(), store, scope, mutation, req, requestBytes)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -351,11 +359,37 @@ func normalizeObservation(req *ObservationRequest) ([]byte, error) {
 	return body, nil
 }
 
-func recordObservation(ctx context.Context, store *core.Store, scope core.Scope, key string, req ObservationRequest, requestBytes []byte) (json.RawMessage, error) {
+// Freeze the full typed request, including its endpoint, before normalization
+// can change the observation or any nested records. The receipt lookup key and
+// transaction target stay the same for both endpoints.
+func observationMutation[T ObservationRequest | ImportApplyRequest](key, endpoint string, req T) (core.Mutation, error) {
+	identity, err := json.Marshal(struct {
+		Endpoint string `json:"endpoint"`
+		Request  T      `json:"request"`
+	}{endpoint, req})
+	if err != nil {
+		return core.Mutation{}, validationError("The observation request cannot be encoded.")
+	}
+	return core.Mutation{Operation: "reviews.observe", Target: "workspace", Key: key, Request: json.RawMessage(identity)}, nil
+}
+
+// A retained exact request may replay before normalization. Replay performs its
+// own current-scope authorization; Mutate repeats the check after admission.
+func replayObservation(w http.ResponseWriter, r *http.Request, store *core.Store, scope core.Scope, mutation core.Mutation) bool {
+	result, found, err := store.Replay(r.Context(), scope, mutation)
+	if err != nil {
+		core.WriteError(w, err)
+		return true
+	}
+	if found {
+		core.WriteJSON(w, http.StatusCreated, result)
+	}
+	return found
+}
+
+func recordObservation(ctx context.Context, store *core.Store, scope core.Scope, mutation core.Mutation, req ObservationRequest, requestBytes []byte) (json.RawMessage, error) {
 	payloadHash := sha256.Sum256(requestBytes)
-	return store.Mutate(ctx, scope, core.Mutation{
-		Operation: "reviews.observe", Target: "workspace", Key: key, Request: req,
-	}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return store.Mutate(ctx, scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		currentRevision, err := admitObservation(ctx, tx, scope.ProjectID, req)
 		if err != nil {
 			return nil, err

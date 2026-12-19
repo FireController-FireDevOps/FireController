@@ -246,7 +246,7 @@ func TestReviewImportFingerprintBindsContentAndDestination(t *testing.T) {
 	}
 }
 
-func TestReviewImportSharesReceiptsBothDirectionsAfterAdvanceAndRestart(t *testing.T) {
+func TestReviewImportSeparatesEndpointReceiptsAfterAdvanceAndRestart(t *testing.T) {
 	f := newAPIFixture(t)
 	base := importBase(f)
 	first := fullImportRequest()
@@ -257,9 +257,7 @@ func TestReviewImportSharesReceiptsBothDirectionsAfterAdvanceAndRestart(t *testi
 	firstApply := ImportApplyRequest{p1.PreviewSHA256, first}
 	created := importHTTP(f, base+"/import/apply", f.admin, "", "shared-first", importJSON(t, firstApply))
 	requireImportResponse(t, created, 201, "")
-	if direct := f.call("POST", base+"/observations", f.admin, "shared-first", first); direct.Code != 201 || direct.Body.String() != created.Body.String() {
-		t.Fatal("apply-to-direct receipt replay changed")
-	}
+	requireImportResponse(t, f.call("POST", base+"/observations", f.admin, "shared-first", first), 409, "idempotency_conflict")
 	second := cloneImport(t, first)
 	*second.ExpectedRevision = 1
 	second.ObservedAt = "2026-01-03T00:00:00Z"
@@ -292,17 +290,20 @@ func TestReviewImportSharesReceiptsBothDirectionsAfterAdvanceAndRestart(t *testi
 	mux := http.NewServeMux()
 	Register(mux, store)
 	f.mux = mux
-	for _, test := range []struct {
-		key  string
-		req  ImportApplyRequest
-		want string
-	}{{"shared-first", firstApply, created.Body.String()}, {"shared-second", ImportApplyRequest{p2.PreviewSHA256, second}, direct.Body.String()}} {
-		result := importHTTP(f, base+"/import/apply", f.admin, "", test.key, importJSON(t, test.req))
-		requireImportResponse(t, result, 201, "")
-		if result.Body.String() != test.want {
-			t.Fatal("replay after advance/restart changed original receipt")
-		}
+	guidedReplay := importHTTP(f, base+"/import/apply", f.admin, "", "shared-first", importJSON(t, firstApply))
+	directReplay := f.call("POST", base+"/observations", f.admin, "shared-second", second)
+	requireImportResponse(t, guidedReplay, 201, "")
+	requireImportResponse(t, directReplay, 201, "")
+	if guidedReplay.Body.String() != created.Body.String() || directReplay.Body.String() != direct.Body.String() {
+		t.Fatal("exact replay after advance/restart changed original receipt")
 	}
+	requireImportResponse(t, importHTTP(f, base+"/import/apply", f.admin, "", "shared-second",
+		importJSON(t, ImportApplyRequest{p2.PreviewSHA256, second})), 409, "idempotency_conflict")
+	changedBinding := ImportApplyRequest{changedPreview.PreviewSHA256, first}
+	requireImportResponse(t, importHTTP(f, base+"/import/apply", f.admin, "", "shared-first",
+		importJSON(t, changedBinding)), 409, "idempotency_conflict")
+	requireImportResponse(t, importHTTP(f, base+"/import/apply", f.admin, "", "fresh-binding",
+		importJSON(t, changedBinding)), 409, "import_preview_mismatch")
 	bad := importHTTP(f, base+"/import/apply", f.admin, "", "shared-first", importJSON(t, ImportApplyRequest{changedPreview.PreviewSHA256, changed}))
 	requireImportResponse(t, bad, 409, "idempotency_conflict")
 	if !reflect.DeepEqual(before, importDatabaseState(t, f)) {

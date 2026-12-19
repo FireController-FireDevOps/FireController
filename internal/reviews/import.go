@@ -97,6 +97,19 @@ func applyImport(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		key, err := core.IdempotencyKey(r, "validation_failed")
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		mutation, err := observationMutation(key, "guided", req)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		if replayObservation(w, r, store, scope, mutation) {
+			return
+		}
 		if len(req.PreviewSHA256) != 64 || strings.Trim(req.PreviewSHA256, "0123456789abcdef") != "" {
 			core.WriteError(w, validationError("preview_sha256 must be 64 lowercase hexadecimal characters."))
 			return
@@ -115,14 +128,7 @@ func applyImport(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, core.Fail("import_preview_mismatch", "The observation or destination differs from the preview; preview the selected document again.", http.StatusConflict))
 			return
 		}
-		key, err := core.IdempotencyKey(r, "validation_failed")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		// Use the original observation request as the receipt identity. The
-		// fingerprint is not a second mutation, and replay precedes admission.
-		result, err := recordObservation(r.Context(), store, scope, key, req.Observation, body)
+		result, err := recordObservation(r.Context(), store, scope, mutation, req.Observation, body)
 		if err != nil {
 			core.WriteError(w, err)
 			return

@@ -59,7 +59,7 @@ func TestReviewImportClientPublicPreviewApplyAndSharedReceipt(t *testing.T) {
 	if err != nil || receipt.Revision != 1 {
 		t.Fatal(receipt, err)
 	}
-	// The old observation endpoint and prepared apply share one receipt namespace.
+	// Receipts bind their endpoint: the same key on the observation endpoint conflicts.
 	request := httptest.NewRequest("POST", "/api/v1/projects/project-one/reviews/observations", strings.NewReader(string(importDocument())))
 	request.Header.Set("Authorization", "Bearer "+testToken)
 	request.Header.Set("X-FC-Instance", f.store.InstanceID())
@@ -67,14 +67,15 @@ func TestReviewImportClientPublicPreviewApplyAndSharedReceipt(t *testing.T) {
 	request.Header.Set("Idempotency-Key", "apply-once")
 	w := httptest.NewRecorder()
 	f.server.Config.Handler.ServeHTTP(w, request)
-	var old domain.Receipt
-	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &old) != nil || old.ID != receipt.ID || old.Revision != receipt.Revision {
-		t.Fatal("receipt namespace diverged", w.Code, w.Body.String())
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "idempotency_conflict") {
+		t.Fatal("cross-endpoint key did not conflict", w.Code, w.Body.String())
 	}
 	saved := count()
-	replay, err := f.client.ApplyReviewImport(t.Context(), "apply-once", preview.PreviewSHA256, formatted)
+	// Receipt identity is the typed request before normalization, so recovery
+	// resends the original document.
+	replay, err := f.client.ApplyReviewImport(t.Context(), "apply-once", preview.PreviewSHA256, importDocument())
 	if err != nil || replay != receipt || count() != saved {
-		t.Fatal("exact semantic replay changed import", replay, err)
+		t.Fatal("exact replay changed import", replay, err)
 	}
 	_, err = f.client.ApplyReviewImport(t.Context(), "other-key", strings.Repeat("c", 64), importDocument())
 	checkError(t, err, "import_preview_mismatch")
