@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -97,4 +98,27 @@ func TestSyntheticTraceRendezvousExpiredBeforePublication(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "trace-ready")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expired fixture published trace-ready: %v", err)
 	}
+}
+
+func TestSyntheticTraceRendezvousExpiresAfterReadyWithoutAck(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- waitForFixtureTrace(ctx, dir) }()
+		synctest.Wait()
+		var ready traceReady
+		raw, err := os.ReadFile(filepath.Join(dir, "trace-ready"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &ready); err != nil || len(ready.Nonce) != 32 {
+			t.Fatalf("invalid readiness before ACK: %v", err)
+		}
+		// No trace-armed publication: the bubble advances only its fake clock.
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected deadline without ACK, got %v", err)
+		}
+	})
 }

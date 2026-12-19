@@ -14,6 +14,7 @@ for executable in strace fallocate mkfs.ext4 findmnt mountpoint timeout; do comm
 parent="$(mktemp -d "$RUNNER_TEMP/fc-storage-proof.XXXXXX")"
 mount_path="$parent/volume"
 image="$parent/private.ext4"
+mount_attempted=0
 retain_fixture() {
     printf '%s\n' 'Fixture volume not proven unmounted; leaving its directory in place' >&2 || :
     if (( $1 == 0 )); then exit 1; fi
@@ -21,7 +22,15 @@ retain_fixture() {
 }
 cleanup() {
     local status=$? probe
-    # Absence and a lookup failure are indistinguishable here. Retain on either.
+    # Before a mount was attempted, the absent volume cannot need unmounting.
+    # rmdir refuses any unexpected contents and never follows a symlink.
+    if (( ! mount_attempted )) && [[ -d "$parent" && ! -L "$parent" && ! -e "$mount_path" && ! -L "$mount_path" ]]; then
+        if rmdir -- "$parent"; then
+            exit "$status"
+        fi
+        retain_fixture "$status"
+    fi
+    # After a mount attempt, absence and a lookup failure are both uncertain.
     if [[ -L "$mount_path" || ! -d "$mount_path" ]]; then
         retain_fixture "$status"
     fi
@@ -45,6 +54,7 @@ mkdir -m 700 "$mount_path"
 fallocate -l 32M "$image"
 mkfs.ext4 -q -F -m 0 -E nodiscard "$image"
 [[ "$(stat -c %b "$image")" -ge 65536 ]]
+mount_attempted=1
 sudo mount -o loop,nosuid,nodev "$image" "$mount_path"
 sudo mount --make-private "$mount_path"
 sudo chown "$(id -u):$(id -g)" "$mount_path"
