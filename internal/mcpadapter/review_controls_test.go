@@ -379,6 +379,51 @@ func TestReviewControlsStdioBindsDecisionAndFixProof(t *testing.T) {
 	}
 }
 
+func TestReviewFindingDecisionStdioRecoversLostReceipt(t *testing.T) {
+	f, handler, evidenceID := reviewControlsFixture(t)
+	var posts atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := "/api/v1/projects/" + f.project + "/reviews/evidence/" + evidenceID + "/decisions"
+		if r.Method == http.MethodPost && r.URL.Path == path && posts.Add(1) == 1 {
+			committed := httptest.NewRecorder()
+			handler.ServeHTTP(committed, r)
+			if committed.Code != http.StatusOK {
+				t.Errorf("fixture decision did not commit: HTTP %d", committed.Code)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(committed.Code)
+			_, _ = io.WriteString(w, "{")
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer service.Close()
+	session := reviewControlsStdio(t, reviewControlsProfile(t, f, service.URL), "chosen")
+	args := map[string]any{"evidence_id": evidenceID, "idempotency_key": "decision-replay", "expected_revision": 0, "finding": 0, "disposition": "accepted", "reason": "Accepted ordinary fixture finding"}
+	result := call(t, session, "review_finding_decide", args)
+	diagnosticResult(t, result, "invalid_response", true)
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil || !strings.Contains(string(raw), "exact same idempotency key") || posts.Load() != 1 {
+		t.Fatalf("decision receipt loss did not preserve same-key recovery: posts=%d err=%v", posts.Load(), err)
+	}
+	read := func() (count int, revision int64) {
+		t.Helper()
+		if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*),COALESCE(max(revision),0) FROM review_adjudication_changes WHERE evidence_id=?`, evidenceID).Scan(&count, &revision); err != nil {
+			t.Fatal(err)
+		}
+		return count, revision
+	}
+	if count, revision := read(); count != 1 || revision != 1 {
+		t.Fatalf("decision was not durable before retry: count=%d revision=%d", count, revision)
+	}
+	var receipt client.ReviewControlReceipt
+	decodeResult(t, call(t, session, "review_finding_decide", args), &receipt)
+	count, revision := read()
+	if posts.Load() != 2 || receipt.ID != evidenceID || receipt.State != "adjudicated" || receipt.Revision != 1 || count != 1 || revision != 1 {
+		t.Fatalf("same-key decision replay changed durable outcome: posts=%d receipt=%+v count=%d revision=%d", posts.Load(), receipt, count, revision)
+	}
+}
+
 func TestReviewOperationalFixStdioBoundProof(t *testing.T) {
 	f, handler, evidenceID := reviewControlsFixture(t)
 	var writes atomic.Int64
