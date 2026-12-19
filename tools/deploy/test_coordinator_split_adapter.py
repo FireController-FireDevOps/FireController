@@ -15,6 +15,30 @@ from prepared_image_content import MAX_METADATA
 from test_image_layers import layer as build_layer
 
 class AdapterTest(unittest.TestCase):
+    def test_operational_context_preserves_exact_bindings(self):
+        root = Path('synthetic')
+        lease = root / 'lease'
+        call, preimage, window = Mock(), Mock(), Mock()
+        operational = adapter.OperationalContext(root=root, source='quoted-pinned-source', release_lease=lease,
+                                                call=call, preimage=preimage, window=window)
+        self.assertIs(operational.root, root)
+        self.assertEqual(operational.source, 'quoted-pinned-source')
+        self.assertIs(operational.release_lease, lease)
+        self.assertIs(operational.call, call)
+        self.assertIs(operational.preimage, preimage)
+        self.assertIs(operational.window, window)
+        self.assertIsNone(operational.prior_image)
+        for callback in (call, preimage, window):
+            callback.assert_not_called()
+
+    def test_requires_operational_context_before_reading_inputs(self):
+        with (patch.object(adapter.os.path, 'lexists') as inspect_path,
+              patch.object(adapter.prepared_release, 'prepare') as prepare):
+            with self.assertRaisesRegex(ValueError, 'explicit coordinator operational context'):
+                adapter.run(object(), '--prepare-reviewed-image', b'')
+            inspect_path.assert_not_called()
+            prepare.assert_not_called()
+
     def test_missing_prior_image_is_refused_before_preparation(self):
         root = Path('inert')
         manifest = dict.fromkeys((
@@ -22,14 +46,14 @@ class AdapterTest(unittest.TestCase):
             'release/tools/deploy/artifact_retention.py', 'image.py', 'rollout.py',
             'canonical-proof.json', 'release/bin/fcd',
         ))
-        namespace = dict(R=root, SOURCE='inert', RELEASE_LEASE=root/'lease',
+        operational = adapter.OperationalContext(root=root, source='inert', release_lease=root/'lease',
                          call=Mock(), preimage=Mock(), window=Mock())
         with (patch.object(adapter.os.path, 'lexists', return_value=False),
               patch.object(adapter.prepared_release, 'prepare') as prepare):
             with self.assertRaisesRegex(ValueError, 'digest-pinned prior IMAGE'):
-                adapter.run(namespace, '--prepare-reviewed-image', json.dumps(manifest).encode())
+                adapter.run(operational, '--prepare-reviewed-image', json.dumps(manifest).encode())
             prepare.assert_not_called()
-            namespace['call'].assert_not_called()
+            operational.call.assert_not_called()
 
     def test_existing_call_contract_prepare_defer_admit_and_content_loss(self):
         with temporary_directory() as tmp:
@@ -94,7 +118,7 @@ class AdapterTest(unittest.TestCase):
                 return {'metadata':{'uid':'same','generation':generation[0],
                                     'annotations':{'deployment.kubernetes.io/revision':'334'}},
                         'spec':{'exact':'original'}}
-            ns=dict(R=root,RELEASE_LEASE=lease,SOURCE='source',IMAGE=prior,call=call,
+            operational = adapter.OperationalContext(root=root,release_lease=lease,source='source',prior_image=prior,call=call,
                     window=window,preimage=preimage)
             def content(args,fds,timeout=30,*,max_bytes,expected_digest):
                 assert_artifact_held()
@@ -125,7 +149,7 @@ class AdapterTest(unittest.TestCase):
                         fcntl.flock(competing,fcntl.LOCK_EX|fcntl.LOCK_NB)
             def start_attempt():
                 attempt.clear()
-                return adapter.run(ns,'--admit-reviewed-operation',(root/'execution-hashes.json').read_bytes())
+                return adapter.run(operational,'--admit-reviewed-operation',(root/'execution-hashes.json').read_bytes())
             def assert_order(*checks):
                 remaining = iter(attempt)
                 for check in checks:
@@ -143,7 +167,7 @@ class AdapterTest(unittest.TestCase):
                     return body
                 with patch.object(Path, 'read_bytes', changing_manifest):
                     with self.assertRaisesRegex(ValueError, 'manifest changed under custody'):
-                        adapter.run(ns,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
+                        adapter.run(operational,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
                 self.assertEqual(len(manifest_reads), 2)
                 self.assertEqual(events, [])
                 custody = adapter.prepared_release.custody
@@ -157,16 +181,16 @@ class AdapterTest(unittest.TestCase):
 
                 with patch.object(adapter.prepared_release, 'custody', historical_marker_during_acquisition):
                     with self.assertRaisesRegex(ValueError, 'historical operation'):
-                        adapter.run(ns,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
+                        adapter.run(operational,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
                 self.assertEqual(events, [])
                 marker.unlink()
                 with (root/'image-artifact.lock').open('rb') as reader:
                     fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
                     with self.assertRaises(BlockingIOError):
-                        adapter.run(ns,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
+                        adapter.run(operational,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
                     self.assertFalse((root/'preparation-started.json').exists())
                     self.assertEqual(events, [])
-                adapter.run(ns,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
+                adapter.run(operational,'--prepare-reviewed-image',(root/'execution-hashes.json').read_bytes())
                 self.assertEqual(events,['image'])
                 with patch.object(adapter.prepared_release, 'custody', historical_marker_during_acquisition):
                     with self.assertRaisesRegex(ValueError, 'historical operation'):
@@ -232,8 +256,8 @@ class AdapterBoundaryContractTest(unittest.TestCase):
             'release/tools/deploy/artifact_retention.py', 'image.py', 'rollout.py',
             'canonical-proof.json', 'release/bin/fcd',
         ))
-        namespace = dict(R=root, SOURCE='inert', RELEASE_LEASE=root/'lease',
-                         IMAGE='fixture/prior@sha256:' + '0' * 64,
+        operational = adapter.OperationalContext(root=root, source='inert', release_lease=root/'lease',
+                         prior_image='fixture/prior@sha256:' + '0' * 64,
                          call=call, preimage=Mock(), window=Mock())
 
         def prepare(_root, _lease, _identity, inputs, build):
@@ -256,7 +280,7 @@ class AdapterBoundaryContractTest(unittest.TestCase):
         ):
             os.environ.pop(absent, None)
             with self.assertRaises(RuntimeError) as caught:
-                adapter.run(namespace, '--prepare-reviewed-image', json.dumps(manifest).encode())
+                adapter.run(operational, '--prepare-reviewed-image', json.dumps(manifest).encode())
             self.assertIs(caught.exception, failure)
             self.assertEqual(os.environ[existing], 'prior-descriptor')
             self.assertNotIn(absent, os.environ)

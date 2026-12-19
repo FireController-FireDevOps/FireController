@@ -47,7 +47,9 @@ func getJobRevision(store *core.Store) http.HandlerFunc {
 				return err
 			}
 			item.State = []byte(state.String)
-			if !state.Valid || !validStoredJobHistory(item, scope.ProjectID, jobID) {
+			var published bool
+			item, published = presentStoredJobHistory(item, scope.ProjectID, jobID)
+			if !state.Valid || !published {
 				return jobHistoryUnavailable()
 			}
 			return nil

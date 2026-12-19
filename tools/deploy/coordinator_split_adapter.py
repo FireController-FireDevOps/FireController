@@ -3,6 +3,8 @@
 Not installed. The renderer retains original call/preimage/window functions.
 Existing operation directories must never be converted/adopted with this code.
 """
+from collections.abc import Callable
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -113,12 +115,27 @@ def _manifest_member_digest(target):
         os.close(fd)
 
 
-def run(namespace, mode, manifest_bytes):
+@dataclass(frozen=True, kw_only=True)
+class OperationalContext:
+    """Explicit bindings from the independently reviewed coordinator template."""
+
+    root: Path
+    source: str
+    release_lease: str | Path
+    call: Callable[..., subprocess.CompletedProcess[str]]
+    preimage: Callable[[], dict[str, object]]
+    window: Callable[[], None]
+    prior_image: str | None = None
+
+
+def run(operational: OperationalContext, mode, manifest_bytes):
     if mode not in ('--prepare-reviewed-image', '--admit-reviewed-operation'):
         raise ValueError('explicit split operation mode required')
-    root, source = namespace['R'], namespace['SOURCE']
-    call, preimage, window = namespace['call'], namespace['preimage'], namespace['window']
-    release_lease = Path(namespace['RELEASE_LEASE'])
+    if type(operational) is not OperationalContext:
+        raise ValueError('explicit coordinator operational context required')
+    root, source = operational.root, operational.source
+    call, preimage, window = operational.call, operational.preimage, operational.window
+    release_lease = Path(operational.release_lease)
     def reject_original_coordinator():
         if os.path.lexists(root/'coordinator-started.json'):
             raise ValueError('historical operation cannot be adopted')
@@ -130,7 +147,7 @@ def run(namespace, mode, manifest_bytes):
          'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
          'canonical-proof.json','release/bin/fcd'} <= set(hashes):
         raise ValueError('execution manifest is incomplete')
-    prior_image = namespace.get('IMAGE')
+    prior_image = operational.prior_image
     if not isinstance(prior_image, str):
         raise ValueError('coordinator requires a digest-pinned prior IMAGE binding')
     reference, separator, digest = prior_image.rpartition('@')
