@@ -506,6 +506,13 @@ def _run_observed(work, lease, lease_identity, command, *, timeout=210, scoped_u
         receipt=launcher_output.read(limit+1)
         if code == 0:
             require_normal_exit(receipt, limit)
+            if success_scope is not None:
+                receipt_invocation = scoped_report_launcher_invocation(unit, receipt)
+                if receipt_invocation is None:
+                    # Name-only identifies this live exit, never a recovery witness.
+                    return ObservedScopedExit(code)
+                if sample is not None and receipt_invocation != sample[0]:
+                    raise Refuse("original supervised report launcher identity unproven")
             if sample is None:
                 return ObservedScopedExit(code)
             try:

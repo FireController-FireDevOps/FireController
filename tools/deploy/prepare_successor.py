@@ -181,6 +181,10 @@ def references_root(text, root):
             except ValueError:
                 continue
         for candidate in candidates:
+            # Attached short-option absolute values need command-specific parsing.
+            # Keep separate operands and explicit equals forms on the normal path.
+            if re.match(r'^-[A-Za-z0-9]+/', candidate):
+                raise ValueError('ambiguous attached absolute successor operand')
             if ('=' in candidate and (candidate.startswith('-') or
                     (not value.startswith('/') or node in command_literals)
                     and candidate.split('=', 1)[0].isidentifier())):

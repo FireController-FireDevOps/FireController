@@ -53,18 +53,38 @@ def staged_intent_bytes(fd):
 
 
 def intent_synced_before_unlink(events):
-    for index, event in enumerate(events):
-        if event[0] == 'output-unlink':
-            return False
-        if event[0] != 'intent-link':
-            continue
-        _, staged, parent, published = event
-        if not published or ('staged-fsync', staged, published) not in events[:index]:
-            return False
-        later = events[index + 1:]
-        if ('output-unlink',) not in later:
-            return False
-        return ('fsync', parent) in later[:later.index(('output-unlink',))]
+    synced = set()
+    current = None
+    durable = False
+    for event in events:
+        match event:
+            case ('staged-fsync', inode, published):
+                synced.add((inode, published))
+            case ('intent-link', staged, parent, published):
+                current = parent if published and (staged, published) in synced else None
+                durable = False
+            case ('intent-unlink',):
+                current = None
+                durable = False
+            case ('fsync', parent) if current is not None and parent == current:
+                durable = True
+            case ('output-unlink', *_):
+                return durable
+    return False
+
+
+def output_synced_before_receipt(events):
+    parent = None
+    durable = False
+    for event in events:
+        match event:
+            case ('output-unlink', identity):
+                parent = identity
+                durable = False
+            case ('fsync', identity) if parent is not None and identity == parent:
+                durable = True
+            case ('disposal-receipt-link',):
+                return durable
     return False
 
 
@@ -80,6 +100,10 @@ def crash_child(record, crash_at, count_file):
         original = getattr(os, name)
 
         def step(*a, **kw):
+            output_parent = None
+            if trace_intent and name == 'unlink' and Path(a[0]) == output:
+                parent_stat = output.parent.stat()
+                output_parent = parent_stat.st_dev, parent_stat.st_ino
             result = original(*a, **kw)
             # Only record ordering on the uninterrupted failure run, after
             # the observed call completed. Inode identity avoids FD reuse.
@@ -95,8 +119,14 @@ def crash_child(record, crash_at, count_file):
                     fd = int(a[0].removeprefix('/proc/self/fd/'))
                     events.append(('intent-link', descriptor_identity(fd),
                                    descriptor_identity(kw['dst_dir_fd']), staged_intent_bytes(fd)))
-                elif name == 'unlink' and Path(a[0]) == output:
-                    events.append(('output-unlink',))
+                elif name == 'link' and a[1] == 'failed-equivalent-disposal.json':
+                    events.append(('disposal-receipt-link',))
+                elif name == 'unlink':
+                    unlink_path = Path(a[0])
+                    if unlink_path == output:
+                        events.append(('output-unlink', output_parent))
+                    elif unlink_path.name == 'failed-disposal-intent.json':
+                        events.append(('intent-unlink',))
             steps[0] += 1
             if steps[0] == crash_at:
                 os._exit(CRASHED)
@@ -114,10 +144,23 @@ def crash_child(record, crash_at, count_file):
         if trace_intent:
             if not intent_synced_before_unlink(events):
                 raise AssertionError("intent file sync, link and parent directory sync must precede output unlink")
+            if not output_synced_before_receipt(events):
+                raise AssertionError("output unlink and parent directory sync must precede disposal receipt link")
         Path(count_file).write_text(json.dumps([steps[0], outcome]))
 
 
 class IntentOrderingTests(unittest.TestCase):
+    def test_output_unlink_requires_exact_parent_sync_before_receipt(self):
+        data, other = (1, 7), (1, 8)
+        unlink = ('output-unlink', data)
+        sync = ('fsync', data)
+        receipt = ('disposal-receipt-link',)
+        self.assertTrue(output_synced_before_receipt([unlink, sync, receipt]))
+        for trace in ([sync, unlink, receipt], [unlink, ('fsync', other), receipt],
+                      [unlink, receipt, sync], [unlink, sync], [sync, receipt]):
+            with self.subTest(trace=trace):
+                self.assertFalse(output_synced_before_receipt(trace))
+
     def test_only_synced_exact_intent_and_parent_before_unlink_qualify(self):
         staged, parent, unrelated = (1, 1), (1, 2), (1, 3)
         published = b'{"fixture": true}'
@@ -126,6 +169,15 @@ class IntentOrderingTests(unittest.TestCase):
         parent_sync = ('fsync', parent)
         unlink = ('output-unlink',)
         self.assertTrue(intent_synced_before_unlink([file_sync, link, parent_sync, unlink]))
+        replacement = ('intent-link', unrelated, parent, published)
+        remove = ('intent-unlink',)
+        replacement_sync = ('staged-fsync', unrelated, published)
+        prefix = [file_sync, link, parent_sync, remove]
+        self.assertTrue(intent_synced_before_unlink(
+            prefix + [replacement_sync, replacement, parent_sync, unlink]))
+        for tail in ([unlink], [replacement, parent_sync, unlink],
+                     [replacement_sync, replacement, unlink]):
+            self.assertFalse(intent_synced_before_unlink(prefix + tail))
         for trace in (
             [('staged-fsync', staged, b''), link, parent_sync, unlink],
             [('staged-fsync', staged, b'{"fixture": false}'), link, parent_sync, unlink],

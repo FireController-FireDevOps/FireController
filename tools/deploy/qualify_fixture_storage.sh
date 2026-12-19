@@ -15,7 +15,7 @@ parent="$(mktemp -d "$RUNNER_TEMP/fc-storage-proof.XXXXXX")"
 mount_path="$parent/volume"
 image="$parent/private.ext4"
 retain_fixture() {
-    printf '%s\n' 'Fixture volume not proven unmounted; leaving its directory in place' >&2
+    printf '%s\n' 'Fixture volume not proven unmounted; leaving its directory in place' >&2 || :
     if (( $1 == 0 )); then exit 1; fi
     exit "$1"
 }
