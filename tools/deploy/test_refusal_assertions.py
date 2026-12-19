@@ -118,6 +118,9 @@ def reason_checked(nodes, writes, name, after, caught_types):
             if (node.func.attr in ("assertEqual", "assertIs")
                     and operand_shape(left, node.lineno) == operand_shape(right, node.lineno)):
                 continue
+            if (node.func.attr == "assertIn" and isinstance(left, ast.Constant)
+                    and left.value in ("", b"")):
+                continue
             if (node.func.attr == "assertRegex" and isinstance(right, ast.Constant)
                     and generic_refusal_regex(right.value)):
                 continue
@@ -152,20 +155,20 @@ def suite_reason_checked(binding, item_index, following, writes, name, caught_ty
            for node in ast.walk(statement)):
         return False
     checks = []
-    reused = writes.count(name) != 1
     for statement in following:
-        # Do not infer control flow through a later branch, loop or handler,
-        # and do not follow a reused name past its immediate assertion.
+        # Stay in this catch's straight-line suite. A write includes a
+        # named expression inside a call or alias, not just a later catch.
+        if any(isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
+               for node in ast.walk(statement)):
+            break
         direct = (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call))
         simple_alias = (isinstance(statement, ast.Assign) and len(statement.targets) == 1
-                        and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id != name)
-        if not direct and (reused or not simple_alias):
+                        and isinstance(statement.targets[0], ast.Name))
+        if not direct and not simple_alias:
             break
         checks.append(statement.value if direct else statement)
         if reason_checked(checks, writes, name, binding.end_lineno, caught_types):
             return True
-        if reused:
-            break
     return False
 
 
@@ -359,6 +362,35 @@ class RefusalAssertionTest(unittest.TestCase):
             "    with self.assertRaises(Refuse) as valid:\n        run()\n"
             "    message = str(valid.exception)\n"
             "    self.assertEqual(message, 'headroom required')\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [2, 5])
+
+    def test_scan_allows_local_alias_before_rebind_but_never_credits_later_catch(self):
+        path = temporary_root(self) / "refusal_scan_local_alias.py"
+        path.write_text(
+            "def test_x(self):\n"
+            "    with self.assertRaises(Refuse) as raised:\n        run()\n"
+            "    message = str(raised.exception)\n"
+            "    self.assertEqual(message, 'first reason')\n"
+            "    with self.assertRaises(Refuse) as raised:\n        run()\n"
+            "    with self.assertRaises(Refuse) as raised:\n        run()\n"
+            "    detail = str(raised.exception)\n"
+            "    self.assertEqual(detail, 'third reason')\n"
+            "    with self.assertRaises(Refuse) as raised:\n        run()\n"
+            "    self.assertEqual(str((raised := other()).exception), 'not the refusal')\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [6, 12])
+
+    def test_scan_counts_only_nonempty_substring_reason_literals(self):
+        path = temporary_root(self) / "refusal_scan_substring.py"
+        path.write_text(
+            "def test_x(self):\n"
+            "    with self.assertRaises(Refuse) as empty:\n        run()\n"
+            "    self.assertIn('', str(empty.exception))\n"
+            "    with self.assertRaises(Refuse) as empty_bytes:\n        run()\n"
+            "    self.assertIn(member=b'', container=empty_bytes.exception.args[0])\n"
+            "    with self.assertRaises(Refuse) as named:\n        run()\n"
+            "    self.assertIn(member='headroom', container=str(named.exception))\n"
         )
         self.assertEqual([line for _, _, line in unchecked_refusals(path)], [2, 5])
 
