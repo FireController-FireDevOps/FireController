@@ -438,6 +438,9 @@ function cleanHTML(text: string, compact: boolean): string {
   }
 
   const references = new Map<string, string>();
+  const inlineCode = shape.code.filter((range) => !range.block);
+  const markdownCodeStarts = new Set(inlineCode.map(({ start }) => start));
+  const markdownCodeEnds = new Set(inlineCode.map(({ end }) => end));
   let previousCodeEnd = -1;
   for (const [index, tag] of tags.entries()) {
     if (edits.covers(tag.start)) continue;
@@ -446,14 +449,22 @@ function cleanHTML(text: string, compact: boolean): string {
       const close = tags[index + 1];
       const body = text.slice(tag.end, close.start);
       if (body && !/[<\r\n]/u.test(body)) {
-        const separator = previousCodeEnd === tag.start ? ' ' : '';
-        edits.add(tag.start, close.end, separator + htmlCodeSpan(body, references));
+        const before = previousCodeEnd === tag.start || markdownCodeEnds.has(tag.start) ? ' ' : '';
+        const after = markdownCodeStarts.has(close.end) ? ' ' : '';
+        edits.add(tag.start, close.end, before + htmlCodeSpan(body, references) + after);
         previousCodeEnd = close.end;
         continue;
       }
     }
-    const replacement = tagReplacement(tag.name, text.slice(tag.start, tag.end));
-    if (replacement !== text.slice(tag.start, tag.end)) edits.add(tag.start, tag.end, replacement);
+    const raw = text.slice(tag.start, tag.end);
+    let replacement = tagReplacement(tag.name, raw);
+    if (tag.name === 'p' && scopes[index]) {
+      const before = text.slice(lineStart(text, tag.start), tag.start);
+      const prefix = quotePrefix(before);
+      // Keep generated paragraph separators inside the original quote.
+      if (prefix.depth > 0) replacement = replacement.replaceAll('\n', '\n' + before.slice(0, prefix.end));
+    }
+    if (replacement !== raw) edits.add(tag.start, tag.end, replacement);
   }
   return edits.apply(text);
 }

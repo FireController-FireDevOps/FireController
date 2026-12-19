@@ -579,7 +579,7 @@ function validReviewPull(value: unknown, projected = false): value is ReviewPull
 function validFindingRoute(value: unknown): boolean {
   if (!record(value) || !keys(value, ['id','target_pull_number','revision','state','disposition','reason','actor','decided_at','fix_sha','proof_note','fixed_at']) || typeof value.id !== 'string' || !/^review_route_[a-f0-9]{32}$/u.test(value.id) || (value.target_pull_number !== 0 && !pullNumber(value.target_pull_number)) || !positive(value.revision) || typeof value.state !== 'string' || !['active','superseded'].includes(value.state) || typeof value.disposition !== 'string' || !['unadjudicated','accepted','rejected','deferred'].includes(value.disposition) || !checkpointText(value.reason,2048,false) || !checkpointText(value.actor,128,false) || !sha(value.fix_sha) || !checkpointText(value.proof_note,2048,false)) return false;
   if (value.disposition === 'unadjudicated') return value.reason === '' && value.actor === '' && value.decided_at === '' && value.fix_sha === '' && value.proof_note === '' && value.fixed_at === '';
-  if (!checkpointText(value.reason,2048,true) || !id(value.actor) || !validRetainedDecisionTimestamp(value.decided_at)) return false;
+  if (!checkpointText(value.reason,2048,true) || !(typeof value.actor === 'string' && value.actor.length > 0 && value.actor.length <= 128 && !/[^A-Za-z0-9_-]/u.test(value.actor)) || !validRetainedDecisionTimestamp(value.decided_at)) return false;
   if (value.fix_sha === '') return value.proof_note === '' && value.fixed_at === '';
   return value.disposition === 'accepted' && checkpointText(value.proof_note,2048,true) && validRetainedDecisionTimestamp(value.fixed_at);
 }

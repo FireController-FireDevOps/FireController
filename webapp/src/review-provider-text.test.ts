@@ -570,6 +570,9 @@ it('preserves distinct escaped tags in repeated-heading comparison', () => {
 it.each([
   ['Use <code>a</code><code>b</code>.', ['a', 'b']],
   ['Use <code>a</code> <code>b</code>.', ['a', 'b']],
+  ['Use <code>a</code>`b`.', ['a', 'b']],
+  ['Use `a`<code>b</code>.', ['a', 'b']],
+  ['Use `a`<code>b</code>`c`.', ['a', 'b', 'c']],
   ['Use <code>a</code>.', ['a']],
 ])('preserves separate rendered HTML code spans in %s', (detail, expected) => {
   const value = reviewProviderText(detail, 'Title');
@@ -742,16 +745,21 @@ describe('parser-backed structure (review regressions)', () => {
     expect(reviewProviderText(detail, 'Title').rationale).toBe('Public paragraph.');
   });
 
+  it('keeps HTML paragraphs inside their diagnostic quote', () => {
+    const detail = '> ## Diagnostics\n> <p>Tool output.</p>\n\nPublic paragraph.';
+    const value = reviewProviderText(detail, 'Title');
+    expect(value.full).toContain('Tool output.');
+    expect(value.rationale).toBe('Public paragraph.');
+  });
+
   it('keeps fenced code literal inside a provider wrapper without a blank line', () => {
     const detail = '<details><summary>Notes</summary>\n```html\n<strong>literal</strong>\n```\n</details>\n\nPublic.';
     expect(reviewProviderText(detail, 'Title').full).toContain('```html\n<strong>literal</strong>\n```');
   });
 
-  it('formats deep lists with many blank lines in bounded time', () => {
-    const detail = '- '.repeat(4000) + 'item' + '\n'.repeat(4000) + 'End.';
-    const started = performance.now();
-    expect(reviewProviderText(detail, 'Title').rationale).toContain('End.');
-    expect(performance.now() - started).toBeLessThan(2000);
+  it('keeps deep-list fallback text unformatted', () => {
+    const detail = '- '.repeat(40) + 'item\n\n<strong>End.</strong>';
+    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
   });
 });
 

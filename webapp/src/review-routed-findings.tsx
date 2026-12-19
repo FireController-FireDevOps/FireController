@@ -400,6 +400,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
     next: (cursor: string) => movePage(() => paging.next(cursor)),
   };
   const page = query.data;
+  const terminal = isTerminalReadFailure(query.error);
   // Refresh drops every other cached page of this view, so Previous loads a
   // fresh page instead of showing the old snapshot; the current cursor
   // reloads in place and keeps its rows until the new read arrives.
@@ -464,23 +465,20 @@ function RoutedFindingsList({ number }: { number?: number }) {
           </button>
         )}
       </div>
-      {query.error ? (
-        <>
-          <ReadFailure
-            error={query.error}
-            retry={() => void query.refetch()}
-            busy={query.isFetching}
-            controlRef={refreshRef}
-          />
-          {paging.number > 1 && !isTerminalReadFailure(query.error) && (
-            <Pager paging={pagerPaging} label="routed findings" busy={query.isFetching} />
-          )}
-        </>
-      ) : !page ? (
+      {query.error && (
+        <ReadFailure
+          error={query.error}
+          retry={() => void query.refetch()}
+          busy={query.isFetching}
+          controlRef={refreshRef}
+        />
+      )}
+      {!terminal && !page && !query.error && (
         <p className="review-routed-checking" role="status">
           Checking routed findings…
         </p>
-      ) : (
+      )}
+      {!terminal && page && (
         <>
           {page.items.length ? (
             <ul className="review-routed-list">
@@ -497,10 +495,10 @@ function RoutedFindingsList({ number }: { number?: number }) {
               {paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}
             </p>
           )}
-          {(paging.number > 1 || page.has_more) && (
-            <Pager paging={pagerPaging} page={page} label="routed findings" busy={query.isFetching} />
-          )}
         </>
+      )}
+      {!terminal && (paging.number > 1 || (!query.error && page?.has_more)) && (
+        <Pager paging={pagerPaging} page={query.error ? undefined : page} label="routed findings" busy={query.isFetching} />
       )}
     </section>
   );

@@ -154,7 +154,7 @@ function DeferredList({ number }: { number?: number }) {
   return (
     <>
     {reload}
-    {refresh.error && !open && notice}
+    {!open && notice}
     <details
       className="panel review-routed-findings review-deferred-findings"
       open={open}
