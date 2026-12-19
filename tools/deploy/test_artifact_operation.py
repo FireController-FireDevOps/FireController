@@ -199,14 +199,24 @@ class OperationTests(unittest.TestCase):
         fsync = os.fsync
         directory = self.root.stat()
         receipt = self.root / "terminal.json"
+        witness = operation.receipt_witness_path(receipt)
 
         def track(fd):
             info = os.fstat(fd)
-            fsync(fd)
+            event = None
             if stat.S_ISREG(info.st_mode):
-                events.append(("file", (info.st_dev, info.st_ino), receipt.exists()))
+                event = ("file", (info.st_dev, info.st_ino), receipt.exists())
             elif os.path.samestat(info, directory) and receipt.exists():
-                events.append(("directory", (info.st_dev, info.st_ino), json.loads(receipt.read_text())))
+                try:
+                    linked = witness.stat()
+                except FileNotFoundError:
+                    linked_identity = None
+                else:
+                    linked_identity = (linked.st_dev, linked.st_ino)
+                event = ("directory", (info.st_dev, info.st_ino), json.loads(receipt.read_text()), linked_identity)
+            fsync(fd)
+            if event is not None:
+                events.append(event)
 
         with patch.object(operation.os, "fsync", side_effect=track):
             result = self.execute()
@@ -216,14 +226,13 @@ class OperationTests(unittest.TestCase):
         verified = receipt.stat()
         self.assertEqual(events[:2], [
             ("file", (verified.st_dev, verified.st_ino), False),
-            ("directory", (directory.st_dev, directory.st_ino), result),
+            ("directory", (directory.st_dev, directory.st_ino), result, None),
         ])
 
-        witness = operation.receipt_witness_path(receipt)
         witness_info = witness.stat()
         self.assertEqual(events[2:], [
             ("file", (witness_info.st_dev, witness_info.st_ino), True),
-            ("directory", (directory.st_dev, directory.st_ino), result),
+            ("directory", (directory.st_dev, directory.st_ino), result, (witness_info.st_dev, witness_info.st_ino)),
         ])
 
     def test_overlap_or_nul_refuses_before_producer_launch(self):

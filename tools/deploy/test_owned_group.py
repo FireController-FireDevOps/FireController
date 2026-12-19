@@ -167,9 +167,26 @@ class RunningMembersEvidenceTests(unittest.TestCase):
             with self.subTest(gone=type(gone).__name__):
                 self.assertFalse(self.scan(lambda pid: gone if pid == "41" else b"42 (x) S 1 8 8"))
 
+    @staticmethod
+    def zombie_stat(threads, pgid=b"7"):
+        fields = [b"Z", b"1", pgid, *([b"0"] * 14), threads, b"0"]
+        return b"41 (fixture name)) " + b" ".join(fields)
+
     def test_running_and_zombie_members(self):
         self.assertTrue(self.scan(lambda pid: b"41 (a b) S 1 7 7" if pid == "41" else b"42 (x) S 1 8 8"))
-        self.assertFalse(self.scan(lambda pid: b"41 (a) Z 1 7 7" if pid == "41" else b"42 (x) S 1 8 8"))
+        self.assertFalse(self.scan(lambda pid: self.zombie_stat(b"1") if pid == "41" else b"42 (x) S 1 8 8"))
+
+    def test_zombie_with_additional_threads_is_not_empty(self):
+        self.assertTrue(self.scan(
+            lambda pid: self.zombie_stat(b"2") if pid == "41" else b"42 (x) S 1 8 8"))
+        self.assertFalse(self.scan(
+            lambda pid: self.zombie_stat(b"2", pgid=b"8") if pid == "41" else b"42 (x) S 1 8 8"))
+
+    def test_uncertain_zombie_thread_count_does_not_prove_an_empty_group(self):
+        for raw in (b"41 (a) Z 1 7 7", self.zombie_stat(b"unknown"), self.zombie_stat(b"0")):
+            with (self.subTest(raw=raw),
+                  self.assertRaisesRegex(owned_group.Unsettled, "thread count uncertain")):
+                self.scan(lambda pid: raw if pid == "41" else b"42 (x) S 1 8 8")
 
     def test_unreadable_entry_is_uncertain(self):
         for error in (PermissionError(), OSError(5, "I/O error")):

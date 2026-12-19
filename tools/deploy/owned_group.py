@@ -77,10 +77,10 @@ def leader_exited(process):
 
 
 def running_members(pgid):
-    """Report whether any process other than a zombie is in group pgid.
+    """Report whether any member of group pgid still has running work.
 
-    Only a process that has gone counts as absent. An entry that cannot be
-    read or parsed is uncertain, so the group is never reported empty on it.
+    A zombie thread-group leader may still have other threads. Only a verified
+    lone zombie has no live threads; uncertain inventory cannot prove emptiness.
     """
     try:
         entries = os.listdir("/proc")
@@ -100,7 +100,17 @@ def running_members(pgid):
         fields = tail.split()
         if not close or len(fields) < 3 or not fields[2].lstrip(b"-").isdigit():
             raise Unsettled("process entry malformed: " + entry)
-        if int(fields[2]) == pgid and fields[0] not in (b"Z", b"X"):
+        if int(fields[2]) != pgid:
+            continue
+        if fields[0] == b"Z":
+            # /proc/PID/stat field 20 is num_threads. The suffix starts
+            # at field 3, so it is index 17 after the parenthesized name.
+            threads = fields[17] if len(fields) > 17 else b""
+            if not threads.isdigit() or threads.startswith(b"0"):
+                raise Unsettled("process entry thread count uncertain: " + entry)
+            if threads != b"1":
+                return True
+        elif fields[0] != b"X":
             return True
     return False
 

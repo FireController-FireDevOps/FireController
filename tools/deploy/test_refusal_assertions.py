@@ -87,6 +87,16 @@ def reason_checked(nodes, writes, name, after, caught_types):
             return assignments[node.id].value
         return node
 
+    def operand_shape(node, line):
+        if isinstance(node, ast.AST):
+            resolved = resolve_alias(node, line)
+            return (type(resolved), tuple(
+                (field, operand_shape(value, line)) for field, value in ast.iter_fields(resolved)
+            ))
+        if isinstance(node, list):
+            return tuple(operand_shape(value, line) for value in node)
+        return node
+
     def direct_exception(node):
         return (isinstance(node, ast.Attribute) and node.attr == "exception"
                 and isinstance(node.value, ast.Name) and node.value.id == name)
@@ -105,6 +115,9 @@ def reason_checked(nodes, writes, name, after, caught_types):
         left, right = (assertion_operand(node, index, keyword)
                        for index, keyword in enumerate(ASSERTION_OPERANDS[node.func.attr]))
         if left is not None and right is not None:
+            if (node.func.attr in ("assertEqual", "assertIs")
+                    and operand_shape(left, node.lineno) == operand_shape(right, node.lineno)):
+                continue
             if (node.func.attr == "assertRegex" and isinstance(right, ast.Constant)
                     and generic_refusal_regex(right.value)):
                 continue
@@ -127,14 +140,16 @@ def binding_suites(function, nodes):
         for _, suite in ast.iter_fields(parent):
             if isinstance(suite, list):
                 for index, binding in enumerate(suite):
-                    if isinstance(binding, (ast.With, ast.AsyncWith)) and len(binding.items) == 1:
-                        yield id(binding.items[0].context_expr), (binding, suite[index + 1:])
+                    if isinstance(binding, (ast.With, ast.AsyncWith)):
+                        for item_index, item in enumerate(binding.items):
+                            yield id(item.context_expr), (binding, item_index, suite[index + 1:])
 
 
-def suite_reason_checked(binding, following, writes, name, caught_types):
+def suite_reason_checked(binding, item_index, following, writes, name, caught_types):
     """Only an executed, straight-line assertion after the matching context counts."""
     if any(isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
-           for statement in binding.body for node in ast.walk(statement)):
+           for statement in (*binding.items[item_index + 1:], *binding.body)
+           for node in ast.walk(statement)):
         return False
     checks = []
     reused = writes.count(name) != 1
@@ -177,10 +192,10 @@ def unchecked_refusals(path):
                 continue
             location = suites.get(id(call))
             if location is not None:
-                binding, following = location
-                name = binding.items[0].optional_vars
+                binding, item_index, following = location
+                name = binding.items[item_index].optional_vars
                 if isinstance(name, ast.Name) and suite_reason_checked(
-                        binding, following, writes, name.id, caught_types):
+                        binding, item_index, following, writes, name.id, caught_types):
                     continue
             found.append((path.name, function.name, call.lineno))
     return found
@@ -318,6 +333,34 @@ class RefusalAssertionTest(unittest.TestCase):
             "    with self.assertRaisesRegex(Refuse, expected_regex='headroom'):\n        run()\n"
         )
         self.assertEqual([line for _, _, line in unchecked_refusals(path)], [2, 3, 4, 6])
+
+
+    def test_scan_uses_exact_grouped_refusal_binding(self):
+        path = temporary_root(self) / "refusal_scan_grouped.py"
+        path.write_text(
+            "def test_x(self):\n"
+            "    with self.subTest(case='ok'), self.assertRaises(Refuse) as valid:\n        run()\n"
+            "    self.assertIn('headroom', str(valid.exception))\n"
+            "    with self.subTest(case='no reason'), self.assertRaises(Refuse) as missing:\n        run()\n"
+            "    with self.assertRaises(Refuse) as overwritten, other_context() as overwritten:\n        run()\n"
+            "    self.assertIn('headroom', str(overwritten.exception))\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [5, 7])
+
+    def test_scan_rejects_self_comparisons_including_aliases(self):
+        path = temporary_root(self) / "refusal_scan_self_compare.py"
+        path.write_text(
+            "def test_x(self):\n"
+            "    with self.assertRaises(Refuse) as direct:\n        run()\n"
+            "    self.assertEqual(str(direct.exception), str(direct.exception))\n"
+            "    with self.assertRaises(Refuse) as aliased:\n        run()\n"
+            "    error = aliased.exception\n"
+            "    self.assertEqual(str(error), str(aliased.exception))\n"
+            "    with self.assertRaises(Refuse) as valid:\n        run()\n"
+            "    message = str(valid.exception)\n"
+            "    self.assertEqual(message, 'headroom required')\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [2, 5])
 
 
 if __name__ == "__main__":
