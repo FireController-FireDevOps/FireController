@@ -68,6 +68,35 @@ class RetentionReportFailureTests(unittest.TestCase):
                     stderr.write.assert_called_once()
 
 
+class LeaseValidationCleanupTests(unittest.TestCase):
+    def test_open_lease_cleans_up_failed_validation_and_preserves_original(self):
+        import stat
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        info = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=42, st_dev=1, st_ino=2)
+        for original in (OSError("validation refused"), KeyboardInterrupt()):
+            for close_error in (None, OSError("close failed")):
+                with self.subTest(original=type(original), close_error=close_error):
+                    path = Mock()
+                    path.resolve.return_value = path
+                    path.lstat.return_value = info
+                    lease = Mock()
+                    lease.close.side_effect = close_error
+                    fake_os = Mock(O_RDWR=os.O_RDWR, O_NOFOLLOW=os.O_NOFOLLOW, O_NONBLOCK=os.O_NONBLOCK)
+                    fake_os.geteuid.return_value = 42
+                    fake_os.open.return_value = 7
+                    fake_os.fdopen.return_value = lease
+                    with (patch.object(r, "Path", return_value=path),
+                          patch.object(r, "os", fake_os),
+                          patch.object(r, "validate_lease", side_effect=original),
+                          self.assertRaises(type(original)) as raised):
+                        r.open_lease("/fake/lease")
+                    self.assertIs(raised.exception, original)
+                    lease.close.assert_called_once_with()
+                    fake_os.close.assert_not_called()
+
+
 class RetentionTests(unittest.TestCase):
     def setUp(self):
         self.root = temporary_root(self)
