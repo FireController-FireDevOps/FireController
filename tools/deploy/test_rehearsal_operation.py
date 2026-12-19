@@ -898,6 +898,22 @@ class ForegroundOwnerWaitTests(unittest.TestCase):
 
 
 class ForegroundCustodyCallbackTests(unittest.TestCase):
+    def test_deferred_cancellation_takes_priority_without_notifying_descendants(self):
+        child = Mock(returncode=0, left_members=True)
+        notify = Mock()
+        with patch.object(operation, "wait_foreground", return_value=0):
+            with self.assertRaises(operation.ForegroundDescendants) as held:
+                operation.wait_and_notify_foreground(child, 5, lambda: False, notify)
+        notify.assert_not_called()
+        # Model a cancellation recorded as the deferred handlers are restored.
+        with self.assertRaises(operation.ForegroundCancelled) as reported:
+            operation.finish_foreground_wait(True, held.exception)
+        self.assertIs(reported.exception.__cause__, held.exception)
+        with self.assertRaises(operation.ForegroundDescendants) as unchanged:
+            operation.finish_foreground_wait(False, held.exception)
+        self.assertIs(unchanged.exception, held.exception)
+        self.assertIsNone(operation.finish_foreground_wait(False, None))
+
     def test_settled_callback_is_after_owner_wait_and_never_claims_uncertain_state(self):
         for returncode, descendants, cancelled, error in (
             (0, False, False, None),
@@ -906,9 +922,23 @@ class ForegroundCustodyCallbackTests(unittest.TestCase):
             (0, True, False, "left descendants"),
         ):
             with self.subTest(returncode=returncode, descendants=descendants, cancelled=cancelled):
-                child = Mock(returncode=returncode, left_members=descendants)
+                child = Mock(returncode=None, left_members=False)
                 calls = Mock()
-                calls.wait.return_value = 0
+                observed = []
+
+                def finish_wait(process, _timeout, _cancelled):
+                    self.assertIs(process, child)
+                    self.assertIsNone(process.returncode)
+                    self.assertFalse(process.left_members)
+                    process.returncode = returncode
+                    process.left_members = descendants
+                    return 0
+
+                def observe_settlement(process):
+                    observed.append((process, process.returncode, process.left_members))
+
+                calls.wait.side_effect = finish_wait
+                calls.notify.side_effect = observe_settlement
                 with patch.object(operation, "wait_foreground", calls.wait):
                     if error:
                         with self.assertRaisesRegex(Refuse, error):
@@ -918,6 +948,12 @@ class ForegroundCustodyCallbackTests(unittest.TestCase):
                             child, 5, lambda: cancelled, calls.notify), 0)
                 expected = ["wait", "notify"] if returncode is not None and not descendants else ["wait"]
                 self.assertEqual([entry[0] for entry in calls.mock_calls], expected)
+                if "notify" in expected:
+                    calls.notify.assert_called_once_with(child)
+                    self.assertEqual(observed, [(child, returncode, descendants)])
+                else:
+                    calls.notify.assert_not_called()
+                    self.assertEqual(observed, [])
 
 
 class FixtureWorkspaceCleanupTests(unittest.TestCase):
