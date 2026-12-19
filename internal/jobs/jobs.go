@@ -724,7 +724,9 @@ func jobHistory(store *core.Store) http.HandlerFunc {
 				break
 			}
 			item.State = json.RawMessage(state.String)
-			if !state.Valid || !validStoredJobHistory(item, scope.ProjectID, jobID) {
+			var published bool
+			item, published = presentStoredJobHistory(item, scope.ProjectID, jobID)
+			if !state.Valid || !published {
 				core.WriteError(w, jobHistoryUnavailable())
 				return
 			}

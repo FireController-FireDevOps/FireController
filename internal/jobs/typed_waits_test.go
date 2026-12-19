@@ -157,6 +157,46 @@ func TestClearCompletedHumanWaitDoesNotReblockOrWakeDependent(t *testing.T) {
 	}
 }
 
+func TestTypedWaitReadPreservesWriterGeneratedID(t *testing.T) {
+	a, _, token, _, base := progressFixture(t)
+	const note = "Finish assessment."
+	progressOK(t, a.call(http.MethodPatch, base, token, "add-wait", map[string]any{
+		"expected_revision": 1, "add_blocker": map[string]any{"kind": "text", "text": note},
+	}), 200)
+	read := func() jobblocker.Entry {
+		t.Helper()
+		r := a.call(http.MethodGet, base+"?include_blockers=true", token, "", nil)
+		progressOK(t, r, 200)
+		var got struct {
+			Blockers []jobblocker.Entry
+		}
+		decodeResponse(t, r, &got)
+		if len(got.Blockers) != 1 || got.Blockers[0].Kind != jobblocker.Text || got.Blockers[0].Text != note {
+			t.Fatal(got.Blockers)
+		}
+		return got.Blockers[0]
+	}
+	first := read()
+	if !strings.HasPrefix(first.ID, "blocker_") || len(first.ID) != len("blocker_")+32 || read().ID != first.ID {
+		t.Fatalf("live view did not preserve the generated wait ID: %q", first.ID)
+	}
+}
+
+func TestTypedWaitReadRejectsAnUnsupportedRetainedID(t *testing.T) {
+	a, project, token, _, base := progressFixture(t)
+	r := a.call(http.MethodGet, base, token, "", nil)
+	progressOK(t, r, 200)
+	var current jobValue
+	decodeResponse(t, r, &current)
+	const legacyLabel = "archive.note"
+	if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO job_typed_blockers(project_id,job_id,id,kind,detail) VALUES(?,?,?,'text',?)`,
+		project, current.ID, legacyLabel, "Retained annotation"); err != nil {
+		t.Fatal(err)
+	}
+	progressOK(t, a.call(http.MethodGet, base+"?include_blockers=true", token, "", nil), http.StatusInternalServerError)
+	progressOK(t, a.call(http.MethodGet, base, token, "", nil), http.StatusOK)
+}
+
 func TestTypedWaitReadRecoversOversizedRetainedSet(t *testing.T) {
 	a, project, token, _, base := progressFixture(t)
 	var current jobValue

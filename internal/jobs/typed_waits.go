@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -127,6 +128,10 @@ func validateTypedWaitEdit(req editRequest) error {
 	return nil
 }
 
+// The live API publishes wait IDs in the browser's selector format. Keep
+// stored target semantics, mutations and archival metadata independent.
+var liveTypedWaitID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+
 func readTypedWaits(ctx context.Context, tx *sql.Tx, projectID, jobID string) ([]jobblocker.Entry, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT b.id,b.kind,b.target_job,b.target_pull,b.target_worker,b.detail
  FROM job_typed_blockers b LEFT JOIN jobs j ON j.project_id=b.project_id AND j.id=b.target_job
@@ -143,7 +148,7 @@ func readTypedWaits(ctx context.Context, tx *sql.Tx, projectID, jobID string) ([
 			return nil, err
 		}
 		// Recover a mixed-version set by exposing all stable IDs, never a truncated set.
-		if !entry.Valid() || len(entries) >= jobblocker.MaxReadableEntries {
+		if !entry.Valid() || !liveTypedWaitID.MatchString(entry.ID) || len(entries) >= jobblocker.MaxReadableEntries {
 			return nil, contextUnavailable()
 		}
 		entries = append(entries, entry)

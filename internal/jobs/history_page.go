@@ -23,6 +23,37 @@ func validStoredJobHistory(item historyEntry, projectID, jobID string) bool {
 	return len(item.State) <= maxProgressHistory && fitsRetainedHistoryState(len(item.State), len(projectID)) && validStoredJobHistoryContents(item, projectID, jobID)
 }
 
+// presentStoredJobHistory shapes the archived response, without rewriting its
+// retained source. Legacy entries without any progress keep that shape.
+func presentStoredJobHistory(item historyEntry, projectID, jobID string) (historyEntry, bool) {
+	if !validStoredJobHistory(item, projectID, jobID) {
+		return historyEntry{}, false
+	}
+	var state map[string]json.RawMessage
+	if json.Unmarshal(item.State, &state) != nil {
+		return historyEntry{}, false
+	}
+	raw, ok := state["progress"]
+	if !ok {
+		return item, true
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return historyEntry{}, false
+	}
+	if _, ok := fields["blocker"]; ok {
+		return item, true
+	}
+	fields["blocker"] = json.RawMessage(`""`)
+	normalized, err := json.Marshal(fields)
+	if err != nil {
+		return historyEntry{}, false
+	}
+	state["progress"] = normalized
+	item.State, err = json.Marshal(state)
+	return item, err == nil
+}
+
 func validStoredJobHistoryContents(item historyEntry, projectID, jobID string) bool {
 	_, _, valid := decodeStoredJobHistory(item, projectID, jobID)
 	return valid

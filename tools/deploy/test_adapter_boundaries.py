@@ -33,12 +33,22 @@ class BoundaryTest(unittest.TestCase):
                 (deploy/'artifact_retention.py').write_text(load_marker('retention'))
                 (root/'coordinator_split_adapter.py').write_text(
                     load_marker('adapter') +
+                    "from dataclasses import dataclass\n"
                     "import prepared_release\nimport prepared_image_content\n"
-                    "def run(ns, mode, manifest_bytes):\n"
+                    "@dataclass(frozen=True, kw_only=True)\n"
+                    "class OperationalContext:\n"
+                    " root: Path\n"
+                    " source: str\n"
+                    " release_lease: Path\n"
+                    " call: object\n"
+                    " preimage: object\n"
+                    " window: object\n"
+                    " prior_image: str | None = None\n"
+                    "def run(operational, mode, manifest_bytes):\n"
                     " assert prepared_release.QUALIFIED == prepared_image_content.QUALIFIED == 'fixture'\n"
-                    " assert Path(__file__).parent == ns['R']\n"
+                    " assert Path(__file__).parent == operational.root\n"
                     " assert mode == '--prepare-reviewed-image'\n"
-                    " (ns['R']/'executed').write_text('ran')\n")
+                    " (operational.root/'executed').write_text('ran')\n")
                 for name in ['prepared_release.py','prepared_image_content.py','owned_group.py','image.py','rollout.py',
                              'canonical-proof.json','release/bin/fcd']:
                     (root/name).parent.mkdir(parents=True,exist_ok=True)
