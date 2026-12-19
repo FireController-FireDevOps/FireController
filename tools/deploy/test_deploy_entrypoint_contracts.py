@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import artifact_operation
 import artifact_retention as retention
+import artifact_schedule
 import bounded_rehearsal
 import prepare_rehearsal
 import prepare_successor
@@ -72,6 +73,9 @@ class EntrypointContracts(unittest.TestCase):
             (artifact_operation, "require_entrypoint_stdio",
              ["--root", "/fixture/work", "--lock-file", "/fixture/lease", "--producer-only", "--", "inert"],
              [(artifact_operation, "execute", ordinary)]),
+            (artifact_schedule, "require_entrypoint_stdio",
+             ["--config", "/fixture/config", "--lock-file", "/fixture/lease"],
+             [(artifact_schedule, "inspect", ordinary)]),
             (retention, "require_entrypoint_stdio",
              ["--root", "/fixture/work", "--manifest", "/fixture/manifest", "--lock-file", "/fixture/lease",
               "--current-revision", "current", "--verified-rollback-revision", "rollback"],
@@ -112,6 +116,9 @@ class EntrypointContracts(unittest.TestCase):
                             raise retention.Refuse("inert invalid stdout")
 
                     stack.enter_context(patch.object(module, guard, side_effect=check_report))
+                    if module is artifact_schedule:
+                        stack.enter_context(patch.object(module, "require_descriptor",
+                                                         side_effect=retention.Refuse("invalid report FD")))
                     for target, name, value in effects:
                         def effect(*args, name=name, value=value, **kwargs):
                             events.append(name)
@@ -119,8 +126,13 @@ class EntrypointContracts(unittest.TestCase):
                         stack.enter_context(patch.object(target, name, side_effect=effect))
 
                     if not valid:
-                        with self.assertRaisesRegex(retention.Refuse, "inert invalid stdout"):
-                            module.main()
+                        if module is artifact_schedule:
+                            with self.assertRaises(SystemExit) as stopped:
+                                module.main()
+                            self.assertEqual(stopped.exception.code, 1)
+                        else:
+                            with self.assertRaisesRegex(retention.Refuse, "inert invalid stdout"):
+                                module.main()
                         self.assertEqual(events, ["report"])
                         self.assertEqual(stdout.getvalue(), "")
                     elif failure:
@@ -131,7 +143,7 @@ class EntrypointContracts(unittest.TestCase):
                             raise OSError("inert report write failure")
 
                         stack.enter_context(patch.object(retention.os, "write", side_effect=fail_write))
-                        if module is retention:
+                        if module in (artifact_schedule, retention):
                             with self.assertRaises(SystemExit) as stopped:
                                 module.main()
                             self.assertEqual(stopped.exception.code, 1)
@@ -229,7 +241,7 @@ class EntrypointContracts(unittest.TestCase):
         """A bare print can exit zero without delivering its JSON report."""
         import ast
         here = Path(__file__).resolve().parent
-        cli_modules = ("artifact_operation", "artifact_retention",
+        cli_modules = ("artifact_operation", "artifact_schedule", "artifact_retention",
                        "rehearsal_operation", "bounded_rehearsal", "prepare_successor")
         sources = {name: (here / (name + ".py")).read_text() for name in cli_modules}
         # The bounded generated owner is a CLI too; render its text like the test above.
