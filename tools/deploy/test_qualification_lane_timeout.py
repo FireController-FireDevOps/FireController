@@ -45,8 +45,9 @@ class QualificationLaneTimeoutTests(unittest.TestCase):
         script = (HERE / 'qualify_fixture_storage.sh').read_text()
         lanes = LANE_TIMEOUT.findall(script)
         self.assertEqual(len(lanes), 4)
-        for signal_name, kill_after, _ in lanes:
+        for signal_name, kill_after, duration in lanes:
             self.assertEqual(signal_name, 'INT')
+            self.assertGreater(int(duration), 0, 'lane timeout must be enabled')
             # _stop_scoped_report_client waits 5s after terminate and 5s after kill.
             self.assertGreater(int(kill_after), 10)
 

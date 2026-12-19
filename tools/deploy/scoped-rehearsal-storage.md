@@ -19,7 +19,10 @@ because the binary exists. Before qualifying a supervised launcher digest,
 the installation owner must demonstrate that the staged launcher starts in the
 same supervised `RootDirectory` and execution environment. Generated bounded supervised report
 custody and explicit supervised failure observation require systemd 255 or newer and the exact invocation receipt to
-establish recovery authority. Ordinary supervised completion without those
+establish recovery authority. Even with an exact invocation receipt, a fast successful
+run may finish before the observer pins its live cgroup. The producer may finish that
+run normally, but the receipt alone does not authorize recovery after an interrupted
+report handoff. Ordinary supervised completion without those
 observation modes can run on systemd 252 and supplies no recovery authority.
 A successful start does not establish invocation proof. A host-side launcher probe is not this
 evidence; host-linked interpreters or libraries may be absent
