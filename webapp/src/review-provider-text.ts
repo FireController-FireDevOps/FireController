@@ -309,8 +309,7 @@ function cleanHTML(text: string, compact: boolean): string {
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
     if (tag.closing || !['script', 'style', 'picture'].includes(tag.name)) continue;
-    const picture = tag.name === 'picture';
-    const close = closer(i, picture ? container(tag.start)?.end : undefined, picture);
+    const close = closer(i, container(tag.start)?.end, true);
     if (close >= 0) edits.add(tag.start, tags[close].end);
   }
 
@@ -490,10 +489,14 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
   const blockText = (block: NonNullable<ReturnType<typeof shape.blocks.get>>, line: number) => {
     // A multiline CommonMark heading is Setext: exclude its underline.
     const setext = block.level !== undefined && block.endLine > line;
-    return text
+    const label = text
       .slice(block.start, setext ? lineStart(text, block.end) : block.end)
       .replace(/^[ \t]*(?:>[ \t]*)+/gmu, '')
       .trimEnd();
+    // Only real ATX heading labels have optional whitespace-delimited closing hashes.
+    return block.level !== undefined && !setext && /^[ \t]*#{1,6}(?:[ \t]|$)/u.test(label)
+      ? label.replace(/[ \t]+#+$/u, '')
+      : label;
   };
   for (const [index, line] of lines.entries()) {
     const number = index + 1;

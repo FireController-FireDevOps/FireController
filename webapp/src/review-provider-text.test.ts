@@ -2,6 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { reviewProviderText, reviewTextExcerpt } from './review-provider-text';
 
 describe('provider finding presentation', () => {
+  it.each(['style', 'script'])('does not remove prose across a %s decoration container boundary', (tag) => {
+    const cross = reviewProviderText(`> <${tag}>\n\nKeep this rationale.\n\n</${tag}>`, '');
+    const own = reviewProviderText(`> <${tag}>Decoration only.</${tag}>\n\nKeep this rationale.`, '');
+    for (const output of [cross.full, cross.rationale, own.full, own.rationale]) {
+      expect(output).toContain('Keep this rationale.');
+      expect(output).not.toContain('Decoration only.');
+    }
+  });
+
+  it('normalizes closing hashes only for the parsed ATX technical heading label', () => {
+    const value = reviewProviderText(
+      'Keep this rationale.\n\n## Diagnostics ##\nTechnical detail.\n\n## C#\nKeep the C# text.', '',
+    );
+    expect(value.rationale).not.toContain('Technical detail.');
+    expect(value.full).toContain('## Diagnostics ##');
+    expect(value.rationale).toContain('## C#');
+    expect(value.rationale).toContain('Keep the C# text.');
+    for (const heading of ['Diagnostics ##', 'Diagnostics ##\n--------------', '## Diagnostics `##`']) {
+      expect(reviewProviderText(heading + '\n\nKeep this detail.', '').rationale).toContain('Keep this detail.');
+    }
+  });
+
   it('preserves provider metadata shaped lines inside multiline inline code only', () => {
     const header = '**Minor** | **Functional Correctness** | **Quick win**';
     const prose = ['Keep the literal `first', header, 'last` here.', '', header].join('\n');
