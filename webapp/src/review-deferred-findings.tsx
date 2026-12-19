@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
@@ -92,8 +92,15 @@ function DeferredList({ number }: { number?: number }) {
     retry: false as const,
   });
   const query = useQuery({ ...pageOptions(paging.cursor), staleTime: Infinity });
+  const failedRefreshUpdate = useRef<{ cursor: string; count: number } | undefined>(undefined);
   const refresh = useMutation({
     mutationFn: () => queryClient.fetchQuery({ ...pageOptions(''), staleTime: 0 }),
+    onError: () => {
+      failedRefreshUpdate.current = {
+        cursor: paging.cursor,
+        count: queryClient.getQueryState(pageOptions(paging.cursor).queryKey)?.dataUpdateCount ?? 0,
+      };
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: prefix,
@@ -106,7 +113,13 @@ function DeferredList({ number }: { number?: number }) {
   const terminal = [refresh.error, query.error].find(
     (candidate) => candidate instanceof ApiError && terminalBrowserSession(candidate),
   );
-  const error = terminal ?? refresh.error ?? query.error;
+  const dataUpdateCount = queryClient.getQueryState(pageOptions(paging.cursor).queryKey)?.dataUpdateCount ?? 0;
+  const staleRefreshError = !terminal && refresh.isError && query.isSuccess &&
+    failedRefreshUpdate.current?.cursor === paging.cursor && dataUpdateCount > failedRefreshUpdate.current.count;
+  const error = terminal ?? (staleRefreshError ? null : refresh.error) ?? query.error;
+  useEffect(() => {
+    if (staleRefreshError) refresh.reset();
+  }, [staleRefreshError, refresh]);
   useEffect(() => {
     if (error) fail(error);
   }, [error, fail]);
@@ -141,7 +154,7 @@ function DeferredList({ number }: { number?: number }) {
   return (
     <>
     {reload}
-    {refresh.error && !open && notice}
+    {!open && notice}
     <details
       className="panel review-routed-findings review-deferred-findings"
       open={open}

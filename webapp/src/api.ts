@@ -22,6 +22,9 @@ const maxBytes = 1 << 20;
 // encoding/json escaping, plus the envelope and a retained path without its
 // own byte limit. Match the finite core.WriteJSON ceiling for this route only.
 const reviewRouteResponseMaxBytes = 16 << 20;
+// Deferred pages retain up to 100 escaped titles and decision reasons.
+// Match the server's finite JSON ceiling only for this paged read.
+const reviewDeferredResponseMaxBytes = 16 << 20;
 const maxItems = 100;
 // Up to eight retained labels at 4096 UTF-8 bytes each, including worst-case
 // JSON escaping, plus bounded project IDs, handles and cookie metadata.
@@ -618,7 +621,7 @@ function validReviewPull(value: unknown, projected = false): value is ReviewPull
 function validFindingRoute(value: unknown): boolean {
   if (!record(value) || !keys(value, ['id','target_pull_number','revision','state','disposition','reason','actor','decided_at','fix_sha','proof_note','fixed_at']) || typeof value.id !== 'string' || !/^review_route_[a-f0-9]{32}$/u.test(value.id) || (value.target_pull_number !== 0 && !pullNumber(value.target_pull_number)) || !positive(value.revision) || typeof value.state !== 'string' || !['active','superseded'].includes(value.state) || typeof value.disposition !== 'string' || !['unadjudicated','accepted','rejected','deferred'].includes(value.disposition) || !checkpointText(value.reason,2048,false) || !checkpointText(value.actor,128,false) || !sha(value.fix_sha) || !checkpointText(value.proof_note,2048,false)) return false;
   if (value.disposition === 'unadjudicated') return value.reason === '' && value.actor === '' && value.decided_at === '' && value.fix_sha === '' && value.proof_note === '' && value.fixed_at === '';
-  if (!checkpointText(value.reason,2048,true) || !id(value.actor) || !validRetainedDecisionTimestamp(value.decided_at)) return false;
+  if (!checkpointText(value.reason,2048,true) || !(typeof value.actor === 'string' && value.actor.length > 0 && value.actor.length <= 128 && !/[^A-Za-z0-9_-]/u.test(value.actor)) || !validRetainedDecisionTimestamp(value.decided_at)) return false;
   if (value.fix_sha === '') return value.proof_note === '' && value.fixed_at === '';
   return value.disposition === 'accepted' && checkpointText(value.proof_note,2048,true) && validRetainedDecisionTimestamp(value.fixed_at);
 }
@@ -1209,7 +1212,7 @@ export class Api {
     const limit = options.limit ?? 20;
     const query = pageOptions({ ...options, limit });
     if (options.pullNumber !== undefined) query.set('pull_number', String(options.pullNumber));
-    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/deferred'), query), signal);
+    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/deferred'), query), signal, undefined, reviewDeferredResponseMaxBytes);
     if (
       !validFindingsPage(value, limit) ||
       value.project_id !== this.projectId ||
