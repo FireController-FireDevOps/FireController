@@ -138,7 +138,9 @@ export function CarriedObligationContent({
   );
 }
 
-export function CarriedObligationDetail({ item }: { item: AdoptionObligationItem }) {
+export function CarriedObligationDetail({ item, onRetireFocus }: {
+  item: AdoptionObligationItem; onRetireFocus?: () => void;
+}) {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
   const query = useQuery({
@@ -152,6 +154,7 @@ export function CarriedObligationDetail({ item }: { item: AdoptionObligationItem
           queryKey: prefix,
           predicate: ({ queryKey }) => queryKey.length === prefix.length + 2,
         });
+        if (item.revision <= detail.revision) onRetireFocus?.();
         for (const [pageKey, page] of pages) {
           if (!page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) continue;
           // Retire stale rows immediately; refresh just the changed pages to reconcile their cursors.
@@ -191,15 +194,23 @@ export function CarriedObligationDetail({ item }: { item: AdoptionObligationItem
   return <CarriedObligationContent value={query.data} />;
 }
 
-function CarriedObligationRow({ item }: { item: AdoptionObligationItem }) {
+export function handOffCarriedRowFocus(row: HTMLLIElement | null, focusRetirement: () => void) {
+  if (row?.contains(row.ownerDocument.activeElement)) focusRetirement();
+}
+
+function CarriedObligationRow({ item, focusRetirement }: {
+  item: AdoptionObligationItem; focusRetirement: () => void;
+}) {
   const [open, setOpen] = useState(false);
+  const row = useRef<HTMLLIElement>(null);
+  const onRetireFocus = () => handOffCarriedRowFocus(row.current, focusRetirement);
   return (
-    <li className="review-history-row">
+    <li className="review-history-row" ref={row}>
       <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary aria-label={`Read carried ${kindLabel[item.kind].toLowerCase()} ${item.source_key}`}>
           <strong>{kindLabel[item.kind]}</strong> · <code>{item.source_key}</code>
         </summary>
-        {open && <CarriedObligationDetail item={item} />}
+        {open && <CarriedObligationDetail item={item} onRetireFocus={onRetireFocus} />}
       </details>
     </li>
   );
@@ -210,6 +221,12 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
   const paging = usePaging();
   const [hasNavigated, setHasNavigated] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const [keepVisible, setKeepVisible] = useState(false);
+  const focusRetirement = () => {
+    heading.current?.focus();
+    // The heading remains a valid destination even when its last row retires.
+    setKeepVisible(true);
+  };
   const movePage = (move: () => void) => {
     // The pager can disappear on an uncached read. Focus the persistent
     // section heading before changing the cursor, not after the async read.
@@ -236,7 +253,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
     query.data &&
     (excludeRoutes ? { ...query.data, items: query.data.items.filter((item) => item.kind !== 'route') } : query.data);
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
-  if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error && !hasNavigated) return null;
+  if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error && !hasNavigated && !keepVisible) return null;
   return (
     <section className="panel review-history" aria-label={`PR #${number} carried review work`}>
       <h3 ref={heading} tabIndex={-1}>Carried review work</h3>
@@ -276,7 +293,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               </p>
               <ul className="review-history-run-list">
                 {page.items.map((item) => (
-                  <CarriedObligationRow key={item.id} item={item} />
+                  <CarriedObligationRow key={item.id} item={item} focusRetirement={focusRetirement} />
                 ))}
               </ul>
             </>

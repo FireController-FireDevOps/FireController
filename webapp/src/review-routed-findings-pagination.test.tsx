@@ -20,6 +20,8 @@ vi.mock('react', async (load) => ({
   useEffect: (effect: () => void) => effect(),
   // The retry test inspects a shallow list render outside React.
   useRef: () => ({ current: null }),
+  useCallback: (callback: unknown) => callback,
+  useLayoutEffect: () => {},
   useState: (value: unknown) => [value, vi.fn()],
 }));
 vi.mock('./workspace', async (load) => ({
@@ -66,12 +68,12 @@ describe('Routed findings continuation error', () => {
     expect(fixture.removeQueries).not.toHaveBeenCalled();
   });
 
-  it('disables pager and retry during a continuation refetch', () => {
+  it('disables pager and marks retry unavailable without dropping keyboard focus', () => {
     fixture.query.error = new ApiError('store_unavailable', 'later', 503);
     fixture.query.isFetching = true;
     const html = renderToStaticMarkup(<ReviewRoutedFindings />);
     expect(html).toContain('aria-label="Previous routed findings" disabled=""');
-    expect(html).toContain('disabled="">Retry routed findings');
+    expect(html).toContain('aria-disabled="true">Retry routed findings');
   });
 
   it('offers only retry when loading the first page fails', () => {

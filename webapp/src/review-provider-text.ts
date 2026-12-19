@@ -240,6 +240,27 @@ class Edits {
   }
 }
 
+const htmlCodeReference = /&(?:#[0-9]{1,7}|#x[A-Fa-f0-9]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});/giu;
+
+function htmlCodeSpan(body: string, references: Map<string, string>): string {
+  const value = body.replace(htmlCodeReference, (reference) => {
+    const cached = references.get(reference);
+    if (cached !== undefined) return cached;
+    // Sentinel letters make this one unambiguous Markdown text node. Decode
+    // only complete references, never Markdown escapes or the original body.
+    const paragraph = fromMarkdown('x' + reference + 'x').children[0];
+    const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
+    const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
+    references.set(reference, decoded);
+    return decoded;
+  }).replace(/[\r\n]/gu, ' ');
+  let width = 1;
+  for (const run of value.matchAll(/`+/gu)) width = Math.max(width, run[0].length + 1);
+  const fence = '`'.repeat(width);
+  const pad = value.startsWith('`') || value.endsWith('`') || (/^ .* $/u.test(value) && /[^ ]/u.test(value));
+  return pad ? fence + ' ' + value + ' ' + fence : fence + value + fence;
+}
+
 function tagReplacement(name: string, tag: string): string {
   switch (name) {
     case 'picture':
@@ -419,8 +440,18 @@ function cleanHTML(text: string, compact: boolean): string {
     for (const block of shape.code) if (block.block) edits.add(block.start, block.end);
   }
 
-  for (const tag of tags) {
+  const references = new Map<string, string>();
+  for (const [index, tag] of tags.entries()) {
     if (edits.covers(tag.start)) continue;
+    if (tag.name === 'code' && !tag.closing && closers.get(index) === index + 1 && tags[index + 1] &&
+        !edits.covers(tags[index + 1].start) && !text.slice(tag.start, tag.end).endsWith('/>')) {
+      const close = tags[index + 1];
+      const body = text.slice(tag.end, close.start);
+      if (body && !/[<\r\n]/u.test(body)) {
+        edits.add(tag.start, close.end, htmlCodeSpan(body, references));
+        continue;
+      }
+    }
     const replacement = tagReplacement(tag.name, text.slice(tag.start, tag.end));
     if (replacement !== text.slice(tag.start, tag.end)) edits.add(tag.start, tag.end, replacement);
   }
@@ -623,20 +654,20 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     }
     result.push({ line, code: false });
   }
-  // Keep an empty quote line only where it separates two lines at its depth.
+  // Keep an empty quote line only where it separates two lines at its depth or deeper.
   let next = '';
   const separators = new Set<number>();
   for (let i = result.length - 1; i >= 0; i--) {
     const item = result[i];
     if (!item.code && emptyQuote.test(item.line)) {
-      if (quoteDepth(item.line) === quoteDepth(next)) separators.add(i);
+      if (quoteDepth(item.line) <= quoteDepth(next)) separators.add(i);
     } else if (item.code || item.line.trim()) next = item.line;
   }
   let previous = '';
   const kept: { line: string; code: boolean }[] = [];
   for (const [i, item] of result.entries()) {
     if (!item.code && emptyQuote.test(item.line)) {
-      if (!separators.has(i) || quoteDepth(item.line) !== quoteDepth(previous)) continue;
+      if (!separators.has(i) || quoteDepth(item.line) > quoteDepth(previous)) continue;
     } else if (item.code || item.line.trim()) previous = item.line;
     const blank = !item.code && !item.line.trim();
     if (blank && (!kept.length || kept[kept.length - 1].line === '')) continue;
