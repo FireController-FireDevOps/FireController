@@ -96,13 +96,16 @@ bearer cannot enroll or replay a watch.
 
 New enrollment must have enough lifetime for a full serial sweep of currently
 unsettled watches, without taking capacity reserved by an earlier expiry. The
-instance admits at most 64 unsettled watches and budgets 75 seconds per watch:
-the 30-second pause between passes, up to 40 seconds for provider work, and 5
-seconds of nominal local overhead. A short requested lifetime or an earlier
-existing expiry may therefore return `429 overloaded` below the count limit.
-This reserves nominal scheduling capacity, not a wall-clock guarantee during
-provider cooldown, outages, slow storage, or controller downtime. Expiry does
-not generate a notice.
+instance admits at most 64 unsettled watches and budgets 120 seconds per watch:
+the 30-second pause between passes, up to 45 seconds for an already-admitted
+enrollment to release the reader permit, up to 40 seconds for the sweep's
+provider work, and 5 seconds of nominal local overhead. A short requested
+lifetime or an earlier existing expiry may therefore return `429 overloaded`
+below the count limit. This reserves nominal scheduling capacity, not a
+wall-clock guarantee during provider cooldown, outages, slow storage, or
+controller downtime. A scheduled provider read honors a proven
+service-unavailable retry floor on the shared named reader cooldown; a response
+without proven timing adds no such floor. Expiry does not generate a notice.
 
 For one still-owned watch per sweep, a bounded scheduler reads the current exact
 run, attempt, job, and check back from the configured account. On independently

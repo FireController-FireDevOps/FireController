@@ -101,3 +101,40 @@ func TestLatestMainJobRunsExcludesExplicitlyDifferentPRBeforeRanking(t *testing.
 		t.Fatalf("absent attribution no longer falls back: %+v, %v", fallback.Runs, err)
 	}
 }
+
+func TestLatestMainJobRunsUsesExplicitAssociationWithoutChangingOrdinaryRanking(t *testing.T) {
+	for _, tt := range []struct {
+		name, payload string
+		wantID        int64
+		wantError     bool
+	}{
+		{"missing", "", 71, false},
+		{"empty", "[]", 71, false},
+		{"target", `[{"number":42}]`, 71, false},
+		{"foreign", `[{"number":43}]`, 70, false},
+		{"multiple foreign", `[{"number":43},{"number":44}]`, 70, false},
+		{"mixed", `[{"number":42},{"number":43}]`, 70, false},
+		{"unknown", `[{"number":null}]`, 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := latestActionsFixture()
+			own := latestActionsRun(70, 30, 1)
+			own.mainJobPull = 42
+			newest := latestActionsRun(71, 30, 2)
+			newest.mainJobPull = mainJobPullAssociation(githubActionsRun{Event: "pull_request", pullRequests: []byte(tt.payload)})
+			in.Runs = []ActionsHeadRun{own, newest}
+			got, err := latestMainJobRuns(in, true, 42)
+			if tt.wantError {
+				if err == nil || len(got.Runs) != 0 {
+					t.Fatalf("unknown association supplied evidence: %+v, %v", got.Runs, err)
+				}
+			} else if err != nil || len(got.Runs) != 1 || got.Runs[0].ID != tt.wantID {
+				t.Fatalf("informational ranking: %+v, %v", got.Runs, err)
+			}
+			ordinary, err := LatestActionsRuns(in)
+			if err != nil || len(ordinary.Runs) != 1 || ordinary.Runs[0].ID != newest.ID {
+				t.Fatalf("ordinary ranking changed: %+v, %v", ordinary.Runs, err)
+			}
+		})
+	}
+}

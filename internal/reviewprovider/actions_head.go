@@ -1,7 +1,9 @@
 package reviewprovider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -49,7 +51,47 @@ func (r ActionsHeadRun) attributesNamedPull(target CITarget) bool {
 	return r.namedPull == (namedRunPull{target.PullNumber, target.RepositoryID, target.HeadSHA, target.BaseSHA, target.BaseRef})
 }
 
+// mainJobPullAssociation is informational. It never supplies named-wait
+// attribution or required status credit. Zero means no PR association was supplied.
+const (
+	mainJobPullMixed   int64 = -1
+	mainJobPullUnknown int64 = -2
+)
+
+func mainJobPullAssociation(raw githubActionsRun) int64 {
+	if raw.Event != "pull_request" && raw.Event != "push" {
+		return 0
+	}
+	body := bytes.TrimSpace(raw.pullRequests)
+	if len(body) == 0 || bytes.Equal(body, []byte("null")) {
+		return 0
+	}
+	var rows []struct {
+		Number int64 `json:"number"`
+	}
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return mainJobPullUnknown
+	}
+	var number int64
+	mixed := false
+	for _, row := range rows {
+		if !validPullNumber(row.Number) {
+			return mainJobPullUnknown
+		}
+		if number == 0 {
+			number = row.Number
+		} else if number != row.Number {
+			mixed = true
+		}
+	}
+	if mixed {
+		return mainJobPullMixed
+	}
+	return number
+}
+
 type ActionsHeadRun struct {
+	mainJobPull                                                       int64
 	namedPull                                                         namedRunPull
 	HeadBranch                                                        string `json:"-"`
 	ID, CheckSuiteID, WorkflowID, RunNumber, RunAttempt, RepositoryID int64
@@ -136,13 +178,14 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 					return nil, invalidResponse(false, http.StatusOK)
 				}
 			}
-			row := ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, namedPull: actionsRunPull(raw), Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated}
+			row := ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, namedPull: actionsRunPull(raw), mainJobPull: mainJobPullAssociation(raw), Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated}
 			if prior, duplicate := seen[raw.ID]; duplicate {
 				// An identical record on a later page can move across the page
 				// boundary during count drift. Still validate the entire page and
 				// its selector below before reporting the inventory incomplete.
 				comparison := row
 				prior.namedPull, comparison.namedPull = namedRunPull{}, namedRunPull{}
+				prior.mainJobPull, comparison.mainJobPull = 0, 0
 				if countChanged && prior == comparison {
 					continue
 				}

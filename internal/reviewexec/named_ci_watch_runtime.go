@@ -139,7 +139,7 @@ func (e *Engine) registerNamedCIWatchHTTP(mux apiroutes.Registrar) {
 func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cleanup := e.resultWaitContext(r.Context())
 	defer cleanup()
-	ctx, cancel := context.WithTimeout(ctx, reviewprovider.CIObservationTimeout+5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, core.NamedCIWatchPermitWaitBudget)
 	defer cancel()
 	if err := operationResponseDeadlineAt(w, time.Now().Add(reviewprovider.CIObservationTimeout+8*time.Second)); err != nil {
 		core.WriteError(w, err)
@@ -306,7 +306,7 @@ func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {
 	if n == nil || ctx.Err() != nil {
 		return nil
 	}
-	waitCtx, stopWait := context.WithTimeout(ctx, reviewprovider.CIObservationTimeout+5*time.Second)
+	waitCtx, stopWait := context.WithTimeout(ctx, core.NamedCIWatchPermitWaitBudget)
 	acquired := n.acquireSweep(waitCtx)
 	stopWait()
 	if !acquired {
@@ -351,9 +351,17 @@ func (n *namedCIWatchRuntime) namedCIWatchObservationError(ctx context.Context, 
 	if n.backoff(err) || ctx.Err() != nil {
 		return nil
 	}
-	var missing *reviewprovider.Error
-	if errors.As(err, &missing) && missing.Code == "provider_not_found" && missing.Status == http.StatusNotFound {
-		return nil
+	var refusal *reviewprovider.Error
+	if errors.As(err, &refusal) {
+		if refusal.Code == "provider_not_found" && refusal.Status == http.StatusNotFound {
+			return nil
+		}
+		if refusal.Code == "provider_unavailable" && refusal.Status == http.StatusServiceUnavailable &&
+			!refusal.OutcomeUnknown && refusal.RetryTiming.State == "proven" &&
+			refusal.RetryTiming.NotBefore.After(n.clock()) && refusal.RetryTiming.NotBefore.After(n.cooldown) {
+			// This is a proven provider floor, not the throttle fallback.
+			n.cooldown = refusal.RetryTiming.NotBefore
+		}
 	}
 	return core.Fail("named_ci_watch_observation_failed", "The named CI reader could not verify the current provider observation.", http.StatusBadGateway)
 }

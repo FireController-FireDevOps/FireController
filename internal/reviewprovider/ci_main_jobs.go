@@ -2,7 +2,7 @@ package reviewprovider
 
 import (
 	"context"
-	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 )
@@ -28,12 +28,28 @@ type CIMainJobObservation struct {
 // Filter eligibility before ranking, while the shared selector validates every row.
 func latestMainJobRuns(in ActionsHeadInventory, headOnly bool, pullNumber int64) (ActionsHeadInventory, error) {
 	eligible := func(run ActionsHeadRun) bool {
-		return run.namedPull.number == 0 || run.namedPull.number == pullNumber
+		number := run.mainJobPull
+		if number == 0 {
+			number = run.namedPull.number
+		}
+		return number == 0 || number == pullNumber || number == mainJobPullUnknown
 	}
-	if headOnly {
-		return latestActionsRunsMatching(in, eligible, "pull_request")
+	events := []string{"pull_request"}
+	if !headOnly {
+		events = append(events, "push")
 	}
-	return latestActionsRunsMatching(in, eligible, "pull_request", "push")
+	latest, err := latestActionsRunsMatching(in, eligible, events...)
+	if err != nil {
+		return latest, err
+	}
+	for _, run := range latest.Runs {
+		// Do not fall back to an older row when a newer eligible row's PR
+		// association could not be interpreted.
+		if run.mainJobPull == mainJobPullUnknown {
+			return ActionsHeadInventory{}, invalidResponse(false, http.StatusOK)
+		}
+	}
+	return latest, nil
 }
 
 // ObserveCIGateWithMainJobs shares the ordinary gate and attention budget.
@@ -71,7 +87,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 		return attempts, mainErr
 	}
 	o, failures, err := g.observeCIGateWithWorkflowAttention(ctx, target, gate, workflows, heads, historical, mainCurrent)
-	if err != nil && !errors.Is(err, ErrCIWorkflowAttemptLimit) {
+	if err != nil && !collected {
 		return o, failures, err
 	}
 	if !collected && err == nil {
@@ -89,6 +105,9 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	for i, inventory := range inventories {
 		current, readErr := g.ActionsRunsForHead(ctx, inventory.Repository, inventory.RepositoryID, inventory.HeadSHA)
 		if readErr != nil {
+			if err != nil {
+				return o, failures, err
+			}
 			return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 		}
 		if !sameCIActions(inventory, current) {
@@ -103,6 +122,9 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	}
 	final, readErr := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
 	if readErr != nil {
+		if err != nil {
+			return o, failures, err
+		}
 		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 	}
 	if sameCICandidate(*o.Candidate, final) && matchesCITarget(final, target) {

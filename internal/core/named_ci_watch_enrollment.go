@@ -21,9 +21,11 @@ type NamedCIWatchIntent struct {
 }
 
 const (
-	NamedCIWatchMaxTTL        = 24 * time.Hour
-	NamedCIWatchSweepInterval = 30 * time.Second
-	namedCIWatchSweepSlot     = NamedCIWatchSweepInterval + reviewprovider.CIObservationTimeout + 5*time.Second
+	NamedCIWatchMaxTTL           = 24 * time.Hour
+	NamedCIWatchSweepInterval    = 30 * time.Second
+	NamedCIWatchPermitWaitBudget = reviewprovider.CIObservationTimeout + 5*time.Second
+	// A reserved sweep can wait behind one already-admitted enrollment.
+	namedCIWatchSweepSlot = NamedCIWatchSweepInterval + NamedCIWatchPermitWaitBudget + reviewprovider.CIObservationTimeout + 5*time.Second
 )
 
 func (i NamedCIWatchIntent) valid() bool {

@@ -74,7 +74,7 @@ func TestNamedCIWatchBindingV8PreservesExplicitProjectAndWorker(t *testing.T) {
 	// status fixture using a different exact workflow with no live provider.
 	candidate := cmp
 	candidate.WorkflowID++
-	intent := NamedCIWatchIntent{PullNumber: candidate.PullNumber, WorkflowID: candidate.WorkflowID, HeadSHA: candidate.HeadSHA, BaseSHA: candidate.BaseSHA, JobName: candidate.JobName, TTL: 10 * time.Minute}
+	intent := NamedCIWatchIntent{PullNumber: candidate.PullNumber, WorkflowID: candidate.WorkflowID, HeadSHA: candidate.HeadSHA, BaseSHA: candidate.BaseSHA, JobName: candidate.JobName, TTL: 15 * time.Minute}
 	var zeroEnrollment reviewprovider.NamedWaitRegistration
 	if pending, err := s.EnrollNamedCIWatch(ctx, scope, "fixture-enrollment", preflight, candidate, zeroEnrollment, intent); err == nil || pending.ID != "" {
 		t.Fatal("unsealed input enrolled a watch")
@@ -235,12 +235,14 @@ func TestNamedCIWatchSweepCapacityRespectsDeadlineAndExistingReservations(t *tes
 		want     bool
 	}{
 		{"first minimum lifetime", 5 * time.Minute, 0, sql.NullString{}, true},
-		{"fourth minimum lifetime reaches expiry and is refused", 5 * time.Minute, 3, at(time.Hour), false},
-		{"fourth watch with positive headroom", 5*time.Minute + time.Second, 3, at(time.Hour), true},
-		{"earliest reservation reaches expiry and is refused", time.Hour, 3, at(5 * time.Minute), false},
-		{"earliest reservation with positive headroom", time.Hour, 3, at(5*time.Minute + time.Second), true},
-		{"minimum lifetime burst is refused", 5 * time.Minute, 4, at(time.Hour), false},
-		{"long lifetime retains capacity", 2 * time.Hour, 63, at(2 * time.Hour), true},
+		{"second minimum lifetime", 5 * time.Minute, 1, at(time.Hour), true},
+		{"minimum lifetime burst with enrollment contention", 5 * time.Minute, 2, at(time.Hour), false},
+		{"fourth with old nominal headroom", 310 * time.Second, 3, at(time.Hour), false},
+		{"fourth reaches expiry and is refused", 8 * time.Minute, 3, at(time.Hour), false},
+		{"fourth watch with positive headroom", 8*time.Minute + time.Second, 3, at(time.Hour), true},
+		{"earliest reservation reaches expiry and is refused", time.Hour, 3, at(8 * time.Minute), false},
+		{"earliest reservation with positive headroom", time.Hour, 3, at(8*time.Minute + time.Second), true},
+		{"long lifetime retains capacity", 3 * time.Hour, 63, at(3 * time.Hour), true},
 		{"prior short reservation is protected", time.Hour, 4, at(5 * time.Minute), false},
 		{"absent deadline is refused", time.Hour, 1, sql.NullString{}, false},
 	} {
