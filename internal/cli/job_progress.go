@@ -12,16 +12,21 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
+func jobProgressOption(operation, option string) bool {
+	switch option {
+	case "--key", "--expect-revision":
+		return true
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds":
+		return operation == "update"
+	case "--expect-checklist-revision", "--items", "--items-file":
+		return operation == "checklist-set"
+	default:
+		return false
+	}
+}
+
 func parseJobProgress(operation string, args []string) (*mutationInvocation, bool) {
 	call := &mutationInvocation{operation: "jobs " + operation}
-	allowed := map[string]bool{"--key": true, "--expect-revision": true}
-	if operation == "update" {
-		for _, flag := range []string{"--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds"} {
-			allowed[flag] = true
-		}
-	} else {
-		allowed["--expect-checklist-revision"], allowed["--items"], allowed["--items-file"] = true, true, true
-	}
 	values := make(map[string]string)
 	var positions, evidence []string
 	for i := 0; i < len(args); i++ {
@@ -31,7 +36,7 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 			continue
 		}
 		flag, value, assigned := strings.Cut(argument, "=")
-		if !allowed[flag] {
+		if !jobProgressOption(operation, flag) {
 			return nil, false
 		}
 		if _, duplicate := values[flag]; duplicate && flag != "--evidence" {

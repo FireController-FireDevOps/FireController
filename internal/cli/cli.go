@@ -511,6 +511,14 @@ func parseInvocation(args []string) (invocation, bool) {
 				continue
 			}
 		}
+		// A job progress option consumes its next token even when it looks global.
+		if len(remaining) >= 2 && remaining[0] == "jobs" &&
+			(remaining[1] == "update" || remaining[1] == "checklist-set") &&
+			jobProgressOption(remaining[1], argument) && i+1 < len(args) {
+			remaining = append(remaining, argument, args[i+1])
+			i++
+			continue
+		}
 		// Preserve values consumed by summary-set before extracting global flags.
 		if len(remaining) >= 2 && remaining[0] == "jobs" && remaining[1] == "summary-set" &&
 			jobSummaryOption(argument) && i+1 < len(args) {
