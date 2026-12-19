@@ -799,3 +799,45 @@ it('does not count adjacent dashes as list containers', () => {
   const detail = '-'.repeat(33) + 'Example.\n\n<!-- provider note -->';
   expect(reviewProviderText(detail, 'Title').full).not.toContain('provider note');
 });
+
+it('keeps literal underscores while recognizing parsed emphasis in repeated titles', () => {
+  const body = 'Keep the explanation.';
+  for (const [lead, title] of [
+    ['**Check foo_bar**', 'Check foobar'],
+    ['**_field**', 'field'],
+    ['**Check \_field**', 'Check field'],
+  ]) {
+    const value = reviewProviderText(lead + '\n\n' + body, title);
+    expect(value.full).toContain(lead);
+    expect(value.rationale).toContain(lead);
+  }
+  const matched = reviewProviderText('**Check _foobar_**\n\n' + body, 'Check foobar');
+  expect(matched.full).toBe(body);
+  expect(matched.rationale).toBe(body);
+});
+
+it('keeps a diagnostic disclosure hidden past an unrelated child quote closer', () => {
+  const before =
+    '> <details>\n> <summary>Diagnostics</summary>\n>\n> First diagnostic line.\n>\n> > </details>\n>\n> Second diagnostic line.';
+  for (const [ending, hide] of [
+    ['\n\nPublic rationale.', ''],
+    ['\n>\n> </details>\n>\n> Public rationale.', '>'],
+  ]) {
+    const value = reviewProviderText(before + ending, '');
+    expect(value.full).toContain('Second diagnostic line.');
+    expect(value.rationale).not.toContain('First diagnostic line.');
+    expect(value.rationale).not.toContain('Second diagnostic line.');
+    expect(value.rationale).toContain(hide ? '> Public rationale.' : 'Public rationale.');
+  }
+});
+
+it('pairs ordinary decoration independently across adjacent and nested containers', () => {
+  const value = reviewProviderText(
+    '> <picture>Source decoration</picture>\n>\n> > <picture>Child decoration</picture>\n>\n> Explain the change.\n\nPublic rationale.',
+    '',
+  );
+  expect(value.full).not.toContain('decoration');
+  expect(value.rationale).not.toContain('decoration');
+  expect(value.rationale).toContain('Explain the change.');
+  expect(value.rationale).toContain('Public rationale.');
+});

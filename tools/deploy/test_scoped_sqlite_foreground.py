@@ -1,5 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
+import os
 import subprocess
 import sys
 import unittest
@@ -11,6 +12,7 @@ from artifact_test_fixtures import temporary_directory
 
 
 class ForegroundHookTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "real pidfd required")
     def test_exact_child_and_reap_even_when_observer_refuses(self):
         for reject in (False, True):
             with self.subTest(reject=reject), temporary_directory() as temp:
@@ -81,7 +83,7 @@ class ForegroundHookTest(unittest.TestCase):
         harness = SimpleNamespace(wait_foreground=reap)
         with (temporary_directory() as temp,
               patch("scoped_sqlite_foreground.os.getpgid", return_value=7),
-              patch("scoped_sqlite_foreground.os.pidfd_open", return_value=9),
+              patch("scoped_sqlite_foreground.os.pidfd_open", return_value=9, create=True),
               patch("scoped_sqlite_foreground.os.close") as close,
               foreground_trace_hook(harness, private_work=Path(temp), observe=observe) as results):
             with self.assertRaisesRegex(RuntimeError, "trace refused") as caught:
@@ -138,6 +140,7 @@ class ForegroundHookTest(unittest.TestCase):
                 if exited:
                     sleep.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "real pidfd required")
     def test_reaper_refusal_retains_observer_cause(self):
         with temporary_directory() as temp:
             cause = ValueError("owned observer refused the original case")
@@ -178,7 +181,7 @@ class ForegroundHookTest(unittest.TestCase):
         with (
             temporary_directory() as temp,
             patch("scoped_sqlite_foreground.os.getpgid", return_value=42),
-            patch("scoped_sqlite_foreground.os.pidfd_open", return_value=7),
+            patch("scoped_sqlite_foreground.os.pidfd_open", return_value=7, create=True),
             patch("scoped_sqlite_foreground.os.close") as close,
             patch("builtins.print", side_effect=BrokenPipeError),
             foreground_trace_hook(operation, private_work=Path(temp), observe=observe),
@@ -209,7 +212,7 @@ class ForegroundHookTest(unittest.TestCase):
                     raise failure
                 harness = SimpleNamespace(wait_foreground=reap)
                 with (patch("scoped_sqlite_foreground.os.getpgid", return_value=7),
-                      patch("scoped_sqlite_foreground.os.pidfd_open", return_value=9),
+                      patch("scoped_sqlite_foreground.os.pidfd_open", return_value=9, create=True),
                       patch("scoped_sqlite_foreground.os.close"),
                       patch("builtins.print", side_effect=AssertionError("diagnostic pipe must not be written")) as sink,
                       foreground_trace_hook(harness, private_work=Path(temp), observe=observe) as results):
