@@ -309,3 +309,32 @@ func TestGroupedArchitectureOnlyPublicationImports(t *testing.T) {
 		t.Fatal("ordinary declared count mismatch accepted")
 	}
 }
+
+// FireMUD #3585 (19 Dec 2026): a clean full review published only its
+// standing summary, whose walkthrough quotes `protos/<service>/` in inline
+// code. That literal text opens no element, so the run settles as clean.
+func TestStandingSummaryInlineCodeTagSettles(t *testing.T) {
+	trigger := time.Date(2026, 12, 19, 13, 3, 19, 0, time.UTC)
+	finished := time.Date(2026, 12, 19, 13, 7, 49, 0, time.UTC)
+	poster := Author{ID: 5009589, Login: "benhook1013", Kind: "User"}
+	bot := Author{ID: 136622811, Login: "coderabbitai[bot]", Kind: "Bot"}
+	intent := HostedTriggerIntent{OperationID: "review_operation_524b6089a1f3278ec3c11185af38a107", AttemptID: "review_attempt_32e0d22f25b37bb4017de038e9bf855e", HeadSHA: "3c9461e72217880431c1c29bff8acb5f49d060a2"}
+	body, err := HostedTriggerBody(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := readArchitectureFixture(t, "coderabbit-standing-codespan-3585.md")
+	snapshot := HostedPublicationSnapshot{Complete: true, ObservedAt: finished.Add(standingSettle),
+		IssueComments: []IssueComment{
+			{ID: 7866421183, Body: summary, Author: bot, CreatedAt: time.Date(2026, 12, 19, 11, 45, 19, 0, time.UTC), UpdatedAt: finished},
+			{ID: 7867509060, Body: body, Author: poster, CreatedAt: trigger, UpdatedAt: trigger}},
+		Reviews: []HostedReview{}, ReviewComments: []ReviewComment{}}
+	got, err := ExtractHostedFindings(snapshot, intent, poster, bot, trigger)
+	if err != nil || !got.Complete || got.Publication.State != "attributed" || got.Publication.StandingZero == nil || got.Publication.StandingZero.ProviderRunID != "ba2a803e-918b-4624-bae5-f619b1576ca0" || len(got.Findings) != 0 {
+		t.Fatal(err, got.Complete, got.Reason, got.Publication.State, got.Publication.Reason, len(got.Findings))
+	}
+	// A real unclosed tag outside inline code still fails closed.
+	if _, ok := parseStandingZero(strings.Replace(summary, "`protos/<service>/` selects", "protos/<service>/ selects", 1)); ok {
+		t.Fatal("unclosed tag accepted")
+	}
+}

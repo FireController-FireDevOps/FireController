@@ -419,7 +419,9 @@ func standingSections(body string, historical *standingHistoricalParser) (recent
 				continue
 			}
 		}
-		for _, token := range hostedComparisonTokens.FindAllString(line, -1) {
+		// Inline code is literal text: `protos/<service>/` in a summary opens
+		// no element (FireMUD #3585, 19 Dec 2026).
+		for _, token := range hostedComparisonTokens.FindAllString(findingPreStructuralText(line), -1) {
 			if comment {
 				if token == "-->" {
 					comment = false
