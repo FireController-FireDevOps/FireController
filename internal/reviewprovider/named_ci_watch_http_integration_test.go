@@ -142,6 +142,10 @@ func TestNamedCIWatchHTTPEnrollsAndSchedulerPublishesExactlyOnce(t *testing.T) {
 	if drained == nil {
 		t.Fatal("opted-in scheduler did not start")
 	}
+	defer func() {
+		cancel()
+		<-drained
+	}()
 	for !settled.Valid && ctx.Err() == nil {
 		time.Sleep(40 * time.Millisecond)
 		readSettlement()
@@ -163,6 +167,4 @@ func TestNamedCIWatchHTTPEnrollsAndSchedulerPublishesExactlyOnce(t *testing.T) {
 	if code != http.StatusAccepted || later.SettledAt == nil || *later.SettledAt != settled.String {
 		t.Fatal("receipt did not replay original settlement", code, later)
 	}
-	cancel()
-	<-drained
 }

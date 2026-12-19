@@ -127,6 +127,7 @@ func (s *Store) enrollNamedCIWatch(ctx context.Context, scope Scope, key string,
 	recheck := func(ctx context.Context, tx *sql.Tx) error {
 		return s.authorizeNamedCIEnrollment(ctx, tx, scope, owner)
 	}
+	var inserted NamedCIWatchStatus
 	raw, err := s.Mutate(ctx, scope, namedCIEnrollmentMutation(key, owner, intent, recheck), func(ctx context.Context, tx *sql.Tx) (any, error) {
 		if !consume(identity) {
 			return nil, Fail("conflict", "Fresh exact running CI proof is required.", 409)
@@ -180,12 +181,22 @@ WHERE instance_id=? AND project_id=? AND worker_id=? AND expires_at>? AND identi
 			return nil, Fail("overloaded", "The durable named CI watch limit is reached.", 429)
 		}
 		id := NewID("ci_watch")
+		expiresAt := ReceiptTimestamp(deadline)
 		_, err = tx.ExecContext(ctx, `INSERT INTO named_ci_watches(id,instance_id,project_id,worker_id,credential_id,identity_json,expires_at)
- VALUES(?,?,?,?,?,?,?)`, id, s.instanceID, scope.ProjectID, scope.WorkerID, owner.credential, string(data), ReceiptTimestamp(deadline))
-		return id, err
+ VALUES(?,?,?,?,?,?,?)`, id, s.instanceID, scope.ProjectID, scope.WorkerID, owner.credential, string(data), expiresAt)
+		if err != nil {
+			return nil, err
+		}
+		inserted = NamedCIWatchStatus{ID: id, ExpiresAt: expiresAt}
+		return id, nil
 	})
 	if err != nil {
 		return NamedCIWatchStatus{}, err
+	}
+	// A fresh insert and its receipt were committed together. Only this call
+	// may return that snapshot; existing rows and replays still recheck scope.
+	if inserted.ID != "" {
+		return inserted, nil
 	}
 	return s.namedCIWatchReplayOutput(ctx, scope, raw, owner.pin)
 }

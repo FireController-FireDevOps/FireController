@@ -218,7 +218,7 @@ func publishControllerMessageAt(ctx context.Context, tx *sql.Tx, scope core.Scop
 	}
 	if err = core.CheckActiveWorker(ctx, tx, scope.ProjectID, recipientWorkerID); err != nil {
 		var failure *core.Error
-		if errors.As(err, &failure) && failure.Code == "worker_retired" {
+		if stamp == "" && errors.As(err, &failure) && failure.Code == "worker_retired" {
 			return "", nil
 		}
 		return "", err

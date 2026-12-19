@@ -27,8 +27,9 @@ func TestControllerTimestampedNoticeEvidenceCommitsOnceOrRollsBack(t *testing.T)
 			return after
 		})
 	}
-	if err := write("named-ci-watch:rollback", errors.New("synthetic post-notification abort")); err == nil {
-		t.Fatal("fixture failed to roll back the containing transaction")
+	rollback := errors.New("synthetic post-notification abort")
+	if err := write("named-ci-watch:rollback", rollback); !errors.Is(err, rollback) || id == "" {
+		t.Fatalf("fixture failed to reach rollback after publication: id=%q err=%v", id, err)
 	}
 	var msgCount, eventCount int
 	if err := f.store.DB().QueryRow(`SELECT (SELECT count(*) FROM inbox_messages WHERE id=?),(SELECT count(*) FROM events WHERE resource_id=?)`, id, id).Scan(&msgCount, &eventCount); err != nil || msgCount != 0 || eventCount != 0 {

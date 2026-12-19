@@ -142,8 +142,11 @@ func (g *GitHub) QualifyNamedWatchRegistration(ctx context.Context, target CITar
 			if !ok {
 				return zero, denied, nil
 			}
+			if err := namedWaitHandoffErr(second.completedAt, time.Since); err != nil {
+				return zero, denied, err
+			}
 			exact := namedWatchExact(proof.request, proof.identity)
-			return exact, NamedWaitRegistration{&namedWaitRegistrationWitness{exact: exact, at: proof.at}}, nil
+			return exact, NamedWaitRegistration{&namedWaitRegistrationWitness{exact: exact, at: second.completedAt}}, nil
 		}
 	}
 	return zero, denied, nil
@@ -177,6 +180,9 @@ func (g *GitHub) QualifyNamedWatchSuccess(ctx context.Context, id cimodel.NamedW
 	}
 	ok, err = g.matchingNamedWatchSource(ctx, target, id.GateRef)
 	if err != nil || !ok {
+		return NamedWaitSuccess{}, false, err
+	}
+	if err := namedWaitHandoffErr(proof.witness.observedAt, time.Since); err != nil {
 		return NamedWaitSuccess{}, false, err
 	}
 	return proof, true, nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -175,7 +176,8 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	selector := reviewprovider.CIMainJobSelector{WorkflowID: input.WorkflowID, Name: input.JobName}
 	if !input.Enable || input.PullNumber < 1 || input.PullNumber > 2147483647 || !sha.MatchString(input.HeadSHA) || !sha.MatchString(input.BaseSHA) ||
-		input.TTLSeconds < 300 || input.TTLSeconds > int64(core.NamedCIWatchMaxTTL/time.Second) || !selector.Valid() {
+		input.TTLSeconds < 300 || input.TTLSeconds > int64(core.NamedCIWatchMaxTTL/time.Second) || !selector.Valid() ||
+		strings.TrimSpace(input.JobName) != input.JobName {
 		core.WriteError(w, invalid())
 		return
 	}
@@ -241,6 +243,7 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 		var refusal *reviewprovider.Error
 		if errors.As(err, &refusal) && (refusal.RetryableSourceRead() ||
 			!refusal.OutcomeUnknown && refusal.Code == "provider_unavailable" && refusal.Status == http.StatusServiceUnavailable) {
+			e.namedCIWatches.retainUnavailableFloor(refusal)
 			// Classification is separate from immediate retry eligibility. Relay
 			// only a validated provider floor, rounded up rather than shortened.
 			if timing := refusal.RetryTiming; timing.State == "proven" {
@@ -356,14 +359,19 @@ func (n *namedCIWatchRuntime) namedCIWatchObservationError(ctx context.Context, 
 		if refusal.Code == "provider_not_found" && refusal.Status == http.StatusNotFound {
 			return nil
 		}
-		if refusal.Code == "provider_unavailable" && refusal.Status == http.StatusServiceUnavailable &&
-			!refusal.OutcomeUnknown && refusal.RetryTiming.State == "proven" &&
-			refusal.RetryTiming.NotBefore.After(n.clock()) && refusal.RetryTiming.NotBefore.After(n.cooldown) {
-			// This is a proven provider floor, not the throttle fallback.
-			n.cooldown = refusal.RetryTiming.NotBefore
-		}
+		n.retainUnavailableFloor(refusal)
 	}
 	return core.Fail("named_ci_watch_observation_failed", "The named CI reader could not verify the current provider observation.", http.StatusBadGateway)
+}
+
+// retainUnavailableFloor runs while the shared observation permit is held.
+func (n *namedCIWatchRuntime) retainUnavailableFloor(refusal *reviewprovider.Error) {
+	if refusal.Code == "provider_unavailable" && refusal.Status == http.StatusServiceUnavailable &&
+		!refusal.OutcomeUnknown && refusal.RetryTiming.State == "proven" &&
+		refusal.RetryTiming.NotBefore.After(n.clock()) && refusal.RetryTiming.NotBefore.After(n.cooldown) {
+		// This is a proven provider floor, not the throttle fallback.
+		n.cooldown = refusal.RetryTiming.NotBefore
+	}
 }
 
 func namedCIWatchSweepError(err error) error {

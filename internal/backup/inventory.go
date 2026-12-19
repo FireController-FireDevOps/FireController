@@ -936,7 +936,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err != nil {
 		return nil, classifySchemaInventoryRead(ctx, err)
 	}
-	if err := validateDomainPhysicalSchemaPresence(ctx, db, versions[core.NamedCIWatchDomain] > 0, core.NamedCIWatchSchemaSQL(), "named_ci_watches"); err != nil {
+	if err := validateDomainPhysicalSchemaMode(ctx, db, versions[core.NamedCIWatchDomain] > 0, core.NamedCIWatchSchemaSQL(), false, classifySchemaInventoryRead, "named_ci_watches"); err != nil {
 		return nil, err
 	}
 	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {

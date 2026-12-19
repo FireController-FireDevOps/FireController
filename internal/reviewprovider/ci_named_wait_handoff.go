@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,20 @@ func claimFreshNamedWait(used *atomic.Bool, observedAt time.Time, elapsed func(t
 	if observedAt.IsZero() || !used.CompareAndSwap(false, true) {
 		return false
 	}
+	return freshNamedWaitHandoff(observedAt, elapsed)
+}
+
+func freshNamedWaitHandoff(observedAt time.Time, elapsed func(time.Time) time.Duration) bool {
+	if observedAt.IsZero() {
+		return false
+	}
 	age := elapsed(observedAt)
 	return age >= 0 && age < namedWaitHandoffMaxAge
+}
+
+func namedWaitHandoffErr(observedAt time.Time, elapsed func(time.Time) time.Duration) error {
+	if freshNamedWaitHandoff(observedAt, elapsed) {
+		return nil
+	}
+	return &Error{Code: "provider_unavailable", Status: http.StatusServiceUnavailable, Message: "The exact named CI witness is no longer current; observe again."}
 }

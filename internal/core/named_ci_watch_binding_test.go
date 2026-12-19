@@ -84,6 +84,10 @@ func TestNamedCIWatchBindingV8PreservesExplicitProjectAndWorker(t *testing.T) {
 	if err != nil || first.ID == "" || first.SettledAt != nil {
 		t.Fatalf("sealed fixture registration unavailable: %#v %v", first, err)
 	}
+	committed, err := s.ReadNamedCIWatchStatus(ctx, scope, first.ID, pin)
+	if err != nil || committed.ID != first.ID || committed.ExpiresAt != first.ExpiresAt || committed.SettledAt != nil {
+		t.Fatalf("registration result differs from committed status: %#v, %#v, %v", first, committed, err)
+	}
 	retryEnrollment, found, err := s.ReplayNamedCIWatchEnrollment(ctx, scope, "fixture-enrollment", preflight, intent)
 	if err != nil || !found || retryEnrollment.ID != first.ID || retryEnrollment.ExpiresAt != first.ExpiresAt {
 		t.Fatalf("same enrollment was not replayed: %#v %t %v", retryEnrollment, found, err)

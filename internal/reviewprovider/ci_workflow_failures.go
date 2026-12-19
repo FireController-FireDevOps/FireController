@@ -151,10 +151,14 @@ func (g *GitHub) collectCIWorkflowAttention(ctx context.Context, target CITarget
 	// older skipped-run chain can spend the remaining shared attempt budget.
 	for _, history := range []bool{false, true} {
 		if history && len(beforeHistory) != 0 {
+			previous := len(attempts)
 			attempts, err = beforeHistory[0](observation, attempts)
 			if err != nil {
 				return observation, withoutUnrecheckedFallback(), err
 			}
+			// The callback appends newly collected attempts to the shared slice.
+			// Keep that same proof available to the downstream failure validator.
+			observation.WorkflowAttempts = append(observation.WorkflowAttempts, attempts[previous:]...)
 		}
 		for _, newest := range latest.Runs {
 			if !wanted[newest.WorkflowID] {

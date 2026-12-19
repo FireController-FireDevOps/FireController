@@ -70,9 +70,9 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		CheckSuiteID: 14, CheckAppID: 15, AccountID: 16}
 	fake := &syntheticNamedCIReader{exact: exact}
 	path := "/api/v1/projects/" + attemptProject + "/reviews/ci/named-watch"
-	request := func(token string, explicit bool) *httptest.ResponseRecorder {
+	requestNamed := func(token string, explicit bool, jobName string) *httptest.ResponseRecorder {
 		t.Helper()
-		body := encoded(map[string]any{"notify_on_success": explicit, "pull_number": 42, "head_sha": head, "base_sha": base, "workflow_id": 10, "job_name": "Lint", "ttl_seconds": 900})
+		body := encoded(map[string]any{"notify_on_success": explicit, "pull_number": 42, "head_sha": head, "base_sha": base, "workflow_id": 10, "job_name": jobName, "ttl_seconds": 900})
 		req := httptest.NewRequest("POST", path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("X-FC-Worker", worker)
@@ -82,6 +82,10 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		f.e.Register(mux)
 		mux.ServeHTTP(w, req)
 		return w
+	}
+	request := func(token string, explicit bool) *httptest.ResponseRecorder {
+		t.Helper()
+		return requestNamed(token, explicit, "Lint")
 	}
 	if r := request(f.writer, true); r.Code != 404 {
 		t.Fatalf("default-off route exists: %d %s", r.Code, r.Body.String())
@@ -127,6 +131,14 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatalf("revoked OAuth granted static enrollment: %d %d", r.Code, fake.registrations)
 	}
 	exec(`DELETE FROM oauth_grants WHERE id='fake-grant'`) // Restore the independent synthetic static fixture.
+	for _, jobName := range []string{" Lint", "Lint "} {
+		before := fake.registrations
+		r := requestNamed(f.writer, true, jobName)
+		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "validation_failed") ||
+			fake.registrations != before {
+			t.Fatalf("padded name reached reader: status=%d calls=%d", r.Code, fake.registrations-before)
+		}
+	}
 	if r := request(f.writer, true); r.Code != 409 || fake.registrations != 2 {
 		t.Fatalf("unsealed fixture created a watch: %d %s", r.Code, r.Body.String())
 	}
@@ -158,6 +170,17 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 			if r.Code != http.StatusServiceUnavailable || r.Header().Get("Retry-After") != tc.header ||
 				!strings.Contains(r.Body.String(), "provider_unavailable") || fake.registrations != before+1 {
 				t.Fatalf("provider unavailable: status=%d headers=%v body=%s calls=%d", r.Code, r.Header(), r.Body.String(), fake.registrations-before)
+			}
+			if tc.timing.State == "proven" {
+				if !f.e.namedCIWatches.cooldown.Equal(tc.timing.NotBefore) {
+					t.Fatal("enrollment did not retain the proven reader floor")
+				}
+				if next := request(f.writer, true); next.Code != 429 || fake.registrations != before+1 {
+					t.Fatalf("enrollment floor allowed another read: %d calls=%d", next.Code, fake.registrations-before)
+				}
+				f.e.namedCIWatches.cooldown = time.Time{}
+			} else if !f.e.namedCIWatches.cooldown.IsZero() {
+				t.Fatal("unproven timing changed the reader floor")
 			}
 		})
 	}
@@ -287,6 +310,14 @@ func TestNamedCIWatchSweepReservesNextPermit(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			n := &namedCIWatchRuntime{flight: make(chan struct{}, 1)}
+			requirePermit := func(stage string) {
+				t.Helper()
+				select {
+				case <-n.flight:
+				default:
+					t.Fatalf("%s: expected a held permit", stage)
+				}
+			}
 			if !n.acquire() {
 				t.Fatal("initial enrollment could not acquire permit")
 			}
@@ -306,7 +337,7 @@ func TestNamedCIWatchSweepReservesNextPermit(t *testing.T) {
 			if cancelSweep {
 				cancel()
 			} else {
-				<-n.flight
+				requirePermit("initial enrollment before handoff")
 				if n.acquire() {
 					t.Fatal("new enrollment overtook due sweep")
 				}
@@ -319,11 +350,11 @@ func TestNamedCIWatchSweepReservesNextPermit(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("reserved sweep did not resolve")
 			}
-			<-n.flight // held by the initial enrollment or the acquired sweep
+			requirePermit("initial enrollment or acquired sweep")
 			if !n.acquire() {
 				t.Fatal("reservation or permit leaked")
 			}
-			<-n.flight
+			requirePermit("final enrollment")
 		})
 	}
 }
