@@ -45,7 +45,8 @@ def _settle_absent(args, held, root_fd):
     intent = failed.read_record(intent_path)
     if (set(intent) != {'version','state','evidence','bytes','original_leases'}
             or type(intent['version']) is not int or intent['version'] != 2
-            or intent['state'] != 'failed_equivalent_disposal_prepared' or intent['evidence'] != proof
+            or intent['state'] != 'failed_equivalent_disposal_prepared'
+            or not failed.same_json_record(intent['evidence'], proof)
             or not failed.valid_lease_bindings(intent['original_leases'])):
         raise Refuse('unqualified interrupted intent')
     expected = failed.invocation_identity(args, root)
@@ -58,7 +59,7 @@ def _settle_absent(args, held, root_fd):
                 or intent['original_leases'][-1][1:] != proof['lease_identity']
                 or failed.identity(work) != proof['work_identity']
                 or failed.read_record(intent_path) != intent
-                or failed.read_record(work / 'failure.json') != proof
+                or not failed.same_json_record(failed.read_record(work / 'failure.json'), proof)
                 or failed.read_record(work / 'started.json') != started):
             raise Refuse('repair custody changed')
 
