@@ -45,7 +45,7 @@ class ScopeMatrixTests(unittest.TestCase):
                         witness_fixture.supervisor.wait_scoped_cgroup_empty(
                             ended, None, None, None, None, float("inf"))
                     except RuntimeError as exc:
-                        caught.append(str(exc))
+                        caught.append(exc)
                     raise fixture_refusal
 
                 with (
@@ -54,8 +54,10 @@ class ScopeMatrixTests(unittest.TestCase):
                     self.assertRaisesRegex(RuntimeError, "original producer never reached fixture rendezvous") as raised,
                 ):
                     witness_fixture.qualify(root, outside, wrapper, runner, observed=observed)
-                self.assertEqual(caught, ["original producer never reached fixture rendezvous"])
-                self.assertIs(raised.exception.__cause__, fixture_refusal)
+                self.assertEqual([str(exc) for exc in caught],
+                                 ["original producer never reached fixture rendezvous"])
+                self.assertIs(raised.exception.__cause__, caught[0])
+                self.assertIs(raised.exception.__context__, fixture_refusal)
 
     def test_public_entrypoint_refuses_optimized_interpreter_before_work(self):
         result = subprocess.run(
