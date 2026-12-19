@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 
 proof = importlib.import_module("exact-ci-proof")
-stack_policy = importlib.import_module("stack-race-policy")
 REPOSITORY = {"id": 101, "full_name": "example/firecontroller"}
 BASE = {"ref": "stack/parent", "sha": "a" * 40, "repo": REPOSITORY}
 HEAD = {"ref": "stack/child", "sha": "b" * 40, "repo": REPOSITORY}
@@ -105,21 +104,13 @@ class ExactCIProofTests(unittest.TestCase):
         self.job(proof.MACOS)["conclusion"] = "skipped"
         self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
 
-    def test_shared_reader_rechecks_tip_evidence_when_the_same_run_starts_a_rerun(self):
+    def test_direct_tip_evidence_is_rechecked_when_the_same_run_starts_a_rerun(self):
         repository = REPOSITORY["full_name"]
-        prefix = f"repos/{repository}/"
-        with patch.object(stack_policy, "github_get", side_effect=lambda repo, path:
-                          self.read(f"repos/{repo}/{path}")):
-            shared = stack_policy.reader_with_git_cache()
-
-            def read(endpoint):
-                return shared(repository, endpoint.removeprefix(prefix))
-
-            self.assertTrue(proof.has_exact_full_tip_ci(repository, PULL, MERGE, read))
-            self.assertTrue(proof.has_exact_full_tip_ci(repository, PULL, MERGE, read))
-            # The inventory still shows attempt one while the run itself advances.
-            self.extra[PRIOR] = {**self.run, "run_attempt": 2, "status": "in_progress", "conclusion": None}
-            self.assertFalse(proof.has_exact_full_tip_ci(repository, PULL, MERGE, read))
+        self.assertTrue(proof.has_exact_full_tip_ci(repository, PULL, MERGE, self.read))
+        self.assertTrue(proof.has_exact_full_tip_ci(repository, PULL, MERGE, self.read))
+        # The inventory still shows attempt one while the run itself advances.
+        self.extra[PRIOR] = {**self.run, "run_attempt": 2, "status": "in_progress", "conclusion": None}
+        self.assertFalse(proof.has_exact_full_tip_ci(repository, PULL, MERGE, self.read))
         self.assertEqual(self.calls, [RUNS, ARTIFACTS, JOBS, PRIOR] * 3)
 
     def test_macos_only_when_another_family_failed(self):
