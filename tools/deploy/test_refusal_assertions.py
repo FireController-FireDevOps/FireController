@@ -54,6 +54,7 @@ ASSERTION_OPERANDS = {
     "assertIs": ("expr1", "expr2"),
     "assertIsInstance": ("obj", "cls"),
     "assertRegex": ("text", "expected_regex"),
+    "assertTrue": ("expr",),
 }
 
 
@@ -126,6 +127,12 @@ def reason_checked(nodes, name, caught_types, imports):
                 and len(node.args) == 1 and not node.keywords
                 and direct_exception(resolve_alias(node.args[0], aliases)[0]))
 
+    def exception_message(node, aliases):
+        node, aliases = resolve_alias(node, aliases)
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str"
+                and len(node.args) == 1 and not node.keywords
+                and direct_exception(resolve_alias(node.args[0], aliases)[0]))
+
     for node in nodes:
         if isinstance(node, ast.Assign):
             # Resolve RHS loads using the state before this assignment, including self-reference.
@@ -147,6 +154,15 @@ def reason_checked(nodes, name, caught_types, imports):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
                 and node.func.attr in ASSERTION_OPERANDS):
+            continue
+        if node.func.attr == "assertTrue":
+            predicate, aliases = resolve_alias(assertion_operand(node, 0, "expr"), assignments)
+            if (isinstance(predicate, ast.Call) and isinstance(predicate.func, ast.Attribute)
+                    and predicate.func.attr == "startswith" and len(predicate.args) == 1
+                    and not predicate.keywords and exception_message(predicate.func.value, aliases)):
+                prefix, _ = resolve_alias(predicate.args[0], aliases)
+                if isinstance(prefix, ast.Constant) and isinstance(prefix.value, str) and prefix.value:
+                    return True
             continue
         left, right = (assertion_operand(node, index, keyword)
                        for index, keyword in enumerate(ASSERTION_OPERANDS[node.func.attr]))
@@ -172,6 +188,11 @@ def reason_checked(nodes, name, caught_types, imports):
             if (node.func.attr == "assertIsInstance" and caught_types <= resolved_type_names(resolved_right, right_aliases)
                     and direct_exception(resolved_left)):
                 continue
+            if (node.func.attr == "assertIsInstance" and exception_message(resolved_left, left_aliases)
+                    and any(isinstance(entry, ast.Name) and entry.id == "str" for entry in (
+                        resolve_alias(item, right_aliases)[0] for item in
+                        (resolved_right.elts if isinstance(resolved_right, ast.Tuple) else [resolved_right])))):
+                continue
             if node.func.attr in ("assertIs", "assertEqual") and any(
                     caught_types <= resolved_type_names(expected, aliases)
                     and exact_exception_type(subject, assignments)
@@ -192,6 +213,49 @@ def binding_suites(function, nodes):
                     if isinstance(binding, (ast.With, ast.AsyncWith)):
                         for item_index, item in enumerate(binding.items):
                             yield id(item.context_expr), (binding, item_index, suite[index + 1:])
+
+
+def suite_literal_patterns(function, nodes):
+    """Resolve only local straight-line literals at a direct call or with header."""
+    patterns = {}
+    for parent in (function, *nodes):
+        for _, suite in ast.iter_fields(parent):
+            # Only statement suites: other list fields hold names, keys or None.
+            if not isinstance(suite, list) or not all(isinstance(entry, ast.stmt) for entry in suite):
+                continue
+            aliases = {}
+            for statement in suite:
+                calls = ()
+                if isinstance(statement, (ast.With, ast.AsyncWith)):
+                    calls = tuple(item.context_expr for item in statement.items[:1])
+                elif isinstance(statement, ast.Expr):
+                    calls = (statement.value,)
+                rewritten = {part.id for part in ast.walk(statement)
+                             if isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del))}
+                for call in calls:
+                    if not isinstance(call, ast.Call):
+                        continue
+                    pattern = assertion_operand(call, 1, "expected_regex")
+                    if isinstance(pattern, ast.Name) and not any(
+                            isinstance(part, ast.Name) and part.id == pattern.id
+                            and isinstance(part.ctx, (ast.Store, ast.Del)) for part in ast.walk(call)
+                    ) and pattern.id in aliases:
+                        patterns[id(call)] = aliases[pattern.id]
+                value = None
+                if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                        and isinstance(statement.targets[0], ast.Name)):
+                    value = statement.value
+                    if isinstance(value, ast.Name):
+                        value = aliases.get(value.id)
+                for alias in rewritten:
+                    aliases.pop(alias, None)
+                # Except-handler and pattern captures are not ast.Name Store nodes.
+                if any(isinstance(part, (ast.ExceptHandler, ast.Match, ast.Import, ast.ImportFrom))
+                       for part in ast.walk(statement)):
+                    aliases.clear()
+                if isinstance(value, ast.Constant):
+                    aliases[statement.targets[0].id] = value
+    return patterns
 
 
 def suite_reason_checked(binding, item_index, following, name, caught_types, imports):
@@ -227,6 +291,7 @@ def unchecked_refusals(path):
             continue
         nodes = list(scope_nodes(function))
         suites = dict(binding_suites(function, nodes))
+        patterns = suite_literal_patterns(function, nodes)
         imports = module_imports | refusal_import_aliases(function.body)
         for node in (*nodes, *ast.walk(function.args)):
             if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
@@ -243,7 +308,7 @@ def unchecked_refusals(path):
             if not caught_types & REFUSAL_TYPES:
                 continue
             if call.func.attr == "assertRaisesRegex":
-                pattern = assertion_operand(call, 1, "expected_regex")
+                pattern = patterns.get(id(call), assertion_operand(call, 1, "expected_regex"))
                 if isinstance(pattern, ast.Constant) and (
                         pattern.value is None or generic_refusal_regex(pattern.value)):
                     found.append((path.name, function.name, call.lineno))
@@ -502,6 +567,47 @@ class RefusalAssertionTest(unittest.TestCase):
                     f"    with self.assertRaises({kind}) as caught:\n"
                     "        run()\n"
                     + "".join(f"    {check}\n" for check in checks.splitlines())
+                )
+                self.assertEqual(bool(unchecked_refusals(path)), missing)
+
+
+    def test_scan_resolves_local_literal_raise_patterns(self):
+        path = temporary_root(self) / "refusal_scan_pattern_alias.py"
+        path.write_text(
+            "def test_x(self, dynamic, flag):\n"
+            "    pattern = '.*'\n"
+            "    copied = pattern\n"
+            "    pattern = 'headroom'\n"
+            "    self.assertRaisesRegex(Refuse, copied, run)\n"
+            "    self.assertRaisesRegex(Refuse, pattern, run)\n"
+            "    with self.assertRaisesRegex(Refuse, expected_regex=copied):\n"
+            "        run()\n"
+            "    if flag:\n"
+            "        copied = dynamic\n"
+            "    self.assertRaisesRegex(Refuse, copied, run)\n"
+            "    self.assertRaisesRegex(Refuse, dynamic, run)\n"
+        )
+        self.assertEqual([line for _, _, line in unchecked_refusals(path)], [5, 7])
+
+    def test_scan_distinguishes_reason_prefix_and_message_type(self):
+        path = temporary_root(self) / "refusal_scan_prefix.py"
+        for check, missing in (
+            ("self.assertIsInstance(str(caught.exception), str)", True),
+            ("message = str(caught.exception)\nself.assertIsInstance(message, (bytes, str))", True),
+            ("self.assertIsInstance(caught.exception.__cause__, LookupError)", False),
+            ("self.assertTrue(str(caught.exception).startswith('headroom'))", False),
+            ("msg = str(caught.exception)\nneedle = 'headroom'\n"
+             "self.assertTrue(expr=msg.startswith(needle))", False),
+            ("self.assertTrue(str(caught.exception).startswith(''))", True),
+            ("self.assertTrue(caught.exception)", True),
+            ("self.assertTrue(False, msg=str(caught.exception))", True),
+        ):
+            with self.subTest(check=check):
+                path.write_text(
+                    "def test_x(self):\n"
+                    "    with self.assertRaises(Refuse) as caught:\n"
+                    "        run()\n"
+                    + "".join(f"    {item}\n" for item in check.splitlines())
                 )
                 self.assertEqual(bool(unchecked_refusals(path)), missing)
 

@@ -201,7 +201,12 @@ def unique_report_fields(pairs):
 
 def checked_report(path, revision):
     digest, _, body = verified_file(path, MAX_REPORT, durable=True, retain_bytes=True)
-    report = bounded_json(body, object_pairs_hook=unique_report_fields)
+    try:
+        report = bounded_json(body, object_pairs_hook=unique_report_fields)
+    except Refuse:
+        raise
+    except ValueError as error:
+        raise Refuse("invalid rehearsal report JSON") from error
     expected = {"state": "passed", "source_revision": revision,
                 "harness": "candidate-specific-schema-init-v1",
                 "existing_table_counts_unchanged": True,
@@ -286,7 +291,7 @@ class ForegroundCancelled(Refuse):
 
 
 def wait_foreground(process, timeout, cancelled=lambda: False):
-    """Wait for the owned foreground group. Every outcome leaves it stopped and reaped."""
+    """Wait for the owned foreground group; a refusal can leave cleanup unconfirmed."""
     try:
         code, process.left_members = owned_group.wait(process, timeout, cancelled)
     except owned_group.Cancelled:

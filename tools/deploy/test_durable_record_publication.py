@@ -23,7 +23,8 @@ class DurableRecordPublicationTests(unittest.TestCase):
             if fd == 11:
                 close_staged()
 
-        def link(source, target, **_kwargs):
+        def link(source, target, *, dst_dir_fd, **_kwargs):
+            self.assertEqual(dst_dir_fd, 10)
             self.assertEqual(source, '/proc/self/fd/11')
             self.assertTrue(staging_open, 'publication requires its original open staging descriptor')
             if target in names:
@@ -32,7 +33,8 @@ class DurableRecordPublicationTests(unittest.TestCase):
                 raise OSError("link")
             names[target] = inode
 
-        def stat(name, **_kwargs):
+        def stat(name, *, dir_fd, **_kwargs):
+            self.assertEqual(dir_fd, 10)
             if name not in names:
                 raise FileNotFoundError(name)
             return names[name]

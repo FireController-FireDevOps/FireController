@@ -160,6 +160,18 @@ class SuccessorPathTests(unittest.TestCase):
             self.assertIn(f'"max_database_bytes": {limit}', rendered)
             verify.assert_called_once()
 
+    def test_rehearsal_files_reject_containment_but_keep_siblings(self):
+        source, runner = '/fixture/input/snapshot', '/fixture/input/runner'
+        prepare_rehearsal._require_distinct_rehearsal_files(source, runner)
+        prepare_rehearsal._require_distinct_rehearsal_files(source, source + '-previous')
+        with self.assertRaisesRegex(prepare_rehearsal.Refuse, 'distinct paths'):
+            prepare_rehearsal._require_distinct_rehearsal_files(source, source)
+        for pair in ((source, source + '/runner'), (runner + '/snapshot', runner)):
+            with self.subTest(pair=pair), self.assertRaisesRegex(
+                prepare_rehearsal.Refuse, 'must not contain one another',
+            ):
+                prepare_rehearsal._require_distinct_rehearsal_files(*pair)
+
     def test_rehearsal_helper_manifest_is_bounded_and_not_reopened(self):
         package = Path('fixture-package')
         manifest = {'sha256': {}}
