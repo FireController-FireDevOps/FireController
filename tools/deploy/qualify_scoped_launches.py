@@ -91,6 +91,7 @@ def _owned_trace_ballast(root_fd, root_dev, name, *, may_release):
                  0o600, dir_fd=root_fd)
     identity = None
     armed = False
+    primary = None
     try:
         record = os.fstat(fd)
         if not stat.S_ISREG(record.st_mode) or record.st_dev != root_dev or record.st_uid != os.geteuid() or record.st_nlink != 1:
@@ -104,14 +105,26 @@ def _owned_trace_ballast(root_fd, root_dev, name, *, may_release):
             raise RuntimeError("disposable ballast did not leave the required positive floor")
         armed = True
         yield
+    except BaseException as failure:
+        primary = failure
+        raise
     finally:
         try:
             if armed and not may_release():
-                raise RuntimeError("disposable owner reap unconfirmed; retained the ballast")
-            entry = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
-            if identity != (entry.st_dev, entry.st_ino) or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
-                raise RuntimeError("disposable ballast cleanup ownership unconfirmed")
-            os.unlink(name, dir_fd=root_fd)
+                diagnostic = RuntimeError("disposable owner reap unconfirmed; retained the ballast")
+                if primary is None:
+                    raise diagnostic
+                if hasattr(primary, "add_note"):
+                    primary.add_note(str(diagnostic))
+                else:
+                    diagnostic.__cause__ = primary.__cause__
+                    diagnostic.__context__ = primary.__context__
+                    raise primary from diagnostic
+            else:
+                entry = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+                if identity != (entry.st_dev, entry.st_ino) or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+                    raise RuntimeError("disposable ballast cleanup ownership unconfirmed")
+                os.unlink(name, dir_fd=root_fd)
         finally:
             os.close(fd)
 

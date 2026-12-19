@@ -1,6 +1,7 @@
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,29 @@ import artifact_operation as operation
 import artifact_retention
 import artifact_schedule as inspector
 from artifact_retention import Refuse
+
+
+class InspectorHeadroomTests(unittest.TestCase):
+    def test_measurement_failure_reports_fixed_refusal(self):
+        lock = object()
+        custody = Mock(apply=False, valid_until=float("inf"))
+        report = io.StringIO()
+        with (
+            redirect_stdout(report),
+            patch.object(sys, "argv", ["inspect", "--config", "/fixture/config", "--lock-file", "/fixture/lease"]),
+            patch.object(inspector, "require_entrypoint_stdio"),
+            patch.object(inspector, "require_descriptor"),
+            patch.object(inspector, "require_report_stream"),
+            patch.object(inspector, "open_lease", return_value=nullcontext(lock)),
+            patch.object(inspector.fcntl, "flock"),
+            patch.object(inspector, "configuration", return_value=custody),
+            patch.object(inspector, "collect_locked", side_effect=OSError("synthetic headroom failure")) as collect,
+            self.assertRaises(SystemExit) as exit_result,
+        ):
+            inspector.main()
+        self.assertEqual(exit_result.exception.code, 1)
+        self.assertEqual(report.getvalue(), inspector.REFUSAL_REPORT + "\n")
+        collect.assert_called_once_with(custody, lock)
 
 
 class InspectorTests(unittest.TestCase):
