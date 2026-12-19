@@ -94,6 +94,27 @@ class RenderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'fresh operation root matches'):
             render(raw, sibling, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
 
+    def test_fresh_root_cannot_contain_a_retained_literal_path(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        fresh = '/root/firecontroller-operations/release-fresh'
+        for expression, conflicts in (
+            (repr(fresh + '/cache'), True),
+            (repr((fresh + '/nested/../cache').encode()), True),
+            ("Path('/root/firecontroller-operations').joinpath('release-fresh', 'cache')", True),
+            ("Path('/root/firecontroller-operations', 'release-fresh', 'cache')", True),
+            ("Path('/root/firecontroller-operations') / 'release-fresh/cache'", True),
+            (f"Path({fresh + '-sibling/cache'!r})", False),
+        ):
+            with self.subTest(expression=expression):
+                addition = f"def retained():\n    return {expression}\n".encode()
+                raw = before + addition + b"if __name__=='__main__':" + after
+                if conflicts:
+                    with self.assertRaisesRegex(ValueError, 'fresh operation root matches'):
+                        render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+                else:
+                    rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+                    self.assertIn(addition.decode(), rendered)
+
     def test_exact_existing_functions_and_fresh_entry(self):
         raw=TEMPLATE
         fresh='/root/firecontroller-operations/release-prepared-proof-only'

@@ -103,6 +103,36 @@ class ScopedSqliteStraceTest(unittest.TestCase):
         self.assertEqual(decode("-1 EDQUOT (Disk quota exceeded)").error, errno.EDQUOT)
         self.assertEqual(len(seen), 2)
 
+    def test_write_forms_require_complete_top_level_operands(self):
+        buffer = r'"a,b\"c"...'
+        vector = r'[{iov_base="a,b", iov_len=3}, ...]'
+        forms = {
+            "write": (buffer, "5"),
+            "writev": (vector, "2"),
+            "pwrite64": (buffer, "5", "0"),
+            "pwritev": (vector, "2", "0"),
+            "pwritev2": (vector, "2", "-1", "RWF_DSYNC"),
+        }
+        seen = []
+        def decode(call, fields):
+            return decode_capacity_write(
+                f'41 10.000000035 {call}(9</fixture/test-wal>, {", ".join(fields)})'
+                ' = -1 ENOSPC (No space left on device)',
+                trace_to_monotonic=lambda ns: ns,
+                observe_descriptor=lambda *args: (seen.append(args) or (2, 3, 4)),
+            )
+
+        for call, fields in forms.items():
+            with self.subTest(call=call):
+                self.assertIsNotNone(decode(call, fields))
+                seen.clear()
+                for index in range(1, len(fields)):
+                    self.assertIsNone(decode(call, fields[:index] + fields[index + 1:]))
+                self.assertIsNone(decode(call, fields + ("unexpected",)))
+                self.assertEqual(seen, [])
+        self.assertIsNotNone(decode("write", ("0x1234", "8")))
+        self.assertIsNone(decode("writev", (r'[{iov_base="a,b", iov_len=3}', "1")))
+
     def test_numeric_bounds_refuse_before_scope_callbacks(self):
         line = ('{pid} {seconds}.000000035 pwrite64({fd}</fixture/test-wal>, '
                 '"x", 1, 0) = -1 ENOSPC (No space left on device)')
