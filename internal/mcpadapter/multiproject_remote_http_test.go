@@ -87,10 +87,18 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 		t.Fatal("discovery did not return exactly the allowed project identities", err)
 	}
 
-	for _, input := range []any{map[string]any{}, map[string]any{"project": third}, map[string]any{"project": nil}} {
+	foreignProject, err := multi.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "context", Arguments: map[string]any{"project": third},
+	})
+	if err != nil || foreignProject == nil {
+		t.Fatalf("well-formed project selection did not return a tool result: %v", err)
+	}
+	errorResult(t, foreignProject, "invalid_arguments")
+
+	for _, input := range []any{map[string]any{}, map[string]any{"project": nil}} {
 		out, err := multi.CallTool(t.Context(), &mcp.CallToolParams{Name: "context", Arguments: input})
 		if err == nil && (out == nil || !out.IsError) {
-			t.Fatal("accepted missing, malformed or foreign project selector")
+			t.Fatal("accepted missing or malformed project selector")
 		}
 	}
 	targets := []struct{ selector, projectID, workerID string }{
