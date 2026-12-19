@@ -82,7 +82,7 @@ def check_unix_report_peer(fd):
     stream = socket.socket(fileno=fd)
     try:
         if stream.family != socket.AF_UNIX or stream.type != socket.SOCK_STREAM:
-            return
+            raise OSError("unsupported report socket type")
         try:
             stream.send(b"", socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
         except BlockingIOError:
