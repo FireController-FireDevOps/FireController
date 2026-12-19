@@ -118,7 +118,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B16 Full race runs on the deepest ready stack PR, protected PRs and every push
 
-- **Rule:** a same-repository middle stack PR with a ready descendant, and a stack draft, run the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS. The deepest ready stack PR, every PR into `main` or `develop` and every `develop` and `main` push run all twelve race shards and macOS. Any uncertain topology falls back to full. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/8da92daf085e03b948367805d6cc5ab627ceadb4/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository middle stack PR with a ready descendant, and a stack draft, run the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS. The deepest ready stack PR, every PR into `main` or `develop` and every `develop` and `main` push run all twelve race shards and macOS. Any uncertain topology falls back to full. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/7adf3f6701d02d46a1f5cc2714173b6a2ffd68cf/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** the deepest ready PR's full run contains every middle PR's code, so racing each middle PR repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** Ben approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -261,6 +261,13 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
+
+### B33 Big data backfills run online after startup, never in the startup migration
+
+- **Rule:** a schema step adds schema and a pending marker only. Filling derived data for existing rows runs after the daemon serves, in short resumable batches that share the writer with live traffic, and readers fall back to the source rows for keys not yet covered. Startup refuses a pending backfill the binary does not know.
+- **Why:** a migration that walked all review history took ~9 minutes on 4 Dec 2026, overran the pod's 30 s per-domain startup deadline and caused an outage that rollback could not fix.
+- **Origin:** this change (19 Dec 2026), job_771d4e59.
+- **Pinned by:** `internal/core/backfill_test.go`: `TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect`, `TestBackfillResumesFromCursorAfterRestart`, `TestCheckBackfillsFailsClosedOnUnknownMarkers`; `cmd/fcd/migrate_test.go`: `TestMigrateRefusesUnknownPendingBackfill`.
 
 ### Back from PR review history resumes the queue's reading position
 
