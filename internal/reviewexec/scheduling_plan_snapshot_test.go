@@ -42,7 +42,7 @@ func TestAutomaticPlanFrameMemoPreservesDependenciesAndBoundaries(t *testing.T) 
 			if err != nil || !found {
 				t.Fatalf("missing frame %v %v", found, err)
 			}
-			memo := context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{attemptProject, lane, frame, found, nil})
+			memo := context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{attemptProject, lane, indexAutomaticFrame(frame), found, nil})
 			for _, pull := range []int64{1, 2, 4, 999} {
 				want, err := automaticDependenciesChannel(ctx, tx, attemptProject, pull, lane)
 				if err != nil {
@@ -57,16 +57,16 @@ func TestAutomaticPlanFrameMemoPreservesDependenciesAndBoundaries(t *testing.T) 
 				}
 			}
 			poison := errors.New("memo error")
-			poisoned := context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{attemptProject, lane, frontFrame{}, false, poison})
-			if _, _, err := automaticDependencyFrame(poisoned, tx, attemptProject, lane); !errors.Is(err, poison) {
+			poisoned := context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{attemptProject, lane, nil, false, poison})
+			if _, _, err := automaticDependencyIndex(poisoned, tx, attemptProject, lane); !errors.Is(err, poison) {
 				t.Fatal("memo lost error")
 			}
-			mismatch := context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{"other-project", lane, frontFrame{}, false, poison})
-			if _, ok, err := automaticDependencyFrame(mismatch, tx, attemptProject, lane); err != nil || !ok {
+			mismatch := context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{"other-project", lane, nil, false, poison})
+			if _, ok, err := automaticDependencyIndex(mismatch, tx, attemptProject, lane); err != nil || !ok {
 				t.Fatal("cross-project memo reused", err)
 			}
-			mismatch = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{attemptProject, "other-channel", frontFrame{}, false, poison})
-			if _, ok, err := automaticDependencyFrame(mismatch, tx, attemptProject, lane); err != nil || !ok {
+			mismatch = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{attemptProject, "other-channel", nil, false, poison})
+			if _, ok, err := automaticDependencyIndex(mismatch, tx, attemptProject, lane); err != nil || !ok {
 				t.Fatal("cross-channel memo reused", err)
 			}
 			// Parent context is unchanged: memo never escapes this planning invocation.
@@ -77,6 +77,30 @@ func TestAutomaticPlanFrameMemoPreservesDependenciesAndBoundaries(t *testing.T) 
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestAutomaticDependencyIndexUsesOnlyRetainedParentIdentity(t *testing.T) {
+	frame := frontFrame{prefix: []frontPull{
+		{Number: 1, HeadSHA: "head-one"},
+		{Number: 2, HeadSHA: "head-two", ParentPullNumber: 1, ParentSHA: "head-one"},
+		{Number: 3, ParentPullNumber: 2, ParentSHA: "head-two"},
+		{Number: 4, ParentPullNumber: 9},
+	}}
+	ctx := context.WithValue(t.Context(), automaticFrameKey{},
+		automaticFrameSnapshot{"fixture", "hosted", indexAutomaticFrame(frame), true, nil})
+	for _, tc := range []struct {
+		pull int64
+		want []any
+	}{
+		{3, []any{[]any{int64(2), "head-two", int64(1), "head-one"}, []any{int64(1), "head-one", int64(0), ""}}},
+		{4, []any{[]any{int64(9), "source_prefix_incomplete"}}},
+		{99, []any{}},
+	} {
+		got, err := automaticDependenciesChannel(ctx, nil, "fixture", tc.pull, "hosted")
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("PR%d dependencies = %v, %v; want %v", tc.pull, got, err, tc.want)
 		}
 	}
 }
