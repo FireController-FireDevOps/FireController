@@ -62,8 +62,10 @@ def durable_new(path, value, *, completion=False):
             os.fsync(parent)
         except BaseException:
             if completion:
-                # Keep the separate start fence, but never leave a failed
-                # completion eligible in the cooperating operation directory.
+                # Remove a failed completion so the start fence stays the only
+                # record. If this unlink fails too, the witness that remains is
+                # the same evidence a crash after publication leaves, and
+                # admission re-verifies it (see prepared-admission.md).
                 os.unlink(path.name, dir_fd=parent)
                 with contextlib.suppress(OSError):
                     os.fsync(parent)
