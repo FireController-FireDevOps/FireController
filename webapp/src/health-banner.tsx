@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useLocation } from 'react-router';
 import type { Session } from './workspace';
 import type { HealthIssue, HealthIssueList, HealthTriage, StuckWork } from './api';
 import { projectHome } from './project-address';
@@ -117,11 +118,14 @@ export function HealthBannerView({
   projectID,
   session,
   placement = 'bars',
+  healthStatus,
 }: {
   list?: HealthIssueList;
   projectID: string;
   session?: Session;
   placement?: NoticePlacement;
+  // The Health page filter in view, kept on links into issue details.
+  healthStatus?: 'all' | 'resolved';
 }) {
   if (!list || !list.visible || list.operations_home_project_id !== projectID) return null;
   const existing = list.stuck_work ?? [];
@@ -169,6 +173,7 @@ export function HealthBannerView({
           faults={faults}
           criticalReviewIDs={criticalReviewIDs}
           session={session}
+          healthStatus={healthStatus}
           badge={badge}
           noOperator={open.length === 0 && !list.operators_configured}
         />
@@ -219,6 +224,7 @@ function StuckWorkLine({
   faults,
   criticalReviewIDs,
   session,
+  healthStatus,
   badge,
   noOperator,
 }: {
@@ -226,6 +232,7 @@ function StuckWorkLine({
   faults: Map<string, HealthIssue>;
   criticalReviewIDs: ReadonlySet<string>;
   session?: Session;
+  healthStatus?: 'all' | 'resolved';
   badge: boolean;
   // Shown here only while no instance health line carries the warning.
   noOperator: boolean;
@@ -264,7 +271,11 @@ function StuckWorkLine({
                   return (
                     <p key={id}>
                       {session ? (
-                        <a href={`${projectHome(session.project)}/health/${encodeURIComponent(id)}`}>{title}</a>
+                        <a
+                          href={`${projectHome(session.project)}/health/${encodeURIComponent(id)}${healthStatus ? `?status=${healthStatus}` : ''}`}
+                        >
+                          {title}
+                        </a>
                       ) : (
                         title
                       )}
@@ -418,6 +429,19 @@ export function useHealthBannerIssues(session: Session, poll = false) {
 export function HealthBanner({ session, placement }: { session: Session; placement: NoticePlacement }) {
   const shown = useNoticePlacement() === placement;
   const query = useHealthBannerIssues(session, shown);
+  const location = useLocation();
   if (!shown) return null;
-  return <HealthBannerView list={query.data} projectID={session.project.id} session={session} placement={placement} />;
+  const healthPath = `${projectHome(session.project)}/health`;
+  const onHealth = location.pathname === healthPath || location.pathname.startsWith(`${healthPath}/`);
+  const status = new URLSearchParams(location.search).get('status');
+  const healthStatus = onHealth && (status === 'all' || status === 'resolved') ? status : undefined;
+  return (
+    <HealthBannerView
+      list={query.data}
+      projectID={session.project.id}
+      session={session}
+      placement={placement}
+      healthStatus={healthStatus}
+    />
+  );
 }

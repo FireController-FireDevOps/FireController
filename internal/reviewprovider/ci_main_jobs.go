@@ -24,6 +24,14 @@ type CIMainJobObservation struct {
 	Status     string `json:"status"`
 }
 
+// Filter eligibility before ranking, while the shared selector validates every row.
+func latestMainJobRuns(in ActionsHeadInventory, headOnly bool) (ActionsHeadInventory, error) {
+	if headOnly {
+		return latestActionsRuns(in, "pull_request")
+	}
+	return latestActionsRuns(in, "pull_request", "push")
+}
+
 // ObserveCIGateWithMainJobs shares the ordinary gate and attention budget.
 // Main jobs are informational only and cannot supply required status credit.
 func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget, gate string, workflows, heads, historical []int64, selectors []CIMainJobSelector) (CIObservation, []CIWorkflowFailure, error) {
@@ -69,7 +77,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	}
 	for i, inventory := range inventories {
 		headOnly := len(inventories) == 2 && i == 0
-		latest, err := LatestActionsRuns(inventory)
+		latest, err := latestMainJobRuns(inventory, headOnly)
 		if err != nil {
 			return o, failures, &CIWorkflowAttentionError{Cause: err}
 		}
@@ -78,7 +86,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 			for _, selector := range selectors {
 				selected = selected || selector.WorkflowID == run.WorkflowID
 			}
-			if (headOnly && run.Event != "pull_request") || (!headOnly && headWorkflows[run.WorkflowID]) || !selected || (run.Event != "pull_request" && run.Event != "push") {
+			if (!headOnly && headWorkflows[run.WorkflowID]) || !selected {
 				continue
 			}
 			if headOnly {

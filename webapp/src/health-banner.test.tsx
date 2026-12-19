@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { HealthBannerView, healthIssueLabel } from './health-banner';
 import type { HealthIssue, HealthIssueList } from './api';
+import type { Session } from './workspace';
 
 describe('health banner', () => {
   it('keeps the missing-operator warning on exactly one available summary', () => {
@@ -279,5 +280,48 @@ describe('health banner', () => {
     expect(healthIssueLabel({ kind: 'backup_offsite', subject: 'b2' })).toBe('Offsite backup (b2)');
     expect(healthIssueLabel({ kind: 'wake_failed', subject: 'project_x/worker_y' })).toBe('Worker wake failed');
     expect(healthIssueLabel({ kind: 'something_new', subject: '' })).toBe('Instance issue');
+  });
+
+  it('keeps the Health filter in view on grouped stuck-work detail links', () => {
+    const stamp = '2026-01-01T00:00:00Z';
+    const issue = (id: string, kind: string): HealthIssue => ({
+      id,
+      kind,
+      state: 'open',
+      severity: 'warning',
+      first_seen_at: stamp,
+      last_seen_at: stamp,
+      occurrences: 1,
+      reminders: 0,
+      detail: `${id} detail.`,
+    });
+    const list = {
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
+      issues: [issue('detector', 'stuck_review_operation'), issue('related', 'controller_fault')],
+      stuck_work: [
+        {
+          kind: 'stuck_review_operation',
+          issue_id: 'detector',
+          related_issue_ids: ['related'],
+          project_id: 'project_x',
+          pull_number: 7,
+          since: stamp,
+          reminders: 0,
+          detail: 'PR #7 review stopped.',
+        },
+      ],
+    } as unknown as HealthIssueList;
+    const session = { project: { id: 'project_home' } } as unknown as Session;
+    const plain = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" session={session} />);
+    expect(plain).toContain('href="/projects/project_home/health/related"');
+    for (const healthStatus of ['all', 'resolved'] as const) {
+      const filtered = renderToStaticMarkup(
+        <HealthBannerView list={list} projectID="project_home" session={session} healthStatus={healthStatus} />,
+      );
+      expect(filtered).toContain(`href="/projects/project_home/health/related?status=${healthStatus}"`);
+      expect(filtered.match(/related detail[.]/g)).toHaveLength(1);
+    }
   });
 });

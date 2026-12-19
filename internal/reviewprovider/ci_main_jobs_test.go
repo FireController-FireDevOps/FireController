@@ -42,3 +42,40 @@ func TestCIMainJobObservationUsesExactCurrentProviderAttemptWithoutGateCredit(t 
 		t.Fatal(job)
 	}
 }
+
+func TestLatestMainJobRunsRanksOnlyEligibleEvents(t *testing.T) {
+	in := latestActionsFixture()
+	pr := latestActionsRun(70, 30, 1)
+	push := latestActionsRun(71, 30, 2)
+	push.Event = "push"
+	manual := latestActionsRun(72, 30, 3)
+	manual.Event = "workflow_dispatch"
+	manualOnly := latestActionsRun(73, 40, 1)
+	manualOnly.Event = "workflow_dispatch"
+	in.Runs = []ActionsHeadRun{manual, pr, manualOnly, push}
+	for _, tc := range []struct {
+		headOnly bool
+		want     ActionsHeadRun
+	}{
+		{true, pr},
+		{false, push},
+	} {
+		got, err := latestMainJobRuns(in, tc.headOnly)
+		if err != nil || len(got.Runs) != 1 || got.Runs[0] != tc.want {
+			t.Fatalf("headOnly=%v: got %+v, %v; want %+v", tc.headOnly, got.Runs, err, tc.want)
+		}
+	}
+	ordinary, err := LatestActionsRuns(in)
+	if err != nil || len(ordinary.Runs) != 2 || ordinary.Runs[0] != manual || ordinary.Runs[1] != manualOnly {
+		t.Fatalf("ordinary selection changed: %+v, %v", ordinary.Runs, err)
+	}
+	corrupt := manual
+	corrupt.ID = 0
+	in.Runs[0] = corrupt
+	for _, headOnly := range []bool{true, false} {
+		got, err := latestMainJobRuns(in, headOnly)
+		if err == nil || got.Runs != nil {
+			t.Fatalf("headOnly=%v: invalid excluded row gave %+v, %v", headOnly, got, err)
+		}
+	}
+}

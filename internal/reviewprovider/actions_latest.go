@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ import (
 // Skipped runs (a PR title or body edit adds one) are newest too: GitHub
 // judges required checks from the newest suite, so they hide earlier runs.
 func LatestActionsRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) {
-	return latestActionsRuns(in, "")
+	return latestActionsRuns(in)
 }
 
 // Named waits select only pull_request runs, but validate the entire inventory.
@@ -22,7 +23,7 @@ func latestNamedWaitRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) 
 	return latestActionsRuns(in, "pull_request")
 }
 
-func latestActionsRuns(in ActionsHeadInventory, event string) (ActionsHeadInventory, error) {
+func latestActionsRuns(in ActionsHeadInventory, events ...string) (ActionsHeadInventory, error) {
 	if !validRepositorySelector(in.Repository) || in.RepositoryID <= 0 || !validSHA(in.HeadSHA) || strings.ToLower(in.HeadSHA) != in.HeadSHA {
 		return ActionsHeadInventory{}, invalidSelector()
 	}
@@ -35,7 +36,6 @@ func latestActionsRuns(in ActionsHeadInventory, event string) (ActionsHeadInvent
 	ids := make(map[int64]bool, len(in.Runs))
 	suites := make(map[int64]bool, len(in.Runs))
 	numbers := make(map[[2]int64]bool, len(in.Runs))
-	latest := make(map[int64]ActionsHeadRun)
 	for _, run := range in.Runs {
 		wire := actionsHeadRunWire(run)
 		number := [2]int64{run.WorkflowID, run.RunNumber}
@@ -43,7 +43,10 @@ func latestActionsRuns(in ActionsHeadInventory, event string) (ActionsHeadInvent
 			return ActionsHeadInventory{}, invalidResponse(false, http.StatusOK)
 		}
 		ids[run.ID], suites[run.CheckSuiteID], numbers[number] = true, true, true
-		if event != "" && run.Event != event {
+	}
+	latest := make(map[int64]ActionsHeadRun)
+	for _, run := range in.Runs {
+		if len(events) != 0 && !slices.Contains(events, run.Event) {
 			continue
 		}
 		if previous, exists := latest[run.WorkflowID]; !exists || run.RunNumber > previous.RunNumber {
