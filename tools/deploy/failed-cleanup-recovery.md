@@ -61,7 +61,7 @@ Do not reset a failed systemd unit merely to make a dashboard green. Terminal-un
 
 The two targeted child-process cases in `test_failed_equivalent_repair.py` stop after complete intent publication or after the temporary database unlink, before the disposal receipt. The broader foreground matrix above covers the receipt publication and sync checkpoints. The supervised handoff tests model dispatch; they are not proof of real systemd execution, RootDirectory mounts, service cgroup termination or complete platform cleanup. The separate [hosted qualification workflow](../../.github/workflows/rehearsal-storage-proof.yml) mounts disposable ext4 on a Linux runner and exercises real supervised fixture launches, including scoped failure and observed-success report recovery. It does not qualify the production runner or storage; qualify those separately before use.
 
-Run the checked-in helper tests from the repository root with Python 3.11 or later. This is the local test-suite minimum, not a substitute for qualifying the deployed host and its interpreter with the exact package:
+Run the checked-in helper tests from the repository root:
 
     (umask 022; python3 -m unittest discover -s tools/deploy -p 'test_*.py')
 

@@ -1,31 +1,5 @@
 # Prepared image admission
 
-The optional split coordinator separates one-time image preparation from later rollout admission. Preparation holds the existing release and artifact leases, but never acquires backup phase, batch or provider leases. Admission retains the existing natural-window and live-preimage guards. This does not extend the backup service budget, restart transfers, change timer settings or provide another rollout authority.
-
-## Fresh operation contract
-
-An operator renders a new operation from an exact reviewed coordinator template. `render_split_coordinator.py` requires its expected source digest and original root, preserves the existing command/reaping, preimage and window functions, and changes only the fresh root and entrypoint. The caller's expected digest is provenance supplied by the release review, not independent approval. The resulting reviewed namespace must provide the existing release lease path as `RELEASE_LEASE`. It must also provide the existing prior image as a digest-pinned `IMAGE` before preparation starts.
-
-The coordinator is reviewed Python, not a literal-only file. Its one fresh-root binding has the exact top-level `R = Path('/root/firecontroller-operations/release-example')` shape; the renderer does not evaluate the template. Other reviewed bindings, imports, and functions are preserved as source. Keep helper locals distinct from `R`; ambiguous rebinding is refused rather than resolved by scope inference.
+## Successor template contract
 
 Successor image and rollout templates are separate, installation-specific inputs. Each reviewed candidate imports Path directly from pathlib and has one top-level `R = Path(<manifest original_operation literal>)` binding. Derive operation paths and arguments from R, never from a second literal for the original root. The preparer rewrites only that binding to the canonical fresh operation directory; no replacements file is accepted. The checked manifest, static operand checks and independent owner qualification still apply. This is a rendering contract, not a Python sandbox. Migrate and qualify both actual templates together in a fresh independently reviewed owner package before adopting the new preparer. Retain old packages unchanged.
-
-The complete execution manifest must include `coordinator_split_adapter.py`, `prepared_release.py`, `prepared_image_content.py`, `owned_group.py`, `release/tools/deploy/artifact_retention.py`, `image.py`, `rollout.py`, `canonical-proof.json` and `release/bin/fcd`. The rendered entrypoint verifies the review and every manifest member before executing the checked operation-local helper source. Use the existing isolated Python invocation and a trusted private operation tree. This is not protection against a hostile interpreter, preloaded module, or noncooperating concurrent namespace replacement.
-
-Before either mode, provision the existing owner-private regular `image-artifact.lock` in the reviewed operation root. Missing or busy artifact custody refuses preparation before the durable start marker.
-
-`--prepare-reviewed-image` invokes the existing image producer once under release and artifact custody. A durable start marker fences interrupted or failed preparation. Only a successful producer, unchanged preimage and verified prepared content permit a completion receipt. Unknown preparation is never automatically retried or adopted from a historical operation.
-
-`--admit-reviewed-operation` reacquires release then artifact custody, verifies the prepared identity, archive and OCI manifest/configuration/layer content, including the digest-pinned prior runtime config (only the revision label can change), the exact retained descriptor/DiffID pairs, verified binary-only replacements and the terminal qualified daemon bytes, and rechecks the original live preimage and natural window. A closed window can defer admission without rebuilding. A durable admission-start marker is written before the original rollout; once present, it prohibits replay even if execution fails. The original rollout retains its own fresh custody, preimage, window and reconciliation checks.
-
-Known limitation: the window or the live deployment can change after admission's last window and preimage reads and before the admission-start marker is written. The window callback reports no validity deadline, so another read only moves that gap. If it happens, the marker fences a preparation whose rollout then refuses, and the image must be prepared again; nothing is deployed unverified. Closing the gap needs the deploy-window owner to supply a validity deadline that admission can check without another callback. Until then, findings that restate this gap are declined with this paragraph as the reason.
-
-## Cost and recovery
-
-OCI verification reads complete content and is an admission-time check, not a polling or UI operation. Content reads use bounded subprocess timeouts and inherited lease descriptors with process-group cleanup. The reader checks each chunk against its per-read stdout limit before buffering and rejects oversized stderr (64 KiB). OCI metadata is limited to 4 MiB and terminal overlays to 64 MiB; retained layers are checked against exact descriptor sizes (at most 512 MiB each) and hashed without retaining the layer contents. These per-read limits do not bound the total time across image verification. Preparation and admission still require appropriately bounded operator supervision and a qualified release slot.
-
-Process-exit tests cover preparation-start, uncertain producer return, completed preparation and admission-start. They establish that a new process can use only completed preparation and cannot replay started work. They do not simulate host power loss or establish new automatic repair authority. Preserve interrupted operation evidence and reconcile explicitly rather than deleting markers.
-
-## Integration boundary
-
-These helpers are not installed or invoked by daemon startup, backup timers, ordinary package generation or the default deployment helper. Each adoption requires a freshly rendered complete package, exact current source and preimage bindings, independent review, and qualification of the actual producer and rollout path. Unit tests use controlled OCI and coordinator callbacks; a read-only content check does not itself prove a new image build or live rollout.

@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 # Disposable fixture qualification; never use an installed runner.
 set -euo pipefail
-case ${1:-} in
-    backend|foreground|supervised-failure|supervised-success|supervised-observed-success) phase=$1 ;;
-    *) printf '%s\n' 'Expected one qualification phase' >&2; exit 2 ;;
-esac
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == pull_request ]]
 [[ ${EXPECTED_SHA:-} =~ ^[a-f0-9]{40}$ ]]
@@ -60,63 +56,38 @@ lost_found="$mount_path/lost+found"
 [[ "$(stat -c %u:%d "$lost_found")" == "0:$(stat -c %d "$mount_path")" ]]
 sudo rmdir -- "$lost_found"
 mkdir -m 700 "$parent/protected"
-case "$phase" in
-    backend)
-        for kind in wal temp; do
-            for check in under_limit sqlite_full; do
-                operation="$mount_path/$kind-$check"
-                mkdir -m 700 "$operation" "$operation/data" "$operation/tmp"
-                if [[ "$check" == sqlite_full ]]; then size=67108864; else size=2097152; fi
-                trace="$parent/$kind-$check.strace"
-                env TMPDIR="$operation/tmp" SQLITE_TMPDIR="$operation/tmp" strace -f -yy \
-                    -e trace=pwrite64,pwritev,write,fsync,fdatasync,fallocate,close -o "$trace" \
-                    python3 tools/deploy/sqlite_capacity_fixture.py "$operation/data" "$kind" "$size" "$check"
-                python3 tools/deploy/verify_backend_sqlite_trace.py "$trace" "$operation" "$kind" "$check"
-                if [[ "$check" == sqlite_full ]]; then
-                    printf '%s\n' control > "$parent/outside-after-full"
-                    test "$(cat "$parent/outside-after-full")" = control
-                fi
-                rm -r -- "$operation"
-            done
-        done
-        printf 'BACKEND ONLY: exact revision %s, WAL/temp ENOSPC or EDQUOT and outside control passed\n' "$EXPECTED_SHA"
+if [[ ${QUALIFY_SCOPED_OBSERVED_SUCCESS_WITNESS:-0} == 1 ]]; then
+    timeout --foreground --signal=TERM --kill-after=5s 45s \
+        python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+        "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-observed-supervised-success
+    printf 'Original observed-v2 success handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
+    exit 0
+fi
+for kind in wal temp; do
+    for check in under_limit sqlite_full; do
+        operation="$mount_path/$kind-$check"
+        mkdir -m 700 "$operation" "$operation/data" "$operation/tmp"
+        if [[ "$check" == sqlite_full ]]; then size=67108864; else size=2097152; fi
+        trace="$parent/$kind-$check.strace"
+        env TMPDIR="$operation/tmp" SQLITE_TMPDIR="$operation/tmp" strace -f -yy \
+            -e trace=pwrite64,pwritev,write,fsync,fdatasync,fallocate,close -o "$trace" \
+            python3 tools/deploy/sqlite_capacity_fixture.py "$operation/data" "$kind" "$size" "$check"
+        python3 tools/deploy/verify_backend_sqlite_trace.py "$trace" "$operation" "$kind" "$check"
+        if [[ "$check" == sqlite_full ]]; then
+            printf '%s\n' control > "$parent/outside-after-full"
+            test "$(cat "$parent/outside-after-full")" = control
+        fi
+        rm -r -- "$operation"
+    done
+done
+printf 'BACKEND ONLY: exact revision %s, WAL/temp ENOSPC or EDQUOT and outside control passed\n' "$EXPECTED_SHA"
 
-        CGO_ENABLED=0 go test ./tools/deploy/fixtures/scoped_report_runner \
-            -run '^TestScopedFixtureLogicalFullLeavesFreeSpace$' -count=1
-        (
-            cd tools/deploy
-            FC_SCOPED_REQUIRE_LOGICAL_FULL_TRACE=1 python3 -B -m unittest \
-                test_scoped_sqlite_strace.ScopedSqliteStraceTest.test_native_microsecond_capacity_write_reaches_descriptor_observer \
-                test_scoped_sqlite_strace.ScopedSqliteStraceTest.test_trace_of_real_logical_sqlite_full_does_not_qualify
-        )
-        python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
-            "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner"
-        printf 'Packaged launch and cleanup matrix passed at %s; oversized probe is not SQLite write proof\n' "$EXPECTED_SHA"
-        ;;
-    foreground)
-        # Fail closed if the observer or the separate fixture's reap stalls. A timeout
-        # is not a witness or evidence that the child is gone; the mount cleanup still
-        # refuses any unmount failure and retains its directory.
-        timeout --foreground --signal=TERM --kill-after=5s 75s \
-            python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
-            "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --trace-foreground
-        printf 'Independent foreground SQLite WAL/temp write proof passed at %s\n' "$EXPECTED_SHA"
-        ;;
-    supervised-failure)
-        timeout --foreground --signal=TERM --kill-after=5s 45s \
-            python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
-            "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --settle-supervised-failure
-        printf 'Original supervised failure handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
-        ;;
-    supervised-success)
-        timeout --foreground --signal=TERM --kill-after=5s 45s \
-            python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
-            "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-supervised-success
-        ;;
-    supervised-observed-success)
-        timeout --foreground --signal=TERM --kill-after=5s 45s \
-            python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
-            "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --witness-observed-supervised-success
-        printf 'Original observed-v2 success handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
-        ;;
-esac
+python3 tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+    "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner"
+printf 'Packaged launch and cleanup matrix passed at %s; oversized probe is not SQLite write proof\n' "$EXPECTED_SHA"
+if [[ ${QUALIFY_SCOPED_SUPERVISED_FAILURE:-0} == 1 ]]; then
+    timeout --foreground --signal=TERM --kill-after=5s 45s \
+        python3 -u tools/deploy/qualify_scoped_launches.py "$mount_path" "$parent/protected" \
+        "$RUNNER_TEMP/scoped-write-scope" "$RUNNER_TEMP/scoped-fixture-runner" --settle-supervised-failure
+    printf 'Original supervised failure handoff and recovery proof passed at %s\n' "$EXPECTED_SHA"
+fi

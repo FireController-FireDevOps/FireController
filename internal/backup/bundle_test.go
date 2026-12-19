@@ -378,13 +378,7 @@ func TestCreateFromDirectoryDuringUncommittedWriter(t *testing.T) {
 	if _, err = writer.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		t.Fatal(err)
 	}
-	rollback := func() error {
-		cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancelCleanup()
-		_, err := writer.ExecContext(cleanupCtx, `ROLLBACK`)
-		return err
-	}
-	defer func() { _ = rollback() }()
+	defer func() { _, _ = writer.ExecContext(context.Background(), `ROLLBACK`) }()
 	if _, err = writer.ExecContext(ctx, `UPDATE jobs SET brief='Uncommitted writer change'`); err != nil {
 		t.Fatal(err)
 	}
@@ -412,15 +406,11 @@ func TestCreateFromDirectoryDuringUncommittedWriter(t *testing.T) {
 	if !reflect.DeepEqual(before, backupRows(t, snapshot)) {
 		t.Fatal("snapshot did not preserve precisely the committed prefix")
 	}
-	// Re-verification is distinct from the bounded backup operation and
-	// still runs with the original writer holding its transaction open.
-	verifyCtx, cancelVerify := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancelVerify()
-	verified, err := Inspect(verifyCtx, created.Path)
+	verified, err := Inspect(ctx, created.Path)
 	if err != nil || verified.State != "verified" || verified.ArtifactCount != created.ArtifactCount {
 		t.Fatal("read-only snapshot is not a complete verified bundle", err)
 	}
-	if err = rollback(); err != nil {
+	if _, err = writer.ExecContext(ctx, `ROLLBACK`); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {

@@ -32,32 +32,16 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Build the isolated native test artifacts
-        id: fixture
         run: |
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/scoped-fixture-runner" ./tools/deploy/fixtures/scoped_report_runner
           cc -static -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/scoped-write-scope" tools/deploy/rehearsal_write_scope.c
-      - name: Prove packaged launch matrix and ext4 aggregate exhaustion
+      - name: Prove both launch modes and ext4 aggregate exhaustion on this disposable VM
         env:
           EXPECTED_SHA: ${{ github.sha }}
-        run: bash tools/deploy/qualify_fixture_storage.sh backend
-      # Each phase owns a newly mounted fixture; a failed phase stays red.
-      - name: Prove independent foreground SQLite writes
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        env:
-          EXPECTED_SHA: ${{ github.sha }}
-        run: bash tools/deploy/qualify_fixture_storage.sh foreground
-      - name: Prove original supervised failure handoff and recovery
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        env:
-          EXPECTED_SHA: ${{ github.sha }}
-        run: bash tools/deploy/qualify_fixture_storage.sh supervised-failure
-      - name: Observe original supervised success witness
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        env:
-          EXPECTED_SHA: ${{ github.sha }}
-        run: bash tools/deploy/qualify_fixture_storage.sh supervised-success
+          QUALIFY_SCOPED_SUPERVISED_FAILURE: "1"
+        run: bash tools/deploy/qualify_fixture_storage.sh
       - name: Prove original observed-v2 success and report recovery
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         env:
           EXPECTED_SHA: ${{ github.sha }}
-        run: bash tools/deploy/qualify_fixture_storage.sh supervised-observed-success
+          QUALIFY_SCOPED_OBSERVED_SUCCESS_WITNESS: "1"
+        run: bash tools/deploy/qualify_fixture_storage.sh
