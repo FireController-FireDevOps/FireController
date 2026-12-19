@@ -19,8 +19,16 @@ type fakeBranches struct {
 	heads        map[string]string
 	results      map[string]reviewprovider.CIResultInventory
 	runs         map[string]reviewprovider.ActionsHeadInventory
+	parents      map[string]string
 	lastBranch   string
 	actionsCalls map[string]int
+}
+
+func (f *fakeBranches) FirstParent(_ context.Context, _, sha string) (string, error) {
+	if parent, ok := f.parents[sha]; ok {
+		return parent, nil
+	}
+	return "", errors.New("unreadable")
 }
 
 func (f *fakeBranches) ActionsRunsForHead(_ context.Context, repo string, repoID int64, head string) (reviewprovider.ActionsHeadInventory, error) {
@@ -209,6 +217,28 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || got[subject+"/open"].State != "open" {
 		t.Fatal("unknown head cleared the issue", got)
 	}
+	// A running head on a red branch is judged by the newest finished commit
+	// behind it: pushes land faster than CI finishes, so waiting for a green
+	// head left FireController develop's alert open for ten hours (19 Dec
+	// 2026). A finished red commit behind it keeps the issue.
+	runningHead, runningParent, recovered := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	for _, head := range []string{runningHead, runningParent} {
+		reader.results[head] = reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{checkRun(15, "Validation", "in_progress", "", t0)}}
+		reader.runs[head] = reader.runs[green]
+	}
+	reader.results[recovered], reader.runs[recovered] = reader.results[green], reader.runs[green]
+	reader.parents = map[string]string{runningHead: redder}
+	reader.heads["develop"] = runningHead
+	_ = m.Check(t.Context())
+	if got := branchIssues(); got[subject+"/open"].State != "open" {
+		t.Fatal("a red commit behind a running head cleared the issue", got)
+	}
+	reader.parents = map[string]string{runningHead: runningParent, runningParent: recovered, recovered: redder}
+	_ = m.Check(t.Context())
+	if got := branchIssues(); len(got) != 1 || got[subject+"/resolved"].State != "resolved" {
+		t.Fatal("a green commit behind a running head left it open", got)
+	}
+	reader.parents = nil
 	reader.heads["develop"] = green
 	_ = m.Check(t.Context())
 	if got := branchIssues(); len(got) != 1 || got[subject+"/resolved"].State != "resolved" {
