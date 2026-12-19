@@ -102,3 +102,9 @@ and its attention event in one local transaction. It never starts or reruns a
 workflow, modifies a GitHub check or CI gate, or emits a success message for a
 failed, expired, superseded, paused, or no-longer-authorized watch. A notice
 means the named job succeeded, not that required CI passed.
+
+GitHub records a `pull_request` run and its check runs on the PR head, not on
+the test merge it checks out. Registration and settlement therefore prove the
+named job on that exact head while the PR keeps the same head, base and
+verified test merge. They do not claim which merge commit the run tested;
+merge coverage stays with the required gate.

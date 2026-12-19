@@ -44,12 +44,17 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 		p.run <= 0 || p.attempt <= 0 || p.checkApp <= 0 || p.readerAccount <= 0 || !validRequiredContext(p.checkName) || !validRequiredBranch(p.gate) ||
 		o.Target != p.target || o.Candidate == nil || !matchesCITarget(*o.Candidate, p.target) || o.Candidate.MergeState != "verified" ||
 		o.Candidate.MergeSHA != p.merge || o.Candidate.MergeBaseParentSHA != p.target.BaseSHA ||
-		o.Selection != "test_merge" || o.SelectedCommitSHA != p.merge || o.ObservedAt.IsZero() || o.Candidate.ObservedAt.IsZero() || o.Authority.ObservedAt.IsZero() ||
+		o.ObservedAt.IsZero() || o.Candidate.ObservedAt.IsZero() || o.Authority.ObservedAt.IsZero() ||
 		o.Authority.State != "complete" || o.Authority.Reason != "" || len(o.Authority.Checks) == 0 || o.Authority.Branch != p.gate || !strings.EqualFold(o.Authority.Repository, p.target.Repository) ||
-		o.Results == nil || o.Results.ObservedAt.IsZero() || !strings.EqualFold(o.Results.Repository, p.target.Repository) || o.Results.HeadSHA != p.merge ||
-		o.Actions == nil || o.Actions.RepositoryID != p.target.RepositoryID || !strings.EqualFold(o.Actions.Repository, p.target.Repository) || o.Actions.HeadSHA != p.merge {
+		o.Results == nil || o.Results.ObservedAt.IsZero() || !strings.EqualFold(o.Results.Repository, p.target.Repository) || o.Results.HeadSHA != p.target.HeadSHA ||
+		o.Actions == nil || o.Actions.RepositoryID != p.target.RepositoryID || !strings.EqualFold(o.Actions.Repository, p.target.Repository) || o.Actions.HeadSHA != p.target.HeadSHA {
 		return z, false
 	}
+	// GitHub records a pull_request run, its jobs and their check runs on the
+	// PR head, even though the run tests the merge ref. The run's own facts
+	// never name the merge commit it tested, so this proof claims only the
+	// named job's result on the exact head, while the PR still has this head,
+	// base and verified merge. Merge coverage stays with the ordinary CI gate.
 	// Protected-gate authority and named-job evidence are separate. The
 	// named check need not be protected itself and never contributes credit
 	// to the ordinary gate; the provider must prove its exact native link.
@@ -95,7 +100,7 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 		}
 	}
 	if checks != 1 || z.check.SuiteID != z.run.CheckSuiteID || z.check.AppID != p.checkApp ||
-		z.check.Name != p.checkName || z.check.HeadSHA != p.merge || z.check.Status != z.job.Status ||
+		z.check.Name != p.checkName || z.check.HeadSHA != p.target.HeadSHA || z.check.Status != z.job.Status ||
 		z.check.Conclusion != z.job.Conclusion || !validCIStateFacts(z.check.Status, z.check.Conclusion, z.check.StartedAt, z.check.CompletedAt) {
 		return z, false
 	}

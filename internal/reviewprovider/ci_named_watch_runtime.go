@@ -80,9 +80,13 @@ func (g *GitHub) QualifyNamedWatchRegistration(ctx context.Context, target CITar
 	if err != nil {
 		return zero, denied, err
 	}
-	if first.Candidate == nil || first.Actions == nil || first.Results == nil || first.Selection != "test_merge" ||
-		first.State != first.Assessment.State || first.Reason != first.Assessment.Reason || first.State != "pending" {
+	if first.Candidate == nil || first.Candidate.MergeState != "verified" || first.Actions == nil || first.Results == nil ||
+		first.State != first.Assessment.State || first.Reason != first.Assessment.Reason ||
+		(first.State != "pending" && first.State != "failed" && first.State != "satisfied") {
 		return zero, denied, nil
+	}
+	if first, err = g.headKeyedNamedWaitEvidence(ctx, first); err != nil {
+		return zero, denied, err
 	}
 	runs, err := LatestActionsRuns(*first.Actions)
 	if err != nil {
@@ -120,7 +124,7 @@ func (g *GitHub) QualifyNamedWatchRegistration(ctx context.Context, target CITar
 			if check.ID != checkID {
 				continue
 			}
-			p := namedWaitRequest{target: target, gate: repo.DefaultBranch, merge: first.SelectedCommitSHA, selector: selector,
+			p := namedWaitRequest{target: target, gate: repo.DefaultBranch, merge: first.Candidate.MergeSHA, selector: selector,
 				run: run.ID, attempt: run.RunAttempt, checkName: check.Name, checkApp: check.AppID, readerAccount: account}
 			second, err := g.namedWaitSnapshot(ctx, p)
 			if err != nil {
