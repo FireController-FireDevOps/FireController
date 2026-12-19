@@ -902,12 +902,23 @@ sys.stdin.buffer.read(1)
         def fixture_readlink(path):
             return "/working" if path == proc / "cwd" else target
 
-        with patch.object(Path, "iterdir", directories), patch.object(Path, "stat", fixture_stat), patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
-             patch.object(r.os, "readlink", side_effect=fixture_readlink):
-            references = r.active_paths()
-        self.assertEqual(references.count(target), 1)
-        self.assertEqual(references.count(target.removesuffix(" (deleted)")), 1)
-        self.assertTrue(r.retained_by_reference(Path(target), references))
+        stripped = target.removesuffix(" (deleted)")
+        for linked in (True, False):
+            def literal_stat(path):
+                self.assertEqual(path, target)
+                if not linked:
+                    raise FileNotFoundError(path)
+                return SimpleNamespace(st_dev=1, st_ino=2)
+
+            with self.subTest(linked=linked), \
+                 patch.object(Path, "iterdir", directories), patch.object(Path, "stat", fixture_stat), \
+                 patch.object(Path, "read_bytes", return_value=UNFILTERED_PROC_MOUNT), \
+                 patch.object(r.os, "readlink", side_effect=fixture_readlink), \
+                 patch.object(r.os, "lstat", side_effect=literal_stat):
+                references = r.active_paths()
+            self.assertEqual(references.count(target), 1)
+            self.assertEqual(references.count(stripped), int(not linked))
+            self.assertTrue(r.retained_by_reference(Path(target), references))
 
     def test_inaccessible_mapping_inventory_refuses(self):
         from unittest.mock import patch
