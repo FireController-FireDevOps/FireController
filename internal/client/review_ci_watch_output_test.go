@@ -80,6 +80,30 @@ func TestAgentCIWatchExplainsControllerAndGitHubPendingWithoutChangingFacts(t *t
 	}
 }
 
+func TestAgentCIWatchPendingContinuationKeepsOnlyTrustedBase(t *testing.T) {
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, test := range []struct {
+		name, originalBase, observedHead, observedBase, observedAt, want string
+	}{
+		{"explicit", base, head, "", "", "Keep the original base_sha"},
+		{"observed", "", head, base, "2026-11-01T00:00:00Z", "returned observed_base_sha as base_sha"},
+		{"no observation", "", head, base, "", "verify the original comparison"},
+		{"different head", "", base, base, "2026-11-01T00:00:00Z", "verify the original comparison"},
+		{"invalid observed base", "", head, "unproven", "2026-11-01T00:00:00Z", "verify the original comparison"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			item := client.CIWatchTargetResult{HeadSHA: head, BaseSHA: test.originalBase, ObservedHeadSHA: test.observedHead,
+				ObservedBaseSHA: test.observedBase, ObservedAt: test.observedAt, State: "pending"}
+			out := client.AgentCIWatch(client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}})
+			target := out.Targets[0]
+			if out.AllTargetsPassed || !reflect.DeepEqual(target.CIWatchTargetResult, item) || target.Diagnostic == nil ||
+				!strings.Contains(target.Diagnostic.NextAction, test.want) {
+				t.Fatal("continuation changed the raw result or failed to retain the existing comparison", out)
+			}
+		})
+	}
+}
+
 func TestAgentCIWatchSeparatesWakeStateFromAllTargetsPassed(t *testing.T) {
 	for _, tc := range []struct {
 		name, state string

@@ -81,6 +81,16 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 		if !sameCIAuthority(authority, current) {
 			return CIObservation{}, nil
 		}
+		// The head-keyed evidence may have been collected after the ordinary
+		// gate's final comparison read. Unchanged policy or PR head does not
+		// pin the live base tip or its exact test-merge parents.
+		candidate, err := g.PullCICandidate(ctx, p.target.Repository, p.target.RepositoryID, p.target.PullNumber, p.target.HeadSHA)
+		if err != nil {
+			return CIObservation{}, err
+		}
+		if !sameCICandidate(*o.Candidate, candidate) {
+			return CIObservation{}, nil
+		}
 		return o, nil
 	}
 	for _, run := range latest.Runs {

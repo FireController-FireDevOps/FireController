@@ -143,9 +143,20 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 		phase, explanation = "checks_unproven", "The latest observation is missing required-check evidence or could not verify it as of observed_at. Inspect the listed check contexts and reasons; this is not a CI pass."
 	case item.ObservedAt != "" && item.Pending > 0:
 		if diagnostic := pendingCommitStatusDiagnostic(item.Checks); diagnostic != nil {
-			return "checks_pending", &ReviewOperationDiagnostic{diagnostic.Explanation, diagnostic.NextAction + " This bounded wait has ended. Start another bounded CI wait for the remaining targets when you need a newer result."}
+			return "checks_pending", &ReviewOperationDiagnostic{diagnostic.Explanation, diagnostic.NextAction + " This bounded wait has ended. " + ciWatchContinuation(item)}
 		}
 		phase, explanation = "checks_pending", "The latest observation reports required GitHub checks still pending as of observed_at. Inspect the listed check contexts and statuses."
 	}
-	return phase, &ReviewOperationDiagnostic{explanation, "Start another bounded CI wait for the remaining targets when you need a newer result."}
+	return phase, &ReviewOperationDiagnostic{explanation, ciWatchContinuation(item)}
+}
+
+func ciWatchContinuation(item CIWatchTargetResult) string {
+	action := "Start another bounded CI wait for the remaining targets when you need a newer result. Retain the head pin and workflow selection."
+	if item.BaseSHA != "" {
+		return action + " Keep the original base_sha."
+	}
+	if item.ObservedHeadSHA == item.HeadSHA && controlHex(item.HeadSHA, 40) && controlHex(item.ObservedBaseSHA, 40) && item.ObservedAt != "" {
+		return action + " Send the returned observed_base_sha as base_sha to retain the original comparison."
+	}
+	return action + " No exact original base was established in this result; verify the original comparison and supply an explicit base_sha before continuing."
 }
