@@ -35,7 +35,7 @@ sudo() {
     return 1
 }
 rm() {
-    [[ "$#" == 3 && "$1" == -rf && "$2" == -- && "$3" == "$parent" ]] || exit 98
+    [[ "$#" == 4 && "$1" == -rf && "$2" == --one-file-system && "$3" == -- && "$4" == "$parent" ]] || exit 98
     printf '%s\n' 'stub remove'
     return "$removal_status"
 }

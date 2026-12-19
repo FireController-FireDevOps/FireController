@@ -37,7 +37,9 @@ cleanup() {
         probe=$?
         (( probe == 32 )) || retain_fixture "$status"
     fi
-    if ! rm -rf -- "$parent" && (( status == 0 )); then status=1; fi
+    # A mount that completed after the probes (an interrupted `sudo mount`)
+    # is never entered: removal stays on the parent's filesystem and fails.
+    if ! rm -rf --one-file-system -- "$parent" && (( status == 0 )); then status=1; fi
     exit "$status"
 }
 trap cleanup EXIT
