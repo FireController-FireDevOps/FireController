@@ -132,6 +132,21 @@ describe('confirmed Health resolution cache', () => {
     expect(applyConfirmedHealthResolution(current, project, { ...receipt, id: other.id }, true)?.stuck_work).toEqual([]);
   });
 
+  it('debits a projected primary once, retaining valid aggregate bounds', () => {
+    const projected = { ...list, issues: [other], stuck_work: exactReviewProjection(open.id) };
+    const next = applyConfirmedHealthResolution(projected, project, receipt, true);
+    expect(next).toMatchObject({ issues: [other], stuck_work: [], open_count: 3, open_critical_count: 2 });
+    expect(applyConfirmedHealthResolution(next, project, receipt, true)).toBe(next);
+    for (const count of [0, 1]) {
+      const bounded = { ...projected, issues: [], open_count: count, open_critical_count: count };
+      expect(applyConfirmedHealthResolution(bounded, project, receipt, true)).toMatchObject({
+        open_count: 0, open_critical_count: 0,
+      });
+    }
+    expect(applyConfirmedHealthResolution({ ...projected, issues: [receipt] }, project, receipt, false))
+      .toMatchObject({ open_count: 4, open_critical_count: 2, stuck_work: [] });
+  });
+
   it('keeps the terminal receipt and freshest delivery details in the recent list', () => {
     const current = { ...list, issues: [{ ...open, reminders: 3 }, other] };
     const next = applyConfirmedHealthResolution(current, project, receipt, false);
@@ -170,6 +185,22 @@ describe('Health page', () => {
     expect(detail).toContain(related.detail);
     const settled = render('', false, [related], 'project_home', undefined, related);
     expect(settled).toContain(related.detail);
+  });
+
+  it('shows one newer critical observation until the grouped banner catches up', () => {
+    const warning: HealthIssue = { ...open, kind: 'controller_fault', severity: 'warning' };
+    const critical: HealthIssue = {
+      ...warning, severity: 'critical', occurrences: warning.occurrences + 1, detail: 'New grouped critical observation.',
+    };
+    const projection = exactReviewProjection('detector', warning.id);
+    const renderGrouped = (banner: HealthIssue, history: HealthIssue) =>
+      render('', false, [banner], 'project_home', { issues: [history] }, banner, undefined, projection);
+
+    const escalated = renderGrouped(warning, critical);
+    expect(escalated).toContain('badge status-blocked">Critical');
+    expect(escalated.split(critical.detail)).toHaveLength(2);
+    expect(renderGrouped({ ...warning, occurrences: critical.occurrences + 1 }, critical)).not.toContain(critical.detail);
+    expect(renderGrouped(critical, critical)).not.toContain(critical.detail);
   });
 
   it('shows retained backup health only on the authorized Health list', () => {

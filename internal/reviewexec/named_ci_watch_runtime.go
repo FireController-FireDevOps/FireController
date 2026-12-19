@@ -202,6 +202,11 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 			core.WriteError(w, core.Fail("provider_rate_limited", "The named CI reader was rate limited; retry the same enrollment later.", http.StatusTooManyRequests))
 			return
 		}
+		var refusal *reviewprovider.Error
+		if errors.As(err, &refusal) && refusal.RetryableSourceRead() {
+			core.WriteError(w, core.Fail("provider_unavailable", "The named CI provider is temporarily unavailable; retry the same enrollment.", http.StatusServiceUnavailable))
+			return
+		}
 		core.WriteError(w, core.Fail("named_ci_watch_unproven", "No exact current running named CI attempt was proven.", 409))
 		return
 	}
