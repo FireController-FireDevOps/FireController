@@ -51,8 +51,19 @@ def render(config, policy, package, *, checked_manifest=None):
             serialized = json.dumps(proof, sort_keys=True, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise Refuse('invalid schema-unchanged JSON proof') from exc
+        # Self-contained: this mode packages no helpers, so it imports none.
+        # A closed or read-only stdout, or a failed write, exits nonzero.
+        line = (serialized + '\n').encode()
         return ('# Schema-unchanged deployment: no populated database copied.\n'
-                f'print({serialized!r})\n')
+                'import fcntl, os\n'
+                'try:\n'
+                '    if fcntl.fcntl(1, fcntl.F_GETFL) & os.O_ACCMODE not in (os.O_WRONLY, os.O_RDWR):\n'
+                '        raise OSError("stdout is not writable")\n'
+                f'    view = memoryview({line!r})\n'
+                '    while view:\n'
+                '        view = view[os.write(1, view):]\n'
+                'except OSError as error:\n'
+                '    raise SystemExit("schema-unchanged proof could not be reported: " + str(error))\n')
     extra={'failed_equivalent_cleanup'} if 'failed_equivalent_cleanup' in config else set()
     if set(config) != INPUTS | {'mode'} | extra or config['mode'] != 'bounded':
         raise Refuse('explicit bounded inputs or schema-unchanged mode required')
