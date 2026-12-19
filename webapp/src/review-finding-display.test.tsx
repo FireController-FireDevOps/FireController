@@ -62,16 +62,27 @@ function renderFinding(value: ReviewFinding, repository = 'example/project'): st
 describe('compact review finding', () => {
   it('renders guarded provider detail as escaped, wrapping literal text in the disclosure', () => {
     vi.mocked(reviewProviderText).mockReturnValueOnce({
-      rationale: 'Plain rationale.',
+      rationale: '**Plain rationale.**',
       full: '**Notes**\n\nSize < limit & ready.',
       literal: true,
     });
     const html = renderFinding({ ...finding, detail: 'Ordinary provider detail.' });
-    expect(initial(html)).toContain('Plain rationale.');
+    expect(initial(html)).toContain('**Plain rationale.**');
+    expect(initial(html)).not.toContain('<strong>Plain rationale.</strong>');
     expect(visibleWithDisclosure(html)).not.toContain('**Notes**');
     expect(visibleWithDisclosure(html, 'Full finding detail')).toContain(
       '<pre style="white-space:pre-wrap;overflow-wrap:anywhere">**Notes**\n\nSize &lt; limit &amp; ready.</pre>',
     );
+  });
+
+  it('keeps a literal compact decision out of the editorial parser', () => {
+    vi.mocked(reviewProviderText)
+      .mockReturnValueOnce({ rationale: '**Ordinary rationale.**', full: 'Ordinary rationale.' })
+      .mockReturnValueOnce({ rationale: '**Literal decision.**', full: '**Literal decision.**', literal: true });
+    const html = renderFinding({ ...finding, decision_reason: 'Ordinary stored decision.' });
+    expect(initial(html)).toContain('<strong>Ordinary rationale.</strong>');
+    expect(initial(html)).toContain('**Literal decision.**');
+    expect(initial(html)).not.toContain('<strong>Literal decision.</strong>');
   });
 
   it('puts title, retained severity, disposition, rationale and concise decision ahead of closed disclosures', () => {
