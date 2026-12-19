@@ -40,11 +40,23 @@ func TestJobHistoryEligibility(t *testing.T) {
 	cutoff := time.Date(2026, 10, 20, 12, 8, 9, 500, time.UTC)
 	for _, spec := range jobHistoryPolicies {
 		t.Run(spec.table, func(t *testing.T) {
-			db, err := sql.Open("sqlite", ":memory:")
-			if err != nil {
-				t.Fatal(err)
+			var db *sql.DB
+			var store *core.Store
+			var err error
+			if spec.table == "job_progress_history" {
+				store, err = core.Open(t.Context(), filepath.Join(t.TempDir(), "state"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer store.Close()
+				db = store.DB()
+			} else {
+				db, err = sql.Open("sqlite", ":memory:")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
 			}
-			defer db.Close()
 			columns := fmt.Sprintf("project_id TEXT, %s TEXT, %s INTEGER, %s TEXT", spec.owner, spec.revision, spec.timestamp)
 			if spec.table == "job_progress_history" {
 				columns += ", sequence INTEGER PRIMARY KEY"
@@ -116,7 +128,23 @@ func TestJobHistoryEligibility(t *testing.T) {
 			if got := match(); got != want {
 				t.Fatalf("eligible revisions = %q; want %q", got, want)
 			}
-			if _, err := db.Exec("DELETE FROM "+spec.table+" WHERE "+legacyJobHistoryWhere(spec), cutoff.Unix(), cutoff.Nanosecond()); err != nil {
+			if spec.table == "job_progress_history" {
+				const wantSurvivors = "1,2,3,4,6,7,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,33,34,36,37,39,40,42,43,44"
+				for _, wantDeleted := range []int64{6, 0} {
+					p := &pass{store: store, deleted: map[string]int64{}}
+					if err := pruneProgressHistory(t.Context(), p, cutoff); err != nil {
+						t.Fatal(err)
+					}
+					var sequences string
+					const survivorQuery = "SELECT group_concat(sequence, ',') FROM (SELECT sequence FROM job_progress_history ORDER BY sequence)"
+					if err := db.QueryRow(survivorQuery).Scan(&sequences); err != nil {
+						t.Fatal(err)
+					}
+					if p.deleted[spec.table] != wantDeleted || sequences != wantSurvivors {
+						t.Fatalf("progress worker deleted %d, kept %s; want %d, %s", p.deleted[spec.table], sequences, wantDeleted, wantSurvivors)
+					}
+				}
+			} else if _, err := db.Exec("DELETE FROM "+spec.table+" WHERE "+legacyJobHistoryWhere(spec), cutoff.Unix(), cutoff.Nanosecond()); err != nil {
 				t.Fatal(err)
 			}
 			if got := match(); got != "" {
