@@ -3916,7 +3916,11 @@ function validRoutedFindingsPage(
         ['native', 'carried', 'entry'].includes(String(item.kind)) &&
         ['open', 'fixed', 'rejected', 'deferred', 'resolved'].includes(String(item.state)) &&
         ['open', 'closed', 'merged', 'unknown', 'unassigned'].includes(String(item.target_state)) &&
-        numbers(item.source_pull_numbers),
+        numbers(item.source_pull_numbers) &&
+        (item.kind !== 'native' ||
+          options.pullNumber === undefined ||
+          item.source_pull_numbers.includes(options.pullNumber) ||
+          item.target_pull_number === options.pullNumber),
     )
   );
 }

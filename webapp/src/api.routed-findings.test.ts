@@ -265,6 +265,9 @@ describe('routed findings API boundary', () => {
         value.pull_number = 28;
       },
       (value) => {
+        value.items[0].source_pull_numbers = [29];
+      },
+      (value) => {
         value.has_more = true;
         delete value.cursor;
       },
@@ -277,6 +280,16 @@ describe('routed findings API boundary', () => {
       await expect(api.reviewRoutedFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
       expect(fetch).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it('accepts native rows on either endpoint of the selected PR', async () => {
+    const api = await connected();
+    const value = { ...page(), pull_number: 28 };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(value)),
+    );
+    await expect(api.reviewRoutedFindings({ pullNumber: 28 })).resolves.toEqual(value);
   });
 
   it('reads the attention view and does not invent closed state for an unknown carried target', async () => {

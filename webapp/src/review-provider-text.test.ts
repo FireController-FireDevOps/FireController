@@ -800,12 +800,22 @@ it('does not count adjacent dashes as list containers', () => {
   expect(reviewProviderText(detail, 'Title').full).not.toContain('provider note');
 });
 
+it.each(['- ', '1. ', '> - ', '> 1. '])('keeps a leading body list item matching the title (%s)', (prefix) => {
+  const title = 'Check the decoder';
+  const item = prefix + title;
+  expect(reviewProviderText(item, title)).toEqual({ full: item, rationale: item });
+  expect(reviewProviderText('## ' + title + '\n\nKeep this.', title)).toEqual({
+    full: 'Keep this.',
+    rationale: 'Keep this.',
+  });
+});
+
 it('keeps literal underscores while recognizing parsed emphasis in repeated titles', () => {
   const body = 'Keep the explanation.';
   for (const [lead, title] of [
     ['**Check foo_bar**', 'Check foobar'],
     ['**_field**', 'field'],
-    ['**Check \_field**', 'Check field'],
+    [String.raw`**Check \_field**`, 'Check field'],
   ]) {
     const value = reviewProviderText(lead + '\n\n' + body, title);
     expect(value.full).toContain(lead);

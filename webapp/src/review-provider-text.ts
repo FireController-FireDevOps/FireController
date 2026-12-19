@@ -20,12 +20,12 @@ interface Outline {
   containers: Container[];
   liveMarkers: Set<number>;
   // A heading or paragraph that starts on a line: its complete source range and level.
-  blocks: Map<number, { start: number; end: number; endLine: number; level: number | undefined }>;
+  blocks: Map<number, { start: number; end: number; endLine: number; level: number | undefined; inList: boolean }>;
 }
 
 function outline(text: string, htmlBlocks = false): Outline {
   const result: Outline = { code: [], html: [], containers: [], liveMarkers: new Set(), blocks: new Map() };
-  const visit = (node: Nodes, root: boolean) => {
+  const visit = (node: Nodes, root: boolean, inList: boolean) => {
     const position = node.position;
     if (!position || position.start.offset === undefined || position.end.offset === undefined) return;
     const range = {
@@ -53,6 +53,7 @@ function outline(text: string, htmlBlocks = false): Outline {
             end: range.end,
             endLine: range.endLine,
             level: node.type === 'heading' ? node.depth : undefined,
+            inList,
           });
         }
         break;
@@ -65,9 +66,14 @@ function outline(text: string, htmlBlocks = false): Outline {
         root = false;
         break;
     }
-    if ('children' in node) for (const child of (node as Parents).children) visit(child, root);
+    if ('children' in node)
+      for (const child of (node as Parents).children) visit(child, root, inList || node.type === 'listItem');
   };
-  visit(fromMarkdown(text, htmlBlocks ? undefined : { extensions: [{ disable: { null: ['htmlFlow'] } }] }), true);
+  visit(
+    fromMarkdown(text, htmlBlocks ? undefined : { extensions: [{ disable: { null: ['htmlFlow'] } }] }),
+    true,
+    false,
+  );
   return result;
 }
 
@@ -583,12 +589,13 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     }
     if (first && line.trim()) {
       first = false;
-      const isHeading = block?.level !== undefined;
-      const heading = isHeading ? blockText(block, number) : line;
-      const standalone = isHeading || (block?.endLine ?? number) === number;
-      if (standalone && !table && literalHeadingText(heading) === literalHeadingText(title)) {
-        skipThrough = isHeading ? block.endLine : number;
-        continue;
+      if (block && !block.inList && !table) {
+        const isHeading = block.level !== undefined;
+        const heading = isHeading ? blockText(block, number) : line;
+        if ((isHeading || block.endLine === number) && literalHeadingText(heading) === literalHeadingText(title)) {
+          skipThrough = isHeading ? block.endLine : number;
+          continue;
+        }
       }
     }
     result.push({ line, code: false });
