@@ -1,5 +1,5 @@
 """Pure mock coverage of retained failure input validation."""
-import stat
+import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -28,31 +28,27 @@ class FailedScaffoldReadbackTest(unittest.TestCase):
                             failed.require_unmounted_disposition_workspace(work)
 
     def test_supervised_uses_captured_mounts_before_inspecting_scaffold_content(self):
-        work = PurePosixPath("/retained/operation")
-        data, scaffold = work / "data", work / "run"
-        info = SimpleNamespace(st_mode=stat.S_IFDIR, st_uid=7)
-        def children(path):
-            if path == work:
-                return iter((data, scaffold))
-            if path == data:
-                return iter(())
-            raise AssertionError("a mounted scaffold must not have its contents inspected")
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            (work / "data").mkdir()
+            scaffold = work / "run"
+            scaffold.mkdir()
+            iterdir = type(work).iterdir
 
-        with patch.object(type(work), "is_dir", create=True, return_value=True), \
-                patch.object(type(work), "is_symlink", create=True, return_value=False), \
-                patch.object(type(work), "lstat", create=True, return_value=info), \
-                patch.object(type(work), "iterdir", create=True, new=children), \
-                patch.object(supervised.os, "geteuid", create=True, return_value=7):
+            def children(path):
+                if path == scaffold:
+                    raise AssertionError("a mounted scaffold must not have its contents inspected")
+                return iterdir(path)
+
             for target in (scaffold, scaffold / "child"):
                 with self.subTest(target=target), patch.object(
                         supervised, "require_unmounted_recovery_workspace",
-                        return_value=[SimpleNamespace(target=target)]):
+                        return_value=[SimpleNamespace(target=target)]), patch.object(
+                            type(work), "iterdir", new=children):
                     with self.assertRaisesRegex(Refuse, "unmounted failure scaffold"):
                         supervised.inventory(work, removed=True)
             with patch.object(supervised, "require_unmounted_recovery_workspace",
-                              return_value=[SimpleNamespace(target=PurePosixPath("/"))]), \
-                    patch.object(type(work), "iterdir", create=True,
-                                 new=lambda path: iter(()) if path == scaffold else children(path)):
+                              return_value=[SimpleNamespace(target=PurePosixPath("/"))]):
                 supervised.inventory(work, removed=True)
 
     def test_started_inode_requires_the_canonical_integer_pair(self):
