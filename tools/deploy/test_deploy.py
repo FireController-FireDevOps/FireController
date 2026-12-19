@@ -820,6 +820,28 @@ class Prune(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in releases.iterdir()), sorted([names[0], names[3], names[4]]))
             self.assertIn(["k3s", "ctr", "-n", "k8s.io", "images", "rm", "localhost/firecontroller@sha256:2"], [c.args[0] for c in run.call_args_list])
 
+    def test_restore_proof_unit_names_no_release(self):
+        from unittest import mock
+        root = Path("/var/lib/firecontroller/operator-offsite-v1")
+        launcher, selector, releases = root / "helper_generation.py", root / "helper-generation.json", root / "releases"
+        text = (h.HERE.parent / "restore-proof" / "firecontroller-restore-proof.service").read_text()
+        self.assertEqual(h.helper_generation.referenced_sources(text, launcher, selector, releases), set())
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "releases" / ("a" * 40)).mkdir(parents=True)
+            unit = d / "firecontroller-restore-proof.service"
+            unit.write_text(text.replace(str(root), str(d)))
+            listing = mock.Mock(stdout="REF TYPE DIGEST\n")
+            with mock.patch.object(h.subprocess, "run", return_value=listing):
+                out = h.prune_after_deploy(set(), d / "releases", [unit], keep_recent=0,
+                                           launcher=d / launcher.name, selector=d / selector.name)
+            self.assertEqual(out, {"images_removed": 0, "helper_releases_removed": 1})
+        for bad in (text.replace(" restore-proof ", " launch "),
+                    text.replace("restore_proof.py", "releases/" + "b" * 40 + "/x.py"),
+                    text + "ExecStartPost=/bin/true\n"):
+            with self.assertRaises(h.helper_generation.GenerationError):
+                h.helper_generation.referenced_sources(bad, launcher, selector, releases)
+
 
 if __name__ == "__main__":
     unittest.main()

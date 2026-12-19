@@ -691,9 +691,28 @@ def launch_restore_proof(selector, releases, script, proof_args):
             os.close(lease_fd)
 
 
+def _is_restore_proof_unit(text, launcher, selector, releases):
+    """Whether this is the restore-proof unit, which names no release itself."""
+    if text.count(str(launcher)) != 1:
+        return False
+    commands = [line for line in text.splitlines() if re.match(r"^\s*Exec[A-Za-z]+(?:\s|=)", line)]
+    if len(commands) != 1 or not commands[0].startswith("ExecStart="):
+        return False
+    try:
+        argv = parse_systemd_argv(commands[0][len("ExecStart="):])
+    except GenerationError:
+        return False
+    head = ["/usr/bin/python3", "-I", str(launcher), "restore-proof",
+            "--selector", str(selector), "--releases", str(releases)]
+    return argv[:len(head)] == head and not any(RELEASE_REFERENCE.findall(value) for value in argv)
+
+
 def referenced_sources(text, launcher, selector, releases):
     """Return release references hidden inside a generated systemd wrapper."""
     if str(launcher) not in text:
+        return set()
+    if _is_restore_proof_unit(text, launcher, selector, releases):
+        # The proof runs whatever the selector names, and prune keeps those.
         return set()
     _, _, _, command = systemd_execstart(text)
     wrapper = parse_systemd_argv(command)
