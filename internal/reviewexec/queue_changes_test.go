@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
@@ -131,5 +133,62 @@ func TestQueueChangeAdmissionStrictnessAndAtomicRollback(t *testing.T) {
 	w := f.request("POST", route+"add", f.writer, "rollback", encoded(QueueChange{ExpectedConfigurationRevision: 2, PullNumber: 5}))
 	if w.Code != 409 || !bytes.Contains(w.Body.Bytes(), []byte("idempotency")) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+// A failure in the second ordinary round event must roll back both queue
+// writes, both starting controls, and the earlier Hosted closure.
+func TestQueueChangePairedClosureRollsBackAfterFirstRoundEvent(t *testing.T) {
+	q := QueueChange{ExpectedConfigurationRevision: 1, PullNumber: 3, ReviewClosed: true}
+	t.Run("ordinary event order", func(t *testing.T) {
+		f := queueEnrollmentFixture(t)
+		configureQueue(t, f, 0, 2, 4)
+		queueChangeHTTP(t, f, f.writer, "paired-close", "add", q)
+		var order string
+		err := f.store.DB().QueryRow(`SELECT group_concat(channel, ',') FROM (
+			SELECT json_extract(e.payload_json,'$.channel') AS channel
+			FROM events e
+			WHERE e.project_id=? AND e.event_type='reviews.rounds_configured' AND e.revision=2
+				AND json_extract(e.payload_json,'$.pull_number')=3
+				AND EXISTS(SELECT 1 FROM review_round_changes r
+					WHERE r.project_id=e.project_id AND r.pull_number=3
+						AND r.channel=json_extract(e.payload_json,'$.channel')
+						AND r.revision=2 AND r.action='close')
+			ORDER BY e.sequence)`, attemptProject).Scan(&order)
+		if err != nil || order != "hosted,cli" {
+			t.Fatalf("ordinary paired closure order = %q: %v", order, err)
+		}
+	})
+	f := queueEnrollmentFixture(t)
+	configureQueue(t, f, 0, 2, 4)
+	admissionSQL(t, f, `CREATE TRIGGER refuse_second_round_event BEFORE INSERT ON events
+		WHEN NEW.event_type='reviews.rounds_configured' AND NEW.revision=2
+			AND json_extract(NEW.payload_json,'$.pull_number')=3
+			AND json_extract(NEW.payload_json,'$.channel')='cli'
+			AND EXISTS(SELECT 1 FROM review_round_changes
+				WHERE project_id=NEW.project_id AND pull_number=3 AND channel='hosted' AND revision=2 AND action='close')
+		BEGIN SELECT RAISE(ABORT,'fixture second round event refused'); END`)
+	before := projectionDigest(t, f, "") + enrollmentState(t, f)
+	_, err := f.e.ChangeQueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "paired-close", "add", q)
+	var refused *core.Error
+	if !errors.As(err, &refused) || refused.Code != "storage_unavailable" {
+		t.Fatal("ordinary second event refusal was not classified as a storage error", err)
+	}
+	if before != projectionDigest(t, f, "")+enrollmentState(t, f) {
+		t.Fatal("failed second round event committed queue, configuration or round state")
+	}
+	admissionSQL(t, f, `DROP TRIGGER refuse_second_round_event`)
+	first := queueChangeHTTP(t, f, f.writer, "paired-close", "add", q)
+	if first.Revision != 2 || !reflect.DeepEqual(queueNumbers(configuredQueue(t, f)), []int64{2, 4, 3}) {
+		t.Fatal("same-key retry did not enroll the pull once", first)
+	}
+	for _, channel := range []string{"hosted", "cli"} {
+		if control := roundRead(t, f, 3, channel); !control.Closed || control.Revision != 2 {
+			t.Fatalf("same-key retry did not close %s exactly once: %+v", channel, control)
+		}
+	}
+	after := projectionDigest(t, f, "") + enrollmentState(t, f)
+	if replay := queueChangeHTTP(t, f, f.writer, "paired-close", "add", q); replay != first || after != projectionDigest(t, f, "")+enrollmentState(t, f) {
+		t.Fatal("successful retry receipt did not replay without mutations", replay)
 	}
 }

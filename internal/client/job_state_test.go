@@ -225,16 +225,28 @@ func TestUnifiedJobClientLocalPatchAndCancellation(t *testing.T) {
 	_, err := (&client.Client{}).UpdateJob(canceled, "key", "job-one", client.UpdateJobRequest{ExpectedRevision: 0, Progress: valid.Progress})
 	checkError(t, err, "invalid_revision")
 	// Prove cancellation after the request enters the real HTTP handler.
+	var reads atomic.Int64
 	dispatched := make(chan struct{})
+	handlerDone := make(chan struct{})
+	release := make(chan struct{})
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/instance" {
 			handshake(w)
 			return
 		}
+		if reads.Add(1) != 1 {
+			t.Error("client retried the canceled read")
+			return
+		}
+		defer close(handlerDone)
 		close(dispatched)
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
 	}))
 	defer s.Close()
+	defer close(release)
 	c := newClient(t, s)
 	guard, guardCancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer guardCancel()
@@ -258,6 +270,11 @@ func TestUnifiedJobClientLocalPatchAndCancellation(t *testing.T) {
 	var ce *client.Error
 	if !errors.As(err, &ce) || ce.Code != "canceled" || ce.OutcomeUnknown {
 		t.Fatal("read cancellation became uncertain", err)
+	}
+	select {
+	case <-handlerDone:
+	case <-guard.Done():
+		t.Fatal("read handler did not observe cancellation")
 	}
 }
 func TestUnifiedJobClientInvalidReceiptIsUnknown(t *testing.T) {
