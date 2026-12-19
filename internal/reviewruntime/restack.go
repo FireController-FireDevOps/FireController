@@ -87,7 +87,8 @@ func NewRestackPermission(store *core.Store, provider *reviewprovider.GitHub, ca
 
 // NewIntegrator merges an open, same-repository PR's head into the project's
 // integration branch with one capability's credential, when the branch does
-// not already contain it and the head's own CI is green (IntegrationHeadCI).
+// not already contain it, its stacked parent's base commit is already in the
+// branch, and the head's own CI is green (IntegrationHeadCI).
 // The push carries a lease on the tip that was read,
 // so a branch that moved meanwhile is never overwritten.
 func NewIntegrator(provider *reviewprovider.GitHub, manager *reviewworkspace.Manager, token string) reviewexec.Integrator {
@@ -116,6 +117,18 @@ func NewIntegrator(provider *reviewprovider.GitHub, manager *reviewworkspace.Man
 		}
 		if contained {
 			return reviewexec.IntegrationOutcome{Outcome: "contained", Tip: tip}, nil
+		}
+		// A stacked head carries its parent's commits. Take the parent first,
+		// so the parent's own CI gate applies and one conflict in the parent
+		// is reported once, on the parent, not again on every descendant.
+		if pull.BaseRef != repo.DefaultBranch {
+			parentIn, err := provider.ContainsCommit(ctx, repo.FullName, pull.BaseSHA, tip)
+			if err != nil {
+				return reviewexec.IntegrationOutcome{}, err
+			}
+			if !parentIn {
+				return reviewexec.IntegrationOutcome{Outcome: "parent_pending", Tip: tip}, nil
+			}
 		}
 		inventory, err := provider.ActionsRunsForHead(ctx, repo.FullName, repo.ID, pull.HeadSHA)
 		if err != nil {

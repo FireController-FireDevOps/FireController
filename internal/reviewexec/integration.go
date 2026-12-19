@@ -37,7 +37,8 @@ type IntegrationTarget struct {
 
 // IntegrationOutcome reports one attempt. Outcome is contained (nothing to
 // do), pushed, conflict, unchanged (tip still the conflicting one), busy,
-// disabled, skipped (the PR is not eligible), ci_pending or ci_failed (the
+// disabled, skipped (the PR is not eligible), parent_pending (a stacked PR
+// whose parent the branch has not taken yet), ci_pending or ci_failed (the
 // head's own CI is not green yet, see IntegrationHeadCI).
 type IntegrationOutcome struct {
 	Outcome   string
@@ -74,8 +75,8 @@ var integrations = struct {
 const (
 	integrationRetryAfter = 15 * time.Minute
 	integrationFailingFor = time.Hour
-	// A head whose CI is still running is looked at again soon, so the
-	// branch takes it shortly after its CI turns green.
+	// A head whose CI is still running, or whose stacked parent is not in
+	// yet, is looked at again soon, so the branch takes it shortly after.
 	integrationCIPendingRetry = 2 * time.Minute
 )
 
@@ -190,7 +191,7 @@ func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repo
 				// Retried only once the branch moves, which is also how a
 				// conflict resolved by hand is noticed.
 				target.UnchangedTip = record.outcome.Tip
-			case "ci_pending":
+			case "ci_pending", "parent_pending":
 				if now.Sub(record.at) < integrationCIPendingRetry {
 					continue
 				}

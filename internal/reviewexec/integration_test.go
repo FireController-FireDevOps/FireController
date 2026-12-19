@@ -143,10 +143,23 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 	if got := blocked(); len(got) != 0 {
 		t.Fatal("a superseded head's conflict still blocks", got)
 	}
+	// A stacked head whose parent the branch lacks waits quietly: no notice,
+	// and it is looked at again on the short CI-pending schedule.
+	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("5", 40), "main")
+	result = IntegrationOutcome{Outcome: "parent_pending", Tip: strings.Repeat("7", 40)}
+	before := len(tried)
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != before+1 || len(blocked()) != 0 {
+		t.Fatal("parent_pending", tried, blocked())
+	}
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != before+1 {
+		t.Fatal("a parent_pending head was retried before the short retry")
+	}
 	// Auto-restack off stops integration too.
 	set(settingsmodel.AutoRestack, "off", 1)
 	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("6", 40), "main")
-	before := len(tried)
+	before = len(tried)
 	f.e.restackPass(t.Context(), io.Discard)
 	if len(tried) != before {
 		t.Fatal("integrated with auto-restack off")
