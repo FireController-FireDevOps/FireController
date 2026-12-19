@@ -98,6 +98,10 @@ The issue list answers `visible: false` with no issues (not 403) to a caller wit
 
 The operations home project's **Health** tab follows the issue list's visibility. It defaults to open issues and keeps the All issues and Resolved filters in the URL. It shows the recent retained issues, links to individual details, and offers copyable handoff text. A browser session with write access may use the existing resolve endpoint with a note, subject to the same operator or manager check as other clients.
 
+The issue-list API defaults to `state=open`, as does `fc health list`. Use this view for active issues; it is still bounded by the requested limit.
+The API's `state=all` (CLI `--all`) returns a bounded history with resolved rows first, so a full page need not contain both states.
+The browser Health tab combines that history with a separate open-issue read.
+
 ## Restore proof
 
 A weekly host timer (`tools/restore-proof/`, installed by every `tools/deploy/deploy.py` run) fetches the newest offsite bundle with `fcd backup-fetch`, runs `fcd backup-inspect`, restores it inactive into a scratch directory with `fcd restore`, runs SQLite `integrity_check` and `foreign_key_check` and a few representative reads (jobs, grants, a review), then deletes the scratch copy. It runs as a host unit outside the controller container's CPU and memory limits, at `Nice=19`, idle I/O priority, with its own memory and CPU caps.
