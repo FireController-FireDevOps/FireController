@@ -582,6 +582,24 @@ it('preserves quoted paragraph separators but not orphan markers', () => {
   expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
 });
 
+it.each([
+  ['Use <code>&lt;input&gt;</code>.', 'Use `<input>`.'],
+  ['Use <code>&#96;a&#x60; &amp; &copy;</code>.', 'Use `` `a` & © ``.'],
+  ['Use <code>&#96;&#96;</code>.', 'Use ``` `` ```.'],
+  ['Use <code>  spaced  </code>.', 'Use `   spaced   `.'],
+  ['Use <code>&amp;lt;</code> beside `<code>&lt;</code>`.', 'Use `&lt;` beside `<code>&lt;</code>`.'],
+])('keeps HTML inline code visible text literal (%s)', (detail, formatted) => {
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: formatted, rationale: formatted });
+});
+
+it.each([
+  '> > Nested example.\n>\n> Outer explanation.',
+  '> Outer introduction.\n>\n> > Nested example.',
+  '> > Nested example.\n>\n> > Another nested paragraph.',
+])('keeps an outer quote separator beside nested content (%s)', (detail) => {
+  expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
+});
+
 it('preserves distinct leading code-only headings and omits literal matches', () => {
   const detail = '## `decode`\n\nPublic impact.';
   expect(reviewProviderText(detail, '`encode`')).toEqual({ full: detail, rationale: detail });
@@ -873,4 +891,22 @@ it('keeps disjoint wrapper text and nested edit precedence under dense HTML', ()
   expect(output.rationale).toBe(words.map(word => '**' + word + '**').join(' '));
   expect(output.full).toContain('tool trailer');
   expect(output.full).not.toContain('ignored');
+});
+
+it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
+  const lines = Array.from({ length: 100 }, (_, i) =>
+    '- Public ' + i + ' with \x60inline code\x60.\n\n' +
+    '  > ### Diagnostics\n' +
+    '  > Tool output ' + i + '.\n\n' +
+    '  \x60\x60\x60text\n' +
+    '  fenced ' + i + '\n' +
+    '  \x60\x60\x60'
+  );
+  const { full, rationale } = reviewProviderText('Rationale.\n----------\n\n' + lines.join('\n\n'), 'Rationale');
+  expect(rationale.match(/Public \d+ with/gu)).toHaveLength(100);
+  expect(rationale).not.toContain('Tool output');
+  expect(rationale).not.toContain('fenced ');
+  expect(full.match(/Tool output \d+\./gu)).toHaveLength(100);
+  expect(full.match(/fenced \d+/gu)).toHaveLength(100);
+  expect(full).toContain('\x60inline code\x60');
 });
