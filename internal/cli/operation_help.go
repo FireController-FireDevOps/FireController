@@ -58,6 +58,13 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		usage = "<bound launcher> reviews operation-control OPERATION_ID --action pause|resume|cancel --expect-revision N --key KEY"
 		semantics = "Control only a queued, undispatched operation using its current revision and explicit key. Pause retains the retry deadline; resume permits the same request to recheck when due. Cancel withdraws intent, never an issued provider request. Preserve exact request and key after unknown outcome. No changes to grants, taper, findings or project pause."
 	}
+	if operation == "deferred" {
+		return emit(stdout, stderr, operationHelpResponse{
+			Usage:         "<bound launcher> reviews deferred [--pr N] [--limit N] [--cursor CURSOR]",
+			Semantics:     []string{"List current retained deferred decisions in a single bounded page. No provider call, decision or fix."},
+			Documentation: "docs/review-routes.md",
+		})
+	}
 	if operation == "actions-job-log" {
 		return emit(stdout, stderr, operationHelpResponse{
 			Usage:         "<bound launcher> reviews actions-job-log --job ID [--offset BYTES | --scan-from BYTES]",

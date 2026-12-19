@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/benhook1013/FireController/internal/apicontract"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/publicsite"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -36,7 +37,7 @@ func validateObservation(req *ObservationRequest) error {
 }
 
 // A trusted recovery may carry forward an already admitted observation time.
-// It still checks the timestamp's shape and every ordinary record invariant.
+// It still validates the previous RFC3339Nano grammar and every record invariant.
 func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime bool) error {
 	return validateObservationShape(req, retainedTime, false)
 }
@@ -44,10 +45,24 @@ func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime b
 // Full HTTP normalization can establish bounded document shape before the
 // destination transaction proves authority for a larger ordered membership.
 func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMembership bool) error {
+	return validateObservationShapeWithInheritedTime(req, retainedTime, allowFullMembership, false)
+}
+
+func validateObservationShapeWithInheritedTime(req *ObservationRequest, retainedTime, allowFullMembership, inheritedObservedAt bool) error {
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
-	observed, err := parseTimestamp(req.ObservedAt, true)
+	parseTime := parseCanonicalObservationTime
+	if retainedTime {
+		parseTime = parseTimestamp
+	}
+	parseObservedTime := parseTime
+	if inheritedObservedAt {
+		// Only the transaction's retained snapshot timestamp gets the legacy parser.
+		// Newly supplied records still use the ordinary parser.
+		parseObservedTime = parseTimestamp
+	}
+	observed, err := parseObservedTime(req.ObservedAt, true)
 	if err != nil || !retainedTime && observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
@@ -57,7 +72,7 @@ func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMe
 	if req.Retired == nil {
 		req.Retired = []RetiredPull{}
 	}
-	return validateObservationRecordShape(req.Queue, req.Retired, true, false, allowFullMembership)
+	return validateObservationRecordShape(req.Queue, req.Retired, true, false, allowFullMembership, parseTime)
 }
 
 // validateObservationContent shares record admission without inventing retained
@@ -71,14 +86,18 @@ func validateObservationContent(queue []PullInput, retirements []RetiredPull, re
 // Its admission checks equality with exact retained rows and its writer skips
 // the entire group; this does not authorize another producer to write proof.
 func validateObservationRecords(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver bool) error {
-	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false)
+	parseTime := parseCanonicalObservationTime
+	if compareRetainedObserver {
+		parseTime = parseTimestamp
+	}
+	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false, parseTime)
 }
 
 func boundedObservationCount() error {
 	return validationError("The observation exceeds the bounded queue or retirement count.")
 }
 
-func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver, allowFullMembership bool) error {
+func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver, allowFullMembership bool, parseTime func(string, bool) (time.Time, error)) error {
 	if !allowFullMembership && len(queue) > maxQueuePulls || len(retirements) > maxQueuePulls {
 		return boundedObservationCount()
 	}
@@ -154,7 +173,7 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 			if findingCount > maxSnapshotFindings {
 				return validationError("The observation exceeds the bounded finding count.")
 			}
-			if err := validateRunTimes(*run); err != nil {
+			if err := validateRunTimesWithParser(*run, parseTime); err != nil {
 				return err
 			}
 			titleLimit := 500
@@ -189,10 +208,10 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 				if ((finding.FixSHA != "" || finding.ProofNote != "") && finding.Disposition != "accepted") || (finding.ResolvedAt != "" && finding.FixSHA == "") {
 					return validationError("Fix evidence must belong to an accepted finding and include its fix SHA.")
 				}
-				if _, err := parseTimestamp(finding.DecidedAt, false); err != nil {
+				if _, err := parseTime(finding.DecidedAt, false); err != nil {
 					return validationError("Finding decision timestamps must be empty or RFC3339Nano.")
 				}
-				if _, err := parseTimestamp(finding.ResolvedAt, false); err != nil {
+				if _, err := parseTime(finding.ResolvedAt, false); err != nil {
 					return validationError("Finding resolution timestamps must be empty or RFC3339Nano.")
 				}
 			}
@@ -213,7 +232,7 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 					return validationError("An attempt source_run_id must refer to a run on the same pull request.")
 				}
 			}
-			if err := validateAttemptTimes(attempt); err != nil {
+			if err := validateAttemptTimesWithParser(attempt, parseTime); err != nil {
 				return err
 			}
 		}
@@ -235,8 +254,12 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 }
 
 func validateRunTimes(run RunInput) error {
-	start, startErr := parseTimestamp(run.StartedAt, false)
-	finish, finishErr := parseTimestamp(run.FinishedAt, false)
+	return validateRunTimesWithParser(run, parseCanonicalObservationTime)
+}
+
+func validateRunTimesWithParser(run RunInput, parseTime func(string, bool) (time.Time, error)) error {
+	start, startErr := parseTime(run.StartedAt, false)
+	finish, finishErr := parseTime(run.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (run.StartedAt != "" && run.FinishedAt != "" && finish.Before(start)) {
 		return validationError("Review run timestamps must be empty or valid, ordered RFC3339Nano values.")
 	}
@@ -250,9 +273,9 @@ func validateRunTimes(run RunInput) error {
 	return nil
 }
 
-func validateAttemptTimes(attempt Attempt) error {
-	start, startErr := parseTimestamp(attempt.StartedAt, false)
-	finish, finishErr := parseTimestamp(attempt.FinishedAt, false)
+func validateAttemptTimesWithParser(attempt Attempt, parseTime func(string, bool) (time.Time, error)) error {
+	start, startErr := parseTime(attempt.StartedAt, false)
+	finish, finishErr := parseTime(attempt.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (attempt.FinishedAt != "" && attempt.StartedAt != "" && finish.Before(start)) {
 		return validationError("Review attempt timestamps must be valid and ordered.")
 	}
@@ -292,6 +315,13 @@ func oneOf(value string, options ...string) bool {
 		}
 	}
 	return false
+}
+
+func parseCanonicalObservationTime(value string, required bool) (time.Time, error) {
+	if value != "" && !apicontract.Timestamp(value) {
+		return time.Time{}, errors.New("invalid timestamp")
+	}
+	return parseTimestamp(value, required)
 }
 
 func parseTimestamp(value string, required bool) (time.Time, error) {
@@ -335,14 +365,29 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 		core.WriteError(w, err)
 		return
 	}
-	requestBytes, err := normalizeFullObservation(&req)
-	if err != nil {
-		core.WriteError(w, err)
+	requestBytes, validationErr := normalizeFullObservation(&req)
+	key, keyErr := core.IdempotencyKey(r, "validation_failed")
+	if validationErr != nil {
+		// Older clients can recover an exact retained receipt, but the legacy
+		// timestamp parser must never admit a new observation.
+		if keyErr == nil && validateObservationShape(&req, true, true) == nil {
+			if _, err := marshalBoundedObservation(&req); err == nil {
+				result, found, err := store.Replay(r.Context(), scope, observationMutation(key, req))
+				if err != nil {
+					core.WriteError(w, err)
+					return
+				}
+				if found {
+					core.WriteJSON(w, http.StatusCreated, result)
+					return
+				}
+			}
+		}
+		core.WriteError(w, validationErr)
 		return
 	}
-	key, err := core.IdempotencyKey(r, "validation_failed")
-	if err != nil {
-		core.WriteError(w, err)
+	if keyErr != nil {
+		core.WriteError(w, keyErr)
 		return
 	}
 	result, err := recordObservation(r.Context(), store, scope, key, req, requestBytes)
@@ -367,6 +412,10 @@ func normalizeObservationShape(req *ObservationRequest, allowFullMembership bool
 	if err := validateObservationShape(req, false, allowFullMembership); err != nil {
 		return nil, err
 	}
+	return marshalBoundedObservation(req)
+}
+
+func marshalBoundedObservation(req *ObservationRequest) ([]byte, error) {
 	body, err := json.Marshal(req)
 	if err != nil || len(body) > maxObservationBytes {
 		return nil, validationError("The normalized observation exceeds 256 KiB.")
@@ -374,11 +423,13 @@ func normalizeObservationShape(req *ObservationRequest, allowFullMembership bool
 	return body, nil
 }
 
+func observationMutation(key string, req ObservationRequest) core.Mutation {
+	return core.Mutation{Operation: "reviews.observe", Target: "workspace", Key: key, Request: req}
+}
+
 func recordObservation(ctx context.Context, store *core.Store, scope core.Scope, key string, req ObservationRequest, requestBytes []byte) (json.RawMessage, error) {
 	payloadHash := sha256.Sum256(requestBytes)
-	return store.Mutate(ctx, scope, core.Mutation{
-		Operation: "reviews.observe", Target: "workspace", Key: key, Request: req,
-	}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return store.Mutate(ctx, scope, observationMutation(key, req), func(ctx context.Context, tx *sql.Tx) (any, error) {
 		currentRevision, unchanged, stable, err := admitObservationWithRepeat(ctx, tx, scope.ProjectID, req)
 		if err != nil {
 			return nil, err

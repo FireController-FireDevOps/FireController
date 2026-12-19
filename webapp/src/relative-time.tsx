@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { retainedTimestampMillis } from './retained-timestamp';
 
 export function relativeAge(value: string, now = Date.now()): string {
-  const stamp = Date.parse(value);
+  const stamp = retainedTimestampMillis(value);
   if (!Number.isFinite(stamp)) return 'Date unknown';
   const elapsed = now - stamp;
   if (elapsed <= -60000) return 'Future date';

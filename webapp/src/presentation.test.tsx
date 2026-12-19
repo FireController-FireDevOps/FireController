@@ -273,6 +273,21 @@ describe('project appearance and metadata boundary', () => {
     }
   });
 
+  it('gives the deferred badge the same contrast-safe parked colors in both theme modes', async () => {
+    const fs = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = fs.readFileSync(new URL('./review-deferred-findings.css', import.meta.url), 'utf8');
+    const { parked_text: foreground, parked_background: background } = presentationDefaults.theme;
+    expect(css).toContain(`var(--fc-parked_text, ${foreground})`);
+    expect(css).toContain(`var(--fc-parked_background, ${background})`);
+    const luminance = (color: string) => [1, 3, 5].map((start, index) => {
+      const value = parseInt(color.slice(start, start + 2), 16) / 255;
+      return (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+        * [0.2126, 0.7152, 0.0722][index];
+    }).reduce((sum, value) => sum + value, 0);
+    const colors = [luminance(foreground), luminance(background)];
+    expect((Math.max(...colors) + 0.05) / (Math.min(...colors) + 0.05)).toBeGreaterThanOrEqual(4.5);
+  });
+
   it('resets root overrides/title without changing fallback CSS or retaining another project', () => {
     const properties = new Map<string, string>();
     const root = { style: { setProperty: (key: string, value: string) => properties.set(key, value), removeProperty: (key: string) => { properties.delete(key); return ''; } } };

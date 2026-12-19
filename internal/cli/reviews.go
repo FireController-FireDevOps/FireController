@@ -12,6 +12,10 @@ import (
 
 func parseReview(call invocation, args []string) (invocation, bool) {
 	switch call.subcommand {
+	case "deferred":
+		var ok bool
+		call.reviewDeferred, ok = parseReviewDeferred(args)
+		return call, ok
 	case "actions-job-log":
 		var ok bool
 		call.actionsJobLog, ok = parseActionsJobLog(args)
@@ -189,6 +193,8 @@ func executeReview(ctx context.Context, service *client.Client, call invocation)
 		return client.AgentCIWatch(value), err
 	}
 	switch call.subcommand {
+	case "deferred":
+		return service.ReviewDeferred(ctx, call.reviewDeferred)
 	case "actions-job-log":
 		return service.ActionsJobLog(ctx, *call.actionsJobLog)
 	case "actions-liveness":
