@@ -180,6 +180,47 @@ func TestQuietClosureDetectsMissingReachableBlobAndFetchFailsClosed(t *testing.T
 	}
 }
 
+func TestQuietClosureRejectsMissingBlobOnlyOnDivergentBase(t *testing.T) {
+	f := realFetch(t, true, false)
+	ctx := t.Context()
+	gitDir := "--git-dir=" + f.cache
+	fetchFixtureGit(t, f.source, "checkout", "--quiet", "--detach", f.base)
+	if err := os.WriteFile(filepath.Join(f.source, "base-only.txt"), []byte("base-side fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fetchFixtureGit(t, f.source, "add", "base-only.txt")
+	fetchFixtureGit(t, f.source, "commit", "--quiet", "-m", "divergent base fixture")
+	divergentBase := fetchFixtureGit(t, f.source, "rev-parse", "HEAD")
+	if common := fetchFixtureGit(t, f.source, "merge-base", f.candidate, divergentBase); common != f.base {
+		t.Fatal("fixture did not create two divergent tips")
+	}
+	if err := os.CopyFS(filepath.Join(f.cache, "objects"), os.DirFS(filepath.Join(f.source, ".git", "objects"))); err != nil {
+		t.Fatal(err)
+	}
+	if !f.manager.completeFetchObjects(ctx, f.cache, gitDir, f.candidate, divergentBase) {
+		t.Fatal("both complete fixture branches should be accepted")
+	}
+	blob := fetchFixtureGit(t, f.source, "rev-parse", divergentBase+":base-only.txt")
+	if err := os.Remove(filepath.Join(f.cache, "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if got := fetchFixtureGit(t, f.source, gitDir, "rev-parse", divergentBase+"^{commit}"); got != divergentBase {
+		t.Fatal("fixture lost the base commit rather than its reachable blob")
+	}
+	if !f.manager.completeFetchObjects(ctx, f.cache, gitDir, f.candidate, f.candidate) {
+		t.Fatal("candidate closure should remain complete")
+	}
+	if f.manager.completeFetchObjects(ctx, f.cache, gitDir, f.candidate, divergentBase) {
+		t.Fatal("paired traversal missed the base-only blob")
+	}
+	if err := f.manager.Fetch(ctx, 77, "owner/repo", f.candidate, divergentBase, ""); !errors.Is(err, errMaterialize) {
+		t.Fatalf("incomplete base was accepted: %v", err)
+	}
+	if got := fetchFixtureGit(t, f.source, gitDir, "for-each-ref", "--format=%(refname)"); got != "" {
+		t.Fatal("incomplete base gained cache pins")
+	}
+}
+
 func TestFetchNewTipNegotiatesExistingPrivatePinsWithoutDuplicatingHistory(t *testing.T) {
 	f := realFetch(t, false, false)
 	if err := f.manager.Fetch(context.Background(), 77, "owner/repo", f.candidate, f.base, ""); err != nil {
