@@ -743,6 +743,24 @@ describe('Api stored review workspace', () => {
     expect((await client.reviewRun(reviewRun.id)).findings).toEqual([hostedFinding]);
   });
 
+  it('reads retained decision dates without relaxing the finding resolution date', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const retained = '2026-10-15T1:10:00,1Z';
+    const finding = { ...reviewFinding, disposition: 'deferred', decided_at: retained, fix_sha: '', proof_note: '', resolved_at: '' };
+    const body = { ...reviewDetail, run: { ...reviewRun, accepted: 0, fixed: 0 }, findings: [finding] };
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(json(body))
+      .mockResolvedValueOnce(json({ ...body, findings: [{ ...finding, decided_at: '' }] }))
+      .mockResolvedValueOnce(json({ ...body, findings: [{ ...finding, decided_at: '2026-02-30T1:10:00,1Z' }] }))
+      .mockResolvedValueOnce(json({ ...reviewDetail, findings: [{ ...reviewFinding, resolved_at: retained }] })));
+    expect((await client.reviewRun(reviewRun.id)).findings).toEqual([finding]);
+    expect((await client.reviewRun(reviewRun.id)).findings[0].decided_at).toBe('');
+    await expect(client.reviewRun(reviewRun.id)).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client.reviewRun(reviewRun.id)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
   it('rejects a resolved accepted finding without its effective fix SHA', async () => {
     setupLocation();
     const client = api();

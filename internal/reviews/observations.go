@@ -45,6 +45,10 @@ func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime b
 // Full HTTP normalization can establish bounded document shape before the
 // destination transaction proves authority for a larger ordered membership.
 func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMembership bool) error {
+	return validateObservationShapeWithInheritedTime(req, retainedTime, allowFullMembership, false)
+}
+
+func validateObservationShapeWithInheritedTime(req *ObservationRequest, retainedTime, allowFullMembership, inheritedObservedAt bool) error {
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
@@ -52,7 +56,13 @@ func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMe
 	if retainedTime {
 		parseTime = parseTimestamp
 	}
-	observed, err := parseTime(req.ObservedAt, true)
+	parseObservedTime := parseTime
+	if inheritedObservedAt {
+		// Only the transaction's retained snapshot timestamp gets the legacy parser.
+		// Newly supplied records still use the ordinary parser.
+		parseObservedTime = parseTimestamp
+	}
+	observed, err := parseObservedTime(req.ObservedAt, true)
 	if err != nil || !retainedTime && observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
@@ -355,14 +365,29 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 		core.WriteError(w, err)
 		return
 	}
-	requestBytes, err := normalizeFullObservation(&req)
-	if err != nil {
-		core.WriteError(w, err)
+	requestBytes, validationErr := normalizeFullObservation(&req)
+	key, keyErr := core.IdempotencyKey(r, "validation_failed")
+	if validationErr != nil {
+		// Older clients can recover an exact retained receipt, but the legacy
+		// timestamp parser must never admit a new observation.
+		if keyErr == nil && validateObservationShape(&req, true, true) == nil {
+			if _, err := marshalBoundedObservation(&req); err == nil {
+				result, found, err := store.Replay(r.Context(), scope, observationMutation(key, req))
+				if err != nil {
+					core.WriteError(w, err)
+					return
+				}
+				if found {
+					core.WriteJSON(w, http.StatusCreated, result)
+					return
+				}
+			}
+		}
+		core.WriteError(w, validationErr)
 		return
 	}
-	key, err := core.IdempotencyKey(r, "validation_failed")
-	if err != nil {
-		core.WriteError(w, err)
+	if keyErr != nil {
+		core.WriteError(w, keyErr)
 		return
 	}
 	result, err := recordObservation(r.Context(), store, scope, key, req, requestBytes)
@@ -387,6 +412,10 @@ func normalizeObservationShape(req *ObservationRequest, allowFullMembership bool
 	if err := validateObservationShape(req, false, allowFullMembership); err != nil {
 		return nil, err
 	}
+	return marshalBoundedObservation(req)
+}
+
+func marshalBoundedObservation(req *ObservationRequest) ([]byte, error) {
 	body, err := json.Marshal(req)
 	if err != nil || len(body) > maxObservationBytes {
 		return nil, validationError("The normalized observation exceeds 256 KiB.")
@@ -394,11 +423,13 @@ func normalizeObservationShape(req *ObservationRequest, allowFullMembership bool
 	return body, nil
 }
 
+func observationMutation(key string, req ObservationRequest) core.Mutation {
+	return core.Mutation{Operation: "reviews.observe", Target: "workspace", Key: key, Request: req}
+}
+
 func recordObservation(ctx context.Context, store *core.Store, scope core.Scope, key string, req ObservationRequest, requestBytes []byte) (json.RawMessage, error) {
 	payloadHash := sha256.Sum256(requestBytes)
-	return store.Mutate(ctx, scope, core.Mutation{
-		Operation: "reviews.observe", Target: "workspace", Key: key, Request: req,
-	}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return store.Mutate(ctx, scope, observationMutation(key, req), func(ctx context.Context, tx *sql.Tx) (any, error) {
 		currentRevision, unchanged, stable, err := admitObservationWithRepeat(ctx, tx, scope.ProjectID, req)
 		if err != nil {
 			return nil, err

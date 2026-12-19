@@ -314,12 +314,12 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         self.assertIsNotNone(matrix, "Explicit full fallback matrix is required")
         self.assertEqual(json.loads(matrix[1]), list(range(GO.SHARDS)))
         jobs = set(re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1], re.MULTILINE))
-        self.assertEqual(jobs, {"stack-comparison", "changes", "static", "linux", "qualification", "native-smoke", "validate"})
+        self.assertEqual(jobs, {"changes", "static", "linux", "qualification", "native-smoke", "validate"})
         gate = workflow.split("\n  validate:\n", 1)[1]
         needs = re.search(r"^    needs: \[([^\]]+)\]$", gate, re.MULTILINE)
         self.assertIsNotNone(needs)
         required = {name.strip() for name in needs[1].split(",")}
-        self.assertEqual(required, jobs - {"validate", "stack-comparison"})
+        self.assertEqual(required, jobs - {"validate"})
         for job in required:
             self.assertIn("needs." + job + ".result", gate)
         self.assertIn("if: ${{ always() }}", gate)
