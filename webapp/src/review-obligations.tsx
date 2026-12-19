@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
@@ -138,11 +138,28 @@ export function CarriedObligationContent({
   );
 }
 
-function CarriedObligationDetail({ id }: { id: string }) {
+export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionObligationItem; pageKey: QueryKey }) {
   const { session, key, fail } = useWorkspace();
+  const client = useQueryClient();
   const query = useQuery({
-    queryKey: [...key, 'reviews', 'current', 'adoption-obligation', id],
-    queryFn: ({ signal }) => session.api.reviewObligation(id, signalFor(session, signal)),
+    queryKey: [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision],
+    queryFn: async ({ signal }) => {
+      const readSignal = signalFor(session, signal);
+      const detail = await session.api.reviewObligation(item.id, readSignal);
+      if (!readSignal.aborted && detail.id === item.id && detail.status === 'resolved') {
+        const page = client.getQueryData<AdoptionObligationPage>(pageKey);
+        if (page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) {
+          // The list only contains open work. Retire this exact stale row
+          // immediately, then refresh the same page to reconcile its cursor.
+          client.setQueryData<AdoptionObligationPage>(pageKey, {
+            ...page,
+            items: page.items.filter((current) => current.id !== detail.id || current.revision > detail.revision),
+          });
+          void client.invalidateQueries({ queryKey: pageKey, exact: true });
+        }
+      }
+      return detail;
+    },
     staleTime: Infinity,
     gcTime: 0,
     retry: false,
@@ -166,10 +183,11 @@ function CarriedObligationDetail({ id }: { id: string }) {
       </div>
     );
   if (!query.data) return <p role="status">Loading carried review work…</p>;
+  if (query.data.status !== item.status) return <p role="status">Checking the current carried work list…</p>;
   return <CarriedObligationContent value={query.data} />;
 }
 
-function CarriedObligationRow({ item }: { item: AdoptionObligationItem }) {
+function CarriedObligationRow({ item, pageKey }: { item: AdoptionObligationItem; pageKey: QueryKey }) {
   const [open, setOpen] = useState(false);
   return (
     <li className="review-history-row">
@@ -177,7 +195,7 @@ function CarriedObligationRow({ item }: { item: AdoptionObligationItem }) {
         <summary aria-label={`Read carried ${kindLabel[item.kind].toLowerCase()} ${item.source_key}`}>
           <strong>{kindLabel[item.kind]}</strong> · <code>{item.source_key}</code>
         </summary>
-        {open && <CarriedObligationDetail id={item.id} />}
+        {open && <CarriedObligationDetail item={item} pageKey={pageKey} />}
       </details>
     </li>
   );
@@ -186,8 +204,9 @@ function CarriedObligationRow({ item }: { item: AdoptionObligationItem }) {
 function ReviewObligationList({ number, excludeRoutes }: { number: number; excludeRoutes: boolean }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging();
+  const pageKey = [...key, 'reviews', 'current', 'adoption-obligations', number, paging.cursor];
   const query = useQuery({
-    queryKey: [...key, 'reviews', 'current', 'adoption-obligations', number, paging.cursor],
+    queryKey: pageKey,
     queryFn: ({ signal }) =>
       session.api.reviewObligations(
         number,
@@ -244,7 +263,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               </p>
               <ul className="review-history-run-list">
                 {page.items.map((item) => (
-                  <CarriedObligationRow key={item.id} item={item} />
+                  <CarriedObligationRow key={item.id} item={item} pageKey={pageKey} />
                 ))}
               </ul>
             </>

@@ -59,9 +59,12 @@ CASES = {
     'leading member': {'extra_before': True},
     'trailing member': {'extra_after': True},
     'extra zero block': {'end_blocks': 3},
+    'pax comment': {'tar_format': tarfile.PAX_FORMAT, 'edit': setter(pax_headers={'comment': 'fixture'})},
+    'gnu binary mtime': {'tar_format': tarfile.GNU_FORMAT, 'edit': setter(mtime=1 << 34)},
 }
 # Whole zero blocks after the two end blocks are ordinary tar record padding.
-ACCEPTED = {'qualified', 'extra zero block'}
+# GNU's fixed-header binary mtime does not add a record or alter overlay identity.
+ACCEPTED = {'qualified', 'extra zero block', 'gnu binary mtime'}
 
 
 def producer_removals(layer, diff, packed):

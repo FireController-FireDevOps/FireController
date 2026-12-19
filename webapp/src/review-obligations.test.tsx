@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
 import { WorkspaceContext, type Session } from './workspace';
 import {
   CarriedObligationContent,
+  CarriedObligationDetail,
   ReviewObligations,
   type AdoptionObligationDetail,
   type AdoptionObligationPage,
@@ -169,6 +170,68 @@ describe('private carried review work', () => {
       f?.client.clear();
       api.close();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('retires the resolved row and refreshes only its current open page', async () => {
+    const selected = { ...item, affected_pull_numbers: [3251] };
+    const sibling = { ...selected, id: 'obligation_two', source_key: 'finding-2' };
+    const page = { items: [selected, sibling], next_cursor: 'old-next' };
+    const refreshed = { items: [sibling], next_cursor: 'new-next' };
+    const resolved: AdoptionObligationDetail = {
+      ...detail, status: 'resolved', revision: 2,
+      resolution: {
+        revision: 2, reason: 'Confirmed in the active comparison.', evidence: [],
+        actor_id: 'principal_one', worker_id: 'worker_one', resolved_at: '2026-10-16T01:05:00Z',
+      },
+    };
+    const otherPageKey = [...key, 'reviews', 'current', 'adoption-obligations', 3251, 'other'];
+    const detailKey = [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision];
+    const f = fixture(page);
+    let finishRefresh!: (value: AdoptionObligationPage) => void;
+    const pendingRefresh = new Promise<AdoptionObligationPage>((resolve) => { finishRefresh = resolve; });
+    f.api.reviewObligations.mockReturnValue(pendingRefresh);
+    f.api.reviewObligation.mockResolvedValue(resolved);
+    f.client.setQueryData(otherPageKey, page);
+    f.render();
+    f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />);
+    const pageQuery = f.client.getQueryCache().find({ queryKey: listKey })!;
+    const detailQuery = f.client.getQueryCache().find({ queryKey: detailKey })!;
+    const observer = new QueryObserver(f.client, { ...pageQuery.options, queryKey: listKey });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await f.client.fetchQuery({ ...detailQuery.options, queryKey: detailKey });
+      expect(f.api.reviewObligation).toHaveBeenCalledTimes(1);
+      expect(f.api.reviewObligations).toHaveBeenCalledTimes(1);
+      expect(f.api.reviewObligations.mock.calls[0].slice(0, 2)).toEqual([3251, { status: 'open', limit: 20 }]);
+      expect(f.client.getQueryData(listKey)).toEqual({ items: [sibling], next_cursor: 'old-next' });
+      expect(f.client.getQueryData(otherPageKey)).toEqual(page);
+      expect(f.render()).not.toContain('finding-1');
+      expect(f.render()).toContain('finding-2');
+      finishRefresh(refreshed);
+      await expect.poll(() => f.client.getQueryData(listKey)).toEqual(refreshed);
+    } finally {
+      finishRefresh(refreshed);
+      unsubscribe();
+      f.client.clear();
+    }
+  });
+
+  it('keeps the open page unchanged while selecting an open detail', async () => {
+    const selected = { ...item, affected_pull_numbers: [3251] };
+    const page = { items: [selected] };
+    const detailKey = [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision];
+    const f = fixture(page);
+    f.api.reviewObligation.mockResolvedValue(detail);
+    try {
+      f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />);
+      const query = f.client.getQueryCache().find({ queryKey: detailKey })!;
+      await f.client.fetchQuery({ ...query.options, queryKey: detailKey });
+      expect(f.client.getQueryData(listKey)).toEqual(page);
+      expect(f.api.reviewObligations).not.toHaveBeenCalled();
+      expect(f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />)).toContain('Open carried work');
+    } finally {
+      f.client.clear();
     }
   });
 
