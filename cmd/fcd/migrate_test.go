@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,10 @@ func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
 		var result map[string]string
 		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result["state"] != "migrated" || result["quick_check"] != "ok" {
 			t.Fatalf("round %d: unexpected result %q %v", round, stdout.String(), err)
+		}
+		// A deploy charges schema changes to the handover pause; a rerun has none.
+		if want := strconv.FormatBool(round == 0); result["schema_changed"] != want || result["schema_seconds"] == "" {
+			t.Fatalf("round %d: schema change reported %q, want %s", round, stdout.String(), want)
 		}
 	}
 	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))

@@ -287,6 +287,27 @@ def prune_snapshots(root, keep):
 STARTUP_MIGRATION_TIMEOUT = "30s"
 
 
+# A schema change runs after the new daemon takes the lock, so it pauses the
+# zero-gap handover (docs/hosting.md#zero-gap-handover): the old daemon has
+# stopped and the new one holds requests. Refuse a pause longer than this on
+# the rehearsal copy; data work belongs in an online backfill.
+MIGRATION_PAUSE_BUDGET_SECONDS = 5.0
+
+
+def migration_pause_seconds(rehearsal):
+    """Seconds a rollout of this release holds requests for schema work.
+
+    Only the migration itself runs between the old daemon's exit and the new
+    one serving: without a schema change the source was validated beside the
+    old daemon, and after one it is validated once the new daemon serves."""
+    if rehearsal.get("schema_changed") != "true":
+        return 0.0
+    try:
+        return float(rehearsal["schema_seconds"])
+    except (KeyError, ValueError):
+        raise DeployError("migration rehearsal did not report its schema timing; live service unchanged") from None
+
+
 def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=()):
     """Test-start the new release on a private copy of the snapshot: migrate it
     within the pod's per-domain deadline, then run the startup backup-source
@@ -920,6 +941,7 @@ def main(argv=None):
     p.add_argument("--detach-coderabbit-mount", help="remove the named legacy executable-only /coderabbit bind with the managed image")
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
+    p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
     p.add_argument("--backup-max-bytes", type=int)
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
@@ -1002,6 +1024,11 @@ def main(argv=None):
         started = time.monotonic()
         rehearsal = rehearse_migration(a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors)
         log("migration_rehearsed", seconds=round(time.monotonic() - started, 2), **rehearsal)
+        pause = migration_pause_seconds(rehearsal)
+        if pause > MIGRATION_PAUSE_BUDGET_SECONDS and not a.accept_migration_pause:
+            raise DeployError("the schema change would hold requests for %.1f s during the handover (budget %.0f s); live service unchanged. "
+                              "Move data work into an online backfill (docs/hosting.md#online-backfills), or rerun with --accept-migration-pause for planned maintenance."
+                              % (pause, MIGRATION_PAUSE_BUDGET_SECONDS))
 
         started = time.monotonic()
         staged = _install_helpers_locked(a.fcd, a.source, a.fcd_sha256, releases=HELPER_RELEASES, dropins=DROPINS,

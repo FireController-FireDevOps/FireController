@@ -539,6 +539,15 @@ def main():
         annotations["firecontroller.dev/image-reference"] = args.image
         annotations["firecontroller.dev/rollout-id"] = uuid.uuid4().hex
         annotations.pop("firecontroller.dev/binary-sha256", None)  # Old locally built binary provenance cannot describe this image.
+        # The old daemon's stop is inside the handover pause; keep its timing
+        # line, which leaves with the old pod's logs.
+        followers = []
+        for pod in pods:
+            try:
+                followers.append(subprocess.Popen(k + ["logs", "-f", "pod/" + pod["metadata"]["name"], "-c", args.container, "--since=1s"],
+                                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **artifact_lease_options()))
+            except (OSError, KeyError):
+                pass
         replacing = True  # A replace with a lost outcome must not resume old admission.
         # An in-flight replace must retain custody if this driver exits unexpectedly.
         result = subprocess.run(k + ["replace", "-f", "-"], input=json.dumps(deployment), text=True,
@@ -569,8 +578,24 @@ def main():
         started = time.monotonic()
         wait_for_recovery(lambda: (api("GET", "/api/v1/instance"), api("GET", "/api/v1/operator/deployment-drain")), args.instance_id)
         seconds["api_recovery"] = round(time.monotonic() - started, 2)
+        shutdowns = []
+        for follower in followers:
+            try:
+                out, _ = follower.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                follower.kill()
+                out, _ = follower.communicate()
+            for line in (out or "").splitlines():
+                _, marker, rest = line.partition(" INFO daemon_shutdown ")
+                try:
+                    event = json.loads(rest) if marker else None
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    shutdowns.append(event)
         receipt = {"state": "deployed", "image": args.image, "drain_deadline_reached": forced, "seconds": seconds,
-                   "rollout": "handover" if beside else "recreate", "daemon_lock": target_locks}
+                   "rollout": "handover" if beside else "recreate", "daemon_lock": target_locks,
+                   "old_daemon_shutdown": shutdowns}
         if handover and not beside:
             receipt["recreate_reason"] = "running image without the daemon lock" if not running_lock else "target image without the daemon lock"
         if args.recover_crashloop:

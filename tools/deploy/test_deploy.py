@@ -738,6 +738,23 @@ class Locks(unittest.TestCase):
 
 class HelperActivation(unittest.TestCase):
     def test_failed_rollout_keeps_old_helper_generation_and_never_activates_candidate(self):
+        self.exercise_rollout({})
+
+    def test_slow_schema_change_refuses_before_helpers_or_rollout(self):
+        slow = {"state": "migrated", "schema_changed": "true", "schema_seconds": "6.5", "validate_seconds": "2.0"}
+        install, run = self.exercise_rollout(slow, expect_refusal=True)
+        install.assert_not_called()
+        run.assert_not_called()
+        install, _ = self.exercise_rollout(slow, extra=["--accept-migration-pause"])
+        install.assert_called_once()
+
+    def exercise_rollout(self, rehearsal, expect_refusal=False, extra=()):
+        def main_or_refusal(argv):
+            try:
+                return h.main(argv)
+            except h.DeployError as refusal:
+                return refusal
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             phase = root / "phase.lock"
@@ -782,22 +799,36 @@ class HelperActivation(unittest.TestCase):
                     patch.object(h, "flock_wait", side_effect=lambda *args, **kwargs: contextlib.nullcontext(Mock(fileno=lambda: 10))), \
                     patch.object(h, "kubectl_json", return_value=before), \
                     patch.object(h, "snapshot", return_value=snapshot), \
-                    patch.object(h, "rehearse_migration", return_value={}), \
-                    patch.object(h, "_install_helpers_locked", return_value=[]), \
+                    patch.object(h, "rehearse_migration", return_value=rehearsal), \
+                    patch.object(h, "_install_helpers_locked", return_value=[]) as install, \
                     patch.object(h, "verify") as verify, \
                     patch.object(h, "verify_assets") as verify_assets, \
                     patch.object(h, "_select_verified_helper_generation_locked") as activate, \
                     patch.object(h, "log"), \
-                    patch.object(h.subprocess, "run", return_value=rollout), \
+                    patch.object(h.subprocess, "run", return_value=rollout) as run, \
                     patch.object(h, "CREDENTIAL", root / "private-admin.token"):
-                result = h.main(["--source", NEW, "--image", image, "--fcd", str(candidate),
-                                 "--fcd-sha256", candidate_sha])
+                argv = ["--source", NEW, "--image", image, "--fcd", str(candidate), "--fcd-sha256", candidate_sha, *extra]
+                result = main_or_refusal(argv)
+            if expect_refusal:
+                self.assertRegex(str(result), "online backfill")
+                return install, run
             self.assertEqual(result, 1)
+            if extra:
+                return install, run
             self.assertEqual(g.read_record(selector)["current"], old_generation)
             self.assertEqual(g.read_record(selector)["pending"]["candidate"], {"source": NEW, "sha256": candidate_sha})
             activate.assert_not_called()
             verify.assert_not_called()
             verify_assets.assert_not_called()
+
+
+class MigrationPause(unittest.TestCase):
+    def test_only_schema_changes_count_and_exclude_revalidation(self):
+        self.assertEqual(h.migration_pause_seconds({"schema_changed": "false", "schema_seconds": "9"}), 0.0)
+        # The post-migration source check runs after the daemon serves.
+        self.assertEqual(h.migration_pause_seconds({"schema_changed": "true", "schema_seconds": "1.5", "validate_seconds": "2.5"}), 1.5)
+        with self.assertRaises(h.DeployError):
+            h.migration_pause_seconds({"schema_changed": "true"})
 
 
 class Prune(unittest.TestCase):

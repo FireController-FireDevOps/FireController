@@ -102,6 +102,7 @@ def main(argv=None):
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--managed-coderabbit-cli", action="store_true", help="build the private image with managed CodeRabbit CLI")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
+    p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
     p.add_argument("--backup-max-bytes", type=int, help="set the managed local backup byte budget on the live Controller; omit to preserve current value")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"], help="explicitly set database retention mode on the live Controller; omit to preserve current mode")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
@@ -441,6 +442,8 @@ def deploy(a, source, tmp):
         host_cmd.extend(["--tmp-size-limit", a.tmp_size_limit])
     if a.require_idle:
         host_cmd.append("--require-idle")
+    if a.accept_migration_pause:
+        host_cmd.append("--accept-migration-pause")
     if a.backup_max_bytes is not None:
         host_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
     if a.remote_mcp_mode is not None:

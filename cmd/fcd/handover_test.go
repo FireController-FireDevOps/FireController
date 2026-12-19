@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests(t *testing.T) {
@@ -172,5 +177,57 @@ func TestDaemonLockCapabilityAnswersWithoutState(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{daemonLockCapability}, &stdout, &stderr); code != 0 || stdout.String() != daemonLockCapability+"\n" {
 		t.Fatalf("capability not reported: code=%d out=%q err=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+// After a schema change the source scan cannot run beside the predecessor;
+// the daemon migrates, serves, then scans, and keeps serving when it passes.
+func TestSchemaChangeValidatesSourceAfterServing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureDaemonSchemas(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"DROP INDEX review_route_entries_target", "DROP TABLE review_route_entry_revisions", "DROP TABLE review_route_entries", "UPDATE metadata SET value='2' WHERE key='schema:review_route_policy'"} {
+		if _, err = store.DB().Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	_ = store.Close()
+	if err = backup.ValidateSource(t.Context(), dir); !errors.Is(err, backup.ErrSnapshotSchemaOutdated) {
+		t.Fatal("fixture is not an outdated source", err)
+	}
+	backups := filepath.Join(t.TempDir(), "backups")
+	if err = os.Mkdir(backups, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stdout := &output{ready: make(chan struct{})}
+	stderr := &output{ready: make(chan struct{})}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--data-dir", dir, "--listen", "127.0.0.1:0", "--backup-destination", backups, "--backup-interval", "1h", "--backup-keep", "1"}, stdout, stderr)
+	}()
+	select {
+	case <-stdout.ready:
+	case code := <-done:
+		t.Fatalf("daemon stopped: %d %s", code, stderr.String())
+	case <-time.After(15 * time.Second):
+		t.Fatal("daemon did not serve", stderr.String())
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("migrated source was refused after serving: %d %s", code, stderr.String())
+	case <-time.After(1500 * time.Millisecond):
+	}
+	stop()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if err = backup.ValidateSource(t.Context(), dir); err != nil {
+		t.Fatal("daemon did not migrate the source", err)
 	}
 }

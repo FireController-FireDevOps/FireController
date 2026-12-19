@@ -374,6 +374,15 @@ class RolloutSequenceTests(unittest.TestCase):
                 if method == "DELETE": state["draining"] = False
                 return io.BytesIO(json.dumps(state).encode())
 
+        class Follower:
+            def communicate(self, timeout=None):
+                return 'noise\n2026/12/19 12:53:01 INFO daemon_shutdown {"total_ms":1200,"phases_ms":{"http":3}}\n', None
+
+        def follow(command, **kwargs):
+            self.assertEqual(command[command.index("-n") + 2:][:2], ["logs", "-f"])
+            self.assertEqual(kwargs.get("pass_fds", ()), artifact_fds)
+            return Follower()
+
         def run(command, **kwargs):
             nonlocal current
             args = command[command.index("-n") + 2:]
@@ -383,7 +392,7 @@ class RolloutSequenceTests(unittest.TestCase):
             if args[:2] == ["get", "deployment"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps(current))
             if args[:2] == ["get", "pods"]:
-                return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"spec": {"nodeName": "fixture-node", "containers": [{"name": "controller", "image": running_image}, {"name": "proxy", "image": "proxy"}]}, "status": {"phase": "Running"}}]}))
+                return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"metadata": {"name": "old-pod"}, "spec": {"nodeName": "fixture-node", "containers": [{"name": "controller", "image": running_image}, {"name": "proxy", "image": "proxy"}]}, "status": {"phase": "Running"}}]}))
             if args[0] == "logs":
                 checked = checks[args[1].removeprefix("pod/")]
                 locks = target_lock if checked == image else running_lock
@@ -444,6 +453,7 @@ class RolloutSequenceTests(unittest.TestCase):
             with (mock.patch("sys.argv", argv),
                   mock.patch.dict(os.environ, lease_environment or {}, clear=True),
                   mock.patch.object(deployment.subprocess, "run", side_effect=run),
+                  mock.patch.object(deployment.subprocess, "Popen", side_effect=follow),
                   mock.patch.object(deployment.urllib.request, "build_opener", return_value=Opener()),
                   contextlib.redirect_stdout(output)):
                 if invalid_strategy:
@@ -459,6 +469,7 @@ class RolloutSequenceTests(unittest.TestCase):
                     self.assertEqual(result["drain_deadline_reached"], forced)
                     self.assertEqual(result["rollout"], "handover" if beside else "recreate")
                     self.assertEqual(result["daemon_lock"], target_lock)
+                    self.assertEqual([event["total_ms"] for event in result["old_daemon_shutdown"]], [1200])
         return actions, http
 
     def test_first_lock_image_rolls_by_recreate_then_enables_handover(self):
@@ -639,7 +650,7 @@ class ArtifactLeaseTests(unittest.TestCase):
         import ast
         tree=ast.parse(Path(deployment.__file__).read_text())
         calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="subprocess"]
-        self.assertEqual(len(calls),3)
+        self.assertEqual(len(calls),4)
         for call in calls:
             self.assertTrue(any(keyword.arg is None and isinstance(keyword.value,ast.Call) and isinstance(keyword.value.func,ast.Name) and keyword.value.func.id=="artifact_lease_options" for keyword in call.keywords))
 

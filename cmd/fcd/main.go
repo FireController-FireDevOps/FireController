@@ -190,17 +190,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()
 	defer srv.Close()
-	sourceValidated := false
+	sourceValidated, validateAfterServing := false, false
 	heldLock := func() {}
+	var shutdown shutdownTimes
 	if _, statErr := os.Lstat(filepath.Join(*dataDir, "firecontroller.sqlite")); statErr == nil && schedule.Destination != "" {
 		// The full source scan is read-only, so it runs before the lock while
-		// the predecessor still serves. An older schema is validated after
-		// this daemon migrates it, as before.
+		// the predecessor still serves. An older schema can only be scanned
+		// after this daemon migrates it; that scan runs once the daemon serves,
+		// so it never lengthens the handover pause. Any other refusal repeats
+		// after the lock, where startup refuses and records it.
 		preflight, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		err = backup.ValidateSource(preflight, *dataDir)
 		cancel()
-		// Any other refusal repeats after the lock, where startup records it.
 		sourceValidated = err == nil
+		validateAfterServing = errors.Is(err, backup.ErrSnapshotSchemaOutdated)
 	}
 	gate.standby()
 	// The lock is taken just before the first database open: after the
@@ -238,9 +241,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	defer func() {
 		// The daemon lock outlives the store.
 		defer heldLock()
+		defer shutdown.report()
 		if store == nil {
 			return
 		}
+		defer shutdown.phase("store_close")()
 		defer store.Close()
 		if orderlyShutdown && exitCode == 0 {
 			if err := boot.CleanShutdown(ctx, time.Now()); err != nil {
@@ -319,7 +324,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 3
 	}
 	var managerOptions []backup.ManagerOption
-	if sourceValidated {
+	if sourceValidated || validateAfterServing {
 		managerOptions = append(managerOptions, backup.WithSourceValidated())
 	}
 	backupManager, err := backup.NewManager(store, *dataDir, schedule, managerOptions...)
@@ -343,7 +348,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	cacheSaves, stopCacheSaves := context.WithCancel(context.Background())
 	cacheSavesDone := make(chan struct{})
 	go func() { defer close(cacheSavesDone); caches.run(cacheSaves) }()
-	defer func() { stopCacheSaves(); <-cacheSavesDone }()
+	defer func() {
+		defer shutdown.phase("cache_save")()
+		stopCacheSaves()
+		<-cacheSavesDone
+	}()
 	collection, err := historycollect.New(store, historyProvider, historyFingerprint, historycollect.WithWaitLifetime(resultWaitLifetime))
 	if err != nil {
 		diagnosticError(stderr, err)
@@ -401,17 +410,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	defer func() {
 		cancelReviews()
 		if namedCIWatchesDone != nil {
+			stop := shutdown.phase("named_ci_watches")
 			select {
 			case <-namedCIWatchesDone:
 			case <-time.After(45 * time.Second):
 				diagnostic(stderr, "shutdown_failed", "Named CI watch observation did not stop within the shutdown budget.")
 				exitCode = 3
 			}
+			stop()
 		}
 
 		if reviewDone == nil {
 			return
 		}
+		defer shutdown.phase("review_workers")()
 		select {
 		case reviewErr := <-reviewDone:
 			if reviewErr != nil {
@@ -430,6 +442,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	mergeGateDone := startMergeGate(reviewCtx, mergeGate, execution, drivers, stderr)
 	defer func() {
+		defer shutdown.phase("merge_gate")()
 		cancelReviews()
 		if mergeGateDone != nil {
 			select {
@@ -496,6 +509,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		})
 	}
 	defer func() {
+		defer shutdown.phase("retention")()
 		cancelReviews()
 		if retentionDone != nil {
 			select {
@@ -508,6 +522,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}()
 	backupDone := startBackupWorker(reviewCtx, backupManager, schedule.Destination != "", func(err error) { diagnosticError(stderr, err) })
 	defer func() {
+		defer shutdown.phase("backup_worker")()
 		cancelReviews()
 		if err := waitBackupWorker(backupDone, 12*time.Second); err != nil {
 			diagnosticError(stderr, err)
@@ -516,6 +531,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}()
 	healthDone := monitor.Run(reviewCtx)
 	defer func() {
+		defer shutdown.phase("health_monitor")()
 		cancelReviews()
 		select {
 		case <-healthDone:
@@ -533,6 +549,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		}
 	}
 	defer func() {
+		defer shutdown.phase("history_collection")()
 		cancelReviews()
 		if collectionDone == nil {
 			return
@@ -552,6 +569,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	// large retained history never holds startup (docs/hosting.md#online-backfills).
 	backfillsDone := store.RunBackfills(reviewCtx, daemonBackfills(), backfillReporter(stderr))
 	defer func() {
+		defer shutdown.phase("backfills")()
 		cancelReviews()
 		select {
 		case <-backfillsDone:
@@ -568,6 +586,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 3
 	}
 	gate.open(core.CompressJSON(mux))
+	sourceRefused := make(chan error, 1)
+	if validateAfterServing {
+		go func() {
+			check, cancel := context.WithTimeout(reviewCtx, 2*time.Minute)
+			defer cancel()
+			if err := backup.ValidateSource(check, *dataDir); err != nil && reviewCtx.Err() == nil {
+				sourceRefused <- err
+			}
+		}()
+	}
 	_ = json.NewEncoder(stdout).Encode(map[string]string{"event": "listening", "address": listener.Addr().String(), "instance_id": store.InstanceID()})
 	startLoopbackProfiler()
 	select {
@@ -577,12 +605,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			return 3
 		}
 	case <-ctx.Done():
+		shutdown.begin()
 		cancelOperationWaits()
-		if err = shutdownHTTPServer(srv, 5*time.Second); err != nil {
+		stopHTTP := shutdown.phase("http")
+		err = shutdownHTTPServer(srv, 5*time.Second)
+		stopHTTP()
+		if err != nil {
 			diagnostic(stderr, "shutdown_failed", "The HTTP service required forced shutdown.")
 			return 3
 		}
 		<-done
+	case refusal := <-sourceRefused:
+		// The migrated source failed the check startup would have refused on.
+		cancelOperationWaits()
+		cancelReviews()
+		_ = shutdownHTTPServer(srv, 5*time.Second)
+		<-done
+		diagnosticError(stderr, refusal)
+		return 3
 	case backupErr := <-backupDone:
 		cancelOperationWaits()
 		cancelReviews()

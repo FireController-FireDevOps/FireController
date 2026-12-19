@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"log"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -83,4 +86,47 @@ func (g *handoverGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "1")
 		core.WriteError(w, core.Fail("service_starting", "The service is starting. Retry shortly.", 503))
 	}
+}
+
+// shutdownTimes records how long each stop step of a signalled daemon took.
+// The old daemon's shutdown is inside a handover pause, so deploys read this
+// line from its log (tools/deploy/kubernetes.py adds it to the receipt).
+type shutdownTimes struct {
+	mu      sync.Mutex
+	started time.Time
+	phases  map[string]int64
+}
+
+func (s *shutdownTimes) begin() {
+	s.mu.Lock()
+	s.started = time.Now()
+	s.mu.Unlock()
+}
+
+// phase starts timing one step; call the result when the step ends.
+func (s *shutdownTimes) phase(name string) func() {
+	start := time.Now()
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.phases == nil {
+			s.phases = map[string]int64{}
+		}
+		s.phases[name] += time.Since(start).Milliseconds()
+	}
+}
+
+// report logs one line for a signalled stop; startup failures stay quiet.
+// It goes to the process log, not the diagnostics stream.
+func (s *shutdownTimes) report() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started.IsZero() {
+		return
+	}
+	line, _ := json.Marshal(struct {
+		TotalMS  int64            `json:"total_ms"`
+		PhasesMS map[string]int64 `json:"phases_ms"`
+	}{time.Since(s.started).Milliseconds(), s.phases})
+	log.Printf("INFO daemon_shutdown %s", line)
 }
