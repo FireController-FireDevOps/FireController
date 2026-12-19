@@ -2,6 +2,7 @@ package reviews
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -120,5 +121,26 @@ func TestDeferredPageValidatesProjectedReceivingDate(t *testing.T) {
 			strings.Contains(w.Body.String(), invalid) {
 			t.Fatalf("corrupt receiving date was not refused: %d %s", w.Code, w.Body)
 		}
+	}
+}
+
+func TestDeferredFindingsQueryUsesDeferredIndex(t *testing.T) {
+	f := newAPIFixture(t)
+	rows, err := f.store.DB().Query(`EXPLAIN QUERY PLAN `+fmt.Sprintf(deferredFindingsSQL, deferredRouteEntriesSQL), f.project, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var a, b, c int
+		var detail string
+		if err = rows.Scan(&a, &b, &c, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail + "\n")
+	}
+	if rows.Err() != nil || !strings.Contains(plan.String(), "USING INDEX review_finding_versions_deferred") {
+		t.Fatal("deferred findings must read only deferred and routed versions", plan.String(), rows.Err())
 	}
 }

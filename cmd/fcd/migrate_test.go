@@ -62,6 +62,7 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 	if _, err := db.Exec(`ALTER TABLE connector_event_subscriptions DROP COLUMN last_reminder_at;
 		UPDATE metadata SET value='1' WHERE key='schema:connector_events';
 		DROP INDEX review_cli_preflight_observed;
+		DROP INDEX review_finding_versions_deferred;
 		UPDATE metadata SET value='3' WHERE key='schema:review_execution_indexes';
 		DROP INDEX inbox_sender_unacknowledged_page;
 		ALTER TABLE inbox_messages DROP COLUMN close_reason;
@@ -88,7 +89,7 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 	migrate()
 	var indexes string
 	if err := db.QueryRow(`SELECT (SELECT value FROM metadata WHERE key='schema:review_execution_indexes') ||
-		(SELECT count(*) FROM sqlite_schema WHERE type='index' AND name='review_cli_preflight_observed')`).Scan(&indexes); err != nil || indexes != "41" {
+		(SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('review_cli_preflight_observed','review_finding_versions_deferred'))`).Scan(&indexes); err != nil || indexes != "52" {
 		t.Fatalf("review_execution_indexes upgrade left %q: %v", indexes, err)
 	}
 	var version string

@@ -1084,6 +1084,7 @@ var baselineSchema = []string{
 	`CREATE INDEX review_operations_completed_comparison ON review_operations(project_id,channel,pull_number,id) WHERE state='completed'`,
 	`CREATE INDEX review_attempts_operation ON review_execution_attempts(operation_id,id)`,
 	reviewCLIPreflightObservedIndexSQL,
+	reviewFindingDeferredIndexSQL,
 	`CREATE UNIQUE INDEX review_attempts_live_operation ON review_execution_attempts(operation_id) WHERE state IN ('preparing','posting','active','uncertain')`,
 	`CREATE INDEX review_reservations_hosted_live ON review_execution_reservations(provider,account,repository_id) WHERE action_class='hosted'`,
 	`CREATE INDEX review_reservations_cli_live ON review_execution_reservations(provider,account) WHERE action_class='cli' AND execution_ended_at=''`,
@@ -1314,7 +1315,7 @@ var baselineDomainVersions = map[string]int{
 	"review_comparison":                 2,
 	"review_evidence":                   6,
 	"review_execution":                  13,
-	"review_execution_indexes":          4,
+	"review_execution_indexes":          5,
 	"review_fronts":                     1,
 	"review_hosted_capture_releases":    1,
 	"review_hosted_continuations":       1,
@@ -1359,6 +1360,16 @@ const reviewCLIPreflightObservedIndexSQL = `CREATE INDEX review_cli_preflight_ob
 // ReviewCLIPreflightObservedSQL is the indexed observation time of a CLI quota
 // record, in the column form queries must repeat to use the index.
 const ReviewCLIPreflightObservedSQL = `CASE WHEN json_valid(body_json) AND length(CAST(body_json AS BLOB))<=8192 AND json_type(body_json,'$.observation.observed_at')='text' THEN julianday(json_extract(body_json,'$.observation.observed_at')) END`
+
+// reviewFindingDeferredIndexSQL keeps the deferred-findings list on deferred
+// and routed rows instead of every finding version in the project (127 ms per
+// read on FireMUD's 95k versions, 19 Dec 2026). Queries repeat the
+// disposition IN term to use it.
+const reviewFindingDeferredIndexSQL = `CREATE INDEX review_finding_versions_deferred ON review_finding_versions(project_id,pull_number) WHERE disposition IN ('deferred','routed')`
+
+// FindingDeferredStep upgrades review_execution_indexes v4 to v5 by adding
+// that index. Remove it after it is live.
+var FindingDeferredStep = []string{reviewFindingDeferredIndexSQL}
 
 // CLIPreflightObservedStep upgrades review_execution_indexes v3 to v4 by adding
 // that index. Remove it after it is live.
