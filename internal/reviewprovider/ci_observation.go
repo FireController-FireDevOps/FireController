@@ -286,9 +286,11 @@ func sameCIActions(a, b ActionsHeadInventory) bool {
 	// Branch attribution is only used by the watched-branch health read.
 	for i := range a.Runs {
 		a.Runs[i].HeadBranch = ""
+		a.Runs[i].namedPull = namedRunPull{}
 	}
 	for i := range b.Runs {
 		b.Runs[i].HeadBranch = ""
+		b.Runs[i].namedPull = namedRunPull{}
 	}
 	slices.SortFunc(a.Runs, func(a, b ActionsHeadRun) int { return compareCIID(a.ID, b.ID) })
 	slices.SortFunc(b.Runs, func(a, b ActionsHeadRun) int { return compareCIID(a.ID, b.ID) })

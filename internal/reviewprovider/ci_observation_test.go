@@ -50,6 +50,9 @@ func (f *ciObservationFixture) snapshot() ([]string, map[string]int) {
 func (f *ciObservationFixture) run(id int64, head string) map[string]any {
 	r := actionsRunFixture()
 	r["head_sha"] = head
+	if head == candidateHead {
+		r["pull_requests"] = []any{namedRuntimePullAssociation()}
+	}
 	if id == 60 {
 		r["id"], r["check_suite_id"], r["workflow_id"], r["run_number"] = int64(60), int64(41), int64(31), int64(1)
 	}

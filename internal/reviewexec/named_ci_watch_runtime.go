@@ -14,7 +14,7 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
-const namedCIWatchInterval = 30 * time.Second
+const namedCIWatchInterval = core.NamedCIWatchSweepInterval
 const namedCIWatchEnrollmentPath = "POST /api/v1/projects/{project_id}/reviews/ci/named-watch"
 
 type namedCIWatchProvider interface {

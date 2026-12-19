@@ -20,7 +20,11 @@ type NamedCIWatchIntent struct {
 	TTL                       time.Duration
 }
 
-const NamedCIWatchMaxTTL = 24 * time.Hour
+const (
+	NamedCIWatchMaxTTL        = 24 * time.Hour
+	NamedCIWatchSweepInterval = 30 * time.Second
+	namedCIWatchSweepSlot     = NamedCIWatchSweepInterval + reviewprovider.CIObservationTimeout + 5*time.Second
+)
 
 func (i NamedCIWatchIntent) valid() bool {
 	return i.PullNumber > 0 && i.PullNumber <= 2147483647 &&
@@ -153,13 +157,14 @@ WHERE instance_id=? AND project_id=? AND worker_id=? AND expires_at>? AND identi
 			return nil, err
 		}
 		var total, own, live int
+		var earliest sql.NullString
 		err = tx.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN settled_at IS NULL THEN 1 END),
- COUNT(CASE WHEN project_id=? AND worker_id=? AND settled_at IS NULL THEN 1 END), COUNT(*)
- FROM named_ci_watches WHERE instance_id=? AND expires_at>?`, scope.ProjectID, scope.WorkerID, s.instanceID, stamp).Scan(&total, &own, &live)
+ COUNT(CASE WHEN project_id=? AND worker_id=? AND settled_at IS NULL THEN 1 END), COUNT(*), MIN(CASE WHEN settled_at IS NULL THEN expires_at END)
+ FROM named_ci_watches WHERE instance_id=? AND expires_at>?`, scope.ProjectID, scope.WorkerID, s.instanceID, stamp).Scan(&total, &own, &live, &earliest)
 		if err != nil {
 			return nil, err
 		}
-		if total >= 64 || live >= 256 {
+		if total >= 64 || live >= 256 || !namedCIWatchHasSweepCapacity(now, deadline, total, earliest) {
 			return nil, Fail("overloaded", "The durable named CI watch limit is reached.", 429)
 		}
 		if own >= 4 && owner.pauseRevision > 0 {
@@ -217,4 +222,17 @@ func namedCIWatchPastPauseEpoch(raw string, revision int64) bool {
 	// Noncanonical, malformed or ambiguous retained rows keep their slot.
 	canonical, err := json.Marshal(stored)
 	return err == nil && string(canonical) == raw
+}
+
+// Budget a complete pass without taking capacity already reserved by an earlier watch.
+func namedCIWatchHasSweepCapacity(now, deadline time.Time, unsettled int, earliest sql.NullString) bool {
+	horizon := now.Add(time.Duration(unsettled+1) * namedCIWatchSweepSlot)
+	if deadline.Before(horizon) || earliest.Valid != (unsettled > 0) {
+		return false
+	}
+	if !earliest.Valid {
+		return true
+	}
+	expiry, err := time.Parse(time.RFC3339Nano, earliest.String)
+	return err == nil && ReceiptTimestamp(expiry) == earliest.String && !expiry.Before(horizon)
 }

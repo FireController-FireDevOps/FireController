@@ -50,11 +50,9 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 		o.Actions == nil || o.Actions.RepositoryID != p.target.RepositoryID || !strings.EqualFold(o.Actions.Repository, p.target.Repository) || o.Actions.HeadSHA != p.target.HeadSHA {
 		return z, false
 	}
-	// GitHub records a pull_request run, its jobs and their check runs on the
-	// PR head, even though the run tests the merge ref. The run's own facts
-	// never name the merge commit it tested, so this proof claims only the
-	// named job's result on the exact head, while the PR still has this head,
-	// base and verified merge. Merge coverage stays with the ordinary CI gate.
+	// Require the provider's explicit run association to this PR and its
+	// exact head/base comparison. This linkage does not attest to the merge
+	// commit actually tested; merge coverage stays with the ordinary CI gate.
 	// Protected-gate authority and named-job evidence are separate. The
 	// named check need not be protected itself and never contributes credit
 	// to the ordinary gate; the provider must prove its exact native link.
@@ -68,7 +66,7 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 			break
 		}
 	}
-	if z.run.ID != p.run || z.run.RunAttempt != p.attempt || z.run.Event != "pull_request" {
+	if z.run.ID != p.run || z.run.RunAttempt != p.attempt || z.run.Event != "pull_request" || !z.run.attributesNamedPull(p.target) {
 		return z, false
 	}
 	var owned ActionsAttempt
