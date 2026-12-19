@@ -14,6 +14,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 LANE_TIMEOUT = re.compile(r'timeout --foreground --signal=(\w+) --kill-after=(\d+)s (\d+)s')
@@ -37,10 +38,26 @@ def alive(pid: int) -> bool:
         return False
     # A zombie is gone for this purpose; only its parent's reap remains.
     stat = Path(f'/proc/{pid}/stat')
-    return not (stat.exists() and stat.read_text().split(')')[-1].split()[0] == 'Z')
+    try:
+        state = stat.read_text().split(')')[-1].split()[0]
+    except FileNotFoundError:
+        return False
+    return state != 'Z'
 
 
 class QualificationLaneTimeoutTests(unittest.TestCase):
+    def test_client_liveness_uses_one_stat_read(self):
+        for record, expected in ((None, False), ("42 (fixture) Z ", False),
+                                 ("42 (fixture) S ", True)):
+            with self.subTest(record=record):
+                with patch.object(os, "kill"), patch.object(Path, "read_text") as read:
+                    if record is None:
+                        read.side_effect = FileNotFoundError
+                    else:
+                        read.return_value = record
+                    self.assertIs(alive(42), expected)
+                    read.assert_called_once_with()
+
     def test_every_lane_times_out_with_an_interrupt_and_cleanup_headroom(self):
         script = (HERE / 'qualify_fixture_storage.sh').read_text()
         lanes = LANE_TIMEOUT.findall(script)

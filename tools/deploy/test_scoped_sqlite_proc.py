@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import MagicMock, Mock, call
 
 from artifact_test_fixtures import temporary_directory
 from scoped_sqlite_proc import _birth, observe_stopped_descriptor
@@ -58,6 +58,20 @@ class ScopedSqliteProcCleanupTest(unittest.TestCase):
             call.wait(timeout=0.25),
             call.stdin.close(),
         ])
+
+
+class ScopedSqliteProcBirthParseTest(unittest.TestCase):
+    def test_reads_ascii_birth_metadata_after_non_ascii_name(self):
+        # Standard fields: state, fields 4–21, starttime (22), then vsize.
+        suffix = " ".join(["T", *(["0"] * 18), "12345", "4096"])
+        for name in ("ordinary fixture", "Māori (fixture) worker"):
+            with self.subTest(name=name):
+                task = MagicMock()
+                task.__truediv__.return_value.read_bytes.return_value = (
+                    f"41 ({name}) {suffix}\n".encode("utf-8")
+                )
+                self.assertEqual(_birth(task), ("T", 12345))
+                task.__truediv__.assert_called_once_with("stat")
 
 
 class ScopedSqliteProcTest(unittest.TestCase):
