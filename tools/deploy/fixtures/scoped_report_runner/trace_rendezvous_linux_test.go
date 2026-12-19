@@ -16,51 +16,55 @@ import (
 
 func TestSyntheticTraceRendezvous(t *testing.T) {
 	dir := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	pinnedTID := make(chan int, 1)
-	go runOnFixtureTraceThread(func() {
-		pinnedTID <- syscall.Gettid()
-		done <- waitForFixtureTrace(ctx, dir)
-	})
-	var ready traceReady
-	for {
+	synctest.Test(t, func(t *testing.T) {
+		var before unix.Timespec
+		if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &before); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		pinnedTID := make(chan int, 1)
+		go runOnFixtureTraceThread(func() {
+			pinnedTID <- syscall.Gettid()
+			done <- waitForFixtureTrace(ctx, dir)
+		})
+		synctest.Wait()
+		var ready traceReady
 		raw, err := os.ReadFile(filepath.Join(dir, "trace-ready"))
-		if err == nil && json.Unmarshal(raw, &ready) == nil {
-			break
+		if err != nil {
+			t.Fatal(err)
 		}
-		if ctx.Err() != nil {
-			t.Fatal(ctx.Err())
+		if err := json.Unmarshal(raw, &ready); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond)
-	}
-	wantTID := <-pinnedTID
-	if wantTID <= 0 || wantTID == os.Getpid() || ready.PID != os.Getpid() || ready.TID != wantTID || len(ready.Nonce) != 32 {
-		t.Fatalf("bad identity %+v", ready)
-	}
-	var monotonic unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &monotonic); err != nil {
-		t.Fatal(err)
-	}
-	if remaining := ready.DeadlineNS - monotonic.Nano(); remaining <= 0 || remaining > int64(time.Second) {
-		t.Fatalf("invalid monotonic readiness budget %v", time.Duration(remaining))
-	}
-	select {
-	case <-done:
-		t.Fatal("exited without acknowledgment")
-	default:
-	}
-	tmp := filepath.Join(dir, "ack")
-	if err := os.WriteFile(tmp, []byte(ready.Nonce+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, filepath.Join(dir, "trace-armed")); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+		wantTID := <-pinnedTID
+		if wantTID <= 0 || wantTID == os.Getpid() || ready.PID != os.Getpid() || ready.TID != wantTID || len(ready.Nonce) != 32 {
+			t.Fatalf("bad identity %+v", ready)
+		}
+		var after unix.Timespec
+		if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &after); err != nil {
+			t.Fatal(err)
+		}
+		if ready.DeadlineNS < before.Nano()+int64(time.Second) || ready.DeadlineNS > after.Nano()+int64(time.Second) {
+			t.Fatalf("readiness deadline outside monotonic publication interval: %d", ready.DeadlineNS)
+		}
+		select {
+		case <-done:
+			t.Fatal("exited without acknowledgment")
+		default:
+		}
+		tmp := filepath.Join(dir, "ack")
+		if err := os.WriteFile(tmp, []byte(ready.Nonce+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, "trace-armed")); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestSyntheticTraceThreadIsNotProcessLeader(t *testing.T) {

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Disposable fixture qualification; never use an installed runner.
 set -euo pipefail
-case ${1:-} in
+if (( $# != 1 )); then
+    printf '%s\n' 'Expected one qualification phase' >&2
+    exit 2
+fi
+case $1 in
     backend|foreground|supervised-failure|supervised-success|supervised-observed-success) phase=$1 ;;
     *) printf '%s\n' 'Expected one qualification phase' >&2; exit 2 ;;
 esac
