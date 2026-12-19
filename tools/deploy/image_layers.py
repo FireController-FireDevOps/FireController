@@ -29,12 +29,14 @@ def replacement_base(manifest, config, get_blob):
     diffs = config['rootfs']['diff_ids']
     if len(layers) != len(diffs):
         raise ValueError('layer/diff identity mismatch')
-    history = config.get('history', [])
+    history = config.get('history')
+    if history is None:
+        history = []
     if layers and history == []:
         # Keep positions without claiming provenance for unannotated layers.
         history = config['history'] = [{} for _ in layers]
     if (not isinstance(history, list)
-            or any(not isinstance(entry, dict) or type(entry.get('empty_layer', False)) is not bool
+            or any(not isinstance(entry, dict) or (entry.get('empty_layer') is not None and type(entry['empty_layer']) is not bool)
                    for entry in history)
             or sum(not entry.get('empty_layer', False) for entry in history) != len(layers)):
         raise ValueError('history/layer identity mismatch')

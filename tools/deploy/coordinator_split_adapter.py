@@ -8,13 +8,14 @@ import json
 import os
 import runpy
 import selectors
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
 import fcntl
-import signal
 
+import owned_group
 import prepared_release
 from prepared_image_content import DIGEST, MAX_CONTENT, verify_content
 
@@ -26,12 +27,6 @@ CONTENT_CHUNK = 64 * 1024
 
 def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=None):
     """Read content under one deadline; stream descriptor checks without retaining bytes."""
-    def stop_group():
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-
     child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              start_new_session=True, pass_fds=tuple(fds))
     try:
@@ -67,22 +62,16 @@ def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=N
                             digest.update(block)
                     else:
                         err.extend(block)
-        child.wait(timeout=remaining())
+        _, left = owned_group.wait(child, timeout=remaining())
     except BaseException:
-        stop_group()
-        # Do not wait for EOF on pipes that could still be held by descendants.
-        child.wait(timeout=5)
+        # Stop the group without waiting for EOF on pipes descendants may hold.
+        owned_group.settle(child, grace=5)
         raise
     finally:
         child.stdout.close()
         child.stderr.close()
-    try:
-        os.killpg(child.pid, 0)
-    except ProcessLookupError:
-        pass
-    else:
-        stop_group()
-        raise RuntimeError('content reader descendants remain; inspect custody')
+    if left:
+        raise RuntimeError('content reader left descendants; they were stopped')
     if child.returncode:
         raise subprocess.CalledProcessError(child.returncode, args, stderr=bytes(err))
     if digest is not None:
@@ -92,6 +81,33 @@ def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=N
             raise ValueError('content digest changed')
         return None
     return bytes(out)
+
+
+def _manifest_member_digest(target):
+    """Hash ordinary package input from one verified read-only descriptor."""
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    changed = 'operation input changed: ' + str(target)
+    before = target.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(changed)
+    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if identity(os.fstat(fd)) != identity(before):
+            raise ValueError(changed)
+        digest = hashlib.sha256()
+        remaining = before.st_size
+        while block := os.read(fd, min(CONTENT_CHUNK, remaining + 1)):
+            remaining -= len(block)
+            if remaining < 0:
+                raise ValueError(changed)
+            digest.update(block)
+        if remaining or identity(os.fstat(fd)) != identity(before) or identity(target.lstat()) != identity(before):
+            raise ValueError(changed)
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
 
 
 def run(namespace, mode, manifest_bytes):
@@ -107,7 +123,7 @@ def run(namespace, mode, manifest_bytes):
     reject_original_coordinator()
     manifest_path = root/'execution-hashes.json'
     hashes=json.loads(manifest_bytes)
-    if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py',
+    if not {'coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py','owned_group.py',
          'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
          'canonical-proof.json','release/bin/fcd'} <= set(hashes):
         raise ValueError('execution manifest is incomplete')
@@ -130,7 +146,7 @@ def run(namespace, mode, manifest_bytes):
             raise ValueError('unreviewed operation')
         for name,digest in hashes.items():
             target=root/name
-            if target.is_symlink() or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
+            if target.is_symlink() or not target.is_file() or _manifest_member_digest(target)!=digest:
                 raise ValueError('operation input changed: '+name)
         proof=json.loads((root/'canonical-proof.json').read_text())
         if proof['state']!='passed' or proof['source']!=source:

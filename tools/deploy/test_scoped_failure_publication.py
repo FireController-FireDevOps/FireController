@@ -88,6 +88,27 @@ class ScopedFailurePublicationTest(unittest.TestCase):
         self.assertEqual(exit_cause.evidence, self.evidence)
         self.assertIs(exit_cause.__cause__, error)
 
+    def test_initial_provenance_refusal_preserves_only_reaped_exit_diagnostic(self):
+        refusal = Refuse("inert owner custody changed")
+        prior = ValueError("inert prior diagnostic")
+        refusal.__cause__ = prior
+        observe = Mock(side_effect=refusal)
+        with (
+            patch.object(storage, "publish_scoped_launch_failure") as publish,
+            patch.object(op, "publish_reaped_scoped_failure") as publish_reaped,
+            self.assertRaisesRegex(Refuse, "inert owner custody changed") as caught,
+        ):
+            op.read_reaped_scoped_failure_provenance(self.evidence, observe, "inert observation")
+        self.assertIs(caught.exception, refusal)
+        self.assertIs(type(caught.exception), Refuse)
+        observe.assert_called_once_with("inert observation")
+        publish_reaped.assert_not_called()
+        publish.assert_not_called()
+        exit_cause = caught.exception.__cause__
+        self.assertIsInstance(exit_cause, op.KnownForegroundFailure)
+        self.assertEqual(exit_cause.evidence, self.evidence)
+        self.assertIs(exit_cause.__cause__, prior)
+
     def test_inventory_io_retains_known_exit_without_publishing(self):
         error = OSError(errno.EIO, "inert scaffold inspection unavailable")
         with (patch.object(Path, "exists", return_value=False),

@@ -39,7 +39,7 @@ class BoundaryTest(unittest.TestCase):
                     " assert Path(__file__).parent == ns['R']\n"
                     " assert mode == '--prepare-reviewed-image'\n"
                     " (ns['R']/'executed').write_text('ran')\n")
-                for name in ['prepared_release.py','prepared_image_content.py','image.py','rollout.py',
+                for name in ['prepared_release.py','prepared_image_content.py','owned_group.py','image.py','rollout.py',
                              'canonical-proof.json','release/bin/fcd']:
                     (root/name).parent.mkdir(parents=True,exist_ok=True)
                     (root/name).write_text('# synthetic closure\n')

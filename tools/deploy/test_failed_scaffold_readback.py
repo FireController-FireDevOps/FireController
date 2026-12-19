@@ -51,6 +51,20 @@ class FailedScaffoldReadbackTest(unittest.TestCase):
                               return_value=[SimpleNamespace(target=PurePosixPath("/"))]):
                 supervised.inventory(work, removed=True)
 
+    def test_retained_record_decoding_preserves_refusal_and_unique_fields(self):
+        path = Path("synthetic-receipt.json")
+        with patch.object(failed, "bounded_regular_file") as read:
+            read.return_value = (b'{"version": 1}', None)
+            self.assertEqual(failed.read_record(path), {"version": 1})
+            read.assert_called_once_with(path, failed.operation.MAX_REPORT, private_mask=0o077)
+            for content, reason in ((b'{"version":', "invalid failure record"),
+                                    (bytes([255]), "invalid failure record"),
+                                    (b'{"version":1,"version":2}', "duplicate rehearsal report field")):
+                with self.subTest(content=content):
+                    read.return_value = (content, None)
+                    with self.assertRaisesRegex(Refuse, reason):
+                        failed.read_record(path)
+
     def test_started_inode_requires_the_canonical_integer_pair(self):
         root = Path.cwd()
         started = dict(version=1, kind="replayable-rehearsal-not-enrolled", operation="inert",
