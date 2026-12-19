@@ -814,7 +814,7 @@ sys.stdin.buffer.read(1)
         def fixture_stat(path):
             self.assertTrue(path.is_relative_to(proc), path)
             mode = 0o040700 if path == proc / "cwd" else 0o100400
-            return SimpleNamespace(st_mode=mode, st_dev=1, st_ino=2)
+            return SimpleNamespace(st_mode=mode, st_dev=1, st_ino=2, st_nlink=1)
 
         def fixture_readlink(path):
             return "/working" if path == proc / "cwd" else target
