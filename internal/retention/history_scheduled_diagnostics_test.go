@@ -46,6 +46,10 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
+			var vacuumMode int
+			if err := db.DB().QueryRowContext(t.Context(), "PRAGMA auto_vacuum").Scan(&vacuumMode); err != nil || vacuumMode != 2 {
+				t.Fatalf("scheduled fixture requires incremental auto-vacuum: mode=%d err=%v", vacuumMode, err)
+			}
 			if err = reviews.EnsureSchema(t.Context(), db); err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +81,9 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 			cfg := Config{Interval: 10 * time.Millisecond, ReviewHistory: DefaultHistory, JobHistory: DefaultHistory, Receipts: DefaultHistory, Diagnostics: DefaultDiagnostics, PhaseLease: lease}
 			ctx, cancel := context.WithCancel(t.Context())
 			reports := make(chan Report, 1)
-			failures := make(chan error, 1)
+			// Run invokes callbacks serially. Closing done publishes the complete
+			// sequence, including any callbacks after cancellation within the pass.
+			var notifications []string
 			done := Run(ctx, db, cfg, func(r Report) {
 				if !tc.failRecord {
 					cancel() // Do not allow another pass.
@@ -88,10 +94,7 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 				}
 			}, func(err error) {
 				cancel()
-				select {
-				case failures <- err:
-				default:
-				}
+				notifications = append(notifications, err.Error())
 			})
 			defer func() {
 				cancel()
@@ -115,15 +118,12 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 			if report.Error != "review_history_failed" || report.HistoryFailurePhase != "snapshot_batch" || report.HistoryFailureClass != tc.class {
 				t.Fatalf("unexpected report: %+v", report)
 			}
-			select {
-			case err := <-failures:
-				if !tc.failRecord || err.Error() != "pass_record_failed" {
-					t.Fatalf("unexpected generic failure: %v", err)
-				}
-			default:
-				if tc.failRecord {
-					t.Fatal("report persistence failure was not reported separately")
-				}
+			var wantNotifications []string
+			if tc.failRecord {
+				wantNotifications = []string{"pass_record_failed"}
+			}
+			if !slices.Equal(notifications, wantNotifications) {
+				t.Fatalf("scheduled failure notifications: got %q, want %q", notifications, wantNotifications)
 			}
 			var count int
 			for _, check := range []struct{ query, value string }{
