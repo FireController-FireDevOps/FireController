@@ -295,6 +295,11 @@ func TestHTTPShutdownDetachesSelectionWaitsAndKeepsAcceptedWork(t *testing.T) {
 						postAccepted = result.status == http.StatusUnauthorized && accepted.ID == "" && !strings.Contains(result.body, "review_selection_")
 					}
 					getCanceled := index == 1 && result.status == http.StatusServiceUnavailable && strings.Contains(result.body, `"code":"overloaded"`) && !strings.Contains(result.body, `"state":"completed"`)
+					// A revoked credential may be rechecked before the detached
+					// wait answers; refusing it discloses nothing either.
+					if revoked && index == 1 && result.status == http.StatusUnauthorized {
+						getCanceled = !strings.Contains(result.body, "review_selection_") && !strings.Contains(result.body, `"state"`)
+					}
 					if !postAccepted && !getCanceled {
 						t.Fatal("accepted wait returned unsafe shutdown response", result.status, result.body)
 					}
