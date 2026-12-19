@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
@@ -148,7 +148,7 @@ export function CarriedObligationContent({
   );
 }
 
-export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionObligationItem; pageKey: QueryKey }) {
+export function CarriedObligationDetail({ item }: { item: AdoptionObligationItem }) {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
   const query = useQuery({
@@ -157,10 +157,14 @@ export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionOblig
       const readSignal = signalFor(session, signal);
       const detail = await session.api.reviewObligation(item.id, readSignal);
       if (!readSignal.aborted && detail.id === item.id && detail.status === 'resolved') {
-        const page = client.getQueryData<AdoptionObligationPage>(pageKey);
-        if (page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) {
-          // The list only contains open work. Retire this exact stale row
-          // immediately, then refresh the same page to reconcile its cursor.
+        const prefix = [...key, 'reviews', 'current', 'adoption-obligations'];
+        const pages = client.getQueriesData<AdoptionObligationPage>({
+          queryKey: prefix,
+          predicate: ({ queryKey }) => queryKey.length === prefix.length + 2,
+        });
+        for (const [pageKey, page] of pages) {
+          if (!page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) continue;
+          // Retire stale rows immediately; refresh just the changed pages to reconcile their cursors.
           client.setQueryData<AdoptionObligationPage>(pageKey, {
             ...page,
             items: page.items.filter((current) => current.id !== detail.id || current.revision > detail.revision),
@@ -197,7 +201,7 @@ export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionOblig
   return <CarriedObligationContent value={query.data} />;
 }
 
-function CarriedObligationRow({ item, pageKey }: { item: AdoptionObligationItem; pageKey: QueryKey }) {
+function CarriedObligationRow({ item }: { item: AdoptionObligationItem }) {
   const [open, setOpen] = useState(false);
   return (
     <li className="review-history-row">
@@ -205,7 +209,7 @@ function CarriedObligationRow({ item, pageKey }: { item: AdoptionObligationItem;
         <summary aria-label={`Read carried ${kindLabel[item.kind].toLowerCase()} ${item.source_key}`}>
           <strong>{kindLabel[item.kind]}</strong> · <code>{item.source_key}</code>
         </summary>
-        {open && <CarriedObligationDetail item={item} pageKey={pageKey} />}
+        {open && <CarriedObligationDetail item={item} />}
       </details>
     </li>
   );
@@ -214,6 +218,15 @@ function CarriedObligationRow({ item, pageKey }: { item: AdoptionObligationItem;
 function ReviewObligationList({ number, excludeRoutes }: { number: number; excludeRoutes: boolean }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging();
+  const [hasNavigated, setHasNavigated] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const movePage = (move: () => void) => {
+    // The pager can disappear on an uncached read. Focus the persistent
+    // section heading before changing the cursor, not after the async read.
+    heading.current?.focus();
+    setHasNavigated(true);
+    move();
+  };
   const pageKey = [...key, 'reviews', 'current', 'adoption-obligations', number, paging.cursor];
   const query = useQuery({
     queryKey: pageKey,
@@ -233,10 +246,13 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
     query.data &&
     (excludeRoutes ? { ...query.data, items: query.data.items.filter((item) => item.kind !== 'route') } : query.data);
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
-  if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error) return null;
+  if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error && !hasNavigated)
+    return null;
   return (
     <section className="panel review-history" aria-label={`PR #${number} carried review work`}>
-      <h3>Carried review work</h3>
+      <h3 ref={heading} tabIndex={-1}>
+        Carried review work
+      </h3>
       {query.error ? (
         <>
           <div role="alert" className="notice">
@@ -254,7 +270,11 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
             )}
           </div>
           {paging.number > 1 && !terminal && (
-            <Pager paging={paging} label="carried obligations" busy={query.isFetching} />
+            <Pager
+              paging={{ ...paging, previous: () => movePage(paging.previous) }}
+              label="carried obligations"
+              busy={query.isFetching}
+            />
           )}
         </>
       ) : !page ? (
@@ -273,7 +293,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               </p>
               <ul className="review-history-run-list">
                 {page.items.map((item) => (
-                  <CarriedObligationRow key={item.id} item={item} pageKey={pageKey} />
+                  <CarriedObligationRow key={item.id} item={item} />
                 ))}
               </ul>
             </>
@@ -294,7 +314,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
                   type="button"
                   aria-label="Previous carried obligations"
                   disabled={paging.number === 1 || query.isFetching}
-                  onClick={paging.previous}
+                  onClick={() => movePage(paging.previous)}
                 >
                   Previous
                 </button>
@@ -303,7 +323,8 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
                   aria-label="Next carried obligations"
                   disabled={!page.next_cursor || query.isFetching}
                   onClick={() => {
-                    if (page.next_cursor) paging.next(page.next_cursor);
+                    const cursor = page.next_cursor;
+                    if (cursor) movePage(() => paging.next(cursor));
                   }}
                 >
                   Next

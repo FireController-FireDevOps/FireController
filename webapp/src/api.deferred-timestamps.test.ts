@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { Api } from './api';
+import { Api, validTimestamp } from './api';
 import { relativeAge } from './relative-time';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -17,6 +17,7 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     '2026-11-01T01:00:00,1Z',
     '2026-11-01T1:00:00.123456789Z',
     '2026-11-01T1:00:00,123456789-01:00',
+    '2026-11-01T1:00:00,' + '1'.repeat(44) + 'Z',
     '2026-11-02T01:00:00+24:00',
     '2026-10-31T1:00:00,1-24:00',
     '2026-11-02T01:30:00+24:30',
@@ -56,6 +57,7 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     );
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(body);
     for (const decided_at of [
+      '2026-11-01T1:00:00,' + '1'.repeat(45) + 'Z',
       '2026-02-30T1:00:00,1Z',
       '2026-11-01T24:00:00,1Z',
       '2026-11-01T1:00:00,1',
@@ -72,6 +74,11 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
   } finally {
     api.close();
   }
+});
+
+it('keeps the canonical timestamp bound at 64 characters', () => {
+  expect(validTimestamp('2026-11-01T01:00:00.' + '1'.repeat(43) + 'Z')).toBe(true);
+  expect(validTimestamp('2026-11-01T01:00:00.' + '1'.repeat(44) + 'Z')).toBe(false);
 });
 
 it('renders retained spellings as relative ages, including a numeric offset', () => {

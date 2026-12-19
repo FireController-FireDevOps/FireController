@@ -18,6 +18,8 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('react', async (load) => ({
   ...(await load<typeof import('react')>()),
   useEffect: (effect: () => void) => effect(),
+  // The retry test inspects a shallow list render outside React.
+  useRef: () => ({ current: null }),
   useState: <T,>(initial: T) => [initial, vi.fn()],
 }));
 vi.mock('./review-deferred-findings', () => ({

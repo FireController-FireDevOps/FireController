@@ -212,7 +212,7 @@ describe('private carried review work', () => {
     }
   });
 
-  it('retires the resolved row and refreshes only its current open page', async () => {
+  it('retires the resolved row from all matching current workspace pages', async () => {
     const selected = { ...item, affected_pull_numbers: [3251] };
     const sibling = { ...selected, id: 'obligation_two', source_key: 'finding-2' };
     const page = { items: [selected, sibling], next_cursor: 'old-next' };
@@ -231,6 +231,11 @@ describe('private carried review work', () => {
       },
     };
     const otherPageKey = [...key, 'reviews', 'current', 'adoption-obligations', 3251, 'other'];
+    const otherPullKey = [...key, 'reviews', 'current', 'adoption-obligations', 3252, ''];
+    const newerKey = [...key, 'reviews', 'current', 'adoption-obligations', 3253, ''];
+    const absentKey = [...key, 'reviews', 'current', 'adoption-obligations', 3254, ''];
+    const pinnedKey = [...key, 'reviews', ['snapshot', 'current'], 'adoption-obligations', 3251, ''];
+    const foreignKey = [...key, 'other-workspace', 'reviews', 'current', 'adoption-obligations', 3251, ''];
     const detailKey = [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision];
     const f = fixture(page);
     let finishRefresh!: (value: AdoptionObligationPage) => void;
@@ -240,8 +245,17 @@ describe('private carried review work', () => {
     f.api.reviewObligations.mockReturnValue(pendingRefresh);
     f.api.reviewObligation.mockResolvedValue(resolved);
     f.client.setQueryData(otherPageKey, page);
+    const atResolvedRevision = { ...page, items: [{ ...selected, revision: 2 }, sibling] };
+    f.client.setQueryData(otherPullKey, atResolvedRevision);
+    const newer = { ...page, items: [{ ...selected, revision: 3 }, sibling] };
+    const absent = { ...page, items: [sibling] };
+    f.client.setQueryData(newerKey, newer);
+    f.client.setQueryData(absentKey, absent);
+    f.client.setQueryData(pinnedKey, page);
+    f.client.setQueryData(foreignKey, page);
+    const invalidate = vi.spyOn(f.client, 'invalidateQueries');
     f.render();
-    f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />);
+    f.render(<CarriedObligationDetail item={selected} />);
     const pageQuery = f.client.getQueryCache().find({ queryKey: listKey })!;
     const detailQuery = f.client.getQueryCache().find({ queryKey: detailKey })!;
     const observer = new QueryObserver(f.client, { ...pageQuery.options, queryKey: listKey });
@@ -252,7 +266,16 @@ describe('private carried review work', () => {
       expect(f.api.reviewObligations).toHaveBeenCalledTimes(1);
       expect(f.api.reviewObligations.mock.calls[0].slice(0, 2)).toEqual([3251, { status: 'open', limit: 20 }]);
       expect(f.client.getQueryData(listKey)).toEqual({ items: [sibling], next_cursor: 'old-next' });
-      expect(f.client.getQueryData(otherPageKey)).toEqual(page);
+      expect(f.client.getQueryData(otherPageKey)).toEqual(absent);
+      expect(f.client.getQueryData(otherPullKey)).toEqual(absent);
+      expect(f.client.getQueryData(newerKey)).toBe(newer);
+      expect(f.client.getQueryData(absentKey)).toBe(absent);
+      expect(f.client.getQueryData(pinnedKey)).toBe(page);
+      expect(f.client.getQueryData(foreignKey)).toBe(page);
+      expect(invalidate).toHaveBeenCalledTimes(3);
+      for (const queryKey of [listKey, otherPageKey, otherPullKey]) {
+        expect(invalidate).toHaveBeenCalledWith({ queryKey, exact: true });
+      }
       expect(f.render()).not.toContain('finding-1');
       expect(f.render()).toContain('finding-2');
       finishRefresh(refreshed);
@@ -271,12 +294,12 @@ describe('private carried review work', () => {
     const f = fixture(page);
     f.api.reviewObligation.mockResolvedValue(detail);
     try {
-      f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />);
+      f.render(<CarriedObligationDetail item={selected} />);
       const query = f.client.getQueryCache().find({ queryKey: detailKey })!;
       await f.client.fetchQuery({ ...query.options, queryKey: detailKey });
       expect(f.client.getQueryData(listKey)).toEqual(page);
       expect(f.api.reviewObligations).not.toHaveBeenCalled();
-      expect(f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />)).toContain('Open carried work');
+      expect(f.render(<CarriedObligationDetail item={selected} />)).toContain('Open carried work');
     } finally {
       f.client.clear();
     }

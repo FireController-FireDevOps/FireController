@@ -448,10 +448,11 @@ export function validTimestamp(value: unknown): value is string {
   return timestamp(value);
 }
 // Same rule as internal/apicontract.Timestamp; api-contract.json pins both.
-function timestamp(value: unknown): value is string {
+const maxTimestampLength = 64;
+function timestamp(value: unknown, maxLength = maxTimestampLength): value is string {
   if (
     typeof value !== 'string' ||
-    value.length > 64 ||
+    value.length > maxLength ||
     !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) ||
     !Number.isFinite(Date.parse(value))
   )
@@ -468,9 +469,10 @@ function timestamp(value: unknown): value is string {
   );
 }
 function validRetainedDecisionTimestamp(value: unknown): boolean {
-  if (typeof value !== 'string' || value.length > 64) return false;
+  if (typeof value !== 'string' || value.length > maxTimestampLength) return false;
   const parsed = retainedTimestampForParse(value);
-  return timestamp(retainedWideOffset(parsed)?.local ?? parsed);
+  // Padding one legacy hour digit may add one character to the bounded parse copy.
+  return timestamp(retainedWideOffset(parsed)?.local ?? parsed, maxTimestampLength + 1);
 }
 function pageOptions(options: PageOptions = {}): URLSearchParams {
   if (

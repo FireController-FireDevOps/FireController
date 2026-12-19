@@ -79,13 +79,13 @@ function markup(
     const queryKey = [
       ...(seed.selectedKey ?? key),
       'reviews',
-      seed.runView ? ['snapshot', seed.value.snapshot_id] : seed.value.snapshot_id,
+      ...(seed.runView ? ['snapshot', seed.value.snapshot_id] : [seed.value.snapshot_id]),
       seed.runView ? 'run' : 'inline-run',
       seed.value.run.id,
     ];
     client.setQueryData(queryKey, seed.value);
     if (seed.runView)
-      client.setQueryData([...key, 'reviews', ['snapshot', snapshot], 'pull', 27], { pull: { head_sha: 'head' } });
+      client.setQueryData([...key, 'reviews', 'snapshot', snapshot, 'pull', 27], { pull: { head_sha: 'head' } });
     if (seed.error) client.getQueryCache().find({ queryKey })!.setState({ status: 'error', error: seed.error });
   }
   try {

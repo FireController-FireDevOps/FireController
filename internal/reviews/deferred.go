@@ -148,6 +148,13 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 			if err := rows.Scan(&item.PullNumber, &item.RunID, &item.Source, &item.SourceRunID, &item.Channel, &item.Finding, &item.SourceFindingID, &item.Title, &item.Severity, &item.Reason, &item.Actor, &item.DecidedAt, &item.RouteID, &item.TargetPullNumber); err != nil {
 				return err
 			}
+			// DecidedAt is the projected source or receiving decision. The extra
+			// row only proves continuation; validate it when its own page is read.
+			if len(out.Items) < limit {
+				if _, err := parseTimestamp(item.DecidedAt, false); err != nil {
+					return core.Fail("storage_unavailable", "The stored deferred decision timestamp is invalid.", http.StatusInternalServerError)
+				}
+			}
 			out.Items = append(out.Items, item)
 		}
 		return rows.Err()

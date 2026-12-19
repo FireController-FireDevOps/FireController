@@ -150,7 +150,7 @@ function headingText(value: string, preserveCode = false): string {
 
 function technicalHeading(value: string): boolean {
   return /^(?:prompt for ai agents?|ai (?:agent )?prompt|suggested (?:change|fix|code)|code suggestion|committable suggestion|proposed (?:fix|refactor)|tools?|diagnostics?|analysis chain|verification (?:output|details)|script (?:output|executed)|supported by static analysis|learn more)$/u.test(
-    headingText(value),
+    literalHeadingText(value),
   );
 }
 
@@ -170,11 +170,11 @@ interface ProviderTag {
 
 // Advance through input and quoted attributes once. A new opener outside
 // quotes abandons the previous candidate without retrying its suffix.
-function providerTags(text: string, comment?: (start: number) => number): ProviderTag[] {
+function providerTags(text: string, comment?: (start: number) => number, from = 0, limit = text.length): ProviderTag[] {
   const head = /<(\/?)([a-z][\w-]*)(?=[\s/>])/iuy;
   const tags: ProviderTag[] = [];
-  let scan = 0;
-  while ((scan = text.indexOf('<', scan)) >= 0) {
+  let scan = from;
+  while (scan < limit && (scan = text.indexOf('<', scan)) >= 0 && scan < limit) {
     const start = scan++;
     if (comment && text.startsWith('<!--', start)) {
       scan = comment(start);
@@ -184,7 +184,7 @@ function providerTags(text: string, comment?: (start: number) => number): Provid
     const match = head.exec(text);
     if (!match) continue;
     let quote = '';
-    for (scan = head.lastIndex; scan < text.length; scan++) {
+    for (scan = head.lastIndex; scan < limit; scan++) {
       const char = text[scan];
       if (quote) {
         if (char === quote) quote = '';
@@ -205,11 +205,30 @@ type Edit = { start: number; end: number; text: string };
 
 class Edits {
   private items: Edit[] = [];
+  private readonly coverage: Int32Array | undefined;
+
+  constructor(coverageLength?: number) {
+    if (coverageLength !== undefined) this.coverage = new Int32Array(coverageLength + 2);
+  }
+
   add(start: number, end: number, text = '') {
     this.items.push({ start, end, text });
+    if (this.coverage && end > start) {
+      this.adjustCoverage(start, 1);
+      this.adjustCoverage(end, -1);
+    }
+  }
+  // Range boundaries in a Fenwick tree answer the number of active covering
+  // edits at an offset. Applying overlaps still follows the edit sort below.
+  private adjustCoverage(offset: number, delta: number) {
+    const coverage = this.coverage!;
+    for (let i = offset + 1; i < coverage.length; i += i & -i) coverage[i] += delta;
   }
   covers(offset: number): boolean {
-    return this.items.some((item) => item.end > item.start && item.start <= offset && offset < item.end);
+    const coverage = this.coverage!;
+    let total = 0;
+    for (let i = offset + 1; i > 0; i -= i & -i) total += coverage[i];
+    return total > 0;
   }
   // Earlier, wider edits win; an edit inside one already taken is dropped.
   apply(source: string): string {
@@ -307,14 +326,13 @@ function removeComments(text: string): { text: string; restore: (value: string) 
 function cleanHTML(text: string, compact: boolean): string {
   const shape = outline(text);
   const mask = masked(text, shape.code);
-  const edits = new Edits();
-  let nextHTML = 0;
-  const tags = providerTags(mask).filter(({ start }) => {
-    // HTML leaves are nonoverlapping; both lists are in source order.
-    while (nextHTML < shape.html.length && shape.html[nextHTML].end <= start) nextHTML++;
-    const node = shape.html[nextHTML];
-    return node !== undefined && node.start <= start;
-  });
+  const edits = new Edits(text.length);
+  const tags: ProviderTag[] = [];
+  // Start only inside parsed HTML leaves. A quote in ordinary Markdown
+  // cannot consume tags in a later leaf, and quotes within HTML stay literal.
+  for (const node of shape.html) {
+    for (const tag of providerTags(mask, undefined, node.start, node.end)) tags.push(tag);
+  }
 
   // Container bounds follow full CommonMark: an HTML block takes no lazy
   // continuation, so a quoted disclosure ends with its own quote. The outline
@@ -525,14 +543,27 @@ function markerOnlyLine(line: string): boolean {
 function cleanedLines(text: string, title: string, compact: boolean): string {
   const shape = outline(text);
   const lines = text.split('\n');
-  const inCode = (line: number) =>
-    shape.code.some((range) => range.block && range.startLine <= line && line <= range.endLine);
-  const containerOf = (line: number) => {
-    let found: Container | undefined;
-    for (const item of shape.containers) {
-      if (item.startLine <= line && line <= item.endLine && (!found || item.start >= found.start)) found = item;
+  // Parser ranges arrive in source order. Advance only once per range,
+  // including across lines skipped with a title block.
+  let nextCode = 0;
+  let blockCodeThrough = 0;
+  let inlineCodeThrough = 0;
+  let nextContainer = 0;
+  const activeContainers: Container[] = [];
+  const discardEnded = (line: number) => {
+    while (activeContainers.length && activeContainers[activeContainers.length - 1].endLine < line) {
+      activeContainers.pop();
     }
-    return found;
+  };
+  const containerOf = (line: number) => {
+    while (nextContainer < shape.containers.length && shape.containers[nextContainer].startLine <= line) {
+      const item = shape.containers[nextContainer++];
+      discardEnded(item.startLine);
+      // Preorder puts the innermost/later container last, even on a shared line.
+      activeContainers.push(item);
+    }
+    discardEnded(line);
+    return activeContainers[activeContainers.length - 1];
   };
   let first = true;
   let skipThrough = 0;
@@ -554,7 +585,12 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
   for (const [index, line] of lines.entries()) {
     const number = index + 1;
     if (number <= skipThrough) continue;
-    const code = inCode(number);
+    while (nextCode < shape.code.length && shape.code[nextCode].startLine <= number) {
+      const range = shape.code[nextCode++];
+      if (range.block) blockCodeThrough = Math.max(blockCodeThrough, range.endLine);
+      else inlineCodeThrough = Math.max(inlineCodeThrough, range.endLine);
+    }
+    const code = number <= blockCodeThrough;
     const block = code ? undefined : shape.blocks.get(number);
     if (compact) {
       const container = containerOf(number);
@@ -574,9 +610,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       result.push({ line, code: true });
       continue;
     }
-    const metadata =
-      !shape.code.some((range) => !range.block && range.startLine <= number && number <= range.endLine) &&
-      providerMetadata(line);
+    const metadata = number > inlineCodeThrough && providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
     if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {

@@ -851,3 +851,61 @@ it('pairs ordinary decoration independently across adjacent and nested container
   expect(value.rationale).toContain('Explain the change.');
   expect(value.rationale).toContain('Public rationale.');
 });
+
+it('preserves technical-looking literal headings while removing plain provider sections', () => {
+  const literal = '## `Tools`\n\nThis explains the symbol.';
+  const provider = '## Tools\n\nHide provider output.';
+  const impact = '## Impact\n\nKeep this.';
+  expect(reviewProviderText([literal, provider, impact].join('\n\n'), 'Unrelated title').rationale).toBe(
+    [literal, impact].join('\n\n'),
+  );
+});
+
+it('does not let an escaped unfinished opener hide later parsed disclosure tags', () => {
+  const source =
+    'The literal \\<img src=" is an example.\n\n' +
+    '<details><summary>Diagnostics</summary>Tool output</details>\n\n' +
+    'Keep <strong title="literal > delimiter">public impact</strong>.';
+  const output = reviewProviderText(source, 'Title');
+  expect(output.rationale).toContain('\\<img src="');
+  expect(output.rationale).toContain('public impact');
+  expect(output.rationale).not.toContain('Tool output');
+  expect(output.full).toContain('Tool output');
+});
+
+it('keeps disjoint wrapper text and nested edit precedence under dense HTML', () => {
+  const words = Array.from({ length: 180 }, (_, i) => 'finding-' + i);
+  const source =
+    words.map((word) => '<strong>' + word + '</strong>').join(' ') +
+    '\n\n<details><summary>Diagnostics</summary><picture><img src="ignored"></picture>tool trailer</details>';
+  const output = reviewProviderText(source, 'Title');
+  expect(output.rationale).toBe(words.map((word) => '**' + word + '**').join(' '));
+  expect(output.full).toContain('tool trailer');
+  expect(output.full).not.toContain('ignored');
+});
+
+it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
+  const lines = Array.from(
+    { length: 100 },
+    (_, i) =>
+      '- Public ' +
+      i +
+      ' with \x60inline code\x60.\n\n' +
+      '  > ### Diagnostics\n' +
+      '  > Tool output ' +
+      i +
+      '.\n\n' +
+      '  \x60\x60\x60text\n' +
+      '  fenced ' +
+      i +
+      '\n' +
+      '  \x60\x60\x60',
+  );
+  const { full, rationale } = reviewProviderText('Rationale.\n----------\n\n' + lines.join('\n\n'), 'Rationale');
+  expect(rationale.match(/Public \d+ with/gu)).toHaveLength(100);
+  expect(rationale).not.toContain('Tool output');
+  expect(rationale).not.toContain('fenced ');
+  expect(full.match(/Tool output \d+\./gu)).toHaveLength(100);
+  expect(full.match(/fenced \d+/gu)).toHaveLength(100);
+  expect(full).toContain('\x60inline code\x60');
+});
