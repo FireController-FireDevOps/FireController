@@ -710,9 +710,21 @@ def run(root, manifest, current, rollback, references, *, apply=False,
                 elif enrolled_identities is not None and artifact_identity(last) != artifact_identity(verified_stat):
                     failure = "changed_before_removal"
                 else:
-                    path.unlink()
+                    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        if not os.path.samestat(os.fstat(directory), path.parent.lstat()):
+                            failure = "changed_before_removal"
+                        else:
+                            path.unlink()
+                            try:
+                                os.fsync(directory)
+                            except OSError:
+                                failure = "unlinked_removal_durability_unconfirmed"
+                    finally:
+                        os.close(directory)
             except OSError:
-                failure = "removal_failed"
+                if failure is None:
+                    failure = "removal_failed"
             if failure is not None:
                 item.update(state="failed", reason=failure)
                 result["removal_failed"] = True
