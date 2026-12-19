@@ -78,59 +78,40 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	}
 	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
 	defer cancel()
-	var rows []CIMainJobObservation
-	var inventories []ActionsHeadInventory
-	var mainErr error
-	collected := false
-	mainCurrent := func(o CIObservation, attempts []ActionsAttempt) ([]ActionsAttempt, error) {
-		if !canCollectCIMainJobs(o, target, selectors) {
-			return attempts, nil
-		}
-		collected = true
-		rows, inventories, attempts, mainErr = g.collectCurrentCIMainJobs(ctx, o, target, selectors, attempts)
-		return attempts, mainErr
-	}
-	o, failures, err := g.observeCIGateWithWorkflowAttention(ctx, target, gate, workflows, heads, historical, mainCurrent)
-	if err != nil && !collected {
+	// Explicit failure attention gets the shared budget first, including its
+	// bounded skipped-run walk and inventory recheck. Named progress is
+	// informational; it cannot suppress evidence already proven there.
+	o, failures, err := g.observeCIGateWithWorkflowAttention(ctx, target, gate, workflows, heads, historical)
+	if err != nil || !canCollectCIMainJobs(o, target, selectors) {
 		return o, failures, err
 	}
-	if !collected && err == nil {
-		mainCurrent(o, append(append([]ActionsAttempt(nil), o.Attempts...), o.WorkflowAttempts...))
-	}
-	if mainErr != nil {
-		if err != nil {
-			return o, failures, err
-		}
-		return o, failures, mainErr
+	attempts := append(append([]ActionsAttempt(nil), o.Attempts...), o.WorkflowAttempts...)
+	rows, inventories, _, err := g.collectCurrentCIMainJobs(ctx, o, target, selectors, attempts)
+	if err != nil {
+		return o, failures, err
 	}
 	if len(rows) == 0 {
-		return o, failures, err
+		return o, failures, nil
 	}
 	bound := make(map[[3]int64]bool)
 	for i, inventory := range inventories {
 		current, readErr := g.ActionsRunsForHead(ctx, inventory.Repository, inventory.RepositoryID, inventory.HeadSHA)
 		if readErr != nil {
-			if err != nil {
-				return o, failures, err
-			}
 			return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 		}
 		if !sameCIActions(inventory, current) {
-			return o, failures, err
+			return o, failures, nil
 		}
 		headOnly := len(inventories) == 2 && i == 0
 		before, beforeErr := latestMainJobRuns(inventory, headOnly, target.PullNumber, selectors)
 		after, afterErr := latestMainJobRuns(current, headOnly, target.PullNumber, selectors)
 		if beforeErr != nil || afterErr != nil || !sameCIActions(before, after) {
-			return o, failures, err
+			return o, failures, nil
 		}
 		recordMainJobPRAttribution(bound, before, after, target)
 	}
 	final, readErr := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, make(map[string]githubCIMerge, 2))
 	if readErr != nil {
-		if err != nil {
-			return o, failures, err
-		}
 		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 	}
 	if sameCICandidate(*o.Candidate, final) && matchesCITarget(final, target) {
@@ -143,7 +124,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 		}
 		o.MainJobs = rows
 	}
-	return o, failures, err
+	return o, failures, nil
 }
 
 // Compare the original associations explicitly: sameCIActions intentionally

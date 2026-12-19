@@ -16,6 +16,11 @@ import (
 // real failed execution and a newer run explicitly skipping that same job.
 func ciSkippedRunFixture(t *testing.T, mode string) *ciObservationFixture {
 	t.Helper()
+	return ciSkippedRunFixtureTransport(t, mode, false)
+}
+
+func ciSkippedRunFixtureTransport(t *testing.T, mode string, inMemory bool) *ciObservationFixture {
+	t.Helper()
 	f := &ciObservationFixture{t: t, mode: "merge", counts: map[string]int{}}
 	capacity := mode == "capacity" || mode == "capacity latest"
 	run := func(id int64) map[string]any {
@@ -40,12 +45,18 @@ func ciSkippedRunFixture(t *testing.T, mode string) *ciObservationFixture {
 		}
 		return value
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic-ci-observation-token" {
 			t.Error("attention changed method or credential")
 		}
 		var body any
 		switch {
+		case (mode == "named read unavailable" || mode == "rate-limited recheck") && r.URL.Path == actionsRunsPath && r.URL.Query().Get("head_sha") == ciObservationTarget().HeadSHA:
+			f.mu.Lock()
+			f.counts["named-head-read"]++
+			f.mu.Unlock()
+			http.Error(w, "synthetic named inventory unavailable", http.StatusServiceUnavailable)
+			return
 		case strings.HasSuffix(r.URL.Path, "/statuses"):
 			status := ciStatusFixture(90)
 			status["context"], status["state"] = "build", "pending"
@@ -175,10 +186,56 @@ func ciSkippedRunFixture(t *testing.T, mode string) *ciObservationFixture {
 		f.counts[r.URL.Path]++
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(body)
-	}))
+	})
+	if inMemory {
+		f.g = &GitHub{token: "synthetic-ci-observation-token", baseURL: githubAPIURL,
+			httpClient: &http.Client{Transport: ciMainOrderRoundTrip(func(r *http.Request) (*http.Response, error) {
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, r)
+				return recorder.Result(), nil
+			})}}
+		return f
+	}
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	f.g = testGitHub(server, "synthetic-ci-observation-token")
 	return f
+}
+
+// The failure walk and recheck must finish before the optional named read.
+func TestNamedMainJobReadErrorPreservesVerifiedSkippedHistory(t *testing.T) {
+	target := ciObservationTarget()
+	failureOnly := ciSkippedRunFixtureTransport(t, "named read unavailable", true)
+	control, failures, err := failureOnly.g.ObserveCIGateWithWorkflows(t.Context(), target, "main", []int64{31})
+	older := actionsRunsPath + "/60/attempts/1/jobs"
+	newest := actionsRunsPath + "/61/attempts/1/jobs"
+	if err != nil || len(failures) != 1 || failures[0].RunID != 60 || !CIWorkflowFailureApplies(control, failures[0]) ||
+		failureOnly.counts[older] != 1 || failureOnly.counts[newest] != 1 || failureOnly.counts["named-head-read"] != 0 {
+		t.Fatalf("failure-only control did not corroborate the earlier failure: %v %v", failures, err)
+	}
+
+	joint := ciSkippedRunFixtureTransport(t, "named read unavailable", true)
+	got, failures, err := joint.g.ObserveCIGateWithMainJobs(t.Context(), target, "main", []int64{31}, nil, nil,
+		[]CIMainJobSelector{{WorkflowID: 40, Name: "Requested"}})
+	var attention *CIWorkflowAttentionError
+	if !errors.As(err, &attention) || errors.Is(err, ErrCIWorkflowAttemptLimit) || len(failures) != 1 || failures[0].RunID != 60 || !CIWorkflowFailureApplies(got, failures[0]) ||
+		joint.counts[older] != 1 || joint.counts[newest] != 1 || joint.counts["named-head-read"] != 1 {
+		t.Fatalf("unexpected short-stop/call counts: %v %v %v", failures, err, joint.counts)
+	}
+	if got.State != "pending" || !reflect.DeepEqual(workflowGateFacts(t, control), workflowGateFacts(t, got)) {
+		t.Fatal("optional named failure changed the required gate facts")
+	}
+}
+
+func TestWorkflowAttentionProviderPressureStopsBeforeNamedProgress(t *testing.T) {
+	f := ciSkippedRunFixtureTransport(t, "rate-limited recheck", true)
+	got, _, err := f.g.ObserveCIGateWithMainJobs(t.Context(), ciObservationTarget(), "main", []int64{31}, nil, nil,
+		[]CIMainJobSelector{{WorkflowID: 40, Name: "Requested"}})
+	var pressure *Error
+	if !errors.As(err, &pressure) || pressure.Status != http.StatusTooManyRequests ||
+		len(got.MainJobs) != 0 || f.counts["named-head-read"] != 0 || f.counts[actionsRunsPath+"/60/attempts/1/jobs"] != 1 {
+		t.Fatalf("provider pressure did not stop optional named progress: %v %+v", err, got.MainJobs)
+	}
 }
 
 func TestWorkflowAttentionRetainsFailedExecutionAcrossExplicitSkippedWrapper(t *testing.T) {
