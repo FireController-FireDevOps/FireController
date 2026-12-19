@@ -316,25 +316,29 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
                         if time.monotonic() >= deadline:
                             break
                         time.sleep(.01)
-                if wrapper.poll() is None:
-                    wrapper.kill()
-                    wrapper.wait(timeout=3)
-                if leader.exists() and not worker_finished.exists():
+                try:
+                    if wrapper.poll() is None:
+                        wrapper.kill()
+                        wrapper.wait(timeout=3)
+                finally:
                     try:
-                        os.killpg(int(leader.read_text()), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                # Wait for the inherited lease to close, including after forced teardown.
-                deadline = time.monotonic() + 3
-                while True:
-                    with open_lease(self.lock) as lease:
-                        try:
-                            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            if time.monotonic() >= deadline:
-                                self.fail('fixture worker retained the lease after teardown')
-                    time.sleep(.01)
+                        if leader.exists() and not worker_finished.exists():
+                            try:
+                                os.killpg(int(leader.read_text()), signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                    finally:
+                        # Wait for the inherited lease to close, including after forced teardown.
+                        deadline = time.monotonic() + 3
+                        while True:
+                            with open_lease(self.lock) as lease:
+                                try:
+                                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                    break
+                                except BlockingIOError:
+                                    if time.monotonic() >= deadline:
+                                        self.fail('fixture worker retained the lease after teardown')
+                            time.sleep(.01)
 
 
 if __name__ == '__main__':

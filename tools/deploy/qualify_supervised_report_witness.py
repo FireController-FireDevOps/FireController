@@ -66,11 +66,11 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
                 time.sleep(.025)
             if time.monotonic() >= give_up:
                 raise RuntimeError("original producer never reached fixture rendezvous")
-        except RuntimeError as exc:
+            with release.open("xb") as handle:
+                handle.write(b"release")
+        except (RuntimeError, OSError) as exc:
             rendezvous_error = exc
             raise
-        with release.open("xb") as handle:
-            handle.write(b"release")
         return original_wait(process, groupfd, events, identity, invocation, deadline)
 
     def interrupt_staged(path, *args, **kw):
@@ -86,10 +86,10 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
     with patch.object(subprocess, "Popen", side_effect=launch), patch.object(supervisor, "wait_scoped_cgroup_empty", side_effect=release_fixture), patch.object(Path, "unlink", interrupt_staged):
         try:
             bounded.execute(**args)
-        except bounded.Refuse as exc:
+        except bounded.Refuse:
             if cuts != 1:
                 if rendezvous_error is not None:
-                    raise RuntimeError(f"fixture handoff failed: {rendezvous_error}") from exc
+                    raise RuntimeError(f"fixture handoff failed: {rendezvous_error}") from rendezvous_error
                 raise
         else:
             raise RuntimeError("fixture did not interrupt the report handoff")

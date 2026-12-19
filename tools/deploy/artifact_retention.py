@@ -766,6 +766,16 @@ def main():
     try:
         write_report(result)
     except (OSError, ValueError):
+        message = "Artifact retention could not deliver its JSON report."
+        if a.apply:
+            message += " Files may already have been removed. Inspect the original enrollment; do not rerun automatically."
+        # One short, generic diagnostic; never copy a private error or retry stdout.
+        try:
+            if sys.stderr is not None:
+                sys.stderr.write(message + "\n")
+                sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
         raise SystemExit(1) from None
     if result.get("removal_failed") or result.get("headroom_unavailable"):
         raise SystemExit(1)
