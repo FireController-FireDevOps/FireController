@@ -40,8 +40,8 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
         self.assertTrue((self.root / 'first/data/firecontroller.sqlite').exists())
 
     def test_exit_observed_after_deadline_is_not_accepted(self):
-        runner = Mock(pid=123, args=['inert'])
-        with patch.object(operation.time, 'monotonic', side_effect=(0, .06)), \
+        runner = Mock(pid=123, args=['inert'], returncode=None)
+        with patch.object(operation.time, 'monotonic', side_effect=(0, .06, .06)), \
                 patch.object(operation.os, 'waitid', return_value=object()), \
                 patch.object(operation.os, 'waitpid', return_value=(123, 0)), \
                 patch.object(operation.os, 'killpg') as stop:
