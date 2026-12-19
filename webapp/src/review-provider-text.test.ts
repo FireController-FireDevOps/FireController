@@ -711,3 +711,38 @@ it('keeps ordinary spaced containers structured and displays over-depth text as-
   const tooDeep = '> '.repeat(33) + 'Example.\n\n<!-- provider note -->';
   expect(reviewProviderText(tooDeep, 'Title')).toEqual({ rationale: tooDeep, full: tooDeep });
 });
+
+it('preserves a spaced nested table even when its header looks like provider metadata', () => {
+  const header = '>  > **Minor** | **Functional Correctness** | **Quick win**';
+  const line = '>  > --- | :---: | ---:';
+  const data = '>  > One | Two | Three';
+  const table = [header, line, data].join('\n');
+  expect(reviewProviderText(table, 'Title')).toEqual({ rationale: table, full: table });
+  const mismatched = [header, '> --- | :---: | ---:', '\nPublic rationale.'].join('\n');
+  const value = reviewProviderText(mismatched, 'Title');
+  expect(value.full).not.toContain('**Quick win**');
+  expect(value.rationale).not.toContain('**Quick win**');
+});
+
+it('does not remove the first line of a multiline paragraph as a repeated title', () => {
+  const detail = 'Decoder keys\nare required before writing.';
+  expect(reviewProviderText(detail, 'Decoder keys')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText('Decoder keys\n\nPublic rationale.', 'Decoder keys')).toEqual({
+    full: 'Public rationale.',
+    rationale: 'Public rationale.',
+  });
+});
+
+it.each(['>', '> ', '>  '])('applies the same quote depth limit to %j prefixes', (marker) => {
+  const note = '<!-- provider note -->';
+  const atLimit = marker.repeat(32) + 'Example.\n\n' + note;
+  const overLimit = marker.repeat(33) + 'Example.\n\n' + note;
+  expect(reviewProviderText(atLimit, 'Title').full).not.toContain(note);
+  expect(reviewProviderText(atLimit, 'Title').rationale).not.toContain(note);
+  expect(reviewProviderText(overLimit, 'Title')).toEqual({ full: overLimit, rationale: overLimit });
+});
+
+it('does not count adjacent dashes as list containers', () => {
+  const detail = '-'.repeat(33) + 'Example.\n\n<!-- provider note -->';
+  expect(reviewProviderText(detail, 'Title').full).not.toContain('provider note');
+});
