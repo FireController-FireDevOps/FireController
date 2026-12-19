@@ -15,7 +15,12 @@ import (
 
 func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
 	f, manager := newManagedFixture(t, 2)
-	manager.phaseLease = filepath.Join(t.TempDir(), "phase.lock")
+	dir := t.TempDir()
+	// The lease needs a private directory; TempDir's mode follows the umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager.phaseLease = filepath.Join(dir, "phase.lock")
 	lease, err := os.OpenFile(manager.phaseLease, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		t.Fatal(err)
