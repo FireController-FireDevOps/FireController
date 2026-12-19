@@ -183,6 +183,46 @@ func TestReviewExecutionCLIReadsAndQueuedReceiptRemainBound(t *testing.T) {
 	}
 }
 
+func TestReviewExecutionCLIRecoversLostQueuedReceipt(t *testing.T) {
+	f, project, worker := reviewExecutionFixture(t)
+	var writes atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/"+project+"/reviews/requests" && writes.Add(1) == 1 {
+			committed := httptest.NewRecorder()
+			f.handler.ServeHTTP(committed, r)
+			if committed.Code != http.StatusAccepted {
+				t.Errorf("fixture review request did not commit: HTTP %d", committed.Code)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(committed.Code)
+			_, _ = io.WriteString(w, "{")
+			return
+		}
+		f.handler.ServeHTTP(w, r)
+	}))
+	defer service.Close()
+	path := mutationProfiles(t, f, service.URL, map[string][2]string{"builder": {project, worker}})
+	args := reviewRequestArgs()
+	code, stdout, stderr := mutationInvoke(t, path, "builder", args...)
+	if code != cli.ExitService || stdout != "" || writes.Load() != 1 ||
+		!strings.Contains(stderr, `"outcome_unknown":true`) ||
+		!strings.Contains(stderr, "exact same idempotency key") {
+		t.Fatalf("lost queued receipt was not reported as a single uncertain write: code=%d writes=%d stdout=%s stderr=%s", code, writes.Load(), stdout, stderr)
+	}
+	var id string
+	if err := f.store.DB().QueryRow(`SELECT id FROM review_operations`).Scan(&id); err != nil || id == "" {
+		t.Fatalf("review request was not durable before retry: id=%q err=%v", id, err)
+	}
+	receipt := mutationSuccess(t, path, "builder", args...)
+	if receipt["id"] != id || receipt["state"] != "queued" || receipt["revision"] != float64(1) || writes.Load() != 2 {
+		t.Fatalf("same-key retry did not return original queued receipt: writes=%d receipt=%+v", writes.Load(), receipt)
+	}
+	var count int
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected one durable operation after retry: count=%d err=%v", count, err)
+	}
+}
+
 func TestReviewExecutionCLIInvalidArgumentsPrecedeCredentialAndHTTP(t *testing.T) {
 	var requests atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
