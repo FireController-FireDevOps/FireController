@@ -155,6 +155,47 @@ def _literal_path_has_original_root(node, old_root):
     return any(_at_or_below_root(path, old_root) for path in _joined_literal_paths(node))
 
 
+def _authored_relative_component_edit(statements, nodes, lines):
+    uses = [
+        node.right for node in nodes
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+        and isinstance(node.left, ast.Name) and node.left.id == 'R'
+        and isinstance(node.right, ast.Name)
+    ]
+    if not uses:
+        return None
+    if len(uses) != 1:
+        raise ValueError('unsupported coordinator relative component')
+    use = uses[0]
+    name = use.id
+    declarations = [
+        stmt for stmt in statements
+        if isinstance(stmt, ast.AnnAssign) and stmt.simple
+        and isinstance(stmt.target, ast.Name) and stmt.target.id == name
+    ]
+    bindings = [node for node in nodes if _mentions_binding(node, {name})]
+    loads = [
+        node for node in nodes if isinstance(node, ast.Name)
+        and isinstance(node.ctx, ast.Load) and node.id == name
+    ]
+    if len(declarations) != 1 or loads != uses:
+        raise ValueError('unsupported coordinator relative component')
+    declaration = declarations[0]
+    if (bindings != [declaration.target] or declaration.lineno >= use.lineno
+            or not isinstance(declaration.annotation, ast.Name) or declaration.annotation.id != 'str'
+            or any(_mentions_binding(node, {'str'}) or
+                   isinstance(node, ast.Nonlocal) and name in node.names for node in nodes)
+            or not _is_string_literal(declaration.value)
+            or not re.fullmatch(r'[a-zA-Z0-9_-]+', declaration.value.value)):
+        raise ValueError('unsupported coordinator relative component')
+    # AST columns count UTF-8 bytes, but prefix edits use string indices.
+    line = lines[use.lineno - 1].encode('utf-8')
+    offset = sum(map(len, lines[:use.lineno - 1]))
+    start = offset + len(line[:use.col_offset].decode('utf-8'))
+    end = offset + len(line[:use.end_col_offset].decode('utf-8'))
+    return start, end, repr(declaration.value.value)
+
+
 def render(original, fresh_root, expected_sha256, old_root):
     if hashlib.sha256(original).hexdigest()!=expected_sha256 or not re.fullmatch(r'[0-9a-f]{64}',expected_sha256):
         raise ValueError('unqualified coordinator template')
@@ -233,9 +274,14 @@ def render(original, fresh_root, expected_sha256, old_root):
     line_number, match = bindings[0]
     offset = sum(map(len, lines[:line_number]))
     start, end = (offset + position for position in match.span('root'))
-    # Preserve the exact reviewed call timeout/reaping, preimage and natural
-    # window functions. Only operation root binding and reviewed entry change.
-    prefix = prefix[:start] + fresh_root + prefix[end:]
+    # Preserve the exact reviewed operation functions apart from the single
+    # proven relative literal substitution and the fresh root binding.
+    edits = [(start, end, fresh_root)]
+    component_edit = _authored_relative_component_edit(statements, nodes, lines)
+    if component_edit is not None:
+        edits.append(component_edit)
+    for start, end, value in sorted(edits, reverse=True):
+        prefix = prefix[:start] + value + prefix[end:]
     loader = '''import hashlib, json, sys, types
 if len(sys.argv)!=2 or sys.argv[1] not in ('--prepare-reviewed-image','--admit-reviewed-operation'):
  raise SystemExit('explicit split operation mode required')
@@ -280,7 +326,11 @@ for name,filename in module_paths.items():
  module.__file__=str(R/filename)
  sys.modules[name]=module
  exec(compile(verified_sources[filename],module.__file__,'exec',dont_inherit=True),module.__dict__)
-sys.modules['coordinator_split_adapter'].run(namespace,sys.argv[1],manifest_bytes)
+adapter=sys.modules['coordinator_split_adapter']
+operational=adapter.OperationalContext(root=namespace['R'],source=namespace['SOURCE'],
+ release_lease=namespace['RELEASE_LEASE'],call=namespace['call'],preimage=namespace['preimage'],
+ window=namespace['window'],prior_image=namespace.get('IMAGE'))
+adapter.run(operational,sys.argv[1],manifest_bytes)
 '''
     return prefix + '''if __name__=='__main__':
  # Loader state belongs to its own namespace, not the coordinator callbacks.

@@ -245,9 +245,22 @@ class RenderTest(unittest.TestCase):
         raw = before + addition + b"if __name__=='__main__':" + after
         fresh = '/root/firecontroller-operations/release-fresh'
         rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
-        ast.parse(rendered)
         retained = rendered.split("if __name__=='__main__':", 1)[0]
-        self.assertEqual(retained, (before + addition).decode().replace(OLD_ROOT, fresh))
+        expected = (before + addition).decode().replace(OLD_ROOT, fresh).replace('R / LABEL', "R / 'synthetic'")
+        self.assertEqual(ast.dump(ast.parse(retained)), ast.dump(ast.parse(expected)))
+
+    def test_rewrites_the_proven_relative_component_independent_of_name(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        addition = (b'OUTPUT_NAME: str = "summary-file"\n'
+                    b'def fixture_helper():\n'
+                    b'    return R / OUTPUT_NAME\n')
+        raw = before + addition + b"if __name__=='__main__':" + after
+        fresh = '/root/firecontroller-operations/release-fresh'
+        rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        retained = rendered.split("if __name__=='__main__':", 1)[0]
+        expected = (before + addition).decode().replace(OLD_ROOT, fresh).replace(
+            'R / OUTPUT_NAME', "R / 'summary-file'")
+        self.assertEqual(ast.dump(ast.parse(retained)), ast.dump(ast.parse(expected)))
 
     def test_comments_and_canonical_sibling_paths_are_not_old_root_references(self):
         prefix, entry = TEMPLATE.split(b"if __name__=='__main__':", 1)
@@ -337,8 +350,19 @@ class RenderTest(unittest.TestCase):
             root = Path(directory)
             files = {
                 'coordinator_split_adapter.py': (
+                    b'from dataclasses import dataclass\n'
                     b'from artifact_retention import marker\n'
-                    b'def run(context, mode, manifest_bytes): context["received"] = (marker, mode, manifest_bytes)\n'),
+                    b'@dataclass(frozen=True, kw_only=True)\n'
+                    b'class OperationalContext:\n'
+                    b'    root: Path\n'
+                    b'    source: str\n'
+                    b'    release_lease: Path\n'
+                    b'    call: object\n'
+                    b'    preimage: object\n'
+                    b'    window: object\n'
+                    b'    prior_image: str | None = None\n'
+                    b'def run(operational, mode, manifest_bytes):\n'
+                    b'    operational.call(marker, mode, manifest_bytes)\n'),
                 'prepared_release.py': b'',
                 'prepared_image_content.py': b'',
                 'owned_group.py': b'',
@@ -370,7 +394,10 @@ class RenderTest(unittest.TestCase):
                         sys.modules.pop(name, None)
                     for marker in load_markers.values():
                         marker.unlink(missing_ok=True)
-                    context = dict(R=root, SOURCE='fixture', target='firecontroller')
+                    context = dict(R=root, SOURCE='fixture', RELEASE_LEASE=root / 'release.lock',
+                                   target='firecontroller')
+                    context['call'] = lambda *received: context.__setitem__('received', received)
+                    context['window'] = lambda: None
                     exec('def preimage(): return target', context)
                     if tampered == 'incomplete':
                         current = {k:v for k,v in hashes.items() if k != 'rollout.py'}
