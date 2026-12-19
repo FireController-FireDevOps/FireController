@@ -11,7 +11,10 @@ from artifact_retention import Refuse
 class ReportFieldUniquenessTest(unittest.TestCase):
     def test_report_hashes_and_semantics_for_unique_fields_are_unchanged(self):
         revision = "a" * 40
-        tables = {"fixture": {"rows": 0, "sha256": "b" * 64}}
+        tables = {
+            "fixture": {"rows": 0, "sha256": "b" * 64},
+            "sibling": {"rows": 1, "sha256": "c" * 64},
+        }
         report = {
             "state": "passed", "source_revision": revision,
             "harness": "candidate-specific-schema-init-v1",

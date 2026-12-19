@@ -55,6 +55,26 @@ class SuccessorPathTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unsupported successor shell invocation options'):
                     prepare_successor.shell_command_index(argv, 1)
 
+    def test_root_binding_accepts_literal_colons_in_canonical_paths(self):
+        original, fresh = "/fixture/slot:old", "/fixture/slot:new"
+        template = f"from pathlib import Path\nR = Path({original!r})\n"
+        self.assertIn(f"R = Path({fresh!r})", prepare_successor.bind_successor_root(
+            template, original, fresh,
+        ))
+        for bad_root in ("fixture/slot:new", "/fixture/./slot:new", "/fixture/../slot:new"):
+            with self.subTest(bad_root=bad_root):
+                with self.assertRaisesRegex(ValueError, "canonical root paths required"):
+                    prepare_successor.bind_successor_root(template, original, bad_root)
+        with self.assertRaisesRegex(ValueError, "disjoint root paths required"):
+            prepare_successor.bind_successor_root(template, original, original + "/child")
+
+    def test_shell_scanner_refuses_unsupported_brace_control_tokens(self):
+        for word in ("{", "}"):
+            with self.subTest(word=word):
+                with self.assertRaisesRegex(ValueError, "unsupported successor shell control syntax"):
+                    prepare_successor.shell_operands(word)
+                self.assertIn(word, prepare_successor.shell_operands(f"printf '%s' '{word}'"))
+
     def test_root_binding_distinguishes_literal_siblings_from_original_paths(self):
         original, fresh = "/fixture/op1", "/fixture/new"
         prefix = f"from pathlib import Path\nR = Path({original!r})\n"

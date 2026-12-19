@@ -430,6 +430,21 @@ def mapping_file_ids(proc):
         return set()
 
 
+_DELETED_LINK_SUFFIX = " (deleted)"
+
+
+def _linked_literal_reference(target, info):
+    # A positive link count alone is insufficient: an unlinked procfs
+    # spelling may refer to an inode that has another hard link.
+    if info is None or not info.st_nlink or not target.startswith("/"):
+        return False
+    try:
+        named = os.lstat(target)
+    except OSError:
+        return False
+    return (named.st_dev, named.st_ino) == (info.st_dev, info.st_ino)
+
+
 def active_paths(root=None):
     """Retain open/mapped files, process directories and mount trees."""
     try:
@@ -458,11 +473,10 @@ def active_paths(root=None):
                 try:
                     target = os.readlink(item)
                     result[target] = None
-                    if target.endswith(" (deleted)"):
-                        result[target.removesuffix(" (deleted)")] = None
                     is_cwd = item.name == "cwd"
                     if is_cwd and target == "/":
                         continue
+                    info = None
                     try:
                         info = item.stat()
                     except PermissionError:
@@ -479,6 +493,9 @@ def active_paths(root=None):
                             file_ids.add(identity)
                         elif item.parent.name == "fd" and stat.S_ISDIR(info.st_mode):
                             directory_fd_ids.add(identity)
+                    finally:
+                        if target.endswith(_DELETED_LINK_SUFFIX) and not _linked_literal_reference(target, info):
+                            result[target.removesuffix(_DELETED_LINK_SUFFIX)] = None
                 except FileNotFoundError:
                     pass  # Thread exited, descriptor closed, or no kernel link.
             if fallback_maps:

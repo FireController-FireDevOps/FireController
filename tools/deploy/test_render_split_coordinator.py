@@ -55,6 +55,30 @@ class RenderTest(unittest.TestCase):
         rebound = ast.BinOp(left=ast.Name(id='R', ctx=ast.Load()), op=ast.Div(), right=name)
         self.assertFalse(_literal_path_has_original_root(rebound, old_root))
 
+    def test_native_joinpath_resolves_only_proven_literal_paths(self):
+        old_root = '/fixture/archive'
+        for expression, expected in (
+            ("Path('/fixture').joinpath('archive')", True),
+            ("Path('/fixture').joinpath('archive', 'notes')", True),
+            ("Path('/fixture').joinpath('archive').joinpath('notes')", True),
+            ("(Path('/fixture') / 'archive').joinpath('notes')", True),
+            ("Path('/fixture').joinpath('archive-backup')", False),
+            ("Path('/fixture/other').joinpath('notes')", False),
+            ("R.joinpath('notes')", False),
+        ):
+            with self.subTest(expression=expression):
+                node = ast.parse(expression, mode='eval').body
+                self.assertIs(_literal_path_has_original_root(node, old_root), expected)
+        for expression in (
+            "Path('/fixture/archive').joinpath(placeholder)",
+            "Path('/fixture/other').joinpath(placeholder)",
+            "Path('/fixture/other') / placeholder",
+        ):
+            with self.subTest(expression=expression), self.assertRaisesRegex(
+                ValueError, 'unsupported coordinator literal Path join',
+            ):
+                _literal_path_has_original_root(ast.parse(expression, mode='eval').body, old_root)
+
     def test_keeps_a_distinct_lexical_sibling(self):
         before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
         sibling = OLD_ROOT + '-rollback'

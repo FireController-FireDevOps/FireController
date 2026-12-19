@@ -226,3 +226,38 @@ func TestRetainedObservationKeepsPreviouslyAdmittedTimestampSpelling(t *testing.
 		t.Fatal("retained recovery accepted unordered timestamps")
 	}
 }
+
+func TestRetainedHostedComparisonLegacyFinishedAt(t *testing.T) {
+	const started = "2026-10-01T00:00:00Z"
+	const legacy = "2026-10-01T1:00:00Z"
+	for _, tc := range []struct {
+		name, finished string
+		retained, ok   bool
+	}{
+		{"retained legacy", legacy, true, true},
+		{"ordinary canonical", "2026-10-01T01:00:00Z", false, true},
+		{"ordinary legacy", legacy, false, false},
+		{"retained no date", "1:00:00Z", true, false},
+		{"retained no time", "2026-10-01", true, false},
+		{"retained no zone", "2026-10-01T1:00:00", true, false},
+		{"retained impossible date", "2026-02-30T1:00:00Z", true, false},
+		{"retained unordered", "2026-10-01T0:59:59+01:00", true, false},
+		{"retained missing finish", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pull := samplePull(2, "Exact retained Hosted comparison")
+			pull.Runs = []RunInput{{
+				SourceRunID: "retained-hosted", Channel: "hosted", Scope: "bounded",
+				Outcome: "completed", StartedAt: started, FinishedAt: tc.finished,
+			}}
+			queue := []PullInput{pull}
+			err := validateObservationRecords(queue, nil, true, tc.retained)
+			if (err == nil) != tc.ok {
+				t.Fatalf("finished_at %q: got %v, want accepted=%v", tc.finished, err, tc.ok)
+			}
+			if queue[0].Runs[0].FinishedAt != tc.finished {
+				t.Fatal("retained timestamp spelling changed")
+			}
+		})
+	}
+}
