@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
@@ -6,6 +6,7 @@ import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import { CompactReviewFinding } from './review-finding-display';
 import { CarriedObligationContent } from './review-obligations';
+import { ReviewDeferredFindings, useDeferredTotal } from './review-deferred-findings';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 import type { ReviewFinding } from './types';
 import './review-routed-findings.css';
@@ -13,7 +14,7 @@ import './review-routed-findings.css';
 export type ReviewRoutedFindingsOptions = { pullNumber?: number; cursor?: string; limit?: number };
 export type ReviewRoutedFindingItem = {
   id: string;
-  kind: 'native' | 'carried';
+  kind: 'native' | 'carried' | 'entry';
   state: 'open' | 'fixed' | 'rejected' | 'deferred' | 'resolved';
   source_pull_numbers: number[];
   target_pull_number?: number;
@@ -31,6 +32,27 @@ export type ReviewRoutedFindingsPage = {
   items: ReviewRoutedFindingItem[];
   cursor?: string;
   has_more: boolean;
+};
+// A route entry is routed work with no review finding behind it.
+export type ReviewRouteEntry = {
+  id: string;
+  project_id: string;
+  title: string;
+  detail: string;
+  origin_pull_number: number;
+  target_pull_number: number;
+  revision: number;
+  disposition: ReviewFinding['disposition'];
+  routing_reason: string;
+  routing_actor_id: string;
+  reason: string;
+  actor_id: string;
+  decided_at: string;
+  fix_sha: string;
+  proof_note: string;
+  fixed_at: string;
+  created_at: string;
+  updated_at: string;
 };
 export type ReviewRoutedFindingDetail = {
   route: {
@@ -84,16 +106,42 @@ function isTerminalReadFailure(error: unknown) {
   return error instanceof ApiError && terminalBrowserSession(error);
 }
 
+// Ref detachment runs before the focused node is removed. Restore after the
+// DOM commit only if the user has not focused something else in the meantime.
+export function focusAfterRoutedControlRemoval(previous: HTMLButtonElement | null, fallback: () => HTMLElement | null) {
+  if (!previous || previous.isConnected) return;
+  const { activeElement, body } = previous.ownerDocument;
+  if (activeElement === body || activeElement === previous) fallback()?.focus();
+}
+
+function useReplacementFocus(fallback: () => HTMLElement | null) {
+  const control = useRef<HTMLButtonElement>(null);
+  const retiring = useRef<HTMLButtonElement>(null);
+  const ref = useCallback((next: HTMLButtonElement | null) => {
+    const previous = control.current;
+    if (!next && previous && previous.ownerDocument.activeElement === previous) retiring.current = previous;
+    control.current = next;
+  }, []);
+  useLayoutEffect(() => {
+    const previous = retiring.current;
+    retiring.current = null;
+    focusAfterRoutedControlRemoval(previous, () => fallback() ?? control.current);
+  });
+  return ref;
+}
+
 function ReadFailure({
   error,
   retry,
   busy,
   detail = false,
+  controlRef,
 }: {
   error: unknown;
   retry: () => void;
   busy: boolean;
   detail?: boolean;
+  controlRef: (node: HTMLButtonElement | null) => void;
 }) {
   const terminal = isTerminalReadFailure(error);
   return (
@@ -103,10 +151,44 @@ function ReadFailure({
         {errorText(error)}
       </p>
       {!terminal && (
-        <button type="button" disabled={busy} onClick={retry}>
+        <button
+          ref={controlRef}
+          type="button"
+          aria-disabled={busy}
+          onClick={() => {
+            if (!busy) retry();
+          }}
+        >
           {detail ? 'Retry routed detail' : 'Retry routed findings'}
         </button>
       )}
+    </div>
+  );
+}
+
+export function RouteEntryContent({ value }: { value: ReviewRouteEntry }) {
+  const finding: ReviewFinding = {
+    source_finding_id: value.id,
+    title: value.title,
+    detail: value.detail,
+    severity: 'unknown',
+    disposition: value.disposition,
+    decision_reason: value.reason,
+    actor: value.actor_id,
+    decided_at: value.decided_at,
+    fix_sha: value.fix_sha,
+    proof_note: value.proof_note,
+    resolved_at: value.fixed_at,
+  };
+  return (
+    <div className="review-routed-detail">
+      <section className="review-routed-reason">
+        <h4>Routing reason</h4>
+        <EditorialMarkdown compact>{value.routing_reason}</EditorialMarkdown>
+      </section>
+      <ul className="review-routed-finding-content">
+        <CompactReviewFinding finding={finding} />
+      </ul>
     </div>
   );
 }
@@ -130,7 +212,7 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
     <div className="review-routed-detail">
       <section className="review-routed-reason">
         <h4>Routing reason</h4>
-        <EditorialMarkdown passiveLinks headingBase={4}>{route.routing_reason}</EditorialMarkdown>
+        <EditorialMarkdown compact>{route.routing_reason}</EditorialMarkdown>
       </section>
       <ul className="review-routed-finding-content">
         <CompactReviewFinding finding={finding} originalSource={source} />
@@ -172,9 +254,17 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
 
 export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFindingItem }) {
   const { session, key, fail } = useWorkspace();
+  const content = useRef<HTMLParagraphElement>(null);
+  const retryRef = useReplacementFocus(() => content.current);
   const query = useQuery({
     queryKey: [...key, 'reviews', 'current', 'routed-findings', 'detail', item.kind, item.id, item.revision],
     queryFn: async ({ signal }) => {
+      if (item.kind === 'entry') {
+        const value = await session.api.reviewRouteEntry(item.id, signalFor(session, signal));
+        if (value.revision < item.revision || value.target_pull_number !== (item.target_pull_number ?? 0))
+          throw new ApiError('invalid_response', 'The route entry did not match the selected record.');
+        return { kind: 'entry' as const, value };
+      }
       if (item.kind === 'carried') {
         const value = await session.api.reviewObligation(item.id, signalFor(session, signal));
         if (
@@ -216,6 +306,7 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
           void query.refetch();
         }}
         busy={query.isFetching}
+        controlRef={retryRef}
         detail
       />
     );
@@ -228,14 +319,18 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
   const detailRevision = query.data.kind === 'native' ? query.data.value.route.revision : query.data.value.revision;
   if (detailRevision !== item.revision)
     return (
-      <div className="review-routed-error" role="status">
-        <p>This summary is out of date. Refresh routed findings to check the current receiver and details.</p>
-      </div>
+      <p ref={content} tabIndex={-1} className="review-routed-error" role="status">
+        This summary is out of date. Refresh routed findings to check the current receiver and details.
+      </p>
     );
   return (
     <>
-      <p className="item-meta">This assignment reflects the last loaded snapshot.</p>
-      {query.data.kind === 'native' ? (
+      <p ref={content} tabIndex={-1} className="item-meta">
+        This assignment reflects the last loaded snapshot.
+      </p>
+      {query.data.kind === 'entry' ? (
+        <RouteEntryContent value={query.data.value} />
+      ) : query.data.kind === 'native' ? (
         <NativeRoutedFindingContent value={query.data.value} />
       ) : (
         <CarriedObligationContent value={query.data.value} receiverSnapshot />
@@ -244,13 +339,7 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
   );
 }
 
-function RoutedFindingRow({
-  item,
-  number,
-}: {
-  item: ReviewRoutedFindingItem;
-  number?: number;
-}) {
+function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; number?: number }) {
   const { home } = useWorkspace();
   const [open, setOpen] = useState(false);
   const detailsID = useId();
@@ -323,7 +412,11 @@ function RoutedFindingRow({
           </span>
         </div>
       </div>
-      {attention && <p id={attentionID} className="review-routed-attention-reason">{attention}</p>}
+      {attention && (
+        <p id={attentionID} className="review-routed-attention-reason">
+          {attention}
+        </p>
+      )}
       <div id={detailsID} hidden={!open} className="review-routed-expanded">
         {open && <ReviewRoutedFindingDetails item={item} />}
       </div>
@@ -333,9 +426,10 @@ function RoutedFindingRow({
 
 function RoutedFindingsList({ number }: { number?: number }) {
   const { session, key, fail } = useWorkspace();
-  const paging = usePaging();
+  const paging = usePaging(JSON.stringify([key, number ?? 'attention']));
   const [hasNavigated, setHasNavigated] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const refreshRef = useReplacementFocus(() => heading.current);
   const movePage = (move: () => void) => {
     // The pager can disappear on an uncached read. Focus the persistent
     // section heading before changing the cursor, not after the async read.
@@ -368,40 +462,42 @@ function RoutedFindingsList({ number }: { number?: number }) {
     next: (cursor: string) => movePage(() => paging.next(cursor)),
   };
   const page = query.data;
+  const deferredTotal = useDeferredTotal(number);
+  const [showDeferred, setShowDeferred] = useState(false);
   // Refresh drops every other cached page of this view, so Previous loads a
   // fresh page instead of showing the old snapshot; the current cursor
   // reloads in place and keeps its rows until the new read arrives.
   const refresh = () => {
+    if (query.isFetching) return;
     queryClient.removeQueries({
       queryKey: viewKey,
       predicate: (cached) => cached.queryKey[viewKey.length] !== paging.cursor,
     });
     void query.refetch();
   };
-  if (number === undefined && !query.error && !hasNavigated) {
-    if (!page) return null;
-    if (
-      paging.number === 1 &&
-      !page.items.length &&
-      !page.has_more &&
-      Object.values(page.counts).every((count) => count === 0)
-    ) {
-      // Keep the attention list hidden when empty, but don't require a row
-      // before the reader can check for newly routed work.
-      return (
-        <button type="button" disabled={query.isFetching} onClick={refresh}>
-          Refresh routed findings requiring attention
-        </button>
-      );
-    }
-  }
+  // The project home hides a checked-empty attention list, until the reader
+  // pages within it (the pager focus target must stay mounted).
+  if (
+    number === undefined &&
+    !query.error &&
+    !hasNavigated &&
+    (!page ||
+      (paging.number === 1 &&
+        !page.items.length &&
+        !page.has_more &&
+        Object.values(page.counts).every((count) => count === 0) &&
+        !deferredTotal))
+  )
+    return null;
   return (
     <section
       className="panel review-routed-findings"
       aria-label={number === undefined ? 'Routed findings requiring attention' : `PR #${number} routed findings`}
     >
       <div className="review-routed-heading">
-        <h3 ref={heading} tabIndex={-1}>Routed Findings</h3>
+        <h3 ref={heading} tabIndex={-1}>
+          Routed Findings
+        </h3>
         {!query.error && page && (
           <div className="review-routed-counts" aria-label="All matching routed finding counts">
             <span className="review-routed-count review-routed-count-open">
@@ -413,10 +509,15 @@ function RoutedFindingsList({ number }: { number?: number }) {
             <span className="review-routed-count review-routed-count-rejected">
               Rejected: <strong>{page.counts.rejected}</strong>
             </span>
-            {(page.counts.deferred ?? 0) > 0 && (
-              <span className="review-routed-count review-routed-count-deferred">
-                Deferred: <strong>{page.counts.deferred}</strong>
-              </span>
+            {(deferredTotal ?? 0) > 0 && (
+              <button
+                type="button"
+                className="review-routed-count review-routed-count-deferred review-routed-filter"
+                aria-pressed={showDeferred}
+                onClick={() => setShowDeferred((shown) => !shown)}
+              >
+                Deferred: <strong>{deferredTotal}</strong>
+              </button>
             )}
             {page.counts.resolved > 0 && (
               <span className="review-routed-count review-routed-count-resolved">
@@ -426,17 +527,20 @@ function RoutedFindingsList({ number }: { number?: number }) {
           </div>
         )}
         {!query.error && page && (
-          <button type="button" disabled={query.isFetching} onClick={refresh}>
+          <button ref={refreshRef} type="button" aria-disabled={query.isFetching} onClick={refresh}>
             Refresh routed findings
           </button>
         )}
       </div>
-      {query.error ? (
+      {showDeferred ? (
+        <ReviewDeferredFindings number={number} />
+      ) : query.error ? (
         <>
           <ReadFailure
             error={query.error}
             retry={() => void query.refetch()}
             busy={query.isFetching}
+            controlRef={refreshRef}
           />
           {paging.number > 1 && !isTerminalReadFailure(query.error) && (
             <Pager paging={pagerPaging} label="routed findings" busy={query.isFetching} />
@@ -451,11 +555,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
           {page.items.length ? (
             <ul className="review-routed-list">
               {page.items.map((item) => (
-                <RoutedFindingRow
-                  key={`${item.kind}:${item.id}`}
-                  item={item}
-                  number={number}
-                />
+                <RoutedFindingRow key={`${item.kind}:${item.id}`} item={item} number={number} />
               ))}
             </ul>
           ) : (

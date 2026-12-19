@@ -1,0 +1,217 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	for round := 0; round < 2; round++ {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", dir}, &stdout, &stderr); code != 0 {
+			t.Fatalf("round %d: code %d diagnostics %s", round, code, stderr.String())
+		}
+		var result map[string]string
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result["state"] != "migrated" || result["quick_check"] != "ok" {
+			t.Fatalf("round %d: unexpected result %q %v", round, stdout.String(), err)
+		}
+		// A deploy charges schema changes to the handover pause; a rerun has none.
+		if want := strconv.FormatBool(round == 0); result["schema_changed"] != want || result["schema_seconds"] == "" {
+			t.Fatalf("round %d: schema change reported %q, want %s", round, stdout.String(), want)
+		}
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Spot-check domains created by different packages in the shared sequence.
+	for _, table := range []string{"jobs", "review_scheduling", "tracking_items", "operator_variable_history"} {
+		var n int
+		if err = db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("table %s missing after migrate: %v", table, err)
+		}
+	}
+}
+
+func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	migrate := func() {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("migrate code %d: %s", code, stderr.String())
+		}
+	}
+	migrate()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`ALTER TABLE connector_event_subscriptions DROP COLUMN last_reminder_at;
+		UPDATE metadata SET value='1' WHERE key='schema:connector_events';
+		DROP INDEX review_cli_preflight_observed;
+		UPDATE metadata SET value='3' WHERE key='schema:review_execution_indexes';
+		DROP INDEX inbox_sender_unacknowledged_page;
+		ALTER TABLE inbox_messages DROP COLUMN close_reason;
+		ALTER TABLE inbox_messages DROP COLUMN question_state;
+		ALTER TABLE inbox_messages DROP COLUMN kind;
+		CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence)
+		WHERE origin_kind='worker' AND outbox_state<3;
+		UPDATE metadata SET value='8' WHERE key='schema:inbox';
+		INSERT INTO projects(id,name,github_repository_id,repository)
+		VALUES('project_fixture','Fixture',1,'example/fixture');
+		INSERT INTO workers(project_id,id,name)
+		VALUES('project_fixture','worker_author','Author'),('project_fixture','worker_reader','Reader');
+		INSERT INTO inbox_conversations(project_id,id,root_message_id)
+		VALUES('project_fixture','conversation_fixture','message_root');
+		INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at)
+		VALUES('project_fixture','message_root','conversation_fixture','worker_author','worker_reader',NULL,'Original','2026-12-13T00:00:00Z'),
+		      ('project_fixture','message_reply','conversation_fixture','worker_reader','worker_author','message_root','Reply','2026-12-13T00:01:00Z');
+		INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision)
+		VALUES('project_fixture','message_root','worker_reader',1,1,3),
+		      ('project_fixture','message_reply','worker_author',0,0,1)`); err != nil {
+		t.Fatal(err)
+	}
+	migrate()
+	migrate()
+	var indexes string
+	if err := db.QueryRow(`SELECT (SELECT value FROM metadata WHERE key='schema:review_execution_indexes') ||
+		(SELECT count(*) FROM sqlite_schema WHERE type='index' AND name='review_cli_preflight_observed')`).Scan(&indexes); err != nil || indexes != "41" {
+		t.Fatalf("review_execution_indexes upgrade left %q: %v", indexes, err)
+	}
+	var version string
+	var preserved int
+	if err := db.QueryRow(`SELECT
+		(SELECT value FROM metadata WHERE key='schema:inbox'),
+		(SELECT count(*) FROM inbox_messages m JOIN inbox_recipient_state s
+		 ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
+		 WHERE m.kind='report' AND m.question_state='' AND m.close_reason='' AND
+		 ((m.id='message_root' AND m.body='Original' AND m.reply_to_message_id IS NULL AND m.outbox_state=3 AND s.seen=1 AND s.acknowledged=1 AND s.revision=3) OR
+		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "9" || preserved != 2 {
+		t.Fatalf("upgraded inbox v%s preserved %d reports with receipts: %v", version, preserved, err)
+	}
+}
+
+func TestMigrateRejectsInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{{"migrate"}, {"migrate", "--data-dir", ""}, {"migrate", "--data-dir", t.TempDir(), "extra"}, {"migrate", "--data-dir", t.TempDir(), "--timeout", "0"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, &stdout, &stderr); code != 2 || stdout.Len() != 0 {
+			t.Fatalf("%v: code %d stdout %q", args, code, stdout.String())
+		}
+	}
+}
+
+func TestMigrateValidateSourceCatchesStartupRefusal(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	migrate := func() (int, map[string]string) {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--domain-timeout", "30s", "--validate-source"}, &stdout, &stderr)
+		var result map[string]string
+		_ = json.Unmarshal(stdout.Bytes(), &result)
+		return code, result
+	}
+	if code, result := migrate(); code != 0 || result["source_validation"] != "ok" {
+		t.Fatalf("clean database: code %d result %v", code, result)
+	}
+	// A record the startup validator refuses (as on 4 Dec 2026) must stop the
+	// rehearsal instead of passing it.
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO metadata(key,value) VALUES('retention:last_pass','{"unknown_key":1}')`); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if code, result := migrate(); code == 0 {
+		t.Fatalf("refused source passed: %v", result)
+	}
+	// The rehearsal must leave no daemon boot, even when validation fails.
+	var boots int
+	if err := db.QueryRow(`SELECT count(*) FROM instance_boots`).Scan(&boots); err != nil || boots != 0 {
+		t.Fatalf("migration recorded a boot: count %d error %v", boots, err)
+	}
+
+	args := []string{"--data-dir", dir, "--listen", "127.0.0.1:0",
+		"--backup-destination", filepath.Join(t.TempDir(), "backups"), "--backup-interval", "24h", "--backup-keep", "2"}
+	for attempt := 1; attempt <= 3; attempt++ {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), args, &stdout, &stderr)
+		if code != 3 || !strings.Contains(stderr.String(), `"code":"backup_invalid"`) || stdout.Len() != 0 {
+			t.Fatalf("attempt %d: code %d stdout %q diagnostics %q", attempt, code, stdout.String(), stderr.String())
+		}
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM instance_boots WHERE clean_shutdown=0`).Scan(&boots); err != nil || boots != 3 {
+		t.Fatalf("failed startup records: count %d error %v", boots, err)
+	}
+	if _, err := db.Exec(`DELETE FROM metadata WHERE key='retention:last_pass'`); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stdout := &output{ready: make(chan struct{})}
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, args, stdout, &stderr) }()
+	select {
+	case <-stdout.ready:
+	case code := <-done:
+		t.Fatalf("recovery stopped before serving: code %d diagnostics %s", code, stderr.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("recovery did not start serving")
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("recovery shutdown: code %d diagnostics %s", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("recovered daemon did not shut down")
+	}
+	var severity, detail string
+	err = db.QueryRow(`SELECT severity,detail FROM instance_health_issues WHERE kind='unclean_restart' AND state='open'`).Scan(&severity, &detail)
+	if err != nil || severity != "critical" || !strings.Contains(detail, "managed backup startup validation") || !strings.Contains(detail, "3 unclean starts") {
+		t.Fatalf("restart issue: severity %q detail %q error %v", severity, detail, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM instance_boots WHERE clean_shutdown=1`).Scan(&boots); err != nil || boots != 1 {
+		t.Fatalf("orderly shutdown records: count %d error %v", boots, err)
+	}
+}
+
+// A pending backfill this binary does not run would leave its readers
+// trusting incomplete derived data, so migrate (and the daemon, which shares
+// ensureDaemonSchemas) refuses it before serving; --backfills accepts the flag.
+func TestMigrateRefusesUnknownPendingBackfill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--backfills"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("migrate code %d: %s", code, stderr.String())
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO metadata(key,value) VALUES('backfill:from_a_newer_binary','{"cursor":""}')`); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"migrate", "--data-dir", dir}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "schema_unsupported") {
+		t.Fatalf("unknown pending backfill: code %d, diagnostics %s", code, stderr.String())
+	}
+}

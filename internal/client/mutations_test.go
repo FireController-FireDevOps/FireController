@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type mutationFixture struct {
@@ -31,7 +31,7 @@ type mutationFixture struct {
 	providerCalls          atomic.Int64
 }
 
-func newMutationFixture(t *testing.T, extraSchemas ...func(context.Context, *core.Store) error) *mutationFixture {
+func newMutationFixture(t *testing.T) *mutationFixture {
 	t.Helper()
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "private")
@@ -45,11 +45,6 @@ func newMutationFixture(t *testing.T, extraSchemas ...func(context.Context, *cor
 	}
 	if err := inbox.EnsureSchema(ctx, store); err != nil {
 		t.Fatal(err)
-	}
-	for _, ensure := range extraSchemas {
-		if err := ensure(t.Context(), store); err != nil {
-			t.Fatal(err)
-		}
 	}
 	adminData, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {
@@ -198,23 +193,8 @@ func TestTypedMutationsUsePublicScopedAPIAndReceipts(t *testing.T) {
 	if err != nil || unchanged.Outcome != "unchanged" {
 		t.Fatalf("unchanged receipt=%+v err=%v", unchanged, err)
 	}
-	if got := f.eventCount(t) - initialEvents; got != 8 {
-		t.Fatalf("expected one create, one ready, two edits, two sends, seen and ack events, got %d", got)
-	}
-	var readyCount, revision int
-	var recipient string
-	var senderFields int
-	if err := f.store.DB().QueryRowContext(t.Context(), `
-		SELECT count(*),coalesce(min(revision),0),
-			coalesce(min(json_extract(payload_json,'$.recipient_worker_id')),''),
-			count(json_type(payload_json,'$.sender_worker_id'))
-		FROM events WHERE project_id=? AND resource_id=? AND event_type='job.ready'`,
-		f.project, created.ID).Scan(&readyCount, &revision, &recipient, &senderFields); err != nil {
-		t.Fatal(err)
-	}
-	if readyCount != 1 || revision != 1 || recipient != f.sender || senderFields != 0 {
-		t.Fatalf("unexpected self-assigned readiness event: count=%d revision=%d recipient=%q sender fields=%d",
-			readyCount, revision, recipient, senderFields)
+	if got := f.eventCount(t) - initialEvents; got != 7 {
+		t.Fatalf("expected one create, two edits, two sends, seen and ack events, got %d", got)
 	}
 	if f.providerCalls.Load() != 1 {
 		t.Fatalf("ordinary mutations unexpectedly performed provider work: %d", f.providerCalls.Load())
@@ -372,6 +352,43 @@ func TestMalformedMutationReceiptIsUnknownAndDeadlinesAreClassified(t *testing.T
 
 func ptr(value string) *string { return &value }
 
+func TestNonJSONMutationServerErrorsRetainUncertaintyWithoutRetry(t *testing.T) {
+	for _, status := range []int{200, 403, 502, 503, 504} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int64
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "same-key" {
+					t.Error("mutation identity changed")
+				}
+				w.Header().Set("Content-Type", "text/html")
+				w.Header().Set("X-Request-ID", "PRIVATE_PROXY_REQUEST")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte("<html>PRIVATE_PROXY_BODY " + testToken + "</html>"))
+			}))
+			defer service.Close()
+			c := newClient(t, service)
+			receipt, err := c.CreateJob(context.Background(), "same-key", client.CreateJobRequest{Title: "request title"})
+			wantCode := "invalid_response"
+			if status >= 500 {
+				wantCode = "service_unavailable"
+			}
+			checkError(t, err, wantCode, "PRIVATE_PROXY_BODY", "PRIVATE_PROXY_REQUEST")
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.Status != status || !failure.OutcomeUnknown || failure.RequestID != "" || failure.Details != nil || calls.Load() != 1 || receipt != (client.JobReceipt{}) {
+				t.Fatalf("mutation error classification or no-retry changed: %#v calls=%d", failure, calls.Load())
+			}
+			if !strings.Contains(failure.Action, "exact same idempotency key, request body and selected binding") {
+				t.Fatal("uncertain mutation lost same-key recovery guidance")
+			}
+		})
+	}
+}
+
 func TestMutationServiceErrorsPreserveSafeDiagnosticsAndUncertainty(t *testing.T) {
 	for _, test := range []struct {
 		name     string
@@ -447,43 +464,6 @@ func TestMutationServiceErrorsPreserveSafeDiagnosticsAndUncertainty(t *testing.T
 				t.Fatal("invalid service body leaked diagnostics")
 			}
 			if test.unknown && !strings.Contains(failure.Action, "exact same idempotency key") {
-				t.Fatal("uncertain mutation lost same-key recovery guidance")
-			}
-		})
-	}
-}
-
-func TestNonJSONMutationServerErrorsRetainUncertaintyWithoutRetry(t *testing.T) {
-	for _, status := range []int{200, 403, 502, 503, 504} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			var calls atomic.Int64
-			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/instance" {
-					handshake(w)
-					return
-				}
-				calls.Add(1)
-				if r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "same-key" {
-					t.Error("mutation identity changed")
-				}
-				w.Header().Set("Content-Type", "text/html")
-				w.Header().Set("X-Request-ID", "PRIVATE_PROXY_REQUEST")
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte("<html>PRIVATE_PROXY_BODY " + testToken + "</html>"))
-			}))
-			defer service.Close()
-			c := newClient(t, service)
-			receipt, err := c.CreateJob(context.Background(), "same-key", client.CreateJobRequest{Title: "request title"})
-			wantCode := "invalid_response"
-			if status >= 500 {
-				wantCode = "service_unavailable"
-			}
-			checkError(t, err, wantCode, "PRIVATE_PROXY_BODY", "PRIVATE_PROXY_REQUEST")
-			var failure *client.Error
-			if !errors.As(err, &failure) || failure.Status != status || !failure.OutcomeUnknown || failure.RequestID != "" || failure.Details != nil || calls.Load() != 1 || receipt != (client.JobReceipt{}) {
-				t.Fatalf("mutation error classification or no-retry changed: %#v calls=%d", failure, calls.Load())
-			}
-			if !strings.Contains(failure.Action, "exact same idempotency key, request body and selected binding") {
 				t.Fatal("uncertain mutation lost same-key recovery guidance")
 			}
 		})

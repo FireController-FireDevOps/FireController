@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 var cliCaptureName = regexp.MustCompile(`^review_attempt_[0-9a-f]{32}\.json$`)
@@ -30,59 +30,39 @@ func PruneCLICaptures(ctx context.Context, store *core.Store, dataDir string, no
 		return 0, nil
 	}
 	var removed int64
-	var itemErr error
 	for _, dir := range []struct {
 		name     string
 		recorded bool
 	}{{"review-captures", true}, {"cli-exhaustion-captures", false}} {
-		if err := ctx.Err(); err != nil {
-			return removed, errors.Join(itemErr, err)
-		}
 		root := filepath.Join(dataDir, dir.name)
 		info, err := os.Lstat(root)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return removed, errors.Join(itemErr, captureError("capture_unavailable"))
+			return removed, captureError("capture_unavailable")
 		}
-		n, unlinkErr, err := pruneCLIDirectory(ctx, store, root, dir.recorded, now)
+		n, err := pruneCLIDirectory(ctx, store, root, dir.recorded, now)
 		removed += n
-		if itemErr == nil {
-			itemErr = unlinkErr
-		}
 		if err != nil {
-			return removed, errors.Join(itemErr, err)
+			return removed, err
 		}
 	}
-	return removed, itemErr
+	return removed, nil
 }
 
-func pruneCLIDirectory(ctx context.Context, store *core.Store, root string, recorded bool, now time.Time) (removed int64, unlinkErr, fatalErr error) {
+func pruneCLIDirectory(ctx context.Context, store *core.Store, root string, recorded bool, now time.Time) (int64, error) {
 	f, err := os.Open(root)
 	if err != nil {
-		return 0, nil, captureError("capture_unavailable")
+		return 0, captureError("capture_unavailable")
 	}
 	defer f.Close()
-	// Retry directory durability on a complete pass even if all old names
-	// are already absent; on an interrupted pass, settle work done so far.
-	complete := false
-	defer func() {
-		if (complete || removed > 0) && syncCaptureDirectory(root) != nil {
-			fatalErr = errors.Join(fatalErr, captureError("capture_unavailable"))
-		}
-	}()
+	var removed int64
 	for {
 		if err := ctx.Err(); err != nil {
-			return removed, unlinkErr, err
+			return removed, err
 		}
 		entries, readErr := f.ReadDir(cliReleaseBatch)
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return removed, unlinkErr, captureError("capture_unavailable")
-		}
-		if len(entries) == 0 {
-			break
-		}
 		var ids []string
 		for _, e := range entries {
 			if cliCaptureName.MatchString(e.Name()) && e.Type().IsRegular() {
@@ -96,24 +76,25 @@ func pruneCLIDirectory(ctx context.Context, store *core.Store, root string, reco
 			gone, err = reviewexec.AgedFinishedAttempts(ctx, store.DB(), ids, now)
 		}
 		if err != nil {
-			return removed, unlinkErr, err
+			return removed, err
 		}
 		for _, id := range gone {
-			if err := ctx.Err(); err != nil {
-				return removed, unlinkErr, err
-			}
-			if err := os.Remove(filepath.Join(root, id+".json")); err != nil {
-				if !errors.Is(err, os.ErrNotExist) && unlinkErr == nil {
-					unlinkErr = captureError("capture_unavailable")
-				}
-				continue
+			if err := os.Remove(filepath.Join(root, id+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return removed, captureError("capture_unavailable")
 			}
 			removed++
 		}
-		if errors.Is(readErr, io.EOF) {
+		if errors.Is(readErr, io.EOF) || len(entries) == 0 {
 			break
 		}
+		if readErr != nil {
+			return removed, captureError("capture_unavailable")
+		}
 	}
-	complete = true
-	return removed, unlinkErr, nil
+	if removed > 0 {
+		if err := syncCaptureDirectory(root); err != nil {
+			return removed, captureError("capture_unavailable")
+		}
+	}
+	return removed, nil
 }

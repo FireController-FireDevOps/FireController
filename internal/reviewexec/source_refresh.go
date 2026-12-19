@@ -9,9 +9,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type SourceRefreshRequest struct {
@@ -86,7 +87,7 @@ func (e *Engine) EnqueueSourceRefresh(ctx context.Context, scope core.Scope, key
 			return nil, err
 		}
 		if revision != r.ExpectedConfigurationRevision {
-			return nil, conflict()
+			return nil, configurationRevisionConflict(revision)
 		}
 		if e.validateConfiguration(c) != nil {
 			return nil, core.Fail("capability_unavailable", "The configured source reader is unavailable.", 409)
@@ -278,43 +279,27 @@ func (e *Engine) refreshBinding(ctx context.Context, tx *sql.Tx, r sourceRefresh
 // reads. The actual parent can lie after the target or outside the queue; its
 // identity comes from provider facts, while its enrollment must remain stable.
 func sameSourceTargetConfiguration(a, b Configuration, number, parent int64) bool {
-	if a.CapabilityID != b.CapabilityID || a.Mode != b.Mode || !sameChannelSet(a.Channels, b.Channels) {
+	if a.CapabilityID != b.CapabilityID || a.Mode != b.Mode || queueSortMode(a) != queueSortMode(b) || !slices.Equal(a.Channels, b.Channels) {
 		return false
 	}
 	left, right := slices.Index(a.Queue, number), slices.Index(b.Queue, number)
 	return left >= 0 && right == left && slices.Equal(a.Queue[:left+1], b.Queue[:right+1]) && (parent == 0 || slices.Contains(a.Queue, parent) == slices.Contains(b.Queue, parent))
 }
 
-func sameChannelSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for _, channel := range a {
-		if !slices.Contains(b, channel) {
-			return false
-		}
-	}
-	return true
-}
-
 func sameSourceConfiguration(a, b Configuration) bool {
-	return a.CapabilityID == b.CapabilityID && a.Mode == b.Mode && slices.Equal(a.Queue, b.Queue) && sameChannelSet(a.Channels, b.Channels)
+	return a.CapabilityID == b.CapabilityID && a.Mode == b.Mode && queueSortMode(a) == queueSortMode(b) && slices.Equal(a.Queue, b.Queue) && slices.Equal(a.Channels, b.Channels)
 }
 func sourceConfiguration(ctx context.Context, tx *sql.Tx, project string, revision int64) (Configuration, error) {
 	var c Configuration
-	var rawBody any
-	if err := tx.QueryRowContext(ctx, `SELECT body_json FROM review_execution_config WHERE project_id=? AND revision=?`, project, revision).Scan(&rawBody); err != nil {
+	var body string
+	if err := tx.QueryRowContext(ctx, `SELECT body_json FROM review_execution_config WHERE project_id=? AND revision=?`, project, revision).Scan(&body); err != nil {
 		return c, err
 	}
-	body, ok := rawBody.(string)
-	if ok && len(body) <= 8192 {
-		var err error
-		body, err = resolveConfigurationQueue(ctx, tx, project, body)
-		if err != nil {
-			return c, err
-		}
+	body, err := reviews.ResolveQueueConfiguration(ctx, tx, project, body)
+	if err != nil {
+		return c, err
 	}
-	if !ok || len(body) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
+	if strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
 		return c, newStoredUnavailable(storedConfigurationHistory, "Stored source refresh is unavailable.")
 	}
 	return c, nil
@@ -370,6 +355,7 @@ func (e *Engine) StartSourceRefresh(ctx context.Context, readers map[string]Targ
 		}
 		owned[id] = r
 	}
+	e.setRouteThreadReaders(owned)
 	if !e.sourceRunning.CompareAndSwap(false, true) {
 		return nil, conflict()
 	}
@@ -467,10 +453,6 @@ func retrySourceRefreshLocal(ctx context.Context, local func() error) error {
 	}
 }
 
-func (e *Engine) sourceRefreshLoop(ctx context.Context, readers map[string]TargetReader) error {
-	return e.sourceRefreshLoopScheduled(ctx, readers, newSourceRefreshSchedule())
-}
-
 func (e *Engine) sourceRefreshLoopScheduled(ctx context.Context, readers map[string]TargetReader, schedule *sourceRefreshSchedule) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -508,13 +490,10 @@ func (e *Engine) sourceRefreshLoopScheduled(ctx context.Context, readers map[str
 		}
 	}
 }
-func (e *Engine) refreshNext(ctx context.Context, readers map[string]TargetReader) (bool, error) {
-	return e.refreshNextScheduled(ctx, readers, newSourceRefreshSchedule())
-}
-
 func (e *Engine) refreshNextScheduled(ctx context.Context, readers map[string]TargetReader, schedule *sourceRefreshSchedule) (bool, error) {
 	var selected *sourceRefresh
 	var configuration Configuration
+	var metadataPins map[int64]reviews.SourceMetadataPin
 	var changed string
 
 	var project, id string
@@ -572,6 +551,12 @@ func (e *Engine) refreshNextScheduled(ctx context.Context, readers map[string]Ta
 				changed = r.ID
 				return e.updateSourceRefresh(ctx, tx, r, "held", reason, nil, "null", "null")
 			}
+			if e.publishAttempt != nil {
+				metadataPins, err = reviews.PinSourceMetadata(ctx, tx, r.ProjectID, []int64{r.PullNumber})
+				if err != nil {
+					return err
+				}
+			}
 			if err = e.updateSourceRefresh(ctx, tx, r, "running", "", nil, "null", "null"); err != nil {
 				return err
 			}
@@ -602,7 +587,7 @@ func (e *Engine) refreshNextScheduled(ctx context.Context, readers map[string]Ta
 	if r.IncludeReadiness {
 		budget += 15 * time.Second
 	}
-	operationCtx, cancel := context.WithTimeout(ctx, budget)
+	operationCtx, cancel := context.WithTimeout(reviewprovider.WithGitHubCaller(ctx, "source_refresh"), budget)
 	defer cancel()
 	readCtx, sourceCancel := context.WithTimeout(operationCtx, 15*time.Second)
 	plan, readErr := ResolveSourceObservation(readCtx, readers[r.capability], r.repositoryID, configuration, r.PullNumber, r.HeadSHA)
@@ -635,9 +620,6 @@ func (e *Engine) refreshNextScheduled(ctx context.Context, readers map[string]Ta
 				checked.Observation = &observation
 			}
 			_, reason, err := e.refreshBinding(ctx, tx, checked)
-			if isStoredUnavailable(err, storedConfigurationHistory) {
-				reason, err = "source_configuration_changed", nil
-			}
 			if err != nil {
 				return err
 			}
@@ -656,6 +638,9 @@ func (e *Engine) refreshNextScheduled(ctx context.Context, readers map[string]Ta
 			retainedCI, retainedReview := "null", "null"
 			if state == "completed" {
 				retainedCI, retainedReview = ciBody, reviewBody
+				if err = publishSourceRefreshStatus(ctx, tx, core.Scope{ProjectID: r.ProjectID, PrincipalID: r.actor, WorkerID: r.worker}, r.repositoryID, metadataPins, plan, ci, review, ""); err != nil {
+					return err
+				}
 			}
 			return e.updateSourceRefresh(ctx, tx, r, state, reason, retained, retainedCI, retainedReview)
 		})
@@ -718,7 +703,8 @@ func (e *Engine) ReadSourcePolicyAssessment(ctx context.Context, scope core.Scop
 		}
 		observation := *r.Observation
 		result = SourcePolicyAssessment{ProjectID: scope.ProjectID, RefreshID: r.ID, Source: "observed_comparison", ConfigurationRevision: r.ConfigurationRevision, SourceObservedAt: observation.ObservedAt, EvaluatedAt: stamp(), State: "unconfigured", Target: observation, Channels: []PolicyAssessmentChannel{}}
-		// Source applicability shares CI/readiness's target-scoped binding.
+		// Applicability is shared with CI/readiness; current reader authorization
+		// remains independent of the actor who originally collected the source.
 		revision, bindingReason, err := e.assessmentSourceBinding(ctx, tx, r)
 		if err != nil {
 			return err
@@ -804,9 +790,10 @@ func (e *Engine) notifySourceRefresh(id string) {
 	}
 }
 func (e *Engine) WaitSourceRefresh(ctx context.Context, scope core.Scope, id string, maxWait time.Duration) (SourceRefreshOperation, error) {
-	if ctx == nil || e == nil || e.store == nil || !validRefreshID(id) || !identifier.MatchString(scope.PrincipalID) || maxWait < 0 || maxWait > 60*time.Second {
+	if ctx == nil || e == nil || e.store == nil || !validRefreshID(id) || !identifier.MatchString(scope.PrincipalID) || maxWait < 0 || maxWait > 900*time.Second {
 		return SourceRefreshOperation{}, invalid()
 	}
+	deadline := time.Now().Add(maxWait)
 	waitCtx, cleanupWait := e.resultWaitContext(ctx)
 	defer cleanupWait()
 	canceled := func() error {
@@ -816,7 +803,12 @@ func (e *Engine) WaitSourceRefresh(ctx context.Context, scope core.Scope, id str
 		if waitCtx.Err() != nil {
 			return SourceRefreshOperation{}, canceled()
 		}
-		value, err := e.ReadSourceRefresh(waitCtx, scope, id)
+		var value SourceRefreshOperation
+		err := core.RetryReadAdmission(waitCtx, deadline, func(readCtx context.Context) error {
+			var readErr error
+			value, readErr = e.ReadSourceRefresh(readCtx, scope, id)
+			return readErr
+		})
 		if waitCtx.Err() != nil {
 			return SourceRefreshOperation{}, canceled()
 		}
@@ -854,7 +846,7 @@ func (e *Engine) WaitSourceRefresh(ctx context.Context, scope core.Scope, id str
 			delete(e.sourceWaiterPrincipals, waiter.principal)
 		}
 	}()
-	timer := time.NewTimer(maxWait)
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for {
 		value, err := read()
@@ -872,4 +864,12 @@ func (e *Engine) WaitSourceRefresh(ctx context.Context, scope core.Scope, id str
 		case <-waiter.changed:
 		}
 	}
+}
+
+func (e *Engine) refreshNext(ctx context.Context, readers map[string]TargetReader) (bool, error) {
+	return e.refreshNextScheduled(ctx, readers, newSourceRefreshSchedule())
+}
+
+func (e *Engine) sourceRefreshLoop(ctx context.Context, readers map[string]TargetReader) error {
+	return e.sourceRefreshLoopScheduled(ctx, readers, newSourceRefreshSchedule())
 }

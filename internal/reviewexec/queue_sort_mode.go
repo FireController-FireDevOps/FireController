@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"slices"
 
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // Queue sorting is independent of stacked/independent source admission. Empty
@@ -22,11 +22,7 @@ func orderedConfiguredQueue(ctx context.Context, tx *sql.Tx, project string, c C
 	case "manual":
 		return slices.Clone(c.Queue), nil
 	case "auto":
-		order, err := reviews.OrderedExecutionQueue(ctx, tx, project, c.Queue)
-		if reviews.IsRetainedQueuePriorityError(err) {
-			return nil, &automaticProjectStateError{err}
-		}
-		return order, err
+		return reviews.OrderedExecutionQueue(ctx, tx, project, c.Queue)
 	default:
 		return nil, invalid()
 	}

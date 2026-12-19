@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestManagedRegistrationSettlesAfterCreationCancellation(t *testing.T) {
@@ -370,9 +370,7 @@ func TestManagedRegistrationRuntimeHoldWaitsForCancellation(t *testing.T) {
 	go func() { done <- m.Run(ctx, func(err error) { reported <- err }) }()
 	select {
 	case <-reported:
-	case err := <-done:
-		t.Fatal("managed worker exited before reporting registration hold", err)
-	case <-time.After(30 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("registration hold was not reported")
 	}
 	// Coordination remains usable while the enabled supervisor is idle.

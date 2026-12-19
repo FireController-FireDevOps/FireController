@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // HostedObservationPruneDomain records, per attempt, the leading observation
@@ -42,7 +42,6 @@ func hostedObservationsPrunedThrough(ctx context.Context, q rowQuerier, attemptI
 const HostedObservationPruneValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + `
 AND NOT EXISTS(SELECT 1 FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id AND h.position<=p.pruned_through)
 AND EXISTS(SELECT 1 FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id AND h.position=p.pruned_through+1)
-AND (SELECT count(*)=max(h.position)-p.pruned_through FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id)
 AND julianday(p.pruned_at) IS NOT NULL)`
 
 // prunableHostedAttempts selects finished attempts past the cutoff whose PR is
@@ -224,6 +223,31 @@ func PruneHostedObservations(ctx context.Context, store *core.Store, cutoff time
 		}
 		after = last
 	}
+}
+
+// PruneReviewInternals runs every raw review internals family in order and
+// returns rows per table, for the maintenance pass.
+func PruneReviewInternals(ctx context.Context, store *core.Store, cutoff time.Time, dryRun bool) (map[string]int64, error) {
+	n, err := PruneHostedObservations(ctx, store, cutoff, dryRun)
+	counts := map[string]int64{"review_hosted_observations": n.Observations, "review_hosted_capture_releases": n.Releases, "events": n.Events}
+	if err != nil {
+		return counts, err
+	}
+	s, err := PruneHeldSelections(ctx, store, cutoff, dryRun)
+	counts["review_selections"], counts["review_automatic_selections"] = s.Selections, s.Automatic
+	counts["events"] += s.Events
+	if err != nil {
+		return counts, err
+	}
+	report := InternalsPruneReport{}
+	err = PruneCheckpointRevisions(ctx, store, cutoff, dryRun, report)
+	if err == nil {
+		err = PruneSourceRefreshes(ctx, store, cutoff, dryRun, report)
+	}
+	for table, n := range report {
+		counts[table] += n
+	}
+	return counts, err
 }
 
 func readTx(ctx context.Context, store *core.Store, run func(context.Context, *sql.Tx) error) error {

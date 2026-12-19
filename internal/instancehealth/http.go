@@ -6,30 +6,31 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/healthidentity"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
 
 var issueIDPattern = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
+var entityIDPattern = regexp.MustCompile(`^[a-z]+_[0-9a-f]{32}$`)
 
 const maxOperators = 16
 
 // IssueList is the list response; home tells a browser whether to show the banner.
 type IssueList struct {
-	Visible                 bool        `json:"visible"`
-	OperationsHomeProjectID string      `json:"operations_home_project_id,omitempty"`
-	OpenCount               int64       `json:"open_count"`
-	OpenCriticalCount       int64       `json:"open_critical_count"`
-	OperatorsConfigured     bool        `json:"operators_configured"`
-	Issues                  []Issue     `json:"issues"`
-	StuckWork               []StuckWork `json:"stuck_work,omitempty"`
+	// Visible is false, with no issues, for a caller without access.
+	Visible                 bool    `json:"visible"`
+	OperationsHomeProjectID string  `json:"operations_home_project_id,omitempty"`
+	OperatorsConfigured     bool    `json:"operators_configured"`
+	Issues                  []Issue `json:"issues"`
+	// StuckWork is opt-in (stuck_work=true) so strict older clients keep
+	// their exact shape. Agent work waits are never in Issues.
+	StuckWork []StuckWork `json:"stuck_work,omitempty"`
 }
 
 type Operator struct {
@@ -42,11 +43,6 @@ type Settings struct {
 	Operators               []Operator `json:"operators"`
 	PushConfigured          bool       `json:"push_configured"`
 	UpdatedAt               string     `json:"updated_at,omitempty"`
-}
-
-type settingsRequest struct {
-	OperationsHomeProjectID string   `json:"operations_home_project_id"`
-	Operators               []string `json:"operators"`
 }
 
 type resolveRequest struct {
@@ -62,9 +58,9 @@ func Register(mux apiroutes.Registrar, store *core.Store, monitor *Monitor) {
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/issues/{issue_id}", readIssue(store))
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/issues/{issue_id}/resolve", resolveIssue(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/settings", readSettings(store, monitor))
-	apiroutes.Client(mux).HandleFunc("PUT "+base+"/settings", writeSettings(store, monitor))
 	apiroutes.Private(mux).HandleFunc("POST "+base+"/test-push", testPush(store, monitor))
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}", reportIssue(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/watched-branches", readWatchedBranches(store))
 }
 
 // ReportedKinds are the problems an outside reporter may open for a worker.
@@ -85,65 +81,26 @@ type reportRequest struct {
 
 // ReportResult is the reported issue, or only the outcome when nothing is open.
 type ReportResult struct {
-	Outcome  string `json:"outcome"`
-	Issue    *Issue `json:"issue,omitempty"`
-	Identity string `json:"report_identity,omitempty"`
+	Outcome string `json:"outcome"`
+	Issue   *Issue `json:"issue,omitempty"`
 }
 
-const bootstrapCredentialPrefix = "fc_admin_"
+var secretLike = regexp.MustCompile(`(?i)https?://\S+|[A-Za-z0-9_\-]{24,}`)
 
-// Explicit credential fields are scrubbed even when their values are short or
-// look like diagnostic codes. Delimiters keep the neighboring diagnosis intact.
-// In quoted fields, a backslash and the following character are one unit.
-// Embedded newlines belong to the same field until its closing quote. A clipped
-// quoted value consumes the remaining input, including an incomplete escape.
-const quotedCredentialValue = `(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$))`
-const credentialFieldValue = `(?:` + quotedCredentialValue + `|[^\s,;\]})"']+)`
+// identifierLike are FireController IDs, lowercase commit or capture digests
+// and snake_case error or reason codes (letters only, such as
+// automation_authorization_changed), which a fault report needs and which
+// are not credentials.
+var identifierLike = regexp.MustCompile(`^([a-z]+(_[a-z]+)*_[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[a-z]+(_[a-z]+)+)$`)
 
-const authorizationFieldPrefix = `\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?`
-
-// Keep Basic and Bearer handling intact. For other explicit schemes redact
-// a single credential field on the same line, not neighboring diagnostics.
-const sameLineAuthorizationValue = `(?:"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?\r?$)|'(?:[^'\\\r\n]|\\[^\r\n])*(?:'|\\?\r?$)|[^\s,;\]})"']+)`
-
-var authorizationField = regexp.MustCompile(`(?i)(?:(` + authorizationFieldPrefix +
-	`(?:Basic|Bearer)[ \t]+)` + credentialFieldValue + `|(` + authorizationFieldPrefix +
-	`[a-z][a-z0-9_.+-]*[ \t]+)` + `(?m:` + sameLineAuthorizationValue + `))`)
-
-const credentialFieldPrefix = `(?i)(\b(?:token|auth[_-]?token|access[_-]token|refresh[_-]token|id[_-]token|api[_-]key|x-api-key|password|client[ _-]secret)\b["']?[ \t]*[:=]`
-
-// Across a line break, only an explicit opening quote identifies a value.
-// Leave unrelated bare text on the next line alone.
-var credentialField = regexp.MustCompile(`(?:` + credentialFieldPrefix + `[ \t]*[\r\n][ \t\r\n]*)` +
-	quotedCredentialValue + `|` + credentialFieldPrefix + `[ \t]*)` + credentialFieldValue + `)`)
-
-var secretLike = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|\bmailto:)\S+|[A-Za-z0-9_\-]{24,}`)
-
-// diagnosticCodeLike preserves ordinary letters-only snake_case diagnostic
-// words. Free text does not exempt opaque identifiers or digest-shaped data.
-var diagnosticCodeLike = regexp.MustCompile(`^[a-z]+(_[a-z]+)+$`)
-
-// Recognize rooted paths at text boundaries, not slashes within labels.
-const localPathRoot = `(?:/|~/|[A-Za-z]:[/\\]|\\\\)`
-
-var angleLocalPathLike = regexp.MustCompile(`<` + localPathRoot + `[^<>\r\n]*>`)
-
-var localPathLike = regexp.MustCompile(
-	`(^|[\s([={,:])(?:"` + localPathRoot + `[^"\r\n]*"|'` + localPathRoot + `[^'\r\n]*'|['"]?` + localPathRoot + `[^\s'"]+)`,
-)
-
-// redact bounds reported text and drops URLs, local paths and token-like strings.
+// redact bounds reported text and drops URLs and token-like strings.
 func redact(value string) string {
-	value = authorizationField.ReplaceAllString(value, "${1}${2}[redacted]")
-	value = credentialField.ReplaceAllString(value, "${1}${2}[redacted]")
-	value = secretLike.ReplaceAllStringFunc(value, func(match string) string {
-		if diagnosticCodeLike.MatchString(match) {
+	return short(secretLike.ReplaceAllStringFunc(short(value, 600), func(match string) string {
+		if identifierLike.MatchString(match) {
 			return match
 		}
 		return "[redacted]"
-	})
-	value = angleLocalPathLike.ReplaceAllString(value, "<[redacted]>")
-	return short(localPathLike.ReplaceAllString(value, "${1}[redacted]"), 300)
+	}), 300)
 }
 
 // reportIssue lets a project write credential open or resolve one worker's
@@ -153,12 +110,12 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, worker := r.PathValue("kind"), r.PathValue("worker_id")
 		var body reportRequest
-		if err := core.ReadJSONLimit(w, r, &body, 16<<10); err != nil {
+		if err := core.ReadJSONLimit(w, r, &body, 4096); err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		if !ReportedKinds[kind] || core.ValidateRetainedWorkerID(worker) != nil || body.State != "open" && body.State != "resolved" || len(body.Detail) > 2000 || body.Reference != "" && (kind != "controller_fault" || (!referencePattern.MatchString(body.Reference) || strings.HasPrefix(body.Reference, bootstrapCredentialPrefix))) {
-			core.WriteError(w, core.Fail("validation_failed", "Report kind wake_failed, wake_stuck or controller_fault for a worker identity with state open or resolved and a short detail; only controller_fault takes a reference, one FireController ID.", 400))
+		if !ReportedKinds[kind] || !entityIDPattern.MatchString(worker) || !strings.HasPrefix(worker, "worker_") || body.State != "open" && body.State != "resolved" || len(body.Detail) > 2000 || body.Reference != "" && (kind != "controller_fault" || !referencePattern.MatchString(body.Reference)) {
+			core.WriteError(w, core.Fail("validation_failed", "Report kind wake_failed, wake_stuck or controller_fault for a worker_ identity with state open or resolved and a short detail; only controller_fault takes a reference, one FireController ID.", 400))
 			return
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
@@ -166,40 +123,21 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		subject := scope.ProjectID + "/" + url.PathEscape(worker)
-		if body.Reference != "" {
-			subject += "/" + body.Reference
-		}
-		subject = short(subject, 160)
-		partition, identity := healthidentity.Report(scope.ProjectID, worker, kind, body.Reference)
-		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: reportOperation, Target: worker + ":" + kind, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
-			if worker == scope.WorkerID {
-				return nil
-			}
-			bound, err := core.IsBoundConnectorWorker(ctx, tx, scope)
-			if err != nil {
-				return err
-			}
-			if bound {
-				return core.Fail("forbidden", "The credential does not grant this worker operation.", 403)
-			}
-			return nil
-		}}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.report", Target: worker + ":" + kind, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if err := core.CheckWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
 			now := time.Now().UTC()
+			subject := scope.ProjectID + "/" + worker
+			if body.Reference != "" {
+				subject += "/" + body.Reference
+			}
 			if body.State == "open" {
-				if kind == "controller_fault" {
-					if err := checkFaultReportBudget(ctx, tx, partition, identity, now); err != nil {
-						return nil, err
-					}
-				}
 				detail := redact(body.Detail)
 				if detail == "" && kind == "controller_fault" {
 					detail = "Reported without detail."
@@ -210,40 +148,31 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 				if err != nil {
 					return nil, err
 				}
-				if err = observeReported(ctx, tx, ops, now, observation{kind: kind, subject: subject, reportIdentity: identity, severity: "warning", escalate: reportEscalate, detail: detail, repeat: true}); err != nil {
+				if err = observe(ctx, tx, ops, now, observation{kind: kind, subject: subject, severity: "warning", escalate: reportEscalate, detail: detail}); err != nil {
 					return nil, err
 				}
 			} else {
-				issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND report_identity=? AND state='open'`, kind, identity))
+				issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? AND state='open'`, kind, subject))
 				if errors.Is(err, sql.ErrNoRows) {
 					return ReportResult{Outcome: "unchanged"}, nil
 				}
 				if err != nil {
 					return nil, err
 				}
-				if err = resolve(ctx, tx, issue, stamp(now), "reported resolved"); err != nil {
-					return nil, err
-				}
-				resolved, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=?`, issue.ID))
+				ops, err := readOperators(ctx, tx)
 				if err != nil {
 					return nil, err
 				}
-				return ReportResult{Outcome: body.State, Issue: &resolved, Identity: identity}, nil
+				if err = resolve(ctx, tx, ops, issue, stamp(now), "reported resolved"); err != nil {
+					return nil, err
+				}
 			}
-			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND report_identity=? AND state='open'`, kind, identity))
+			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? ORDER BY state='open' DESC,last_seen_at DESC LIMIT 1`, kind, subject))
 			if err != nil {
 				return nil, err
 			}
-			return ReportResult{Outcome: body.State, Issue: &issue, Identity: identity}, nil
+			return ReportResult{Outcome: body.State, Issue: &issue}, nil
 		})
-		if err == nil {
-			var receipt ReportResult
-			if json.Unmarshal(raw, &receipt) != nil ||
-				!(receipt.Outcome == "unchanged" && body.State == "resolved" && receipt.Issue == nil ||
-					receipt.Outcome == body.State && receipt.Issue != nil && receipt.Identity == identity && receipt.Issue.Kind == kind && receipt.Issue.State == body.State) {
-				err = core.Fail("health_report_receipt_expired", "The retained health report receipt has no provable owner. This request was not run again.", http.StatusConflict)
-			}
-		}
 		respond(w, json.RawMessage(raw), err)
 	}
 }
@@ -267,28 +196,21 @@ func adminRequired() error {
 // visible checks the caller inside its authorized snapshot: an instance
 // administrator from any project, or in the operations home project a
 // configured operator worker or a project manager.
-func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scope, readProjection bool) (string, error) {
+func visible(ctx context.Context, tx *sql.Tx, scope core.Scope) (string, error) {
 	var home string
 	err := tx.QueryRowContext(ctx, `SELECT operations_home_project_id FROM instance_health_settings WHERE id=1`).Scan(&home)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
 	if home != "" && home == scope.ProjectID {
-		bound, err := core.IsBoundConnectorWorker(ctx, tx, scope)
-		if err != nil {
+		var operator bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)`, home, scope.WorkerID).Scan(&operator); err != nil {
 			return "", err
 		}
-		if bound {
-			var operator bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)`, home, scope.WorkerID).Scan(&operator); err != nil {
-				return "", err
-			}
-			if operator {
-				return home, nil
-			}
+		if operator && scope.WorkerID != "" {
+			return home, nil
 		}
-		err = store.RequireScopedProjectManagementTx(ctx, tx, scope, readProjection)
-		if err == nil {
+		if err = core.CheckProjectAdministrator(ctx, tx, home, scope.PrincipalID, scope.WorkerID); err == nil {
 			return home, nil
 		}
 		var failure *core.Error
@@ -296,10 +218,7 @@ func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scop
 			return "", err
 		}
 	}
-	if scope.BrowserSession() {
-		return "", forbidden()
-	}
-	admin, err := core.IsInstanceAdministrator(ctx, tx, scope)
+	admin, err := apiroutes.InstanceCondition(ctx, tx, scope, permissions.HealthVisible)
 	if err != nil {
 		return "", err
 	}
@@ -309,41 +228,12 @@ func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scop
 	return home, nil
 }
 
-func hasDeliverableOperator(ctx context.Context, tx *sql.Tx, home string) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT o.worker_id FROM instance_operators o
- JOIN workers w ON w.project_id=o.project_id AND w.id=o.worker_id
- LEFT JOIN worker_retirements r ON r.project_id=w.project_id AND r.worker_id=w.id
- WHERE o.project_id=? AND r.worker_id IS NULL ORDER BY o.worker_id LIMIT ?`, home, maxOperators)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var worker string
-		if err := rows.Scan(&worker); err != nil {
-			return false, err
-		}
-		if core.ValidMessageReplayID(worker) {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
 func listIssues(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		query, err := core.QueryKeys(r, "validation_failed", "state", "limit", "stuck_work")
 		if err != nil {
 			core.WriteError(w, err)
 			return
-		}
-		withStuck := false
-		if values, ok := query["stuck_work"]; ok {
-			if len(values) != 1 || values[0] != "true" && values[0] != "false" {
-				core.WriteError(w, core.Fail("validation_failed", "Use stuck_work true or false.", 400))
-				return
-			}
-			withStuck = values[0] == "true"
 		}
 		state, limit := "open", 50
 		if values, ok := query["state"]; ok {
@@ -361,40 +251,48 @@ func listIssues(store *core.Store) http.HandlerFunc {
 			}
 			limit = n
 		}
-		scope, err := store.Scope(r, "read")
+		withStuck := false
+		if values, ok := query["stuck_work"]; ok {
+			if len(values) != 1 || values[0] != "true" {
+				core.WriteError(w, core.Fail("validation_failed", "Use stuck_work=true.", 400))
+				return
+			}
+			withStuck = true
+		}
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		result := IssueList{Issues: []Issue{}}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			home, err := visible(ctx, store, tx, scope, true)
+			home, err := visible(ctx, tx, scope)
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Code == "forbidden" {
+				// Browsers ask from every project; a caller without access
+				// learns only that, without an error response.
+				return nil
+			}
 			if err != nil {
-				var failure *core.Error
-				if errors.As(err, &failure) && failure.Code == "forbidden" {
-					return nil
-				}
 				return err
 			}
-			result.Visible = true
-			result.OperationsHomeProjectID = home
+			result.Visible, result.OperationsHomeProjectID = true, home
 			if home != "" {
-				result.OperatorsConfigured, err = hasDeliverableOperator(ctx, tx, home)
-				if err != nil {
+				if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=?)`, home).Scan(&result.OperatorsConfigured); err != nil {
 					return err
 				}
 			}
-			filter := `WHERE ` + operatorIssue
-			if err = tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE severity='critical') FROM instance_health_issues `+
-				filter+` AND state='open'`).Scan(&result.OpenCount, &result.OpenCriticalCount); err != nil {
-				return err
+			// Agent work waits (owned conditions) are not health issues.
+			filter := `WHERE state='open' AND ` + operatorIssue
+			if state == "all" {
+				filter = `WHERE ` + operatorIssue
 			}
-			order := "state DESC,last_seen_at DESC"
-			if state == "open" {
-				filter += " AND state='open'"
-				order = "severity='critical' DESC,last_seen_at DESC"
+			if withStuck {
+				if result.StuckWork, err = readStuckWork(ctx, tx); err != nil {
+					return err
+				}
 			}
-			rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues `+filter+` ORDER BY `+order+`,id LIMIT ?`, limit)
+			rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues `+filter+` ORDER BY state DESC,last_seen_at DESC LIMIT ?`, limit)
 			if err != nil {
 				return err
 			}
@@ -406,16 +304,20 @@ func listIssues(store *core.Store) http.HandlerFunc {
 				}
 				result.Issues = append(result.Issues, issue)
 			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			if err := rows.Close(); err != nil {
+			if err = rows.Err(); err != nil {
 				return err
 			}
 			if withStuck {
-				result.StuckWork, err = readStuckReviewOperations(ctx, tx, result.Issues)
+				if err = rows.Close(); err != nil {
+					return err
+				}
+				reviews, err := readStuckReviewOperations(ctx, tx, result.Issues)
+				if err != nil {
+					return err
+				}
+				result.StuckWork = append(result.StuckWork, reviews...)
 			}
-			return err
+			return nil
 		})
 		respond(w, result, err)
 	}
@@ -428,24 +330,36 @@ func readIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, core.Fail("validation_failed", "Use a health_issue_ identity.", 400))
 			return
 		}
-		if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
+		// Older strict clients refuse unknown fields, so a controller_fault's
+		// triage bundle is added only on this explicit opt-in.
+		query, err := core.QueryKeys(r, "validation_failed", "triage")
+		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "read")
+		withTriage := query.Get("triage") == "true"
+		if query.Has("triage") && !withTriage {
+			core.WriteError(w, core.Fail("validation_failed", "Use triage=true or omit it.", 400))
+			return
+		}
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		var issue Issue
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := visible(ctx, store, tx, scope, true); err != nil {
+			if _, err := visible(ctx, tx, scope); err != nil {
 				return err
 			}
-			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND `+operatorIssue, id))
+			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND kind NOT IN (?,?,?)`, id, jobBlockedKind, jobQuietKind, workerStartupKind))
 			if errors.Is(err, sql.ErrNoRows) {
 				return core.Fail("not_found", "The health issue is unavailable.", 404)
 			}
+			if err != nil || !withTriage {
+				return err
+			}
+			issue.Triage, err = buildTriage(ctx, tx, issue, time.Now().UTC())
 			return err
 		})
 		respond(w, issue, err)
@@ -470,17 +384,16 @@ func resolveIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		mutation := core.Mutation{Operation: "instance.health.resolve", Target: id, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
-			_, err := visible(ctx, store, tx, scope, false)
-			return err
-		}}
-		raw, err := store.Mutate(r.Context(), scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND `+operatorIssue, id))
+		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.resolve", Target: id, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			if _, err := visible(ctx, tx, scope); err != nil {
+				return nil, err
+			}
+			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND kind NOT IN (?,?,?)`, id, jobBlockedKind, jobQuietKind, workerStartupKind))
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, core.Fail("not_found", "The health issue is unavailable.", 404)
 			}
@@ -488,12 +401,15 @@ func resolveIssue(store *core.Store) http.HandlerFunc {
 				return nil, err
 			}
 			if issue.State == "open" {
-				at := stamp(time.Now())
-				resolutionNote := "closed manually: " + redact(note)
-				if err = resolve(ctx, tx, issue, at, resolutionNote); err != nil {
+				ops, err := readOperators(ctx, tx)
+				if err != nil {
 					return nil, err
 				}
-				issue.State, issue.ResolvedAt, issue.ResolutionNote = "resolved", at, resolutionNote
+				at := stamp(time.Now())
+				if err = resolve(ctx, tx, ops, issue, at, "closed manually: "+note); err != nil {
+					return nil, err
+				}
+				issue.State, issue.ResolvedAt, issue.ResolutionNote = "resolved", at, short("closed manually: "+note, 400)
 			}
 			return issue, nil
 		})
@@ -528,14 +444,14 @@ func readSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		var s Settings
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := visible(ctx, store, tx, scope, true); err != nil {
+			if _, err := visible(ctx, tx, scope); err != nil {
 				return err
 			}
 			s, err = loadSettings(ctx, tx, monitor)
@@ -545,90 +461,15 @@ func readSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 	}
 }
 
-// writeSettings replaces the home project and its operator workers.
-func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var body settingsRequest
-		if err := core.ReadJSONLimit(w, r, &body, 8192); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		valid := core.ValidRetainedProjectID(body.OperationsHomeProjectID) && len(body.Operators) <= maxOperators
-		seen := map[string]bool{}
-		for _, worker := range body.Operators {
-			valid = valid && core.ValidateRetainedWorkerID(worker) == nil && core.ValidMessageReplayID(worker) && !seen[worker]
-			seen[worker] = true
-		}
-		if !valid {
-			core.WriteError(w, core.Fail("validation_failed", "Use a retained operations home project identity and at most 16 distinct inbox-capable worker identities in it.", 400))
-			return
-		}
-		key, err := core.IdempotencyKey(r, "idempotency_key_required")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		scope, err := store.Scope(r, "write")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		mutation := core.Mutation{Operation: "instance.health.settings", Target: "instance", Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
-			if scope.BrowserSession() {
-				return adminRequired()
-			}
-			admin, err := core.IsInstanceAdministrator(ctx, tx, scope)
-			if err == nil && !admin {
-				return adminRequired()
-			}
-			return err
-		}}
-		raw, err := store.Mutate(r.Context(), scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			var err error
-			var exists bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)`, body.OperationsHomeProjectID).Scan(&exists); err != nil {
-				return nil, err
-			}
-			if !exists {
-				return nil, core.Fail("not_found", "The operations home project is unavailable.", 404)
-			}
-			for _, worker := range body.Operators {
-				if err = core.CheckActiveWorker(ctx, tx, body.OperationsHomeProjectID, worker); err != nil {
-					return nil, err
-				}
-			}
-			at := stamp(time.Now())
-			if _, err = tx.ExecContext(ctx, `INSERT INTO instance_health_settings(id,operations_home_project_id,actor_id,updated_at) VALUES(1,?,?,?)
- ON CONFLICT(id) DO UPDATE SET operations_home_project_id=excluded.operations_home_project_id,actor_id=excluded.actor_id,updated_at=excluded.updated_at`, body.OperationsHomeProjectID, scope.PrincipalID, at); err != nil {
-				return nil, err
-			}
-			if _, err = tx.ExecContext(ctx, `DELETE FROM instance_operators`); err != nil {
-				return nil, err
-			}
-			for _, worker := range body.Operators {
-				if _, err = tx.ExecContext(ctx, `INSERT INTO instance_operators(project_id,worker_id) VALUES(?,?)`, body.OperationsHomeProjectID, worker); err != nil {
-					return nil, err
-				}
-			}
-			return loadSettings(ctx, tx, monitor)
-		})
-		respond(w, json.RawMessage(raw), err)
-	}
-}
-
 func testPush(store *core.Store, monitor *Monitor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, err := core.IdempotencyKey(r, "idempotency_key_required"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		if err = store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			_, err := visible(ctx, store, tx, scope, false)
+		if err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := visible(ctx, tx, scope)
 			return err
 		}); err != nil {
 			core.WriteError(w, err)

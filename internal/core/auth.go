@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -15,11 +16,17 @@ type querier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// Administrative reports whether this scope requires administrative authority.
-// It is a requirement pin, not cached permission: Store reads, mutations and
-// receipt replay still reauthorize the current credential at their boundary.
+// rowsQuerier also lists rows; both *sql.DB and *sql.Tx satisfy it.
+type rowsQuerier interface {
+	querier
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+// Administrative reports whether this scope was obtained through AdminScope.
 // A project-bound scope may use an explicit management grant; this never grants
 // instance administration or access to another project.
+// It is a requirement pin, not cached permission: Store reads, mutations and
+// receipt replay still reauthorize the current credential at their boundary.
 func (scope Scope) Administrative() bool { return scope.admin }
 
 // RequireAdministration pins the stronger authorization requirement for a
@@ -27,6 +34,20 @@ func (scope Scope) Administrative() bool { return scope.admin }
 // receipt replay still authenticate this scope's current credential and grant.
 func (scope Scope) RequireAdministration() Scope {
 	scope.admin = true
+	return scope
+}
+
+// AuthorizeProjectManager checks, inside a transaction, that the scope's
+// credential manages its project (or is the instance administrator).
+func (s *Store) AuthorizeProjectManager(ctx context.Context, tx *sql.Tx, scope Scope) error {
+	return s.authorize(ctx, tx, scope, "admin")
+}
+
+// RequireInstanceAdministration pins instance authority to the current
+// credential at transaction and receipt replay boundaries.
+func (scope Scope) RequireInstanceAdministration() Scope {
+	scope.admin = true
+	scope.instanceAdmin = true
 	return scope
 }
 
@@ -41,9 +62,8 @@ func CheckProjectAdministrator(ctx context.Context, tx *sql.Tx, project, princip
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials c
         LEFT JOIN connector_credentials b ON b.credential_id=c.id
         WHERE c.principal_id=? AND c.revoked=0
-        AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=? AND b.worker_id IN (?,'*') AND EXISTS(
-            SELECT 1 FROM workers w WHERE w.project_id=b.project_id AND w.id=? AND NOT EXISTS(
-            SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id))))
+        AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=? AND b.worker_id IN (?,'*') AND NOT EXISTS(
+            SELECT 1 FROM worker_retirements r WHERE r.project_id=b.project_id AND r.worker_id=?)))
         AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=? AND g.can_read=1 AND g.can_write=1 AND g.can_manage=1)))`, principal, project, worker, worker, project).Scan(&allowed)
 	if err != nil {
 		return err
@@ -54,37 +74,12 @@ func CheckProjectAdministrator(ctx context.Context, tx *sql.Tx, project, princip
 	return nil
 }
 
-// IsInstanceAdministrator checks the same credential used by the authenticated
-// transaction. Other credentials of that principal grant no authority here.
-func IsInstanceAdministrator(ctx context.Context, tx *sql.Tx, scope Scope) (bool, error) {
-	credential, err := credentialForScope(ctx, tx, scope)
-	if err != nil {
-		return false, err
-	}
-	return credential.principal == scope.PrincipalID && credential.admin && !credential.connector, nil
-}
-
-// IsBoundConnectorWorker checks worker authority on an already authorized
-// transaction. Worker attribution on an ordinary bearer confers no authority.
-func IsBoundConnectorWorker(ctx context.Context, tx *sql.Tx, scope Scope) (bool, error) {
-	if scope.WorkerID == "" || scope.WorkerID == "*" {
-		return false, nil
-	}
-	credential, err := credentialForScope(ctx, tx, scope)
-	if err != nil {
-		return false, err
-	}
-	if credential.principal != scope.PrincipalID || credential.admin || !credential.connector {
-		return false, nil
-	}
-	var bound bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connector_credentials
- WHERE credential_id=? AND project_id=? AND worker_id=?)`,
-		credential.id, scope.ProjectID, scope.WorkerID).Scan(&bound)
-	if err != nil {
-		return false, storageError(err)
-	}
-	return bound, nil
+// IsInstanceAdministrator distinguishes operator-owned configuration inside an
+// already authenticated transaction. It does not grant or replace a Scope.
+func IsInstanceAdministrator(ctx context.Context, tx *sql.Tx, principal string) (bool, error) {
+	var allowed bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials WHERE principal_id=? AND revoked=0 AND is_admin=1)`, principal).Scan(&allowed)
+	return allowed, err
 }
 
 // Authenticate validates a current credential for instance identity inspection.
@@ -92,22 +87,7 @@ func IsBoundConnectorWorker(ctx context.Context, tx *sql.Tx, scope Scope) (bool,
 func (s *Store) Authenticate(r *http.Request) (Scope, error) { return s.authenticate(r) }
 
 func (s *Store) Scope(r *http.Request, permission string) (Scope, error) {
-	scope, err := s.authorizedProjectScope(r, permission)
-	if err != nil {
-		return Scope{}, err
-	}
-	scope.workerContact = s.observeBoundedWorkerContact(r.Context(), scope)
-	return scope, nil
-}
-
-func (s *Store) observeBoundedWorkerContact(lifetime context.Context, scope Scope) *workerContactRegistration {
-	if _, ok := contactKey(scope); !ok {
-		return nil
-	}
-	// Contact is optional: bound admission without shortening the request lifetime.
-	admission, cancel := WorkerContactAdmissionContext(lifetime, workerControlContactTimeout)
-	defer cancel()
-	return s.observeWorkerContactWithAdmission(admission, lifetime, scope)
+	return s.ScopeWithLifetime(r, permission, r.Context())
 }
 
 // ScopeWithLifetime separates bounded authentication from a trusted handler's
@@ -116,17 +96,6 @@ func (s *Store) ScopeWithLifetime(r *http.Request, permission string, lifetime c
 	if lifetime == nil {
 		return Scope{}, Fail("validation_failed", "A request lifetime is required.", 400)
 	}
-	scope, err := s.authorizedProjectScope(r, permission)
-	if err != nil {
-		return Scope{}, err
-	}
-	scope.workerContact = s.observeBoundedWorkerContact(lifetime, scope)
-	return scope, nil
-}
-
-// authorizedProjectScope performs only the project-scope authorization. Its
-// caller decides whether a separately bounded presence observation is useful.
-func (s *Store) authorizedProjectScope(r *http.Request, permission string) (Scope, error) {
 	if permission != "read" && permission != "write" {
 		return Scope{}, Fail("forbidden", "The requested permission is unavailable.", 403)
 	}
@@ -140,26 +109,7 @@ func (s *Store) authorizedProjectScope(r *http.Request, permission string) (Scop
 	if err = s.authorize(r.Context(), s.db, scope, permission); err != nil {
 		return Scope{}, err
 	}
-	return scope, nil
-}
-
-// WakeManagerScope authorizes only a native bearer on a current project.
-func (s *Store) WakeManagerScope(r *http.Request) (Scope, error) {
-	if len(r.Header.Values("X-FC-Browser-Session")) != 0 || r.PathValue("project_id") == "" {
-		return Scope{}, Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
-	}
-	scope, err := s.AdminScope(r)
-	if err != nil {
-		return Scope{}, err
-	}
-	// The native manager feed accepts canonical handles, not publication aliases.
-	projectID, err := s.resolveProjectID(r.Context(), r.PathValue("project_id"), false)
-	if err != nil {
-		return Scope{}, err
-	}
-	if scope.BrowserSession() || projectID == "" || scope.ProjectID != projectID {
-		return Scope{}, Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
-	}
+	scope.workerContact = s.observeWorkerContact(lifetime, scope)
 	return scope, nil
 }
 
@@ -172,15 +122,38 @@ func (s *Store) AdminScope(r *http.Request) (Scope, error) {
 		return Scope{}, err
 	}
 	scope.admin = true
-	s.observeBoundedWorkerContact(r.Context(), scope)
+	s.observeWorkerContact(r.Context(), scope)
+	return scope, nil
+}
+
+// WakeManagerScope authenticates a project manager's native bearer without
+// recording a worker contact on every host poll. It also binds reauthorization
+// inside Read and Mutate to the same management permission.
+func (s *Store) WakeManagerScope(r *http.Request) (Scope, error) {
+	if len(r.Header.Values("X-FC-Browser-Session")) != 0 {
+		return Scope{}, Fail("unauthorized", "Host wakes require bearer authentication.", 401)
+	}
+	scope, err := s.authenticate(r)
+	if err != nil {
+		return Scope{}, err
+	}
+	if scope.ProjectID == "" {
+		return Scope{}, Fail("validation_failed", "A project identity is required.", 400)
+	}
+	if err = s.authorize(r.Context(), s.db, scope, "admin"); err != nil {
+		return Scope{}, err
+	}
+	scope.admin = true
 	return scope, nil
 }
 
 func (s *Store) authenticate(r *http.Request) (Scope, error) {
 	selectors := r.Header.Values("X-FC-Browser-Session")
-	expectedConnector := r.Header.Values(connectorIdentityHeader)
 	if len(selectors) != 0 {
-		if len(r.Header.Values("Authorization")) != 0 || len(expectedConnector) != 0 {
+		if len(r.Header.Values("X-FC-Session")) != 0 {
+			return Scope{}, Fail("validation_failed", "Client connection attribution requires bearer authentication.", 400)
+		}
+		if len(r.Header.Values("Authorization")) != 0 {
 			return Scope{}, Fail("unauthorized", "Select one authentication method.", 401)
 		}
 		return s.authenticateBrowserSession(r)
@@ -189,24 +162,17 @@ func (s *Store) authenticate(r *http.Request) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	digest := tokenHash(token)
-	credential, pin, err := resolveNativeBearer(r.Context(), s.db, digest, strings.HasPrefix(token, OAuthAccessPrefix))
-	if err != nil {
-		return Scope{}, err
-	}
-	if len(expectedConnector) > 1 || len(expectedConnector) == 1 && (!credential.connector || !s.matchesConnectorIdentity(pin, expectedConnector[0])) {
-		return Scope{}, invalidBearer()
-	}
-	scope := Scope{ProjectID: r.PathValue("project_id"), WorkerID: r.Header.Get("X-FC-Worker"), tokenHash: digest, nativeBearer: &pin, instanceID: s.instanceID}
-	if pin.grantID != "" {
-		scope.tokenHash = oauthHashMarker + digest
-	}
 	clientSessions := r.Header.Values("X-FC-Session")
 	if len(clientSessions) > 1 || len(clientSessions) == 1 && !validClientSession(clientSessions[0]) {
 		return Scope{}, Fail("validation_failed", "Select at most one valid client connection identity.", 400)
 	}
+	scope := Scope{ProjectID: r.PathValue("project_id"), WorkerID: r.Header.Get("X-FC-Worker"), tokenHash: bearerHash(token), instanceID: s.instanceID}
 	if len(clientSessions) == 1 {
 		scope.clientSession = clientSessions[0]
+	}
+	credential, err := currentCredential(r.Context(), s.db, scope.tokenHash)
+	if err != nil {
+		return Scope{}, err
 	}
 	scope.PrincipalID = credential.principal
 	scope.connector = credential.connector
@@ -233,95 +199,53 @@ func (s *Store) checkExpectedInstance(r *http.Request) error {
 	return nil
 }
 
-// BrowserSession reports whether this scope is attenuated to a browser project.
-func (scope Scope) BrowserSession() bool { return scope.sessionProject != "" || scope.readOnly }
-
-// RequireScopedProjectManagementTx rechecks a same-project management grant.
-// Browser sessions require an explicit grant even for a backing instance admin.
-func (s *Store) RequireScopedProjectManagementTx(ctx context.Context, tx *sql.Tx, scope Scope, readProjection bool) error {
-	if scope.ProjectID == "" {
-		return Fail("forbidden", "Project management permission is required.", 403)
-	}
-	if readProjection {
-		return s.authorize(ctx, tx, scope, "manage_read")
-	}
-	return s.authorize(ctx, tx, scope, "manage_write_scoped")
-}
-
-func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permission string) error {
-	// Request admission used to read permissions through the shared database
-	// handle. A pinned identity and those permissions must share a snapshot.
-	if db, ok := q.(*sql.DB); ok && scope.nativeBearer != nil {
-		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return storageError(err)
-		}
-		defer tx.Rollback()
-		return s.authorize(ctx, tx, scope, permission)
-	}
-	// An automation preflight remains a write-authorized operation even
-	// when the caller needs only to read the current local snapshot.
-	if binding := scope.automation; binding != nil {
-		if scope.ProjectID != binding.project || scope.WorkerID != binding.worker {
-			return Fail("forbidden", "The project automation scope cannot change its retained binding.", 403)
-		}
-		if permission == "read" {
-			permission = "write"
-		}
-	}
-	scopedManagement := permission == "manage_read" || permission == "manage_write_scoped"
-	requiresManagement := permission == "admin" || scopedManagement
-	if scope.BrowserSession() {
+func (s *Store) authorize(ctx context.Context, q rowsQuerier, scope Scope, permission string) error {
+	if scope.sessionProject != "" || scope.readOnly {
 		if scope.expiresAt.IsZero() || !time.Now().Before(scope.expiresAt) {
 			return Fail("unauthorized", "The browser session has expired; connect again.", 401)
 		}
-		if scope.sessionProject == "" || scope.ProjectID != scope.sessionProject || scope.readOnly && permission != "read" && permission != "manage_read" || requiresManagement && !scope.sessionManage {
+		if scope.sessionProject == "" || scope.ProjectID != scope.sessionProject || scope.readOnly && permission != "read" || permission == "admin" && !scope.sessionManage {
 			return Fail("forbidden", "The browser session does not permit this project operation.", 403)
 		}
 	}
 	if scope.instanceID != s.instanceID || scope.tokenHash == "" {
 		return invalidBearer()
 	}
-	credential, err := credentialForScope(ctx, q, scope)
+	credential, err := currentCredential(ctx, q, scope.tokenHash)
 	if err != nil {
 		return err
 	}
 	if credential.principal != scope.PrincipalID {
 		return invalidBearer()
 	}
-	if binding := scope.automation; binding != nil && credential.id != binding.credential {
-		return Fail("forbidden", "The project automation authorization is no longer current.", 403)
+	if scope.instanceAdmin && (!credential.admin || scope.sessionProject != "") {
+		return Fail("forbidden", "Instance administrator permission is required.", 403)
 	}
 	if credential.connector {
-		if scope.sessionProject != "" || scope.WorkerID == "" {
+		if scope.sessionProject != "" {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
-		var matches bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connector_credentials WHERE credential_id=? AND project_id=? AND worker_id IN (?,'*'))`, credential.id, scope.ProjectID, scope.WorkerID).Scan(&matches); err != nil {
-			return storageError(err)
+		matches, err := connectorMayActAs(ctx, q, credential.id, scope.ProjectID, scope.WorkerID)
+		if err != nil {
+			return err
 		}
 		if !matches {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
-		binding, err := currentConnectorAccess(ctx, q, credential, scope.ProjectID, scope.WorkerID)
+		binding, err := currentConnectorAccess(ctx, q, credential, scope.ProjectID)
 		if err != nil {
-			if IsRetiredConnectorBindingRefusal(err) && scope.nativeBearer != nil {
-				return &retiredConnectorBindingRefusal{
-					error: invalidBearer(), identity: *scope.nativeBearer,
-					projectID: scope.ProjectID, workerID: scope.WorkerID,
-				}
-			}
 			return err
 		}
-		// Validate the worker on the same snapshot as the grant. An earlier
-		// worker match alone is not authority for a later binding.
-		if binding.WorkerID != scope.WorkerID || permission == "write" && !binding.write || requiresManagement && (!binding.write || !binding.manage) {
+		if !slices.Contains(binding.Workers, scope.WorkerID) {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
-		// currentConnectorAccess already requires an active bound worker.
+		if permission == "write" && !binding.write || permission == "admin" && (!binding.write || !binding.manage) {
+			return Fail("forbidden", "The credential does not grant this project operation.", 403)
+		}
 		if permission != "read" && !scope.allowArchived {
 			return checkProjectNotArchived(ctx, q, scope.ProjectID)
 		}
+		// currentConnectorAccess already requires an active bound worker.
 		return nil
 	}
 	if permission == "admin" && !credential.admin && scope.ProjectID == "" {
@@ -334,19 +258,19 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 		} else if err != nil {
 			return storageError(err)
 		}
-		if !credential.admin || scopedManagement && scope.BrowserSession() {
+		if permission != "read" && !scope.allowArchived {
+			if err = checkProjectNotArchived(ctx, q, scope.ProjectID); err != nil {
+				return err
+			}
+		}
+		if !credential.admin {
 			var read, write, manage int
 			err = q.QueryRowContext(ctx, "SELECT can_read,can_write,can_manage FROM grants WHERE credential_id=? AND project_id=?", credential.id, scope.ProjectID).Scan(&read, &write, &manage)
-			if errors.Is(err, sql.ErrNoRows) || (err == nil && (read != 1 || permission == "write" && write != 1 || requiresManagement && (manage != 1 || write != 1))) {
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && (read != 1 || permission == "write" && write != 1 || permission == "admin" && (manage != 1 || write != 1))) {
 				return Fail("forbidden", "The credential does not grant this project operation.", 403)
 			}
 			if err != nil {
 				return storageError(err)
-			}
-		}
-		if permission != "read" && !scope.allowArchived {
-			if err := checkProjectNotArchived(ctx, q, scope.ProjectID); err != nil {
-				return err
 			}
 		}
 		if scope.WorkerID != "" {
@@ -362,7 +286,7 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 	} else if scope.WorkerID != "" {
 		return Fail("validation_failed", "Worker attribution requires a project.", 400)
 	}
-	if scope.automation != nil {
+	if scope.activeAutomation {
 		return checkWorkerNotRetired(ctx, q, scope.ProjectID, scope.WorkerID)
 	}
 	return nil

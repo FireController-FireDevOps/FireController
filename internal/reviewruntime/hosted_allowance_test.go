@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const runtimeAllowanceAvailable = "<!-- This is an auto-generated reply by CodeRabbit -->\nYour [plan](https://docs.coderabbit.ai/management/plans#fair-usage-limits-policy) includes PR reviews subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). Reviews are available now."
@@ -18,6 +20,7 @@ const runtimeAllowanceAvailable = "<!-- This is an auto-generated reply by CodeR
 type runtimeAllowanceProvider struct {
 	t          *testing.T
 	body       string
+	replyBody  string
 	poster     reviewprovider.Author
 	bot        reviewprovider.Author
 	comments   []reviewprovider.IssueComment
@@ -40,7 +43,11 @@ func (p *runtimeAllowanceProvider) PostIssueComment(_ context.Context, repositor
 		// Nanoseconds keep the causal ordering strict without sleeping or placing
 		// a reply outside the subsequent real observation window.
 		replyAt := at.Add(time.Nanosecond)
-		p.comments = []reviewprovider.IssueComment{query, {ID: 101, Body: runtimeAllowanceAvailable, Author: p.bot, CreatedAt: replyAt, UpdatedAt: replyAt}}
+		replyBody := p.replyBody
+		if replyBody == "" {
+			replyBody = runtimeAllowanceAvailable
+		}
+		p.comments = []reviewprovider.IssueComment{query, {ID: 101, Body: replyBody, Author: p.bot, CreatedAt: replyAt, UpdatedAt: replyAt}}
 	}
 	if p.postError != nil {
 		return reviewprovider.IssueComment{}, p.postError
@@ -68,7 +75,10 @@ type runtimeAllowanceFixture struct {
 
 func newRuntimeAllowanceFixture(t *testing.T) *runtimeAllowanceFixture {
 	t.Helper()
-	f := newCLIEvidenceFixture(t)
+	f := newRuntimeEvidenceFixture(t, t.TempDir())
+	// Bind Hosted captures to distinct, fixed comparison commits.
+	f.baseSHA, f.headSHA = strings.Repeat("21a4", 10), strings.Repeat("89bc", 10)
+	f.seedLegacyConfiguration(t)
 	raw, err := f.engine.Enqueue(t.Context(), f.scope(t, f.writer, false), "runtime-hosted-allowance", reviewexec.Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: f.headSHA})
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +210,38 @@ func TestObserveHostedAllowanceLostPostResponseNeverReposts(t *testing.T) {
 	}
 }
 
+// A post whose response was lost (no HTTP answer) is observed in the same
+// pass: a landed query is adopted, an absent one stays unproven, and neither
+// posts again (11 Dec 2026, #139/#140).
+func TestObserveHostedAllowanceUnknownPostOutcomeObservesSamePass(t *testing.T) {
+	for _, accepted := range []bool{true, false} {
+		t.Run(map[bool]string{true: "landed", false: "absent"}[accepted], func(t *testing.T) {
+			f := newRuntimeAllowanceFixture(t)
+			f.provider.postError = &reviewprovider.Error{Code: "provider_unavailable", Message: "The provider request timed out.", OutcomeUnknown: true}
+			f.provider.dropPost = !accepted
+			first, err := f.observe(t)
+			if f.provider.posts != 1 || f.provider.reads != 1 || first.QueryID == "" || first.Capture.ID == "" {
+				t.Fatal("lost response was not observed in the same pass", first, err, f.provider.posts, f.provider.reads)
+			}
+			if accepted {
+				if err != nil {
+					t.Fatal("landed query was not adopted", first, err)
+				}
+				f.assertAvailableSource(t, first)
+				return
+			}
+			if err == nil || first.Reason != "query_post_unproven" || first.Observation.QueryCommentID != 0 {
+				t.Fatal("absent query was not reported unproven", first, err)
+			}
+			again, err := f.observe(t)
+			if err != nil || f.provider.posts != 1 || again.QueryID != first.QueryID || again.Observation.QueryCommentID != 0 {
+				t.Fatal("reobservation posted again or changed the query", again, err, f.provider.posts)
+			}
+			f.assertNotAdmitted(t)
+		})
+	}
+}
+
 func TestObserveHostedAllowancePartialHistoryDoesNotFabricateCapture(t *testing.T) {
 	f := newRuntimeAllowanceFixture(t)
 	f.provider.historyErr = errors.New("synthetic later page failed")
@@ -272,6 +314,21 @@ func TestObserveHostedAllowanceChangedBindingStopsBeforeProvider(t *testing.T) {
 	}
 }
 
+func TestObserveHostedAllowanceStopsPreparingBeforeNewQuery(t *testing.T) {
+	f := newRuntimeAllowanceFixture(t)
+	setRuntimeDispatchHold(t, f.f, settingsmodel.HostedDispatch)
+	_, err := f.observe(t)
+	var refusal *core.Error
+	if !errors.As(err, &refusal) || refusal.Code != reviewexec.DispatchHeldReason || f.provider.posts != 0 || f.provider.reads != 0 {
+		t.Fatal("held allowance pass reached provider", err, f.provider.posts, f.provider.reads)
+	}
+	_, err = f.f.engine.ReadHostedAllowanceQuery(t.Context(), f.f.project, f.a.ID)
+	if !errors.As(err, &refusal) || refusal.Code != "not_found" {
+		t.Fatal("hold should block durable write intent", err)
+	}
+	f.assertNotAdmitted(t)
+}
+
 func TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled(t *testing.T) {
 	f := newRuntimeAllowanceFixture(t)
 	f.provider.postError = errors.New("synthetic lost POST response")
@@ -286,6 +343,7 @@ func TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
+	setRuntimeDispatchHold(t, f.f, settingsmodel.HostedDispatch)
 	got, err := f.observe(t)
 	if err != nil || got.Observation.State != "available_observed" || got.Capture.ID == "" || f.provider.posts != 1 || f.provider.reads != 1 {
 		t.Fatal("stopped preparation lost issued-query recovery or reposted", got, err)
@@ -308,4 +366,32 @@ func TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled(t *t
 	if state != "cancelled" || reservations != 0 || evidence != 0 {
 		t.Fatal("metadata observation restarted or admitted cancelled review", state, reservations, evidence)
 	}
+}
+
+func TestObserveHostedAllowanceBasePlanURLRetainsExactSourceWithoutRepost(t *testing.T) {
+	f := newRuntimeAllowanceFixture(t)
+	f.provider.replyBody = "<!-- This is an auto-generated reply by CodeRabbit -->\nYour [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). Reviews are available now."
+	first, err := f.observe(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := f.assertAvailableSource(t, first)
+	firstBody := f.provider.comments[1].Body
+	second, err := f.observe(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.assertAvailableSource(t, second)
+	if f.provider.posts != 1 || f.provider.reads != 2 || second.QueryID != first.QueryID || second.Capture == first.Capture || second.Observation != first.Observation {
+		t.Fatal("new observed URL reposted/rebound original query", second)
+	}
+	retained, err := f.captures.Read(t.Context(), f.a.ID, first.Capture)
+	if err != nil || retained.Snapshot.IssueComments[1].Body != firstBody {
+		t.Fatal("later observation rewrote original raw capture", err)
+	}
+	after, err := f.f.engine.ReadHostedAllowanceQuery(t.Context(), f.f.project, f.a.ID)
+	if err != nil || !reflect.DeepEqual(after, query) {
+		t.Fatal("later observation rewrote query journal", err)
+	}
+	f.assertNotAdmitted(t)
 }

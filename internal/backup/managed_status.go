@@ -4,15 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"math"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backuphealth"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const (
@@ -162,7 +161,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 				return nil, invalid()
 			}
 			switch a.State {
-			case "complete":
+			case "complete", backupphase.CancelledByDeploy:
 				if a.Reason != "" {
 					return nil, invalid()
 				}
@@ -189,7 +188,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 		if _, ok := canonicalTime(v.AttemptedAt); !ok {
 			return nil, invalid()
 		}
-		if v.State == "complete" {
+		if v.State == "complete" || v.State == backupphase.CancelledByDeploy {
 			if v.Reason != "" {
 				return nil, invalid()
 			}
@@ -214,25 +213,6 @@ func storeManaged(ctx context.Context, tx *sql.Tx, r managedRecord) error {
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO managed_backup_state(singleton,body_json) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET body_json=excluded.body_json`, string(body))
 	return err
-}
-
-// Status reads only this v1 singleton, not the bundle ownership or publication
-// ledgers. Keep its exact shape aligned with EnsureManagedSchema; unrelated
-// coordination domains need not be understood by this read-only command.
-func managedStatusSchema(ctx context.Context, db sqlReader) (bool, error) {
-	var version sql.NullString
-	versionErr := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(value AS BLOB))<=16 THEN value ELSE NULL END FROM metadata WHERE key='schema:managed_backups'`).Scan(&version)
-	var kind string
-	var definition sql.NullString
-	objectErr := db.QueryRowContext(ctx, `SELECT type,CASE WHEN length(CAST(sql AS BLOB))<=1024 THEN sql ELSE NULL END FROM sqlite_schema WHERE name='managed_backup_state'`).Scan(&kind, &definition)
-	if errors.Is(versionErr, sql.ErrNoRows) && errors.Is(objectErr, sql.ErrNoRows) {
-		return false, nil
-	}
-	const canonical = `CREATE TABLE managed_backup_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),body_json TEXT NOT NULL)`
-	if versionErr != nil || !version.Valid || version.String != "1" || objectErr != nil || kind != "table" || !definition.Valid || strings.TrimSpace(definition.String) != canonical {
-		return false, invalid()
-	}
-	return true, nil
 }
 
 // ReadStatus reads one retained singleton in a read-only live SQLite snapshot.
@@ -306,6 +286,24 @@ func ReadHealthRecord(ctx context.Context, tx *sql.Tx) (backuphealth.LocalRecord
 	return r, nil
 }
 
+// Managed status is a read-only projection. Validate its owner without
+// requiring the entire backup catalog or reading publication/retention rows.
+func validateManagedStatusSchema(ctx context.Context, reader sqlReader) error {
+	const table = `CREATE TABLE managed_backup_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),body_json TEXT NOT NULL)`
+	var valid bool
+	err := reader.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM metadata WHERE key='schema:managed_backups' AND typeof(value)='text' AND value='1')
+		AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='managed_backup_state' AND type='table' AND tbl_name='managed_backup_state' AND sql=?)`,
+		table).Scan(&valid)
+	if err != nil || ctx.Err() != nil {
+		return unavailable()
+	}
+	if !valid {
+		return invalid()
+	}
+	return nil
+}
+
 func readStoredStatus(ctx context.Context, reader sqlReader) (Status, error) {
 	recovery, err := readRecoveryStatus(ctx, reader)
 	if err != nil {
@@ -314,14 +312,9 @@ func readStoredStatus(ctx context.Context, reader sqlReader) (Status, error) {
 	if recovery.State == "inactive" {
 		return Status{}, core.Fail("restore_inactive", "The restored installation is inactive; use restore-activate after fencing its predecessor before reading managed backup status.", 409)
 	}
-	present, err := managedStatusSchema(ctx, reader)
-	if err != nil {
+	if err := validateManagedStatusSchema(ctx, reader); err != nil {
 		return Status{}, err
 	}
-	if !present {
-		return Status{State: "unconfigured"}, nil
-	}
-
 	r, err := loadManaged(ctx, reader)
 	if err != nil {
 		return Status{}, err

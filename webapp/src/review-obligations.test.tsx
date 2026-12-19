@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
+import * as workspace from './workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import {
   CarriedObligationContent,
@@ -75,7 +76,7 @@ describe('private carried review work', () => {
         retarget: {
           revision: 2,
           target_pull_number: 3310,
-          reason: 'Continue the fix in its replacement PR.',
+          reason: 'Continue the fix in its [replacement PR](https://example.invalid/receiving).',
           actor_id: 'principal_two',
           worker_id: 'worker_two',
           changed_at: '2026-11-02T00:00:00Z',
@@ -88,6 +89,12 @@ describe('private carried review work', () => {
       expect(html).toContain('Original affected PRs');
       expect(html).toContain('#3251');
       expect(html).toContain('Continue the fix');
+      expect(html).toContain('href="https://example.invalid/receiving"');
+      const retained = f.render(<CarriedObligationContent value={value} receiverSnapshot />);
+      expect(retained).toContain('Receiver in this snapshot');
+      expect(retained).toContain('PR #3310');
+      expect(retained).not.toContain('Current receiver');
+      expect(retained).not.toContain('href="https://example.invalid/receiving"');
       expect(
         f.render(
           <CarriedObligationContent
@@ -96,6 +103,35 @@ describe('private carried review work', () => {
         ),
       ).toContain('Unassigned');
     } finally {
+      f.client.clear();
+    }
+  });
+
+  it('keeps Previous on a recoverable later-page error but no actions on terminal refusal', () => {
+    const paging = vi.spyOn(workspace, 'usePaging').mockReturnValue({
+      cursor: 'cursor_next',
+      number: 2,
+      reloadRetained: false,
+      previous: vi.fn(),
+      next: vi.fn(),
+    });
+    const f = fixture();
+    try {
+      const laterKey = [...listKey.slice(0, -1), 'cursor_next'];
+      f.client.setQueryData(laterKey, { items: [] } satisfies AdoptionObligationPage);
+      const query = f.client.getQueryCache().find({ queryKey: laterKey })!;
+      query.setState({ status: 'error', error: new ApiError('connection_failed', 'upstream unavailable', 0) });
+      const recoverable = f.render();
+      expect(recoverable).toContain('Retry carried work');
+      expect(recoverable).toContain('aria-label="Previous carried obligations"');
+      expect(recoverable).not.toContain('aria-label="Previous carried obligations" disabled');
+      expect(recoverable).toContain('aria-label="Next carried obligations" disabled');
+      query.setState({ status: 'error', error: new ApiError('forbidden', 'access denied', 403) });
+      const terminal = f.render();
+      expect(terminal).toContain('Carried review work could not be checked.');
+      expect(terminal).not.toMatch(/Retry carried work|Previous carried obligations|Next carried obligations/u);
+    } finally {
+      paging.mockRestore();
       f.client.clear();
     }
   });
@@ -121,7 +157,10 @@ describe('private carried review work', () => {
   });
 
   it('keeps a route-only page with a continuation distinct from an empty PR', () => {
-    const f = fixture({ items: [{ ...item, kind: 'route', affected_pull_numbers: [3251] }], next_cursor: 'cursor_next' });
+    const f = fixture({
+      items: [{ ...item, kind: 'route', affected_pull_numbers: [3251] }],
+      next_cursor: 'cursor_next',
+    });
     try {
       const html = f.render(<ReviewObligations number={3251} excludeRoutes />);
       expect(html).toContain('No open carried items on this page. Use Next to continue.');
@@ -173,28 +212,50 @@ describe('private carried review work', () => {
     }
   });
 
-  it('retires the resolved row and refreshes only its current open page', async () => {
+  it('retires the resolved row from all matching current workspace pages', async () => {
     const selected = { ...item, affected_pull_numbers: [3251] };
     const sibling = { ...selected, id: 'obligation_two', source_key: 'finding-2' };
     const page = { items: [selected, sibling], next_cursor: 'old-next' };
     const refreshed = { items: [sibling], next_cursor: 'new-next' };
     const resolved: AdoptionObligationDetail = {
-      ...detail, status: 'resolved', revision: 2,
+      ...detail,
+      status: 'resolved',
+      revision: 2,
       resolution: {
-        revision: 2, reason: 'Confirmed in the active comparison.', evidence: [],
-        actor_id: 'principal_one', worker_id: 'worker_one', resolved_at: '2026-10-16T01:05:00Z',
+        revision: 2,
+        reason: 'Confirmed in the active comparison.',
+        evidence: [],
+        actor_id: 'principal_one',
+        worker_id: 'worker_one',
+        resolved_at: '2026-10-16T01:05:00Z',
       },
     };
     const otherPageKey = [...key, 'reviews', 'current', 'adoption-obligations', 3251, 'other'];
+    const otherPullKey = [...key, 'reviews', 'current', 'adoption-obligations', 3252, ''];
+    const newerKey = [...key, 'reviews', 'current', 'adoption-obligations', 3253, ''];
+    const absentKey = [...key, 'reviews', 'current', 'adoption-obligations', 3254, ''];
+    const pinnedKey = [...key, 'reviews', ['snapshot', 'current'], 'adoption-obligations', 3251, ''];
+    const foreignKey = [...key, 'other-workspace', 'reviews', 'current', 'adoption-obligations', 3251, ''];
     const detailKey = [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision];
     const f = fixture(page);
     let finishRefresh!: (value: AdoptionObligationPage) => void;
-    const pendingRefresh = new Promise<AdoptionObligationPage>((resolve) => { finishRefresh = resolve; });
+    const pendingRefresh = new Promise<AdoptionObligationPage>((resolve) => {
+      finishRefresh = resolve;
+    });
     f.api.reviewObligations.mockReturnValue(pendingRefresh);
     f.api.reviewObligation.mockResolvedValue(resolved);
     f.client.setQueryData(otherPageKey, page);
+    const atResolvedRevision = { ...page, items: [{ ...selected, revision: 2 }, sibling] };
+    f.client.setQueryData(otherPullKey, atResolvedRevision);
+    const newer = { ...page, items: [{ ...selected, revision: 3 }, sibling] };
+    const absent = { ...page, items: [sibling] };
+    f.client.setQueryData(newerKey, newer);
+    f.client.setQueryData(absentKey, absent);
+    f.client.setQueryData(pinnedKey, page);
+    f.client.setQueryData(foreignKey, page);
+    const invalidate = vi.spyOn(f.client, 'invalidateQueries');
     f.render();
-    f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />);
+    f.render(<CarriedObligationDetail item={selected} />);
     const pageQuery = f.client.getQueryCache().find({ queryKey: listKey })!;
     const detailQuery = f.client.getQueryCache().find({ queryKey: detailKey })!;
     const observer = new QueryObserver(f.client, { ...pageQuery.options, queryKey: listKey });
@@ -205,7 +266,16 @@ describe('private carried review work', () => {
       expect(f.api.reviewObligations).toHaveBeenCalledTimes(1);
       expect(f.api.reviewObligations.mock.calls[0].slice(0, 2)).toEqual([3251, { status: 'open', limit: 20 }]);
       expect(f.client.getQueryData(listKey)).toEqual({ items: [sibling], next_cursor: 'old-next' });
-      expect(f.client.getQueryData(otherPageKey)).toEqual(page);
+      expect(f.client.getQueryData(otherPageKey)).toEqual(absent);
+      expect(f.client.getQueryData(otherPullKey)).toEqual(absent);
+      expect(f.client.getQueryData(newerKey)).toBe(newer);
+      expect(f.client.getQueryData(absentKey)).toBe(absent);
+      expect(f.client.getQueryData(pinnedKey)).toBe(page);
+      expect(f.client.getQueryData(foreignKey)).toBe(page);
+      expect(invalidate).toHaveBeenCalledTimes(3);
+      for (const queryKey of [listKey, otherPageKey, otherPullKey]) {
+        expect(invalidate).toHaveBeenCalledWith({ queryKey, exact: true });
+      }
       expect(f.render()).not.toContain('finding-1');
       expect(f.render()).toContain('finding-2');
       finishRefresh(refreshed);
@@ -224,12 +294,12 @@ describe('private carried review work', () => {
     const f = fixture(page);
     f.api.reviewObligation.mockResolvedValue(detail);
     try {
-      f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />);
+      f.render(<CarriedObligationDetail item={selected} />);
       const query = f.client.getQueryCache().find({ queryKey: detailKey })!;
       await f.client.fetchQuery({ ...query.options, queryKey: detailKey });
       expect(f.client.getQueryData(listKey)).toEqual(page);
       expect(f.api.reviewObligations).not.toHaveBeenCalled();
-      expect(f.render(<CarriedObligationDetail item={selected} pageKey={listKey} />)).toContain('Open carried work');
+      expect(f.render(<CarriedObligationDetail item={selected} />)).toContain('Open carried work');
     } finally {
       f.client.clear();
     }
@@ -323,8 +393,12 @@ describe('private carried review work', () => {
         status: 'resolved',
         revision: 2,
         resolution: {
-          revision: 2, reason: 'Verified after cutover', evidence: [],
-          actor_id: 'principal_two', worker_id: 'worker_two', resolved_at: '2026-10-23T01:00:00Z',
+          revision: 2,
+          reason: 'Verified after cutover',
+          evidence: [],
+          actor_id: 'principal_two',
+          worker_id: 'worker_two',
+          resolved_at: '2026-10-23T01:00:00Z',
         },
       };
       const missingResolution = f.render(<CarriedObligationContent value={resolved} />);
@@ -332,11 +406,15 @@ describe('private carried review work', () => {
       expect(missingResolution).toContain('No evidence pointers were recorded for this resolution.');
       expect(missingResolution).not.toContain('No original evidence pointers were retained.');
 
-      const missingOriginal = f.render(<CarriedObligationContent value={{
-        ...resolved,
-        original: { ...resolved.original, evidence: [] },
-        resolution: { ...resolved.resolution!, evidence: ['commit:verified-current-head'] },
-      }} />);
+      const missingOriginal = f.render(
+        <CarriedObligationContent
+          value={{
+            ...resolved,
+            original: { ...resolved.original, evidence: [] },
+            resolution: { ...resolved.resolution!, evidence: ['commit:verified-current-head'] },
+          }}
+        />,
+      );
       expect(missingOriginal).toContain('No original evidence pointers were retained.');
       expect(missingOriginal).toContain('commit:verified-current-head');
       expect(missingOriginal).not.toContain('No evidence pointers were recorded for this resolution.');

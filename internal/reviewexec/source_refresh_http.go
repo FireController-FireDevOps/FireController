@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func (e *Engine) enqueueSourceRefreshHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -105,7 +106,7 @@ func (e *Engine) enqueueSourceRefreshHTTP(w http.ResponseWriter, r *http.Request
 	core.WriteJSON(w, http.StatusAccepted, receipt)
 }
 func (e *Engine) readSourceRefreshHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -122,7 +123,7 @@ func (e *Engine) readSourceRefreshHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, value)
 }
 func (e *Engine) readSourcePolicyAssessmentHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -155,7 +156,7 @@ func sourceRefreshPreference(r *http.Request) (time.Duration, error) {
 	}
 	raw := strings.TrimPrefix(values[0], "wait=")
 	seconds, err := strconv.Atoi(raw)
-	if err != nil || seconds < 0 || seconds > 60 || strconv.Itoa(seconds) != raw {
+	if err != nil || seconds < 0 || seconds > 900 || strconv.Itoa(seconds) != raw {
 		return 0, invalid()
 	}
 	return time.Duration(seconds) * time.Second, nil
@@ -176,7 +177,7 @@ func writeSourceWaitError(w http.ResponseWriter, err error) {
 
 func (e *Engine) readSourceCIAssessmentHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "X-FC-CI-Watch")
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

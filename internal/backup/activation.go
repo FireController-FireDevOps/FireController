@@ -15,10 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/projectmap"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 type ActivationRequest struct{ ExpectedInstanceID, FencedPredecessorID, AdminTokenFile string }
@@ -68,16 +66,7 @@ func ReadRecoveryStatus(ctx context.Context, store *core.Store) (RecoveryStatus,
 func readRecoveryStatus(ctx context.Context, db sqlReader) (RecoveryStatus, error) {
 	var status RecoveryStatus
 	var signing string
-	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&status.InstanceID); err != nil {
-		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
-	}
-	if !instanceID.MatchString(status.InstanceID) {
-		return RecoveryStatus{}, invalid()
-	}
-	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&signing); err != nil {
-		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
-	}
-	if !digest.MatchString(signing) {
+	if db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&status.InstanceID) != nil || !instanceID.MatchString(status.InstanceID) || db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&signing) != nil || !digest.MatchString(signing) {
 		return RecoveryStatus{}, invalid()
 	}
 	fields, err := readRestoreFields(ctx, db)
@@ -85,8 +74,8 @@ func readRecoveryStatus(ctx context.Context, db sqlReader) (RecoveryStatus, erro
 		return RecoveryStatus{}, err
 	}
 	var actual int64
-	if err := db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&actual); err != nil {
-		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
+	if db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&actual) != nil {
+		return RecoveryStatus{}, invalid()
 	}
 	status, sequence, err := recoveryStatusFields(ctx, db, status.InstanceID, fields, actual)
 	if err != nil {
@@ -122,13 +111,7 @@ func recoveryStatusFields(ctx context.Context, db sqlReader, identity string, fi
 	switch status.State {
 	case "inactive":
 		var active int64
-		if len(fields) != 6 || actual != sequence {
-			return RecoveryStatus{}, 0, invalid()
-		}
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM credentials WHERE revoked<>1`).Scan(&active); err != nil {
-			return RecoveryStatus{}, 0, classifySchemaInventoryRead(ctx, err)
-		}
-		if active != 0 {
+		if len(fields) != 6 || actual != sequence || db.QueryRowContext(ctx, `SELECT count(*) FROM credentials WHERE revoked<>1`).Scan(&active) != nil || active != 0 {
 			return RecoveryStatus{}, 0, invalid()
 		}
 	case "coordination_active":
@@ -137,13 +120,7 @@ func recoveryStatusFields(ctx context.Context, db sqlReader, identity string, fi
 		_, atOK := canonicalTime(status.ActivatedAt)
 		var principal, hash string
 		var admin, revoked int
-		if !activationCredentialID.MatchString(status.CredentialID) || !atOK {
-			return RecoveryStatus{}, 0, invalid()
-		}
-		if err := db.QueryRowContext(ctx, `SELECT principal_id,token_sha256,is_admin,revoked FROM credentials WHERE id=?`, status.CredentialID).Scan(&principal, &hash, &admin, &revoked); err != nil {
-			return RecoveryStatus{}, 0, classifySchemaInventoryRead(ctx, err)
-		}
-		if !activationPrincipalID.MatchString(principal) || !digest.MatchString(hash) || admin != 1 || revoked < 0 || revoked > 1 {
+		if !activationCredentialID.MatchString(status.CredentialID) || !atOK || db.QueryRowContext(ctx, `SELECT principal_id,token_sha256,is_admin,revoked FROM credentials WHERE id=?`, status.CredentialID).Scan(&principal, &hash, &admin, &revoked) != nil || !activationPrincipalID.MatchString(principal) || !digest.MatchString(hash) || admin != 1 || revoked < 0 || revoked > 1 {
 			return RecoveryStatus{}, 0, invalid()
 		}
 		switch fields["restore:provider_state"] {
@@ -213,13 +190,6 @@ func checkActivationRequest(ctx context.Context, db sqlReader, status RecoverySt
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return unavailable()
 	}
-	used, checkErr := core.RetainedOAuthAccessDigestExists(ctx, db, hash)
-	if checkErr != nil {
-		return unavailable()
-	}
-	if used {
-		return activationConflict()
-	}
 	if status.State == "coordination_active" {
 		if err != nil || credential != status.CredentialID {
 			return activationConflict()
@@ -262,8 +232,7 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 		db.Close()
 		return zero, unavailable()
 	}
-	versions, err := validateSchema(ctx, tx, true)
-	if err == nil {
+	if _, err = validateSchema(ctx, tx, true); err == nil {
 		err = activationIntegrity(ctx, tx)
 	}
 	var status RecoveryStatus
@@ -273,25 +242,11 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 	if err == nil {
 		err = checkActivationRequest(ctx, tx, status, in, hash)
 	}
+	// Exact current schema does not establish retained Inbox origin evidence.
+	// Validate it in this read-only snapshot before opening the activation store.
 	if err == nil && status.State == "inactive" {
-		mapVersion, reviewVersion := versions["project_map"], versions["reviews"]
-		if mapVersion > 0 && mapVersion != projectmap.CurrentSchemaVersion ||
-			reviewVersion > 0 && reviewVersion != reviews.ReviewRetirementOwnershipSchemaVersion {
-			err = core.Fail("schema_unsupported", "The restored backup requires a Project Map or Reviews schema this service cannot open.", 409)
-		}
-	}
-	if err == nil && status.State == "inactive" && versions["reviews"] == reviews.ReviewRetirementOwnershipSchemaVersion {
-		err = validateActivationReviewProjections(ctx, tx, versions)
-	}
-	// A current Inbox can be schema-valid while its retained notice/event
-	// evidence disagrees. Check the same read-only preflight snapshot before
-	// opening the activation store; ordinary and already-active paths are unchanged.
-	if err == nil && status.State == "inactive" && versions["inbox"] == inbox.WorkerCreationSchemaVersion {
 		if snapshotErr := inbox.ValidateSnapshot(ctx, tx); snapshotErr != nil {
-			err = invalid()
-			if checkContext(ctx) != nil || errors.Is(snapshotErr, inbox.ErrSnapshotReadUnavailable) {
-				err = unavailable()
-			}
+			err = classifySnapshotCheck(ctx)
 		}
 	}
 	tx.Rollback()
@@ -302,8 +257,7 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 	if status.State == "coordination_active" {
 		return activationSummary(status), nil
 	}
-	// Only a validated, existing restore reaches core.Open. Supported v1 receipt
-	// migration preserves predecessor origins before any activation transaction.
+	// Only an existing restore within the supported schema range reaches core.Open.
 	store, err := core.Open(ctx, dataDir)
 	if err != nil {
 		return zero, unavailable()
@@ -341,67 +295,6 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 }
 func activationSummary(status RecoveryStatus) ActivationSummary {
 	return ActivationSummary{InstanceID: status.InstanceID, SourceInstanceID: status.SourceInstanceID, BundleID: status.BundleID, State: status.State, ProvidersHeld: true, CredentialID: status.CredentialID, ActivatedAt: status.ActivatedAt}
-}
-
-func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versions map[string]int) error {
-	if err := reviews.ValidateDeliveryQueueReadiness(ctx, tx); err != nil {
-		var failure *core.Error
-		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "schema_unsupported" {
-			return failure
-		}
-		return unavailable()
-	}
-	// Readiness proves each required link exists, not that the immutable
-	// membership body and the retained topology agree with that link.
-	if versions[reviews.QueueMembershipDomain] != 0 {
-		if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, versions["review_execution"] != 0); err != nil {
-			if checkContext(ctx) == nil && errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
-				return core.Fail("schema_unsupported", "A restored Delivery queue disagrees with retained membership.", 409)
-			}
-			return unavailable()
-		}
-	}
-	// Topology derives its retained window from the history floors. Prove
-	// those references in the same inactive snapshot before using them.
-	if err := reviews.ValidateHistoryReferences(ctx, tx); err != nil {
-		var failure *core.Error
-		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "storage_unavailable" {
-			return core.Fail("schema_unsupported", "The restored Reviews history contains inconsistent references.", 409)
-		}
-		return unavailable()
-	}
-	if err := reviews.ValidateReviewTopologyHistory(ctx, tx); err != nil {
-		var failure *core.Error
-		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "schema_incompatible" {
-			return core.Fail("schema_unsupported", "The restored Reviews topology disagrees with retained history.", 409)
-		}
-		return unavailable()
-	}
-	for _, projection := range []struct {
-		domain   string
-		validate func(context.Context, reviews.HistoryQuery) error
-		optional bool
-	}{
-		{reviews.ActivityIndexDomain, reviews.ValidateActivityIndex, false},
-		{reviews.RunOrderBasisDomain, reviews.ValidateRunOrderBasis, false},
-		{reviews.CurrentNonworkerFrontDomain, reviews.ValidateCurrentNonworkerFront, true},
-	} {
-		if projection.optional && versions[projection.domain] == 0 {
-			continue
-		}
-		if versions[projection.domain] != 1 {
-			return core.Fail("schema_unsupported", "The restored backup is missing a current Reviews projection.", 409)
-		}
-		if err := projection.validate(ctx, tx); err != nil {
-			var failure *core.Error
-			if checkContext(ctx) == nil && errors.As(err, &failure) &&
-				(failure.Code == "schema_invalid" || failure.Code == "storage_unavailable") {
-				return core.Fail("schema_unsupported", "A restored Reviews projection disagrees with retained history.", 409)
-			}
-			return unavailable()
-		}
-	}
-	return nil
 }
 
 func activationIntegrity(ctx context.Context, db sqlReader) error {

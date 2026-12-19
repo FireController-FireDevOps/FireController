@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -51,6 +52,7 @@ func requireCLIInvalid(t *testing.T, capture []byte, exit int, expected CLIConte
 
 func TestCLIReviewExactCompletedEvidenceAndPlainFindings(t *testing.T) {
 	finding := cliFindingEvent()
+	finding["title"] = strings.Repeat("x", MaxFindingTitleBytes)
 	capture := cliJSONLines(t,
 		map[string]any{"type": "heartbeat", "message": "PRIVATE_DIAGNOSTIC"}, cliContextEvent(),
 		map[string]any{"type": "progress", "status": "review_completed", "outcome": "completed"},
@@ -76,34 +78,6 @@ func TestCLIReviewExactCompletedEvidenceAndPlainFindings(t *testing.T) {
 	result, err = ParseCLIReview(cliJSONLines(t, cliContextEvent(), finding, complete), 0, syntheticCLIContext)
 	if err != nil || !result.Complete || len(result.ReviewedFiles) != 0 {
 		t.Fatal("reviewed file membership was inferred from findings")
-	}
-}
-
-func TestCLIReviewLiveAndArtifactTitleLimits(t *testing.T) {
-	for _, n := range []int{500, 501, 4096, 4097} {
-		t.Run(strconv.Itoa(n), func(t *testing.T) {
-			finding := cliFindingEvent()
-			title := strings.Repeat("é", n/2) + strings.Repeat("x", n%2)
-			finding["title"] = title
-			capture := cliJSONLines(t, cliContextEvent(), finding, cliCompleteEvent(1))
-			assertParse := func(name string, result ParsedReview, err error, wantOK bool) {
-				t.Helper()
-				if !wantOK {
-					var failure *Error
-					if !errors.As(err, &failure) || failure.Code != "provider_invalid_response" || result.Complete || len(result.Findings) != 0 {
-						t.Errorf("%s accepted an over-limit %d-byte title or returned the wrong result: complete=%t count=%d err=%v", name, n, result.Complete, len(result.Findings), err)
-					}
-					return
-				}
-				if err != nil || !result.Complete || result.Outcome != "completed" || result.ReportedFindings != 1 || len(result.Findings) != 1 || result.Findings[0].Title != title {
-					t.Errorf("%s did not preserve a %d-byte title and exact completion: complete=%t count=%d err=%v", name, n, result.Complete, len(result.Findings), err)
-				}
-			}
-			live, liveErr := ParseCLIReview(capture, 0, syntheticCLIContext)
-			assertParse("live", live, liveErr, n <= 500)
-			artifact, artifactErr := ParseCLIReviewArtifact(capture, 0, syntheticCLIContext.BaseBranch)
-			assertParse("artifact", artifact, artifactErr, n <= 4096)
-		})
 	}
 }
 
@@ -163,6 +137,29 @@ func TestCLIReviewNoncreditOutcomesRetainBoundedEvidence(t *testing.T) {
 	}
 }
 
+func TestCLIReviewRetainsOnlyVerifiedIdentityTimeout(t *testing.T) {
+	const message = "Connection failed: Provider identity verification timed out. Please try again."
+	for _, tc := range []struct {
+		name, message string
+		context       CLIContext
+		exit          int
+		want          bool
+	}{
+		{"verified", message, syntheticCLIContext, 1, true},
+		{"wrong workspace", message, CLIContext{}, 1, false},
+		{"different connection error", "Connection failed: WebSocket closed", syntheticCLIContext, 1, false},
+		{"successful exit", message, syntheticCLIContext, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := map[string]any{"type": "error", "errorType": "connection", "message": tc.message, "recoverable": true}
+			got, err := ParseCLIReview(cliJSONLines(t, cliContextEvent(), event), tc.exit, tc.context)
+			if err != nil || got.Complete || got.Outcome != "failed" || (len(got.CoverageLimits) == 1 && got.CoverageLimits[0] == CLIIdentityTimeoutLimit) != tc.want {
+				t.Fatal("identity timeout classification", got, err)
+			}
+		})
+	}
+}
+
 func TestCLIReviewRequiresExactContextAndOneConsistentCompletion(t *testing.T) {
 	for _, field := range []string{"reviewType", "currentBranch", "baseBranch", "workingDirectory"} {
 		context := cliContextEvent()
@@ -191,6 +188,44 @@ func TestCLIReviewRequiresExactContextAndOneConsistentCompletion(t *testing.T) {
 	}
 	complete := cliCompleteEvent(1)
 	requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), complete), 0, syntheticCLIContext)
+}
+
+func TestCLIReviewCompletedWithWarningsRetainsPartialFindings(t *testing.T) {
+	terminal := map[string]any{
+		"type": "complete", "status": "review_completed", "outcome": "completed_with_warnings",
+		"findings": 1, "unreviewedFileCount": 8,
+	}
+	for _, exitCode := range []int{0, 1} {
+		got, err := ParseCLIReview(cliJSONLines(t, cliContextEvent(), cliFindingEvent(), terminal), exitCode, syntheticCLIContext)
+		if err != nil || got.Outcome != "failed" || got.Complete || got.ReportedFindings != 1 ||
+			len(got.Findings) != 1 || len(got.ReviewedFiles) != 0 || len(got.CoverageLimits) != 1 {
+			t.Fatalf("partial terminal lost evidence or gained completion: %+v, %v", got, err)
+		}
+	}
+	terminal["findings"] = 2
+	requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), cliFindingEvent(), terminal), 1, syntheticCLIContext)
+	terminal["findings"] = 1
+	requireCLIInvalid(t, cliJSONLines(t, cliFindingEvent(), terminal), 1, syntheticCLIContext)
+	terminal["unreviewedFileCount"] = nil
+	requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), cliFindingEvent(), terminal), 1, syntheticCLIContext)
+
+	// The CLI can exit successfully with all paths listed but findings unverified.
+	terminal = cliCompleteEvent(0)
+	terminal["outcome"] = "completed_with_warnings"
+	terminal["message"] = "Review completed with unverified findings"
+	got, err := ParseCLIReview(cliJSONLines(t, cliContextEvent(), terminal), 0, syntheticCLIContext)
+	if err != nil || got.Outcome != "failed" || got.Complete || len(got.Findings) != 0 ||
+		len(got.ReviewedFiles) != 1 || got.ReviewedFiles[0] != "src/example.go" ||
+		len(got.CoverageLimits) != 1 || got.CoverageLimits[0] != CLIUnverifiedFindingsLimit {
+		t.Fatalf("unverified findings warning lost evidence or gained credit: %+v, %v", got, err)
+	}
+	requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), cliFindingEvent(), terminal), 0, syntheticCLIContext)
+	requireCLIInvalid(t, cliJSONLines(t, terminal), 0, syntheticCLIContext)
+	for key, bad := range map[string]any{"message": "Review completed with warnings", "reviewedFiles": []string{}, "unreviewedFileCount": 0} {
+		invalid := maps.Clone(terminal)
+		invalid[key] = bad
+		requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), invalid), 0, syntheticCLIContext)
+	}
 }
 
 func TestCLIReviewStrictJSONUnicodeAndKnownTypes(t *testing.T) {
@@ -225,7 +260,7 @@ func TestCLIReviewFindingAndFileBounds(t *testing.T) {
 		complete["reviewedFiles"] = []string{path}
 		requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), complete), 0, syntheticCLIContext)
 	}
-	for key, value := range map[string]any{"title": strings.Repeat("x", MaxFindingTitleBytes+1), "comment": strings.Repeat("🔥", (16<<10)/4+1), "startLine": 6, "severity": "bad\x00level"} {
+	for key, value := range map[string]any{"title": strings.Repeat("x", MaxFindingTitleBytes+1), "comment": strings.Repeat("🔥", MaxFindingDetailBytes/4+1), "startLine": 6, "severity": "bad\x00level"} {
 		finding := cliFindingEvent()
 		finding[key] = value
 		requireCLIInvalid(t, cliJSONLines(t, finding), 0, syntheticCLIContext)

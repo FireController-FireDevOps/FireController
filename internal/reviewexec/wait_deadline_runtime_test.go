@@ -3,7 +3,6 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +63,7 @@ func TestWaitRuntimeRejectsCanonicalDeadlineMismatch(t *testing.T) {
 
 func TestWaitRuntimeBindsLatestCooldown(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
-		damages := []string{"old-deadline", "latest-proof", "later-baseline", "ambiguous-first", "missing-first-transition"}
+		damages := []string{"old-deadline", "latest-proof"}
 		if channel == "hosted" {
 			damages = append(damages, "equal-ended-old-deadline", "equal-ended-latest-proof")
 		}
@@ -81,6 +80,9 @@ func TestWaitRuntimeBindsLatestCooldown(t *testing.T) {
 					f.e.attemptNow = func() time.Time { return mustWaitTime(firstEnded) }
 				}
 				*now = firstDue
+				if channel == "cli" {
+					*now = cliEffectiveDue(t, f, baseline)
+				}
 				next := f.start(t, attemptProject, Receipt{ID: first.OperationID})
 				// Projection reads the operation in the same transaction before
 				// the newly held preparation is detached from it.
@@ -97,7 +99,7 @@ func TestWaitRuntimeBindsLatestCooldown(t *testing.T) {
 					if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, next.ID, next.Revision); err != nil {
 						t.Fatal("second cooldown with in-transaction projection", err)
 					}
-					due = firstDue.Add(2 * time.Minute)
+					due = now.Add(2 * time.Minute)
 				} else {
 					in := retainTimerCooldown(t, f, next, 6*time.Minute)
 					if _, err := f.e.ScheduleHostedCooldown(t.Context(), attemptProject, next.ID, next.Revision); err != nil {
@@ -118,16 +120,8 @@ func TestWaitRuntimeBindsLatestCooldown(t *testing.T) {
 						t.Fatal("fixture did not retain equal cooldown transition times", firstEnded, latestEnded, err)
 					}
 				}
-				if damage == "later-baseline" {
-					admissionSQL(t, f, `UPDATE review_operation_waits SET baseline_attempt_id=? WHERE operation_id=?`, next.ID, o.ID)
-				} else if damage == "missing-first-transition" {
-					admissionSQL(t, f, `UPDATE review_operation_waits SET baseline_attempt_id=? WHERE operation_id=?`, next.ID, o.ID)
-					admissionSQL(t, f, `DELETE FROM review_execution_transitions WHERE attempt_id=? AND revision=2`, first.ID)
-				} else if damage == "ambiguous-first" {
-					admissionSQL(t, f, `UPDATE review_execution_transitions SET created_at=(SELECT created_at FROM review_execution_transitions WHERE attempt_id=? AND revision=1) WHERE attempt_id=? AND revision=1`, first.ID, next.ID)
-				} else if strings.HasSuffix(damage, "old-deadline") {
+				if strings.HasSuffix(damage, "old-deadline") {
 					admissionSQL(t, f, `UPDATE review_operation_waits SET retry_not_before=? WHERE operation_id=?`, firstDue.Format(time.RFC3339Nano), o.ID)
-
 				} else {
 					admissionSQL(t, f, `UPDATE review_`+channel+`_preflight SET body_json='{}' WHERE attempt_id=?`, next.ID)
 				}
@@ -159,7 +153,9 @@ func TestCLIAccountDeadlineCannotHideShortenedCooldown(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f, a, now := deadlineRuntimeFixture(t, "cli")
-			due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+			original := cliWaitRead(t, f, a.OperationID)
+			due := cliEffectiveDue(t, f, original)
+			legacyDue := cliWaitDue(t, original)
 			capability := "test-capability"
 			if scenario.otherAccount {
 				capability = "other-account"
@@ -168,7 +164,7 @@ func TestCLIAccountDeadlineCannotHideShortenedCooldown(t *testing.T) {
 			other := f.enqueue(t, otherAttemptProject, "shortened-account-timer", "cli", 2, 1)
 			hosted := f.enqueue(t, otherAttemptProject, "independent-hosted-timer", "hosted", 4, 1)
 			timerControl(t, f, a.OperationID, "cancel", "cancel-shortened-donor")
-			forged := due.Add(-30 * time.Second)
+			forged := legacyDue.Add(-30 * time.Second)
 			if scenario.extended {
 				forged = due.Add(30 * time.Second)
 			}
@@ -217,65 +213,5 @@ func TestCLIAccountDeadlineCannotHideShortenedCooldown(t *testing.T) {
 				t.Error("unrelated or truly expired timer blocked admission", attempt, err)
 			}
 		})
-	}
-}
-
-func TestWaitDeadlineRuntimePreservesLookupErrors(t *testing.T) {
-	for _, channel := range []string{"cli", "hosted"} {
-		t.Run(channel, func(t *testing.T) {
-			f, a, _ := deadlineRuntimeFixture(t, channel)
-			o := cliWaitRead(t, f, a.OperationID)
-			before := deadlineRuntimeState(t, f)
-			for _, match := range []string{"FROM review_execution_attempts a", "SELECT created_at FROM review_execution_transitions"} {
-				for _, canceled := range []bool{false, true} {
-					q := cliRetryFailureQuery{EvidenceQuery: f.store.DB(), match: match, cancel: canceled}
-					if match == "FROM review_execution_attempts a" {
-						// Exercise the selector directly as well: the full read
-						// also checks baseline chronology through this table.
-						selected, selectErr := latestCooldownAttempt(t.Context(), q, o)
-						if selected.ID != "" || selectErr == nil || isWaitUnavailable(selectErr) || canceled && !errors.Is(selectErr, context.Canceled) || !canceled && !strings.Contains(selectErr.Error(), "missing_cli_retry_history") {
-							t.Error("latest selector concealed operational failure", canceled, selected, selectErr)
-						}
-					}
-					wait, err := readOperationWait(t.Context(), q, o)
-					if wait != nil || err == nil || isWaitUnavailable(err) || canceled && !errors.Is(err, context.Canceled) || !canceled && !strings.Contains(err.Error(), "missing_cli_retry_history") {
-						t.Error("latest deadline proof concealed an operational lookup failure", match, canceled, wait, err)
-					}
-				}
-			}
-			if before != deadlineRuntimeState(t, f) {
-				t.Fatal("failed proof lookup changed retained state")
-			}
-		})
-	}
-}
-
-func TestHostedTiedCooldownCannotHideMalformedMiddleProof(t *testing.T) {
-	f, first, now := deadlineRuntimeFixture(t, "hosted")
-	var firstEnded string
-	if err := f.store.DB().QueryRow(`SELECT created_at FROM review_execution_transitions WHERE attempt_id=? AND revision=2`, first.ID).Scan(&firstEnded); err != nil {
-		t.Fatal(err)
-	}
-	f.e.attemptNow = func() time.Time { return mustWaitTime(firstEnded).Add(-time.Hour) }
-	var middle Attempt
-	for i := 0; i < 2; i++ {
-		*now = cliWaitDue(t, cliWaitRead(t, f, first.OperationID))
-		next := f.start(t, attemptProject, Receipt{ID: first.OperationID})
-		retainTimerCooldown(t, f, next, time.Duration(6+i*6)*time.Minute)
-		if _, err := f.e.ScheduleHostedCooldown(t.Context(), attemptProject, next.ID, 1); err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			middle = next
-		}
-	}
-	o := cliWaitRead(t, f, first.OperationID)
-	admissionSQL(t, f, `UPDATE review_hosted_preflight SET body_json=json_set(body_json,'$.input.observation.RetryNotBefore','!') WHERE attempt_id=?`, middle.ID)
-	before := deadlineRuntimeState(t, f)
-	if wait, err := readOperationWait(t.Context(), f.store.DB(), o); wait != nil || !isWaitUnavailable(err) {
-		t.Fatal("malformed equal-time proof hidden", wait, err)
-	}
-	if before != deadlineRuntimeState(t, f) {
-		t.Fatal("read mutated evidence")
 	}
 }

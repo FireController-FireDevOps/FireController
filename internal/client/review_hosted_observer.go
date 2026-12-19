@@ -1,19 +1,16 @@
 package client
 
-import "time"
-
 // ReviewHostedObserverStatus describes observation of the original issued
 // Hosted attempt. It neither grants completion nor authorizes a replacement.
 // Unknown means no observer facts are available; absence supports older servers.
 type ReviewHostedObserverStatus struct {
-	State                   string `json:"state"`
-	LastCheckAt             string `json:"last_check_at,omitempty"`
-	LastSourceAt            string `json:"last_source_at,omitempty"`
-	NextCheckAt             string `json:"next_check_at,omitempty"`
-	Reason                  string `json:"reason,omitempty"`
-	Error                   string `json:"error,omitempty"`
-	OriginalCheckState      string `json:"original_check_state,omitempty"`
-	OriginalCheckObservedAt string `json:"original_check_observed_at,omitempty"`
+	State        string `json:"state"`
+	LastCheckAt  string `json:"last_check_at,omitempty"`
+	LastSourceAt string `json:"last_source_at,omitempty"`
+	NextCheckAt  string `json:"next_check_at,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Activity     string `json:"provider_activity,omitempty"`
 }
 
 func validReviewHostedObserver(v *ReviewHostedObserverStatus, channel, state, attempt string) bool {
@@ -23,15 +20,14 @@ func validReviewHostedObserver(v *ReviewHostedObserverStatus, channel, state, at
 	if channel != "hosted" || !oneReviewOf(state, "posting", "active", "uncertain") || !validReviewOpaqueID(attempt, "review_attempt_") || !oneReviewOf(v.State, "unknown", "checking", "waiting", "retrying", "stopped") {
 		return false
 	}
-	if (v.OriginalCheckState == "") != (v.OriginalCheckObservedAt == "") ||
-		v.OriginalCheckState != "" && (v.State == "unknown" || !oneReviewOf(v.OriginalCheckState, "active_when_observed", "check_finished") || !validObserverTime(v.OriginalCheckObservedAt)) {
+	if !oneReviewOf(v.Activity, "", "running", "running_result_late", "check_finished", "check_stopped") {
 		return false
 	}
 	if v.State == "unknown" {
 		return v.LastCheckAt == "" && v.LastSourceAt == "" && v.NextCheckAt == "" && v.Reason == "" && v.Error == ""
 	}
 	for _, instant := range []string{v.LastCheckAt, v.LastSourceAt, v.NextCheckAt} {
-		if instant != "" && !validObserverTime(instant) {
+		if instant != "" && !validAllowanceTime(instant) {
 			return false
 		}
 	}
@@ -39,9 +35,4 @@ func validReviewHostedObserver(v *ReviewHostedObserverStatus, channel, state, at
 		return false
 	}
 	return (v.State != "retrying" || v.Error != "") && (v.State != "waiting" || v.Error == "")
-}
-
-func validObserverTime(value string) bool {
-	parsed, err := time.Parse(time.RFC3339Nano, value)
-	return err == nil && !parsed.IsZero() && parsed.UTC().Format(time.RFC3339Nano) == value
 }

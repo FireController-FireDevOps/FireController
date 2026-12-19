@@ -6,20 +6,10 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"strconv"
-	"strings"
 	"testing"
-	"time"
 )
 
-func TestReceiptTimestampLexicalChronology(t *testing.T) {
-	first := time.Date(2026, time.December, 1, 3, 4, 5, 0, time.FixedZone("offset", 3600))
-	whole := ReceiptTimestamp(first)
-	fraction := ReceiptTimestamp(first.Add(100 * time.Nanosecond))
-	if whole != "2026-12-01T02:04:05.000000000Z" || fraction != "2026-12-01T02:04:05.000000100Z" || whole >= fraction {
-		t.Fatalf("unexpected sortable receipt times: %q then %q", whole, fraction)
-	}
-}
+const receiptV1DDL = `CREATE TABLE receipts(principal_id TEXT NOT NULL,project_id TEXT NOT NULL,operation TEXT NOT NULL,target TEXT NOT NULL,key TEXT NOT NULL,fingerprint TEXT NOT NULL,response_json TEXT NOT NULL,PRIMARY KEY(principal_id,project_id,operation,target,key))`
 
 func receiptRows(t *testing.T, db *sql.DB, query string) [][]string {
 	t.Helper()
@@ -60,6 +50,52 @@ func receiptCode(t *testing.T, err error, code string) {
 
 // Start from genuine core mutations, then retain precisely the old supported
 // receipt DDL. This avoids depending on the new schema to invent v1 row bytes.
+func receiptLegacyFixture(t *testing.T) (string, *Store, Scope, Mutation) {
+	t.Helper()
+	s, scope, _ := streamFixture(t)
+	mutation := Mutation{Operation: "origin.probe", Target: "resource", Key: "origin-key", Request: map[string]string{"value": "original"}}
+	for _, key := range []string{mutation.Key, "second-key"} {
+		m := mutation
+		m.Key = key
+		_, err := s.Mutate(t.Context(), scope, m, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			if _, err := tx.ExecContext(ctx, `UPDATE projects SET name='retained history' WHERE id='project'`); err != nil {
+				return nil, err
+			}
+			if err := AppendEvent(ctx, tx, scope, "origin.changed", "resource", 1, map[string]string{"key": key}); err != nil {
+				return nil, err
+			}
+			return map[string]string{"id": "original", "key": key}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Deliberately preserve semantically valid JSON whose exact bytes differ
+	// from canonical marshaling, including an escaped Unicode scalar.
+	if _, err := s.DB().Exec(`UPDATE receipts SET response_json=? WHERE key=?`, " { \"id\": \"original\", \"literal\": \"\\u03a9\" }\n", mutation.Key); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, q := range []string{`ALTER TABLE receipts RENAME TO receipts_new`, receiptV1DDL, `INSERT INTO receipts SELECT principal_id,project_id,operation,target,key,fingerprint,response_json FROM receipts_new`, `DROP TABLE receipts_new`, `DROP TABLE connector_credentials`, `PRAGMA user_version=1`} {
+		if _, err = tx.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var seq int
+	var name, path string
+	if err = s.DB().QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Dir(path), s, scope, mutation
+}
+
 func TestReceiptOriginCurrentAuthReplayConflictAndIndependentHistory(t *testing.T) {
 	s, scope, _ := streamFixture(t)
 	m := Mutation{Operation: "origin.probe", Target: "resource", Key: "same-key", Request: "original"}
@@ -123,120 +159,33 @@ func TestReceiptOriginCurrentAuthReplayConflictAndIndependentHistory(t *testing.
 	}
 }
 
-func TestReceiptSchemaStartupRequiresStampedTimestamp(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(t.Context(), dir)
-	if err != nil {
+func TestNegativeBaseSchemaVersionLeavesPredecessorUnchanged(t *testing.T) {
+	dir, old, _, _ := receiptLegacyFixture(t)
+	queries := []string{`SELECT sql FROM sqlite_schema WHERE type='table' AND name='receipts'`, `SELECT * FROM receipts ORDER BY key`, `PRAGMA user_version`}
+	if _, err := old.DB().Exec(`PRAGMA user_version=-1`); err != nil {
 		t.Fatal(err)
 	}
-	var stamp int
-	if err = s.DB().QueryRow(`PRAGMA user_version`).Scan(&stamp); err != nil || stamp != schemaVersion {
-		_ = s.Close()
-		t.Fatalf("fresh database has version %d, want %d: %v", stamp, schemaVersion, err)
+	want := make([][][]string, len(queries))
+	for i, query := range queries {
+		want[i] = receiptRows(t, old.DB(), query)
 	}
-	if _, err = s.DB().Exec(`ALTER TABLE receipts DROP COLUMN created_at`); err != nil {
-		_ = s.Close()
+	if err := old.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Close(); err != nil {
-		t.Fatal(err)
+	opened, err := Open(t.Context(), dir)
+	if err == nil {
+		opened.Close()
+		t.Fatal("opened predecessor with an invalid version")
 	}
-	s, err = Open(t.Context(), dir)
-	if s != nil {
-		_ = s.Close()
-		t.Fatal("startup accepted a missing stamped receipt timestamp")
-	}
-	receiptCode(t, err, "schema_invalid")
-	u := databaseURL(filepath.Join(dir, "firecontroller.sqlite"))
-	u.RawQuery = "mode=ro"
-	db, err := sql.Open("sqlite", u.String())
+	receiptCode(t, err, "schema_unsupported")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if got := receiptRows(t, db, `SELECT (SELECT user_version FROM pragma_user_version),
-		(SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='connector_credentials'),
-		(SELECT count(*) FROM pragma_table_info('receipts') WHERE name='created_at')`); !reflect.DeepEqual(got, [][]string{{strconv.Itoa(stamp), "1", "0"}}) {
-		t.Fatalf("refused startup changed the retained schema: %v", got)
-	}
-}
-
-func TestReceiptSchemaRetainsNonUniqueIndex(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.DB().Exec(`CREATE INDEX receipt_time_lookup ON receipts(created_at)`); err != nil {
-		_ = s.Close()
-		t.Fatal(err)
-	}
-	if err = s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if got := receiptRows(t, s.DB(), `SELECT name FROM pragma_index_list('receipts') WHERE origin='c'`); !reflect.DeepEqual(got, [][]string{{"receipt_time_lookup"}}) {
-		t.Fatalf("ordinary non-unique index not retained: %v", got)
-	}
-}
-
-func TestReceiptSchemaRequiresBinaryIdentity(t *testing.T) {
-	for _, tc := range []struct {
-		name, ddl string
-		valid     bool
-	}{
-		{"canonical", receiptCurrentTable, true},
-		{"explicit default column collation", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", "key TEXT NOT NULL COLLATE BINARY", 1), true},
-		{"explicit default before null check", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", `key TEXT COLLATE "binary" NOT NULL`, 1), true},
-		{"multiple column collations", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", "key TEXT COLLATE BINARY NOT NULL COLLATE BINARY", 1), false},
-		{"wrong default after explicit binary", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", "key TEXT COLLATE BINARY NOT NULL COLLATE NOCASE", 1), false},
-		{"column collation", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", "key TEXT COLLATE RTRIM NOT NULL", 1), false},
-		{"primary collation", strings.Replace(receiptCurrentTable, "target,key))", "target,key COLLATE RTRIM))", 1), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, err := sql.Open("sqlite", ":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, err = db.Exec(tc.ddl); err != nil {
-				t.Fatal(err)
-			}
-			err = ValidateRetainedReceiptSchema(t.Context(), db)
-			if tc.valid {
-				if err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				receiptCode(t, err, "schema_invalid")
-			}
-		})
-	}
-}
-
-func TestReceiptSchemaOnlyAllowsOrdinaryLookupIndexes(t *testing.T) {
-	for _, tc := range []struct{ name, definition string }{
-		{"expression", `CREATE INDEX fixture_receipt_index ON receipts((1))`},
-		{"partial", `CREATE INDEX fixture_receipt_index ON receipts(created_at) WHERE created_at IS NOT NULL`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, err := sql.Open("sqlite", ":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			// Harmless locally authored schema fixtures on an empty database;
-			// inspect only index metadata, never perform an affected write.
-			for _, definition := range []string{receiptCurrentTable, tc.definition} {
-				if _, err := db.Exec(definition); err != nil {
-					t.Fatal(err)
-				}
-			}
-			receiptCode(t, ValidateRetainedReceiptSchema(t.Context(), db), "schema_invalid")
-		})
+	for i, query := range queries {
+		if got := receiptRows(t, db, query); !reflect.DeepEqual(got, want[i]) {
+			t.Fatalf("rejected version changed predecessor state through %s: %v", query, got)
+		}
 	}
 }

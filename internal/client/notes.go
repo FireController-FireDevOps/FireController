@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -11,6 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 )
+
+// MaxNoteBodyBytes bounds decoded UTF-8 text, independently of JSON encoding.
+const MaxNoteBodyBytes = 16 << 10
 
 type Note struct {
 	ID           string `json:"id"`
@@ -132,8 +136,11 @@ func noteStatus(status string) bool {
 }
 
 func ValidateCreateNoteRequest(in CreateNoteRequest) error {
-	if !noteScope(in.WorkerID, in.JobID, in.Phase) || !noteKind(in.Kind) || !noteText(in.Body, 16<<10, true, true) {
+	if !noteScope(in.WorkerID, in.JobID, in.Phase) || !noteKind(in.Kind) {
 		return mutationValidation()
+	}
+	if !noteText(in.Body, MaxNoteBodyBytes, true, true) {
+		return noteBodyValidation(in.Body)
 	}
 	return nil
 }
@@ -144,7 +151,10 @@ func ValidateUpdateNoteRequest(in UpdateNoteRequest) error {
 	if in.WorkerID == nil && in.JobID == nil && in.Phase == nil && in.Kind == nil && in.Body == nil && in.Status == nil && in.StatusReason == nil {
 		return mutationValidation()
 	}
-	if in.WorkerID != nil && *in.WorkerID != "" && !validID(*in.WorkerID) || in.JobID != nil && *in.JobID != "" && !validID(*in.JobID) || in.Phase != nil && !noteText(*in.Phase, 200, *in.Phase != "", false) || in.Kind != nil && !noteKind(*in.Kind) || in.Body != nil && !noteText(*in.Body, 16<<10, true, true) || in.Status != nil && !noteStatus(*in.Status) || in.StatusReason != nil && !noteText(*in.StatusReason, 1024, false, true) {
+	if in.Body != nil && !noteText(*in.Body, MaxNoteBodyBytes, true, true) {
+		return noteBodyValidation(*in.Body)
+	}
+	if in.WorkerID != nil && *in.WorkerID != "" && !validID(*in.WorkerID) || in.JobID != nil && *in.JobID != "" && !validID(*in.JobID) || in.Phase != nil && !noteText(*in.Phase, 200, *in.Phase != "", false) || in.Kind != nil && !noteKind(*in.Kind) || in.Status != nil && !noteStatus(*in.Status) || in.StatusReason != nil && !noteText(*in.StatusReason, 1024, false, true) {
 		return mutationValidation()
 	}
 	if in.WorkerID != nil && in.JobID != nil && in.Phase != nil && !noteScope(*in.WorkerID, *in.JobID, *in.Phase) {
@@ -161,6 +171,14 @@ func ValidateUpdateNoteRequest(in UpdateNoteRequest) error {
 	}
 	return nil
 }
+func noteBodyValidation(body string) *Error {
+	message := fmt.Sprintf("body must be nonblank valid UTF-8 text of at most %d decoded UTF-8 bytes; newline and tab are allowed, other controls are not.", MaxNoteBodyBytes)
+	if len(body) > MaxNoteBodyBytes {
+		message = fmt.Sprintf("body exceeds %d decoded UTF-8 bytes (16 KiB). Character count and encoded JSON size do not measure this limit.", MaxNoteBodyBytes)
+	}
+	return &Error{Code: "validation_failed", Message: message, Action: "Provide a valid body within the byte limit; for note_update, omit body when unchanged. No request was sent.", Details: map[string]any{"field": "body", "max_utf8_bytes": MaxNoteBodyBytes}, Status: 400}
+}
+
 func ValidateNoteFilter(in NoteFilter) error {
 	if in.WorkerID != "" && !validID(in.WorkerID) || in.JobID != "" && !validID(in.JobID) || !noteText(in.Phase, 200, in.Phase != "", false) || in.Kind != "" && !noteKind(in.Kind) || in.Status != "" && in.Status != "all" && !noteStatus(in.Status) || in.IncludeAssignedJobs && in.WorkerID == "" {
 		return validation()
@@ -205,7 +223,7 @@ func noteTimes(created, updated string) bool {
 	return e == nil && f == nil && !a.IsZero() && !b.IsZero() && strings.HasSuffix(created, "Z") && strings.HasSuffix(updated, "Z")
 }
 func (c *Client) validNote(in Note, id string) bool {
-	return in.ID == id && validID(id) && in.ProjectID == c.identity.ProjectID && in.Revision >= 1 && (in.Revision != 1 || in.Status == "pending") && validRetainedNoteTimes(in.CreatedAt, in.UpdatedAt) && ValidateCreateNoteRequest(CreateNoteRequest{in.WorkerID, in.JobID, in.Phase, in.Kind, in.Body}) == nil && noteStatus(in.Status) && noteText(in.StatusReason, 1024, in.Status == "dismissed", true) && (in.Status == "dismissed" || in.StatusReason == "")
+	return in.ID == id && validID(id) && in.ProjectID == c.identity.ProjectID && in.Revision >= 1 && (in.Revision != 1 || in.Status == "pending") && noteTimes(in.CreatedAt, in.UpdatedAt) && ValidateCreateNoteRequest(CreateNoteRequest{in.WorkerID, in.JobID, in.Phase, in.Kind, in.Body}) == nil && noteStatus(in.Status) && noteText(in.StatusReason, 1024, in.Status == "dismissed", true) && (in.Status == "dismissed" || in.StatusReason == "")
 }
 func (c *Client) Note(ctx context.Context, id string) (Note, error) {
 	if !validID(id) {
@@ -247,12 +265,8 @@ func notePage(options PageOptions) (PageOptions, url.Values, error) {
 	}
 	return options, q, nil
 }
-func validRetainedNoteTimes(created, updated string) bool {
-	return validJobProgressTime(created) && validJobProgressTime(updated)
-}
-
 func (c *Client) validNoteSummary(in NoteSummary) bool {
-	return validID(in.ID) && in.ProjectID == c.identity.ProjectID && in.Revision >= 1 && (in.Revision != 1 || in.Status == "pending") && noteScope(in.WorkerID, in.JobID, in.Phase) && noteKind(in.Kind) && noteStatus(in.Status) && validRetainedNoteTimes(in.CreatedAt, in.UpdatedAt) && noteText(in.BodyPreview, 240, false, true) && in.BodyPreview != "" && (!in.BodyTruncated || len(in.BodyPreview) >= 237) && (in.BodyTruncated || strings.TrimSpace(in.BodyPreview) != "")
+	return validID(in.ID) && in.ProjectID == c.identity.ProjectID && in.Revision >= 1 && (in.Revision != 1 || in.Status == "pending") && noteScope(in.WorkerID, in.JobID, in.Phase) && noteKind(in.Kind) && noteStatus(in.Status) && noteTimes(in.CreatedAt, in.UpdatedAt) && noteText(in.BodyPreview, 240, false, true) && in.BodyPreview != "" && (!in.BodyTruncated || len(in.BodyPreview) >= 237) && (in.BodyTruncated || strings.TrimSpace(in.BodyPreview) != "")
 }
 func (c *Client) Notes(ctx context.Context, options PageOptions, filter NoteFilter) (Page[NoteSummary], error) {
 	options, q, err := notePage(options)
@@ -284,20 +298,18 @@ func (c *Client) Notes(ctx context.Context, options PageOptions, filter NoteFilt
 		if !c.validNoteSummary(*v) || seen[v.ID] || filter.JobID != "" && v.JobID != filter.JobID || filter.Phase != "" && v.Phase != filter.Phase || filter.Kind != "" && v.Kind != filter.Kind || filter.Status != "all" && v.Status != defaultNoteStatus(filter.Status) || filter.JobID == "" && filter.WorkerID != "" && !filter.IncludeAssignedJobs && v.WorkerID != filter.WorkerID {
 			return Page[NoteSummary]{}, invalidResponse()
 		}
-		if prev != nil && !notePrecedes(*prev, *v) {
-			return Page[NoteSummary]{}, invalidResponse()
+		if prev != nil {
+			a, _ := time.Parse(time.RFC3339Nano, prev.CreatedAt)
+			b, _ := time.Parse(time.RFC3339Nano, v.CreatedAt)
+			if b.After(a) || b.Equal(a) && v.ID >= prev.ID {
+				return Page[NoteSummary]{}, invalidResponse()
+			}
 		}
 		seen[v.ID] = true
 		prev = v
 	}
 	return out, nil
 }
-
-// Server ordering and its cursor use the stored timestamp text, not the instant.
-func notePrecedes(previous, current NoteSummary) bool {
-	return previous.CreatedAt > current.CreatedAt || previous.CreatedAt == current.CreatedAt && previous.ID > current.ID
-}
-
 func defaultNoteStatus(value string) string {
 	if value == "" {
 		return "pending"

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
 const nativeSource = "native-executor"
@@ -55,25 +55,13 @@ func publishNative(ctx context.Context, tx *sql.Tx, scope core.Scope, p NativePu
 	if revision == int64(^uint64(0)>>1) {
 		return Receipt{}, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", 409)
 	}
-	// CLI recovery has already matched the exact retained projection and
-	// may carry forward its original observation time after a clock step.
-	retainedTime := recovering != nil ||
-		p.Run == nil && p.Attempt != nil && matchesRetainedHostedRecovery(ctx, scope.ProjectID, *p.Attempt)
 	observed := previousObserved
-	if observed == "" && !retainedTime {
+	if observed == "" {
 		observed = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	// The overall observation time stays conservative when only one PR is
 	// refreshed. Recording a new attempt does not refresh every other PR.
 	pull := p.Pull
-	// Native capture can know the exact head repository/ref before it
-	// learns the delivery branch. This is incomplete display information,
-	// not a reason to discard the capture or retain stale topology.
-	partialBranches := pull.Branches != nil && pull.Branches.DeliveryRef == "" &&
-		pull.Branches.HeadRepositoryID > 0 && validText(pull.Branches.HeadRef, 255, true)
-	if partialBranches {
-		pull.Branches = nil
-	}
 	if p.Run != nil {
 		pull.Runs = []RunInput{*p.Run}
 	}
@@ -83,7 +71,7 @@ func publishNative(ctx context.Context, tx *sql.Tx, scope core.Scope, p NativePu
 		pull.Attempts = []Attempt{a}
 	}
 	request := ObservationRequest{ExpectedRevision: &revision, RepositoryID: repositoryID, Source: nativeSource, ObservedAt: observed, Queue: []PullInput{pull}}
-	if err = validateObservationShapeWithInheritedTime(&request, retainedTime, false, previousObserved != ""); err != nil {
+	if err = validateObservation(&request); err != nil {
 		return Receipt{}, err
 	}
 	pull = request.Queue[0]
@@ -107,7 +95,7 @@ func publishNative(ctx context.Context, tx *sql.Tx, scope core.Scope, p NativePu
 	if err = preserveRetiredNativeQueueEntry(ctx, tx, write, pull.Number); err != nil {
 		return Receipt{}, err
 	}
-	body, position, lifecycleChanged, err := nativePullBody(ctx, tx, scope.ProjectID, previousID, pull, partialBranches)
+	body, position, lifecycleChanged, err := nativePullBody(ctx, tx, scope.ProjectID, previousID, pull)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -185,22 +173,21 @@ func preserveRetiredNativeQueueEntry(ctx context.Context, tx *sql.Tx, write *his
 		return nil
 	}
 	var reason string
-	var deliveryOwned int64
-	err := tx.QueryRowContext(ctx, `SELECT reason,delivery_owned FROM review_retired_versions WHERE project_id=? AND number=? ORDER BY version_revision DESC LIMIT 1`, write.project, number).Scan(&reason, &deliveryOwned)
+	err := tx.QueryRowContext(ctx, `SELECT reason FROM review_retired_versions WHERE project_id=? AND number=? ORDER BY version_revision DESC LIMIT 1`, write.project, number).Scan(&reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if !oneOf(reason, "superseded", "defunct") || deliveryOwned != 0 && deliveryOwned != 1 {
+	if !oneOf(reason, "superseded", "defunct") {
 		return historyInconsistent()
 	}
 	var position int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_retired WHERE project_id=?`, write.project).Scan(&position); err != nil {
 		return err
 	}
-	return write.retired(ctx, tx, number, position, reason, deliveryOwned == 1)
+	return write.retired(ctx, tx, number, position, reason)
 }
 
 func retainedPullBody(ctx context.Context, tx *sql.Tx, project, previous string, number int64) ([]any, int, error) {
@@ -211,11 +198,14 @@ func retainedPullBody(ctx context.Context, tx *sql.Tx, project, previous string,
 	}
 	var position int
 	targets = append(targets, &position)
-	err := tx.QueryRowContext(ctx, "SELECT "+strings.Join(historyPullRecord.body, ",")+",position FROM review_pulls WHERE project_id=? AND snapshot_id=? AND number=?", project, previous, number).Scan(targets...)
+	columns := strings.Join(historyPullFactsRecord.body, ",") + `,EXISTS(SELECT 1 FROM review_queue_snapshots qs
+ CROSS JOIN review_queue_versions qv ON qv.project_id=qs.project_id AND qv.id=qs.queue_version
+ CROSS JOIN json_each(qv.queue_json) q WHERE qs.project_id=p.project_id AND qs.snapshot_id=p.snapshot_id AND q.value=p.number)`
+	err := tx.QueryRowContext(ctx, "SELECT "+columns+",position FROM review_pulls p WHERE project_id=? AND snapshot_id=? AND number=?", project, previous, number).Scan(targets...)
 	return body, position, err
 }
 
-func nativePullBody(ctx context.Context, tx *sql.Tx, project, previous string, pull PullInput, partialBranches bool) ([]any, int, bool, error) {
+func nativePullBody(ctx context.Context, tx *sql.Tx, project, previous string, pull PullInput) ([]any, int, bool, error) {
 	body, position, err := retainedPullBody(ctx, tx, project, previous, pull.Number)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, false, err
@@ -223,14 +213,6 @@ func nativePullBody(ctx context.Context, tx *sql.Tx, project, previous string, p
 	metadataJSON, metadataErr := inheritedPullMetadata(body, pull)
 	if metadataErr != nil {
 		return nil, 0, false, metadataErr
-	}
-	if partialBranches {
-		metadata, err := ReadPullMetadata(metadataJSON, pull.State)
-		if err != nil {
-			return nil, 0, false, err
-		}
-		metadata.Branches = nil
-		metadataJSON = mustJSON(metadata)
 	}
 	lifecycleChanged := errors.Is(err, sql.ErrNoRows) || body[1] != pull.State
 	body[12] = metadataJSON
@@ -258,8 +240,8 @@ func appendNativeRun(ctx context.Context, tx *sql.Tx, write *historySnapshotWrit
 	}
 	// No run has been staged yet. Use the indexed current placement table
 	// so retained history is not traversed merely to append the next run.
-	order, err := allocatePhysicalRunOrder(ctx, tx, write.project, number, write.revision)
-	if err != nil {
+	var order int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(run_order),-1)+1 FROM review_current_runs WHERE project_id=? AND pull_number=?`, write.project, number).Scan(&order); err != nil {
 		return err
 	}
 	return write.run(ctx, tx, nativeSource, number, order, run)
@@ -297,10 +279,10 @@ func rebuildNativeSummary(ctx context.Context, tx *sql.Tx, write *historySnapsho
 	if err != nil {
 		return err
 	}
-	return rebuildCurrentSummary(ctx, tx, write, snapshot, number, position, body, totals, false)
+	return rebuildCurrentSummary(ctx, tx, write, snapshot, number, position, body, totals)
 }
 
-func rebuildCurrentSummary(ctx context.Context, tx *sql.Tx, write *historySnapshotWrite, snapshot string, number int64, position int, body []any, totals summaryTotals, preserveCompleteness bool) error {
+func rebuildCurrentSummary(ctx context.Context, tx *sql.Tx, write *historySnapshotWrite, snapshot string, number int64, position int, body []any, totals summaryTotals) error {
 	if err := validateCurrentSummaryFront(ctx, write.historyRead(tx), write.project, number); err != nil {
 		return err
 	}
@@ -312,7 +294,7 @@ func rebuildCurrentSummary(ctx context.Context, tx *sql.Tx, write *historySnapsh
 	if err != nil {
 		return err
 	}
-	if totals.incomplete != 0 && !preserveCompleteness {
+	if totals.incomplete != 0 {
 		body[7] = int64(0)
 	}
 	body[8], body[9], body[10], body[11] = totals.runs, totals.attempts, mustJSON(runs), mustJSON(attempts)

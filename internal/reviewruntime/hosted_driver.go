@@ -3,6 +3,8 @@ package reviewruntime
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -10,10 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewworkspace"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewworkspace"
 )
 
 // HostedProvider is bound by the operator, never by a review request. Its
@@ -38,6 +41,7 @@ type HostedDriver struct {
 	fetch      func(context.Context, int64, string, string, string, string) error
 	verify     func(context.Context, reviewworkspace.Workspace) error
 	wait       func(context.Context, time.Duration) error
+	now        func() time.Time
 	mu         sync.Mutex
 	prepared   map[string]*hostedPrepared
 	recovering atomic.Bool
@@ -54,6 +58,25 @@ type hostedPrepared struct {
 }
 
 var _ reviewexec.Driver = (*HostedDriver)(nil)
+
+// Keep the original query alive through normal delayed provider answers,
+// without keeping that lane reserved indefinitely.
+const hostedAllowancePollWindow = 3 * time.Minute
+
+func hostedAllowancePollDelay(pass int) time.Duration {
+	if pass < 4 {
+		return 2 * time.Second
+	}
+	return 16 * time.Second
+}
+
+func (d *HostedDriver) clock() time.Time {
+	if d.now == nil {
+		return time.Now()
+	}
+	return d.now()
+}
+
 var _ HostedProvider = (*reviewprovider.GitHub)(nil)
 
 func (*HostedDriver) String() string     { return "HostedDriver{private}" }
@@ -78,13 +101,6 @@ func NewHostedDriver(store *core.Store, engine *reviewexec.Engine, capability Op
 	settings := *capability.Hosted
 	capability.Hosted = &settings
 	return &HostedDriver{store: store, engine: engine, capability: capability, manager: manager, captures: captures, provider: provider, fetch: manager.Fetch, verify: manager.Verify, wait: waitPreparation, prepared: map[string]*hostedPrepared{}}, nil
-}
-
-func (d *HostedDriver) hostedOriginalCheckSelector() reviewprovider.HostedActivitySelector {
-	settings := d.capability.Hosted
-	return reviewprovider.HostedActivitySelector{
-		Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID,
-	}
 }
 
 func waitPreparation(ctx context.Context, duration time.Duration) error {
@@ -115,23 +131,102 @@ func (d *HostedDriver) HostedObservationReader() reviewexec.ExternalHostedReader
 	return source
 }
 
-func (d *HostedDriver) checkIdle(ctx context.Context, plan reviewexec.SourcePlan, preparing bool) error {
+// hostedCheckSource binds the capability's progress surface for observation.
+type hostedCheckSource struct {
+	HostedProvider
+	selector reviewprovider.HostedActivitySelector
+}
+
+func (s hostedCheckSource) ObserveHostedCheck(ctx context.Context, repository, head string, triggerAt, startedBefore time.Time, checkID int64) (reviewprovider.HostedActivity, error) {
+	s.selector.TriggerAt = triggerAt
+	s.selector.StartedBefore = startedBefore
+	s.selector.CheckID = checkID
+	return s.ObserveHostedActivity(ctx, repository, head, s.selector)
+}
+
+// A commit status can show progress but cannot prove a check run's conclusion.
+// For the known CodeRabbit bot, recovery observes its exact App check without
+// changing the admitted capability or the admission signal: the finished check
+// is the finish proof for a markerless review (FireMUD #3565).
+func (d *HostedDriver) recoveryReader() hostedCheckSource {
 	settings := d.capability.Hosted
-	observation, err := d.provider.ObserveHostedActivity(ctx, plan.Repository.FullName, plan.Pull.HeadSHA, reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID})
-	if err != nil {
-		var provider *reviewprovider.Error
-		if preparing && errors.As(err, &provider) && provider.Code == "provider_rate_limited" && !provider.OutcomeUnknown {
-			return sourceResolutionError(err)
-		}
-		return reviewHold("provider_activity_unproven")
+	source := hostedCheckSource{HostedProvider: d.provider, selector: reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID}}
+	if source.selector.Mode == "commit_status" && source.selector.ProviderActorID == codeRabbitGitHubBotID {
+		source.selector.Mode = "check_run"
+		source.selector.AppID = codeRabbitGitHubAppID
 	}
-	if observation.State == "active" {
-		return reviewHold("provider_review_active")
-	}
-	if observation.State != "idle" || observation.ObservedAt.IsZero() || observation.ObservedAt.Location() != time.UTC || time.Since(observation.ObservedAt) > time.Minute || observation.ObservedAt.After(time.Now().Add(5*time.Second)) {
-		return reviewHold("provider_activity_unproven")
+	return source
+}
+
+// CodeRabbit's public GitHub App and bot account have distinct stable IDs.
+const (
+	codeRabbitGitHubAppID = 347564
+	codeRabbitGitHubBotID = 136622811
+)
+
+func (d *HostedDriver) abandonedCheckReader() hostedCheckSource {
+	return d.recoveryReader()
+}
+
+func (d *HostedDriver) checkIdle(ctx context.Context, project string, plan reviewexec.SourcePlan) error {
+	if reason := d.activityRefusal(ctx, project, plan); reason != "" {
+		return reviewHold(reason)
 	}
 	return nil
+}
+
+// Return only maintained reason codes, never provider messages, URLs or bodies.
+// Each action boundary classifies its own observation without rewriting history.
+func (d *HostedDriver) activityRefusal(ctx context.Context, project string, plan reviewexec.SourcePlan) string {
+	settings := d.capability.Hosted
+	selector := reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID}
+	if selector.Mode == "check_run" {
+		endedChecks, err := d.engine.EndedHostedCheckIDs(ctx, project, plan)
+		if err != nil {
+			return "provider_activity_unproven"
+		}
+		selector.EndedCheckIDs = endedChecks
+	}
+	observation, err := d.provider.ObserveHostedActivity(ctx, plan.Repository.FullName, plan.Pull.HeadSHA, selector)
+	if err != nil {
+		var failure *reviewprovider.Error
+		if errors.As(err, &failure) {
+			switch failure.Code {
+			case "provider_rate_limited":
+				return "provider_activity_rate_limited"
+			case "provider_unauthorized":
+				return "provider_activity_unauthorized"
+			case "provider_not_found":
+				return "provider_activity_not_found"
+			case "provider_invalid_response":
+				return "provider_activity_response_invalid"
+			case "provider_unavailable":
+				return "provider_activity_unavailable"
+			}
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			return "provider_activity_unavailable"
+		}
+		return "provider_activity_unproven"
+	}
+	if observation.State == "active" {
+		return "provider_review_active"
+	}
+	now := time.Now()
+	if observation.ObservedAt.IsZero() || observation.ObservedAt.Location() != time.UTC || now.Sub(observation.ObservedAt) > time.Minute || observation.ObservedAt.After(now.Add(5*time.Second)) {
+		return "provider_activity_observation_invalid"
+	}
+	if observation.State == "idle" {
+		return ""
+	}
+	if observation.State == "unproven" {
+		switch observation.Reason {
+		case "activity_ambiguous":
+			return "provider_activity_ambiguous"
+		case "activity_state_unknown":
+			return "provider_activity_state_unknown"
+		}
+	}
+	return "provider_activity_unproven"
 }
 
 func (d *HostedDriver) purgePrepared() {
@@ -147,14 +242,18 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 	if ctx == nil {
 		return preparation, reviewHold("execution_binding_changed")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithCancel(reviewprovider.WithGitHubCaller(ctx, "hosted_preparation"))
 	defer cancel()
 	current, err := d.engine.ExecutionContext(ctx, operation.ProjectID, operation.ID)
 	if err != nil {
-		return preparation, err
+		return preparation, reviewexec.PreparationFailureAt("execution_context", err)
 	}
 	if !sameOperation(operation, current.Operation) || !reflect.DeepEqual(configuration, current.Configuration) || configuration.CapabilityID != d.capability.ID || operation.Channel != "hosted" || attempt.Provider != "coderabbit" || attempt.Account != d.capability.Account || attempt.ProjectID != operation.ProjectID || attempt.OperationID != operation.ID || attempt.ID != current.Operation.AttemptID || attempt.State != "preparing" || attempt.Revision != 1 {
 		return preparation, reviewHold("execution_binding_changed")
+	}
+	baseline, err := d.engine.RetryBaseline(ctx, operation.ProjectID, operation.ID)
+	if err != nil {
+		return preparation, reviewexec.PreparationFailureAt("retry_baseline", err)
 	}
 	d.mu.Lock()
 	d.purgePrepared()
@@ -173,36 +272,36 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 			d.mu.Unlock()
 		}
 	}()
-	baseline, err := d.engine.RetryBaseline(ctx, operation.ProjectID, operation.ID)
-	if err != nil {
-		if retryableHostedRetention(err) || ctx.Err() != nil {
-			return preparation, &reviewexec.PreparationRecoveryError{Err: err}
-		}
-		return preparation, err
-	}
 	reads := newSourceReads(d.provider)
-	plan, _, err := resolvePreparationSource(ctx, d.engine, reads, current.RepositoryID, current.Configuration, current.Operation, d.engine.HasAutomaticPreparationLineage)
+	plan, _, err := resolvePreparingIntentSource(ctx, d.engine, reads, current.RepositoryID, current.Configuration, current.Operation)
 	if err != nil {
-		var provider *reviewprovider.Error
-		if errors.As(err, &provider) && provider.Code == "provider_rate_limited" && !provider.OutcomeUnknown {
-			return preparation, sourceResolutionError(err)
-		}
-		var sourceChanged *reviewexec.IntentSourceChanged
-		if errors.As(err, &sourceChanged) {
-			return preparation, err
+		var changed *reviewexec.IntentSourceChanged
+		if errors.As(err, &changed) {
+			return preparation, changed
 		}
 		var refusal *core.Error
-		if baseline != nil && ctx.Err() == nil && !errors.As(err, &refusal) {
+		var providerError *reviewprovider.Error
+		if baseline != nil && ctx.Err() == nil && !errors.As(err, &refusal) && !(errors.As(err, &providerError) && providerError.Code == "provider_rate_limited") {
 			return preparation, reviewHold("source_unavailable")
 		}
-		return preparation, sourceResolutionError(err)
+		return preparation, reviewexec.PreparationFailureAt("source_resolution", err)
 	}
-	if err := d.checkIdle(ctx, plan, true); err != nil {
+	if err := d.checkIdle(ctx, operation.ProjectID, plan); err != nil {
 		return preparation, err
+	}
+	// Hold before the allowance query: no provider comment for a duplicate.
+	if held, err := d.engine.HostedUnreadImportHeld(ctx, current.Operation); err != nil {
+		return preparation, reviewexec.PreparationFailureAt("execution_context", err)
+	} else if held {
+		return preparation, reviewHold("hosted_capture_needs_attention")
 	}
 	workspace, fileCount, err := prepareReviewWorkspace(ctx, d.fetch, d.verify, d.manager, d.capability.GitHubCredential(), current, plan, attempt.ID)
 	if err != nil {
-		return preparation, err
+		return preparation, reviewexec.PreparationFailureAt("workspace", err)
+	}
+	plan, err = refreshMaterializedSource(ctx, d.provider, current.RepositoryID, current.Configuration, current.Operation, plan)
+	if err != nil {
+		return preparation, reviewexec.PreparationFailureAt("source_refresh", err)
 	}
 	anchor := reviewexec.Anchor{RepositoryID: current.RepositoryID, Repository: plan.Repository.FullName, PullNumber: plan.Pull.Number, CandidateSHA: plan.Pull.HeadSHA, BaseSHA: plan.Pull.BaseSHA, ParentSHA: plan.ParentSHA, ParentPullNumber: plan.ParentPullNumber, BaseRef: plan.Pull.BaseRef, MergeBaseSHA: workspace.MergeBaseSHA, PatchSHA256: workspace.PatchSHA256, ObservedAt: plan.ObservedAt}
 	if baseline != nil && !sameHostedRetryComparison(*baseline, anchor) {
@@ -210,16 +309,52 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 	}
 	actor, err := d.provider.CurrentActor(ctx)
 	if err != nil {
-		if failure := reviewexec.RetainedSourceGatePreparationFailure(err); failure != nil {
-			return preparation, failure
-		}
 		return preparation, reviewHold("provider_actor_unproven")
 	}
+	// The query stays bound to the same exact comparison. Reobserve aged
+	// source rather than weakening freshness or posting a second query.
+	pollDeadline := d.clock().Add(hostedAllowancePollWindow)
 	var observed ObservedHostedAllowance
-	for pass := 0; pass < 8; pass++ {
+	// postLost marks a query post whose response was lost; until its comment
+	// shows up, the end of the window holds it as unproven, not unanswered.
+	postLost := false
+	for pass := 0; pass < 16; pass++ {
+		if pass > 0 {
+			plan, err = refreshAgedMaterializedSource(ctx, d.provider, current.RepositoryID, current.Configuration, current.Operation, plan, d.clock())
+			if err != nil {
+				return preparation, reviewexec.PreparationFailureAt("source_refresh", err)
+			}
+			anchor.ObservedAt = plan.ObservedAt
+		}
 		observed, err = ObserveHostedAllowance(ctx, d.provider, d.captures, d.engine, attempt, anchor, plan.Repository, actor, d.providerActor())
+		remaining := pollDeadline.Sub(d.clock())
+		last := pass == 15 || remaining <= 0
+		delay := min(hostedAllowancePollDelay(pass), remaining)
 		if err != nil {
-			return preparation, hostedAllowancePreparationHold(err)
+			var refusal *core.Error
+			if errors.As(err, &refusal) && refusal.Code == reviewexec.DispatchHeldReason {
+				return preparation, err
+			}
+			// An incomplete history scan cannot establish allowance. Reobserve
+			// the same query while the original polling budget remains.
+			if !last && observed.Reason == "query_history_incomplete" && observed.QueryID != "" && retryableHostedRetention(err) {
+				if err := d.wait(ctx, delay); err != nil {
+					return preparation, reviewexec.PreparationFailureAt("allowance_wait", err)
+				}
+				continue
+			}
+			// A post with a lost response may still land: reobserve the same
+			// journaled query, never post another, while the budget remains.
+			if !last && observed.Reason == "query_post_unproven" && observed.QueryID != "" && hostedPostOutcomeUnknown(err) {
+				postLost = true
+				if err := d.wait(ctx, delay); err != nil {
+					return preparation, reviewexec.PreparationFailureAt("allowance_wait", err)
+				}
+				continue
+			}
+			reason := hostedAllowanceHoldReason(pass, observed, err)
+			slog.Warn("hosted allowance check held", "operation", operation.ID, "pull", operation.PullNumber, "reason", reason, "stage", observed.Reason, "query", observed.QueryID != "", "pass", pass+1, "cause", hostedFailureCause(err))
+			return preparation, reviewHold(reason)
 		}
 		if observed.Observation.State == "available_observed" {
 			break
@@ -231,42 +366,88 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 				if retryableHostedRetention(err) || ctx.Err() != nil {
 					return preparation, &reviewexec.PreparationRecoveryError{Err: err}
 				}
-				return preparation, hostedAllowancePreparationHold(err)
+				return preparation, reviewHold("hosted_allowance_unproven")
+			}
+			if observed.Observation.Reason == reviewprovider.HostedChatCooldownReason {
+				if observed.ChatLimitUnparsed {
+					// The hour-long fallback is already retained; a failed alert
+					// must not undo the hold, so it is only logged.
+					if err := instancehealth.ObserveControllerFault(ctx, d.store, "hosted_chat_limit_unparsed/"+operation.ProjectID, fmt.Sprintf("CodeRabbit chat rate-limit reply %d on PR #%d has a wait FireController cannot read; held for an hour as a precaution. Update the chat-limit grammar.", observed.Observation.ResponseCommentID, operation.PullNumber)); err != nil {
+						slog.Warn("chat limit fallback alert not recorded", "operation", operation.ID, "error", err)
+					}
+				}
+				return preparation, reviewHold("hosted_chat_cooldown")
 			}
 			return preparation, reviewHold("hosted_allowance_cooldown")
 		}
-		if (observed.Reason == "allowance_reply_unsupported" || observed.Reason == "allowance_not_proven" && pass == 7) && observed.Observation.QueryCommentID != 0 {
-			return preparation, reviewHold(reviewexec.HostedReplyWaitReason)
+		if last && observed.Reason == "allowance_not_proven" && observed.Observation.QueryCommentID != 0 {
+			return preparation, reviewHold("hosted_allowance_reply_pending")
 		}
-		if observed.Reason != "allowance_not_proven" || pass == 7 {
+		if observed.Reason == "allowance_reply_unsupported" && observed.Observation.QueryCommentID != 0 {
+			// CodeRabbit answered in wording FireController cannot read: tell
+			// operators now, and hold as reply-pending so the reply wait keeps
+			// re-reading this same query. Once a grammar fix is deployed the
+			// next recheck reads the answer and files the replacement itself;
+			// a terminal hold needed a manual request (#168, 12 Dec 2026).
+			if err := instancehealth.ObserveControllerFault(ctx, d.store, "hosted_allowance_reply_unsupported/"+operation.ProjectID, fmt.Sprintf("CodeRabbit allowance reply on PR #%d (operation %s) has wording FireController cannot read; the review waits on reply rechecks (hosted_allowance_reply_pending) and resumes by itself once a grammar fix is deployed. Update the allowance grammar.", operation.PullNumber, operation.ID)); err != nil {
+				slog.Warn("unsupported allowance reply alert not recorded", "operation", operation.ID, "error", err)
+			}
+			return preparation, reviewHold("hosted_allowance_reply_pending")
+		}
+		if last && postLost && observed.Reason == "allowance_not_proven" {
+			slog.Warn("hosted allowance query post unproven", "operation", operation.ID, "pull", operation.PullNumber, "passes", pass+1)
+			return preparation, reviewHold("hosted_allowance_query_post_unproven")
+		}
+		if observed.Reason != "allowance_not_proven" || last {
 			return preparation, reviewHold("hosted_allowance_unproven")
 		}
-		if err := d.wait(ctx, 2*time.Second); err != nil {
-			return preparation, err
+		if err := d.wait(ctx, delay); err != nil {
+			return preparation, reviewexec.PreparationFailureAt("allowance_wait", err)
 		}
 	}
 	if err := retryAllowanceRetention(ctx, d.wait, func() error {
 		return core.NormalizeStorageError(RetainHostedAllowance(ctx, d.captures, d.engine, attempt, anchor, fileCount, observed.Capture))
 	}); err != nil {
-		if ctx.Err() != nil {
-			return preparation, ctx.Err()
+		// CodeRabbit said reviews are available, but retaining that proof
+		// failed. Log the fixed refusal so the hold has a provable cause.
+		code, message := "unknown", ""
+		var refusal *core.Error
+		if errors.As(err, &refusal) {
+			code, message = refusal.Code, refusal.Message
 		}
-		return preparation, hostedAllowancePreparationHold(err)
+		slog.Warn("hosted allowance available but not retained", "operation", operation.ID, "pull", operation.PullNumber,
+			"code", code, "message", message, "anchor_observed_at", anchor.ObservedAt, "capture", observed.Capture.ID)
+		if reviewexec.PreparationStopRefusal(err) {
+			// A lane closed or changed mid-preparation is that deliberate stop,
+			// not an unproven allowance (11 Dec 2026, #140 closed at 23:22:06).
+			return preparation, err
+		}
+		return preparation, reviewHold("hosted_allowance_unproven")
 	}
 	if _, err := retainHostedBaseline(ctx, d.provider, d.captures, d.engine, attempt, anchor, actor, d.providerActor()); err != nil {
 		return preparation, reviewHold("standing_baseline_unproven")
 	}
 	if err := publishPreparedAttempt(ctx, d.engine, operation.ProjectID, attempt.ID, plan); err != nil {
-		return preparation, err
+		return preparation, reviewexec.PreparationFailureAt("attempt_publication", err)
 	}
 	intent, err := reviewprovider.HostedTriggerBody(reviewprovider.HostedTriggerIntent{OperationID: operation.ID, AttemptID: attempt.ID, HeadSHA: operation.HeadSHA})
 	if err != nil {
-		return preparation, err
+		return preparation, reviewexec.PreparationFailureAt("trigger_intent", err)
 	}
 	d.mu.Lock()
 	d.prepared[attempt.ID] = &hostedPrepared{operation: current.Operation, configuration: current.Configuration, plan: plan, workspace: workspace, anchor: anchor, postingActor: actor, expires: time.Now().Add(time.Minute)}
 	d.mu.Unlock()
 	return reviewexec.Preparation{Anchor: anchor, Intent: intent}, nil
+}
+
+// A timer retries the original comparison rather than authorizing new source.
+// Observation time and repository spelling may change; stable source must not.
+func sameHostedRetryComparison(baseline, current reviewexec.Anchor) bool {
+	baseline.ObservedAt = ""
+	current.ObservedAt = ""
+	baseline.Repository = ""
+	current.Repository = ""
+	return baseline == current
 }
 
 func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operation, attempt reviewexec.Attempt, recordTrigger func(context.Context, string) error) (reviewexec.Result, error) {
@@ -294,11 +475,15 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 	reads := newSourceReads(d.provider)
 	currentSource, predecessors, err := resolveReviewSource(ctx, d.engine, reads, prepared.anchor.RepositoryID, prepared.configuration, operation)
 	if err != nil {
-		return failed("source_admission_changed")
+		var refusal *core.Error
+		if errors.As(err, &refusal) && refusal.Code == "external_hosted_pending" {
+			return failed(refusal.Code)
+		}
+		return failed(actionRefusalReason(err, "source_admission_changed"))
 	}
 	// Preserve the exact semantic comparison checked by RecheckSource while
 	// keeping the current plan and using this phase's single provider read set.
-	if currentSource.Repository != prepared.plan.Repository || currentSource.Pull.Number != prepared.plan.Pull.Number || currentSource.Pull.RepositoryID != prepared.plan.Pull.RepositoryID || currentSource.Pull.HeadSHA != prepared.plan.Pull.HeadSHA || currentSource.Pull.BaseSHA != prepared.plan.Pull.BaseSHA || currentSource.Pull.BaseRef != prepared.plan.Pull.BaseRef || currentSource.ParentSHA != prepared.plan.ParentSHA || currentSource.ParentPullNumber != prepared.plan.ParentPullNumber {
+	if !samePreparedSource(currentSource, prepared.plan) {
 		return failed("source_changed")
 	}
 	if err := d.verify(ctx, prepared.workspace); err != nil {
@@ -308,15 +493,22 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 	if err != nil || actor.ID != prepared.postingActor.ID || actor.Kind != prepared.postingActor.Kind {
 		return failed("provider_actor_changed")
 	}
-	if err := d.checkIdle(ctx, currentSource, false); err != nil {
-		return failed("provider_activity_changed")
+	if reason := d.activityRefusal(ctx, operation.ProjectID, currentSource); reason != "" {
+		return failed(reason)
 	}
 	bound, err := d.engine.ReadHostedRecovery(ctx, operation.ProjectID, attempt.ID, d.capability.ID)
 	if err != nil || bound.Attempt.Revision != attempt.Revision || bound.Attempt.Intent != body {
 		return failed("execution_binding_changed")
 	}
 	if err := d.engine.VerifyHostedAction(ctx, operation.ProjectID, attempt.ID, attempt.Revision, currentSource, predecessors...); err != nil {
-		return failed("admission_changed")
+		var refusal *core.Error
+		if errors.As(err, &refusal) && refusal.Code == "external_hosted_pending" {
+			return failed(refusal.Code)
+		}
+		return failed(actionRefusalReason(err, "admission_changed"))
+	}
+	if err := d.engine.VerifyReviewDispatch(ctx, operation.ProjectID, "hosted"); err != nil {
+		return failed(actionRefusalReason(err, "admission_changed"))
 	}
 	comment, err := d.provider.PostIssueComment(ctx, prepared.plan.Repository.FullName, operation.PullNumber, body)
 	if err != nil {
@@ -335,18 +527,16 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 	retentionCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	err = recordTrigger(retentionCtx, externalID)
 	if err == nil {
-		// This optional diagnostic cannot undo the durable trigger or cause
-		// another post. A later exact observation can fill a missing receipt.
-		_ = d.engine.RecordHostedSubmissionEvidence(retentionCtx, operation.ProjectID, attempt.ID, prepared.anchor, trigger, observedAt)
+		_ = d.engine.RecordHostedSubmissionEvidence(retentionCtx, operation.ProjectID, attempt.ID, *attempt.Anchor, trigger, observedAt)
 	}
 	cancel()
 	if err != nil {
 		return reviewexec.Result{State: "uncertain", Reason: "trigger_recording_pending", ExternalID: externalID}, nil
 	}
-	// Retain at most one publication observation while owning a supervisor slot.
-	// Scheduled recovery owns optional check diagnostics and their retry timing;
-	// Dispatch cannot carry an optional retry deadline across the journal handoff.
-	observed, err := observeHostedAttempt(ctx, d.provider, d.captures, d.engine, operation.ProjectID, attempt.ID, d.capability.ID, prepared.postingActor, d.providerActor(), false)
+	// Retain at most one observation while owning a supervisor slot. The
+	// supervisor journals uncertainty; scheduled recovery owns further reads
+	// through the original trigger and reservation, without another post.
+	observed, err := observeHostedAttempt(ctx, d.recoveryReader(), d.captures, d.engine, operation.ProjectID, attempt.ID, d.capability.ID, prepared.postingActor, d.providerActor(), false)
 	if err == nil {
 		if observed.State == "rate_limited" || observed.State == "failed" {
 			return reviewexec.Result{State: observed.State, Reason: observed.Reason, ExternalID: externalID}, nil
@@ -364,12 +554,81 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 	return reviewexec.Result{State: "uncertain", Reason: "hosted_observation_pending", ExternalID: externalID}, nil
 }
 
-func hostedAllowancePreparationHold(err error) error {
-	var refusal *core.Error
-	if errors.As(err, &refusal) && refusal != nil && refusal.Code == "review_held" && refusal.Status == 409 {
-		if details, ok := refusal.Details.(map[string]string); ok && details["reason"] == "routed_findings_pending" {
-			return err
+func hostedPostOutcomeUnknown(err error) bool {
+	var failure *reviewprovider.Error
+	return errors.As(err, &failure) && failure.OutcomeUnknown
+}
+
+// hostedAllowanceHoldReason picks the hold for a failed allowance check. When
+// the local store shed the first query read or journal write before any query
+// existed, nothing reached the provider: that is transient and retries on the
+// unused-preparation schedule instead of holding terminally.
+func hostedAllowanceHoldReason(pass int, observed ObservedHostedAllowance, err error) string {
+	if pass == 0 && observed.QueryID == "" && retryableHostedRetention(err) {
+		return "hosted_allowance_overloaded"
+	}
+	return hostedAllowanceFailureReason(observed.Reason, err)
+}
+
+// hostedFailureCause names a typed failure class for logs; provider text and
+// private paths stay out.
+func hostedFailureCause(err error) string {
+	var local *core.Error
+	if errors.As(err, &local) {
+		return local.Code
+	}
+	var provider *reviewprovider.Error
+	if errors.As(err, &provider) {
+		return provider.Code
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "context_ended"
+	}
+	return "other"
+}
+
+// Keep only maintained stage facts and typed failure classes. Provider text,
+// private capture paths and unknown errors never become operation reasons.
+func hostedAllowanceFailureReason(stage string, err error) string {
+	var held *core.Error
+	if errors.As(err, &held) && held.Code == "review_held" {
+		if details, ok := held.Details.(map[string]string); ok && details["reason"] == "hosted_chat_cooldown" {
+			return "hosted_chat_cooldown"
 		}
 	}
-	return reviewHold("hosted_allowance_unproven")
+	switch stage {
+	case "query_history_incomplete":
+		if retryableHostedRetention(err) {
+			return "hosted_allowance_history_unavailable"
+		}
+		var provider *reviewprovider.Error
+		if errors.As(err, &provider) {
+			switch provider.Code {
+			case "provider_invalid_response":
+				return "hosted_allowance_history_invalid"
+			case "provider_unavailable", "provider_rate_limited", "provider_unauthorized", "provider_not_found":
+				return "hosted_allowance_history_unavailable"
+			}
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return "hosted_allowance_history_unavailable"
+		}
+	case "query_capture_unavailable":
+		var local *core.Error
+		if errors.As(err, &local) {
+			switch local.Code {
+			case "validation_failed":
+				return "hosted_allowance_capture_invalid"
+			case "capture_unavailable", "storage_unavailable":
+				return "hosted_allowance_capture_unavailable"
+			}
+		}
+	case "query_post_unproven":
+		return "hosted_allowance_query_post_unproven"
+	case "query_recording_pending":
+		return "hosted_allowance_query_recording_pending"
+	case "query_capture_recording_pending":
+		return "hosted_allowance_capture_recording_pending"
+	}
+	return "hosted_allowance_unproven"
 }

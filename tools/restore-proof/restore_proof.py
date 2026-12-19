@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Weekly restore proof: fetch the newest offsite bundle, inspect it, restore
+it inactive into a scratch directory, check SQLite integrity and a few
+representative reads, then delete the scratch copy and write a redacted
+mirror for the daemon (--restore-proof-health-file).
+
+The mirror holds attempt identity, times, state, a short reason code and
+bundle size. It never holds paths, provider names or credentials.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+INSTANCE = re.compile(r"^instance_[0-9a-f]{32}$")
+INVOCATION = re.compile(r"[0-9a-f]{32}")
+MIN_FREE_FACTOR = 3  # fetched archive + bundle + restored copy, with margin
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ").replace(".000000Z", "Z")
+
+
+def stamp(value):
+    """RFC 3339 with trimmed fraction, matching Go's RFC3339Nano output."""
+    head, _, frac = value.rstrip("Z").partition(".")
+    frac = frac.rstrip("0")
+    return head + ("." + frac if frac else "") + "Z"
+
+
+def utc_argument(value):
+    try:
+        instant = datetime.datetime.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a UTC instant") from error
+    if instant.utcoffset() != datetime.timedelta():
+        raise argparse.ArgumentTypeError("expected a UTC instant")
+    return instant
+
+
+class Failure(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ProofInterrupted(Exception):
+    pass
+
+
+def interrupted(signum, frame):
+    raise ProofInterrupted
+
+
+def read_mirror(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_mirror(path, uid, value):
+    directory = os.path.dirname(path)
+    fd, temp = tempfile.mkstemp(prefix=".restore-proof-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f, separators=(",", ":"))
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(temp, 0o600)
+        if uid is not None:
+            os.chown(temp, uid, uid)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def fcd(fds, *args, timeout):
+    # Custody follows an active child if the proof process is terminated.
+    result = subprocess.run([f"/proc/self/fd/{fds[0]}", *args], capture_output=True,
+                            text=True, timeout=timeout, pass_fds=fds)
+    if result.returncode != 0:
+        try:
+            code = json.loads(result.stderr.strip().splitlines()[-1])["error"]["code"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            code = "command_failed"
+        raise Failure(re.sub(r"[^a-z0-9_]", "_", str(code).lower())[:60] or "command_failed")
+    return json.loads(result.stdout)
+
+
+def tree_bytes(root):
+    total = 0
+    for base, _, files in os.walk(root):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def check_database(path):
+    db = sqlite3.connect("file:" + path + "?mode=ro", uri=True)
+    try:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise Failure("integrity_check_failed")
+        if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise Failure("foreign_key_check_failed")
+        # Representative reads across coordination, access and review domains.
+        jobs = db.execute("SELECT count(*) FROM jobs").fetchone()[0]
+        db.execute("SELECT id,title,status FROM jobs ORDER BY updated_at DESC LIMIT 1").fetchall()
+        db.execute("SELECT count(*) FROM grants").fetchone()
+        db.execute("SELECT id,state,updated_at FROM review_operations ORDER BY updated_at DESC LIMIT 1").fetchall()
+        if jobs < 1:
+            raise Failure("restored_jobs_missing")
+    except sqlite3.Error:
+        raise Failure("representative_read_failed")
+    finally:
+        db.close()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--fcd-fd", required=True, type=int, help="open helper from the generation launcher")
+    p.add_argument("--lease-fd", required=True, type=int, help="open backup exclusion lease from the launcher")
+    p.add_argument("--custody-acquired-at", required=True, type=utc_argument)
+    p.add_argument("--attempt-deadline-at", required=True, type=utc_argument)
+    p.add_argument("--config", required=True, help="one offsite destination configuration")
+    p.add_argument("--work", required=True, help="private scratch root, emptied after every run")
+    p.add_argument("--mirror", required=True, help="redacted result mirror read by the daemon")
+    p.add_argument("--mirror-uid", type=int, help="daemon user that must own the mirror")
+    p.add_argument("--fetch-attempts", type=int, default=3)
+    p.add_argument("--retry-seconds", type=int, default=600)
+    a = p.parse_args(argv)
+    invocation = os.environ.get("INVOCATION_ID", "")
+    if not INVOCATION.fullmatch(invocation):
+        p.error("expected a systemd invocation ID")
+    if a.attempt_deadline_at <= a.custody_acquired_at:
+        p.error("attempt deadline must follow storage custody acquisition")
+    fds = (a.fcd_fd, a.lease_fd)
+    previous = read_mirror(a.mirror)
+    with open(a.config, encoding="utf-8") as f:
+        instance = json.load(f).get("instance_id", "")
+    if not INSTANCE.match(instance):
+        raise SystemExit("offsite configuration has no instance identity")
+    custody = stamp(a.custody_acquired_at.isoformat().removesuffix("+00:00"))
+    deadline = stamp(a.attempt_deadline_at.isoformat().removesuffix("+00:00"))
+    mirror = {"version": 2, "instance_id": instance, "attempt_id": invocation,
+              "custody_acquired_at": custody, "attempt_deadline_at": deadline,
+              "observed_at": stamp(now()), "state": "running", "last_attempt_at": custody}
+    if previous.get("instance_id") == instance:
+        for field in ("last_success_at", "bundle_bytes"):
+            if field in previous:
+                mirror[field] = previous[field]
+    report = {"state": "failed"}
+    scratch = None
+    try:
+        signal.signal(signal.SIGTERM, interrupted)
+        write_mirror(a.mirror, a.mirror_uid, mirror)
+        os.makedirs(a.work, mode=0o700, exist_ok=True)
+        scratch = tempfile.mkdtemp(prefix="run-", dir=a.work)
+        stat = os.statvfs(a.work)
+        free = stat.f_bavail * stat.f_frsize
+        expected = int(mirror.get("bundle_bytes") or 0)
+        report["free_bytes_before"] = free
+        if expected and free < expected * MIN_FREE_FACTOR:
+            raise Failure("insufficient_disk")
+        fetched = os.path.join(scratch, "fetched")
+        for attempt in range(1, a.fetch_attempts + 1):
+            try:
+                summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=3600)
+                break
+            except (Failure, subprocess.TimeoutExpired):
+                shutil.rmtree(fetched, ignore_errors=True)
+                if attempt == a.fetch_attempts:
+                    raise Failure("fetch_failed")
+                time.sleep(a.retry_seconds)
+        bundle = summary["path"]
+        if summary.get("source_instance_id") != instance:
+            raise Failure("bundle_instance_mismatch")
+        inspected = fcd(fds, "backup-inspect", "--bundle", bundle, "--timeout", "45m", timeout=3000)
+        if inspected.get("id") != summary.get("id") or inspected.get("state") != "verified":
+            raise Failure("inspect_mismatch")
+        restored = os.path.join(scratch, "restored")
+        result = fcd(fds, "restore", "--bundle", bundle, "--data-dir", restored, "--timeout", "45m", timeout=3000)
+        if result.get("source_instance_id") != instance or result.get("bundle_id") != summary.get("id"):
+            raise Failure("restore_mismatch")
+        check_database(os.path.join(restored, "firecontroller.sqlite"))
+        report.update(state="succeeded", bundle_id=summary.get("id"), snapshot_finished_at=summary.get("snapshot_finished_at"),
+                      bundle_bytes=tree_bytes(bundle), restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
+        mirror["state"] = "succeeded"
+    except Failure as failure:
+        mirror["state"], mirror["reason"] = "failed", failure.reason
+        report["reason"] = failure.reason
+    except ProofInterrupted:
+        mirror["state"], mirror["reason"] = "failed", "proof_interrupted"
+        report["reason"] = "proof_interrupted"
+    except Exception:  # noqa: BLE001 - every unexpected failure must still publish a failed state
+        mirror["state"], mirror["reason"] = "failed", "unexpected_error"
+        report["reason"] = "unexpected_error"
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+        ended = stamp(now())
+        mirror["observed_at"] = mirror["completed_at"] = ended
+        if mirror["state"] == "succeeded":
+            mirror["last_success_at"] = ended
+            mirror["bundle_bytes"] = report["bundle_bytes"]
+        write_mirror(a.mirror, a.mirror_uid, mirror)
+    print(json.dumps(report))
+    return 0 if mirror["state"] == "succeeded" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

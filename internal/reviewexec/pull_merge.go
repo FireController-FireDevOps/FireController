@@ -1,0 +1,329 @@
+package reviewexec
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+)
+
+type pullMergeProvider interface {
+	ReadPullMergeTarget(context.Context, string, int64, int64) (reviewprovider.PullMergeTarget, error)
+	ChangePullMerge(context.Context, reviewprovider.PullMergeTarget, string, string) (reviewprovider.Pull, error)
+}
+
+// SetPullMergeProvider binds the same credential used by the native source and
+// GitHub write adapters. It is configured before the HTTP service starts.
+func (e *Engine) SetPullMergeProvider(capability string, provider pullMergeProvider) {
+	if e.pullMergeProviders == nil {
+		e.pullMergeProviders = make(map[string]pullMergeProvider)
+	}
+	e.pullMergeProviders[capability] = provider
+}
+
+type pullMergeRequest struct {
+	Action  string `json:"action"`
+	HeadSHA string `json:"head_sha"`
+	BaseRef string `json:"base_ref"`
+}
+
+type pullMergeReceipt struct {
+	Number int64  `json:"pull_number"`
+	State  string `json:"state"`
+}
+
+type pullMergeBinding struct {
+	repositoryID int64
+	repository   string
+	capability   string
+	channels     []string
+	pins         map[int64]reviews.SourceMetadataPin
+}
+
+func (e *Engine) pullMergeHTTP(w http.ResponseWriter, r *http.Request) {
+	scope, err := apiroutes.Authorize(e.store, r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	number, err := strconv.ParseInt(r.PathValue("pull_number"), 10, 32)
+	if err != nil || number < 1 {
+		core.WriteError(w, invalid())
+		return
+	}
+	if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var input pullMergeRequest
+	if err := core.ReadJSON(w, r, &input); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if !sha.MatchString(input.HeadSHA) || input.BaseRef == "" || len(input.BaseRef) > 256 ||
+		(input.Action != "enable" && input.Action != "disable" && input.Action != "merge") {
+		core.WriteError(w, invalid())
+		return
+	}
+	key, err := core.IdempotencyKey(r, "idempotency_key_required")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	state, err := e.changePullMerge(ctx, scope, number, input, key)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, pullMergeReceipt{Number: number, State: state})
+}
+
+func (e *Engine) readPullMergeBinding(ctx context.Context, scope core.Scope, number int64) (pullMergeBinding, error) {
+	var b pullMergeBinding
+	err := e.store.ReadForWrite(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata
+			WHERE (key='restore:provider_state' AND value='held') OR (key='restore:state' AND value='inactive'))`).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return core.Fail("github_merge_held", "GitHub actions are held until provider access is restored.", http.StatusConflict)
+		}
+		c, _, err := readConfiguration(ctx, tx, scope.ProjectID)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(c.Queue, number) {
+			return core.Fail("github_merge_unenrolled", "This PR is no longer in the execution queue.", http.StatusConflict)
+		}
+		b.capability, b.channels = c.CapabilityID, c.Channels
+		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id,repository FROM projects WHERE id=?`, scope.ProjectID).Scan(&b.repositoryID, &b.repository); err != nil {
+			return err
+		}
+		b.pins, err = reviews.PinSourceMetadata(ctx, tx, scope.ProjectID, []int64{number})
+		if err == nil && len(b.pins) == 0 {
+			return pullMergeChanged()
+		}
+		return err
+	})
+	return b, err
+}
+
+func (e *Engine) requirePullMergeClosure(ctx context.Context, scope core.Scope, number int64, channels []string) error {
+	progress, err := e.readRoundProgress(ctx, scope, []int64{number}, roundProgressView{stages: true, fixes: true, incomingRoutes: true})
+	if err != nil {
+		return err
+	}
+	if len(progress.Items) != 1 || !pullMergeReviewClosed(progress.Items[0], channels) {
+		return core.Fail("github_merge_reviews_open", "Close reviews and settle pending review work before using this control.", http.StatusConflict)
+	}
+	return nil
+}
+
+// Match the queue's Review closed badge, including completed/tapered lanes and
+// obligations that keep a lane from counting as closed.
+func pullMergeReviewClosed(item RoundProgressItem, channels []string) bool {
+	if len(channels) == 0 || item.IncomingRoutesPending != nil && *item.IncomingRoutesPending > 0 {
+		return false
+	}
+	for _, channel := range channels {
+		i := slices.IndexFunc(item.Channels, func(lane RoundProgressChannel) bool { return lane.Channel == channel })
+		if i < 0 {
+			return false
+		}
+		lane := item.Channels[i]
+		if !lane.Configured || !(lane.Closed || lane.Tapered || !lane.MaximumUnbounded && lane.Used >= lane.Maximum) ||
+			lane.Pending > 0 || lane.RetainedAdjudicationPending || lane.FixesPending {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number int64, input pullMergeRequest, key string) (state string, resultErr error) {
+	binding, err := e.readPullMergeBinding(ctx, scope, number)
+	if err != nil {
+		return "", err
+	}
+	if err := e.requirePullMergeClosure(ctx, scope, number, binding.channels); err != nil {
+		return "", err
+	}
+	provider := e.pullMergeProviders[binding.capability]
+	if provider == nil {
+		return "", core.Fail("github_merge_unavailable", "This project has no configured GitHub write adapter.", http.StatusConflict)
+	}
+	lock := [2]int64{binding.repositoryID, number}
+	if _, busy := e.pullMergeActive.LoadOrStore(lock, struct{}{}); busy {
+		return "", core.Fail("github_merge_busy", "A merge action for this PR is already in progress.", http.StatusConflict)
+	}
+	defer e.pullMergeActive.Delete(lock)
+	if !e.beginDispatchWork() {
+		return "", core.Fail("github_merge_held", "GitHub actions are held during deployment drain.", http.StatusConflict)
+	}
+	defer e.endDispatchWork()
+
+	// An exact retry observes GitHub without repeating a possible effect.
+	// Keep this reservation durable before the first provider write.
+	first := false
+	_, err = e.store.Mutate(ctx, scope, core.Mutation{
+		Operation: "reviews.pull_merge", Target: strconv.FormatInt(number, 10), Key: key, Request: input,
+	}, func(context.Context, *sql.Tx) (any, error) {
+		first = true
+		return pullMergeReceipt{Number: number, State: "reserved"}, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	target, err := provider.ReadPullMergeTarget(ctx, binding.repository, binding.repositoryID, number)
+	if err != nil {
+		return "", pullMergeProviderError(err, false)
+	}
+	pull := target.Pull
+	unavailableAction := ""
+	defer func() {
+		// A completed GitHub action can outlive the requesting browser. The
+		// retained pin prevents this refresh from overwriting newer source data.
+		refresh, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		err := e.store.BackgroundWrite(refresh, func(ctx context.Context, tx *sql.Tx) error {
+			return publishSourceRefreshStatus(ctx, tx, scope, binding.repositoryID, binding.pins, SourcePlan{Pull: pull, Repository: target.Repository}, nil, nil, unavailableAction)
+		})
+		if err != nil && resultErr == nil {
+			resultErr = core.Fail("github_merge_refresh_failed", "GitHub confirmed the action. FireController could not refresh this PR yet.", http.StatusConflict)
+		}
+	}()
+	if !pullMatchesMergeRequest(pull, input) {
+		return "", pullMergeChanged()
+	}
+	if pull.Merged {
+		return "merged", nil
+	}
+	if pull.State != "open" {
+		return "", core.Fail("github_merge_closed", "This PR is closed on GitHub.", http.StatusConflict)
+	}
+
+	action := input.Action
+	switch {
+	case action == "disable" && pull.AutoMerge == nil:
+		return "disarmed", nil
+	case action == "enable" && pull.AutoMerge != nil:
+		return "armed", nil
+	case !first:
+		return "", core.Fail("github_merge_unconfirmed", "GitHub’s current state leaves the earlier action unconfirmed. Check this PR before starting a new action.", http.StatusConflict)
+	case action == "merge" && (pull.AutoMerge != nil || !pullMergeClean(pull)):
+		return "", pullMergeChanged()
+	}
+
+	apply := func(target reviewprovider.PullMergeTarget, action string) (reviewprovider.Pull, error) {
+		check, err := e.readPullMergeBinding(ctx, scope, number)
+		if err != nil {
+			return reviewprovider.Pull{}, err
+		}
+		if binding.repositoryID != check.repositoryID || binding.repository != check.repository || binding.capability != check.capability {
+			return reviewprovider.Pull{}, pullMergeChanged()
+		}
+		if err := e.requirePullMergeClosure(ctx, scope, number, check.channels); err != nil {
+			return reviewprovider.Pull{}, err
+		}
+		return provider.ChangePullMerge(ctx, target, action, key)
+	}
+	updated, err := apply(target, action)
+	var refusal *reviewprovider.Error
+	if action == "enable" && errors.As(err, &refusal) && refusal.Code == "github_merge_clean" && !refusal.OutcomeUnknown {
+		fresh, readErr := provider.ReadPullMergeTarget(ctx, binding.repository, binding.repositoryID, number)
+		if readErr != nil {
+			return "", pullMergeProviderError(readErr, false)
+		}
+		pull = fresh.Pull
+		if !pullMatchesMergeRequest(pull, input) {
+			return "", pullMergeChanged()
+		}
+		switch {
+		case pull.Merged:
+			return "merged", nil
+		case pull.AutoMerge != nil:
+			return "armed", nil
+		case pull.State == "open" && pullMergeClean(pull):
+			action = "merge"
+			updated, err = apply(fresh, action)
+		}
+	}
+	if err != nil {
+		if errors.As(err, &refusal) && refusal.Code == "provider_unauthorized" && !refusal.OutcomeUnknown {
+			unavailableAction = action
+		}
+		if errors.As(err, &refusal) && refusal.OutcomeUnknown && ctx.Err() == nil {
+			if fresh, readErr := provider.ReadPullMergeTarget(ctx, binding.repository, binding.repositoryID, number); readErr == nil {
+				pull = fresh.Pull
+			}
+		}
+		return "", pullMergeProviderError(err, true)
+	}
+	pull = updated
+	switch {
+	case updated.Merged:
+		return "merged", nil
+	case action == "enable" && updated.AutoMerge != nil:
+		return "armed", nil
+	case action == "disable" && updated.State == "open" && updated.AutoMerge == nil:
+		return "disarmed", nil
+	default:
+		return "", pullMergeUnknown()
+	}
+}
+
+// pullMergeClean reports GitHub's own "mergeable now" states. UNSTABLE means
+// only non-required checks are failing or pending and HAS_HOOKS only adds
+// pre-receive hooks; GitHub refuses to arm auto-merge in both, as for CLEAN.
+func pullMergeClean(pull reviewprovider.Pull) bool {
+	switch pull.MergeStateStatus {
+	case "CLEAN", "UNSTABLE", "HAS_HOOKS":
+		return pull.Mergeability == "mergeable" && (pull.IsDraft == nil || !*pull.IsDraft)
+	}
+	return false
+}
+
+func pullMatchesMergeRequest(pull reviewprovider.Pull, input pullMergeRequest) bool {
+	return pull.HeadSHA == input.HeadSHA && pull.BaseRef == input.BaseRef
+}
+
+func pullMergeChanged() error {
+	return core.Fail("github_merge_changed", "The PR changed. Review its current status before trying again.", http.StatusConflict)
+}
+
+func pullMergeUnknown() error {
+	return &core.Error{
+		Code: "github_merge_outcome_unknown", Message: "GitHub did not confirm the action. Retry to check its current state.",
+		Status: http.StatusConflict, Details: map[string]bool{"outcome_unknown": true},
+	}
+}
+
+func pullMergeProviderError(err error, mutation bool) error {
+	var failure *reviewprovider.Error
+	if !errors.As(err, &failure) {
+		return err
+	}
+	switch {
+	case mutation && failure.OutcomeUnknown:
+		return pullMergeUnknown()
+	case failure.Code == "provider_unauthorized":
+		return core.Fail("github_merge_permission", "The configured GitHub credential does not have permission for this action.", http.StatusForbidden)
+	case failure.Code == "github_merge_no_method":
+		return core.Fail(failure.Code, failure.Message, http.StatusConflict)
+	case failure.Code == "github_merge_refused":
+		// Carries GitHub's own reason so the person can act on it.
+		return core.Fail(failure.Code, failure.Message, http.StatusConflict)
+	default:
+		return core.Fail("github_merge_refused", "GitHub did not accept this action. Check the PR and repository merge settings on GitHub.", http.StatusConflict)
+	}
+}

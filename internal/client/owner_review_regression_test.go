@@ -2,10 +2,11 @@ package client_test
 
 import (
 	"errors"
-	"github.com/benhook1013/FireController/internal/client"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestOwnerReviewPermissionReceiptRequiresExactElements(t *testing.T) {

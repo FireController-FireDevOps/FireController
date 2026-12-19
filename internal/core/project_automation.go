@@ -6,8 +6,6 @@ import (
 	"errors"
 )
 
-type automationBinding struct{ project, worker, credential string }
-
 // AuthenticatedCredentialID identifies the exact current credential behind an
 // authenticated scope without exposing its token or hash. It grants no access.
 func (s *Store) AuthenticatedCredentialID(ctx context.Context, tx *sql.Tx, scope Scope) (string, error) {
@@ -30,10 +28,7 @@ func (s *Store) AuthenticatedCredentialID(ctx context.Context, tx *sql.Tx, scope
 // authorization. Callers obtain these identities from their own durable control
 // record, never from an unauthenticated request. The exact credential must still
 // grant project write and its attributed worker must remain active. Subsequent
-// Store operations reauthorize the returned scope at their boundary, requiring
-// current write authority even for reads used as automation preflight.
-// Instance administrators meet the same project write check through their
-// instance authority, without needing a duplicate project grant.
+// Store operations reauthorize the returned scope again at their boundary.
 func (s *Store) ProjectAutomationScope(ctx context.Context, tx *sql.Tx, project, principal, worker, credential string) (Scope, error) {
 	if project == "" || principal == "" || worker == "" || credential == "" {
 		return Scope{}, Fail("forbidden", "Current project automation authorization is required.", 403)
@@ -46,7 +41,7 @@ func (s *Store) ProjectAutomationScope(ctx context.Context, tx *sql.Tx, project,
 	if err != nil {
 		return Scope{}, storageError(err)
 	}
-	scope := Scope{ProjectID: project, PrincipalID: principal, WorkerID: worker, tokenHash: hash, instanceID: s.instanceID, automation: &automationBinding{project, worker, credential}}
+	scope := Scope{ProjectID: project, PrincipalID: principal, WorkerID: worker, tokenHash: hash, instanceID: s.instanceID, activeAutomation: true}
 	if err := s.authorize(ctx, tx, scope, "write"); err != nil {
 		return Scope{}, err
 	}

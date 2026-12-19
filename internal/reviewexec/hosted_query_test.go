@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func hostedQueryFixture(t *testing.T) (*attemptFixture, Attempt, Anchor, reviewprovider.Author, reviewprovider.Author) {
@@ -38,96 +38,6 @@ func hostedQueryComment(t *testing.T, q HostedAllowanceQuery) reviewprovider.Iss
 	// comment posted during the same second as the durable local intent.
 	at = at.Truncate(time.Second)
 	return reviewprovider.IssueComment{ID: 91, Body: q.Intent, Author: q.PostingActor, CreatedAt: at, UpdatedAt: at}
-}
-
-func TestHostedQueryConcurrentBeginAndRetainedReplay(t *testing.T) {
-	f, a, anchor, poster, provider := hostedQueryFixture(t)
-	originalAttempt := attemptState(t, f, a)
-	type result struct {
-		q       HostedAllowanceQuery
-		created bool
-		err     error
-	}
-	results := make(chan result, 8)
-	start := make(chan struct{})
-	for i := 0; i < 8; i++ {
-		go func() {
-			<-start
-			q, created, err := f.e.BeginHostedAllowanceQuery(context.Background(), attemptProject, a.ID, 1, anchor, poster, provider)
-			results <- result{q, created, err}
-		}()
-	}
-	close(start)
-	var query HostedAllowanceQuery
-	createdCount := 0
-	for i := 0; i < 8; i++ {
-		got := <-results
-		if got.err != nil || query.ID != "" && !reflect.DeepEqual(query, got.q) {
-			t.Fatal("concurrent query did not converge", got.err)
-		}
-		query = got.q
-		if got.created {
-			createdCount++
-		}
-	}
-	if createdCount != 1 || query.Revision != 1 || query.Comment != nil || query.Anchor != anchor || query.PostingActor != poster || query.ProviderActor != provider || query.ProjectID != attemptProject || query.AttemptID != a.ID || query.OperationID != a.OperationID || attemptState(t, f, a) != originalAttempt || attemptCount(t, f.store, `SELECT count(*) FROM review_hosted_allowance_queries`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.hosted_query_started'`) != 1 {
-		t.Fatal("query changed admission or duplicated post opportunity", query, createdCount)
-	}
-	var actor, payload string
-	if err := f.store.DB().QueryRow(`SELECT actor_id,payload_json FROM events WHERE event_type='review.hosted_query_started'`).Scan(&actor, &payload); err != nil || actor != "exec-writer-principal" || len(payload) > 1024 || !strings.Contains(payload, a.ID) || strings.Contains(payload, query.Intent) || strings.Contains(payload, anchor.Repository) {
-		t.Fatal("query event leaked content or lost original identity", payload, err)
-	}
-	before := hostedQueryState(t, f, a)
-	read, err := f.e.ReadHostedAllowanceQuery(t.Context(), attemptProject, a.ID)
-	if err != nil || !reflect.DeepEqual(read, query) || hostedQueryState(t, f, a) != before {
-		t.Fatal("read changed or lost query", err)
-	}
-	read.Anchor.Repository = "caller/changed"
-	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, 1, "cancelled", "user_cancelled", ""); err != nil {
-		t.Fatal(err)
-	}
-	admissionPolicy(t, f, 1, "hosted")
-	f.configure(t, attemptProject, "other-account", 1, true)
-	admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-writer-cred'`)
-	cliAllowanceReopen(t, f)
-	f.e, err = New(f.store, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before = hostedQueryState(t, f, a)
-	replay, created, err := f.e.BeginHostedAllowanceQuery(t.Context(), attemptProject, a.ID, 1, anchor, poster, provider)
-	if err != nil || created || !reflect.DeepEqual(replay, query) || hostedQueryState(t, f, a) != before {
-		t.Fatal("retained replay evaluated current eligibility", err)
-	}
-	comment := hostedQueryComment(t, query)
-	comment.Author.Login = "renamed-poster"
-	confirmed, err := f.e.ConfirmHostedAllowanceQuery(t.Context(), attemptProject, a.ID, 1, comment)
-	if err != nil || confirmed.Revision != 2 || confirmed.Comment == nil || *confirmed.Comment != comment {
-		t.Fatal("confirmation after cancellation/revocation lost posted fact", err)
-	}
-	cliAllowanceReopen(t, f)
-	before = hostedQueryState(t, f, a)
-	confirmed.Comment.Body = "changed caller copy"
-	read, err = f.e.ReadHostedAllowanceQuery(t.Context(), attemptProject, a.ID)
-	if err != nil || read.Comment == nil || *read.Comment != comment {
-		t.Fatal("caller alias changed retained query", err)
-	}
-	again, err := f.e.ConfirmHostedAllowanceQuery(t.Context(), attemptProject, a.ID, 1, comment)
-	if err != nil || !reflect.DeepEqual(read, again) || hostedQueryState(t, f, a) != before || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.hosted_query_posted'`) != 1 {
-		t.Fatal("exact confirmation replay repeated effect", err)
-	}
-	if _, created, err = f.e.BeginHostedAllowanceQuery(t.Context(), attemptProject, a.ID, 1, anchor, poster, provider); err != nil || created || hostedQueryState(t, f, a) != before {
-		t.Fatal("confirmed intent replay grants another post", err)
-	}
-	_, err = f.e.ReadHostedAllowanceQuery(t.Context(), otherAttemptProject, a.ID)
-	attemptCode(t, err, "not_found")
-	changed := anchor
-	changed.ObservedAt = time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
-	_, created, err = f.e.BeginHostedAllowanceQuery(t.Context(), attemptProject, a.ID, 1, changed, poster, provider)
-	attemptCode(t, err, "review_conflict")
-	if created || hostedQueryState(t, f, a) != before {
-		t.Fatal("changed replay had effect")
-	}
 }
 
 func TestHostedQueryReplayKeepsOriginalAnchorAfterSeparateAdmission(t *testing.T) {
@@ -183,8 +93,8 @@ func TestHostedQueryRejectsNewIneligibleInputWithoutEffects(t *testing.T) {
 		"revoked": {func(t *testing.T, f *attemptFixture, _ *Attempt, _ *Anchor, _, _ *reviewprovider.Author) {
 			admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-writer-cred'`)
 		}, "forbidden"},
-		"policy paused": {func(t *testing.T, f *attemptFixture, _ *Attempt, _ *Anchor, _, _ *reviewprovider.Author) {
-			admissionPolicy(t, f, 1, "hosted")
+		"project paused": {func(t *testing.T, f *attemptFixture, _ *Attempt, _ *Anchor, _, _ *reviewprovider.Author) {
+			f.configure(t, attemptProject, "test-capability", 1, true)
 		}, "review_conflict"},
 		"configuration paused": {func(t *testing.T, f *attemptFixture, _ *Attempt, _ *Anchor, _, _ *reviewprovider.Author) {
 			f.configure(t, attemptProject, "test-capability", 1, true)

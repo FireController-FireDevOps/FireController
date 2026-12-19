@@ -66,9 +66,7 @@ func historyPage[R, T any](ctx context.Context, g *GitHub, repositoryPath string
 	}
 	path := repositoryPath + "/" + resource + "/" + strconv.FormatInt(number, 10) + "/" + collection
 	query := url.Values{"page": {strconv.FormatInt(page, 10)}, "per_page": {strconv.Itoa(githubPageSize)}}
-	// A page body can stay unchanged while appends change its continuation.
-	// History acquisition needs fresh pagination headers for every page.
-	data, headers, status, err := g.requestBytesWithConditional(ctx, http.MethodGet, path, query, nil, false)
+	data, headers, status, err := g.requestBytes(ctx, http.MethodGet, path, query, nil)
 	if err != nil {
 		return Page[T]{}, err
 	}

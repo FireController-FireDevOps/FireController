@@ -4,9 +4,10 @@ import (
 	"net/http"
 	"strconv"
 
-	m "github.com/benhook1013/FireController/internal/adoptionholdsmodel"
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
+	m "github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
 
 func (s *Service) Register(mux apiroutes.Registrar) {
@@ -18,16 +19,10 @@ func (s *Service) Register(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/{id}/resolve", s.resolveHTTP)
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/{id}/retarget", s.retargetHTTP)
 }
-func (s *Service) scope(w http.ResponseWriter, r *http.Request, permission string) (core.Scope, bool) {
-	var scope core.Scope
-	var err error
-	if permission == "admin" {
-		scope, err = s.store.AdminScope(r)
-		if err == nil {
-			err = requireImportWorker(scope)
-		}
-	} else {
-		scope, err = s.store.Scope(r, permission)
+func (s *Service) scope(w http.ResponseWriter, r *http.Request) (core.Scope, bool) {
+	scope, err := apiroutes.Authorize(s.store, r)
+	if err == nil && apiroutes.Permission(r).Level == permissions.Write {
+		err = requireImportWorker(scope)
 	}
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed")
@@ -39,7 +34,7 @@ func (s *Service) scope(w http.ResponseWriter, r *http.Request, permission strin
 	return scope, true
 }
 func (s *Service) previewHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.scope(w, r, "admin")
+	scope, ok := s.scope(w, r)
 	if !ok {
 		return
 	}
@@ -56,7 +51,7 @@ func (s *Service) previewHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, 200, out)
 }
 func (s *Service) applyHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.scope(w, r, "admin")
+	scope, ok := s.scope(w, r)
 	if !ok {
 		return
 	}
@@ -78,7 +73,7 @@ func (s *Service) applyHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, 200, out)
 }
 func (s *Service) resolveHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(s.store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed")
 	}
@@ -104,7 +99,7 @@ func (s *Service) resolveHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, 200, out)
 }
 func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.scope(w, r, "read")
+	scope, ok := s.scope(w, r)
 	if !ok {
 		return
 	}
@@ -116,7 +111,7 @@ func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, 200, out)
 }
 func (s *Service) listHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(s.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

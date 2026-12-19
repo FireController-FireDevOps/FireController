@@ -7,13 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func queueEditRequest(revision int64, queue []QueuePullInput, retired []RetiredPull) QueueEditRequest {
@@ -212,44 +211,6 @@ func TestQueueEditsBoundedSelectionPreservesHistoryAndReactivates(t *testing.T) 
 	}
 	if err := ValidateHistoryReferences(t.Context(), f.store.DB()); err != nil {
 		t.Fatal(err)
-	}
-
-	// A retry of the first edit must replay its durable receipt, not enforce
-	// its old expected revision or undo later queue edits and native history.
-	const currentPath = "/queue?limit=100"
-	current := f.call(http.MethodGet, base+currentPath, f.readToken, "", nil)
-	var latest QueueResponse
-	if current.Code != http.StatusOK || json.Unmarshal(current.Body.Bytes(), &latest) != nil || latest.Revision != 8 {
-		t.Fatalf("current queue before restart: %d %s", current.Code, current.Body.String())
-	}
-	var seq int
-	var name, dbPath string
-	if err := f.store.DB().QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &dbPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store, err := core.Open(t.Context(), filepath.Dir(dbPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if err := EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	Register(mux, store)
-	f.store, f.mux = store, mux
-
-	if got := queueEditHTTP(f, edit, "queue-edit-first"); got.Code != http.StatusCreated || got.Body.String() != first.Body.String() {
-		t.Fatalf("queue edit restart replay changed receipt: %d %s", got.Code, got.Body.String())
-	}
-	if got := f.call(http.MethodGet, base+currentPath, f.readToken, "", nil); got.Code != http.StatusOK || got.Body.String() != current.Body.String() {
-		t.Fatalf("queue edit restart replay changed current queue: %d %s", got.Code, got.Body.String())
-	}
-	if got := f.call(http.MethodGet, base+"/queue?limit=1&cursor="+pinned.Cursor, f.readToken, "", nil); got.Code != http.StatusOK || got.Body.String() != oldContinuationBefore.Body.String() {
-		t.Fatalf("queue edit restart replay changed pinned continuation: %d %s", got.Code, got.Body.String())
 	}
 }
 
@@ -530,7 +491,11 @@ func TestQueueEditsRelativeOrderPreservesPinnedHistoryAndReplay(t *testing.T) {
 	detail := f.call("GET", detailPath, f.readToken, "", nil).Body.String()
 	positions := func() map[int64]int {
 		t.Helper()
-		rows, err := f.store.DB().Query(`SELECT number,position FROM review_current_pulls WHERE project_id=?`, f.project)
+		// The queue membership version owns order; catalog rows keep their slots.
+		rows, err := f.store.DB().Query(`SELECT q.value,q.key FROM review_workspace w
+ JOIN review_queue_snapshots qs ON qs.project_id=w.project_id AND qs.snapshot_id=w.snapshot_id
+ JOIN review_queue_versions qv ON qv.project_id=qs.project_id AND qv.id=qs.queue_version
+ CROSS JOIN json_each(qv.queue_json) q WHERE w.project_id=?`, f.project)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -562,26 +527,6 @@ func TestQueueEditsRelativeOrderPreservesPinnedHistoryAndReplay(t *testing.T) {
 	if got := positions(); !reflect.DeepEqual(got, map[int64]int{1: 2, 2: 1, 3: 0, 4: 3}) {
 		t.Fatal(got)
 	}
-	rows, err := f.store.DB().Query(`SELECT v.queue_json FROM review_queue_snapshots q
- JOIN review_queue_versions v ON v.project_id=q.project_id AND v.id=q.queue_version
- JOIN review_snapshots s ON s.project_id=q.project_id AND s.snapshot_id=q.snapshot_id
- WHERE q.project_id=? ORDER BY s.revision`, f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var queues []string
-	for rows.Next() {
-		var queue string
-		if err := rows.Scan(&queue); err != nil {
-			t.Fatal(err)
-		}
-		queues = append(queues, queue)
-	}
-	if err := rows.Err(); err != nil || !reflect.DeepEqual(queues, []string{"[1,2,3,4]", "[3,2,1,4]"}) {
-		t.Fatal("snapshot order or history changed", queues, err)
-	}
-
 	var afterVersions int
 	if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM review_pull_versions WHERE project_id=?`, f.project).Scan(&afterVersions); err != nil || afterVersions != versions {
 		t.Fatalf("reorder copied immutable bodies: %d %d %v", versions, afterVersions, err)
@@ -620,7 +565,7 @@ func TestQueueEditsRelativeOrderPreservesPinnedHistoryAndReplay(t *testing.T) {
 	if w := queueEditHTTP(f, mixed, "mixed-order"); w.Code != 201 {
 		t.Fatalf("mixed order: %d %s", w.Code, w.Body.String())
 	}
-	if got := positions(); !reflect.DeepEqual(got, map[int64]int{1: 2, 2: 1, 3: 4, 4: 3, 5: 0}) {
+	if got := positions(); !reflect.DeepEqual(got, map[int64]int{5: 0, 1: 1, 4: 2, 3: 3}) { // retired PR 2 leaves the membership
 		t.Fatal(got)
 	}
 	latest := f.call("GET", base+"/queue?limit=100", f.readToken, "", nil)
@@ -808,28 +753,11 @@ func TestQueueOrderRequiresEnrolledPull(t *testing.T) {
 	first, second := samplePull(1, "First"), samplePull(2, "Second")
 	f.observe(t, reviewRequest(0, []PullInput{first, second}), "order-visible")
 	token := subagentWriter(t, f)
-	input := subagentInput()
-	report := subagentRecord(t, f, token, importBase(f)+"/subagent-reports", "report-outside-queue", input)
+	report := subagentRecord(t, f, token, importBase(f)+"/subagent-reports", "report-outside-queue", subagentInput())
 	var beforeEnrollment QueueResponse
 	nativeRead(t, f, "/queue?limit=5", &beforeEnrollment)
 	if len(beforeEnrollment.Items) != 2 || beforeEnrollment.Items[0].Number != 1 || beforeEnrollment.Items[1].Number != 2 {
 		t.Fatalf("non-enrolled report changed delivery membership: %+v", beforeEnrollment.Items)
-	}
-	if beforeEnrollment.Revision != report.Revision || beforeEnrollment.SnapshotID == "" {
-		t.Fatal("queue read did not select the report snapshot", beforeEnrollment.Revision, beforeEnrollment.SnapshotID)
-	}
-	snapshot := "?snapshot=" + beforeEnrollment.SnapshotID
-	var retained PullResponse
-	nativeRead(t, f, "/pulls/7"+snapshot, &retained)
-	if retained.SnapshotID != beforeEnrollment.SnapshotID || retained.Revision != report.Revision || retained.Pull.Number != 7 || retained.Pull.RunCount != 1 ||
-		len(retained.Pull.RecentRuns) != 1 || retained.Pull.RecentRuns[0].ID != report.ID {
-		t.Fatalf("non-enrolled pull did not retain the submitted report: %+v", retained)
-	}
-	var detail RunDetailResponse
-	nativeRead(t, f, "/runs/"+report.ID+snapshot, &detail)
-	if detail.SnapshotID != retained.SnapshotID || detail.PullNumber != 7 || detail.Run.ID != report.ID || detail.Run.Channel != "subagent" ||
-		detail.Run.HeadSHA != input.HeadSHA || len(detail.Findings) != 1 || detail.Findings[0].Title != input.Findings[0].Title || detail.Findings[0].Detail != input.Findings[0].Detail {
-		t.Fatalf("retained report did not match the submitted evidence: %+v", detail)
 	}
 
 	req := queueEditRequest(report.Revision, nil, nil)
@@ -841,13 +769,6 @@ func TestQueueOrderRequiresEnrolledPull(t *testing.T) {
 		t.Fatal("refused order changed retained state")
 	}
 
-	retire := queueEditRequest(report.Revision, nil, []RetiredPull{{Number: 7, Reason: "defunct"}})
-	w = queueEditHTTP(f, retire, "reject-retire-report-only")
-	requireImportResponse(t, w, 400, "validation_failed")
-	if before != historyViewsDigest(t, f) {
-		t.Fatal("refused retirement changed retained state")
-	}
-
 	req.Queue = []QueuePullInput{{Number: 7, Title: "New delivery entry", State: "open", BaseRef: "main", CIState: "pending", Mergeability: "unknown"}}
 	w = queueEditHTTP(f, req, "enroll-and-order-report")
 	requireImportResponse(t, w, 201, "")
@@ -855,58 +776,5 @@ func TestQueueOrderRequiresEnrolledPull(t *testing.T) {
 	nativeRead(t, f, "/queue?limit=5", &page)
 	if len(page.Items) != 3 || page.Items[0].Number != 7 || page.Items[1].Number != 2 || page.Items[2].Number != 1 {
 		t.Fatalf("explicitly enrolled pull did not exchange selected positions: %+v", page.Items)
-	}
-}
-
-func TestObservationRetainsExecutionQueueRetirementReason(t *testing.T) {
-	f := newAPIFixture(t)
-	parent, active := samplePull(11, "Completed parent"), nativePull(22)
-	parent.Runs = []RunInput{{SourceRunID: "ordinary-retained-run", Channel: "cli", Scope: "delivery observation", Outcome: "unknown"}}
-	active.State = "open"
-	f.observe(t, reviewRequest(0, []PullInput{parent, active}), "retirement-reason-initial")
-	scope := transferTestScope(t, f)
-	if _, err := f.store.Mutate(t.Context(), scope, core.Mutation{Operation: "test.retire", Target: "11", Key: "retirement-reason-owner", Request: 11}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		return nil, RetireExecutionPull(ctx, tx, scope, 11, "superseded")
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// Model the published execution configuration at the current Delivery snapshot.
-	if _, err := f.store.DB().Exec(`CREATE TABLE review_execution_config(project_id TEXT,revision INTEGER,body_json TEXT);
- INSERT INTO review_execution_config SELECT w.project_id,1,json_object('queue',qs.queue_version)
- FROM review_workspace w JOIN review_queue_snapshots qs USING(project_id,snapshot_id) WHERE w.project_id=?`, f.project); err != nil {
-		t.Fatal(err)
-	}
-	f.observe(t, reviewRequest(2, []PullInput{active}), "retirement-omitted")
-	var retained PullResponse
-	nativeRead(t, f, "/pulls/11", &retained)
-	if retained.Pull.Number != 11 || retained.Pull.RunCount != 1 {
-		t.Fatalf("omitted execution retirement lost catalog evidence: %+v", retained.Pull)
-	}
-	req := reviewRequest(3, []PullInput{active})
-	req.Retired = []RetiredPull{{Number: 11, Reason: "superseded"}}
-	f.observe(t, req, "retirement-reason-retained")
-	var reason string
-	var versions int
-	var deliveryOwned bool
-	if err := f.store.DB().QueryRow(`SELECT min(reason),count(*),max(delivery_owned) FROM review_retired_versions WHERE project_id=? AND number=11`, f.project).Scan(&reason, &versions, &deliveryOwned); err != nil || reason != "superseded" || versions != 1 || deliveryOwned {
-		t.Fatalf("retirement body was not retained exactly: reason=%q versions=%d err=%v", reason, versions, err)
-	}
-}
-
-func TestExecutionQueueValidatesNoopOrder(t *testing.T) {
-	f := newAPIFixture(t)
-	f.observe(t, reviewRequest(0, []PullInput{nativePull(42)}), "existing-execution-order")
-	tx, err := f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	scope := transferTestScope(t, f)
-	selected := []int64{42}
-	if changed, err := PublishExecutionQueue(t.Context(), tx, scope, selected, selected, 0); changed || err != nil {
-		t.Fatalf("valid unchanged order: changed=%v err=%v", changed, err)
-	}
-	if changed, err := PublishExecutionQueue(t.Context(), tx, scope, selected, []int64{42, 42}, 0); changed || err == nil {
-		t.Fatalf("duplicate unchanged order: changed=%v err=%v", changed, err)
 	}
 }

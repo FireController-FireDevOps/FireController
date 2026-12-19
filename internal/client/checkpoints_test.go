@@ -1,8 +1,9 @@
 package client_test
 
 import (
-	"github.com/benhook1013/FireController/internal/client"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestCheckpointSourceArchiveReadRemainsStrictAndExplicit(t *testing.T) {

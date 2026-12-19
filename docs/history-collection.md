@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-Selected collection, durable captures and checkpoints, resume and cancel, project-writer HTTP and CLI access, and private export are implemented. Backup and inactive restore validate retained captures. Collection is separate from prepared review and map application.
+Selected collection, durable captures/checkpoints, explicit resume/cancel, project-writer HTTP/client/CLI access and private export are implemented. Focused normal/race checks and actual packaged HTTPS acquisition, restart/resume and browser gates pass at the recorded checkpoint below. Backup and inactive restore preserve engine-created captures and refuse resealed corruption. Collection is separate from prepared review/map transformation and application. The [installed selected-acquisition proof](#installed-selected-acquisition) covers one live collection, retained replay/export and return to disabled operation; it establishes neither automatic import nor completed operational cutover.
 
 ## Scope and authority
 
@@ -30,10 +30,6 @@ Preparation selects retained source facts deliberately. Existing destination met
 
 Enable acquisition explicitly with `fcd --data-dir PRIVATE_DIRECTORY --history-collection [--github-token-file PRIVATE_FILE]`. The selected file supplies the GitHub token; omission permits public reads. No executable catalog or automatic repository discovery is needed. Without the flag, retained reads remain available and new collection returns `collection_unavailable`. A restored provider hold takes precedence over the flag and credential loading. Unexpected termination of the acquisition lane stops the service rather than accepting indefinitely unprocessed work.
 
-Keep acquisition disabled on shared production installations until durable retained storage budgets and a retention policy are in place. Pending-operation and per-operation selection limits do not bound how much history a project or the installation retains over time.
-
-The daemon installs the History catalog on startup even if acquisition stays disabled. Removing the flag does not reverse that catalog change. Before upgrading a retained installation, verify and keep a pre-upgrade backup with the exact build that can restore it. A return to the predecessor uses that recovery point, not the upgraded data directory or a newer backup, and does not include writes after the backup. See the [retained catalog cutover prerequisite](hosting.md#retained-catalog-cutover-prerequisite) and the [matching-build procedure](backups.md#operator-commands).
-
 Use a project-write profile bound to the intended project and initiating worker:
 
 ```sh
@@ -53,11 +49,37 @@ All HTTP routes below require current project write authority and explicit insta
 
 | Method and suffix | Result |
 | --- | --- |
-| `POST` to the base path (no trailing slash), with `{pull_numbers}` | Useful terminal operation (200) within the selected wait, otherwise original receipt (202). |
+| `POST /` with `{pull_numbers}` | Useful terminal operation (200) within the selected wait, otherwise original receipt (202). |
 | `GET /{collection_id}` | One current operation; optional `Prefer: wait=N`. |
 | `POST /{collection_id}/resume` | Guarded local resume receipt. |
 | `POST /{collection_id}/cancel` | Guarded local cancel receipt; captures remain retained. |
 | `GET /{collection_id}/pages?limit=N&cursor=CURSOR` | One bounded metadata page. |
 | `GET /{collection_id}/pages/{page_id}` | One explicitly selected capture, bounded to 8 MiB of facts plus envelope overhead. |
 
-The enqueue route also accepts `Prefer: wait=N`. It defaults to two seconds; operation reads default to zero. The bound HTTP client budgets the selected wait plus ten seconds for POST enqueue and plus eight seconds for GET operation reads. The CLI adds another ten seconds to those command deadlines for service identity checks. A shorter caller or MCP host deadline still applies; the client can shorten the enqueue wait to leave room for the receipt. A pending operation receipt is not completion or permission to import anything. Bound MCP clients can enqueue, read, resume and cancel collections with the corresponding `history_collection_*` tools. The read and enqueue tools accept an explicit wait up to 50 seconds. `history_collection_pages` lists capture metadata, and `history_collection_capture_read` reads a selected source body within the 4 MiB tool result limit.
+The enqueue route also accepts `Prefer: wait=N`. It defaults to two seconds; operation reads default to zero. The client allows the selected wait plus five seconds of transport grace without changing ordinary command budgets. A pending operation receipt is not completion or permission to import anything.
+
+A bound MCP client can enqueue, read, resume and cancel selected collections with the corresponding `history_collection_*` tools. Enqueue and read accept `wait_seconds` up to 900. `history_collection_pages` lists capture metadata; `history_collection_capture_read` reads one explicitly selected capture within the 4 MiB tool-result budget. Neither read starts provider collection.
+
+## Installed QA boundary
+
+The same clean runtime was subsequently installed as a QA build after an exact retained-data rehearsal and independently verified stopped backup. Startup migrated review schema three to five and installed the collection schema while collection remained disabled. The rehearsal's migration startup took 0.406 seconds with one CPU, 512 MiB memory, nonroot execution, a read-only root and no network. Complete retained review history and 56 unaffected tables were conserved; instance/signing identity, existing browser cookies and signed archive continuations remained valid. Fresh canonical post-upgrade backup creation and inspection verified the resulting schemas and graphs. Final installed data still matched after authenticated desktop and phone-width browser inspection.
+
+Functional browser checks passed renewal, refresh, live feeds, populated jobs/map history and review archives. A completed renewal also produced an unclassified Chromium/CDP cancellation observation; the application had validated and saved the advanced expiry, its session remained valid, and both feeds recovered. That test-observer limitation is retained without asserting a production fix or zero network anomalies. Phone-width emulation is not physical-phone proof. Collection, provider execution, public publication and schedules remain disabled in QA; live provider behavior, existing-installation migration, human GUI acceptance and operational cutover remain separate. The background CLI host boundary has its own [executed proof](records/agent-client.md#actual-host-cli-wait-proof).
+
+A later integrated CI revision passed the remaining-package, review-executor, review-runtime and native Windows/macOS jobs, but the complete backup package exhausted its unchanged twenty-minute cumulative test budget. The test active at timeout had run for four seconds, with no preceding assertion or race failure reported. Backup CI now divides the same discovered runnable top-level cases into two complementary groups; every subtest, race detection, vet and the twenty-minute budget remain required. The [development guide](development.md#build-and-checks) records that selection. Updated CI results remain a separate gate.
+
+## Live GitHub acquisition
+
+The proof accounted for thirteen application-level provider GETs from the selected pages and production acquisition steps, including setup and independent comparison; it did not intercept or count lower-level retransmissions. All 775 tracked source/asset hashes and supplied CLI/daemon hashes remained unchanged. Owned processes, listeners, state and temporary credentials were cleaned up. This establishes authorized live acquisition of one selected PR, with no automatic import, review execution or publication. Unrelated domains were empty in this isolated fixture and stayed unchanged; populated-data conservation, provider failure/rate behavior, installed collection and fleet capacity remain separate boundaries.
+
+## Installed selected acquisition
+
+Exact-key replay returned the original queued-revision-one receipt while the retained operation remained completed. Explicit page exports were complete and byte-identical on repeat. Temporarily enabling collection changed no existing application data before the request. After completion, the exact original deployment specification was restored with collection disabled; retained operation/page reads, export and original-key replay still worked. A separately keyed new request returned `collection_unavailable` without a receipt, event, collection or capture change.
+
+The same image, proxy configuration, operator files, instance/signing identity and native execution pause remained in place. Canonical backups before acquisition and after settlement passed server inspection and independent local inspection of their exported bundles. Every preexisting row was preserved; only the selected collection’s three history tables, one keyed receipt and its nine events gained rows. The other 83 tables stayed unchanged. All 88 tables remained unchanged through settled replay, export, the final restart and the disabled-request refusal. The service dispatched no native review, applied no prepared import and performed no public publication or operational cutover.
+
+This qualifies selected installed acquisition and retained access with collection disabled afterward. It does not establish interrupted collection resumption on that installation, provider failure or rate behavior there, physical-phone behavior or fleet capacity. Interrupted-pass recovery and explicit resume remain supported by the earlier controlled packaged proof; live native review execution and migration retain their separate gates.
+
+## Proof records
+
+Executed proof, QA and validation records for this contract are in [records/history-collection.md](records/history-collection.md).

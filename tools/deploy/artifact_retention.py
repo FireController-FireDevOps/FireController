@@ -756,7 +756,7 @@ def run(root, manifest, current, rollback, references, *, apply=False,
 def write_report(report):
     """Write one JSON report line completely, or raise; the only report writer.
 
-    Deploy report CLIs in this slice report through here (pinned by
+    Every deploy CLI reports through here (pinned by
     test_deploy_entrypoint_contracts), so a lost or short write fails the
     command instead of exiting zero without its report.
     """

@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func selectionCapacityProject(t *testing.T, f *attemptFixture, project string, repository int64) {
 	t.Helper()
 	admissionSQL(t, f, `INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,'owner/repo')`, project, project, repository)
 	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'selection-worker','Selector')`, project)
-	admissionSQL(t, f, `INSERT INTO review_queue_versions SELECT ?,id,queue_json FROM review_queue_versions WHERE project_id=?`, project, attemptProject)
+	admissionSQL(t, f, `INSERT INTO review_queue_versions(project_id,id,queue_json) SELECT ?,id,queue_json FROM review_queue_versions WHERE project_id=?`, project, attemptProject)
 	admissionSQL(t, f, `INSERT INTO review_execution_config SELECT ?,revision,body_json FROM review_execution_config WHERE project_id=?`, project, attemptProject)
 	admissionSQL(t, f, `INSERT INTO review_policy_config SELECT ?,revision,body_json,actor_id,created_at FROM review_policy_config WHERE project_id=?`, project, attemptProject)
 }

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func browserRequest(f *fixture, method, path, token, id, body, host string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -36,24 +36,19 @@ func browserLogin(t *testing.T, f *fixture, project, token, id, host string) *ht
 
 func browserLoginCapabilities(t *testing.T, f *fixture, project, token, id, host string, writes, settings bool) *http.Cookie {
 	t.Helper()
-	body := `{"session_id":"` + id + `"}`
-	if writes {
-		body = `{"session_id":"` + id + `","allow_writes":true}`
-	}
-	w := browserRequest(f, "POST", "/api/v1/projects/"+project+"/browser-session", token, "", body, host)
+	w := browserRequest(f, "POST", "/api/v1/projects/"+project+"/browser-session", token, "", `{"session_id":"`+id+`"}`, host)
 	v := require(t, w, 200)
 	if len(v) != 6 || v["allow_writes"] != writes || v["can_edit_presentation"] != settings || v["session_id"] != id || v["project_id"] != project || v["instance_id"] != f.store.InstanceID() {
 		t.Fatal("session response shape mismatch")
 	}
-	expiry, err := time.Parse(time.RFC3339, v["expires_at"].(string))
-	if err != nil || time.Until(expiry) < 23*time.Hour || time.Until(expiry) > 24*time.Hour {
+	if expiry, err := time.Parse(time.RFC3339, v["expires_at"].(string)); err != nil || time.Until(expiry) < 23*time.Hour || time.Until(expiry) > 24*time.Hour {
 		t.Fatal("session expiry invalid")
 	}
 	if strings.Contains(w.Body.String(), token) {
 		t.Fatal("session response exposed bearer")
 	}
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" || !cookies[0].Expires.Equal(expiry) || cookies[0].MaxAge < 23*60*60 || cookies[0].MaxAge > 24*60*60 || len(cookies[0].Value) > 4096 {
+	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" || cookies[0].MaxAge != 86400 || len(cookies[0].Value) > 4096 {
 		t.Fatal("cookie flags invalid")
 	}
 	if strings.Contains(w.Body.String(), cookies[0].Value) {
@@ -310,107 +305,4 @@ func TestBrowserSessionReadsRequireOneExpectedInstanceWithoutChangingBearerBoots
 	if count(t, f.store, "events") != events || count(t, f.store, "receipts") != receipts || f.calls.Load() != calls {
 		t.Fatal("binding checks changed domain state or called provider")
 	}
-}
-
-func TestBrowserSwitchingLoginReportsReadOnlyWithoutWritableTarget(t *testing.T) {
-	f := setup(t)
-	project := f.project(t, "owner/one")
-	token := "synthetic-switching-read-only-token-12345"
-	credential := f.grant(t, project, token, false)
-	route := "/api/v1/projects/" + project + "/browser-session"
-	id := strings.Repeat("a", 32)
-	for _, invalid := range []string{`null`, `"true"`} {
-		t.Run("invalid switching "+invalid, func(t *testing.T) {
-			body := `{"session_id":"` + id + `","allow_writes":true,"project_switching":` + invalid + `}`
-			response := browserRequest(f, "POST", route, token, "", body, "localhost")
-			result := require(t, response, http.StatusBadRequest)
-			if failure, ok := result["error"].(map[string]any); !ok || failure["code"] != "validation_failed" {
-				t.Fatalf("invalid switching value did not report validation failure: %v", result)
-			}
-			if len(response.Header().Values("Set-Cookie")) != 0 {
-				t.Fatal("invalid switching value issued a cookie")
-			}
-		})
-	}
-	body := `{"session_id":"` + id + `","allow_writes":true,"project_switching":true}`
-	response := browserRequest(f, "POST", route, token, "", body, "localhost")
-	result := require(t, response, http.StatusOK)
-	cookies := response.Result().Cookies()
-	if result["allow_writes"] != false || result["can_edit_presentation"] != false || len(cookies) != 1 {
-		t.Fatal("switching login did not report its actual read-only ceiling")
-	}
-	require(t, browserRequest(f, "GET", route, "", id, "", "localhost", cookies[0]), http.StatusOK)
-	for _, tc := range []struct{ name, switching string }{
-		{"omitted", ""},
-		{"explicit false", `,"project_switching":false`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			nonSwitching := browserRequest(f, "POST", route, token, "", `{"session_id":"`+id+`","allow_writes":true`+tc.switching+`}`, "localhost")
-			require(t, nonSwitching, http.StatusForbidden)
-			if len(nonSwitching.Header().Values("Set-Cookie")) != 0 {
-				t.Fatal("refused non-switching login issued a cookie")
-			}
-		})
-	}
-	if _, err := f.store.DB().Exec(`UPDATE grants SET can_write=1 WHERE project_id=? AND credential_id=?`, project, credential); err != nil {
-		t.Fatal(err)
-	}
-	old := require(t, browserRequest(f, "GET", route, "", id, "", "localhost", cookies[0]), http.StatusOK)
-	if old["allow_writes"] != false {
-		t.Fatal("grant promotion changed the ceiling of the original cookie")
-	}
-	freshResponse := browserRequest(f, "POST", route, token, "", body, "localhost")
-	fresh := require(t, freshResponse, http.StatusOK)
-	freshCookies := freshResponse.Result().Cookies()
-	if fresh["allow_writes"] != true || len(freshCookies) != 1 {
-		t.Fatal("explicitly approved new login did not issue a writable session")
-	}
-	freshSession := require(t, browserRequest(f, "GET", route, "", id, "", "localhost", freshCookies[0]), http.StatusOK)
-	if freshSession["allow_writes"] != true {
-		t.Fatal("the issued cookie did not preserve the approved write ceiling")
-	}
-}
-
-func TestBrowserSwitchingLoginIncludesWritableAlternateWithoutWideningSelection(t *testing.T) {
-	f := setup(t)
-	selected := f.project(t, "owner/one")
-	alternate := f.project(t, "owner/two")
-	token := "synthetic-switching-alternate-token-12345"
-	credential := f.grant(t, selected, token, false)
-	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES(?,?,1,1)`, credential, alternate); err != nil {
-		t.Fatal(err)
-	}
-	route := "/api/v1/projects/" + selected + "/browser-session"
-	id := strings.Repeat("b", 32)
-	body := `{"session_id":"` + id + `","allow_writes":true,"project_switching":true}`
-	check := func(w *httptest.ResponseRecorder) {
-		t.Helper()
-		result := require(t, w, http.StatusOK)
-		if result["project_id"] != selected || result["allow_writes"] != false {
-			t.Fatal("switching session was not bound to the read-only selection")
-		}
-		projects, ok := result["projects"].([]any)
-		if !ok || len(projects) != 2 {
-			t.Fatal("switching session did not return both readable projects")
-		}
-		seen := make(map[string]bool, len(projects))
-		for _, row := range projects {
-			project, ok := row.(map[string]any)
-			if !ok {
-				t.Fatal("switching session returned a malformed project")
-			}
-			projectID, _ := project["id"].(string)
-			seen[projectID] = true
-		}
-		if !seen[selected] || !seen[alternate] {
-			t.Fatal("switching session did not include the selected and alternate project identities")
-		}
-	}
-	login := browserRequest(f, "POST", route, token, "", body, "localhost")
-	check(login)
-	cookies := login.Result().Cookies()
-	if len(cookies) != 1 {
-		t.Fatal("switching login did not issue one session cookie")
-	}
-	check(browserRequest(f, "GET", route, "", id, "", "localhost", cookies[0]))
 }

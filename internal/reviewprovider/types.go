@@ -3,9 +3,12 @@
 package reviewprovider
 
 import (
+	"errors"
 	"net/http"
 	"time"
 )
+
+var ErrCombinedPullUnsupported = errors.New("combined pull and repository observation is unsupported")
 
 // Error carries only safe diagnostics. OutcomeUnknown distinguishes a possible
 // external side effect from a rejected request; callers retain its attempt.
@@ -14,22 +17,50 @@ type Error struct {
 	Message           string
 	Status            int
 	RetryAfterSeconds int64
-	// RetryTiming preserves the exact provider floor independently of the legacy hint.
-	RetryTiming    RetryTimingEvidence
-	OutcomeUnknown bool
-	cause          error
-	transport      bool
-	retryDirected  bool
+	// RetryTiming is independent of the legacy rounded/capped scheduling hint.
+	// Only proven evidence supplies a provider floor; it never authorizes retry.
+	RetryTiming     RetryTimingEvidence
+	OutcomeUnknown  bool
+	cause           error
+	transport       bool
+	requestDeadline bool
+	retainedLimit   bool
+	retryDirected   bool
 }
 
 func (e *Error) Error() string { return e.Message }
 
+// RetainedGitHubRateLimit describes an existing quota floor without claiming
+// that a new request was sent or a new account failure occurred.
+func RetainedGitHubRateLimit(message string, seconds int64, timing RetryTimingEvidence) *Error {
+	return &Error{Code: "provider_rate_limited", Message: message, Status: http.StatusTooManyRequests,
+		RetryAfterSeconds: seconds, RetryTiming: timing, retryDirected: true, retainedLimit: true}
+}
+
+// RetryableSourceRead identifies a transient failure of an already known
+// read-only operation, without overriding a provider-directed wait.
+func (e *Error) RetryableSourceRead() bool {
+	return e != nil && e.Code == "provider_unavailable" && !e.OutcomeUnknown &&
+		(e.cause == nil || e.requestDeadline) && !e.retryDirected && e.RetryAfterSeconds == 0 &&
+		e.RetryTiming.State != "proven" && e.RetryTiming.State != "unsupported" &&
+		(e.transport || e.Status == http.StatusRequestTimeout ||
+			e.Status == http.StatusInternalServerError || e.Status == http.StatusBadGateway ||
+			e.Status == http.StatusServiceUnavailable || e.Status == http.StatusGatewayTimeout)
+}
+
 // Unwrap retains only a safe caller-context sentinel, never a transport body or URL.
 func (e *Error) Unwrap() error {
-	if e == nil {
+	if e == nil || e.requestDeadline {
 		return nil
 	}
 	return e.cause
+}
+
+// IsGitHubRequestDeadline distinguishes the adapter's own request timer from
+// an enclosing collector deadline and a timeout reported by the network.
+func IsGitHubRequestDeadline(err error) bool {
+	var failure *Error
+	return errors.As(err, &failure) && failure != nil && failure.requestDeadline
 }
 
 type Author struct {
@@ -39,6 +70,7 @@ type Author struct {
 }
 
 type Repository struct {
+	Public        bool // True only after an explicit public GitHub repository response.
 	ID            int64
 	FullName      string
 	DefaultBranch string
@@ -60,8 +92,20 @@ type Pull struct {
 	Deletions        *int64 `json:",omitempty"`
 	IsDraft          *bool  `json:",omitempty"`
 	MergedAt         string `json:",omitempty"`
+	// ClosedAt is set only for a PR closed without merging.
+	ClosedAt         string `json:",omitempty"`
 	Mergeability     string `json:",omitempty"`
 	MergeStateStatus string `json:",omitempty"`
+	// AutoMerge is GitHub's pending auto-merge request; nil means none.
+	AutoMerge *AutoMerge `json:",omitempty"`
+}
+
+// AutoMerge is display-only: Method is merge, squash or rebase. REST reads
+// carry no EnabledAt, so it is empty unless the GraphQL read supplied it.
+type AutoMerge struct {
+	Method    string
+	EnabledBy string
+	EnabledAt string `json:",omitempty"`
 }
 
 type IssueComment struct {
@@ -107,13 +151,4 @@ type ReviewComment struct {
 type Page[T any] struct {
 	Items    []T
 	NextPage int64
-}
-
-func (e *Error) RetryableSourceRead() bool {
-	return e != nil && e.Code == "provider_unavailable" && !e.OutcomeUnknown &&
-		e.cause == nil && !e.retryDirected && e.RetryAfterSeconds == 0 &&
-		e.RetryTiming.State != "proven" && e.RetryTiming.State != "unsupported" &&
-		(e.transport || e.Status == http.StatusRequestTimeout ||
-			e.Status == http.StatusInternalServerError || e.Status == http.StatusBadGateway ||
-			e.Status == http.StatusServiceUnavailable || e.Status == http.StatusGatewayTimeout)
 }

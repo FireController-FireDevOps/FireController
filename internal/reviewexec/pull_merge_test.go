@@ -1,0 +1,155 @@
+package reviewexec
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+)
+
+type pullMergeFixture struct {
+	target  reviewprovider.PullMergeTarget
+	reads   int
+	actions []string
+	refusal *reviewprovider.Error
+}
+
+func (f *pullMergeFixture) ReadPullMergeTarget(_ context.Context, _ string, _, _ int64) (reviewprovider.PullMergeTarget, error) {
+	f.reads++
+	return f.target, nil
+}
+
+func (f *pullMergeFixture) ChangePullMerge(_ context.Context, _ reviewprovider.PullMergeTarget, action, _ string) (reviewprovider.Pull, error) {
+	f.actions = append(f.actions, action)
+	if f.refusal != nil {
+		err := f.refusal
+		f.refusal = nil
+		// Only non-required checks fail: GitHub calls this mergeable now.
+		f.target.Pull.MergeStateStatus = "UNSTABLE"
+		return reviewprovider.Pull{}, err
+	}
+	pull := &f.target.Pull
+	switch action {
+	case "enable":
+		pull.AutoMerge = &reviewprovider.AutoMerge{Method: "squash", EnabledBy: "fixture"}
+	case "disable":
+		pull.AutoMerge = nil
+	case "merge":
+		pull.State, pull.Merged, pull.MergedAt = "closed", true, "2026-12-13T09:00:00Z"
+	}
+	return *pull, nil
+}
+
+func TestPullMergeRouteRequiresWriteAndClosedReviews(t *testing.T) {
+	f := queueEnrollmentFixture(t)
+	configureQueue(t, f, 0, 2, 4, 6)
+	pull := publishQueueTopology(t, f)[4] // The base is another PR's branch.
+	pull.Mergeability, pull.MergeStateStatus = "mergeable", "BLOCKED"
+	provider := &pullMergeFixture{target: reviewprovider.PullMergeTarget{
+		Pull: pull, Repository: reviewprovider.Repository{ID: 801, FullName: "owner/repo", DefaultBranch: "main"},
+	}}
+	f.e.SetPullMergeProvider("test-capability", provider)
+
+	path := "/api/v1/projects/" + attemptProject + "/reviews/pulls/4/merge"
+	post := func(token, action, key, code string, status int) {
+		t.Helper()
+		body := encoded(pullMergeRequest{Action: action, HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef})
+		res := f.request(http.MethodPost, path, token, key, body)
+		if res.Code != status || !strings.Contains(res.Body.String(), code) {
+			t.Fatalf("%s: HTTP %d %s", key, res.Code, res.Body.String())
+		}
+	}
+	post(f.reader, "enable", "reader", "forbidden", 403)
+	post(f.writer, "enable", "reviews-open", "github_merge_reviews_open", 409)
+	if provider.reads != 0 {
+		t.Fatal("refused action reached GitHub")
+	}
+	for _, name := range []string{"cli", "hosted"} {
+		rev := int64(1)
+		if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.writer, false), "close-"+name, 4, name, RoundControlRequest{ExpectedRevision: &rev, Action: "close"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	provider.target.Pull.HeadSHA = strings.Repeat("f", 40)
+	post(f.writer, "enable", "stale-head", "github_merge_changed", 409)
+	if len(provider.actions) != 0 {
+		t.Fatal("stale head triggered a GitHub write")
+	}
+}
+
+func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
+	f := queueEnrollmentFixture(t)
+	configureQueue(t, f, 0, 2, 4, 6)
+	pull := publishQueueTopology(t, f)[4]
+	pull.Mergeability, pull.MergeStateStatus = "mergeable", "BLOCKED"
+	provider := &pullMergeFixture{target: reviewprovider.PullMergeTarget{
+		Pull: pull, Repository: reviewprovider.Repository{ID: 801, FullName: "owner/repo", DefaultBranch: "main"},
+	}}
+	f.e.SetPullMergeProvider("test-capability", provider)
+	for _, name := range []string{"cli", "hosted"} {
+		rev := int64(1)
+		if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.writer, false), "close-"+name, 4, name, RoundControlRequest{ExpectedRevision: &rev, Action: "close"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/api/v1/projects/" + attemptProject + "/reviews/pulls/4"
+	login := httptest.NewRequest("POST", "http://localhost/api/v1/projects/"+attemptProject+"/browser-session", nil)
+	login.SetPathValue("project_id", attemptProject)
+	login.Header.Set("Authorization", "Bearer "+f.writer)
+	login.Header.Set("X-FC-Instance", f.store.InstanceID())
+	sessionID := strings.Repeat("a", 32)
+	session, cookie, err := f.store.CreateBrowserSession(login, sessionID)
+	if err != nil || !session.AllowWrites {
+		t.Fatalf("could not create writer browser session: %v", err)
+	}
+	browserAction := func(intent, key, origin string) *httptest.ResponseRecorder {
+		body := encoded(pullMergeRequest{Action: intent, HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef})
+		request := httptest.NewRequest("POST", "http://localhost"+path+"/merge", strings.NewReader(body))
+		request.Header.Set("Origin", origin)
+		request.Header.Set("X-FC-Browser-Session", sessionID)
+		request.Header.Set("X-FC-Instance", f.store.InstanceID())
+		request.Header.Set("Idempotency-Key", key)
+		request.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, request)
+		return response
+	}
+	action := func(intent, key, want string, status int) {
+		t.Helper()
+		res := browserAction(intent, key, "http://localhost")
+		if res.Code != status || !strings.Contains(res.Body.String(), want) {
+			t.Fatalf("%s: HTTP %d %s", key, res.Code, res.Body.String())
+		}
+	}
+
+	evidenceHTTPRequire(t, browserAction("enable", "other-origin", "https://other.example"), 403, "forbidden")
+	action("enable", "enable", "armed", 200)
+	action("enable", "enable", "armed", 200)
+	action("disable", "disable", "disarmed", 200)
+	action("enable", "enable", "github_merge_unconfirmed", 409)
+	provider.refusal = &reviewprovider.Error{Code: "provider_unauthorized"}
+	action("enable", "forbidden", "github_merge_permission", 403)
+	refused := f.request(http.MethodGet, path+"?include_merge_status=true", f.reader, "", "")
+	evidenceHTTPRequire(t, refused, 200, "")
+	if !strings.Contains(refused.Body.String(), `"unavailable_action":"enable"`) {
+		t.Fatal("confirmed refusal unavailable to the browser", refused.Body.String())
+	}
+	provider.refusal = &reviewprovider.Error{Code: "github_merge_refused", Message: "GitHub refused the merge action: Auto merge is not allowed for this repository"}
+	action("enable", "refused", "Auto merge is not allowed for this repository", 409)
+	provider.target.Pull.MergeStateStatus = "BLOCKED"
+	provider.refusal = &reviewprovider.Error{Code: "github_merge_clean"}
+	action("enable", "clean-race", "merged", 200)
+	if !slices.Equal(provider.actions, []string{"enable", "disable", "enable", "enable", "enable", "merge"}) {
+		t.Fatalf("unexpected provider writes: %v", provider.actions)
+	}
+	result := f.request(http.MethodGet, path+"?include_merge_status=true", f.reader, "", "")
+	if result.Code != 200 || !strings.Contains(result.Body.String(), `"state":"merged"`) ||
+		strings.Contains(result.Body.String(), "unavailable_action") {
+		t.Fatalf("retained source was not refreshed: %d %s", result.Code, result.Body.String())
+	}
+}

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,13 +15,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/privateartifact"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 type historyInvocation struct {
 	operation, id, pageID, key, output, cursor string
-	outputDirectory                            string
 	pulls                                      []int64
 	revision                                   int64
 	limit, waitSeconds                         int
@@ -68,7 +65,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 		}
 		if !assigned {
 			i++
-			if i >= len(args) || strings.HasPrefix(args[i], "--") {
+			if i >= len(args) {
 				return nil, false
 			}
 			value = args[i]
@@ -108,7 +105,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 		h.limit = n
 	}
 	if v, present := values["--cursor"]; present {
-		if len(v) > 4096 || strings.TrimSpace(v) != v || strings.ContainsAny(v, " \t\r\n") {
+		if len(v) > 4096 || strings.ContainsAny(v, " \t\r\n") {
 			return nil, false
 		}
 		h.cursor = v
@@ -133,7 +130,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 	if operation == "resume" || operation == "cancel" {
 		v := values["--expect-revision"]
 		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 1 || n == math.MaxInt64 || strconv.FormatInt(n, 10) != v {
+		if err != nil || n < 1 || strconv.FormatInt(n, 10) != v {
 			return nil, false
 		}
 		h.revision = n
@@ -181,22 +178,7 @@ func executeHistory(ctx, parent context.Context, c *client.Client, h *historyInv
 	}
 	if err != nil {
 		mutation := h.operation == "collect" || h.operation == "resume" || h.operation == "cancel"
-		failure := diagnostic{Code: "output_failed", Message: "The collection result could not be written.", Action: "For a mutation retry the exact same key, request and binding; for an export inspect the selected output file before retrying.", OutcomeUnknown: mutation}
-		var operationID string
-		switch result := value.(type) {
-		case client.HistoryCollectionResult:
-			if result.Receipt != nil {
-				operationID = result.Receipt.ID
-			} else if result.Operation != nil {
-				operationID = result.Operation.ID
-			}
-		case client.HistoryCollectionReceipt:
-			operationID = result.ID
-		}
-		if mutation && historyID(operationID, "history_collection_") {
-			failure.Details = map[string]string{"operation_id": operationID}
-		}
-		return reportDetails(stderr, ExitConfig, failure)
+		return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The collection result could not be written.", Action: "For a mutation retry the exact same key, request and binding; for an export inspect the selected output file before retrying.", OutcomeUnknown: mutation})
 	}
 	return ExitSuccess
 }
@@ -209,36 +191,21 @@ type historyExportReceipt struct {
 	SHA256       string `json:"sha256"`
 }
 
-// historyExportPaths rejects traversal before lexical cleaning. All later
-// operations use this same path and its parent.
-func historyExportPaths(output string) (destination, directory string, ok bool) {
-	if strings.HasSuffix(filepath.ToSlash(output), "/") {
-		return "", "", false
+func prepareHistoryExport(path string) error {
+	if strings.HasSuffix(filepath.ToSlash(path), "/") {
+		return &client.Error{Code: "export_failed", Message: "The export path must name a file.", Action: "Choose a new absolute output file path without a trailing separator.", Status: 400}
 	}
-	for _, component := range strings.Split(filepath.ToSlash(output), "/") {
-		if component == ".." {
-			return "", "", false
-		}
-	}
-	destination = filepath.Clean(output)
-	return destination, filepath.Dir(destination), true
-}
-
-func prepareHistoryExport(h *historyInvocation) error {
-	destination, directory, ok := historyExportPaths(h.output)
-	if !ok {
-		return &client.Error{Code: "export_failed", Message: "The export path must name a file and cannot contain parent traversal.", Action: "Choose a new absolute file path without a trailing separator or parent traversal.", Status: 400}
-	}
-	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return &client.Error{Code: "export_exists", Message: "The export path exists or is unavailable.", Action: "Choose a new absolute output path; existing files and symlinks are never replaced.", Status: 400}
 	}
-	parent, err := os.Stat(directory)
+	parent, err := os.Stat(filepath.Dir(path))
 	if err != nil || !parent.IsDir() {
 		return &client.Error{Code: "export_failed", Message: "The export directory is unavailable.", Action: "Choose an existing output directory.", Status: 400}
 	}
-	h.output, h.outputDirectory = destination, directory
 	return nil
 }
+
+var errHistoryExportVolumeACL = errors.New("export volume does not enforce file ACLs")
 
 // Publish the completed private file atomically without replacing an existing
 // path, including a symlink. No provider text is written to the agent's stdout.
@@ -255,15 +222,15 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 	if err := ctx.Err(); err != nil {
 		return receipt, err
 	}
-	file, err := createHistoryExportFile(h.outputDirectory)
-	if errors.Is(err, privateartifact.ErrACLUnsupported) {
+	file, err := createHistoryExportFile(filepath.Dir(h.output))
+	if errors.Is(err, errHistoryExportVolumeACL) {
 		return receipt, &client.Error{Code: "export_failed", Message: "The selected volume does not support persistent file ACLs.", Action: "Choose an output directory on a volume that supports persistent ACLs, such as NTFS.", Status: 400}
 	}
 	if err != nil {
 		return receipt, failure("export_failed")
 	}
-	defer os.Remove(file.Name())
 	defer file.Close()
+	defer os.Remove(file.Name())
 	_, err = file.Write(data)
 	if err == nil {
 		err = file.Sync()
@@ -283,7 +250,7 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 	}
 	// The final path now exists. A later durability failure must preserve it.
 	if runtime.GOOS != "windows" {
-		dir, err := os.Open(h.outputDirectory)
+		dir, err := os.Open(filepath.Dir(h.output))
 		if err == nil {
 			err = dir.Sync()
 			_ = dir.Close()

@@ -7,8 +7,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/coordimportmodel"
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
 // PreparedJob is an explicitly selected historical snapshot. SourceRevision and
@@ -55,24 +56,12 @@ func NormalizePreparedJob(item PreparedJob) (PreparedJob, error) {
 	return item, nil
 }
 
-// ValidatePreparedJobDestination applies the same native identity rule at
-// preview and insertion. Resolving a project handle does not rewrite its ID.
-func ValidatePreparedJobDestination(projectID, jobID string) error {
-	if !validPrimaryID(projectID) || !validPrimaryID(jobID) {
-		return preparedJobInvalid()
-	}
-	return nil
-}
-
 // InsertPreparedJob adds one selected snapshot as native revision 1. The caller
 // owns authorization, the transaction, provenance, and rollback on any error.
 // No events, receipts, source revisions, or historical deliveries are created.
 func InsertPreparedJob(ctx context.Context, tx *sql.Tx, projectID, jobID string, item PreparedJob, checkpointIDs []string) error {
-	if ctx == nil || tx == nil {
+	if ctx == nil || tx == nil || !validPrimaryID(projectID) || !validPrimaryID(jobID) {
 		return preparedJobInvalid()
-	}
-	if err := ValidatePreparedJobDestination(projectID, jobID); err != nil {
-		return err
 	}
 	item, err := NormalizePreparedJob(item)
 	if err != nil {
@@ -128,5 +117,30 @@ func InsertPreparedJob(ctx context.Context, tx *sql.Tx, projectID, jobID string,
 	if err := seedPreparedProgress(ctx, tx, current, checkpointIDs, item.Checkpoints); err != nil {
 		return err
 	}
-	return appendHistory(ctx, tx, core.Scope{PrincipalID: "imported-history"}, current)
+	p, _, err := readProgress(ctx, tx, projectID, jobID, current.Revision)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(p.Blocker) != "" && current.Status != "completed" {
+		if err = addJobBlocker(ctx, tx, current, nil, jobblocker.Input{Kind: jobblocker.Text, Text: p.Blocker}); err != nil {
+			return err
+		}
+		if current.Status == "active" {
+			current.Status = "blocked"
+			if _, err = tx.ExecContext(ctx, `UPDATE jobs SET status=? WHERE project_id=? AND id=?`, current.Status, projectID, jobID); err != nil {
+				return err
+			}
+		}
+	}
+	if p.Blocker != "" {
+		p.Blocker = ""
+		if err = storeProgress(ctx, tx, current, p, core.NewID("job_progress"), "imported-history", "", current.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	blockers, err := readBlockers(ctx, tx, projectID, jobID)
+	if err != nil {
+		return err
+	}
+	return appendBlockerHistory(ctx, tx, core.Scope{PrincipalID: "imported-history"}, current, p, blockers, 0, nil)
 }

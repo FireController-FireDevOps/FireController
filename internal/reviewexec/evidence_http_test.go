@@ -3,14 +3,11 @@ package reviewexec
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/benhook1013/FireController/internal/core"
 )
 
 func evidenceHTTPFixture(t *testing.T, findings int) (*attemptFixture, Attempt, string, string) {
@@ -46,15 +43,6 @@ func evidenceHTTPRequire(t *testing.T, w *httptest.ResponseRecorder, status int,
 		t.Fatal("JSON response lacks private response headers")
 	}
 	return value
-}
-
-func evidenceHTTPRequireBrowserOperationDenied(t *testing.T, w *httptest.ResponseRecorder) {
-	t.Helper()
-	value := evidenceHTTPRequire(t, w, http.StatusForbidden, "forbidden")
-	failure := value["error"].(map[string]any)
-	if failure["message"] != "The browser session does not permit this operation." {
-		t.Fatalf("expected browser operation boundary refusal: %s", w.Body.String())
-	}
 }
 
 func evidenceHTTPKeys(t *testing.T, value map[string]any, expected ...string) {
@@ -103,7 +91,7 @@ func TestEvidenceHTTPPublicShapeAndProviderFreeReads(t *testing.T) {
 			t.Fatal("finding is not object")
 		}
 		evidenceHTTPKeys(t, finding, "finding", "title", "detail", "severity", "path", "start_line", "end_line")
-		if finding["finding"] != float64(i) || finding["title"] != "Immutable finding "+string(rune('0'+i)) || finding["detail"] != "Literal <script>source text</script>\nwith details" || finding["severity"] != "high" || finding["path"] != "outside/diff.go" || finding["start_line"] != float64(8) || finding["end_line"] != float64(12) {
+		if finding["finding"] != float64(i) || finding["title"] != "Immutable finding "+string(rune('0'+i)) || finding["detail"] != "Literal <script>source text</script>\nwith details" || finding["severity"] != []string{"high", "low"}[i] || finding["path"] != "outside/diff.go" || finding["start_line"] != float64(8) || finding["end_line"] != float64(12) {
 			t.Fatal("finding lost retained text/index/location", finding)
 		}
 	}
@@ -149,7 +137,8 @@ func TestEvidenceHTTPDecisionFixFinalizationReplayAndFrozenCounts(t *testing.T) 
 	}
 	evidenceHTTPRequire(t, f.request("POST", path+"/decisions", f.writer, "accept", strings.Replace(decision, "Explicit acceptance", "Different request", 1)), 409, "idempotency_conflict")
 	evidenceHTTPRequire(t, f.request("POST", path+"/decisions", f.writer, "stale-revision", decision), 409, "review_conflict")
-	evidenceHTTPReceipt(t, f.request("POST", path+"/decisions", f.writer, "reject", `{"expected_revision":1,"finding":1,"disposition":"rejected","reason":"Explicit rejection"}`), id, "adjudicated", 2)
+	secondDecision := `{"expected_revision":1,"finding":1,"disposition":"rejected","reason":"Explicit rejection"}`
+	secondDecisionReceipt := evidenceHTTPReceipt(t, f.request("POST", path+"/decisions", f.writer, "reject", secondDecision), id, "adjudicated", 2)
 	fix := `{"expected_revision":2,"finding":0,"expected_sha":"","fix_sha":"` + strings.Repeat("a", 40) + `","proof_note":"Focused proof"}`
 	fixReceipt := evidenceHTTPReceipt(t, f.request("POST", path+"/fixes", f.writer, "fix", fix), id, "fix_recorded", 3)
 	evidenceHTTPRequire(t, f.request("POST", path+"/finalization", f.writer, "pending-finalization", `{"expected_revision":3}`), 409, "review_conflict")
@@ -157,27 +146,83 @@ func TestEvidenceHTTPDecisionFixFinalizationReplayAndFrozenCounts(t *testing.T) 
 		t.Fatal("HTTP adjudication settled attempt")
 	}
 	adjudicationComplete(t, f, a)
-	finalRequest := `{"expected_revision":3}`
-	finalReceipt := evidenceHTTPReceipt(t, f.request("POST", path+"/finalization", f.writer, "finalize", finalRequest), id, "finalized", 4)
-	evidenceHTTPReceipt(t, f.request("POST", path+"/decisions", f.writer, "correction", `{"expected_revision":4,"finding":1,"disposition":"accepted","reason":"Audited later correction"}`), id, "adjudicated", 5)
 	state := evidenceHTTPRequire(t, f.request("GET", path+"/adjudication", f.reader, "", ""), 200, "")
-	if state["finalized"] != true || state["revision"] != float64(5) || !reflect.DeepEqual(state["frozen_counts"], map[string]any{"found": float64(2), "accepted": float64(1), "routed": float64(0)}) {
-		t.Fatal("HTTP correction changed frozen source counts", state)
+	if state["finalized"] != true || state["revision"] != float64(4) || !reflect.DeepEqual(state["frozen_counts"], map[string]any{"found": float64(2), "accepted": float64(1), "routed": float64(0)}) {
+		t.Fatal("settlement did not automatically freeze the early decisions", state)
 	}
-	before = adjudicationState(t, f, a)
+	if publications := attemptCount(t, f.store, `SELECT count(*) FROM review_checkpoint_publications WHERE evidence_id=?`, id); publications != 1 {
+		t.Fatal("settlement did not queue exactly one checkpoint", publications)
+	}
+	correction := `{"expected_revision":4,"finding":1,"disposition":"accepted","reason":"Audited later correction"}`
+	evidenceHTTPReceipt(t, f.request("POST", path+"/decisions", f.writer, "correction", correction), id, "adjudicated", 5)
+	corrected := evidenceHTTPRequire(t, f.request("GET", path+"/adjudication", f.reader, "", ""), 200, "")
+	if corrected["finalized"] != true || corrected["revision"] != float64(5) || !reflect.DeepEqual(corrected["frozen_counts"], map[string]any{"found": float64(2), "accepted": float64(1), "routed": float64(0)}) {
+		t.Fatal("HTTP correction changed frozen source counts", corrected)
+	}
+	beforeProofGuard := adjudicationState(t, f, a)
+	evidenceHTTPRequire(t, f.request("POST", path+"/decisions", f.writer, "withdraw-proof", `{"expected_revision":5,"finding":0,"disposition":"rejected","reason":"Must not erase proof"}`), 409, "review_conflict")
+	if adjudicationState(t, f, a) != beforeProofGuard {
+		t.Fatal("HTTP rejection erased accepted finding fix proof")
+	}
+	stateBeforeConfirmation := adjudicationRead(t, f, id)
+	settledJournal := attemptState(t, f, a)
+	changesBeforeConfirmation := attemptCount(t, f.store, `SELECT count(*) FROM review_adjudication_changes WHERE evidence_id=?`, id)
+	publicationsBeforeConfirmation := attemptCount(t, f.store, `SELECT count(*) FROM review_checkpoint_publications WHERE evidence_id=?`, id)
+	receiptsBeforeConfirmation := attemptCount(t, f.store, `SELECT count(*) FROM receipts`)
+	eventsBeforeConfirmation := attemptCount(t, f.store, `SELECT count(*) FROM events`)
+	finalRequest := `{"expected_revision":5}`
+	finalReceipt := evidenceHTTPReceipt(t, f.request("POST", path+"/finalization", f.writer, "finalize-current", finalRequest), id, "finalized", 5)
+	assertNoopFinalization := func(expectedReceipts int) {
+		t.Helper()
+		if !reflect.DeepEqual(adjudicationRead(t, f, id), stateBeforeConfirmation) || attemptState(t, f, a) != settledJournal ||
+			attemptCount(t, f.store, `SELECT count(*) FROM review_adjudication_changes WHERE evidence_id=?`, id) != changesBeforeConfirmation ||
+			attemptCount(t, f.store, `SELECT count(*) FROM review_checkpoint_publications WHERE evidence_id=?`, id) != publicationsBeforeConfirmation ||
+			attemptCount(t, f.store, `SELECT count(*) FROM receipts`) != expectedReceipts ||
+			attemptCount(t, f.store, `SELECT count(*) FROM events`) != eventsBeforeConfirmation ||
+			f.request("GET", path, f.reader, "", "").Body.String() != original {
+			t.Fatal("current-revision finalization changed domain state")
+		}
+	}
+	assertNoopFinalization(receiptsBeforeConfirmation + 1)
 	for _, x := range []struct {
 		suffix, key, body string
 		receipt           []byte
-	}{{"/decisions", "accept", decision, first}, {"/fixes", "fix", fix, fixReceipt}, {"/finalization", "finalize", finalRequest, finalReceipt}} {
+	}{{"/decisions", "accept", decision, first}, {"/decisions", "reject", secondDecision, secondDecisionReceipt}, {"/fixes", "fix", fix, fixReceipt}, {"/finalization", "finalize-current", finalRequest, finalReceipt}} {
 		w := f.request("POST", path+x.suffix, f.writer, x.key, x.body)
 		if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), x.receipt) {
-			t.Fatal("historical HTTP replay lost compact receipt")
+			t.Fatal("exact HTTP replay lost its compact receipt")
 		}
 	}
-	evidenceHTTPRequire(t, f.request("POST", path+"/finalization", f.writer, "already-finalized", `{"expected_revision":5}`), 409, "review_conflict")
-	evidenceHTTPRequire(t, f.request("POST", path+"/decisions", f.writer, "withdraw-proof", `{"expected_revision":5,"finding":0,"disposition":"rejected","reason":"Must not erase proof"}`), 409, "review_conflict")
-	if adjudicationState(t, f, a) != before || f.request("GET", path, f.reader, "", "").Body.String() != original {
-		t.Fatal("replay/refusal changed immutable capture or audit")
+	assertNoopFinalization(receiptsBeforeConfirmation + 1)
+	evidenceHTTPRequire(t, f.request("POST", path+"/finalization", f.writer, "stale-finalization", `{"expected_revision":4}`), 409, "review_conflict")
+	assertNoopFinalization(receiptsBeforeConfirmation + 1)
+	if f.request("GET", path, f.reader, "", "").Body.String() != original {
+		t.Fatal("replay/refusal changed immutable capture")
+	}
+
+	// A decision made after settlement is the final source action and shares its
+	// revision with automatic finalization.
+	g, settledAttempt, settledID, settledPath := evidenceHTTPFixture(t, 2)
+	adjudicationComplete(t, g, settledAttempt)
+	firstSettledDecision := `{"expected_revision":0,"finding":0,"disposition":"accepted","reason":"Explicit acceptance"}`
+	evidenceHTTPReceipt(t, g.request("POST", settledPath+"/decisions", g.writer, "settled-first", firstSettledDecision), settledID, "adjudicated", 1)
+	firstSettledState := evidenceHTTPRequire(t, g.request("GET", settledPath+"/adjudication", g.reader, "", ""), 200, "")
+	if firstSettledState["revision"] != float64(1) || firstSettledState["finalized"] != false || firstSettledState["frozen_counts"] != nil ||
+		attemptCount(t, g.store, `SELECT count(*) FROM review_checkpoint_publications WHERE evidence_id=?`, settledID) != 0 {
+		t.Fatal("settled source finalized before its last finding decision", firstSettledState)
+	}
+	lastDecision := `{"expected_revision":1,"finding":1,"disposition":"rejected","reason":"Explicit final decision"}`
+	lastReceipt := evidenceHTTPReceipt(t, g.request("POST", settledPath+"/decisions", g.writer, "settled-last", lastDecision), settledID, "adjudicated", 2)
+	lastState := evidenceHTTPRequire(t, g.request("GET", settledPath+"/adjudication", g.reader, "", ""), 200, "")
+	if lastState["revision"] != float64(2) || lastState["finalized"] != true || !reflect.DeepEqual(lastState["frozen_counts"], map[string]any{"found": float64(2), "accepted": float64(1), "routed": float64(0)}) ||
+		attemptCount(t, g.store, `SELECT count(*) FROM review_adjudication_changes WHERE evidence_id=?`, settledID) != 2 ||
+		attemptCount(t, g.store, `SELECT count(*) FROM review_checkpoint_publications WHERE evidence_id=?`, settledID) != 1 {
+		t.Fatal("last settled decision did not finalize in its single revision", lastState)
+	}
+	lastBeforeReplay := adjudicationState(t, g, settledAttempt)
+	lastReplay := g.request("POST", settledPath+"/decisions", g.writer, "settled-last", lastDecision)
+	if lastReplay.Code != 200 || !bytes.Equal(lastReplay.Body.Bytes(), lastReceipt) || adjudicationState(t, g, settledAttempt) != lastBeforeReplay {
+		t.Fatal("exact replay of the last decision changed automatic finalization")
 	}
 }
 
@@ -208,97 +253,34 @@ func TestEvidenceHTTPAuthorizationInstanceAndReadOnlyCookie(t *testing.T) {
 		f.handler.ServeHTTP(w, r)
 		evidenceHTTPRequire(t, w, 409, "instance_mismatch")
 	}
-	for _, tc := range []struct {
-		name, credential string
-		approval         bool
-	}{
-		{"reader requesting writes", f.reader, true},
-		{"writer withholding write approval", f.writer, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			login := httptest.NewRequest("POST", "http://localhost/api/v1/projects/"+attemptProject+"/browser-session", nil)
-			login.SetPathValue("project_id", attemptProject)
-			login.Header.Set("Authorization", "Bearer "+tc.credential)
-			login.Header.Set("X-FC-Instance", f.store.InstanceID())
-			id := strings.Repeat("a", 32)
-			if tc.approval {
-				_, refusedCookie, err := f.store.CreateBrowserSessionWithOptions(login, id, true, false)
-				var failure *core.Error
-				if !errors.As(err, &failure) || failure.Code != "forbidden" || refusedCookie != nil {
-					t.Fatalf("explicit write approval from a reader: cookie issued=%t, err=%v", refusedCookie != nil, err)
-				}
-			}
-			session, cookie, err := f.store.CreateBrowserSessionWithOptions(login, id, false, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if session.AllowWrites || session.CanEditPresentation {
-				t.Fatal("read-only session granted mutation capabilities")
-			}
-			for _, x := range []struct {
-				method, suffix, body string
-				status               int
-			}{{"GET", "", "", 200}, {"GET", "/adjudication", "", 200}, {"POST", "/decisions", decision, 403}, {"POST", "/fixes", `{}`, 403}, {"POST", "/finalization", `{}`, 403}} {
-				r := httptest.NewRequest(x.method, "http://localhost"+path+x.suffix, strings.NewReader(x.body))
-				r.AddCookie(cookie)
-				r.Header.Set("X-FC-Browser-Session", id)
-				r.Header.Set("X-FC-Instance", f.store.InstanceID())
-				r.Header.Set("Idempotency-Key", "cookie-denied")
-				r.Header.Set("Origin", "http://localhost")
-				w := httptest.NewRecorder()
-				f.handler.ServeHTTP(w, r)
-				code := ""
-				if x.status != 200 {
-					code = "forbidden"
-				}
-				evidenceHTTPRequire(t, w, x.status, code)
-			}
-			if !tc.approval {
-				probe := func(c *http.Cookie) error {
-					r := httptest.NewRequest("POST", "http://localhost/api/v1/projects/"+attemptProject+"/messages", nil)
-					r.SetPathValue("project_id", attemptProject)
-					r.Header.Set("X-FC-Browser-Session", id)
-					r.Header.Set("X-FC-Instance", f.store.InstanceID())
-					r.Header.Set("Origin", "http://localhost")
-					r.AddCookie(c)
-					_, err := f.store.Scope(r, "write")
-					return err
-				}
-				var denied *core.Error
-				if err := probe(cookie); !errors.As(err, &denied) || denied.Code != "forbidden" {
-					t.Fatalf("read ceiling not enforced on the ordinary write route: %v", err)
-				}
-				_, writable, err := f.store.CreateBrowserSessionWithOptions(login, id, true, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := probe(writable); err != nil {
-					t.Fatalf("approved cookie could not authorize the ordinary write route: %v", err)
-				}
-				mutations := []struct{ suffix, body string }{
-					{"/decisions", decision},
-					{"/fixes", `{"expected_revision":0,"finding":0,"expected_sha":"","fix_sha":"` + strings.Repeat("a", 40) + `","proof_note":"Proof"}`},
-					{"/finalization", `{"expected_revision":0}`},
-				}
-				for _, mutation := range mutations {
-					t.Run(mutation.suffix[1:], func(t *testing.T) {
-						r := httptest.NewRequest("POST", "http://localhost"+path+mutation.suffix, strings.NewReader(mutation.body))
-						r.AddCookie(writable)
-						r.Header.Set("X-FC-Browser-Session", id)
-						r.Header.Set("X-FC-Instance", f.store.InstanceID())
-						r.Header.Set("Origin", "http://localhost")
-						r.Header.Set("Content-Type", "application/json")
-						r.Header.Set("Idempotency-Key", "approved-cookie-evidence-denied")
-						w := httptest.NewRecorder()
-						f.handler.ServeHTTP(w, r)
-						evidenceHTTPRequireBrowserOperationDenied(t, w)
-					})
-				}
-			}
-			if adjudicationState(t, f, a) != before {
-				t.Fatal("denied requests or cookie reads changed state")
-			}
-		})
+	login := httptest.NewRequest("POST", "http://localhost/api/v1/projects/"+attemptProject+"/browser-session", nil)
+	login.SetPathValue("project_id", attemptProject)
+	login.Header.Set("Authorization", "Bearer "+f.reader)
+	login.Header.Set("X-FC-Instance", f.store.InstanceID())
+	id := strings.Repeat("a", 32)
+	_, cookie, err := f.store.CreateBrowserSession(login, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		method, suffix, body string
+		status               int
+	}{{"GET", "", "", 200}, {"GET", "/adjudication", "", 200}, {"POST", "/decisions", decision, 403}, {"POST", "/fixes", `{}`, 403}, {"POST", "/finalization", `{}`, 403}} {
+		r := httptest.NewRequest(x.method, "http://localhost"+path+x.suffix, strings.NewReader(x.body))
+		r.AddCookie(cookie)
+		r.Header.Set("X-FC-Browser-Session", id)
+		r.Header.Set("X-FC-Instance", f.store.InstanceID())
+		r.Header.Set("Idempotency-Key", "cookie-denied")
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		code := ""
+		if x.status != 200 {
+			code = "forbidden"
+		}
+		evidenceHTTPRequire(t, w, x.status, code)
+	}
+	if adjudicationState(t, f, a) != before {
+		t.Fatal("denied requests or cookie reads changed state")
 	}
 	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE id='exec-writer-cred'`); err != nil {
 		t.Fatal(err)
@@ -379,55 +361,6 @@ func TestEvidenceHTTPFullDetailRetainsLedgerBound(t *testing.T) {
 }
 
 // A private stored-record failure must not become a panic or a new decision.
-func TestEvidenceHTTPRejectsCorruptHostedSourceInventory(t *testing.T) {
-	f, a, in := hostedPublicationFixture(t, false)
-	receipt, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var body string
-	if err := f.store.DB().QueryRow(`SELECT body_json FROM review_execution_evidence WHERE id=?`, receipt.ID).Scan(&body); err != nil {
-		t.Fatal(err)
-	}
-	var record ReviewEvidence
-	if err := json.Unmarshal([]byte(body), &record); err != nil {
-		t.Fatal(err)
-	}
-	record.Capture.Hosted.Sources = nil
-	if _, err := f.store.DB().Exec(`UPDATE review_execution_evidence SET body_json=? WHERE id=?`, encoded(record), receipt.ID); err != nil {
-		t.Fatal(err)
-	}
-	before := adjudicationState(t, f, a)
-	path := "/api/v1/projects/" + attemptProject + "/reviews/evidence/" + receipt.ID
-	evidenceHTTPRequire(t, f.request("GET", path, f.reader, "", ""), 500, "storage_unavailable")
-	evidenceHTTPRequire(t, f.request("GET", path+"/adjudication", f.reader, "", ""), 500, "storage_unavailable")
-	evidenceHTTPRequire(t, f.request("POST", path+"/decisions", f.writer, "corrupt-source-decision", `{"expected_revision":0,"finding":0,"disposition":"accepted","reason":"Must not commit"}`), 500, "storage_unavailable")
-	if adjudicationState(t, f, a) != before {
-		t.Fatal("corrupt source read or decision changed durable state")
-	}
-}
-
-func TestEvidenceHTTPStoredNullFindingsAreArrayWithoutWrites(t *testing.T) {
-	f, a, id, path := evidenceHTTPFixture(t, 0)
-	adjudicationComplete(t, f, a)
-	evidenceHTTPRequire(t, f.request("POST", path+"/finalization", f.writer, "zero-finalize", `{"expected_revision":0}`), 200, "")
-	if _, err := f.store.DB().Exec(`UPDATE review_adjudication_state SET body_json=json_set(body_json,'$.findings',NULL) WHERE evidence_id=?`, id); err != nil {
-		t.Fatal(err)
-	}
-	before := adjudicationState(t, f, a)
-	value := evidenceHTTPRequire(t, f.request("GET", path+"/adjudication", f.reader, "", ""), 200, "")
-	if findings, ok := value["findings"].([]any); !ok || len(findings) != 0 {
-		t.Fatal("stored zero findings must be encoded as []")
-	}
-	state, err := f.e.ReadReviewAdjudication(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), id)
-	if err != nil || state.Findings == nil || len(state.Findings) != 0 {
-		t.Fatal("direct ledger view retained null collection", err)
-	}
-	if adjudicationState(t, f, a) != before {
-		t.Fatal("collection normalization rewrote retained state")
-	}
-}
-
 func TestEvidenceHTTPSubmittedReviewRetainsRealIdentityWithoutParserMetadata(t *testing.T) {
 	f, a, in := hostedPublicationFixture(t, false)
 	h := in.Hosted

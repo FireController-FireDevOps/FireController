@@ -14,15 +14,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/apicontract"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/publicsite"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/apicontract"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const (
-	maxQueuePulls       = 100
 	maxPullRuns         = 100
 	maxSnapshotRuns     = 200
 	maxPullAttempts     = 100
@@ -33,37 +33,11 @@ const (
 )
 
 func validateObservation(req *ObservationRequest) error {
-	return validateObservationWithRetainedTime(req, false)
-}
-
-// A trusted recovery may carry forward an already admitted observation time.
-// It still validates the previous RFC3339Nano grammar and every record invariant.
-func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime bool) error {
-	return validateObservationShape(req, retainedTime, false)
-}
-
-// Full HTTP normalization can establish bounded document shape before the
-// destination transaction proves authority for a larger ordered membership.
-func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMembership bool) error {
-	return validateObservationShapeWithInheritedTime(req, retainedTime, allowFullMembership, false)
-}
-
-func validateObservationShapeWithInheritedTime(req *ObservationRequest, retainedTime, allowFullMembership, inheritedObservedAt bool) error {
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
-	parseTime := parseCanonicalObservationTime
-	if retainedTime {
-		parseTime = parseTimestamp
-	}
-	parseObservedTime := parseTime
-	if inheritedObservedAt {
-		// Only the transaction's retained snapshot timestamp gets the legacy parser.
-		// Newly supplied records still use the ordinary parser.
-		parseObservedTime = parseTimestamp
-	}
-	observed, err := parseObservedTime(req.ObservedAt, true)
-	if err != nil || !retainedTime && observed.After(time.Now().Add(5*time.Minute)) {
+	observed, err := parseTimestamp(req.ObservedAt, true)
+	if err != nil || observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
 	if req.Queue == nil {
@@ -72,35 +46,13 @@ func validateObservationShapeWithInheritedTime(req *ObservationRequest, retained
 	if req.Retired == nil {
 		req.Retired = []RetiredPull{}
 	}
-	return validateObservationRecordShape(req.Queue, req.Retired, true, false, allowFullMembership, parseTime)
+	return validateObservationContent(req.Queue, req.Retired, true)
 }
 
 // validateObservationContent shares record admission without inventing retained
 // links. Complete observations require every linked run in their own document;
 // additive transfer resolves links against its retained destination separately.
 func validateObservationContent(queue []PullInput, retirements []RetiredPull, requireIncludedLinks bool) error {
-	return validateObservationRecords(queue, retirements, requireIncludedLinks, false)
-}
-
-// compareRetainedObserver is used only for the reserved additive Hosted group.
-// Its admission checks equality with exact retained rows and its writer skips
-// the entire group; this does not authorize another producer to write proof.
-func validateObservationRecords(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver bool) error {
-	parseTime := parseCanonicalObservationTime
-	if compareRetainedObserver {
-		parseTime = parseTimestamp
-	}
-	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false, parseTime)
-}
-
-func boundedObservationCount() error {
-	return validationError("The observation exceeds the bounded queue or retirement count.")
-}
-
-func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver, allowFullMembership bool, parseTime func(string, bool) (time.Time, error)) error {
-	if !allowFullMembership && len(queue) > maxQueuePulls || len(retirements) > maxQueuePulls {
-		return boundedObservationCount()
-	}
 	var runCount, attemptCount, findingCount int
 	pullNumbers := make(map[int64]struct{}, len(queue))
 	runIDs := make(map[string]struct{})
@@ -173,7 +125,7 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 			if findingCount > maxSnapshotFindings {
 				return validationError("The observation exceeds the bounded finding count.")
 			}
-			if err := validateRunTimesWithParser(*run, parseTime); err != nil {
+			if err := validateRunTimes(*run); err != nil {
 				return err
 			}
 			titleLimit := 500
@@ -197,21 +149,15 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 					return validationError("A finding route must retain bounded receiving identity, disposition and proof.")
 				}
 				if finding.OperationalProof != nil {
-					if !compareRetainedObserver {
-						return validationError("Operational proof must be recorded through native adjudication.")
-					}
-					if run.Channel != "hosted" || finding.Disposition != "accepted" || finding.FixSHA != "" ||
-						finding.ProofNote != "" || finding.ResolvedAt != "" || !ValidOperationalProof(finding.OperationalProof) {
-						return validationError("An observer comparison requires a valid retained operational proof.")
-					}
+					return validationError("Operational proof must be recorded through native adjudication.")
 				}
 				if ((finding.FixSHA != "" || finding.ProofNote != "") && finding.Disposition != "accepted") || (finding.ResolvedAt != "" && finding.FixSHA == "") {
 					return validationError("Fix evidence must belong to an accepted finding and include its fix SHA.")
 				}
-				if _, err := parseTime(finding.DecidedAt, false); err != nil {
+				if _, err := parseTimestamp(finding.DecidedAt, false); err != nil {
 					return validationError("Finding decision timestamps must be empty or RFC3339Nano.")
 				}
-				if _, err := parseTime(finding.ResolvedAt, false); err != nil {
+				if _, err := parseTimestamp(finding.ResolvedAt, false); err != nil {
 					return validationError("Finding resolution timestamps must be empty or RFC3339Nano.")
 				}
 			}
@@ -232,7 +178,7 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 					return validationError("An attempt source_run_id must refer to a run on the same pull request.")
 				}
 			}
-			if err := validateAttemptTimesWithParser(attempt, parseTime); err != nil {
+			if err := validateAttemptTimes(attempt); err != nil {
 				return err
 			}
 		}
@@ -254,12 +200,8 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 }
 
 func validateRunTimes(run RunInput) error {
-	return validateRunTimesWithParser(run, parseCanonicalObservationTime)
-}
-
-func validateRunTimesWithParser(run RunInput, parseTime func(string, bool) (time.Time, error)) error {
-	start, startErr := parseTime(run.StartedAt, false)
-	finish, finishErr := parseTime(run.FinishedAt, false)
+	start, startErr := parseTimestamp(run.StartedAt, false)
+	finish, finishErr := parseTimestamp(run.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (run.StartedAt != "" && run.FinishedAt != "" && finish.Before(start)) {
 		return validationError("Review run timestamps must be empty or valid, ordered RFC3339Nano values.")
 	}
@@ -273,9 +215,9 @@ func validateRunTimesWithParser(run RunInput, parseTime func(string, bool) (time
 	return nil
 }
 
-func validateAttemptTimesWithParser(attempt Attempt, parseTime func(string, bool) (time.Time, error)) error {
-	start, startErr := parseTime(attempt.StartedAt, false)
-	finish, finishErr := parseTime(attempt.FinishedAt, false)
+func validateAttemptTimes(attempt Attempt) error {
+	start, startErr := parseTimestamp(attempt.StartedAt, false)
+	finish, finishErr := parseTimestamp(attempt.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (attempt.FinishedAt != "" && attempt.StartedAt != "" && finish.Before(start)) {
 		return validationError("Review attempt timestamps must be valid and ordered.")
 	}
@@ -317,13 +259,6 @@ func oneOf(value string, options ...string) bool {
 	return false
 }
 
-func parseCanonicalObservationTime(value string, required bool) (time.Time, error) {
-	if value != "" && !apicontract.Timestamp(value) {
-		return time.Time{}, errors.New("invalid timestamp")
-	}
-	return parseTimestamp(value, required)
-}
-
 func parseTimestamp(value string, required bool) (time.Time, error) {
 	if value == "" {
 		if required {
@@ -331,7 +266,8 @@ func parseTimestamp(value string, required bool) (time.Time, error) {
 		}
 		return time.Time{}, nil
 	}
-	if !validText(value, 64, true) {
+	// Store only canonical spellings, so every stored time is one the browser reads.
+	if !validText(value, 64, true) || !apicontract.Timestamp(value) {
 		return time.Time{}, errors.New("invalid timestamp")
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, value)
@@ -351,7 +287,7 @@ func runOpaqueID(projectID, source, sourceRunID string) string {
 }
 
 func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request) {
-	scope, err := store.AdminScope(r)
+	scope, err := apiroutes.Authorize(store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -365,29 +301,14 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 		core.WriteError(w, err)
 		return
 	}
-	requestBytes, validationErr := normalizeFullObservation(&req)
-	key, keyErr := core.IdempotencyKey(r, "validation_failed")
-	if validationErr != nil {
-		// Older clients can recover an exact retained receipt, but the legacy
-		// timestamp parser must never admit a new observation.
-		if keyErr == nil && validateObservationShape(&req, true, true) == nil {
-			if _, err := marshalBoundedObservation(&req); err == nil {
-				result, found, err := store.Replay(r.Context(), scope, observationMutation(key, req))
-				if err != nil {
-					core.WriteError(w, err)
-					return
-				}
-				if found {
-					core.WriteJSON(w, http.StatusCreated, result)
-					return
-				}
-			}
-		}
-		core.WriteError(w, validationErr)
+	requestBytes, err := normalizeObservation(&req)
+	if err != nil {
+		core.WriteError(w, err)
 		return
 	}
-	if keyErr != nil {
-		core.WriteError(w, keyErr)
+	key, err := core.IdempotencyKey(r, "validation_failed")
+	if err != nil {
+		core.WriteError(w, err)
 		return
 	}
 	result, err := recordObservation(r.Context(), store, scope, key, req, requestBytes)
@@ -401,21 +322,9 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 // normalizeObservation is the canonical normalization used by direct and guided
 // imports. In particular, retain source text, timestamp spelling and array order.
 func normalizeObservation(req *ObservationRequest) ([]byte, error) {
-	return normalizeObservationShape(req, false)
-}
-
-func normalizeFullObservation(req *ObservationRequest) ([]byte, error) {
-	return normalizeObservationShape(req, true)
-}
-
-func normalizeObservationShape(req *ObservationRequest, allowFullMembership bool) ([]byte, error) {
-	if err := validateObservationShape(req, false, allowFullMembership); err != nil {
+	if err := validateObservation(req); err != nil {
 		return nil, err
 	}
-	return marshalBoundedObservation(req)
-}
-
-func marshalBoundedObservation(req *ObservationRequest) ([]byte, error) {
 	body, err := json.Marshal(req)
 	if err != nil || len(body) > maxObservationBytes {
 		return nil, validationError("The normalized observation exceeds 256 KiB.")
@@ -423,14 +332,12 @@ func marshalBoundedObservation(req *ObservationRequest) ([]byte, error) {
 	return body, nil
 }
 
-func observationMutation(key string, req ObservationRequest) core.Mutation {
-	return core.Mutation{Operation: "reviews.observe", Target: "workspace", Key: key, Request: req}
-}
-
 func recordObservation(ctx context.Context, store *core.Store, scope core.Scope, key string, req ObservationRequest, requestBytes []byte) (json.RawMessage, error) {
 	payloadHash := sha256.Sum256(requestBytes)
-	return store.Mutate(ctx, scope, observationMutation(key, req), func(ctx context.Context, tx *sql.Tx) (any, error) {
-		currentRevision, unchanged, stable, err := admitObservationWithRepeat(ctx, tx, scope.ProjectID, req)
+	return store.Mutate(ctx, scope, core.Mutation{
+		Operation: "reviews.observe", Target: "workspace", Key: key, Request: req,
+	}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		currentRevision, err := admitObservation(ctx, tx, scope.ProjectID, req)
 		if err != nil {
 			return nil, err
 		}
@@ -444,38 +351,24 @@ func recordObservation(ctx context.Context, store *core.Store, scope core.Scope,
 			return nil, err
 		}
 		write := newHistorySnapshotWrite(scope.ProjectID, nextRevision)
-		if integratedQueueAuthority(ctx) && currentRevision == 0 {
-			members, err := retainedExecutionMembership(ctx, tx, scope.ProjectID)
-			if err != nil {
-				return nil, err
-			}
-			if members != nil {
-				// Admission already required exactly this complete ordered observation.
-				// Bind that verified configured selection directly; there is no prior
-				// Delivery snapshot whose membership the topology writer could reuse.
-				write.executionQueueVersion, err = RetainQueueMembership(ctx, tx, scope.ProjectID, members)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-		if !unchanged {
-			if err := write.observationWithLayout(ctx, tx, req, stable); err != nil {
-				return nil, err
-			}
+		if err := write.observation(ctx, tx, req); err != nil {
+			return nil, err
 		}
 		if err := write.applyCurrent(ctx, tx, snapshotID, currentRevision); err != nil {
 			return nil, err
 		}
 		event := map[string]any{"snapshot_id": snapshotID, "queue_count": len(req.Queue)}
-		if !unchanged {
-			files := map[int64]int64{}
-			for _, pull := range req.Queue {
-				retainEnrollmentFileCount(files, pull.Number, enrollmentObservedFileCount(pull))
+		fileCounts := make(map[int64]int64)
+		for _, pull := range req.Queue {
+			if len(fileCounts) == 100 {
+				break
 			}
-			if len(files) > 0 {
-				event["enrollment_files"] = files
+			if files := enrollmentObservedFileCount(pull); files > 0 {
+				fileCounts[pull.Number] = files
 			}
+		}
+		if len(fileCounts) > 0 {
+			event["enrollment_files"] = fileCounts
 		}
 		if err := core.AppendEvent(ctx, tx, scope, "review.observed", snapshotID, nextRevision, event); err != nil {
 			return nil, err
@@ -490,207 +383,123 @@ func recordObservation(ctx context.Context, store *core.Store, scope core.Scope,
 // admitObservation performs only SELECTs so preview and apply use the same
 // destination guards, each within its own authorized snapshot.
 func admitObservation(ctx context.Context, tx *sql.Tx, projectID string, req ObservationRequest) (int64, error) {
-	revision, _, _, err := admitObservationWithRepeat(ctx, tx, projectID, req)
-	return revision, err
-}
-
-func admitObservationWithRepeat(ctx context.Context, tx *sql.Tx, projectID string, req ObservationRequest) (int64, bool, bool, error) {
-	large := len(req.Queue) > maxQueuePulls
-	if large && !integratedQueueAuthority(ctx) {
-		return 0, false, false, boundedObservationCount()
-	}
 	var repositoryID int64
 	if err := tx.QueryRowContext(ctx, "SELECT github_repository_id FROM projects WHERE id=?", projectID).Scan(&repositoryID); err != nil {
-		return 0, false, false, err
+		return 0, err
 	}
 	if repositoryID != req.RepositoryID {
-		return 0, false, false, validationError("repository_id does not match the configured project repository.")
+		return 0, validationError("repository_id does not match the configured project repository.")
 	}
-	currentRevision, currentSnapshot, currentObserved, currentSource, currentDigest := int64(0), "", "", "", ""
-	err := tx.QueryRowContext(ctx, `SELECT w.revision,w.snapshot_id,s.observed_at,s.source,s.payload_sha256
+	currentRevision, currentSnapshot, currentObserved := int64(0), "", ""
+	err := tx.QueryRowContext(ctx, `SELECT w.revision,w.snapshot_id,s.observed_at
 		FROM review_workspace w JOIN review_snapshots s ON s.project_id=w.project_id AND s.snapshot_id=w.snapshot_id
-		WHERE w.project_id=?`, projectID).Scan(&currentRevision, &currentSnapshot, &currentObserved, &currentSource, &currentDigest)
+		WHERE w.project_id=?`, projectID).Scan(&currentRevision, &currentSnapshot, &currentObserved)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, false, false, err
+		return 0, err
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		currentRevision, currentSnapshot, currentObserved = 0, "", ""
 	}
 	if *req.ExpectedRevision != currentRevision {
-		return 0, false, false, &core.Error{Code: "revision_conflict", Message: "The review observation revision changed.", Status: http.StatusConflict, Details: map[string]int64{"current_revision": currentRevision}}
+		return 0, &core.Error{Code: "revision_conflict", Message: "The review observation revision changed.", Status: http.StatusConflict, Details: map[string]int64{"current_revision": currentRevision}}
 	}
 	if currentRevision == int64(^uint64(0)>>1) {
-		return 0, false, false, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", http.StatusConflict)
-	}
-	configured, err := observationQueueAuthority(ctx, tx, projectID, currentRevision)
-	if err != nil {
-		return 0, false, false, err
-	}
-	if large && configured == nil {
-		return 0, false, false, boundedObservationCount()
-	}
-	if configured != nil {
-		order := make([]int64, 0, len(req.Queue))
-		for _, pull := range req.Queue {
-			order = append(order, pull.Number)
-		}
-		if !slices.Equal(order, configured) {
-			return 0, false, false, executionOwnsQueue()
-		}
+		return 0, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", http.StatusConflict)
 	}
 	observed, _ := parseTimestamp(req.ObservedAt, true)
 	if currentObserved != "" {
 		previous, parseErr := parseTimestamp(currentObserved, true)
 		if parseErr != nil {
-			return 0, false, false, core.Fail("storage_unavailable", "The stored review observation timestamp is invalid.", http.StatusInternalServerError)
+			return 0, core.Fail("storage_unavailable", "The stored review observation timestamp is invalid.", http.StatusInternalServerError)
 		}
 		if observed.Before(previous) {
-			return 0, false, false, core.Fail("stale_observation", "The observation is older than the current project snapshot.", http.StatusConflict)
+			return 0, core.Fail("stale_observation", "The observation is older than the current project snapshot.", http.StatusConflict)
 		}
 	}
-	unchanged := matchesAdjacentDeliveryPayload(req, currentRevision, currentObserved, currentSource, currentDigest)
-	stable := false
-	if !unchanged {
-		previousPulls, previouslyRetired, retiredOrder, positionsMatch, err := queueNumbersForSnapshot(ctx, tx, projectID, currentSnapshot)
-		if err != nil {
-			return 0, false, false, err
-		}
-		if configured != nil {
-			for _, retired := range req.Retired {
-				if reason, retained := previouslyRetired[retired.Number]; retained && reason != retired.Reason {
-					return 0, false, false, executionOwnsQueue()
-				}
-			}
-		}
-		if err := validateRetirements(previousPulls, previouslyRetired, req.Queue, req.Retired); err != nil {
-			return 0, false, false, err
-		}
-		stable = positionsMatch && len(previousPulls) == len(req.Queue) && len(retiredOrder) == len(req.Retired)
-		if stable {
-			for i, n := range previousPulls {
-				if req.Queue[i].Number != n {
-					stable = false
-					break
-				}
-			}
-		}
-		if stable {
-			for i, n := range retiredOrder {
-				if req.Retired[i].Number != n {
-					stable = false
-					break
-				}
-			}
-		}
-
+	previousPulls, previouslyRetired, err := queueNumbersForSnapshot(ctx, tx, projectID, currentSnapshot)
+	if err != nil {
+		return 0, err
+	}
+	version, err := currentExecutionQueueVersion(ctx, tx, projectID)
+	if err != nil {
+		return 0, err
+	}
+	if version != "" && currentSnapshot != "" && !slices.Equal(previousPulls, observationQueue(req.Queue)) {
+		return 0, executionOwnsQueue()
+	}
+	if err := validateRetirements(previousPulls, previouslyRetired, req.Queue, req.Retired); err != nil {
+		return 0, err
 	}
 	reads := newHistoryReads(tx)
 	defer reads.close()
 	if req.Source == externalHostedSource {
-		return 0, false, false, transferNativeConflict()
+		return 0, transferNativeConflict()
 	}
 	pending, err := PendingExternalHosted(ctx, reads, projectID, repositoryID, 0, 1)
 	if err != nil {
-		return 0, false, false, err
+		return 0, err
 	}
 	if len(pending) != 0 {
-		return 0, false, false, core.Fail("external_hosted_pending", "Settle the pending manual Hosted results before replacing the review history snapshot.", http.StatusConflict)
+		return 0, core.Fail("external_hosted_pending", "Settle the pending manual Hosted results before replacing the review history snapshot.", http.StatusConflict)
 	}
 	if err := guardSubagentImport(ctx, reads, projectID, req.Source, req.Queue); err != nil {
-		return 0, false, false, err
-	}
-	// A worker-only full replacement cannot present other producers' runs or attempts.
-	// Preserve mixed history; exact worker copies can use additive transfer.
-	if req.Source == subagentSource {
-		basis, err := runOrderBasisInstalled(ctx, reads)
-		if err != nil {
-			return 0, false, false, err
-		}
-		if basis {
-			var nonworker bool
-			if err := reads.QueryRowContext(ctx, `SELECT
- EXISTS(SELECT 1 FROM review_delivery_child_candidates WHERE project_id=?1)
- OR EXISTS(SELECT 1 FROM review_current_attempts WHERE project_id=?1 AND source<?2)
- OR EXISTS(SELECT 1 FROM review_current_attempts WHERE project_id=?1 AND source>?2)`, projectID, subagentSource).Scan(&nonworker); err != nil {
-				return 0, false, false, err
-			}
-			if nonworker {
-				return 0, false, false, core.Fail("observation_conflict", "A worker-only observation cannot replace mixed review history. Use an additive transfer for retained worker reports.", http.StatusConflict)
-			}
-		}
+		return 0, err
 	}
 	if req.Source == nativeSource {
 		if err := guardNativeOperationalProofReplacement(ctx, reads, projectID, req.Queue); err != nil {
-			return 0, false, false, err
+			return 0, err
 		}
 	}
 	if err := validateFinalizedCounts(ctx, reads, projectID, req.Source, req.Queue); err != nil {
-		return 0, false, false, err
+		return 0, err
 	}
-	return currentRevision, unchanged, stable, nil
+	return currentRevision, nil
 }
 
-// The immediately preceding snapshot's ordinary request digest is a proof of
-// the identical Delivery payload, not a caller-supplied unchanged flag. A
-// different queue, retirement, producer, or intervening publication falls back
-// to the normal membership/admission path. Replay and native/provider guards
-// still run outside this optimization.
-func matchesAdjacentDeliveryPayload(req ObservationRequest, revision int64, observed, source, digest string) bool {
-	if revision <= 0 || observed == "" || req.Source != source || source == nativeSource || source == externalHostedSource || len(digest) != 64 {
-		return false
+func observationQueue(pulls []PullInput) []int64 {
+	numbers := make([]int64, 0, len(pulls))
+	for _, pull := range pulls {
+		numbers = append(numbers, pull.Number)
 	}
-	prev := revision - 1
-	req.ExpectedRevision = &prev
-	req.ObservedAt = observed
-	encoded, err := json.Marshal(req)
-	if err != nil {
-		return false
-	}
-	sum := sha256.Sum256(encoded)
-	return hex.EncodeToString(sum[:]) == digest
+	return numbers
+}
+
+func executionOwnsQueue() error {
+	return core.Fail("execution_queue_membership_required", "Use execution queue operations to change this project's enrolled PRs or their order.", http.StatusConflict)
 }
 
 // Queue edits retain retired parents for detail/history. Full replacement only
 // requires reasons for newly hidden visible entries, while current retirement
 // markers remain valid explicit targets even after their parent was omitted.
-func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapshotID string) ([]int64, map[int64]string, []int64, bool, error) {
-	retired := make(map[int64]string)
+func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapshotID string) ([]int64, map[int64]bool, error) {
+	retired := make(map[int64]bool)
 	if snapshotID == "" {
-		return []int64{}, retired, nil, true, nil
+		return []int64{}, retired, nil
 	}
-	rows, err := tx.QueryContext(ctx, `WITH delivery_members AS MATERIALIZED (
- SELECT DISTINCT member.value AS number FROM `+deliveryQueueMembers+`
- WHERE (qs.project_id,qs.snapshot_id)=(?1,?2)
- )
- SELECT p.number,0,p.position,'' FROM delivery_members dm
- CROSS JOIN review_pulls p ON (p.project_id,p.snapshot_id,p.number)=(?1,?2,dm.number)
- UNION ALL SELECT number,1,position,reason FROM review_retired_pulls WHERE project_id=?1 AND snapshot_id=?2 ORDER BY 2,3`, projectID, snapshotID)
+	relation := queuePullRelation
+	rows, err := tx.QueryContext(ctx, `SELECT number,0 FROM (SELECT number FROM `+relation+` WHERE project_id=? AND snapshot_id=? ORDER BY position)
+ UNION ALL SELECT number,1 FROM review_retired_pulls WHERE project_id=? AND snapshot_id=?`, projectID, snapshotID, projectID, snapshotID)
 	if err != nil {
-		return nil, nil, nil, false, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	out := make([]int64, 0)
-	var retiredOrder []int64
-	dense := true
 	for rows.Next() {
-		var number, position int64
+		var number int64
 		var isRetired bool
-		var reason string
-		if err := rows.Scan(&number, &isRetired, &position, &reason); err != nil {
-			return nil, nil, nil, false, err
+		if err := rows.Scan(&number, &isRetired); err != nil {
+			return nil, nil, err
 		}
 		if isRetired {
-			dense = dense && position == int64(len(retiredOrder))
-			retiredOrder = append(retiredOrder, number)
-			retired[number] = reason
+			retired[number] = true
 		} else {
 			out = append(out, number)
 		}
 	}
-	return out, retired, retiredOrder, dense, rows.Err()
+	return out, retired, rows.Err()
 }
 
-func validateRetirements(previous []int64, previouslyRetired map[int64]string, queue []PullInput, retired []RetiredPull) error {
+func validateRetirements(previous []int64, previouslyRetired map[int64]bool, queue []PullInput, retired []RetiredPull) error {
 	queued := make(map[int64]struct{}, len(queue))
 	for _, pull := range queue {
 		queued[pull.Number] = struct{}{}
@@ -707,8 +516,7 @@ func validateRetirements(previous []int64, previouslyRetired map[int64]string, q
 		previousSet[number] = struct{}{}
 		_, remains := queued[number]
 		_, noted := retiredSet[number]
-		_, wasRetired := previouslyRetired[number]
-		if !remains && !noted && !wasRetired {
+		if !remains && !noted && !previouslyRetired[number] {
 			return validationError("Every removed queue entry requires an explicit retirement reason.")
 		}
 	}
@@ -856,4 +664,15 @@ func decodeFindingRoute(body string, sourcePull int64) (*FindingRoute, error) {
 		return nil, core.Fail("storage_unavailable", "Stored finding route is unavailable.", 500)
 	}
 	return &route, nil
+}
+
+// An exact provider/import observation may inform new enrollment defaults but
+// never supplies authority for review, CI or merge. The version's observation
+// event keeps this provenance separate from display-only diff inheritance.
+func enrollmentObservedFileCount(pull PullInput) int64 {
+	if pull.State != "open" || !validSHA(pull.HeadSHA) || !validSHA(pull.BaseSHA) || pull.BaseRef == "" ||
+		pull.Diff == nil || pull.Diff.Files < 1 || pull.Diff.Files > 100 {
+		return 0
+	}
+	return pull.Diff.Files
 }

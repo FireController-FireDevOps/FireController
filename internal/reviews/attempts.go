@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // attempts reads one immutable, newest-first archive page. Producer identity is
 // included because an external attempt ID is not unique across producers.
 func attempts(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

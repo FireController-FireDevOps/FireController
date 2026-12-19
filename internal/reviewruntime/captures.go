@@ -14,14 +14,15 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprocess"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const maxCaptureStdout = 16 << 20
 const maxCaptureStderr = 64 << 10
-const maxCaptureFile = 24 << 20
+const maxCaptureFile = reviewexec.MaxCLICaptureBytes
 
 // CaptureReference identifies exact retained bytes, without exposing their location.
 // Retaining a capture does not establish review credit.
@@ -57,28 +58,7 @@ type captureWire struct {
 	Stderr   string `json:"stderr"`
 	ExitCode int    `json:"exit_code"`
 	Started  bool   `json:"started"`
-	// Absent in version two; if present, the exit proof is true.
-	Exited bool `json:"exited,omitempty"`
-	// Present and true only in version four.
-	Interrupted bool `json:"interrupted,omitempty"`
-}
-
-// Read shape checks required field presence without copying large raw outputs.
-type captureReadEnvelope struct {
-	Version    *int             `json:"version"`
-	AttemptID  *string          `json:"attempt_id"`
-	StartedAt  *string          `json:"started_at"`
-	FinishedAt *string          `json:"finished_at"`
-	Capture    *captureReadWire `json:"capture"`
-}
-
-type captureReadWire struct {
-	Stdout      *string         `json:"stdout"`
-	Stderr      *string         `json:"stderr"`
-	ExitCode    *int            `json:"exit_code"`
-	Started     *bool           `json:"started"`
-	Exited      json.RawMessage `json:"exited"`
-	Interrupted json.RawMessage `json:"interrupted"`
+	Exited   bool   `json:"exited,omitempty"`
 }
 
 // NewCaptureStore pins existing ancestor aliases to one canonical private root.
@@ -152,17 +132,17 @@ func (s *CaptureStore) Save(ctx context.Context, attemptID string, record Captur
 	if !validIdentifier(attemptID) || !validCapture(record.Capture) || !validCaptureTiming(record.StartedAt, record.FinishedAt) {
 		return empty, captureError("validation_failed")
 	}
-	if s == nil || captureDirectories(s.root, false) != nil {
+	if s == nil {
 		return empty, captureError("capture_unavailable")
 	}
+	if err := captureDirectories(s.root, false); err != nil {
+		return empty, captureStorageFailure(err)
+	}
 	capture := record.Capture
-	wire := captureWire{Stdout: base64.StdEncoding.EncodeToString(capture.Stdout), Stderr: base64.StdEncoding.EncodeToString(capture.Stderr), ExitCode: capture.ExitCode, Started: capture.Started, Exited: capture.Exited, Interrupted: capture.Interrupted}
+	wire := captureWire{base64.StdEncoding.EncodeToString(capture.Stdout), base64.StdEncoding.EncodeToString(capture.Stderr), capture.ExitCode, capture.Started, capture.Exited}
 	version := 2
 	if capture.Exited {
 		version = 3
-	}
-	if capture.Interrupted {
-		version = 4
 	}
 	data, err := json.Marshal(captureEnvelope{Version: version, AttemptID: attemptID, StartedAt: record.StartedAt.UTC().Format(time.RFC3339Nano), FinishedAt: record.FinishedAt.UTC().Format(time.RFC3339Nano), Capture: wire})
 	if err != nil || len(data) > maxCaptureFile {
@@ -176,14 +156,14 @@ func (s *CaptureStore) Save(ctx context.Context, attemptID string, record Captur
 	if _, err := os.Lstat(final); err == nil {
 		return s.existingCapture(ctx, attemptID, data)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return empty, captureError("capture_unavailable")
+		return empty, captureStorageFailure(err)
 	}
 	if ctx.Err() != nil {
 		return empty, captureError("capture_unavailable")
 	}
 	temp, err := os.CreateTemp(s.root, ".capture-*")
 	if err != nil {
-		return empty, captureError("capture_unavailable")
+		return empty, captureStorageFailure(err)
 	}
 	// Only this call's randomly created disposable name is ever removed.
 	defer os.Remove(temp.Name())
@@ -195,16 +175,30 @@ func (s *CaptureStore) Save(ctx context.Context, attemptID string, record Captur
 		writeErr = temp.Sync()
 	}
 	closeErr := temp.Close()
-	if writeErr != nil || closeErr != nil || captureDirectories(s.root, false) != nil || ctx.Err() != nil {
+	if code := captureDiskFailureCode(writeErr); code != "" {
+		return empty, captureError(code)
+	}
+	if code := captureDiskFailureCode(closeErr); code != "" {
+		return empty, captureError(code)
+	}
+	if writeErr != nil || closeErr != nil || ctx.Err() != nil {
 		return empty, captureError("capture_unavailable")
+	}
+	if err := captureDirectories(s.root, false); err != nil {
+		return empty, captureStorageFailure(err)
 	}
 	if err := os.Link(temp.Name(), final); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return s.existingCapture(ctx, attemptID, data)
 		}
-		return empty, captureError("capture_unavailable")
+		return empty, captureStorageFailure(err)
 	}
-	if syncCaptureDirectory(s.root) != nil || ctx.Err() != nil {
+	if err := syncCaptureDirectory(s.root); err != nil {
+		// The final link may already be visible. Exact retries reconcile it in
+		// existingCapture; never replace it or report a speculative reference.
+		return empty, captureStorageFailure(err)
+	}
+	if ctx.Err() != nil {
 		return empty, captureError("capture_unavailable")
 	}
 	return ref, nil
@@ -223,13 +217,16 @@ func (s *CaptureStore) existingCapture(ctx context.Context, attemptID string, ex
 		return CaptureReference{}, captureError("capture_unavailable")
 	}
 	// Reconcile a previous successful link whose directory sync was uncertain.
-	if syncCaptureDirectory(s.root) != nil || ctx.Err() != nil {
+	if err := syncCaptureDirectory(s.root); err != nil {
+		return CaptureReference{}, captureStorageFailure(err)
+	}
+	if ctx.Err() != nil {
 		return CaptureReference{}, captureError("capture_unavailable")
 	}
 	return ref, nil
 }
 
-// Read validates canonical version 2 through 4 timing and returns exact captured bytes.
+// Read validates canonical version 2 timing and returns exact captured bytes.
 // Older envelopes remain untouched and unavailable; their times are not inferred.
 func (s *CaptureStore) Read(ctx context.Context, attemptID string) (CaptureRecord, CaptureReference, error) {
 	data, capture, err := s.readCapture(ctx, attemptID)
@@ -263,68 +260,81 @@ func (s *CaptureStore) Exists(attemptID string) (bool, error) {
 }
 
 func (s *CaptureStore) readCapture(ctx context.Context, attemptID string) ([]byte, CaptureRecord, error) {
-	var empty CaptureRecord
-	if ctx.Err() != nil {
-		return nil, empty, captureError("capture_unavailable")
-	}
-	if !validIdentifier(attemptID) {
-		return nil, empty, captureError("validation_failed")
-	}
-	if s == nil || captureDirectories(s.root, false) != nil {
-		return nil, empty, captureError("capture_unavailable")
-	}
-	path := filepath.Join(s.root, attemptID+".json")
-	info, err := os.Lstat(path)
-	if err != nil || !privateRegular(info) || !captureMode(info, 0600) {
-		return nil, empty, captureError("capture_unavailable")
-	}
-	data, _, err := readPrivateFile(path, maxCaptureFile)
+	data, err := s.readCaptureBytes(ctx, attemptID)
 	if err != nil {
-		return nil, empty, captureError("capture_unavailable")
+		return nil, CaptureRecord{}, err
 	}
-	record, err := DecodeCaptureArtifact(attemptID, data)
-	if err != nil || ctx.Err() != nil || captureDirectories(s.root, false) != nil {
-		return nil, empty, captureError("capture_unavailable")
-	}
-	after, err := os.Lstat(path)
-	if err != nil || !privateRegular(after) || !captureMode(after, 0600) || !os.SameFile(info, after) || ctx.Err() != nil {
-		return nil, empty, captureError("capture_unavailable")
+	record, err := decodeCaptureArtifact(attemptID, data, false)
+	if err != nil || ctx.Err() != nil {
+		return nil, CaptureRecord{}, captureError("capture_unavailable")
 	}
 	return data, record, nil
 }
 
-// DecodeCaptureArtifact validates the bounded v2–v4 wire envelope without
-// opening a capture store. Callers own file custody and reference verification.
+// Read the whole private file before interpreting it. Access, identity and
+// stability failures never establish that the retained bytes failed decoding.
+func (s *CaptureStore) readCaptureBytes(ctx context.Context, attemptID string) ([]byte, error) {
+	if ctx.Err() != nil {
+		return nil, captureError("capture_unavailable")
+	}
+	if !validIdentifier(attemptID) {
+		return nil, captureError("validation_failed")
+	}
+	if s == nil || captureDirectories(s.root, false) != nil {
+		return nil, captureError("capture_unavailable")
+	}
+	path := filepath.Join(s.root, attemptID+".json")
+	info, err := os.Lstat(path)
+	if err != nil || !privateRegular(info) || !captureMode(info, 0600) {
+		return nil, captureError("capture_unavailable")
+	}
+	data, _, err := readPrivateFile(path, maxCaptureFile)
+	if err != nil || ctx.Err() != nil || captureDirectories(s.root, false) != nil {
+		return nil, captureError("capture_unavailable")
+	}
+	after, err := os.Lstat(path)
+	if err != nil || !privateRegular(after) || !captureMode(after, 0600) || !os.SameFile(info, after) ||
+		int64(len(data)) != info.Size() || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) || ctx.Err() != nil {
+		return nil, captureError("capture_unavailable")
+	}
+	return data, nil
+}
+
+// DecodeCaptureArtifact validates the ordinary bounded v2/v3 wire envelope
+// without opening or modifying a capture store. Callers own file custody and
+// independent reference/digest checks.
 func DecodeCaptureArtifact(attemptID string, data []byte) (CaptureRecord, error) {
+	return decodeCaptureArtifact(attemptID, data, true)
+}
+
+func decodeCaptureArtifact(attemptID string, data []byte, strictV2 bool) (CaptureRecord, error) {
 	var empty CaptureRecord
 	if !validIdentifier(attemptID) || len(data) > maxCaptureFile {
 		return empty, captureError("capture_unavailable")
 	}
-	var envelope captureReadEnvelope
-	if strictjson.Decode(data, &envelope) != nil || envelope.Version == nil ||
-		envelope.AttemptID == nil || *envelope.AttemptID != attemptID || envelope.StartedAt == nil ||
-		envelope.FinishedAt == nil || envelope.Capture == nil {
+	var envelope captureEnvelope
+	if strictjson.Decode(data, &envelope) != nil || (envelope.Version != 2 && envelope.Version != 3) || envelope.AttemptID != attemptID || !requiredNonNullObject(data, "version", "attempt_id", "started_at", "finished_at", "capture") {
 		return empty, captureError("capture_unavailable")
 	}
-	version, wire := *envelope.Version, envelope.Capture
-	if version < 2 || version > 4 || wire.Stdout == nil || wire.Stderr == nil ||
-		wire.ExitCode == nil || wire.Started == nil {
+	var root map[string]json.RawMessage
+	_ = json.Unmarshal(data, &root)
+	if !requiredNonNullObject(root["capture"], "stdout", "stderr", "exit_code", "started") {
 		return empty, captureError("capture_unavailable")
 	}
-	exitPresent := wire.Exited != nil
-	if version == 2 && exitPresent || version == 3 && !exitPresent || exitPresent && string(wire.Exited) != "true" {
+	var captureFields map[string]json.RawMessage
+	if json.Unmarshal(root["capture"], &captureFields) != nil {
 		return empty, captureError("capture_unavailable")
 	}
-	interruptedPresent := wire.Interrupted != nil
-	if version < 4 && interruptedPresent || version == 4 && (!interruptedPresent || string(wire.Interrupted) != "true") {
+	_, mentionsExit := captureFields["exited"]
+	if envelope.Version == 2 && (envelope.Capture.Exited || strictV2 && mentionsExit) || envelope.Version == 3 && (!requiredNonNullObject(root["capture"], "exited") || !envelope.Capture.Exited) {
 		return empty, captureError("capture_unavailable")
 	}
-	stdout, outErr := base64.StdEncoding.Strict().DecodeString(*wire.Stdout)
-	stderr, errErr := base64.StdEncoding.Strict().DecodeString(*wire.Stderr)
-	capture := reviewprocess.Capture{Stdout: stdout, Stderr: stderr, ExitCode: *wire.ExitCode, Started: *wire.Started, Exited: exitPresent, Interrupted: interruptedPresent}
-	start, startErr := time.Parse(time.RFC3339Nano, *envelope.StartedAt)
-	finish, finishErr := time.Parse(time.RFC3339Nano, *envelope.FinishedAt)
-	if outErr != nil || errErr != nil || !validCapture(capture) || startErr != nil || finishErr != nil || !validCaptureTiming(start, finish) || *envelope.StartedAt != start.UTC().Format(time.RFC3339Nano) || *envelope.FinishedAt != finish.UTC().Format(time.RFC3339Nano) {
+	stdout, outErr := base64.StdEncoding.Strict().DecodeString(envelope.Capture.Stdout)
+	stderr, errErr := base64.StdEncoding.Strict().DecodeString(envelope.Capture.Stderr)
+	capture := reviewprocess.Capture{Stdout: stdout, Stderr: stderr, ExitCode: envelope.Capture.ExitCode, Started: envelope.Capture.Started, Exited: envelope.Capture.Exited}
+	start, startErr := time.Parse(time.RFC3339Nano, envelope.StartedAt)
+	finish, finishErr := time.Parse(time.RFC3339Nano, envelope.FinishedAt)
+	if outErr != nil || errErr != nil || !validCapture(capture) || startErr != nil || finishErr != nil || !validCaptureTiming(start, finish) || envelope.StartedAt != start.UTC().Format(time.RFC3339Nano) || envelope.FinishedAt != finish.UTC().Format(time.RFC3339Nano) {
 		return empty, captureError("capture_unavailable")
 	}
 	return CaptureRecord{Capture: capture, StartedAt: start.UTC(), FinishedAt: finish.UTC()}, nil
@@ -336,7 +346,7 @@ func validCaptureTiming(start, finish time.Time) bool {
 }
 
 func validCapture(c reviewprocess.Capture) bool {
-	return len(c.Stdout) <= maxCaptureStdout && len(c.Stderr) <= maxCaptureStderr && c.ExitCode >= -1 && int64(c.ExitCode) <= 0xffffffff && (!(c.Exited || c.Interrupted) || c.Started)
+	return (!c.Exited || c.Started) && len(c.Stdout) <= maxCaptureStdout && len(c.Stderr) <= maxCaptureStderr && c.ExitCode >= -1 && int64(c.ExitCode) <= 0xffffffff
 }
 
 func captureReference(data []byte) CaptureReference {
@@ -390,10 +400,20 @@ func syncCaptureDirectory(root string) error {
 	}
 	syncErr := dir.Sync()
 	closeErr := dir.Close()
+	if syncErr != nil && closeErr != nil {
+		return errors.Join(syncErr, closeErr)
+	}
 	if syncErr != nil {
 		return syncErr
 	}
 	return closeErr
+}
+
+func captureStorageFailure(err error) error {
+	if code := captureDiskFailureCode(err); code != "" {
+		return captureError(code)
+	}
+	return captureError("capture_unavailable")
 }
 
 func captureError(code string) error {
@@ -404,6 +424,10 @@ func captureError(code string) error {
 		return core.Fail(code, "Use a valid attempt identifier and bounded capture values.", 400)
 	case "capture_conflict":
 		return core.Fail(code, "A different capture is already retained for this attempt.", 409)
+	case "capture_disk_full":
+		return core.Fail(code, "The private CLI capture could not be durably retained because its storage is full; retry the same attempt and capture after space is available.", 503)
+	case "capture_disk_quota":
+		return core.Fail(code, "The private CLI capture could not be durably retained because its storage quota is exhausted; retry the same attempt and capture after quota is available.", 503)
 	default:
 		return core.Fail("capture_unavailable", "The capture is unavailable or its durable retention is uncertain; retry with the same attempt and capture.", 503)
 	}

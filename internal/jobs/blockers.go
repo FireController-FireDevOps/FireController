@@ -3,327 +3,181 @@ package jobs
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"math"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
-// maxBlockers bounds one job's blocked_by list.
-const maxBlockers = 20
+func invalidBlocker(message string) error {
+	return core.Fail("invalid_job_blocker", message, http.StatusBadRequest)
+}
 
-// readBlockers returns the job ids that block a job, sorted.
-func readBlockers(ctx context.Context, db interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, projectID, jobID string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT target_job FROM job_typed_blockers
-        WHERE project_id=? AND job_id=? AND kind='job' ORDER BY target_job`, projectID, jobID)
+func readBlockers(ctx context.Context, tx *sql.Tx, project, job string) ([]jobblocker.Entry, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,kind,target_job,target_pull,target_worker,detail
+		FROM job_typed_blockers WHERE project_id=? AND job_id=? ORDER BY id LIMIT ?`, project, job, jobblocker.MaxEntries+2)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	ids := []string{}
+	out := []jobblocker.Entry{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var b jobblocker.Entry
+		if err := rows.Scan(&b.ID, &b.Kind, &b.JobID, &b.PullNumber, &b.WorkerID, &b.Text); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// openBlockers counts a job's blockers that are not completed.
-func openBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string) (int, error) {
-	var n int
-	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM job_typed_blockers b
-        LEFT JOIN jobs j ON j.project_id=b.project_id AND j.id=b.target_job
-        WHERE b.project_id=? AND b.job_id=? AND (b.kind<>'job' OR j.status IS NOT 'completed')`, projectID, jobID).Scan(&n)
-	return n, err
-}
-
-// normalizeBlockers validates a requested blocked_by list: bounded, unique,
-// existing jobs in the same project, not the job itself and without cycles.
-func normalizeBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string, ids []string) ([]string, error) {
-	invalidBlockers := func(message string) error {
-		return core.Fail("invalid_blocked_by", message, http.StatusBadRequest)
-	}
-	if len(ids) > maxBlockers {
-		return nil, invalidBlockers("blocked_by accepts at most 20 job ids")
-	}
-	out := slices.Clone(ids)
-	slices.Sort(out)
-	if len(slices.Compact(out)) != len(ids) {
-		return nil, invalidBlockers("blocked_by contains a duplicate job id")
-	}
-	for _, id := range out {
-		if id == jobID {
-			return nil, invalidBlockers("a job cannot block itself")
+		// The conversion can retain twenty old job links and one text wait.
+		if !b.Valid() || len(out) > jobblocker.MaxEntries {
+			return nil, core.Fail("storage_unavailable", "Stored job blockers are unavailable.", 500)
 		}
-		if _, err := readJob(ctx, tx, projectID, id); err != nil {
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func jobBlockerRepository(ctx context.Context, tx *sql.Tx, j job, in jobblocker.Input) (int64, error) {
+	switch in.Kind {
+	case jobblocker.Job:
+		blocker, err := readJob(ctx, tx, j.ProjectID, in.JobID)
+		if err != nil {
 			var failure *core.Error
 			if errors.As(err, &failure) && failure.Code == "not_found" {
-				return nil, invalidBlockers("blocked_by names a job that does not exist in this project")
+				return 0, invalidBlocker("Use a prerequisite in this project.")
 			}
-			return nil, err
+			return 0, err
 		}
-	}
-	// Check the complete project-local dependency closure in one SQL call.
-	// UNION deduplicates both convergent paths and old cycles.
-	if len(out) > 0 {
-		seeds, _ := json.Marshal(out)
+		if blocker.Status == "completed" {
+			return 0, invalidBlocker("The prerequisite is already complete.")
+		}
 		var cycle bool
-		if err := tx.QueryRowContext(ctx, `WITH RECURSIVE reachable(id) AS (
-			SELECT value FROM json_each(?)
-			UNION
-			SELECT edge.target_job FROM job_typed_blockers edge JOIN reachable r ON r.id=edge.job_id
-			WHERE edge.project_id=? AND edge.kind='job'
-		) SELECT EXISTS(SELECT 1 FROM reachable WHERE id=?)`, string(seeds), projectID, jobID).Scan(&cycle); err != nil {
-			return nil, err
+		err = tx.QueryRowContext(ctx, `WITH RECURSIVE reachable(id) AS (
+			SELECT ? UNION SELECT b.target_job FROM reachable r JOIN job_typed_blockers b
+			ON b.project_id=? AND b.job_id=r.id AND b.kind='job')
+			SELECT EXISTS(SELECT 1 FROM reachable WHERE id=?)`, in.JobID, j.ProjectID, j.ID).Scan(&cycle)
+		if err == nil && cycle {
+			return 0, invalidBlocker("The prerequisite would create a dependency cycle.")
 		}
-		if cycle {
-			return nil, invalidBlockers("blocked_by would create a dependency cycle")
+		return 0, err
+	case jobblocker.PRMerged, jobblocker.CI:
+		var repository int64
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(github_repository_id,0) FROM projects WHERE id=?`, j.ProjectID).Scan(&repository)
+		if err == nil && repository < 1 {
+			return 0, invalidBlocker("Bind the project to its GitHub repository before adding a pull request blocker.")
 		}
+		return repository, err
+	case jobblocker.Person:
+		return 0, core.CheckActiveWorker(ctx, tx, j.ProjectID, in.WorkerID)
+	default:
+		return 0, nil
 	}
-	return out, nil
 }
 
-func replaceBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string, ids []string) error {
-	var other, current int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(kind<>'job'),0),COUNT(*) FROM job_typed_blockers WHERE project_id=? AND job_id=?`, projectID, jobID).Scan(&other, &current); err != nil {
+func addJobBlocker(ctx context.Context, tx *sql.Tx, j job, before []jobblocker.Entry, in jobblocker.Input) error {
+	if j.Status == "completed" {
+		return invalidBlocker("Reopen the job before adding a blocker.")
+	}
+	if slices.ContainsFunc(before, func(b jobblocker.Entry) bool { return b.Target() == in }) {
+		return invalidBlocker("This blocker is already live.")
+	}
+	if len(before) >= jobblocker.MaxEntries {
+		return invalidBlocker("A job can have up to twenty live blockers.")
+	}
+	repository, err := jobBlockerRepository(ctx, tx, j, in)
+	if err != nil {
 		return err
 	}
-	// A migrated job may already have one more historical wait. Do not require
-	// legacy clients to remove it on a replacement that does not grow the set.
-	if proposed := other + len(ids); proposed > maxBlockers && proposed > current {
-		return core.Fail("invalid_blocked_by", "The combined job waits exceed the supported bound.", http.StatusBadRequest)
-	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO job_typed_blockers
+		(project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail) VALUES(?,?,?,?,?,?,?,?,?)`,
+		j.ProjectID, j.ID, core.NewID("blocker"), in.Kind, in.JobID, in.PullNumber, in.WorkerID, repository, in.Text)
+	return err
+}
 
-	if ids == nil {
-		ids = []string{}
+func recordUnblockMessage(ctx context.Context, tx *sql.Tx, scope core.Scope, j job, resolution *jobblocker.Resolution) error {
+	if j.WorkerID == "" {
+		return nil
 	}
-	encoded, _ := json.Marshal(ids)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM job_typed_blockers
-        WHERE project_id=? AND job_id=? AND kind='job'
-          AND target_job NOT IN (SELECT value FROM json_each(?))`, projectID, jobID, string(encoded)); err != nil {
+	body := fmt.Sprintf("Job %s is ready. Its last blocker cleared. Read the job to resume.", j.ID)
+	if resolution.Outcome == "pr_closed" || resolution.Outcome == "pr_merged_ci_unproven" {
+		body = fmt.Sprintf("Job %s is ready for follow-up. Its PR closed before passing required CI was recorded. Read the job to decide what remains.", j.ID)
+	}
+	_, err := inbox.PublishControllerMessage(ctx, tx, scope, fmt.Sprintf("job-unblocked:%s:%d", j.ID, j.Revision), j.WorkerID, body)
+	return err
+}
+
+func hasOwnerWait(j job, entries []jobblocker.Entry) bool {
+	return (j.Status == "active" || j.Status == "blocked") && slices.ContainsFunc(entries, func(b jobblocker.Entry) bool {
+		return b.Kind == jobblocker.Person || b.Kind == jobblocker.Text
+	})
+}
+
+type blockerTarget struct {
+	job, id string
+}
+
+func settleJobBlockers(ctx context.Context, tx *sql.Tx, scope core.Scope, config registration, predicate string, args []any, outcome, evidence string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT job_id,id FROM job_typed_blockers WHERE project_id=? AND `+predicate+` ORDER BY job_id,id`, append([]any{scope.ProjectID}, args...)...)
+	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO job_typed_blockers(project_id,job_id,id,kind,target_job)
-            SELECT ?,?,?,'job',?
-            WHERE NOT EXISTS (SELECT 1 FROM job_typed_blockers
-                WHERE project_id=? AND job_id=? AND kind='job' AND target_job=?)`,
-			projectID, jobID, core.NewID("blocker"), id, projectID, jobID, id); err != nil {
+	var targets []blockerTarget
+	for rows.Next() {
+		var target blockerTarget
+		if err = rows.Scan(&target.job, &target.id); err != nil {
+			rows.Close()
+			return err
+		}
+		targets = append(targets, target)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, target := range targets {
+		j, err := readJob(ctx, tx, scope.ProjectID, target.job)
+		if err != nil {
+			return err
+		}
+		request := editRequest{ExpectedRevision: j.Revision, ClearBlocker: &jobblocker.Clear{ID: target.id}}
+		resolution := &jobblocker.Resolution{Outcome: outcome, Evidence: evidence}
+		if _, err = applyJobChange(ctx, tx, scope, target.job, request, config, resolution); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-const dependentStatusPageSize = 32
-
-// readyDependentPage selects only blocked jobs whose last open blocker has
-// completed. Page in the same write transaction to bound temporary Go state.
-func readyDependentPage(ctx context.Context, tx *sql.Tx, projectID, completedID, after string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.job_id FROM job_typed_blockers b JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
-		WHERE b.project_id=? AND b.kind='job' AND b.target_job=? AND b.job_id>? AND j.status='blocked'
-		AND NOT EXISTS (
-			SELECT 1 FROM job_typed_blockers remaining LEFT JOIN jobs blocker
-				ON blocker.project_id=remaining.project_id AND blocker.id=remaining.target_job
-			WHERE remaining.project_id=b.project_id AND remaining.job_id=b.job_id
-              AND (remaining.kind<>'job' OR blocker.status IS NOT 'completed')
-		)
-		ORDER BY b.job_id LIMIT ?`, projectID, completedID, after, dependentStatusPageSize)
-	return readDependentIDs(rows, err)
+func releaseDependents(ctx context.Context, tx *sql.Tx, scope core.Scope, completedID string, config registration) error {
+	return settleJobBlockers(ctx, tx, scope, config, "kind='job' AND target_job=?", []any{completedID}, "job_completed", completedID)
 }
 
-func activeDependentPage(ctx context.Context, tx *sql.Tx, projectID, blockerID, after string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.job_id FROM job_typed_blockers b JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
-		WHERE b.project_id=? AND b.kind='job' AND b.target_job=? AND b.job_id>? AND j.status='active'
-		ORDER BY b.job_id LIMIT ?`, projectID, blockerID, after, dependentStatusPageSize)
-	return readDependentIDs(rows, err)
+func manualBlockerResolution(entry jobblocker.Entry, request jobblocker.Clear) (*jobblocker.Resolution, error) {
+	result := &jobblocker.Resolution{Blocker: entry, Outcome: "cleared", Evidence: request.Reason}
+	if entry.Kind == jobblocker.Person {
+		if strings.TrimSpace(request.Reason) == "" {
+			return nil, invalidBlocker("Record the named person's answer when clearing this blocker.")
+		}
+		result.Outcome = "answered"
+	} else if entry.Kind != jobblocker.Text {
+		if strings.TrimSpace(request.Reason) == "" {
+			return nil, invalidBlocker("Give a reason to cancel a blocker that clears automatically.")
+		}
+		result.Outcome = "cancelled"
+	}
+	return result, nil
 }
 
-func readDependentIDs(rows *sql.Rows, err error) ([]string, error) {
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	dependents := make([]string, 0, dependentStatusPageSize)
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		dependents = append(dependents, id)
-	}
-	return dependents, rows.Err()
-}
-
-// releaseDependents runs when a job completes. Each dependent job that is
-// blocked and now has no open blocker returns to active, in the same
-// transaction, so agents see it again. No polling or background worker.
-func releaseDependents(ctx context.Context, tx *sql.Tx, scope core.Scope, completedID string, recordChange func(string)) error {
-	return changeDependents(ctx, tx, scope, completedID, "blocked", "active", completedID, readyDependentPage, recordChange)
-}
-
-// Reopening a completed prerequisite makes its active direct dependents
-// blocked again. Both active and blocked already block any jobs further down.
-func reblockDependents(ctx context.Context, tx *sql.Tx, scope core.Scope, reopenedID string, recordChange func(string)) error {
-	return changeDependents(ctx, tx, scope, reopenedID, "active", "blocked", "", activeDependentPage, recordChange)
-}
-
-func changeDependents(ctx context.Context, tx *sql.Tx, scope core.Scope, blockerID, from, to, unblockedBy string,
-	page func(context.Context, *sql.Tx, string, string, string) ([]string, error),
-	recordChange func(string),
-) error {
-	after := ""
-	for {
-		dependents, err := page(ctx, tx, scope.ProjectID, blockerID, after)
-		if err != nil {
-			return err
-		}
-		for _, id := range dependents {
-			item, err := readJob(ctx, tx, scope.ProjectID, id)
-			if err != nil {
-				return err
-			}
-			if item.Revision == math.MaxInt64 {
-				return revisionConflict(item.Revision)
-			}
-			item.Status = to
-			item.Revision++
-			item.UpdatedAt = timestamp()
-			res, err := tx.ExecContext(ctx, `UPDATE jobs SET status=?,revision=?,updated_at=? WHERE project_id=? AND id=? AND revision=? AND status=?`,
-				item.Status, item.Revision, item.UpdatedAt, scope.ProjectID, id, item.Revision-1, from)
-			if err != nil {
-				return err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n != 1 {
-				return revisionConflict(item.Revision - 1)
-			}
-			if err = appendHistory(ctx, tx, scope, item); err != nil {
-				return err
-			}
-			if err = appendJobUpdatedEvent(ctx, tx, scope, item, unblockedBy); err != nil {
-				return err
-			}
-			if err = appendReadyEvent(ctx, tx, scope, item.WorkerID, from, item); err != nil {
-				return err
-			}
-			if recordChange != nil {
-				recordChange(id)
-			}
-			after = id
-		}
-		if len(dependents) < dependentStatusPageSize {
-			return nil
-		}
-	}
-}
-
-// Job updates invalidate project views. An opaque retained owner can fit
-// assignment delivery but not a particular job update envelope. Keep the
-// exact owner on durable job state and omit only redundant metadata if needed.
-func appendJobUpdatedEvent(ctx context.Context, tx *sql.Tx, scope core.Scope, item job, unblockedBy string) error {
-	payload := map[string]string{"status": item.Status, "worker_id": item.WorkerID}
-	if unblockedBy != "" {
-		payload["unblocked_by"] = unblockedBy
-	}
-	if data, _ := json.Marshal(payload); len(data) > core.MaxEventPayloadBytes {
-		delete(payload, "worker_id")
-	}
-	return core.AppendEvent(ctx, tx, scope, "job.updated", item.ID, item.Revision, payload)
-}
-
-// ValidateBlockersSnapshot checks the writer's graph invariants in an immutable
-// snapshot. A project-local topological pass visits each edge once.
-func ValidateBlockersSnapshot(ctx context.Context, tx *sql.Tx) error {
-	invalid := func() error { return core.Fail("schema_invalid", "The retained job blocker graph is invalid.", 500) }
-	// All non-job blockers are open, matching openBlockers. Only job
-	// prerequisites belong in the dependency graph below.
-	var openOnActive bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM job_typed_blockers b JOIN jobs j
-		ON j.project_id=b.project_id AND j.id=b.job_id
-		WHERE b.kind<>'job' AND j.status='active')`).Scan(&openOnActive); err != nil {
-		return err
-	}
-	if openOnActive {
-		return invalid()
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.project_id,b.job_id,b.target_job,
-		(SELECT j.status FROM jobs j WHERE j.project_id=b.project_id AND j.id=b.job_id),
-		(SELECT j.status FROM jobs j WHERE j.project_id=b.project_id AND j.id=b.target_job)
-		FROM job_typed_blockers b WHERE b.kind='job' ORDER BY b.project_id,b.job_id,b.target_job`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var currentProject string
-	degree := map[string]int{}
-	dependents := map[string][]string{}
-	check := func() error {
-		var ready []string
-		for job, count := range degree {
-			if count == 0 {
-				ready = append(ready, job)
-			}
-		}
-		for i := 0; i < len(ready); i++ {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			for _, dependent := range dependents[ready[i]] {
-				degree[dependent]--
-				if degree[dependent] == 0 {
-					ready = append(ready, dependent)
-				}
-			}
-		}
-		if len(ready) != len(degree) {
-			return invalid()
-		}
-		return nil
-	}
-	for rows.Next() {
-		var project, job, blocker string
-		var jobStatus, blockerStatus sql.NullString
-		if err := rows.Scan(&project, &job, &blocker, &jobStatus, &blockerStatus); err != nil {
-			return err
-		}
-		if !jobStatus.Valid || !blockerStatus.Valid || job == blocker ||
-			jobStatus.String == "active" && blockerStatus.String != "completed" {
-			return invalid()
-		}
-		if project != currentProject {
-			if err := check(); err != nil {
-				return err
-			}
-			// Drop the previous project's map storage so checking a small
-			// project does not scan capacity retained from a larger one.
-			degree = make(map[string]int)
-			dependents = make(map[string][]string)
-			currentProject = project
-		}
-		degree[job]++
-		if degree[job] > maxBlockers {
-			return invalid()
-		}
-		if _, ok := degree[blocker]; !ok {
-			degree[blocker] = 0
-		}
-		dependents[blocker] = append(dependents[blocker], job)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return check()
+// blockerPreviewSQL is correlated to a job row selected by a bounded read.
+func blockerPreviewSQL(project, job string) string {
+	return `COALESCE((SELECT CASE b.kind
+	WHEN 'job' THEN 'Waiting for job '||b.target_job
+	WHEN 'pr_merged' THEN 'Waiting for PR #'||b.target_pull||' to merge'
+	WHEN 'ci' THEN 'Waiting for required CI on PR #'||b.target_pull
+	ELSE b.detail END FROM job_typed_blockers b WHERE b.project_id=` + project + ` AND b.job_id=` + job + `
+	ORDER BY CASE WHEN b.kind IN ('person','text') THEN 0 ELSE 1 END,b.id LIMIT 1),'')`
 }

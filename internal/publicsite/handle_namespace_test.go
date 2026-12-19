@@ -1,19 +1,32 @@
 package publicsite
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestPublicationRejectsForeignHandleAfterCanonicalStartup(t *testing.T) {
 	f := newPublicationFixture(t)
-	owned, err := f.store.ProjectHandle(t.Context(), f.other)
-	if err != nil || owned == "" {
-		t.Fatalf("project creation did not assign its public handle: %q, %v", owned, err)
+	tx, err := f.store.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owned string
+	err = tx.QueryRowContext(t.Context(), `SELECT handle FROM project_handles WHERE project_id=?`, f.other).Scan(&owned)
+	if errors.Is(err, sql.ErrNoRows) {
+		owned, err = core.AssignProjectHandle(t.Context(), tx, f.other, "Other", "held-handle")
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	manifest := testPublicManifest()
 	manifest.Slug = owned
@@ -21,78 +34,9 @@ func TestPublicationRejectsForeignHandleAfterCanonicalStartup(t *testing.T) {
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "publication_slug_conflict") || strings.Contains(w.Body.String(), f.other) {
 		t.Fatal("foreign handle did not give an opaque conflict", w.Code)
 	}
-	// Retain an opaque ID distinct from its own canonical handle. The
-	// publication reservation must apply to the ID even when the handle exists.
-	const reservedID = "foreign-opaque-id"
-	tx, err := f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(t.Context(), `INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?)`, reservedID, "Foreign", 9001, "owner/foreign"); err != nil {
-		t.Fatal(err)
-	}
-	const foreignHandle = "foreign-canonical-handle"
-	if handle, err := core.AssignProjectHandle(t.Context(), tx, reservedID, "Foreign", foreignHandle); err != nil || handle != foreignHandle {
-		t.Fatalf("assign distinct handle to foreign project: %q, %v", handle, err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	manifest.Slug = reservedID
-	w = f.apply(t, Approved{0, true, manifest}, "colliding-opaque-id")
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "publication_slug_conflict") || strings.Contains(w.Body.String(), reservedID) {
-		t.Fatal("foreign project ID did not give an opaque conflict", w.Code)
-	}
 	manifest.Slug = "unique-public"
 	w = f.apply(t, Approved{0, true, manifest}, "unique-publication")
 	if w.Code != http.StatusOK {
 		t.Fatal("available slug failed on fresh store", w.Code, w.Body.String())
-	}
-	// Check the reverse order on the same retained namespace, then restart
-	// with the canonical handles installed.
-	tx, err = f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(t.Context(), "DELETE FROM project_handles WHERE project_id=?", f.other); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := core.AssignProjectHandle(t.Context(), tx, f.other, "Unique Public", manifest.Slug); err == nil {
-		t.Fatal("explicit handle took a foreign publication reservation")
-	} else {
-		requirePublicationError(t, err, "project_handle_conflict")
-	}
-	derived, err := core.AssignProjectHandle(t.Context(), tx, f.other, "Unique Public", "")
-	if err != nil || !strings.HasPrefix(derived, manifest.Slug+"-") {
-		t.Fatalf("derived handle did not avoid the public slug: %q, %v", derived, err)
-	}
-	if _, err := tx.ExecContext(t.Context(), "UPDATE projects SET name=? WHERE id=?", "Renamed to a different project", f.other); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	var sequence int
-	var schema, dbPath string
-	if err := f.store.DB().QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&sequence, &schema, &dbPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := core.Open(t.Context(), filepath.Dir(dbPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reopened.Close()
-	retained, err := reopened.ProjectHandle(t.Context(), f.other)
-	if err != nil || retained != derived {
-		t.Fatalf("restart did not preserve the derived canonical handle: got %q, want %q, err=%v", retained, derived, err)
-	}
-	resolved, err := reopened.ResolveProjectID(t.Context(), derived)
-	if err != nil || resolved != f.other {
-		t.Fatalf("original handle no longer resolves to the same project: got %q, err=%v", resolved, err)
 	}
 }

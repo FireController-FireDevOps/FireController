@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -37,6 +36,9 @@ func validStatus(value string) bool {
 	return value == "active" || value == "parked" || value == "blocked" || value == "completed"
 }
 
+// ValidJobStatusFilter includes the list-only open filter, never a stored job state.
+func ValidJobStatusFilter(value string) bool { return value == "open" || validStatus(value) }
+
 func (c *Client) Worker(ctx context.Context) (Worker, error) {
 	var value Worker
 	err := c.get(ctx, c.projectPath("workers", c.identity.WorkerID), nil, true, &value)
@@ -56,10 +58,10 @@ func (c *Client) WorkersWithRetired(ctx context.Context, options PageOptions, in
 	if err != nil {
 		return Page[Worker]{}, err
 	}
+	var value Page[Worker]
 	if includeRetired {
 		q.Set("include_retired", "true")
 	}
-	var value Page[Worker]
 	if err = c.get(ctx, c.projectPath("workers"), q, true, &value); err != nil {
 		return Page[Worker]{}, err
 	}
@@ -67,7 +69,7 @@ func (c *Client) WorkersWithRetired(ctx context.Context, options PageOptions, in
 		return Page[Worker]{}, invalidResponse()
 	}
 	for _, item := range value.Items {
-		if !validID(item.ID) || item.ProjectID != c.identity.ProjectID || !cleanText(item.Name, 200) || (!includeRetired && item.Retired) {
+		if !validID(item.ID) || item.ProjectID != c.identity.ProjectID || !cleanText(item.Name, 200) || item.Retired && !includeRetired {
 			return Page[Worker]{}, invalidResponse()
 		}
 	}
@@ -75,11 +77,7 @@ func (c *Client) WorkersWithRetired(ctx context.Context, options PageOptions, in
 }
 func (c *Client) Jobs(ctx context.Context, options PageOptions, filter JobFilter) (Page[JobSummary], error) {
 	q, err := pageQuery(options)
-	validWorkerFilter := validID(filter.WorkerID)
-	if filter.Status == "open" {
-		validWorkerFilter = validJobOwner(filter.WorkerID)
-	}
-	if err != nil || filter.WorkerID != "" && !validWorkerFilter || filter.Status != "" && filter.Status != "open" && !validStatus(filter.Status) {
+	if err != nil || filter.WorkerID != "" && !validID(filter.WorkerID) || filter.Status != "" && !ValidJobStatusFilter(filter.Status) {
 		return Page[JobSummary]{}, validation()
 	}
 	if filter.WorkerID != "" {
@@ -96,11 +94,7 @@ func (c *Client) Jobs(ctx context.Context, options PageOptions, filter JobFilter
 		return Page[JobSummary]{}, invalidResponse()
 	}
 	for _, item := range value.Items {
-		matchesStatus := filter.Status == "" || filter.Status == item.Status
-		if filter.Status == "open" {
-			matchesStatus = item.Status == "active" || item.Status == "blocked" || item.Status == "parked"
-		}
-		if !validProgressPreview(item.ProgressSummary, item.ProgressTruncated) || !validProgressPreview(item.Blocker, item.BlockerTruncated) || !validID(item.ID) || !cleanText(item.Title, 240) || !validJobOwner(item.WorkerID) || !validStatus(item.Status) || item.Revision < 1 || filter.WorkerID != "" && item.WorkerID != filter.WorkerID || !matchesStatus {
+		if !validProgressPreview(item.ProgressSummary, item.ProgressTruncated) || !validProgressPreview(item.Blocker, item.BlockerTruncated) || !validID(item.ID) || !cleanText(item.Title, 240) || item.WorkerID != "" && !validID(item.WorkerID) || !validStatus(item.Status) || item.Revision < 1 || filter.WorkerID != "" && item.WorkerID != filter.WorkerID || filter.Status == "open" && item.Status == "completed" || filter.Status != "" && filter.Status != "open" && item.Status != filter.Status {
 			return Page[JobSummary]{}, invalidResponse()
 		}
 	}
@@ -121,41 +115,8 @@ func (c *Client) Job(ctx context.Context, id string) (Job, error) {
 	return value, nil
 }
 func (c *Client) validJob(value Job) bool {
-	return c.validJobCurrent(value) && validJobBlockers(value) && validID(value.ID) && value.ProjectID == c.identity.ProjectID && cleanText(value.Title, 240) && len(value.Brief) <= 32<<10 && validJobOwner(value.WorkerID) && validStatus(value.Status) && value.Revision >= 1 && cleanText(value.CreatedAt, 64) && cleanText(value.UpdatedAt, 64)
+	return c.validJobCurrent(value) && validID(value.ID) && value.ProjectID == c.identity.ProjectID && cleanText(value.Title, 240) && len(value.Brief) <= 32<<10 && (value.WorkerID == "" || validID(value.WorkerID)) && validStatus(value.Status) && value.Revision >= 1 && cleanText(value.CreatedAt, 64) && cleanText(value.UpdatedAt, 64)
 }
-
-// An opaque owner is response data or an exact open-list filter, not a route ID. Match
-// the server's bound on the original assignment recipient envelope.
-func validJobOwner(value string) bool {
-	if value == "" || validID(value) {
-		return true
-	}
-	const maxAssignmentEventBytes = 4096
-	if len(value) > maxAssignmentEventBytes || !utf8.ValidString(value) {
-		return false
-	}
-	data, err := json.Marshal(struct {
-		RecipientWorkerID string `json:"recipient_worker_id"`
-	}{RecipientWorkerID: value})
-	return err == nil && len(data) <= maxAssignmentEventBytes
-}
-
-// Older servers may omit blocked_by, but any supplied dependencies must
-// remain bounded, unique, and never include the selected job itself.
-func validJobBlockers(value Job) bool {
-	if len(value.BlockedBy) > 20 {
-		return false
-	}
-	seen := make(map[string]bool, len(value.BlockedBy))
-	for _, id := range value.BlockedBy {
-		if !validID(id) || id == value.ID || seen[id] {
-			return false
-		}
-		seen[id] = true
-	}
-	return true
-}
-
 func (c *Client) JobHistory(ctx context.Context, id string, options PageOptions) (Page[JobHistoryEntry], error) {
 	q, err := pageQuery(options)
 	if err != nil || !validID(id) {
@@ -176,13 +137,25 @@ func (c *Client) JobHistory(ctx context.Context, id string, options PageOptions)
 	return value, nil
 }
 func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFilter, selectedWorker ...string) (Page[InboxItem], error) {
+	page, err := c.inboxPage(ctx, options, filter, false, selectedWorker...)
+	return Page[InboxItem]{page.Items, page.Cursor, page.HasMore}, err
+}
+
+func (c *Client) InboxList(ctx context.Context, options PageOptions, filter InboxFilter, selectedWorker ...string) (InboxListPage, error) {
+	return c.inboxPage(ctx, options, filter, true, selectedWorker...)
+}
+
+func (c *Client) inboxPage(ctx context.Context, options PageOptions, filter InboxFilter, summary bool, selectedWorker ...string) (InboxListPage, error) {
 	worker, err := c.selectedWorker(selectedWorker)
 	if err != nil {
-		return Page[InboxItem]{}, err
+		return InboxListPage{}, err
 	}
 	q, err := pageQuery(options)
 	if err != nil {
-		return Page[InboxItem]{}, err
+		return InboxListPage{}, err
+	}
+	if filter.Newest {
+		q.Set("newest", "true")
 	}
 	if filter.Unread {
 		q.Set("unread", "true")
@@ -191,33 +164,41 @@ func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFil
 		q.Set("unacknowledged", "true")
 	}
 	if filter.Attention {
+		q.Set("attention", "true")
 		q.Set("attention_rounds", "true")
 	}
-	var value Page[InboxItem]
-	if err = c.get(ctx, c.projectPath("inbox", worker), q, true, &value); err != nil {
-		return Page[InboxItem]{}, err
+	withSummary := summary && worker == c.identity.WorkerID
+	if withSummary {
+		q.Set("summary", "true")
 	}
-	if !validPage(value, options) {
-		return Page[InboxItem]{}, invalidResponse()
+	var value InboxListPage
+	if err = c.get(ctx, c.projectPath("inbox", worker), q, true, &value); err != nil {
+		return InboxListPage{}, err
+	}
+	if !validPage(Page[InboxItem]{value.Items, value.Cursor, value.HasMore}, options) ||
+		withSummary && (!cleanText(value.Summary, 4096) || strings.ContainsAny(value.Summary, "\r\n") || value.OpenQuestions < 0) ||
+		!withSummary && (value.Summary != "" || value.OpenQuestions != 0) {
+		return InboxListPage{}, invalidResponse()
 	}
 	for _, item := range value.Items {
-		validationClient := *c
-		validationClient.identity.WorkerID = worker
-		if !validationClient.validInboxItem(item, filter) {
-			return Page[InboxItem]{}, invalidResponse()
+		if !c.validInboxItem(item, filter, worker) {
+			return InboxListPage{}, invalidResponse()
 		}
 	}
 	return value, nil
 }
 
-func (c *Client) validInboxItem(item InboxItem, filter InboxFilter) bool {
-	validOrigin := item.OriginKind == "" && validID(item.SenderWorkerID)
-	if filter.Attention && item.OriginKind == "controller" && item.SenderWorkerID == "" {
-		validOrigin = true
+func (c *Client) validInboxItem(item InboxItem, filter InboxFilter, selectedWorker ...string) bool {
+	worker := c.identity.WorkerID
+	if len(selectedWorker) > 0 {
+		worker = selectedWorker[0]
 	}
-	return validOrigin && validID(item.ID) && validID(item.ConversationID) && item.RecipientWorkerID == c.identity.WorkerID &&
-		utf8.RuneCountInString(item.Preview) <= 160 && !(item.Acknowledged && !item.Seen) && cleanText(item.CreatedAt, 64) &&
-		(!filter.Unread || !item.Seen) && (!filter.Unacknowledged || !item.Acknowledged) && validInboxAttention(item, filter)
+	return validMessageLifecycle(item.Kind, item.QuestionState, item.CloseReason, item.OriginKind) && validID(item.ID) && validID(item.ConversationID) && validMessageOrigin(item.OriginKind, item.SenderWorkerID) && item.RecipientWorkerID == worker && utf8.RuneCountInString(item.Preview) <= 160 && !(item.Acknowledged && !item.Seen) && cleanText(item.CreatedAt, 64) && (!filter.Unread || !item.Seen) && (!filter.Unacknowledged || !item.Acknowledged) && validInboxAttention(item, filter) && validRetirementForward(item.Forwarded, item.RecipientWorkerID)
+}
+
+func validRetirementForward(forward *RetirementForward, recipient string) bool {
+	return forward == nil || validID(forward.FromWorkerID) && forward.FromWorkerID != recipient &&
+		validID(forward.ActorID) && (forward.ActorWorkerID == "" || validID(forward.ActorWorkerID))
 }
 
 func validInboxAttention(item InboxItem, filter InboxFilter) bool {
@@ -225,10 +206,7 @@ func validInboxAttention(item InboxItem, filter InboxFilter) bool {
 	if a == nil {
 		return true
 	}
-	return filter.Attention && item.OriginKind == "controller" &&
-		oneReviewOf(a.Kind, "pull_terminal", "automatic_stop", "stop", "capture", "evidence", "health", "rounds") &&
-		a.PullNumber >= 0 && a.PullNumber <= 2147483647 && (a.Lane == "" || oneReviewOf(a.Lane, "cli", "hosted")) &&
-		(a.OperationID == "" || cleanText(a.OperationID, 128)) && (a.EvidenceID == "" || ValidateReviewEvidenceID(a.EvidenceID) == nil)
+	return filter.Attention && item.OriginKind == "controller" && oneReviewOf(a.Kind, "pull_terminal", "automatic_stop", "stop", "capture", "evidence", "health", "rounds") && a.PullNumber >= 0 && a.PullNumber <= 2147483647 && (a.Lane == "" || oneReviewOf(a.Lane, "cli", "hosted")) && (a.OperationID == "" || cleanText(a.OperationID, 128)) && (a.EvidenceID == "" || ValidateReviewEvidenceID(a.EvidenceID) == nil)
 }
 func (c *Client) Conversation(ctx context.Context, id string, options PageOptions) (ConversationPage, error) {
 	q, err := pageQuery(options)
@@ -243,12 +221,10 @@ func (c *Client) Conversation(ctx context.Context, id string, options PageOption
 		return ConversationPage{}, invalidResponse()
 	}
 	for _, item := range value.Items {
-		validOrigin := item.OriginKind == "" && validID(item.SenderWorkerID)
-		if item.OriginKind == "controller" {
-			validOrigin = item.SenderWorkerID == "" && len(value.Items) == 1 && !value.HasMore &&
-				item.ID == value.RootMessageID && item.ReplyToMessageID == ""
+		if item.OriginKind == "controller" && (len(value.Items) != 1 || value.HasMore || item.ID != value.RootMessageID || item.ReplyToMessageID != "") {
+			return ConversationPage{}, invalidResponse()
 		}
-		if !validOrigin || !validID(item.ID) || item.ConversationID != id || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
+		if !validMessageLifecycle(item.Kind, item.QuestionState, item.CloseReason, item.OriginKind) || !validRetirementForward(item.Forwarded, item.RecipientWorkerID) || !validID(item.ID) || item.ConversationID != id || !validMessageOrigin(item.OriginKind, item.SenderWorkerID) || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
 			return ConversationPage{}, invalidResponse()
 		}
 	}

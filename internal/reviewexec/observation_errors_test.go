@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestExternalNativeReadFailures(t *testing.T) {
@@ -44,7 +44,7 @@ func TestExternalNativeReadFailures(t *testing.T) {
 					}
 				}
 				target := lifecycleTarget{project: attemptProject, repository: a.Anchor.RepositoryID, number: 2}
-				owned, held, err := externalHostedNativeBinding(ctx, tx, target, run)
+				owned, held, _, err := externalHostedNativeBinding(ctx, tx, target, run)
 				missing := strings.HasSuffix(mode, "missing")
 				if missing {
 					if err != nil || owned || !held {
@@ -100,7 +100,7 @@ func TestLifecycleLocalValidationDoesNotCoolAccount(t *testing.T) {
 						case "repository-name":
 							repo.FullName = "invalid"
 						case "outage":
-							return repo, &reviewprovider.Error{Code: "provider_unavailable"}
+							return repo, &reviewprovider.Error{Code: "provider_unavailable", Status: 502}
 						}
 					}
 					return repo, nil
@@ -154,11 +154,19 @@ func TestLifecycleLocalValidationDoesNotCoolAccount(t *testing.T) {
 						}
 						return
 					}
-					if next == nil || next.project != otherAttemptProject {
-						t.Fatalf("unrelated project starved: %v", next)
-					}
-					if err = f.e.observeLifecycle(t.Context(), *next, s); err != nil {
-						t.Fatal(err)
+					if round > 0 && lane == lifecycleEnrichment {
+						// The healthy peer has already completed its inventory read.
+						// Retrying the invalid target must not make that peer due again.
+						if next != nil {
+							t.Fatalf("healthy peer repeated enrichment early: %v", next)
+						}
+					} else {
+						if next == nil || next.project != otherAttemptProject {
+							t.Fatalf("unrelated project starved: %v", next)
+						}
+						if err = f.e.observeLifecycle(t.Context(), *next, s); err != nil {
+							t.Fatal(err)
+						}
 					}
 					clock.Add(59 * time.Second)
 					if early, err := f.e.claimLifecycleLane(t.Context(), readers, s, lane); err != nil || early != nil {

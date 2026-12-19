@@ -15,7 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewsize"
 )
 
 // Capability names an operator-owned adapter/account without exposing secrets.
@@ -24,31 +25,42 @@ type Capability struct {
 	ID, Provider, Account string
 	Channels              []string
 	Fingerprint           string
+	CLIAccounts           []CLIAccount
+	// cliPoolFingerprint names the pooled CLI binding for new requests. It
+	// depends only on the capability, never on the login list: queued work
+	// uses whatever logins are configured when it starts.
+	cliPoolFingerprint string
+}
+
+type CLIAccount struct {
+	Account, Fingerprint string
+	PublicRepositoryID   int64 `json:",omitempty"`
 }
 
 type Configuration struct {
-	QueueSortMode    string   `json:"queue_sort_mode,omitempty"`
 	ExpectedRevision *int64   `json:"expected_revision"`
 	CapabilityID     string   `json:"capability_id"`
 	Mode             string   `json:"mode"`
+	QueueSortMode    string   `json:"queue_sort_mode,omitempty"`
 	Queue            []int64  `json:"queue"`
 	Channels         []string `json:"channels"`
 	Paused           bool     `json:"paused"`
 }
 
 type Request struct {
-	AllowOutOfOrder               bool   `json:"allow_out_of_order,omitempty"`
-	OverrideFileLimit             bool   `json:"override_file_limit,omitempty"`
 	ExpectedConfigurationRevision int64  `json:"expected_configuration_revision"`
 	PullNumber                    int64  `json:"pull_number"`
 	Channel                       string `json:"channel"`
 	HeadSHA                       string `json:"head_sha"`
+	AllowOutOfOrder               bool   `json:"allow_out_of_order,omitempty"`
+	OverrideFileLimit             bool   `json:"override_file_limit,omitempty"`
 }
 
 type Receipt struct {
-	ID       string `json:"id"`
-	State    string `json:"state"`
-	Revision int64  `json:"revision"`
+	ReviewSize *reviewsize.Assessment `json:"review_size,omitempty"`
+	ID         string                 `json:"id"`
+	State      string                 `json:"state"`
+	Revision   int64                  `json:"revision"`
 }
 
 // Anchor is supplied only by the trusted admission worker after fresh provider
@@ -78,27 +90,32 @@ type AllowanceObservation struct {
 }
 
 type Operation struct {
-	Wait                  *OperationWait        `json:"wait,omitempty"`
-	Allowance             *AllowanceObservation `json:"allowance,omitempty"`
-	AllowOutOfOrder       bool                  `json:"allow_out_of_order,omitempty"`
-	OverrideFileLimit     bool                  `json:"override_file_limit,omitempty"`
-	Observer              *HostedObserverStatus `json:"observer,omitempty"`
-	ID                    string                `json:"id"`
-	ProjectID             string                `json:"project_id"`
-	ActorID               string                `json:"actor_id"`
-	WorkerID              string                `json:"worker_id"`
-	ConfigurationRevision int64                 `json:"configuration_revision"`
-	PolicyRevision        int64                 `json:"policy_revision"`
-	CapabilityFingerprint string                `json:"capability_fingerprint"`
-	PullNumber            int64                 `json:"pull_number"`
-	Channel               string                `json:"channel"`
-	HeadSHA               string                `json:"head_sha"`
-	State                 string                `json:"state"`
-	Revision              int64                 `json:"revision"`
-	Reason                string                `json:"reason"`
-	AttemptID             string                `json:"attempt_id"`
-	CreatedAt             string                `json:"created_at"`
-	UpdatedAt             string                `json:"updated_at"`
+	Intent                *IntentProgress        `json:"intent,omitempty"`
+	Observer              *HostedObserverStatus  `json:"observer,omitempty"`
+	HostedQuery           *HostedQueryDiagnostic `json:"hosted_query,omitempty"`
+	Wait                  *OperationWait         `json:"wait,omitempty"`
+	SourceRefusal         *SourceRefusal         `json:"source_refusal,omitempty"`
+	EvidenceID            string                 `json:"evidence_id,omitempty"`
+	PendingEvidence       *PendingEvidence       `json:"pending_evidence,omitempty"`
+	Allowance             *AllowanceObservation  `json:"allowance,omitempty"`
+	ID                    string                 `json:"id"`
+	ProjectID             string                 `json:"project_id"`
+	ActorID               string                 `json:"actor_id"`
+	WorkerID              string                 `json:"worker_id"`
+	ConfigurationRevision int64                  `json:"configuration_revision"`
+	PolicyRevision        int64                  `json:"policy_revision"`
+	CapabilityFingerprint string                 `json:"capability_fingerprint"`
+	PullNumber            int64                  `json:"pull_number"`
+	Channel               string                 `json:"channel"`
+	HeadSHA               string                 `json:"head_sha"`
+	AllowOutOfOrder       bool                   `json:"allow_out_of_order,omitempty"`
+	OverrideFileLimit     bool                   `json:"override_file_limit,omitempty"`
+	State                 string                 `json:"state"`
+	Revision              int64                  `json:"revision"`
+	Reason                string                 `json:"reason"`
+	AttemptID             string                 `json:"attempt_id"`
+	CreatedAt             string                 `json:"created_at"`
+	UpdatedAt             string                 `json:"updated_at"`
 }
 
 type Attempt struct {
@@ -115,40 +132,56 @@ type Attempt struct {
 }
 
 type Engine struct {
-	namedCIWatches             *namedCIWatchRuntime
-	actionsDiagnosticMu        sync.Mutex
-	actionsDiagnosticQueue     chan *actionsDiagnosticRequest
-	actionsDiagnosticActive    bool
-	actionsDiagnosticCurrent   *actionsDiagnosticRequest
-	actionsDiagnosticProject   string
-	hostedUnreadReader         HostedUnreadReader
-	restartEndsCLI             bool
-	automaticMu                sync.Mutex
+	namedCIWatches           *namedCIWatchRuntime
+	pullMergeProviders       map[string]pullMergeProvider
+	pullMergeActive          sync.Map
+	pullBlockerObserver      pullBlockerObserver
+	actionsDiagnosticMu      sync.Mutex
+	actionsDiagnosticQueue   chan *actionsDiagnosticRequest
+	actionsDiagnosticActive  bool
+	actionsDiagnosticCurrent *actionsDiagnosticRequest
+	actionsDiagnosticProject string
+	queueSortingWrites       bool
+	restartEndsCLI           bool
+	cliParallelLimit         int64
+	decisionOmissions        decisionOmissionBuffer
+	decisionHistory          decisionHistoryWriter
+	decisionHistoryBudget    time.Duration
+	queuedHintBudget         time.Duration
+	selection                selectionBudgets
+	hostedRetainedDecoder    HostedRetainedDecoder
+	hostedUnreadReader       HostedUnreadReader
+	restackers               map[string]Restacker
+	integrators              map[string]Integrator
+	restackPermissions       map[string]RestackPermission
+	restackStates            map[string]bool
+	sourceReadGroups         map[string]string
+	draftProbeCursor         string
+	draftProbePermit         atomic.Bool
+	// dispatchStarts counts attempts the supervisor started; an unchanged
+	// count after a pass means the pass found nothing to run.
+	dispatchStarts             atomic.Int64
+	draftProbeMu               sync.Mutex
+	draftProbeNext             map[string]time.Time
+	cliExhaustionRecovery      CLIExhaustionRecoverySource
 	automaticCursor            string
 	automaticCLICursor         string
+	automaticMu                sync.Mutex
 	automaticNext              time.Time
 	schedulingBasis            schedulingBasisCache
-	decisionOmissions          decisionOmissionBuffer
-	cliParallelLimit           int64
-	sourceReadGroups           map[string]string
-	cliExhaustionRecovery      CLIExhaustionRecoverySource
-	runSourceBudget            time.Duration
+	hostedObserverMu           sync.Mutex
+	hostedObservers            map[hostedObserverKey]*hostedObserverEntry
+	hostedAccountNext          map[hostedAccountKey]time.Time
 	schedulingNow              func() time.Time
 	configurationFailureMu     sync.Mutex
 	retainedCLIMu              sync.Mutex
 	retainedCLICursor          map[string]string
 	configurationFailureNext   map[string]time.Time
-	draftProbePermit           atomic.Bool
-	draftProbeMu               sync.Mutex
-	draftProbeNext             map[string]time.Time
-	draftProbeCursor           string
-	pendingScanMu              sync.Mutex
-	pendingScanCursor          [2]pendingScanPosition
-	pendingScanTimeout         [2]pendingScanPosition
+	deploymentMu               sync.Mutex
+	deploymentDraining         bool
+	deploymentActive           int
 	runWake                    chan struct{}
 	runRunning                 atomic.Bool
-	hostedObserverMu           sync.Mutex
-	hostedObservers            map[string]*hostedObserverEntry
 	operationMu                sync.Mutex
 	operationWaiters           map[string]map[*operationWaiter]struct{}
 	operationWaiterPrincipals  map[string]int
@@ -165,11 +198,15 @@ type Engine struct {
 	checkpointWaiterCount      int
 	store                      *core.Store
 	capabilities               map[string]Capability
+	managerSelectable          map[string]bool
 	wake                       chan struct{}
 	sourceWake                 chan struct{}
 	sourceRunning              atomic.Bool
 	lifecycleRunning           atomic.Bool
 	lifecycleMu                sync.RWMutex
+	syncedPulls                syncedPulls
+	webhookHints               webhookHintQueue
+	recentParents              recentParents
 	lifecycleSchedule          *lifecycleSchedule
 	sourceMu                   sync.Mutex
 	sourceWaiters              map[string]map[*sourceRefreshWaiter]struct{}
@@ -178,17 +215,43 @@ type Engine struct {
 	running                    atomic.Bool
 	publishAdjudication        func(context.Context, *sql.Tx, core.Scope, ReviewAdjudication) error
 	publishAttempt             func(context.Context, *sql.Tx, Attempt) error
-	publishQueue               bool
+	publishQueue               func(context.Context, *sql.Tx, core.Scope, []int64, []int64, int64) (bool, error)
+	routeThreads               routeThreadReaders
 }
 
 // EngineOption composes trusted application integrations before an engine is
 // exposed to handlers or supervised workers.
 type EngineOption func(*Engine)
 
-// WithExecutionQueuePublication binds execution enrollment to the installed
-// Delivery workspace. Isolated execution journals can omit the workspace.
-func WithExecutionQueuePublication() EngineOption {
-	return func(e *Engine) { e.publishQueue = true }
+// WithManagerSelectableCapabilities names the operator capabilities that a
+// project manager may bind to their own project (docs/review-execution.md).
+func WithManagerSelectableCapabilities(ids []string) EngineOption {
+	return func(e *Engine) {
+		e.managerSelectable = make(map[string]bool, len(ids))
+		for _, id := range ids {
+			e.managerSelectable[id] = true
+		}
+	}
+}
+
+// WithQueueSortingWrites enables new retained sorting fields only after the operator
+// has qualified the backup/restore and rollback reader generation. Default is off.
+func WithQueueSortingWrites(enabled bool) EngineOption {
+	return func(e *Engine) { e.queueSortingWrites = enabled }
+}
+
+// WithRestartEndsCLIProcesses declares that this daemon's start proves every
+// CLI process of a previous instance has ended, for example because the daemon
+// is the init process of its own PID namespace. Startup recovery then releases
+// interrupted CLI capacity and later settles results that cannot complete.
+func WithRestartEndsCLIProcesses() EngineOption {
+	return func(e *Engine) { e.restartEndsCLI = true }
+}
+
+// WithExecutionClock selects the trusted scheduling clock. Journal/provider
+// timestamps and observation freshness retain their independent clocks.
+func WithExecutionClock(now func() time.Time) EngineOption {
+	return func(e *Engine) { e.schedulingNow = now }
 }
 
 // WithResultWaitLifetime binds only HTTP result waits to an application
@@ -203,7 +266,8 @@ var hash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var repository = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
 
 func New(store *core.Store, capabilities []Capability, options ...EngineOption) (*Engine, error) {
-	e := &Engine{runSourceBudget: 15 * time.Second, runWake: make(chan struct{}, 1), checkpointWake: make(chan struct{}, 1), checkpointWaiters: make(map[string]map[*checkpointWaiter]struct{}), checkpointWaiterPrincipals: make(map[string]int), store: store, capabilities: map[string]Capability{}, wake: make(chan struct{}, 1), sourceWake: make(chan struct{}, 1), sourceWaiters: make(map[string]map[*sourceRefreshWaiter]struct{}), sourceWaiterPrincipals: make(map[string]int)}
+	e := &Engine{selection: defaultSelectionBudgets, runWake: make(chan struct{}, 1), checkpointWake: make(chan struct{}, 1), checkpointWaiters: make(map[string]map[*checkpointWaiter]struct{}), checkpointWaiterPrincipals: make(map[string]int), store: store, capabilities: map[string]Capability{}, wake: make(chan struct{}, 1), sourceWake: make(chan struct{}, 1), sourceWaiters: make(map[string]map[*sourceRefreshWaiter]struct{}), sourceWaiterPrincipals: make(map[string]int)}
+	e.decisionHistory.inline = decisionHistoryInline
 	for _, input := range capabilities {
 		c, err := normalizedCapability(input)
 		if err != nil {
@@ -220,6 +284,11 @@ func New(store *core.Store, capabilities []Capability, options ...EngineOption) 
 		}
 		option(e)
 	}
+	for id, group := range e.sourceReadGroups {
+		if _, ok := e.capabilities[id]; !ok || !hash.MatchString(group) {
+			return nil, invalid()
+		}
+	}
 	return e, nil
 }
 
@@ -231,7 +300,15 @@ func (e *Engine) MatchesCapability(expected Capability) bool {
 	}
 	current, exists := e.capabilities[expected.ID]
 	normalized, err := normalizedCapability(expected)
-	return exists && err == nil && current.Fingerprint == normalized.Fingerprint
+	if !exists || err != nil || current.Provider != normalized.Provider {
+		return false
+	}
+	if current.Fingerprint == normalized.Fingerprint {
+		return true
+	}
+	return slices.Equal(normalized.Channels, []string{"cli"}) && slices.ContainsFunc(current.CLIAccounts, func(account CLIAccount) bool {
+		return account.Account == expected.Account && account.Fingerprint == expected.Fingerprint
+	})
 }
 
 func normalizedCapability(c Capability) (Capability, error) {
@@ -257,6 +334,23 @@ func normalizedCapability(c Capability) (Capability, error) {
 	}{c.ID, c.Provider, c.Account, c.Channels, c.Fingerprint}
 	digest := sha256.Sum256([]byte(encoded(canonical)))
 	c.Fingerprint = hex.EncodeToString(digest[:])
+	if len(c.CLIAccounts) > 0 {
+		if !slices.Contains(c.Channels, "cli") || len(c.CLIAccounts) > 32 {
+			return Capability{}, invalid()
+		}
+		c.CLIAccounts = slices.Clone(c.CLIAccounts)
+		seen := make(map[string]bool, len(c.CLIAccounts))
+		for _, login := range c.CLIAccounts {
+			if !identifier.MatchString(login.Account) || !hash.MatchString(login.Fingerprint) || seen[login.Account] || login.PublicRepositoryID < 0 || login.PublicRepositoryID > 0 && login.Account == c.Account {
+				return Capability{}, invalid()
+			}
+			seen[login.Account] = true
+		}
+		pool := sha256.Sum256([]byte(encoded(struct {
+			Pool, ID, Provider string
+		}{"cli-login-pool-v2", c.ID, c.Provider})))
+		c.cliPoolFingerprint = hex.EncodeToString(pool[:])
+	}
 	return c, nil
 }
 
@@ -276,20 +370,13 @@ func encoded(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func actorAllowed(ctx context.Context, tx *sql.Tx, project, actor, worker string) (bool, error) {
 	var n int
-	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM credentials c WHERE c.principal_id=? AND c.revoked=0 AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=? AND g.can_write=1)) AND (?='' OR EXISTS(SELECT 1 FROM workers w WHERE w.project_id=? AND w.id=?))`, actor, project, worker, project, worker).Scan(&n)
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM credentials c
+		LEFT JOIN connector_credentials b ON b.credential_id=c.id
+		WHERE c.principal_id=? AND c.revoked=0
+		AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=? AND b.worker_id IN (?,'*') AND NOT EXISTS(
+			SELECT 1 FROM worker_retirements r WHERE r.project_id=b.project_id AND r.worker_id=?)))
+		AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=? AND g.can_write=1
+			AND (b.credential_id IS NULL OR g.can_read=1)))
+		AND (?='' OR EXISTS(SELECT 1 FROM workers w WHERE w.project_id=? AND w.id=?))`, actor, project, worker, worker, project, worker, project, worker).Scan(&n)
 	return n == 1, err
-}
-
-// WithExecutionClock supplies the clock for review scheduling. A nil clock
-// restores the default time.Now behavior. CLI cooldown transitions also use
-// this clock for their persisted timestamps. The callback must be safe for
-// concurrent calls by supervisor workers and execution requests.
-func WithExecutionClock(now func() time.Time) EngineOption {
-	return func(e *Engine) { e.schedulingNow = now }
-}
-
-// WithRestartEndsCLIProcesses opts in only when daemon startup proves that
-// every CLI process from the preceding instance has ended.
-func WithRestartEndsCLIProcesses() EngineOption {
-	return func(e *Engine) { e.restartEndsCLI = true }
 }

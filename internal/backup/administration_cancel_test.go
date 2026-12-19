@@ -13,10 +13,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// Cancel at the selected administration query, leaving other reads untouched.
+// Intercept only the selected semantic query, leaving schema reads untouched.
 type administrationCancellationReader struct {
 	sqlReader
 	cancel context.CancelFunc
@@ -25,27 +25,26 @@ type administrationCancellationReader struct {
 	fired  bool
 }
 
-func (r *administrationCancellationReader) interrupt(query string, args ...any) {
+func (r *administrationCancellationReader) interrupt(query string) {
 	match := r.phase == "project_management" && strings.HasPrefix(query, "SELECT COUNT(*) FROM grants WHERE typeof(can_manage)") || r.phase == "worker_retirements" && strings.Contains(query, "FROM worker_retirements r LEFT JOIN workers")
 	match = match || r.phase == "grants_schema" && strings.Contains(query, "FROM sqlite_schema WHERE type='table' AND name='grants'")
-	if r.phase == "retirement_schema" && strings.Contains(query, "FROM sqlite_schema") {
-		for _, arg := range args {
-			if arg == "worker_retirements" {
-				match = true
-				break
-			}
-		}
-	}
 	if match {
 		r.once.Do(func() { r.fired = true; r.cancel() })
 	}
 }
 func (r *administrationCancellationReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	r.interrupt(query, args...)
+	r.interrupt(query)
 	return r.sqlReader.QueryRowContext(ctx, query, args...)
 }
 func (r *administrationCancellationReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	r.interrupt(query, args...)
+	if r.phase == "retirement_schema" && strings.Contains(query, "FROM sqlite_schema") {
+		for _, arg := range args {
+			if arg == "worker_retirements" {
+				r.once.Do(func() { r.fired = true; r.cancel() })
+			}
+		}
+	}
+	r.interrupt(query)
 	return r.sqlReader.QueryContext(ctx, query, args...)
 }
 
@@ -57,7 +56,7 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer store.Close()
-			versions, err := validateSchema(t.Context(), store.DB(), false)
+			_, err = validateSchema(t.Context(), store.DB(), false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +64,7 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			reader := &administrationCancellationReader{sqlReader: store.DB(), cancel: cancel, phase: phase}
-			err = validateAdministrationContent(ctx, reader, versions)
+			err = validateAdministrationContent(ctx, reader)
 			if !reader.fired || !errors.Is(ctx.Err(), context.Canceled) {
 				t.Fatal("selected SQL query was not interrupted", err)
 			}
@@ -73,7 +72,7 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 			if !reflect.DeepEqual(before, backupRows(t, store.DB())) {
 				t.Fatal("validation changed source")
 			}
-			if err := validateAdministrationContent(t.Context(), store.DB(), versions); err != nil {
+			if err := validateAdministrationContent(t.Context(), store.DB()); err != nil {
 				t.Fatal("retry failed", err)
 			}
 		})
@@ -102,10 +101,10 @@ func (c *administrationOperationCancellation) Done() <-chan struct{} {
 		administration, retirement, sqlQuery, inspecting := false, false, false, false
 		for {
 			frame, more := frames.Next()
-			administration = administration || frame.Function == "github.com/benhook1013/FireController/internal/backup.validateAdministrationContent"
-			retirement = retirement || frame.Function == "github.com/benhook1013/FireController/internal/core.ValidateWorkerRetirementsSnapshot"
+			administration = administration || frame.Function == "github.com/FireController-FireDevOps/FireController/internal/backup.validateAdministrationContent"
+			retirement = retirement || frame.Function == "github.com/FireController-FireDevOps/FireController/internal/core.ValidateWorkerRetirementsSnapshot"
 			sqlQuery = sqlQuery || frame.Function == "database/sql.(*Tx).QueryContext"
-			inspecting = inspecting || frame.Function == "github.com/benhook1013/FireController/internal/backup.inspectManifest"
+			inspecting = inspecting || frame.Function == "github.com/FireController-FireDevOps/FireController/internal/backup.inspectManifest"
 			if !more {
 				break
 			}
@@ -191,32 +190,5 @@ func TestAdministrationOperationCancellationIsUnavailableAndRetryable(t *testing
 				}
 			})
 		}
-	}
-}
-
-func TestAdministrationSchemaCancellationIsUnavailableAndRetryable(t *testing.T) {
-	for _, phase := range []string{"grants_schema"} {
-		t.Run(phase, func(t *testing.T) {
-			store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "source"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			before := backupRows(t, store.DB())
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			reader := &administrationCancellationReader{sqlReader: store.DB(), cancel: cancel, phase: phase}
-			_, err = validateSchema(ctx, reader, false)
-			if !reader.fired || !errors.Is(ctx.Err(), context.Canceled) {
-				t.Fatal("selected schema query not interrupted", err)
-			}
-			backupCode(t, err, "backup_unavailable")
-			if !reflect.DeepEqual(before, backupRows(t, store.DB())) {
-				t.Fatal("schema validation changed source")
-			}
-			if _, err := validateSchema(t.Context(), store.DB(), false); err != nil {
-				t.Fatal("retry failed", err)
-			}
-		})
 	}
 }

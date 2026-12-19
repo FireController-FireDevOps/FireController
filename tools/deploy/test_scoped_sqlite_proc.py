@@ -5,16 +5,24 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import Mock, call
 
 from artifact_test_fixtures import temporary_directory
 from scoped_sqlite_proc import _birth, observe_stopped_descriptor
 
 
-def _stop_test_child(proc):
+def _stop_test_child(proc, timeout=5):
     # This is only the Popen child owned by the test. SIGCONT can race the
     # child's initial SIGSTOP; SIGKILL works on either side of that stop.
-    proc.kill()
-    proc.wait()
+    try:
+        proc.kill()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            raise AssertionError("could not confirm that the owned fixture child was reaped") from error
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
 
 
 def _wait_for_test_child_stop(pid, timeout=5):
@@ -28,28 +36,52 @@ def _wait_for_test_child_stop(pid, timeout=5):
         time.sleep(0.01)
 
 
+class ScopedSqliteProcCleanupTest(unittest.TestCase):
+    def test_owned_child_reap_is_bounded_and_closes_parent_stdin(self):
+        proc = Mock()
+        _stop_test_child(proc, timeout=0.25)
+        self.assertEqual(proc.method_calls, [
+            call.kill(),
+            call.wait(timeout=0.25),
+            call.stdin.close(),
+        ])
+
+    def test_timeout_is_reported_without_unbounded_retry(self):
+        proc = Mock()
+        cause = subprocess.TimeoutExpired("inert fixture", 0.25)
+        proc.wait.side_effect = cause
+        with self.assertRaisesRegex(AssertionError, "could not confirm.*fixture child was reaped") as failure:
+            _stop_test_child(proc, timeout=0.25)
+        self.assertIs(failure.exception.__cause__, cause)
+        self.assertEqual(proc.method_calls, [
+            call.kill(),
+            call.wait(timeout=0.25),
+            call.stdin.close(),
+        ])
+
+
 class ScopedSqliteProcTest(unittest.TestCase):
     def test_cancellation_reaps_owned_child_before_it_can_stop(self):
-        with subprocess.Popen(
+        proc = subprocess.Popen(
             [sys.executable, "-c",
              "import os,signal,sys;\nif sys.stdin.buffer.read(1): os.kill(os.getpid(),signal.SIGSTOP)"],
             stdin=subprocess.PIPE,
-        ) as proc:
-            _stop_test_child(proc)
-            self.assertEqual(proc.returncode, -signal.SIGKILL)
-            with self.assertRaises(ChildProcessError):
-                os.waitpid(proc.pid, os.WNOHANG)
-
+        )
+        _stop_test_child(proc)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(proc.pid, os.WNOHANG)
 
     def test_pins_actual_disposable_child_and_deleted_regular_descriptor(self):
         with temporary_directory() as scratch:
             path = Path(scratch) / "file"
             path.write_bytes(b"fixture")
             expected = path.stat()
-            with path.open("rb") as fd, subprocess.Popen(
-                [sys.executable, "-c", "import os,signal; os.kill(os.getpid(),signal.SIGSTOP)"],
-                pass_fds=(fd.fileno(),),
-            ) as proc:
+            with path.open("rb") as fd:
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", "import os,signal; os.kill(os.getpid(),signal.SIGSTOP)"],
+                    pass_fds=(fd.fileno(),),
+                )
                 try:
                     pid, status = _wait_for_test_child_stop(proc.pid)
                     self.assertTrue(os.WIFSTOPPED(status))

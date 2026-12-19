@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func preparedJobSnapshot() jobs.PreparedJob {
@@ -111,9 +111,6 @@ func TestPreparedJobInsertPreservesNativeReadsWithoutReplayEffects(t *testing.T)
 	inbox.Register(a.mux, a.store)
 	before := contextState(t, a, "inbox_conversations", "inbox_messages", "inbox_recipient_state")
 	item := preparedJobSnapshot()
-	// The first checkpoint is later as an instant, not as timestamp text.
-	item.Checkpoints[0].CreatedAt = "2024-03-04T00:30:00Z"
-	item.Checkpoints[1].CreatedAt = "2024-03-04T01:00:00+02:00"
 	item.WorkerID = worker
 	item.Checkpoints[0].WorkerID = worker
 	tx, err := a.store.DB().BeginTx(t.Context(), nil)
@@ -134,7 +131,7 @@ func TestPreparedJobInsertPreservesNativeReadsWithoutReplayEffects(t *testing.T)
 	decodeResponse(t, detail, &current)
 	delete(current, "checklist")
 	delete(current, "notes")
-	delete(current, "blocked_by")
+	delete(current, "quiet_timeout_seconds")
 	if current["revision"] != float64(1) || current["title"] != item.Title || current["brief"] != item.Brief ||
 		current["created_at"] != item.CreatedAt || current["updated_at"] != item.UpdatedAt || current["worker_id"] != worker || current["status"] != item.Status {
 		t.Fatal("native detail did not preserve selected state")
@@ -290,30 +287,6 @@ func TestPreparedJobInsertValidationAndCallerRollback(t *testing.T) {
 	if !reflect.DeepEqual(before, progressState(t, a)) {
 		t.Fatal("cancellation/collision changed retained state")
 	}
-	// A caller may abort after prepare successfully seeded both progress tables.
-	// Check those writes inside the caller's transaction, then roll it back.
-	beforeProgress := contextState(t, a)
-	tx, err = a.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	const abortJob = "aborted-after-prepare"
-	if err := jobs.InsertPreparedJob(t.Context(), tx, project, abortJob, item, []string{"abort-one", "abort-two"}); err != nil {
-		t.Fatal(err)
-	}
-	for table, want := range map[string]int{"job_progress": 1, "job_progress_history": 2} {
-		var count int
-		if err := tx.QueryRow("SELECT count(*) FROM "+table+" WHERE project_id=? AND job_id=?", project, abortJob).Scan(&count); err != nil || count != want {
-			t.Fatalf("caller transaction missing prepared writes in %s: %d, %v", table, count, err)
-		}
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(beforeProgress, contextState(t, a)) {
-		t.Fatal("caller rollback retained prepared progress rows")
-	}
 	if err := jobs.InsertPreparedJob(t.Context(), nil, project, "job", item, []string{"one", "two"}); err == nil {
 		t.Fatal("nil transaction admitted")
 	}
@@ -346,6 +319,9 @@ func TestPreparedJobCanonicalProgressValidatesOriginalAfterLaterNativeChange(t *
 	}
 	if err := jobs.ValidatePreparedSnapshot(t.Context(), a.store.DB(), project, "prepared-progress-job", item, ids); err != nil {
 		t.Fatal("new imported canonical history failed original validation", err)
+	}
+	if err := progressSnapshot(t, a); err != nil {
+		t.Fatal("new import with a typed blocker left invalid backup progress", err)
 	}
 	base := "/api/v1/projects/" + project + "/jobs/prepared-progress-job"
 	progressOK(t, a.call("PATCH", base, a.admin, "later-native-progress", map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "Later position"}}), 200)

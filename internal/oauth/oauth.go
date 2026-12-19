@@ -18,20 +18,19 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 const (
 	codeTTL          = 5 * time.Minute
-	codeLimit        = core.OAuthPendingCodeLimit
+	codeLimit        = 256
 	formBytes        = 16 << 10
 	registrationRate = 30 // per hour, instance-wide
 	scopeName        = "mcp"
@@ -50,13 +49,10 @@ type Server struct {
 	resource string
 	host     string
 
-	// Registration and final approval publication share this guard; the code
-	// mutex is never held during database work or grant issuance.
-	clientLifecycle chan struct{}
-	mu              sync.Mutex
-	codes           map[string]pendingCode
-	registrations   []time.Time
-	now             func() time.Time
+	mu            sync.Mutex
+	codes         map[string]pendingCode
+	registrations []time.Time
+	now           func() time.Time
 }
 
 type pendingCode struct {
@@ -64,17 +60,11 @@ type pendingCode struct {
 	approver                                   core.OAuthApprover
 	selections                                 []core.OAuthSelection
 	expires                                    time.Time
-	inFlight                                   bool
-}
-
-// AcceptsHost reports whether the OAuth browser API is served on host.
-func (s *Server) AcceptsHost(host string) bool {
-	return strings.EqualFold(host, s.host)
 }
 
 // New serves OAuth for the remote MCP resource at origin + "/mcp".
 func New(store *core.Store, origin string) *Server {
-	return &Server{store: store, issuer: origin, resource: origin + "/mcp", host: strings.TrimPrefix(origin, "https://"), clientLifecycle: make(chan struct{}, 1), codes: map[string]pendingCode{}, now: time.Now}
+	return &Server{store: store, issuer: origin, resource: origin + "/mcp", host: strings.TrimPrefix(origin, "https://"), codes: map[string]pendingCode{}, now: time.Now}
 }
 
 // ResourceMetadataURL is advertised in the /mcp bearer challenge.
@@ -94,11 +84,9 @@ func (s *Server) Register(mux apiroutes.Registrar) {
 	private.HandleFunc("/oauth/token", s.public(s.token))
 	private.HandleFunc("/oauth/revoke", s.public(s.revoke))
 	private.HandleFunc("GET /api/v1/oauth/authorization", s.browser(s.describe))
-	private.HandleFunc("GET /api/v1/oauth/authorization/projects/{project_id}/workers", s.browser(s.consentWorkerOptions))
 	private.HandleFunc("POST /api/v1/oauth/authorization", s.browser(s.decide))
 	private.HandleFunc("GET /api/v1/oauth/apps", s.browser(s.apps))
 	private.HandleFunc("DELETE /api/v1/oauth/apps/{grant_id}", s.browser(s.disconnect))
-	private.HandleFunc("GET /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers", s.browser(s.appWorkerOptions))
 	private.HandleFunc("PUT /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers", s.browser(s.changeWorkers))
 }
 
@@ -126,7 +114,7 @@ func (s *Server) public(next func(http.ResponseWriter, *http.Request)) http.Hand
 func (s *Server) browser(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !s.AcceptsHost(r.Host) {
+		if !strings.EqualFold(r.Host, s.host) {
 			core.WriteError(w, core.Fail("not_found", "This authorization server is unavailable on this host.", 404))
 			return
 		}
@@ -194,26 +182,9 @@ func validRedirect(raw string) bool {
 	if err != nil || u.Fragment != "" || strings.Contains(raw, "#") || u.User != nil {
 		return false
 	}
-	if u.Scheme == "http" || u.Scheme == "https" {
-		if port := u.Port(); port != "" {
-			if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-				return false
-			}
-		}
-	}
-	// Callbacks cannot predeclare fields owned by an authorization response.
-	query, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return false
-	}
-	for _, key := range []string{"code", "error", "error_description", "error_uri", "state", "iss"} {
-		if query.Has(key) {
-			return false
-		}
-	}
 	switch u.Scheme {
 	case "https":
-		return u.Hostname() != "" && u.Opaque == ""
+		return u.Host != "" && u.Opaque == ""
 	case "http":
 		return loopback(u.Hostname()) && u.Opaque == ""
 	case "javascript", "data", "file", "vbscript", "about", "blob", "ws", "wss", "ftp", "mailto", "tel", "sms":
@@ -233,68 +204,38 @@ func loopback(host string) bool {
 // matchRedirect requires exact equality, except that a loopback HTTP redirect
 // may use any port (RFC 8252 section 7.3).
 func matchRedirect(registered []string, presented string) bool {
-	if !validRedirect(presented) {
+	p, err := url.Parse(presented)
+	if err != nil {
 		return false
 	}
-	key, loopback := loopbackRedirectKey(presented)
 	for _, candidate := range registered {
 		if candidate == presented {
 			return true
 		}
-		if loopback && validRedirect(candidate) {
-			if other, ok := loopbackRedirectKey(candidate); ok && key == other {
-				return true
-			}
+		c, err := url.Parse(candidate)
+		if err == nil && c.Scheme == "http" && p.Scheme == "http" && loopback(c.Hostname()) && c.Hostname() == p.Hostname() && c.Path == p.Path && c.RawQuery == p.RawQuery {
+			return true
 		}
 	}
 	return false
 }
 
-// loopbackRedirectKey compares original URI text, removing only the parsed
-// port. It does not normalize the scheme, host, escaping, path or query.
-func loopbackRedirectKey(raw string) (string, bool) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || !loopback(u.Hostname()) {
-		return "", false
-	}
-	start := strings.Index(raw, "://")
-	if start < 0 {
-		return "", false
-	}
-	start += 3
-	end := len(raw)
-	if at := strings.IndexAny(raw[start:], "/?"); at >= 0 {
-		end = start + at
-	}
-	authority := raw[start:end]
-	if port := u.Port(); port != "" {
-		authority = strings.TrimSuffix(authority, ":"+port)
-	}
-	return raw[:start] + authority + raw[end:], true
-}
-
-func (s *Server) registrationRetryAfter() int {
+func (s *Server) allowRegistration() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
-	cutoff := now.Add(-time.Hour)
-	var oldest time.Time
+	cutoff := s.now().Add(-time.Hour)
 	kept := s.registrations[:0]
 	for _, at := range s.registrations {
 		if at.After(cutoff) {
 			kept = append(kept, at)
-			if oldest.IsZero() || at.Before(oldest) {
-				oldest = at
-			}
 		}
 	}
 	s.registrations = kept
 	if len(kept) >= registrationRate {
-		wait := oldest.Sub(cutoff)
-		return int((wait-1)/time.Second) + 1
+		return false
 	}
-	s.registrations = append(s.registrations, now)
-	return 0
+	s.registrations = append(s.registrations, s.now())
+	return true
 }
 
 func (s *Server) registerClient(w http.ResponseWriter, r *http.Request) {
@@ -320,7 +261,7 @@ func (s *Server) registerClient(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, uri := range body.RedirectURIs {
 		if !validRedirect(uri) {
-			oauthError(w, 400, "invalid_redirect_uri", "Redirect URIs must use HTTPS, loopback HTTP or a private-use scheme, without a fragment or OAuth response parameters.")
+			oauthError(w, 400, "invalid_redirect_uri", "Redirect URIs must use HTTPS, loopback HTTP or a private-use scheme, without a fragment.")
 			return
 		}
 	}
@@ -352,12 +293,12 @@ func (s *Server) registerClient(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_client_metadata", "Use a client_name of at most 80 printable characters.")
 		return
 	}
-	if seconds := s.registrationRetryAfter(); seconds != 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	if !s.allowRegistration() {
+		w.Header().Set("Retry-After", "600")
 		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many client registrations; try again later.")
 		return
 	}
-	client, secret, err := s.registerRetainingCodes(r.Context(), name, method, body.RedirectURIs)
+	client, secret, err := s.store.RegisterOAuthClient(r.Context(), name, method, body.RedirectURIs)
 	if err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Client registration is unavailable.")
 		return
@@ -389,54 +330,19 @@ type requestFailure struct {
 	code, about string
 }
 
-// Only backend-wide lookup failures are retryable. A damaged individual
-// registration still takes the same non-disclosing path as an unknown ID.
-func oauthClientLookupUnavailable(err error) bool {
-	var failure *core.Error
-	return errors.As(err, &failure) && (failure.Code == "overloaded" || failure.Code == "storage_unavailable")
-}
-
-const oauthClientUnavailableMessage = "Client registration lookup is temporarily unavailable."
-
-func (f *requestFailure) consentError() error {
-	if f.code == "temporarily_unavailable" {
-		return core.Fail(f.code, f.about, http.StatusServiceUnavailable)
-	}
-	return core.Fail("invalid_authorization_request", f.about, http.StatusBadRequest)
-}
-
 func (s *Server) validResource(value string) bool {
-	return value == s.resource
-}
-
-func validS256Challenge(value string) bool {
-	if len(value) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
-		return false
-	}
-	digest, err := base64.RawURLEncoding.Strict().DecodeString(value)
-	return err == nil && len(digest) == sha256.Size
-}
-
-// OAuth authorization/token requests must ignore unrecognized extensions.
-func repeatedOAuthParameter(values url.Values, known ...string) (string, bool) {
-	for _, key := range known {
-		if occurrences, present := values[key]; present && len(occurrences) != 1 {
-			return key, true
-		}
-	}
-	return "", false
+	return value == s.resource || value == s.resource+"/"
 }
 
 func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authorizationRequest, *requestFailure) {
-	if key, repeated := repeatedOAuthParameter(q, "client_id", "redirect_uri"); repeated {
-		return authorizationRequest{}, &requestFailure{false, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
+	for key, values := range q {
+		if len(values) != 1 {
+			return authorizationRequest{}, &requestFailure{false, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
+		}
 	}
 	var req authorizationRequest
 	client, err := s.store.LookupOAuthClient(ctx, q.Get("client_id"))
 	if err != nil {
-		if oauthClientLookupUnavailable(err) {
-			return req, &requestFailure{false, "temporarily_unavailable", oauthClientUnavailableMessage}
-		}
 		return req, &requestFailure{false, "invalid_client", "This app is not registered with FireController. Start the connection again from the app."}
 	}
 	req.client = client
@@ -448,22 +354,14 @@ func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authoriz
 		return req, &requestFailure{false, "invalid_request", "The app's return address does not match its registration."}
 	}
 	req.redirectURI = redirect
-	// Only a verified callback can receive a protocol error. Do not echo
-	// ambiguous correlation state when the client supplied it more than once.
-	if key, repeated := repeatedOAuthParameter(q, "state"); repeated {
-		return req, &requestFailure{true, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
-	}
 	req.state = q.Get("state")
 	if len(req.state) > 2048 {
 		return req, &requestFailure{true, "invalid_request", "The state parameter is too long."}
 	}
-	if key, repeated := repeatedOAuthParameter(q, "response_type", "code_challenge_method", "code_challenge", "resource", "scope"); repeated {
-		return req, &requestFailure{true, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
-	}
 	if q.Get("response_type") != "code" {
 		return req, &requestFailure{true, "unsupported_response_type", "Only the code response type is supported."}
 	}
-	if q.Get("code_challenge_method") != "S256" || !validS256Challenge(q.Get("code_challenge")) {
+	if q.Get("code_challenge_method") != "S256" || !pkceValue.MatchString(q.Get("code_challenge")) {
 		return req, &requestFailure{true, "invalid_request", "PKCE with code_challenge_method S256 is required."}
 	}
 	req.challenge = q.Get("code_challenge")
@@ -481,15 +379,15 @@ func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authoriz
 
 func (s *Server) redirectWith(req authorizationRequest, values url.Values) string {
 	u, _ := url.Parse(req.redirectURI)
+	q := u.Query()
+	for key, value := range values {
+		q[key] = value
+	}
 	if req.state != "" {
-		values.Set("state", req.state)
+		q.Set("state", req.state)
 	}
-	values.Set("iss", s.issuer)
-	// Keep the registered query's byte spelling and ordering intact.
-	if u.RawQuery != "" && !strings.HasSuffix(u.RawQuery, "&") {
-		u.RawQuery += "&"
-	}
-	u.RawQuery += values.Encode()
+	q.Set("iss", s.issuer)
+	u.RawQuery = q.Encode()
 	return u.String()
 }
 
@@ -504,49 +402,21 @@ func host(raw string) string {
 	return u.Host
 }
 
-func parseAuthorizationQuery(raw string) (url.Values, error) {
-	if len(raw) <= 8192 {
-		if query, err := url.ParseQuery(raw); err == nil {
-			return query, nil
-		}
-	}
-	return nil, core.Fail("invalid_authorization_request", "The authorization request is malformed.", 400)
-}
-
 // describe returns what the consent page shows. It requires the browser-wide
 // sign-in; without one the page asks the person to sign in first.
 func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
-	query, err := parseAuthorizationQuery(r.URL.RawQuery)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	req, failure := s.parseAuthorization(r.Context(), query)
+	req, failure := s.parseAuthorization(r.Context(), r.URL.Query())
 	if failure != nil && !failure.redirect {
-		core.WriteError(w, failure.consentError())
+		core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
 		return
 	}
 	view := map[string]any{"client_name": req.client.Name, "redirect_host": host(req.redirectURI)}
 	if failure != nil {
-		// A redirectable OAuth error still requires a current browser sign-in,
-		// but it does not need the project and worker roster.
-		login, err := s.store.CurrentBrowserLogin(r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		approver, err := s.store.OAuthConsentApprover(r.Context(), login, nil)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		view["consent_context"] = s.store.OAuthConsentContext(approver, r.URL.RawQuery)
 		view["error_redirect"] = s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})
 		core.WriteJSON(w, 200, view)
 		return
 	}
-
-	approver, projects, err := s.store.OAuthConsentProjects(r)
+	_, projects, err := s.store.OAuthConsentProjects(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -555,7 +425,6 @@ func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
 		projects = []core.OAuthProject{}
 	}
 	view["projects"] = projects
-	view["consent_context"] = s.store.OAuthConsentContext(approver, r.URL.RawQuery)
 	core.WriteJSON(w, 200, view)
 }
 
@@ -568,7 +437,6 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Request   string `json:"request"`
-		Context   string `json:"consent_context"`
 		Decision  string `json:"decision"`
 		Selection []struct {
 			ProjectID           string   `json:"project_id"`
@@ -581,25 +449,25 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	query, err := parseAuthorizationQuery(body.Request)
-	if err != nil {
-		core.WriteError(w, err)
+	query, err := url.ParseQuery(body.Request)
+	if err != nil || len(body.Request) > 8192 {
+		core.WriteError(w, core.Fail("invalid_authorization_request", "The authorization request is malformed.", 400))
 		return
 	}
 	req, failure := s.parseAuthorization(r.Context(), query)
-	if failure != nil && !failure.redirect {
-		core.WriteError(w, failure.consentError())
+	if failure != nil {
+		if !failure.redirect {
+			core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
+			return
+		}
+		core.WriteJSON(w, 200, map[string]string{"redirect_to": s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})})
 		return
 	}
 	// The sign-in must be current for either answer, so a cross-site page
 	// cannot use this endpoint to bounce a person through a denial.
-	login, err := s.store.OAuthConsentLogin(r, body.Request, body.Context)
+	approver, projects, err := s.store.OAuthConsentProjects(r)
 	if err != nil {
 		core.WriteError(w, err)
-		return
-	}
-	if failure != nil {
-		core.WriteJSON(w, 200, map[string]string{"redirect_to": s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})})
 		return
 	}
 	switch body.Decision {
@@ -619,8 +487,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		}
 		selections = append(selections, core.OAuthSelection{ProjectID: choice.ProjectID, WorkerID: choice.WorkerID, AdditionalWorkerIDs: choice.AdditionalWorkerIDs, Write: choice.Access == "write"})
 	}
-	approver, err := s.store.OAuthConsentApprover(r.Context(), login, selections)
-	if err != nil {
+	if err := core.CheckOAuthSelections(projects, selections); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -629,8 +496,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if err := s.publishCode(r.Context(), digest(code), pendingCode{clientID: req.client.ID, redirectURI: req.redirectURI, challenge: req.challenge, resource: req.resource, approver: approver, selections: selections}); err != nil {
-		core.WriteError(w, err)
+	if !s.storeCode(digest(code), pendingCode{clientID: req.client.ID, redirectURI: req.redirectURI, challenge: req.challenge, resource: req.resource, approver: approver, selections: selections, expires: s.now().Add(codeTTL)}) {
+		core.WriteError(w, core.Fail("overloaded", "Too many pending approvals; try again shortly.", 503))
 		return
 	}
 	core.WriteJSON(w, 200, map[string]string{"redirect_to": s.redirectWith(req, url.Values{"code": {code}})})
@@ -649,177 +516,76 @@ func digest(value string) string {
 	return string(sum[:])
 }
 
-func (s *Server) enterClientLifecycle(ctx context.Context) error {
-	select {
-	case s.clientLifecycle <- struct{}{}:
-		// If both cases were ready, do not start work for a canceled caller.
-		if err := ctx.Err(); err != nil {
-			s.leaveClientLifecycle()
-			return err
-		}
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (s *Server) leaveClientLifecycle() {
-	<-s.clientLifecycle
-}
-
-func (s *Server) publishCode(ctx context.Context, key string, code pendingCode) error {
-	if err := s.enterClientLifecycle(ctx); err != nil {
-		return err
-	}
-	defer s.leaveClientLifecycle()
-	// The initial consent check may predate registration reclamation. The
-	// registered ID is immutable and cannot disappear between here and pinning.
-	if _, err := s.store.LookupOAuthClient(ctx, code.clientID); err != nil {
-		var failure *core.Error
-		if errors.As(err, &failure) && failure.Code == "not_found" {
-			return core.Fail("invalid_authorization_request", "The OAuth client is no longer registered.", 400)
-		}
-		return err
-	}
+func (s *Server) storeCode(key string, code pendingCode) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.pruneCodesLocked(now)
-	if _, exists := s.codes[key]; exists || len(s.codes) >= codeLimit {
-		return core.Fail("overloaded", "Too many pending approvals; try again shortly.", 503)
-	}
-	code.expires = now.Add(codeTTL)
-	s.codes[key] = code
-	return nil
-}
-
-func (s *Server) pruneCodesLocked(now time.Time) {
-	for key, code := range s.codes {
-		if !code.inFlight && !code.expires.After(now) {
-			delete(s.codes, key)
+	for k, pending := range s.codes {
+		if !pending.expires.After(now) {
+			delete(s.codes, k)
 		}
 	}
-}
-
-func (s *Server) protectedClients() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pruneCodesLocked(s.now())
-	seen := make(map[string]struct{}, len(s.codes))
-	clients := make([]string, 0, len(s.codes))
-	for _, code := range s.codes {
-		if _, known := seen[code.clientID]; !known {
-			seen[code.clientID] = struct{}{}
-			clients = append(clients, code.clientID)
-		}
+	if len(s.codes) >= codeLimit {
+		return false
 	}
-	return clients
-}
-
-func (s *Server) registerRetainingCodes(ctx context.Context, name, method string, redirects []string) (core.OAuthClient, string, error) {
-	if err := s.enterClientLifecycle(ctx); err != nil {
-		return core.OAuthClient{}, "", err
-	}
-	defer s.leaveClientLifecycle()
-	return s.store.RegisterOAuthClient(ctx, name, method, redirects, s.protectedClients()...)
-}
-
-func (s *Server) reserveCode(key string) (pendingCode, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	code, ok := s.codes[key]
-	if !ok || code.inFlight || !code.expires.After(s.now()) {
-		return pendingCode{}, false
-	}
-	code.inFlight = true
 	s.codes[key] = code
-	return code, true
+	return true
 }
 
-func (s *Server) finishCode(key string, notAdmitted bool) {
+// takeCode removes the code on first presentation, so a replay always fails.
+func (s *Server) takeCode(code string) (pendingCode, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	code, ok := s.codes[key]
-	if !ok || !code.inFlight {
-		return
-	}
-	if notAdmitted && code.expires.After(s.now()) {
-		code.inFlight = false
-		s.codes[key] = code
-		return
-	}
+	key := digest(code)
+	pending, ok := s.codes[key]
 	delete(s.codes, key)
-}
-
-func (s *Server) exchangeAuthorizationCode(ctx context.Context, clientID string, form url.Values) (tokens core.OAuthTokens, err error) {
-	key := digest(form.Get("code"))
-	pending, found := s.reserveCode(key)
-	if !found {
-		return tokens, invalidAuthorizationCode()
-	}
-	defer func() { s.finishCode(key, core.OAuthGrantNotAdmitted(err)) }()
-	verifier := form.Get("code_verifier")
-	challenge := sha256.Sum256([]byte(verifier))
-	if pending.clientID != clientID || pending.redirectURI != form.Get("redirect_uri") && form.Get("redirect_uri") != "" ||
-		!pkceValue.MatchString(verifier) || subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(challenge[:])), []byte(pending.challenge)) != 1 {
-		return tokens, invalidAuthorizationCode()
-	}
-	return s.store.IssueOAuthGrant(ctx, pending.approver, clientID, pending.selections)
-}
-
-func invalidAuthorizationCode() error {
-	return core.Fail("invalid_grant", "The authorization code is invalid, expired or already used.", 400)
-}
-
-func clientAuthenticationFailure(w http.ResponseWriter) (core.OAuthClient, bool) {
-	// Basic is supported at this endpoint. Keep the same challenge for
-	// every 401, without exposing the authentication method of any client.
-	w.Header().Set("WWW-Authenticate", `Basic realm="FireController"`)
-	oauthError(w, http.StatusUnauthorized, "invalid_client", "Client authentication failed.")
-	return core.OAuthClient{}, false
+	return pending, ok && pending.expires.After(s.now())
 }
 
 // authenticateClient applies the client's registered token endpoint method.
 func (s *Server) authenticateClient(w http.ResponseWriter, r *http.Request, form url.Values) (core.OAuthClient, bool) {
+	fail := func(basic bool) (core.OAuthClient, bool) {
+		if basic {
+			w.Header().Set("WWW-Authenticate", `Basic realm="FireController"`)
+		}
+		oauthError(w, http.StatusUnauthorized, "invalid_client", "Client authentication failed.")
+		return core.OAuthClient{}, false
+	}
 	id, secret, basic := r.BasicAuth()
 	if basic {
 		var err1, err2 error
 		id, err1 = url.QueryUnescape(id)
 		secret, err2 = url.QueryUnescape(secret)
 		if err1 != nil || err2 != nil || form.Has("client_secret") || form.Has("client_id") && form.Get("client_id") != id {
-			return clientAuthenticationFailure(w)
+			return fail(true)
 		}
 	} else {
 		id, secret = form.Get("client_id"), form.Get("client_secret")
 	}
 	client, err := s.store.LookupOAuthClient(r.Context(), id)
 	if err != nil {
-		if oauthClientLookupUnavailable(err) {
-			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", oauthClientUnavailableMessage)
-			return core.OAuthClient{}, false
-		}
-		return clientAuthenticationFailure(w)
+		return fail(basic)
 	}
 	switch client.AuthMethod {
 	case "none":
 		if basic || secret != "" {
-			return clientAuthenticationFailure(w)
+			return fail(basic)
 		}
 	case "client_secret_basic":
 		if !basic || !client.CheckSecret(secret) {
-			return clientAuthenticationFailure(w)
+			return fail(basic)
 		}
 	case "client_secret_post":
 		if basic || !client.CheckSecret(secret) {
-			return clientAuthenticationFailure(w)
+			return fail(basic)
 		}
 	default:
-		return clientAuthenticationFailure(w)
+		return fail(basic)
 	}
 	return client, true
 }
 
-func readForm(w http.ResponseWriter, r *http.Request, known ...string) (url.Values, bool) {
+func readForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 	if r.Method != http.MethodPost {
 		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "Use POST.")
 		return nil, false
@@ -838,27 +604,17 @@ func readForm(w http.ResponseWriter, r *http.Request, known ...string) (url.Valu
 		oauthError(w, 400, "invalid_request", "The request body is malformed.")
 		return nil, false
 	}
-	if len(known) == 0 {
-		// Preserve the separate revocation endpoint's existing form policy.
-		for key := range form {
-			known = append(known, key)
+	for key, values := range form {
+		if len(values) != 1 {
+			oauthError(w, 400, "invalid_request", "Repeat no parameter ("+key+").")
+			return nil, false
 		}
-	}
-	if key, repeated := repeatedOAuthParameter(form, known...); repeated {
-		oauthError(w, 400, "invalid_request", "Repeat no parameter ("+key+").")
-		return nil, false
 	}
 	return form, true
 }
 
-// FireController grants only the single, case-sensitive MCP scope. A refresh
-// request without a scope keeps that original scope.
-func validRefreshScope(scope string) bool {
-	return scope == "" || scope == scopeName
-}
-
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
-	form, ok := readForm(w, r, "client_id", "client_secret", "grant_type", "code", "redirect_uri", "code_verifier", "resource", "refresh_token", "scope")
+	form, ok := readForm(w, r)
 	if !ok {
 		return
 	}
@@ -874,12 +630,16 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch form.Get("grant_type") {
 	case "authorization_code":
-		tokens, err = s.exchangeAuthorizationCode(r.Context(), client.ID, form)
-	case "refresh_token":
-		if !validRefreshScope(form.Get("scope")) {
-			oauthError(w, 400, "invalid_scope", "The requested scope is not granted.")
+		pending, found := s.takeCode(form.Get("code"))
+		verifier := form.Get("code_verifier")
+		challenge := sha256.Sum256([]byte(verifier))
+		if !found || pending.clientID != client.ID || pending.redirectURI != form.Get("redirect_uri") && form.Get("redirect_uri") != "" ||
+			!pkceValue.MatchString(verifier) || subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(challenge[:])), []byte(pending.challenge)) != 1 {
+			oauthError(w, 400, "invalid_grant", "The authorization code is invalid, expired or already used.")
 			return
 		}
+		tokens, err = s.store.IssueOAuthGrant(r.Context(), pending.approver, client.ID, pending.selections)
+	case "refresh_token":
 		tokens, err = s.store.RefreshOAuthGrant(r.Context(), client.ID, form.Get("refresh_token"))
 	default:
 		oauthError(w, 400, "unsupported_grant_type", "Use authorization_code or refresh_token.")
@@ -906,12 +666,7 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	token := form.Get("token")
-	if token == "" {
-		oauthError(w, http.StatusBadRequest, "invalid_request", "A token is required.")
-		return
-	}
-	if err := s.store.RevokeOAuthToken(r.Context(), client.ID, token); err != nil {
+	if err := s.store.RevokeOAuthToken(r.Context(), client.ID, form.Get("token")); err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Revocation is temporarily unavailable.")
 		return
 	}
@@ -919,93 +674,29 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apps(w http.ResponseWriter, r *http.Request) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query["cursor"]) > 1 || len(query["limit"]) > 1 {
-		core.WriteError(w, core.Fail("validation_failed", "Choose one Connected apps cursor and page size.", 400))
-		return
-	}
-	limit := 50
-	if q := query.Get("limit"); q != "" {
-		limit, err = strconv.Atoi(q)
-		if err != nil {
-			core.WriteError(w, core.Fail("validation_failed", "Choose a page size from 1 to 200.", 400))
-			return
-		}
-	}
-	page, err := s.store.ListOAuthApps(r, query.Get("cursor"), limit)
+	apps, err := s.store.ListOAuthApps(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, 200, page)
-}
-
-func (s *Server) consentWorkerOptions(w http.ResponseWriter, r *http.Request) {
-	query, err := core.QueryKeys(r, "validation_failed", "request", "cursor", "consent_context")
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	if len(query["request"]) != 1 || len(query["cursor"]) > 1 || len(query["consent_context"]) > 1 {
-		core.WriteError(w, core.Fail("validation_failed", "Provide one authorization request and at most one worker cursor.", 400))
-		return
-	}
-	values, err := parseAuthorizationQuery(query.Get("request"))
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	if _, failure := s.parseAuthorization(r.Context(), values); failure != nil {
-		core.WriteError(w, failure.consentError())
-		return
-	}
-	page, err := s.store.OAuthConsentWorkerOptions(r, r.PathValue("project_id"), query.Get("cursor"), query.Get("request"), query.Get("consent_context"))
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	core.WriteJSON(w, 200, page)
-}
-
-func (s *Server) appWorkerOptions(w http.ResponseWriter, r *http.Request) {
-	query, err := core.QueryKeys(r, "validation_failed", "cursor")
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	if len(query["cursor"]) > 1 {
-		core.WriteError(w, core.Fail("validation_failed", "Provide at most one worker cursor.", 400))
-		return
-	}
-	s.writeWorkerOptions(w, r, r.PathValue("grant_id"), query.Get("cursor"))
-}
-
-func (s *Server) writeWorkerOptions(w http.ResponseWriter, r *http.Request, appID, cursor string) {
-	page, err := s.store.OAuthWorkerOptions(r, appID, r.PathValue("project_id"), cursor)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	core.WriteJSON(w, 200, page)
+	core.WriteJSON(w, 200, map[string]any{"apps": apps})
 }
 
 func (s *Server) changeWorkers(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		All               bool     `json:"all"`
-		WorkerIDs         []string `json:"worker_ids"`
-		ExpectedWorkerIDs []string `json:"expected_worker_ids"`
+		All       bool     `json:"all"`
+		WorkerIDs []string `json:"worker_ids"`
 	}
 	if err := core.ReadJSON(w, r, &body); err != nil {
 		core.WriteError(w, err)
 		return
 	}
 	id, project := r.PathValue("grant_id"), r.PathValue("project_id")
-	changed, err := s.store.ChangeOAuthAppWorkersResult(r, id, project, body.All, body.ExpectedWorkerIDs, body.WorkerIDs)
-	if err != nil {
+	if err := s.store.ChangeOAuthAppWorkers(r, id, project, body.All, body.WorkerIDs); err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, 200, map[string]any{"id": id, "project_id": project, "changed": changed})
+	core.WriteJSON(w, 200, map[string]any{"id": id, "project_id": project, "changed": true})
 }
 
 func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) {

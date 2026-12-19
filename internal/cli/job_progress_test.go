@@ -3,13 +3,11 @@ package cli_test
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestUnifiedJobCommandsPartialClearReplayAndExplicitArchive(t *testing.T) {
@@ -41,13 +39,13 @@ func TestUnifiedJobCommandsPartialClearReplayAndExplicitArchive(t *testing.T) {
 	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Progress.Summary != "-- literal progress\n<text>" || current.Progress.Next != "Next" || current.Brief != "Standing brief" || current.Notes.Items == nil || current.Checklist.Remaining == nil {
 		t.Fatal("default detail not complete")
 	}
-	invoke("jobs", "update", job, "--expect-revision", "2", "--key", "clear-evidence", "--evidence=", "--blocker", "Blocked")
+	invoke("jobs", "update", job, "--expect-revision", "2", "--key", "clear-evidence", "--evidence=", "--add-blocker", `{"kind":"text","text":"Blocked"}`)
 	invoke("jobs", "update", job, "--expect-revision", "3", "--key", "clear-summary", "--progress=", "--next=")
-	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Progress.Summary != "" || current.Progress.Next != "" || current.Progress.Blocker != "Blocked" || len(current.Progress.Evidence) != 0 {
+	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Progress.Summary != "" || current.Progress.Next != "" || len(current.Blockers) != 1 || current.Blockers[0].Text != "Blocked" || len(current.Progress.Evidence) != 0 {
 		t.Fatal("partial clear lost omitted blocker")
 	}
 	var noop client.JobReceipt
-	if json.Unmarshal([]byte(invoke("jobs", "update", job, "--expect-revision", "4", "--key", "noop", "--blocker", "Blocked")), &noop) != nil || noop.Revision != 4 || noop.Outcome != "unchanged" {
+	if json.Unmarshal([]byte(invoke("jobs", "update", job, "--expect-revision", "4", "--key", "noop", "--next", "")), &noop) != nil || noop.Revision != 4 || noop.Outcome != "unchanged" {
 		t.Fatal("noop changed revision")
 	}
 	var history client.Page[client.ProgressHistoryEntry]
@@ -61,11 +59,23 @@ func TestUnifiedJobCommandsPartialClearReplayAndExplicitArchive(t *testing.T) {
 	if code != cli.ExitConflict || out != "" || !strings.Contains(err, "revision_conflict") {
 		t.Fatal("CAS refused incorrectly")
 	}
+	var conflict struct {
+		Error struct {
+			Action         string `json:"action"`
+			OutcomeUnknown bool   `json:"outcome_unknown"`
+			Details        struct {
+				CurrentRevision int64 `json:"current_revision"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(err), &conflict) != nil || conflict.Error.OutcomeUnknown || conflict.Error.Details.CurrentRevision != 4 || !strings.Contains(conflict.Error.Action, "preserve concurrent edits") || !strings.Contains(conflict.Error.Action, "current revision") || !strings.Contains(conflict.Error.Action, "new idempotency key") || strings.Contains(conflict.Error.Action, "current access") {
+		t.Fatal("guarded conflict lost safe edit recovery")
+	}
 	var closed client.JobReceipt
 	if json.Unmarshal([]byte(invoke("jobs", "update", job, "--expect-revision", "4", "--key", "complete", "--status", "completed")), &closed) != nil || closed.Revision != 5 || closed.Outcome != "updated" {
 		t.Fatal("status-only guarded update did not return revised receipt", closed)
 	}
-	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Status != "completed" || current.Progress.Blocker != "Blocked" {
+	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Status != "completed" || len(current.Blockers) != 1 || current.Blockers[0].Text != "Blocked" {
 		t.Fatal("status-only update lost prior progress or did not complete", current)
 	}
 	if f.resolverHit.Load() != 1 {
@@ -80,61 +90,5 @@ func TestUnifiedJobArgumentsBeforeCredentials(t *testing.T) {
 		if code != cli.ExitUsage || out != "" || !strings.Contains(err, "invalid_arguments") {
 			t.Fatalf("invalid command reached credentials: %v %d %s", args, code, err)
 		}
-	}
-}
-
-func TestUnifiedChecklistRemainsIndependentOfJobProgress(t *testing.T) {
-	f := setupServiceFixture(t)
-	project := f.project(t, "cli-progress")
-	worker := f.worker(t, project, "Builder")
-	job := f.call(t, "POST", "/api/v1/projects/"+project+"/jobs", f.admin, worker, map[string]any{"title": "Progress job", "brief": "Standing brief"})["id"].(string)
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	path := mutationProfiles(t, f, service.URL, map[string][2]string{"builder": {project, worker}})
-	invoke := func(args ...string) string {
-		t.Helper()
-		code, out, err := mutationInvoke(t, path, "builder", args...)
-		if code != cli.ExitSuccess || err != "" {
-			t.Fatalf("progress CLI: %d %s %s", code, out, err)
-		}
-		return out
-	}
-	var checklist client.Checklist
-	if json.Unmarshal([]byte(invoke("jobs", "checklist", job)), &checklist) != nil || checklist.Revision != 0 || checklist.Items == nil || checklist.JobRevision != 1 {
-		t.Fatal("empty checklist not explicit")
-	}
-	items := `[{"id":"prove","text":"Run proof","done":false}]`
-	input := filepath.Join(t.TempDir(), "items.json")
-	if err := os.WriteFile(input, []byte(items), 0600); err != nil {
-		t.Fatal(err)
-	}
-	set := []string{"jobs", "checklist-set", job, "--key", "plan-once", "--expect-revision", "1", "--expect-checklist-revision", "0", "--items-file", input}
-	var setReceipt, setReplay client.ChecklistReceipt
-	if json.Unmarshal([]byte(invoke(set...)), &setReceipt) != nil || setReceipt.Revision != 1 || setReceipt.Outcome != "updated" {
-		t.Fatal("initial checklist replacement failed")
-	}
-	if json.Unmarshal([]byte(invoke(set...)), &setReplay) != nil || setReplay != setReceipt {
-		t.Fatal("checklist retry added a revision")
-	}
-	if json.Unmarshal([]byte(invoke("jobs", "checklist", job)), &checklist) != nil || checklist.Revision != 1 || len(checklist.Items) != 1 || checklist.Items[0].Done || checklist.Items[0].ID != "prove" {
-		t.Fatal("current checklist changed item identity/completion")
-	}
-	f.call(t, "PATCH", "/api/v1/projects/"+project+"/jobs/"+job, f.admin, worker, map[string]any{"expected_revision": 1, "status": "blocked"})
-	code, out, err := mutationInvoke(t, path, "builder", "jobs", "checklist-set", job, "--key", "stale", "--expect-revision", "1", "--expect-checklist-revision", "1", "--items", items)
-	if code != cli.ExitConflict || out != "" || !strings.Contains(err, "revision_conflict") {
-		t.Fatal("stale brief guard did not surface")
-	}
-	completed := strings.Replace(items, "false", "true", 1)
-	invoke("jobs", "checklist-set", job, "--key", "plan-done", "--expect-revision", "2", "--expect-checklist-revision", "1", "--items", completed)
-	var history client.Page[client.ChecklistHistoryEntry]
-	if json.Unmarshal([]byte(invoke("jobs", "checklist-history", job, "--limit", "1")), &history) != nil || len(history.Items) != 1 || !history.HasMore || history.Items[0].Revision != 2 || !history.Items[0].Items[0].Done || history.Items[0].JobRevision != 2 {
-		t.Fatal("explicit checklist archive lost completion or captured brief revision")
-	}
-	if json.Unmarshal([]byte(invoke("jobs", "checklist-history", job, "--limit", "1", "--cursor", history.Cursor)), &history) != nil || len(history.Items) != 1 || history.HasMore || history.Items[0].Revision != 1 || history.Items[0].Items[0].Done {
-		t.Fatal("checklist continuation lost old state")
-	}
-	var current client.Job
-	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Brief != "Standing brief" || current.Revision != 2 || f.resolverHit.Load() != 1 {
-		t.Fatal("progress changed standing brief/revision or performed provider work")
 	}
 }

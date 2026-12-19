@@ -3,32 +3,22 @@ set -euo pipefail
 
 case "${1:-}" in
     topology)
+        # Front-full, middle-light: a same-repository PR whose base is another
+        # PR branch runs no race. It reports stack-validate, which can never
+        # satisfy main's required validate; the PR gets full CI on the next
+        # event after it is retargeted to main or develop.
         policy=full
-        # Only ordinary same-repository comparisons behind a non-protected base are light.
-        # Match Actions check naming for case-insensitive protected names.
         if [[ "$GITHUB_EVENT_NAME" == pull_request && "$SAME_REPOSITORY" == true &&
-              -n "$BASE_REF" && "$BASE_REF" != [Mm][Aa][Ii][Nn] &&
-              "$BASE_REF" != [Dd][Ee][Vv][Ee][Ll][Oo][Pp] ]]; then
-            policy=light
+              -n "$BASE_REF" && "$BASE_REF" != main && "$BASE_REF" != develop ]]; then
+            policy=scoped
         fi
         printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
         ;;
     race)
+        # See tools/ci/scheduling.md.
         mode=full
-        if [[ "$STACK_POLICY" == light ]]; then
+        if [[ "$STACK_POLICY" == scoped ]]; then
             mode=light
-        elif [[ "$STACK_POLICY" == scoped ]]; then
-            if [[ "$IS_DRAFT" == true ]]; then
-                mode=draft
-            elif [[ "$GO_READY" == success ]] &&
-                timeout 30s git fetch --no-tags --depth=1 origin "$PR_BASE" &&
-                plan="$(timeout 170s python3 tools/ci/go-tests.py pr-race-scope --base "$PR_BASE" --head "$GITHUB_SHA" --pr-head "$PR_HEAD")"; then
-                mode=scoped
-                printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
-                printf 'Scoped stack race plan:\n\n```\n%s\n```\n' "$plan" >> "$GITHUB_STEP_SUMMARY"
-            else
-                echo 'Full race selected because the changed-package plan could not be proved.' >> "$GITHUB_STEP_SUMMARY"
-            fi
         fi
         printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
         printf 'Race policy: %s\n' "$mode" >> "$GITHUB_STEP_SUMMARY"

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
@@ -46,7 +46,7 @@ function DeferredRow({ item }: { item: ReviewDeferredFinding }) {
           </span>
         </summary>
         <div className="review-routed-expanded">
-          <EditorialMarkdown passiveLinks headingBase={4}>{item.reason || 'No reason recorded.'}</EditorialMarkdown>
+          <EditorialMarkdown compact>{item.reason || 'No reason recorded.'}</EditorialMarkdown>
           <p className="review-routed-direction">
             <span>
               Source: <Link to={`${home}/reviews/pulls/${item.pull_number}`}>PR #{item.pull_number}</Link>
@@ -70,118 +70,94 @@ function DeferredRow({ item }: { item: ReviewDeferredFinding }) {
   );
 }
 
-// Valid findings decided as not worth fixing now. They never block a PR; this
-// panel is where they are collected later. Hidden while none exist.
+function deferredQueryKey(key: readonly unknown[], number: number | undefined) {
+  return [...key, 'reviews', 'current', 'deferred-findings', number ?? 'all'];
+}
+
+// The Deferred count in the routed findings heading. One row is enough: the
+// page carries the total.
+export function useDeferredTotal(number?: number) {
+  const { session, key } = useWorkspace();
+  const query = useQuery({
+    queryKey: [...deferredQueryKey(key, number), 'total'],
+    queryFn: ({ signal }) =>
+      session.api.reviewDeferredFindings(
+        { ...(number === undefined ? {} : { pullNumber: number }), limit: 1 },
+        signalFor(session, signal),
+      ),
+    staleTime: Infinity,
+    retry: false,
+  });
+  return query.error ? undefined : query.data?.total;
+}
+
+// Deferred findings, shown as the Deferred status of the routed findings
+// list: valid findings decided as not worth fixing at all. They never block a PR.
 function DeferredList({ number }: { number?: number }) {
   const { session, key, fail } = useWorkspace();
-  const paging = usePaging();
-  const [open, setOpen] = useState(false);
-  const queryClient = useQueryClient();
-  const prefix = [...key, 'reviews', 'current', 'deferred-findings', number ?? 'all'];
-  const pageOptions = (cursor: string) => ({
-    queryKey: [...prefix, cursor],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
+  const paging = usePaging(JSON.stringify([key, 'deferred', number ?? 'all']));
+  const query = useQuery({
+    queryKey: [...deferredQueryKey(key, number), paging.cursor],
+    queryFn: ({ signal }) =>
       session.api.reviewDeferredFindings(
         {
           ...(number === undefined ? {} : { pullNumber: number }),
           limit: 20,
-          ...(cursor ? { cursor } : {}),
+          ...(paging.cursor ? { cursor: paging.cursor } : {}),
         },
         signalFor(session, signal),
       ),
-    retry: false as const,
+    staleTime: Infinity,
+    retry: false,
   });
-  const query = useQuery({ ...pageOptions(paging.cursor), staleTime: Infinity });
-  const refresh = useMutation({
-    mutationFn: () => queryClient.fetchQuery({ ...pageOptions(''), staleTime: 0 }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: prefix,
-        predicate: ({ queryKey }) => queryKey.length === prefix.length + 1 && queryKey.at(-1) !== '',
-        refetchType: 'none',
-      });
-      paging.reset();
-    },
-  });
-  const terminal = [refresh.error, query.error].find(
-    (candidate) => candidate instanceof ApiError && terminalBrowserSession(candidate),
-  );
-  const error = terminal ?? refresh.error ?? query.error;
   useEffect(() => {
-    if (error) fail(error);
-  }, [error, fail]);
+    if (query.error) fail(query.error);
+  }, [query.error, fail]);
   const page = query.data;
-  const busy = query.isFetching || refresh.isPending;
-  const notice = error && (
+  const notice = query.error && (
     <p className="notice" role="status">
-      Deferred findings could not be loaded: {errorText(error)}
+      Deferred findings could not be loaded: {errorText(query.error)}
     </p>
   );
-  const reload = (
-    <button type="button" disabled={busy} onClick={() => refresh.mutate()}>
-      Refresh deferred findings
-    </button>
-  );
-  const retry = (
-    <button
-      type="button"
-      aria-label="Retry loading deferred findings"
-      disabled={busy}
-      onClick={() => {
-        refresh.reset();
-        void query.refetch({ cancelRefetch: false });
-      }}
-    >
-      Retry
-    </button>
-  );
-  if (terminal) return notice;
-  if (query.error && paging.number === 1 && !page) return <>{notice}{retry}</>;
-  if (paging.number === 1 && (!page || page.total === 0)) return <>{notice}{reload}</>;
+  if (query.error instanceof ApiError && terminalBrowserSession(query.error)) return notice;
   return (
     <>
-    {reload}
-    {refresh.error && !open && notice}
-    <details
-      className="panel review-routed-findings review-deferred-findings"
-      open={open}
-      onToggle={(event) => {
-        if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
-      }}
-    >
-      <summary className="review-routed-heading">
-        <h3>Deferred Findings</h3>
-        {page && <span className="review-routed-counts">
-          <span className="review-routed-count review-routed-count-deferred">
-            Deferred: <strong>{page.total}</strong>
-          </span>
-        </span>}
-      </summary>
-      {open && (
-        <>
-          <p className="review-routed-empty">
-            Valid findings decided as not worth fixing now. They never block a PR. To revisit a native decision, change
-            it to accepted in its review workflow. To revisit an imported decision, update its source observation
-            instead.
-          </p>
-          {notice}
-          {query.error && !page ? (
-            retry
-          ) : page ? (
-            <ul className="review-routed-list">
-              {page.items.map((item) => (
-                <DeferredRow key={`${item.run_id}:${item.finding}:${item.route_id ?? ''}`} item={item} />
-              ))}
-            </ul>
-          ) : (
-            <p role="status">Loading deferred findings…</p>
-          )}
-          {(paging.number > 1 || page?.has_more) && (
-            <Pager paging={paging} page={page} label="deferred findings" busy={busy} />
-          )}
-        </>
+      <p className="review-routed-empty">
+        Valid findings decided as not worth fixing at all. They never block a PR. Anything that still needs fixing is
+        routed instead. To revisit a native decision, change it to accepted in its review workflow. To revisit an
+        imported decision, update its source observation instead.
+      </p>
+      {notice}
+      {query.error ? (
+        <button
+          type="button"
+          aria-label="Retry loading deferred findings"
+          disabled={query.isFetching}
+          onClick={() => void query.refetch({ cancelRefetch: false })}
+        >
+          Retry
+        </button>
+      ) : page ? (
+        page.items.length ? (
+          <ul className="review-routed-list">
+            {page.items.map((item) => (
+              <DeferredRow key={`${item.run_id}:${item.finding}:${item.route_id ?? ''}`} item={item} />
+            ))}
+          </ul>
+        ) : (
+          <p className="review-routed-empty">No deferred findings.</p>
+        )
+      ) : (
+        <p role="status">Loading deferred findings…</p>
       )}
-    </details>
+      {(paging.number > 1 || page?.has_more) && (
+        <Pager
+          paging={paging}
+          page={query.error ? undefined : page}
+          label="deferred findings"
+          busy={query.isFetching}
+        />
+      )}
     </>
   );
 }

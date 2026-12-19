@@ -1,0 +1,248 @@
+package jobs_test
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+)
+
+func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
+	a, p, token, worker, source, job, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	inbox.Register(a.mux, a.store)
+	base := "/api/v1/projects/" + p
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "report-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "test-thread"}), 200)
+	for i := 0; i < 3; i++ {
+		progressOK(t, a.callWorker("POST", base+"/messages", token, source, fmt.Sprintf("report-msg-%d", i), map[string]any{"recipient_worker_id": worker, "body": "PRIVATE MESSAGE BODY"}), 201)
+	}
+	progressOK(t, a.callWorker("PATCH", base+"/jobs/"+job, token, source, "report-park", map[string]any{"expected_revision": 1, "status": "parked"}), 200)
+	// A configured destination with no attention still appears after noisy rows.
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+source+"/wake-location", token, source, "report-quiet-claim", map[string]any{"kind": "routine", "target": "trig_test"}), 200)
+	otherProject := a.createProject("report-other", "synthetic/report-other")
+	otherWorker := a.createWorker(otherProject, "PRIVATE OTHER PROJECT")
+	otherToken := a.grant(otherProject, "report-other-token", "read", "write")
+	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+otherProject+"/workers/"+otherWorker+"/wake-location", otherToken, otherWorker, "report-other-claim", map[string]any{"kind": "codex", "host": "private-host", "target": "private-target"}), 200)
+	reader := a.grant(p, "report-reader", "read")
+	manager := a.grant(p, "report-manager", "manage")
+	// Same credential can read the other project, but manages only this one.
+	if _, err := a.store.DB().Exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) SELECT credential_id,?,1,0,0 FROM grants WHERE project_id=? AND can_manage=1`, otherProject, p); err != nil {
+		t.Fatal(err)
+	}
+	read := func(query string) client.FleetWakeReport {
+		t.Helper()
+		r := a.call("GET", base+"/wake/report"+query, manager, "", nil)
+		progressOK(t, r, 200)
+		if strings.Contains(r.Body.String(), "PRIVATE") || strings.Contains(r.Body.String(), "private-target") || strings.Contains(r.Body.String(), otherWorker) {
+			t.Fatalf("private source exposed: %s", r.Body)
+		}
+		var value client.FleetWakeReport
+		decodeResponse(t, r, &value)
+		return value
+	}
+	before := progressState(t, a)
+	value := read("")
+	if value.ProjectID != p || value.ScanLimited || len(value.Coverage) == 0 || len(value.Items) != 4 || value.Omitted != 0 {
+		t.Fatalf("report: %+v", value)
+	}
+	noisy := value.Items[0]
+	if noisy.Cause != "message.sent" || noisy.Count != 3 || noisy.SourceWorkerID != source || noisy.WorkerID != worker || !noisy.Configured || noisy.Target != "test-thread" || noisy.AttemptedCount != nil || noisy.DeliveredCount != nil || noisy.NextFireAt != nil {
+		t.Fatalf("noisy row: %+v", noisy)
+	}
+	var parked, configured bool
+	for _, row := range value.Items {
+		if row.RelatedID == job {
+			parked = reflect.DeepEqual(row.Flags, []string{"job_parked_now"})
+		}
+		if row.WorkerID == source {
+			configured = row.Cause == "wake_location" && row.Count == 0 && row.Kind == "routine"
+		}
+	}
+	if !parked || !configured {
+		t.Fatalf("missing current state: %+v", value.Items)
+	}
+	if one := read("?limit=1"); len(one.Items) != 1 || one.Omitted != 3 {
+		t.Fatal(one)
+	}
+	if quiet := read("?worker_id=" + url.QueryEscape(source)); len(quiet.Items) != 1 || quiet.Items[0].WorkerID != source {
+		t.Fatal(quiet)
+	}
+	projectReadResponse := a.call("GET", base+"/wake/report", reader, "", nil)
+	progressOK(t, projectReadResponse, 200)
+	var projected client.FleetWakeReport
+	decodeResponse(t, projectReadResponse, &projected)
+	if projected.ProjectID != p || projected.Projection != "project_read" || projected.EventsScanned != 2 || len(projected.Items) != 3 {
+		t.Fatalf("unexpected project-read projection: %+v", projected)
+	}
+	if value.Projection != "" {
+		t.Fatal("manager wire shape changed")
+	}
+	for _, row := range projected.Items {
+		if row.Cause == "message.sent" || row.SourceWorkerID != "" || row.SampleResourceID != "" || row.Kind != "" || row.Host != "" || row.Target != "" {
+			t.Fatalf("project read exposed private fleet metadata: %+v", row)
+		}
+	}
+	var readParked, readConfigured bool
+	for _, row := range projected.Items {
+		if row.RelatedID == job {
+			readParked = row.RelatedKind == "job" && row.Configured &&
+				reflect.DeepEqual(row.Flags, []string{"job_parked_now"})
+		}
+		if row.Cause == "wake_location" && row.WorkerID == source {
+			readConfigured = row.Configured
+		}
+	}
+	if !readParked || !readConfigured {
+		t.Fatalf("safe blocker or worker state dropped: %+v", projected.Items)
+	}
+	if !reflect.DeepEqual(before, progressState(t, a)) {
+		t.Fatal("read changed durable job/event/receipt state")
+	}
+	for _, query := range []string{"?hours=0", "?hours=169", "?limit=0", "?limit=101", "?limit=1&limit=2", "?worker_id=", "?unknown=1"} {
+		progressOK(t, a.call("GET", base+"/wake/report"+query, manager, "", nil), 400)
+	}
+	progressOK(t, a.call("GET", base+"/wake/report?worker_id="+otherWorker, reader, "", nil), 404)
+	progressOK(t, a.call("GET", "/api/v1/projects/"+otherProject+"/wake/report", manager, "", nil), 200)
+	progressOK(t, a.call("GET", "/api/v1/projects/"+otherProject+"/wake/report", reader, "", nil), 403)
+	for _, query := range []string{"", "?worker_id=" + source, "?worker_id=" + worker} {
+		r := a.call("GET", base+"/wake/report"+query, otherToken, "", nil)
+		progressOK(t, r, 403)
+		if strings.Contains(r.Body.String(), "items") || strings.Contains(r.Body.String(), worker) || strings.Contains(r.Body.String(), source) {
+			t.Fatal("report details exposed in refusal", r.Body)
+		}
+	}
+	progressOK(t, a.call("GET", base+"/wake/report", "", "", nil), 401)
+}
+
+func TestFleetWakeReportBoundedSuffixAndTimeWindow(t *testing.T) {
+	a, p, _, worker, _, _, _ := primaryFixture(t)
+	token := a.grant(p, "report-window-manager", "manage")
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	// Use synthetic durable events to cover retention and bounded-scan behavior
+	// without constructing thousands of jobs or messages.
+	old := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := a.store.DB().Exec(`UPDATE events SET created_at=? WHERE project_id=?`, old, p); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/projects/" + p + "/wake/report"
+	read := func(query string) client.FleetWakeReport {
+		r := a.call("GET", base+query, token, "", nil)
+		progressOK(t, r, 200)
+		var value client.FleetWakeReport
+		decodeResponse(t, r, &value)
+		return value
+	}
+	if value := read(""); len(value.Items) != 0 {
+		t.Fatal(value)
+	}
+	if value := read("?hours=72"); len(value.Items) != 2 {
+		t.Fatal(value)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.store.DB().Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10001)
+ INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+ SELECT ?,'report.synthetic','synthetic',1,'synthetic','{}',? FROM n`, p, now); err != nil {
+		t.Fatal(err)
+	}
+	value := read("?worker_id=" + worker + "&hours=72")
+	if !value.ScanLimited || value.EventsScanned != 10000 || len(value.Items) != 0 {
+		t.Fatalf("unbounded scan/filter: %+v", value)
+	}
+}
+
+func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
+	a, p, token, worker, _, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	err := a.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		scope := core.Scope{ProjectID: p, PrincipalID: "service-test"}
+		if _, err := inbox.PublishControllerAttention(ctx, tx, scope, "report-terminal", worker, "PRIVATE notice body", inbox.Attention{PullNumber: 42, Kind: inbox.AttentionTerminal}); err != nil {
+			return err
+		}
+		if err := inbox.PublishContactNotice(ctx, tx, scope, "report-quiet", worker, "PRIVATE quiet body", inbox.ContactRed, "develop", 0, "check", true); err != nil {
+			return err
+		}
+		return inbox.PublishContactNotice(ctx, tx, scope, "report-audible", worker, "PRIVATE audible body", inbox.ContactRed, "feature/report", 0, "check", false)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+p+"/workers/"+worker+"/pause", token, worker, "report-pause", map[string]any{"expected_revision": 0, "paused": true, "reason": "PRIVATE pause prose"}), 200)
+	manager := a.grant(p, "report-notice-manager", "manage")
+	r := a.call("GET", "/api/v1/projects/"+p+"/wake/report?worker_id="+worker, manager, "", nil)
+	progressOK(t, r, 200)
+	if strings.Contains(r.Body.String(), "PRIVATE") {
+		t.Fatal(r.Body.String())
+	}
+	var value client.FleetWakeReport
+	decodeResponse(t, r, &value)
+	var notice, contact bool
+	for _, item := range value.Items {
+		if !item.Paused {
+			t.Fatal("current pause missing", item)
+		}
+		if item.Source == "controller:branch_red" {
+			contact = item.RelatedKind == "branch" && item.RelatedID == "feature/report" && item.Count == 1
+			continue
+		}
+		if item.Cause == "message.sent" {
+			if item.Count != 1 || item.Source != "controller:pull_terminal" || item.RelatedKind != "pull" || item.RelatedID != "42" {
+				t.Fatal("quiet policy or related metadata changed", item)
+			}
+			notice = true
+		}
+	}
+	if !notice || !contact {
+		t.Fatal("controller notice absent", value)
+	}
+}
+
+func TestFleetWakeReportDistinguishesIdleAttentionFromAnUnacknowledgedInbox(t *testing.T) {
+	a, project, token, _, source, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	inbox.Register(a.mux, a.store)
+	idle := a.createWorker(project, "Waiting for stack parent")
+	manager := a.grant(project, "fleet-idle-manager", "manage")
+	base := "/api/v1/projects/" + project
+	progressOK(t, a.callWorker("POST", base+"/messages", token, source, "idle-retained-attention",
+		map[string]any{"recipient_worker_id": idle, "body": "Status: waiting for stack parent."}), 201)
+	read := func() client.FleetWakeReportItem {
+		t.Helper()
+		r := a.call("GET", base+"/wake/report?worker_id="+url.QueryEscape(idle), manager, "", nil)
+		progressOK(t, r, 200)
+		var report client.FleetWakeReport
+		decodeResponse(t, r, &report)
+		if len(report.Items) != 1 {
+			t.Fatalf("expected one retained attention observation: %+v", report)
+		}
+		return report.Items[0]
+	}
+	pending := read()
+	if !reflect.DeepEqual(pending.Flags, []string{"no_active_assigned_jobs_now"}) {
+		t.Fatalf("unacknowledged inbox work must not be marked empty: %+v", pending)
+	}
+	if _, err := a.store.DB().Exec("UPDATE inbox_recipient_state SET seen=1,acknowledged=1 WHERE project_id=? AND worker_id=? AND message_id=?",
+		project, idle, pending.SampleResourceID); err != nil {
+		t.Fatal(err)
+	}
+	empty := read()
+	if empty.Count != 1 || !reflect.DeepEqual(empty.Flags, []string{"no_active_assigned_jobs_now", "no_pending_inbox_receipts_now"}) ||
+		empty.AttemptedCount != nil || empty.DeliveredCount != nil || empty.NextFireAt != nil {
+		t.Fatalf("idle attention is not delivery evidence: %+v", empty)
+	}
+}

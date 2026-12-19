@@ -13,15 +13,16 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
 type preparedPublicationReceipt struct {
-	ExpectedRevision int64  `json:"expected_revision"`
-	SHA256           string `json:"preview_sha256"`
-	PreparedFile     string `json:"prepared_file"`
+	ExpectedRevision int64                     `json:"expected_revision"`
+	SHA256           string                    `json:"preview_sha256"`
+	PreparedFile     string                    `json:"prepared_file"`
+	Changes          client.PublicationChanges `json:"changes"`
 }
 
 func TestPublicationPrepareActualPinnedSelectionsPreserveEditorialAndApplyExactly(t *testing.T) {
@@ -74,14 +75,10 @@ func TestPublicationPrepareActualPinnedSelectionsPreserveEditorialAndApplyExactl
 	beforeProviders := f.resolverHit.Load()
 	response := invoke("publication", "prepare", "--file", changes, "--output", output)
 	var receipt preparedPublicationReceipt
-	if err := json.Unmarshal([]byte(response), &receipt); err != nil || receipt.ExpectedRevision != 1 || receipt.PreparedFile != output || len(receipt.SHA256) != 64 {
+	if err := json.Unmarshal([]byte(response), &receipt); err != nil || receipt.ExpectedRevision != 1 || receipt.PreparedFile != output || len(receipt.SHA256) != 64 || receipt.Changes.JobRefs.Upsert[0].SummaryRevision != 1 {
 		t.Fatal(response, err)
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(response), &fields); err != nil || len(fields) != 3 || fields["expected_revision"] == nil || fields["preview_sha256"] == nil || fields["prepared_file"] == nil {
-		t.Fatal("prepared receipt must contain only the three documented keys")
-	}
-	if len(response) > 16<<10 || strings.Contains(response, "PRIVATE") || strings.Contains(response, "Keep markdown") || strings.Contains(response, "Selected review") || reads.Load() != beforeReads+1 || previews.Load() != beforePreviews+1 || !reflect.DeepEqual(before, mapLedgerCounts(t, f)) {
+	if len(response) > 16<<10 || strings.Contains(response, "PRIVATE") || strings.Contains(response, "Keep markdown") || reads.Load() != beforeReads+1 || previews.Load() != beforePreviews+1 || !reflect.DeepEqual(before, mapLedgerCounts(t, f)) {
 		t.Fatal("prepare echoed full prose, reread, or mutated", response)
 	}
 	if f.resolverHit.Load() != beforeProviders {
@@ -183,9 +180,8 @@ func TestPublicationPrepareRacingOutputAndFailedReceiptKeepRecoverableFiles(t *t
 	if raw, _ := os.ReadFile(collisionPath); string(raw) != "concurrent file" {
 		t.Fatal("concurrent file replaced")
 	}
-	files, err := os.ReadDir(filepath.Dir(collisionPath))
-	if err != nil || len(files) != 1 || files[0].Name() != filepath.Base(collisionPath) {
-		t.Fatal("collision path or staging cleanup changed", files, err)
+	if files, _ := filepath.Glob(filepath.Join(filepath.Dir(collisionPath), ".fc-publication-*")); len(files) != 0 {
+		t.Fatal("staging file leaked", files)
 	}
 	for _, writer := range []interface{ Write([]byte) (int, error) }{failedMutationOutput{}, shortMapOutput{}} {
 		output := filepath.Join(t.TempDir(), "approved.json")

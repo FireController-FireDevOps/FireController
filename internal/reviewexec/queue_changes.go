@@ -9,9 +9,10 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // QueueChange edits only an existing project's scheduling list. No provider,
@@ -79,7 +80,8 @@ func validateQueueAddSettings(action string, r QueueChange) error {
 
 // applyQueueAddSettings runs inside the enqueue transaction after enrollment
 // installed any default controls: limits, then taper, then closure.
-func applyQueueAddSettings(ctx context.Context, tx *sql.Tx, scope core.Scope, r QueueChange) error {
+func (e *Engine) applyQueueAddSettings(ctx context.Context, tx *sql.Tx, scope core.Scope, r QueueChange) ([]string, error) {
+	var cancelled []string
 	for _, channel := range []string{"hosted", "cli"} {
 		round, selected := r.Rounds[channel]
 		round.Closed = round.Closed || r.ReviewClosed
@@ -103,16 +105,21 @@ func applyQueueAddSettings(ctx context.Context, tx *sql.Tx, scope core.Scope, r 
 		for _, change := range changes {
 			current, err := readRoundRecord(ctx, tx, scope.ProjectID, r.PullNumber, channel)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			revision := current.Revision
 			change.ExpectedRevision = &revision
-			if _, err := applyRoundControl(ctx, tx, scope, r.PullNumber, channel, change); err != nil {
-				return err
+			if change, err = normalizeRoundControlRequest(change); err != nil {
+				return nil, err
 			}
+			_, withdrawn, err := e.applyRoundControl(ctx, tx, scope, r.PullNumber, channel, change)
+			if err != nil {
+				return nil, err
+			}
+			cancelled = append(cancelled, withdrawn...)
 		}
 	}
-	return nil
+	return cancelled, nil
 }
 
 func validateQueueChange(action string, r QueueChange) error {
@@ -230,10 +237,15 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 	if err := validateQueueAddSettings(action, r); err != nil {
 		return nil, err
 	}
-	if !e.publishQueue {
-		return nil, core.Fail("review_projection_unavailable", "Queue changes require the Delivery workspace.", 409)
-	}
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.queue." + action, Target: "configuration", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	var cancelled []string
+	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.queue." + action, Target: "configuration", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		allowed, err := actorAllowed(ctx, tx, scope.ProjectID, scope.PrincipalID, scope.WorkerID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, core.Fail("forbidden", "Project write access is required to change its queue.", 403)
+		}
 		previous, revision, err := readConfiguration(ctx, tx, scope.ProjectID)
 		if err != nil {
 			return nil, err
@@ -241,44 +253,63 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 		if revision != r.ExpectedConfigurationRevision {
 			return nil, configurationRevisionConflict(revision)
 		}
+		if action == "remove" {
+			var operation string
+			err := tx.QueryRowContext(ctx, `SELECT id FROM review_operations WHERE project_id=? AND pull_number=? AND state NOT IN ('completed','held','failed','cancelled','rate_limited') ORDER BY created_at,id LIMIT 1`, scope.ProjectID, r.PullNumber).Scan(&operation)
+			if err == nil {
+				return nil, queueOperationPending(operation)
+			}
+			if err != sql.ErrNoRows {
+				return nil, err
+			}
+		}
 		queue, err := changedQueue(previous.Queue, action, r)
 		if err != nil {
 			return nil, err
 		}
-		if action != "restore" && slices.Equal(queue, previous.Queue) {
-			if err := reviews.CheckUnchangedExecutionMembership(ctx, tx, scope.ProjectID, queue); err != nil {
-				return nil, err
-			}
+		if action != "restore" && action != "reorder" && slices.Equal(queue, previous.Queue) {
 			return Receipt{ID: scope.ProjectID, State: "unchanged", Revision: revision}, nil
 		}
 		next := previous
 		next.Queue = queue
 		next.ExpectedRevision = &revision
+		// Planning preserves a configured capability even when temporarily unavailable.
 		if err := validateConfigurationShape(next); err != nil {
 			return nil, err
 		}
 		var restore int64
-		var retirement *reviews.RetiredPull
+		var order []int64
 		if action == "restore" {
 			restore = r.PullNumber
 		}
-		if action == "remove" {
-			if err := checkExecutionRemoval(ctx, tx, scope.ProjectID, []int64{r.PullNumber}, queue); err != nil {
-				return nil, err
-			}
-			retirement = &reviews.RetiredPull{Number: r.PullNumber, Reason: r.Reason}
+		if action == "reorder" {
+			order = r.Order
 		}
-		receipt, err := e.persistConfiguration(ctx, tx, scope, previous, next, revision, restore, retirement)
+		receipt, err := e.persistConfiguration(ctx, tx, scope, previous, next, revision, restore, order)
+		if err == nil && action == "remove" {
+			err = reviews.RetireExecutionPull(ctx, tx, scope, r.PullNumber, r.Reason)
+		}
 		if err == nil && action == "add" {
-			err = applyQueueAddSettings(ctx, tx, scope, r)
+			cancelled, err = e.applyQueueAddSettings(ctx, tx, scope, r)
+		}
+		if err == nil && action == "add" {
+			receipt.ReviewSize = reviews.ReceiptReviewSize(ctx, tx, scope.ProjectID, r.PullNumber, "")
 		}
 		return receipt, err
 	})
+	if err == nil {
+		e.notifyClosedRoundQueue(cancelled)
+	}
+	return result, err
+}
+
+func queueOperationPending(operation string) *core.Error {
+	return &core.Error{Code: "review_queue_operation_pending", Message: "This PR has a pending review operation; removal does not cancel it.", Status: 409, Details: map[string]string{"operation_id": operation}}
 }
 
 func (e *Engine) changeQueueHTTP(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := e.store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(e.store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -316,22 +347,6 @@ func (e *Engine) changeQueueHTTP(action string) http.HandlerFunc {
 			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 				core.WriteError(w, invalid())
 				return
-			}
-		}
-		if rawRounds, present := fields["rounds"]; present {
-			// Match MCP: explicit null is invalid, while omission retains defaults.
-			var rounds map[string]map[string]json.RawMessage
-			if json.Unmarshal(rawRounds, &rounds) != nil {
-				core.WriteError(w, invalid())
-				return
-			}
-			for _, round := range rounds {
-				for _, value := range round {
-					if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-						core.WriteError(w, invalid())
-						return
-					}
-				}
 			}
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")

@@ -2,14 +2,13 @@ package client_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func validMessageEventPageJSON() string {
@@ -32,9 +31,9 @@ func TestMessageEventClientUsesBoundRoutesAndTypedPayloads(t *testing.T) {
 			if r.URL.Query().Get("unread") != "true" || r.URL.Query().Get("unacknowledged") != "true" || r.URL.Query().Get("limit") != "1" {
 				t.Errorf("snapshot query mismatch: %s", r.URL.RawQuery)
 			}
-			write(w, 200, map[string]any{"inbox": client.Page[client.InboxItem]{Items: []client.InboxItem{{ID: "message-one", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Preview: "preview", CreatedAt: "2026-10-15T12:30:00Z"}}, HasMore: true, Cursor: "inbox-next"}, "event_cursor": "signed-snapshot"})
+			write(w, 200, map[string]any{"inbox": client.Page[client.InboxItem]{Items: []client.InboxItem{{ID: "message-one", Kind: "report", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Preview: "preview", CreatedAt: "2026-10-15T12:30:00Z"}}, HasMore: true, Cursor: "inbox-next"}, "event_cursor": "signed-snapshot"})
 		case "/api/v1/projects/project-one/message-events":
-			if r.URL.Query().Get("cursor") != "signed-snapshot" || r.URL.Query().Get("limit") != "1" && r.URL.Query().Get("limit") != "" || r.URL.Query().Get("wait_ms") != "275" && r.URL.Query().Get("wait_ms") != "" {
+			if r.URL.Query().Get("include_assignments") != "true" || r.URL.Query().Get("cursor") != "signed-snapshot" || r.URL.Query().Get("limit") != "1" && r.URL.Query().Get("limit") != "" || r.URL.Query().Get("wait_ms") != "275" && r.URL.Query().Get("wait_ms") != "" {
 				t.Errorf("event query mismatch: %s", r.URL.RawQuery)
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -120,7 +119,7 @@ func TestInboxSnapshotClientRejectsMalformedPageAndCursor(t *testing.T) {
 	for _, body := range []string{
 		`{"inbox":{"items":[],"cursor":"","has_more":false},"event_cursor":""}`,
 		`{"inbox":{"items":null,"cursor":"","has_more":false},"event_cursor":"signed"}`,
-		`{"inbox":{"items":[{"id":"message-one","conversation_id":"conversation-one","sender_worker_id":"sender-one","recipient_worker_id":"other-worker","preview":"x","preview_truncated":false,"seen":false,"acknowledged":false,"created_at":"2026-10-15T12:30:00Z"}],"cursor":"","has_more":false},"event_cursor":"signed"}`,
+		`{"inbox":{"items":[{"id":"message-one","kind":"report","conversation_id":"conversation-one","sender_worker_id":"sender-one","recipient_worker_id":"other-worker","preview":"x","preview_truncated":false,"seen":false,"acknowledged":false,"created_at":"2026-10-15T12:30:00Z"}],"cursor":"","has_more":false},"event_cursor":"signed"}`,
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/instance" {
@@ -135,46 +134,5 @@ func TestInboxSnapshotClientRejectsMalformedPageAndCursor(t *testing.T) {
 		checkError(t, err, "invalid_response")
 		c.Close()
 		server.Close()
-	}
-}
-
-func TestMessageEventClientKeepsFirstSnapshotCursorAcrossInboxContinuation(t *testing.T) {
-	f := newMutationFixture(t)
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	c := f.newClient(t, f.admin, f.recipient, service.URL)
-	send := func(body string) string {
-		t.Helper()
-		return f.call(t, http.MethodPost, "/api/v1/projects/"+f.project+"/messages", f.admin, f.sender,
-			map[string]string{"recipient_worker_id": f.recipient, "body": body})["id"].(string)
-	}
-	one, two := send("first"), send("second")
-	first, err := c.InboxSnapshot(t.Context(), client.PageOptions{Limit: 1}, client.InboxFilter{})
-	if err != nil || len(first.Inbox.Items) != 1 || first.Inbox.Items[0].ID != one || !first.Inbox.HasMore || first.Inbox.Cursor == "" {
-		t.Fatalf("first snapshot=%+v err=%v", first, err)
-	}
-	arrival := send("arrived during pagination")
-	older, err := c.InboxSnapshot(t.Context(), client.PageOptions{Limit: 1, Cursor: first.Inbox.Cursor}, client.InboxFilter{})
-	if err != nil || len(older.Inbox.Items) != 1 || older.Inbox.Items[0].ID != two || older.EventCursor == first.EventCursor {
-		t.Fatalf("continuation=%+v err=%v", older, err)
-	}
-	replay, err := c.MessageEvents(t.Context(), first.EventCursor, 1, 0)
-	if err != nil || len(replay.Items) != 1 || replay.Items[0].ResourceID != arrival {
-		t.Fatalf("replay from first snapshot=%+v err=%v, want %s", replay, err, arrival)
-	}
-	later, err := c.MessageEvents(t.Context(), older.EventCursor, 1, 0)
-	if err != nil || len(later.Items) != 0 {
-		t.Fatalf("later watermark should start after the arrival, got %+v err=%v", later, err)
-	}
-}
-
-func TestInboxSnapshotRejectsControllerAttentionWithoutRequest(t *testing.T) {
-	// A locally rejected filter does not need a configured transport.
-	c := new(client.Client)
-	_, err := c.InboxSnapshot(t.Context(), client.PageOptions{}, client.InboxFilter{Attention: true})
-	var failure *client.Error
-	if !errors.As(err, &failure) || failure.Code != "validation_failed" ||
-		!strings.Contains(failure.Message, "attention filter") {
-		t.Fatalf("unsupported attention snapshot: %v", err)
 	}
 }

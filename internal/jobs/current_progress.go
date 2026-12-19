@@ -10,49 +10,31 @@ import (
 	"reflect"
 	"strconv"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
-
-// ProgressSchemaSQL is the canonical schema-eight extension for backup inventory.
-func ProgressSchemaSQL() []string {
-	return []string{
-		`CREATE TABLE job_progress(project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,PRIMARY KEY(project_id,job_id),FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE);`,
-		`CREATE TABLE job_progress_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE);`,
-		`CREATE INDEX job_progress_history_project_job_sequence ON job_progress_history(project_id,job_id,sequence DESC);`,
-	}
-}
 
 type progress struct {
 	Summary  string   `json:"summary"`
 	Next     string   `json:"next"`
-	Blocker  string   `json:"blocker"`
+	Blocker  string   `json:"blocker,omitempty"`
 	Evidence []string `json:"evidence"`
 }
 type progressPatch struct {
 	Summary  *string   `json:"summary,omitempty"`
 	Next     *string   `json:"next,omitempty"`
-	Blocker  *string   `json:"blocker,omitempty"`
 	Evidence *[]string `json:"evidence,omitempty"`
 }
 
-func rejectNullFields(data []byte, out any, legacyOmitted ...string) error {
+func rejectNullFields(data []byte, out any) error {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(data, &fields) != nil || fields == nil {
 		return strictjson.ErrSyntax
 	}
-	for name, raw := range fields {
-		if !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			continue
-		}
-		omitted := false
-		for _, legacy := range legacyOmitted {
-			if name == legacy {
-				omitted = true
-				break
-			}
-		}
-		if !omitted {
+	for _, raw := range fields {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return strictjson.ErrSyntax
 		}
 	}
@@ -70,9 +52,7 @@ func (p *progressPatch) UnmarshalJSON(data []byte) error {
 func (r *editRequest) UnmarshalJSON(data []byte) error {
 	type wire editRequest
 	var v wire
-	// Legacy optional edit fields decoded null as omitted. Preserve the
-	// normalized mutation request and therefore the stored replay hash.
-	if err := rejectNullFields(data, &v, "title", "brief", "worker_id", "status"); err != nil {
+	if err := rejectNullFields(data, &v); err != nil {
 		return err
 	}
 	*r = editRequest(v)
@@ -106,13 +86,10 @@ func decodeProgress(summary, next, blocker, evidence string) (progress, error) {
 	}
 	return p, nil
 }
-
-// Storage projections below allow for SQLite encoding overhead. decodeProgress
-// still enforces the original decoded byte and canonical JSON limits.
 func readProgress(ctx context.Context, q queryer, project, id string, revision int64) (progress, int64, error) {
 	var summary, next, blocker, evidence sql.NullString
 	var last int64
-	err := q.QueryRowContext(ctx, `SELECT job_revision,CASE WHEN typeof(summary)='text' AND octet_length(summary)<=8192*octet_length('a') THEN summary END,CASE WHEN typeof(next)='text' AND octet_length(next)<=8192*octet_length('a') THEN next END,CASE WHEN typeof(blocker)='text' AND octet_length(blocker)<=4096*octet_length('a') THEN blocker END,CASE WHEN typeof(evidence_json)='text' AND octet_length(evidence_json)<=65536*octet_length('a') THEN evidence_json END FROM job_progress WHERE project_id=? AND job_id=?`, project, id).Scan(&last, &summary, &next, &blocker, &evidence)
+	err := q.QueryRowContext(ctx, `SELECT job_revision,CASE WHEN typeof(summary)='text' AND length(CAST(summary AS BLOB))<=8192 THEN summary END,CASE WHEN typeof(next)='text' AND length(CAST(next AS BLOB))<=8192 THEN next END,CASE WHEN typeof(blocker)='text' AND length(CAST(blocker AS BLOB))<=4096 THEN blocker END,CASE WHEN typeof(evidence_json)='text' AND length(CAST(evidence_json AS BLOB))<=65536 THEN evidence_json END FROM job_progress WHERE project_id=? AND job_id=?`, project, id).Scan(&last, &summary, &next, &blocker, &evidence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return progress{}, 0, progressUnavailable()
 	}
@@ -164,26 +141,16 @@ type progressPage struct {
 	HasMore bool            `json:"has_more"`
 }
 
-const progressHistoryColumns = `CASE WHEN typeof(id)='text' AND octet_length(id)<=128*octet_length('a') THEN id END,
-	project_id,CASE WHEN typeof(job_id)='text' AND octet_length(job_id)<=128*octet_length('a') THEN job_id END,job_revision,sequence,
-	CASE WHEN typeof(actor_id)='text' AND octet_length(actor_id)<=128*octet_length('a') THEN actor_id END,
-	CASE WHEN typeof(worker_id)='text' AND octet_length(worker_id)<=4096*octet_length('a') THEN worker_id END,
-	CASE WHEN typeof(summary)='text' AND octet_length(summary)<=8192*octet_length('a') THEN summary END,CASE WHEN typeof(next)='text' AND octet_length(next)<=8192*octet_length('a') THEN next END,CASE WHEN typeof(blocker)='text' AND octet_length(blocker)<=4096*octet_length('a') THEN blocker END,CASE WHEN typeof(evidence_json)='text' AND octet_length(evidence_json)<=65536*octet_length('a') THEN evidence_json END,
-	CASE WHEN typeof(created_at)='text' AND octet_length(created_at)<=64*octet_length('a') THEN created_at END`
+const progressHistoryColumns = `id,project_id,job_id,job_revision,sequence,actor_id,worker_id,CASE WHEN typeof(summary)='text' AND length(CAST(summary AS BLOB))<=8192 THEN summary END,CASE WHEN typeof(next)='text' AND length(CAST(next AS BLOB))<=8192 THEN next END,CASE WHEN typeof(blocker)='text' AND length(CAST(blocker AS BLOB))<=4096 THEN blocker END,CASE WHEN typeof(evidence_json)='text' AND length(CAST(evidence_json AS BLOB))<=65536 THEN evidence_json END,created_at`
 
 func scanProgressEntry(row checkpointScanner, jobRevision int64) (progressEntry, error) {
 	var v progressEntry
-	var id, jobID, actor, worker, createdAt sql.NullString
 	var summary, next, blocker, refs sql.NullString
-	err := row.Scan(&id, &v.ProjectID, &jobID, &v.JobRevision, &v.Sequence, &actor, &worker, &summary, &next, &blocker, &refs, &createdAt)
+	err := row.Scan(&v.ID, &v.ProjectID, &v.JobID, &v.JobRevision, &v.Sequence, &v.ActorID, &v.WorkerID, &summary, &next, &blocker, &refs, &v.CreatedAt)
 	if err != nil {
 		return v, err
 	}
-	if !id.Valid || !jobID.Valid || !actor.Valid || !worker.Valid || !createdAt.Valid {
-		return v, progressUnavailable()
-	}
-	v.ID, v.JobID, v.ActorID, v.WorkerID, v.CreatedAt = id.String, jobID.String, actor.String, worker.String, createdAt.String
-	if !validPrimaryID(v.ID) || !validStoredJobProjectID(v.ProjectID) || !validPrimaryID(v.JobID) || !validPrimaryID(v.ActorID) || !validRetainedJobOwner(v.WorkerID) || v.JobRevision < 1 || v.JobRevision > jobRevision || v.Sequence < 1 || !contextTime(v.CreatedAt) || !summary.Valid || !next.Valid || !blocker.Valid || !refs.Valid {
+	if !validPrimaryID(v.ID) || !validStoredJobProjectID(v.ProjectID) || !validPrimaryID(v.JobID) || !validPrimaryID(v.ActorID) || v.WorkerID != "" && !validPrimaryID(v.WorkerID) || v.JobRevision < 1 || v.JobRevision > jobRevision || v.Sequence < 1 || !contextTime(v.CreatedAt) || !summary.Valid || !next.Valid || !blocker.Valid || !refs.Valid {
 		return v, progressUnavailable()
 	}
 	v.Progress, err = decodeProgress(summary.String, next.String, blocker.String, refs.String)
@@ -191,7 +158,7 @@ func scanProgressEntry(row checkpointScanner, jobRevision int64) (progressEntry,
 }
 func currentProgressHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -206,79 +173,17 @@ func currentProgressHistory(store *core.Store) http.HandlerFunc {
 			return
 		}
 		id := r.PathValue("job_id")
-		legacy := "job-progress:" + scope.ProjectID + ":" + id + ":sequence-desc"
-		cursorScope := boundedJobsCursorScope(scope)
-		filter := legacy
-		if cursorScope.ProjectID != scope.ProjectID {
-			filter = "job-progress-compact:" + id + ":sequence-desc"
-		}
-		before, err := progressCursor(store, cursorScope, filter, r)
-		if err != nil && cursorScope.ProjectID != scope.ProjectID {
-			before, err = progressCursor(store, scope, legacy, r)
-		}
+		filter := "job-progress:" + scope.ProjectID + ":" + id + ":sequence-desc"
+		before, err := progressCursor(store, scope, filter, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		result := progressPage{Items: []progressEntry{}}
+		var result progressPage
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			j, err := readJob(ctx, tx, scope.ProjectID, id)
-			if err != nil {
-				return err
-			}
-			query := `SELECT ` + progressHistoryColumns + ` FROM job_progress_history WHERE project_id=? AND job_id=?`
-			args := []any{scope.ProjectID, id}
-			if before > 0 {
-				query += ` AND sequence<?`
-				args = append(args, before)
-			}
-			query += ` ORDER BY sequence DESC LIMIT ?`
-			args = append(args, limit+1)
-			rows, err := tx.QueryContext(ctx, query, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			encodedItems := 0
-			lastCursor := ""
-			for rows.Next() {
-				if len(result.Items) == limit {
-					result.HasMore = true
-					break
-				}
-				v, err := scanProgressEntry(rows, j.Revision)
-				if err != nil {
-					return err
-				}
-				encoded, err := json.Marshal(v)
-				if err != nil {
-					return progressUnavailable()
-				}
-				cursor := store.Cursor(cursorScope, filter, strconv.FormatInt(v.Sequence, 10))
-				// Reserve the exact continuation envelope, array separators,
-				// and trailing newline. A terminal page omits the cursor.
-				envelope, err := json.Marshal(progressPage{Items: []progressEntry{}, HasMore: true, Cursor: cursor})
-				if err != nil {
-					return progressUnavailable()
-				}
-				if len(envelope)+encodedItems+len(encoded)+len(result.Items)+1 > maxProgressHistory {
-					if len(result.Items) == 0 {
-						return progressUnavailable()
-					}
-					result.HasMore = true
-					break
-				}
-				encodedItems += len(encoded)
-				lastCursor = cursor
-				result.Items = append(result.Items, v)
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			if result.HasMore {
-				result.Cursor = lastCursor
-			}
-			return nil
+			var err error
+			result, err = readCurrentProgressPage(ctx, tx, store, scope, id, filter, before, limit, maxProgressHistory)
+			return err
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -286,6 +191,69 @@ func currentProgressHistory(store *core.Store) http.HandlerFunc {
 		}
 		writeProgressJSON(w, result, maxProgressHistory)
 	}
+}
+
+// readCurrentProgressPage applies both the item count and encoded response
+// budget to this existing signed sequence cursor.
+func readCurrentProgressPage(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, id, filter string, before int64, limit, budget int) (progressPage, error) {
+	result := progressPage{Items: []progressEntry{}}
+	j, err := readJob(ctx, tx, scope.ProjectID, id)
+	if err != nil {
+		return result, err
+	}
+	query := `SELECT ` + progressHistoryColumns + ` FROM job_progress_history WHERE project_id=? AND job_id=?`
+	args := []any{scope.ProjectID, id}
+	if before > 0 {
+		query += ` AND sequence<?`
+		args = append(args, before)
+	}
+	query += ` ORDER BY sequence DESC LIMIT ?`
+	args = append(args, limit+1)
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	encodedItems := 0
+	lastCursor := ""
+	for rows.Next() {
+		if len(result.Items) == limit {
+			result.HasMore = true
+			break
+		}
+		v, err := scanProgressEntry(rows, j.Revision)
+		if err != nil {
+			return result, err
+		}
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return result, progressUnavailable()
+		}
+		cursor := store.Cursor(scope, filter, strconv.FormatInt(v.Sequence, 10))
+		// Reserve the candidate's continuation envelope, array separators,
+		// and trailing newline. A terminal page can only be smaller.
+		envelope, err := json.Marshal(progressPage{Items: []progressEntry{}, HasMore: true, Cursor: cursor})
+		if err != nil {
+			return result, progressUnavailable()
+		}
+		if len(envelope)+encodedItems+len(encoded)+len(result.Items)+1 > budget {
+			if len(result.Items) == 0 {
+				return result, progressUnavailable()
+			}
+			result.HasMore = true
+			break
+		}
+		encodedItems += len(encoded)
+		lastCursor = cursor
+		result.Items = append(result.Items, v)
+	}
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
+	if result.HasMore {
+		result.Cursor = lastCursor
+	}
+	return result, nil
 }
 
 // ValidateProgressSnapshot verifies canonical current records and the retained
@@ -408,9 +376,6 @@ func applyProgressPatch(p progress, patch *progressPatch) progress {
 	if patch.Next != nil {
 		p.Next = *patch.Next
 	}
-	if patch.Blocker != nil {
-		p.Blocker = *patch.Blocker
-	}
 	if patch.Evidence != nil {
 		p.Evidence = append([]string{}, (*patch.Evidence)...)
 	}
@@ -425,20 +390,11 @@ type remainingChecklist struct {
 }
 type currentJob struct {
 	job
-	Progress  progress           `json:"progress"`
-	Checklist remainingChecklist `json:"checklist"`
-	Notes     notePage           `json:"notes"`
-	BlockedBy []string           `json:"blocked_by"`
-}
-
-func currentJobResponseLimit(projectID string) int {
-	if len(projectID) <= 128 {
-		return maxJobContext
-	}
-	// Allow just the exact JSON expansion of the authoritative top-level ID.
-	// The typed HTTP transport still caps the full reply at four MiB.
-	encoded, _ := json.Marshal(projectID)
-	return min(maxJobContext+len(encoded)-2, maxProgressHistory)
+	Progress            progress           `json:"progress"`
+	Checklist           remainingChecklist `json:"checklist"`
+	Notes               notePage           `json:"notes"`
+	Blockers            []jobblocker.Entry `json:"blockers"`
+	QuietTimeoutSeconds int                `json:"quiet_timeout_seconds"`
 }
 
 func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, id string) (currentJob, error) {
@@ -451,13 +407,17 @@ func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope co
 	if !validContextJob(result.job) {
 		return result, contextUnavailable()
 	}
-	if result.BlockedBy, err = readBlockers(ctx, tx, scope.ProjectID, id); err != nil {
+	if result.Blockers, err = readBlockers(ctx, tx, scope.ProjectID, id); err != nil {
+		return result, err
+	}
+	if result.QuietTimeoutSeconds, err = readQuietTimeout(ctx, tx, scope.ProjectID, id); err != nil {
 		return result, err
 	}
 	result.Progress, _, err = readProgress(ctx, tx, scope.ProjectID, id, result.Revision)
 	if err != nil {
 		return result, err
 	}
+	result.Progress.Blocker = ""
 	revision, items, err := readChecklist(ctx, tx, scope.ProjectID, id)
 	if err != nil {
 		return result, err
@@ -470,12 +430,6 @@ func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope co
 			result.Checklist.Remaining = append(result.Checklist.Remaining, item)
 		}
 	}
-	result.Notes = notePage{Items: []noteSummary{}}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return result, err
-	}
-	budget := min(maxNotePageResponse, currentJobResponseLimit(scope.ProjectID)-len(encoded)-1)
-	result.Notes, err = readNotePage(ctx, tx, store, scope, noteListFilter{Route: "notes-current", JobID: id, Status: "pending"}, 5, nil, budget)
+	result.Notes, err = readNotePage(ctx, tx, store, scope, noteListFilter{Route: "notes-current", JobID: id, Status: "pending"}, 5, nil)
 	return result, err
 }

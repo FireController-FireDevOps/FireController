@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
+import { PageSkeleton } from './loading';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 
 export type AdoptionObligationKind = 'finding' | 'route' | 'result';
@@ -86,12 +87,16 @@ export function CarriedObligationContent({
         {value.status === 'resolved' ? 'Resolved after cutover' : 'Open carried work'} · originally{' '}
         {value.original.original_status}
       </p>
-      <EditorialMarkdown passiveLinks className="full-text">{value.original.summary}</EditorialMarkdown>
+      <EditorialMarkdown className="full-text" passiveLinks={receiverSnapshot}>
+        {value.original.summary}
+      </EditorialMarkdown>
       {value.retarget && (
         <section aria-label="Routed work reassignment">
           <h4>{receiverSnapshot ? 'Receiver in this snapshot' : 'Current receiver'}</h4>
           <p>{value.retarget.target_pull_number ? `PR #${value.retarget.target_pull_number}` : 'Unassigned'}</p>
-          <EditorialMarkdown passiveLinks className="full-text">{value.retarget.reason}</EditorialMarkdown>
+          <EditorialMarkdown className="full-text" passiveLinks={receiverSnapshot}>
+            {value.retarget.reason}
+          </EditorialMarkdown>
         </section>
       )}
       <p className="item-meta">
@@ -105,8 +110,13 @@ export function CarriedObligationContent({
       {value.resolution && (
         <section aria-label="Carried work resolution">
           <h4>Resolution</h4>
-          <EditorialMarkdown passiveLinks className="full-text">{value.resolution.reason}</EditorialMarkdown>
-          <Evidence items={value.resolution.evidence} emptyMessage="No evidence pointers were recorded for this resolution." />
+          <EditorialMarkdown className="full-text" passiveLinks={receiverSnapshot}>
+            {value.resolution.reason}
+          </EditorialMarkdown>
+          <Evidence
+            items={value.resolution.evidence}
+            emptyMessage="No evidence pointers were recorded for this resolution."
+          />
         </section>
       )}
       <details>
@@ -138,7 +148,13 @@ export function CarriedObligationContent({
   );
 }
 
-export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionObligationItem; pageKey: QueryKey }) {
+export function CarriedObligationDetail({
+  item,
+  onRetireFocus,
+}: {
+  item: AdoptionObligationItem;
+  onRetireFocus?: () => void;
+}) {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
   const query = useQuery({
@@ -147,10 +163,15 @@ export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionOblig
       const readSignal = signalFor(session, signal);
       const detail = await session.api.reviewObligation(item.id, readSignal);
       if (!readSignal.aborted && detail.id === item.id && detail.status === 'resolved') {
-        const page = client.getQueryData<AdoptionObligationPage>(pageKey);
-        if (page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) {
-          // The list only contains open work. Retire this exact stale row
-          // immediately, then refresh the same page to reconcile its cursor.
+        const prefix = [...key, 'reviews', 'current', 'adoption-obligations'];
+        const pages = client.getQueriesData<AdoptionObligationPage>({
+          queryKey: prefix,
+          predicate: ({ queryKey }) => queryKey.length === prefix.length + 2,
+        });
+        if (item.revision <= detail.revision) onRetireFocus?.();
+        for (const [pageKey, page] of pages) {
+          if (!page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) continue;
+          // Retire stale rows immediately; refresh just the changed pages to reconcile their cursors.
           client.setQueryData<AdoptionObligationPage>(pageKey, {
             ...page,
             items: page.items.filter((current) => current.id !== detail.id || current.revision > detail.revision),
@@ -182,20 +203,32 @@ export function CarriedObligationDetail({ item, pageKey }: { item: AdoptionOblig
         </button>
       </div>
     );
-  if (!query.data) return <p role="status">Loading carried review work…</p>;
+  if (!query.data) return <PageSkeleton rows={2} label="Loading carried review work" />;
   if (query.data.status !== item.status) return <p role="status">Checking the current carried work list…</p>;
   return <CarriedObligationContent value={query.data} />;
 }
 
-function CarriedObligationRow({ item, pageKey }: { item: AdoptionObligationItem; pageKey: QueryKey }) {
+export function handOffCarriedRowFocus(row: HTMLLIElement | null, focusRetirement: () => void) {
+  if (row?.contains(row.ownerDocument.activeElement)) focusRetirement();
+}
+
+function CarriedObligationRow({
+  item,
+  focusRetirement,
+}: {
+  item: AdoptionObligationItem;
+  focusRetirement: () => void;
+}) {
   const [open, setOpen] = useState(false);
+  const row = useRef<HTMLLIElement>(null);
+  const onRetireFocus = () => handOffCarriedRowFocus(row.current, focusRetirement);
   return (
-    <li className="review-history-row">
+    <li className="review-history-row" ref={row}>
       <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary aria-label={`Read carried ${kindLabel[item.kind].toLowerCase()} ${item.source_key}`}>
           <strong>{kindLabel[item.kind]}</strong> · <code>{item.source_key}</code>
         </summary>
-        {open && <CarriedObligationDetail item={item} pageKey={pageKey} />}
+        {open && <CarriedObligationDetail item={item} onRetireFocus={onRetireFocus} />}
       </details>
     </li>
   );
@@ -206,6 +239,12 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
   const paging = usePaging();
   const [hasNavigated, setHasNavigated] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const [keepVisible, setKeepVisible] = useState(false);
+  const focusRetirement = () => {
+    heading.current?.focus();
+    // The heading remains a valid destination even when its last row retires.
+    setKeepVisible(true);
+  };
   const movePage = (move: () => void) => {
     // The pager can disappear on an uncached read. Focus the persistent
     // section heading before changing the cursor, not after the async read.
@@ -232,10 +271,21 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
     query.data &&
     (excludeRoutes ? { ...query.data, items: query.data.items.filter((item) => item.kind !== 'route') } : query.data);
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
-  if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error && !hasNavigated) return null;
+  if (
+    page &&
+    !page.items.length &&
+    paging.number === 1 &&
+    !page.next_cursor &&
+    !query.error &&
+    !hasNavigated &&
+    !keepVisible
+  )
+    return null;
   return (
     <section className="panel review-history" aria-label={`PR #${number} carried review work`}>
-      <h3 ref={heading} tabIndex={-1}>Carried review work</h3>
+      <h3 ref={heading} tabIndex={-1}>
+        Carried review work
+      </h3>
       {query.error ? (
         <>
           <div role="alert" className="notice">
@@ -253,11 +303,15 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
             )}
           </div>
           {paging.number > 1 && !terminal && (
-            <Pager paging={{ ...paging, previous: () => movePage(paging.previous) }} label="carried obligations" busy={query.isFetching} />
+            <Pager
+              paging={{ ...paging, previous: () => movePage(paging.previous) }}
+              label="carried obligations"
+              busy={query.isFetching}
+            />
           )}
         </>
       ) : !page ? (
-        <p role="status">Loading carried review work…</p>
+        <PageSkeleton rows={2} label="Loading carried review work" />
       ) : (
         <>
           {page.items.length ? (
@@ -272,7 +326,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               </p>
               <ul className="review-history-run-list">
                 {page.items.map((item) => (
-                  <CarriedObligationRow key={item.id} item={item} pageKey={pageKey} />
+                  <CarriedObligationRow key={item.id} item={item} focusRetirement={focusRetirement} />
                 ))}
               </ul>
             </>

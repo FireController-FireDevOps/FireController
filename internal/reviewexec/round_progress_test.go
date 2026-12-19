@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func roundProgressPath(project string) string {
@@ -99,7 +99,7 @@ func TestRoundProgressStoredFactsAndCompactHTTPWithoutCapabilities(t *testing.T)
 	}
 }
 
-func TestRoundProgressClosedCurrentEpochCountsAllLiveStates(t *testing.T) {
+func TestRoundProgressClosedCurrentEpochCountsStartedWork(t *testing.T) {
 	for _, state := range []string{"queued", "preparing", "posting", "active", "uncertain"} {
 		t.Run(state, func(t *testing.T) {
 			f := roundFixture(t)
@@ -132,12 +132,16 @@ func TestRoundProgressClosedCurrentEpochCountsAllLiveStates(t *testing.T) {
 			if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "close-live", 2, channel, RoundControlRequest{ExpectedRevision: &revision, Action: "close"}); err != nil {
 				t.Fatal(err)
 			}
+			var pending int64 = 1
+			if state == "queued" {
+				pending = 0
+			}
 			before := roundTables(t, f) + policyState(t, f)
 			result := readProgress(t, f, 2)
 			for _, actual := range result.Items[0].Channels {
 				if actual.Channel == channel {
-					if !actual.Closed || actual.Pending != 1 || actual.Epoch != 1 || actual.Revision != 2 || actual.Used != 0 {
-						t.Fatal("closure hid live capacity or counted consumed credit", actual)
+					if !actual.Closed || actual.Pending != pending || actual.Epoch != 1 || actual.Revision != 2 || actual.Used != 0 {
+						t.Fatal("closure did not distinguish queued work from started work", actual)
 					}
 				} else if actual.Configured || actual.Pending != 0 {
 					t.Fatal("pending work crossed channels", actual)
@@ -363,9 +367,6 @@ func TestRoundProgressLedgerOnlyTerminalTransitionInvalidatesWithoutProjection(t
 		}
 		t.Run(name, func(t *testing.T) {
 			f := attemptProjectionFixture(t, false)
-			if err := EnsureRoundSchema(t.Context(), f.store); err != nil {
-				t.Fatal(err)
-			}
 			roundGrant(t, f, 2, "cli", 0, 0, 3, "ledger-grant")
 			receipt := f.enqueue(t, attemptProject, "ledger-only-pending", "cli", 2, 1)
 			a := f.start(t, attemptProject, receipt)
@@ -407,9 +408,6 @@ func TestRoundProgressLedgerOnlyTerminalTransitionInvalidatesWithoutProjection(t
 
 func TestRoundProgressLedgerOnlyHostedSettlementInvalidatesAtomically(t *testing.T) {
 	f := attemptProjectionFixture(t, false)
-	if err := EnsureRoundSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	// Bind to the current grant through normal acceptance, before any attempt
 	// exists. Settlement must release pending capacity without final credit.
 	roundGrant(t, f, 2, "hosted", 0, 0, 2, "settlement-grant")
@@ -481,9 +479,6 @@ func TestRoundProgressLedgerOnlyHostedSettlementInvalidatesAtomically(t *testing
 
 func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.T) {
 	f := attemptProjectionFixture(t, false)
-	if err := EnsureRoundSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	roundGrant(t, f, 2, "cli", 0, 0, 3, "recovery-cli-grant")
 	roundGrant(t, f, 2, "hosted", 0, 0, 2, "recovery-hosted-grant")
 	preparingReceipt := f.enqueue(t, attemptProject, "recovery-preparing", "cli", 2, 1)

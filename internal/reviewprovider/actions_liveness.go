@@ -21,7 +21,7 @@ type ActionsLiveness struct {
 
 type ActionsLivenessRun struct {
 	ActionsHeadRun
-	Aged     bool   // UpdatedAt was at least the diagnostic threshold before observation; not proof of death.
+	Aged     bool   // UpdatedAt exceeds the caller's diagnostic threshold, not proof of death.
 	Capacity string // Always unknown: workflow status does not establish runner/lock ownership.
 }
 
@@ -30,10 +30,6 @@ type ActionsLivenessRun struct {
 // pages are not atomic; duplicates or any incomplete page refuse the entire scan.
 // Even a successful scan cannot prove absence of runs moving between buckets.
 func (g *GitHub) ObserveActionsLiveness(ctx context.Context, repository string, repositoryID int64, age time.Duration) (ActionsLiveness, error) {
-	return g.observeActionsLiveness(ctx, repository, repositoryID, age, time.Now)
-}
-
-func (g *GitHub) observeActionsLiveness(ctx context.Context, repository string, repositoryID int64, age time.Duration, now func() time.Time) (ActionsLiveness, error) {
 	if ctx == nil || !validRepositorySelector(repository) || repositoryID <= 0 || age < time.Hour || age > 30*24*time.Hour {
 		return ActionsLiveness{}, invalidSelector()
 	}
@@ -42,6 +38,7 @@ func (g *GitHub) observeActionsLiveness(ctx context.Context, repository string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	start := time.Now().UTC()
 	out := ActionsLiveness{Repository: repository, RepositoryID: repositoryID, Runs: []ActionsLivenessRun{}}
 	budget := &actionsBudget{}
 	seen := map[int64]bool{}
@@ -76,8 +73,11 @@ func (g *GitHub) observeActionsLiveness(ctx context.Context, repository string, 
 				}
 				created, _ := actionsTime(r.CreatedAt)
 				updated, _ := actionsTime(r.UpdatedAt)
+				if updated.After(start) {
+					return ActionsLiveness{}, ciInventoryIncomplete()
+				}
 				seen[r.ID], numbers[number] = true, true
-				out.Runs = append(out.Runs, ActionsLivenessRun{ActionsHeadRun: ActionsHeadRun{ID: r.ID, CheckSuiteID: r.CheckSuiteID, WorkflowID: r.WorkflowID, RunNumber: r.RunNumber, RunAttempt: r.RunAttempt, RepositoryID: r.Repository.ID, Repository: r.Repository.FullName, HeadSHA: r.HeadSHA, Event: r.Event, Status: r.Status, CreatedAt: created, UpdatedAt: updated}, Capacity: "unknown"})
+				out.Runs = append(out.Runs, ActionsLivenessRun{ActionsHeadRun: ActionsHeadRun{ID: r.ID, CheckSuiteID: r.CheckSuiteID, WorkflowID: r.WorkflowID, RunNumber: r.RunNumber, RunAttempt: r.RunAttempt, RepositoryID: r.Repository.ID, Repository: r.Repository.FullName, HeadSHA: r.HeadSHA, Event: r.Event, Status: r.Status, CreatedAt: created, UpdatedAt: updated}, Aged: start.Sub(updated) >= age, Capacity: "unknown"})
 			}
 			count += len(envelope.Runs)
 			next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, url.Values{"status": {status}})
@@ -95,31 +95,9 @@ func (g *GitHub) observeActionsLiveness(ctx context.Context, repository string, 
 			}
 		}
 	}
-	// Run rows bind their repository themselves. An empty inventory has no
-	// such row, so confirm the numeric repository's name before reporting it.
-	// Empty scans use five pages plus this one lookup; the overall bound
-	// remains ten GETs, and the same aggregate deadline still applies.
-	if len(out.Runs) == 0 {
-		identity, err := g.Repository(ctx, repositoryID)
-		if err != nil {
-			return ActionsLiveness{}, err
-		}
-		if !strings.EqualFold(identity.FullName, repository) {
-			return ActionsLiveness{}, invalidResponse(false, http.StatusOK)
-		}
-	}
 	if ctx.Err() != nil {
 		return ActionsLiveness{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 	}
-	// A run may legitimately update while its page is being fetched.
-	// Use the same completion observation for timestamp admission and age.
-	out.ObservedAt = now().UTC()
-	for i := range out.Runs {
-		run := &out.Runs[i]
-		if run.UpdatedAt.After(out.ObservedAt) {
-			return ActionsLiveness{}, ciInventoryIncomplete()
-		}
-		run.Aged = out.ObservedAt.Sub(run.UpdatedAt) >= age
-	}
+	out.ObservedAt = time.Now().UTC()
 	return out, nil
 }

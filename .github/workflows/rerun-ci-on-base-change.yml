@@ -21,8 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
-      actions: write
-      contents: read
       pull-requests: read
     steps:
       - name: Report a current base retarget without rerunning CI

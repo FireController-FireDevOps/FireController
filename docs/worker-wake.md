@@ -1,79 +1,91 @@
-# Codex worker wake delivery
+# Worker wake-ups
 
-The enrollment tools bind a worker to an **existing Codex chat** on its own host.
-Run the claim from the chat's own FireController worker binding, using the chat's
-actual thread ID and the hostname visible to the Codex process. Reading, replacing
-or clearing a location requires a connector credential explicitly bound to that
-worker in the project. Selecting a worker for request attribution on an ordinary
-project credential does not grant enrollment authority. The native project-manager
-profile used by the host helper is separate from enrollment.
+**In short:** when one of your agents gets a new message, has messages waiting for acknowledgment, or has a job ready to start, FireController can wake that agent's chat so it picks the work up without you typing anything. It works with Codex chats, Claude Code sessions and claude.ai routines; a ChatGPT dot is woken by the server itself through [remote MCP events](remote-mcp.md#events). To use it, run the [wake helper](../tools/wake/README.md) on the machine where the chats run, and have each chat claim its wake-ups once when it starts. The rest of this page is the detailed reference.
 
-Enrollment records a proposal, not a delivery authorization. An instance
-administrator must independently verify the worker's intended existing chat on
-the named host, then approve its exact current revision, claim generation, host, and target through
-the native `PUT /api/v1/projects/{project_id}/wake/approvals/{worker_id}` route.
-Use the usual idempotency key and JSON fields `expected_revision`, `expected_claim_generation`, `host`, and `target`. The worker reads its own `GET /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` using a connector credential with project read access explicitly bound to that worker. It passes the response's `revision`, `claim_generation`, `host`, and `target` to the instance administrator; the first two map to `expected_revision` and `expected_claim_generation`. The worker refreshes the same read after approval to see the new generation and `host_wake: true`. Administrator or manager access alone does not grant this self-read. The manager's `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` revalidates an existing approved delivery against its known host, generation, and attention sequence; it does not supply the enrollment revision. Previously saved claims are not automatically approved.  Clearing
-or changing a claim invalidates approval, and each new approval starts delivery
-at that point without replaying earlier attention. One host/chat destination
-cannot have two approved workers. Merely knowing its coordinates is not proof.
+## Implementation status
 
-Run the Unix/WSL host helper as the same OS user as Codex, using a native
-FireController profile bound to one project with management permission. For
-example, from the repository root:
+The wake location store, its API, typed client and MCP tools are implemented. The local helper `fc-wake` in [tools/wake](../tools/wake/README.md) wakes Codex chats, Claude Code sessions and claude.ai sessions. Codex workers and host-spawned Claude Code workers without a local profile are woken by a host helper that holds one project-manager login. The worker spawn API, CLI and MCP tool queue and track starts for both runtimes. Local tests cover provisioning, exact-key recovery and the host hand-off. A live connector-to-chat rollout has yet to be verified.
+
+## Fleet wake report
+
+Use MCP `fleet_wake_report` or CLI `workers wake-report [--worker WORKER_ID] [--hours N] [--limit N]` to inspect retained attention causes across the bound project, noisiest first. Read (`read`) permission is required on the selected project; no management permission is needed. A grant limited to another project confers no access here. HTTP: `GET /api/v1/projects/{project_id}/wake/report`, with optional `worker_id`, `hours` (default 24, 1–168) and `limit` (default 50, 1–100). This is one provider-free read; it does not subscribe, acknowledge messages, change wake or scheduling settings, or contact a runtime. No GUI is provided.
+
+Project readers see only retained job-ready activity and current worker state. This projection omits inbox events and counts, peer relationships, sample event IDs, and wake destinations. Existing job IDs are included only when retained in this project. The full report remains available to managers of the selected project.
+
+Manager rows group message arrivals by recipient, source and related work, and ready events by recipient, source and job. Each row gives the source worker when present, controller notice kind when retained, related job/operation/evidence/PR/branch when known, one sample resource ID, count and first/latest occurrence within the selected elapsed window. Rows also show the worker's current claimed destination, pause and retirement state. A claimed destination with no matching cause appears as a zero-count `wake_location` row. Messages, pause reasons, credentials, callback URLs and private helper configuration are excluded.
+
+`configured` describes a current wake-location claim, not an active helper, hosted subscription or successful wake. `attempted_count`, `delivered_count` and `next_fire_at` are `null`: these facts are not retained in a server delivery ledger. The helper keeps its attempt/reminder timing privately; burst settling, throttles, quiet hours and runtime state affect actual firing. Connector subscription watermarks can advance after skips or exhausted retries and do not prove delivery. Hosted subscription configuration is outside this report. Counts measure attention causes, and several causes may produce one settled wake.
+
+Current `job_parked_now`, `job_blocked_now`, `job_completed_now`, `job_missing_now` and `job_reassigned_now` flags identify ready pings worth investigating for unnecessary or empty work. They do not prove that a historical wake fired or was unnecessary when it fired. Quiet/withdrawn contact arrivals retain the existing wake-feed exclusion. The report never changes those policies.
+
+The report examines at most the newest 10,000 project events and 10,000 current wake locations; filtering by worker does not extend the event suffix. `events_scanned` counts only examined job-ready events in the project-read projection; for managers it counts all examined events. `scan_limited` reports capped location scans and, for managers, capped event scans. `omitted` counts ranked rows beyond the requested limit within that scan. Retention can prune earlier evidence, so an empty report does not prove no wakes occurred. `coverage` carries these limitations in the structured result. Equal counts sort deterministically by worker, cause, source, source worker and related work. No pagination or full-history completeness is claimed.
+
+## Wake location
+
+A worker's wake location says which chat its agent lives in now. It holds `kind`, `host` and `target`:
+
+| Kind | Host | Target |
+| --- | --- | --- |
+| `codex` | the machine (`hostname`) | the Codex thread id (`$CODEX_THREAD_ID`) |
+| `claude` | the machine (`hostname`) | the Claude Code session id (`$CLAUDE_CODE_SESSION_ID`) |
+| `routine` | none | the id (`trig_...`) of a claude.ai routine that posts into the session |
+
+Values use letters, digits and `. _ - :` only. The agent claims its location itself, usually once at chat start, with MCP `worker_wake_location_claim` or `PUT /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` (body `{kind, host, target}`, `Idempotency-Key` required, write access). The newest claim wins and replaces any other chat; repeating the current claim returns `unchanged`. `GET` on the same path (read access) returns `{worker_id, revision, kind, host, target, claimed_at}`; revision 0 means no claim. Claims keep the current value only, in `worker_wake_locations` (jobs schema 11), and record the acting principal and worker. Nothing is shown in the browser. CLI: `workers wake-claim [WORKER_ID] --kind KIND [--host HOST] --target TARGET --key KEY`. `DELETE` on the same path (write access, `Idempotency-Key` required; MCP `worker_wake_location_clear`, CLI `workers wake-clear`) removes the claim so no chat is woken until the next claim; clearing an unclaimed worker returns `unchanged`.
+
+## Spawn a worker
+
+Install or upgrade `fc-wake` before adding a new config field. Managed deployments refresh the installed helper through `deploy.py`. On a host with an existing manager profile, add each canonical project handle and its absolute main checkout path to `project_checkouts` in the [wake helper configuration](../tools/wake/README.md#start-a-chat-for-a-new-worker). Run `fc-wake -check` before restarting the service. It lists managed project handles and exits with an error if a managed project has no checkout entry. For a manual registration-first launch of an existing Codex worker, the [wake helper](../tools/wake/README.md#start-an-approved-codex-launch-manually) uses the same checkout mapping and verifies the exact current assigned job and revision before opening the chat. The legacy immediate-prompt command remains separate. The helper rejects invalid known values and warns about unknown top-level fields it ignores. The target runtime must already have a FireController MCP connection that may act as workers created in this project, such as a connector with a wildcard worker grant. The launch does not create credentials or edit host client settings.
+
+From any project writer's bound connection, call MCP `worker_spawn` or CLI `fctl workers spawn`. Supply a worker `name`, `role_brief`, target `host` and `kind`. Choose either `job_id` plus the current `expected_revision` of an active job, or `title` plus `brief` for a new active job. Optional `model` and `effort` override host defaults. Claude Code also requires `permission_mode` (`default`, `acceptEdits`, `plan`, `dontAsk` or `auto`). Optional `extra_instructions` appear after the generated first message. Keep the job brief as the authoritative task.
 
 ```sh
-go build -o /tmp/fc-wake ./tools/wake
-/tmp/fc-wake --profile-file /path/to/profiles.json --profile project-manager
+fctl --profile project-manager workers spawn --key start-next-job --name "Build worker" \
+  --role-brief "Implement the assigned job and report verification." \
+  --host dev-workstation --kind codex \
+  --job JOB_ID --expect-revision 3
 ```
 
-Run one helper per selected project and host. The helper subscribes to a
-project-manager host feed; ordinary worker/project event subscriptions are
-unchanged. The feed transmits only eligible wake coordinates, not message or
-job contents. Before a local enqueue the helper checks that the exact attention
-and claim are still valid for the same worker, project, host and generation.
-Paused/retired workers, superseded locations, and no-longer-pending work are not
-eligible. Clearing, replacing, or pausing a claim takes effect on the next
-check; a wake that already passed its final check can still enqueue afterward.
-There is no recall or strict handoff fence. The host cursor still advances
-past events it observes while their worker is paused, so that worker cannot
-block other workers on the host. Resuming does not backfill those skipped
-wake notifications. The original messages and jobs are not acknowledged or
-changed and remain available in FireController.
+Worker creation, the role brief, job assignment and the launch request commit together. Assignment follows the guarded job-edit path and writes normal history and events. The initial response contains the worker, job and launch IDs, with the launch usually `pending`. To collect the latest result, replay the exact request and original idempotency key. Changed parameters with that key are refused. The supported client HTTP route is `POST /api/v1/projects/{project_id}/workers/spawn`, with the same input fields and an `Idempotency-Key` header.
 
-## Moving a binding without a late wake from the old helper
+The opted-in helper waits on the project queue for its hostname. If the server does not expose the queue route, the helper logs once and retries every five minutes until the route responds, while ordinary wakes continue. It claims each launch at most once, looks up the job’s project handle in `project_checkouts`, and starts the generated first turn in that checkout. Both Codex and Claude Code use this directory. A missing checkout is recorded as `failed` with reason `project_checkouts_missing`. `claimed` means the helper has taken the launch. `started` includes the chat ID acknowledged by the runtime. The worker verifies its own access through the first message. An unclaimed request expires after an hour, and a job that was reassigned or stopped before the claim is skipped. A helper that cannot confirm startup reports `unknown` and includes a chat ID if it obtained one. A claim with no result after two minutes also reports `unknown`. The helper never retries chat creation after it claims an intent. Before starting a replacement, inspect the runtime for a chat already started and account for the worker and job from the original receipt. Activated restores accept only launch intents belonging to the current instance identity.
 
-For a coordinated handoff, pause the worker and stop all Codex wake helpers
-serving the old project/host. Stop gracefully and wait for both the helpers and
-any in-flight `codex queue` child processes for the old binding to exit before
-clearing or replacing it. If a helper was forced to stop, separately verify its
-queue child is no longer running; the parent exiting does not prove that. Do not
-interrupt unrelated queue work. A pause or clear alone is not the barrier. If
-any old helper or its queue child cannot be accounted for, do not claim an
-exclusive handoff. A reminder already accepted
-by Codex, including one whose enqueue result was uncertain, cannot be recalled.
+The first message gives the new worker its exact project and worker selectors. It asks the chat to run `doctor`, read the role brief, claim wakes, read the job, track progress, create its own worktree from inside the checkout when editing the repository, complete verified work and report to the requesting worker. For a request without an acting worker the report goes to the project's contact role.
 
-Once the new binding is verified, resume the worker and restart the helper
-under its normal project/host configuration. Stopping a helper affects all
-workers it serves; it does not discard their original FireController work. Keep the
-helpers stopped if rolling back to a Controller build without destination
-approval; that build cannot enforce the approval boundary.
+The spawned worker claims its wake location and then sends a startup receipt using `worker_startup_receipt` or `fc workers startup-receipt LAUNCH_ID --key KEY`. The receipt must come from that worker and match its self-claimed runtime and launch host. The host's own launch result records whether the runtime acknowledged the chat. The worker's receipt proves the chat reached FireController.
 
-The helper starts at the current head; it does not replay old messages or jobs
-on first setup. It persists its cursor and current batch together in local state
-and coalesces pending attention per worker. After a restart it does not retry an
-enqueue whose outcome is uncertain; Codex queue does not expose an idempotency
-receipt. A crash exactly at that boundary can lose a notification, but does not
-acknowledge the original message or job. Those remain available in FireController.
+The deadline starts when the launch request is queued and defaults to ten minutes. The [typed launch setting](settings.md) applies to new requests. If the receipt is still missing at the next monitor check after the deadline, the launcher receives an inbox notice, with job creator or project contact as fallback. A valid late receipt, reassignment, or a stopped job clears the condition. See [stuck work](instance-health.md#stuck-work).
 
-Separately, persisted attention is eligible for restart delivery only while its original event is at most seven days old. Revalidation drops older candidates without attempting to enqueue them, even if the binding is unchanged and the message is still unacknowledged or work remains assigned. This is expiry before enqueue, not an uncertain enqueue, and does not remove or acknowledge the original work. After an outage longer than seven days, check remaining inbox messages and assigned jobs directly in FireController.
+## Waking
 
-The delivery is one fixed reminder to check the inbox and assigned jobs, never
-content supplied by a job or message. It does not open new chats, start arbitrary
-programs, send a digest or steer a running turn. When the same user's local
-Codex control socket is available, the helper ensures the selected existing
-chat is loaded so it can process its queue. A temporary load failure can get
-one retry with its own short timeout; this never runs the queue command again.
-Before sending the local request, the helper verifies that the connected socket
-peer is the current user (Linux, macOS, and FreeBSD). This verifies the OS
-account, not the peer executable. If the platform cannot verify the peer, or
-the app-server is unavailable, the wake remains queued until the chat opens.
+A wake helper on a machine watches the workers whose profiles it holds, through each worker's own [incoming-message stream](message-events.md#persistent-transport). On a message, or a job of that worker becoming ready to start (`job.ready`: active; see [message events](message-events.md)), it reads the worker's pause state and wake location. It wakes a `codex` or `claude` chat only when the host is its own machine, and a `routine` only when it holds that routine's token or lists it in `routine_runs` (run with the machine's Claude Code login; see `tools/wake/README.md`), so helpers on several machines never compete for one worker. A paused worker is not woken. The wake text asks the agent to read its inbox and assigned jobs. Quoted message previews are excerpts from the inbox. Delivery changes no message state.
+
+### Host enrollment without a worker profile
+
+Configure one existing project-manager profile in the host helper. One manager login covers every project it can see: the helper lists them, follows each project it manages and skips the rest, and reads the list again every 15 minutes so a newly managed project is picked up without a restart. Two manager logins never follow the same project twice. A worker's own Codex claim, or a host-spawned Claude Code worker's own claim on its launch host, is served to the helper automatically; there is no separate opt-in, and `host_wake` in a claim request is accepted and ignored. A location claimed for a worker by another worker is never served. Ordinary worker claims still work with the worker's own local profile, which takes priority. The host helper runs under the same local user as the runtime, with access to the Codex chat queue or the Claude Code messaging socket.
+
+The wake feed carries attention metadata scoped to its project and host. Before delivery it rechecks that the exact claim is still current and the worker is active and unpaused. The helper reads the selected digest through its existing project read access. The worker reads its own inbox through the plugin. An existing per-worker watcher takes priority, so enabling the host feed does not double-wake it. The helper reads the current head once (`GET wake/attention` with no cursor), then holds the same persistent [incoming-message stream](message-events.md#persistent-transport) the per-worker profiles use, with `host=HOST` and the manager's bearer instead of a selected worker: a commit of any `message.sent` or `job.ready` in the project is a hint, and the stream delivers `host-wake` frames with that host's enrolled attention. The stream starts at the current head. A separate bounded check each minute discovers enrolled workers with old pending messages, including messages already in their inbox when they claimed the host. If the host feed cursor expires, the helper resumes from the new head rather than replaying old attention. Host delivery failures are logged locally; the helper does not write health issues as the worker.
+
+A chat that has never claimed its location is not woken. A worker used from several chats wakes only the chat that claimed last, so only the chat meant to receive wakes claims; a short-lived chat that shares its worker with a main chat does not.
+
+## Wake rule
+
+- New messages and jobs becoming ready to start can wake the worker. Required CI finishing on a PR the worker owns and [person-facing job blockers](job-state.md#blocker-notices) arrive as [Controller messages](review-notifications.md). Assigning a parked, blocked or completed job wakes nobody until it becomes active.
+- The oldest pending message re-arms the same wake after one hour. It can re-arm every four hours from the last reminder while messages remain pending. Both are the project's reminder settings; the wake digest and host backlog carry them to the helper. A wake for another event covers a due reminder in the same delivery. Open questions still count after they are seen. The helper checks the inbox again just before sending and drops a held reminder when the inbox has cleared. The local helper saves the last reminder per worker across restarts. Discovery checks once a minute, and burst settling, the minimum interval and quiet hours can delay delivery.
+- The local wake digest shows the pending and open question counts, how many messages are at least one hour old, and the oldest message's age, sender and short preview. When questions are open, the digest asks the recipient to [answer each one or close it as obsolete with a reason](local-api.md#durable-messages). Repeated unacknowledged Controller notices for the same subject appear once with a count. Superseded notices contribute to the count while a notice for that subject remains pending. The digest shows the oldest message and up to three additional repeated notice subjects. Login-backed Claude routines receive their stored prompt. When the routine reads its own inbox with `inbox_list`, the result starts with the [same pending summary line](agent-client.md#agent-inbox-summary). Hosted [remote MCP events](remote-mcp.md#events) use a summary with pending counts and age.
+- The [contact feed](project-roles.md#contact-feed) groups pending red CI and queued merges by branch in the same digest. Its quiet mode writes inbox notices without adding arrivals, startup wakes, or reminders.
+- A burst becomes one wake. The helper waits for 20 seconds of quiet by default, up to three times the settle window, then sends one wake with the current digest. Codex and Claude Code wakes use the local minimum interval, which defaults to 2 minutes. Routine wakes use the [worker's interval](#routine-wake-interval).
+- The helper saves each worker's event position (`~/.local/state/fc-wake/cursors.json`) and resumes from it after reconnects and restarts. A held routine wake keeps the saved cursor before its events until the routine accepts the wake. A worker seen for the first time (with the state file already present) gets one wake for its unread backlog. A fresh install records positions and discovers old pending messages through the reminder check. A replay older than seven days restarts from a fresh snapshot.
+- A busy Claude Code session is woken at once; Claude Code hands the message to the running turn at its next step. A busy Codex chat open on the shared Codex app-server (the managed daemon behind `~/.codex/app-server-control/app-server-control.sock`) is steered: the helper sends `turn/steer` with the running turn's id, and Codex adds the wake to that turn at its next step. Any other Codex chat (idle, held by another Codex process such as the direct WSL connection or an IDE panel, or a turn Codex refuses to steer) gets the wake through its queue, run as a new turn after the current one. The shared app-server runs a loaded chat's queue by itself, but it unloads a chat once the Codex app lets go of it and then leaves the queue until something resumes the chat, so after queueing the helper resumes an unloaded chat there (`thread/resume`, then `thread/unsubscribe`) and the wake starts within about a second. The queue stays the only copy of the wake, so it runs once and after any turn that started meanwhile (checked live on 6 December 2026). A Codex chat whose queue still holds an earlier FireController wake gets no second queued one; the helper keeps the counts and tries again every 2 minutes.
+- The Codex app reaches the shared app-server through remote control: `codex app-server daemon enable-remote-control`, the direct WSL connection's "Allow connections" switched off (it shares the WSL Codex identity and otherwise holds the remote registration), the direct WSL connection itself turned off, and chats opened from the Remote entry. Checked live on 5 December 2026.
+- Paused workers: no wake while paused. Pause and claims are per worker: a chat acting as several workers (one per project, since messages don't cross projects) pauses every one of them, or any unpaused worker still claiming that chat wakes it. Quiet hours are optional (`quiet_hours` in the helper config, off by default); during them one wake is sent when they end.
+- Codex keeps a queued wake waiting after the user presses Stop (or a turn is interrupted), even across reopening the chat, until the next message typed into it; a chat that was only closed takes its wake when opened, without a click (both checked on the CLI and in the IDE, 4 December 2026). The helper never re-queues. A queued Codex wake still waiting after `stuck_minutes` (default 30) raises one `wake_stuck` problem for the worker, cleared when the wake is taken.
+- A delivery that fails (session not running, deleted chat, rejected routine token, error after retries) raises one `wake_failed` problem for the worker, cleared by the next successful wake. A worker that has not claimed a chat, or lives on another machine, is not a problem.
+- Problems are reported to [instance health issues](instance-health.md) with the worker's own credential (`PUT .../workers/{worker_id}/health-issues/{wake_failed|wake_stuck}`), one open issue per worker and kind, and also written to the helper's log (`journalctl --user -u fc-wake`).
+
+### Routine wake interval
+
+Each worker with a `routine` claim gets at least 15 minutes between automatic wakes by default. Messages and ready jobs that arrive during the hold join the next wake. The helper saves the time of each automatic routine attempt across restarts and retains the pending events on delivery failure. It waits the configured interval before retrying, with at least 30 seconds of backoff on failures.
+
+Project managers can set `settings.wake.routine_interval_seconds.WORKER_ID` for an active worker in their project. Use a decimal string from `0` to `86400` seconds. Zero disables the minimum interval and keeps burst settling and quiet hours. The helper reads the setting before sending and rechecks it within 30 seconds while a wake is held by the interval.
+
+`fctl settings get settings.wake.routine_interval_seconds.WORKER_ID` returns the value and the project revision. Set it with `fctl settings set settings.wake.routine_interval_seconds.WORKER_ID SECONDS --project --expect-revision REV --key KEY`, or use MCP `setting_read` and `setting_set` with project scope and the same revision guard. Use revision `0` for the first write. The manual `fc-wake -test-wake` command delivers immediately.

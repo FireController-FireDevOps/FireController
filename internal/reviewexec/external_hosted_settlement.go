@@ -6,17 +6,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 const externalSettlementMaxRuns = 10
-const externalSettlementMaxBytes = 2 << 20
 const externalSettlementMaxFindings = 100
 
 var externalSettlementRunID = regexp.MustCompile("^review_run_[0-9a-f]{32}$")
@@ -54,7 +53,7 @@ func (r ExternalHostedSettlement) valid() bool {
 		findings := map[string]bool{}
 		for _, f := range run.Findings {
 			if findings[f.FindingID] || !safeText(f.FindingID, 256) || strings.TrimSpace(f.FindingID) == "" ||
-				(f.Disposition != "accepted" && f.Disposition != "rejected") || !safeText(f.Reason, 2048) || strings.TrimSpace(f.Reason) == "" {
+				!validFindingDecisionAction(FindingDecisionRequest{Disposition: f.Disposition, Reason: f.Reason}) {
 				return false
 			}
 			findings[f.FindingID] = true
@@ -74,17 +73,14 @@ func (e *Engine) SettleExternalHosted(ctx context.Context, scope core.Scope, key
 	if pull < 1 || pull > 2147483647 || !request.valid() {
 		return nil, invalid()
 	}
-	var held []string
-	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.external_hosted.settle", Target: strconv.FormatInt(pull, 10), Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.external_hosted.settle", Target: strconv.FormatInt(pull, 10), Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var repo int64
 		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&repo); err != nil {
 			return nil, err
 		}
 		target := lifecycleTarget{project: scope.ProjectID, repository: repo, number: pull}
 		var live bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_reservations WHERE repository_id=? AND pull_number=? AND action_class='hosted'
- UNION ALL SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel='hosted'
- AND state IN('preparing','posting','active','uncertain'))`, repo, pull, scope.ProjectID, pull).Scan(&live); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_reservations WHERE repository_id=? AND pull_number=? AND action_class='hosted')`, repo, pull).Scan(&live); err != nil {
 			return nil, err
 		}
 		if live {
@@ -111,9 +107,7 @@ func (e *Engine) SettleExternalHosted(ctx context.Context, scope core.Scope, key
 			ids = append(ids, selected.RunID)
 			accepted += input.FrozenCounts.Accepted
 		}
-		var err error
-		held, err = holdQueuedExternalHosted(ctx, tx, scope.ProjectID, pull)
-		if err != nil {
+		if err := holdQueuedExternalHosted(ctx, tx, scope.ProjectID, pull, false); err != nil {
 			return nil, err
 		}
 		if *request.CountRound {
@@ -127,24 +121,13 @@ func (e *Engine) SettleExternalHosted(ctx context.Context, scope core.Scope, key
 		}
 		return receipt, nil
 	})
-	if err == nil {
-		for _, id := range held {
-			e.notifyOperation(id)
-		}
-	}
-	return result, err
 }
 
 func requireExternalHostedIdentity(ctx context.Context, tx *sql.Tx, target lifecycleTarget, run reviews.RunSummary) error {
-	identity, err := reviews.ReadExternalHostedIdentity(ctx, tx, target.project, target.repository, target.number, run)
-	if err != nil {
-		return err
-	}
-	kind, value, _ := strings.Cut(identity.SourceRunID, ":")
-	source := reviewprovider.ExternalHostedRun{SourceID: identity.SourceRunID, HeadSHA: identity.HeadSHA, ReviewIDs: identity.ReviewIDs}
+	kind, value, _ := strings.Cut(run.SourceRunID, ":")
+	source := reviewprovider.ExternalHostedRun{SourceID: run.SourceRunID, HeadSHA: run.HeadSHA}
 	if kind == "publication" {
 		source.Inventory.Publication.PublicationID = value
-		source.Inventory.Publication.ProviderAttemptID = identity.ProviderAttemptID
 	} else {
 		source.ProviderRunID = value
 	}
@@ -153,90 +136,7 @@ func requireExternalHostedIdentity(ctx context.Context, tx *sql.Tx, target lifec
 		return err
 	}
 	if uncertain || len(captures) != 0 {
-		return externalHostedNativeIdentityRefusal()
-	}
-	if len(identity.ReviewIDs) == 0 && identity.ProviderAttemptID == "" {
-		return nil // a standing run has no alternate review/attempt identifiers
-	}
-	return requireDisjointExternalHostedReviewIDs(ctx, tx, target, identity)
-}
-
-func externalHostedNativeIdentityRefusal() error {
-	return core.Fail("external_hosted_native_identity", "This result may already belong to a Controller review. Check the retained native capture before settling it.", 409)
-}
-
-// Cross-form custody is proved only by actual provider identities. A PR can
-// have several legitimate independent reviews on the same or different heads.
-func requireDisjointExternalHostedReviewIDs(ctx context.Context, tx *sql.Tx, target lifecycleTarget, identity reviews.ExternalHostedIdentityTuple) error {
-	const nativeLimit = 256
-	rows, err := tx.QueryContext(ctx, `SELECT o.id,e.attempt_id,e.id
-FROM review_operations o INDEXED BY review_round_operations_scope
-JOIN review_execution_evidence e INDEXED BY review_evidence_operation ON e.project_id=o.project_id AND e.operation_id=o.id
-WHERE o.project_id=? AND o.pull_number=? AND o.channel='hosted'
-LIMIT ?`, target.project, target.number, nativeLimit+1)
-	if err != nil {
-		return err
-	}
-	type binding struct{ operation, attempt, evidence string }
-	var records []binding
-	for rows.Next() {
-		var record binding
-		if err = rows.Scan(&record.operation, &record.attempt, &record.evidence); err != nil {
-			rows.Close()
-			return err
-		}
-		records = append(records, record)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if len(records) > nativeLimit {
-		return externalHostedNativeIdentityRefusal()
-	}
-	for _, record := range records {
-		o, err := readOperation(ctx, tx, target.project, record.operation)
-		if err != nil {
-			if externalNativeRecordMissing(err) {
-				return externalHostedNativeIdentityRefusal()
-			}
-			return err
-		}
-		a, err := readAttempt(ctx, tx, target.project, record.attempt)
-		if err != nil {
-			if externalNativeRecordMissing(err) {
-				return externalHostedNativeIdentityRefusal()
-			}
-			return err
-		}
-		if a.OperationID != o.ID || a.Anchor == nil || a.Anchor.PullNumber != target.number {
-			return externalHostedNativeIdentityRefusal()
-		}
-		if a.Anchor.RepositoryID != target.repository {
-			continue // a different immutable repository cannot own this provider review
-		}
-		e, _, err := loadReviewAdjudication(ctx, tx, target.project, record.evidence)
-		if err != nil {
-			if externalNativeRecordMissing(err) {
-				return externalHostedNativeIdentityRefusal()
-			}
-			return err
-		}
-		if e.AttemptID != a.ID || e.OperationID != o.ID || e.CapabilityFingerprint != o.CapabilityFingerprint ||
-			e.Anchor != *a.Anchor || e.Capture.ExpectedAnchor != *a.Anchor || validateReviewEvidence(e.Capture) != nil ||
-			validateHostedEvidenceIdentity(a, o, e.Capture) != nil || e.Capture.Hosted == nil {
-			return externalHostedNativeIdentityRefusal()
-		}
-		native := e.Capture.Hosted
-		if identity.ProviderAttemptID != "" && native.ProviderAttemptID == identity.ProviderAttemptID {
-			return externalHostedNativeIdentityRefusal()
-		}
-		for _, candidate := range identity.ReviewIDs {
-			if slices.Contains(native.ReviewIDs, candidate) {
-				return externalHostedNativeIdentityRefusal()
-			}
-		}
+		return core.Fail("external_hosted_native_identity", "This result may already belong to a Controller review. Check the retained native capture before settling it.", 409)
 	}
 	return nil
 }
@@ -268,7 +168,7 @@ func externalHostedDecisions(actor, at string, detail reviews.RunDetailResponse,
 }
 
 func (e *Engine) settleExternalHostedHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -289,7 +189,7 @@ func (e *Engine) settleExternalHostedHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var request ExternalHostedSettlement
-	if err = core.ReadJSONLimit(w, r, &request, externalSettlementMaxBytes); err != nil {
+	if err = core.ReadJSONLimit(w, r, &request, reviewBatchMaxBytes); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -324,34 +224,38 @@ func requireExternalHostedSettled(ctx context.Context, tx *sql.Tx, project strin
 
 // Retire unposted intent before it can hold priority or consume a round that
 // the worker now has a completed result for. An active attempt settles normally.
-func holdQueuedExternalHosted(ctx context.Context, tx *sql.Tx, project string, pull int64) ([]string, error) {
+func holdQueuedExternalHosted(ctx context.Context, tx *sql.Tx, project string, pull int64, notify bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM review_operations WHERE project_id=? AND pull_number=? AND channel='hosted' AND state='queued'`, project, pull)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
 			rows.Close()
-			return nil, err
+			return err
 		}
 		ids = append(ids, id)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, id := range ids {
 		o, err := readOperation(ctx, tx, project, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := holdOperation(ctx, tx, o, "external_hosted_pending", stamp()); err != nil {
-			return nil, err
+			return err
 		}
-
+		if notify {
+			if err := publishStoppedOperationNotice(ctx, tx, o, "held", "external_hosted_pending", false); err != nil {
+				return err
+			}
+		}
 	}
-	return ids, nil
+	return nil
 }

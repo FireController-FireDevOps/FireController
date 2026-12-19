@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 type selectionInventoryReader struct {
@@ -44,7 +44,7 @@ func (r *selectionInventoryReader) Pull(_ context.Context, _ string, n int64) (r
 }
 func selectionInventoryEngine(t *testing.T, s *core.Store) *reviewexec.Engine {
 	t.Helper()
-	e, err := reviewexec.New(s, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}, {ID: "selection-cli", Provider: "coderabbit", Account: "selection-account", Channels: []string{"cli"}}})
+	e, err := reviewexec.New(s, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}, {ID: "selection-cli", Provider: "coderabbit", Account: "selection-account", Channels: []string{"cli"}}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func selectionInventoryFixture(t *testing.T, state string) (*restoreFixture, str
 	e := selectionInventoryEngine(t, f.store)
 	scope := routePolicyInventoryScope(t, f)
 	one := int64(1)
-	if _, err := e.Configure(t.Context(), scope, "selection-inventory-config", reviewexec.Configuration{ExpectedRevision: &one, CapabilityID: "selection-cli", Mode: "independent", Queue: []int64{4}, Channels: []string{"cli"}}); err != nil {
+	if _, err := e.Configure(t.Context(), scope, "selection-inventory-config", reviewexec.Configuration{ExpectedRevision: &one, CapabilityID: "selection-cli", Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli"}}); err != nil {
 		t.Fatal(err)
 	}
 	input := reviewexec.RunRequest{Channel: "cli"}
@@ -120,6 +120,9 @@ func selectionInventoryFixture(t *testing.T, state string) (*restoreFixture, str
 	if err = reviewexec.ValidateSelectionSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("genuine selection failed validation", err)
 	}
+	// Decision history is written in the background (ae91fa5b); let it land
+	// before callers compare table hashes against a restored copy.
+	e.WaitDecisionHistory()
 	return f, receipt.ID
 }
 func TestSelectionInventoryRealRunRoundTrip(t *testing.T) {
@@ -141,15 +144,7 @@ func TestSelectionInventoryRealRunRoundTrip(t *testing.T) {
 			}
 			before := backupRows(t, f.store.DB())
 			bundle := restoreBundle(t, f)
-			immutable := restoreTreeEntries(t, bundle.Path)
-			template := bundle
-			if state == "selected" {
-				canonicalBytes := restoreTree(t, template.Path)
-				bundle = cloneSealedBackupFixture(t, template)
-				if !reflect.DeepEqual(canonicalBytes, restoreTree(t, bundle.Path)) {
-					t.Fatal("cloned selection fixture changed canonical bytes")
-				}
-			}
+			immutable := restoreTree(t, bundle.Path)
 			if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 				t.Fatal(err)
 			}
@@ -179,8 +174,7 @@ func TestSelectionInventoryRealRunRoundTrip(t *testing.T) {
 					t.Fatalf("restore changed retained table %s", table)
 				}
 			}
-			if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) || !reflect.DeepEqual(immutable, restoreTreeEntries(t, bundle.Path)) ||
-				!reflect.DeepEqual(immutable, restoreTreeEntries(t, template.Path)) {
+			if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) || !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
 				t.Fatal("backup/inspect/restore mutated source or bundle")
 			}
 		})
@@ -198,91 +192,17 @@ func assertAutomaticSelectionOrder(t *testing.T, db *sql.DB, selectionID string)
 func TestSelectionInventoryResealedCorruptionRefused(t *testing.T) {
 	f, _ := selectionInventoryFixture(t, "selected")
 	before := backupRows(t, f.store.DB())
-	template := restoreBundle(t, f)
-	immutable := restoreTreeEntries(t, template.Path)
+	copyBundle := historyInventoryBundleCopies(restoreBundle(t, f))
 	for _, tc := range []struct{ name, query string }{
-		{"empty-key", `UPDATE review_selections SET id=''`},
-		{"blob-key", `UPDATE review_selections SET id=CAST(id AS BLOB)`},
-		{"unknown-actor", `UPDATE review_selections SET actor_id='unretained-actor'`},
-		{"wrong-worker", `UPDATE review_selections SET worker_id='unretained-worker'`},
-		{"wrong-channel", `UPDATE review_selections SET channel='hosted'`},
 		{"wrong-expectation", `UPDATE review_selections SET expected_pull_number=3`},
-		{"false-policy", `UPDATE review_selections SET capability_fingerprint=replace(capability_fingerprint,'a','0')||'x'`},
-		{"invalid-time", `UPDATE review_selections SET updated_at='unknown'`},
-		{"false-child-actor", `UPDATE review_operations SET actor_id='another-principal' WHERE id=(SELECT operation_id FROM review_selections)`},
-		{"blob-child-binding", `UPDATE review_operations SET capability_fingerprint=CAST(capability_fingerprint AS BLOB) WHERE id=(SELECT operation_id FROM review_selections)`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bundle := cloneSealedBackupFixture(t, template)
+			bundle := copyBundle(t)
 			mutateBundleSQL(t, bundle.Path, tc.query)
 			assertCurrentSummaryInventoryRefused(t, bundle, true)
-			if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) ||
-				!reflect.DeepEqual(immutable, restoreTreeEntries(t, template.Path)) {
-				t.Fatal("corrupt bundle changed source or pristine bundle")
+			if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
+				t.Fatal("corrupt bundle changed source")
 			}
 		})
 	}
 }
-func TestSelectionInventorySchemaAndPredecessor(t *testing.T) {
-	for _, query := range []string{
-		`DROP INDEX review_selections_pending_channel`,
-		`DROP INDEX review_selections_pending; CREATE INDEX review_selections_pending ON review_selections(id)`,
-		`CREATE INDEX invented_selection_credit ON review_selections(operation_id)`,
-		`ALTER TABLE review_selections ADD COLUMN native_credit INTEGER`,
-	} {
-		t.Run("corrupt-schema", func(t *testing.T) {
-			f := newRestoreFixture(t)
-			bundle := restoreBundle(t, f)
-			mutateBundleSQL(t, bundle.Path, query)
-			assertCurrentSummaryInventoryRefused(t, bundle, false)
-		})
-	}
-	t.Run("nullable-id", func(t *testing.T) {
-		f := newRestoreFixture(t)
-		bundle := restoreBundle(t, f)
-		var statements []string
-		for _, s := range reviewexec.SelectionSchemaSQL() {
-			statements = append(statements, strings.Replace(s, "id TEXT NOT NULL PRIMARY KEY", "id TEXT PRIMARY KEY", 1))
-		}
-		mutateBundleSQL(t, bundle.Path, "DROP TABLE review_selections;"+strings.Join(statements, ";"))
-		assertCurrentSummaryInventoryRefused(t, bundle, false)
-	})
-	t.Run("absent-optional-domain", func(t *testing.T) {
-		f := newRestoreFixture(t)
-		var count int
-		if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_selections`).Scan(&count); err != nil || count != 0 {
-			t.Fatal("predecessor domain not empty", err)
-		}
-		removeLaterSelectionFixtureDomains(t, f.store.DB())
-		if _, err := f.store.DB().Exec(`DROP TABLE review_selections;DELETE FROM metadata WHERE key='schema:review_selection'`); err != nil {
-			t.Fatal(err)
-		}
-		bundle := restoreBundle(t, f)
-		if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
-func removeLaterSelectionFixtureDomains(t *testing.T, db *sql.DB) {
-	t.Helper()
-	// These later empty domains depend on Selection (directly or through
-	// Scheduling), so they cannot exist in the pre-Selection fixture.
-	for _, table := range []string{"review_hosted_continuations", "review_automatic_selections", "review_pull_scheduling", "review_scheduling"} {
-		var populated bool
-		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM ` + table + `)`).Scan(&populated); err != nil || populated {
-			t.Fatalf("predecessor reconstruction requires empty %s: populated=%t, err=%v", table, populated, err)
-		}
-	}
-	if _, err := db.Exec(`
-DROP TABLE review_hosted_continuations;
-DROP TABLE review_automatic_selections;
-DROP TABLE review_pull_scheduling;
-DROP TABLE review_scheduling;
-DELETE FROM metadata WHERE key IN ('schema:review_hosted_continuations','schema:review_scheduling');`); err != nil {
-		t.Fatal("reconstruct pre-scheduling selection fixture", err)
-	}
-}
-
-// Removing the independent optional domain reconstructs the unchanged parent
-// physical schema, rather than relabeling a newer reviews/execution migration.

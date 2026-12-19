@@ -1,7 +1,7 @@
 // Package client provides explicitly bound service calls.
 package client
 
-import "github.com/benhook1013/FireController/internal/jobblocker"
+import "github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 
 type Error struct {
 	Code           string `json:"code"`
@@ -23,22 +23,22 @@ type CreateJobRequest struct {
 }
 
 type UpdateJobRequest struct {
-	ExpectedRevision int64          `json:"expected_revision"`
-	Title            *string        `json:"title,omitempty"`
-	Brief            *string        `json:"brief,omitempty"`
-	WorkerID         *string        `json:"worker_id,omitempty"`
-	Status           *string        `json:"status,omitempty"`
-	Progress         *ProgressPatch `json:"progress,omitempty"`
-	// BlockedBy replaces the job ids that block this job; an empty list clears it.
-	BlockedBy    *[]string         `json:"blocked_by,omitempty"`
-	AddBlocker   *jobblocker.Input `json:"add_blocker,omitempty"`
-	ClearBlocker *jobblocker.Clear `json:"clear_blocker,omitempty"`
+	ExpectedRevision    int64             `json:"expected_revision"`
+	Title               *string           `json:"title,omitempty"`
+	Brief               *string           `json:"brief,omitempty"`
+	WorkerID            *string           `json:"worker_id,omitempty"`
+	Status              *string           `json:"status,omitempty"`
+	Progress            *ProgressPatch    `json:"progress,omitempty"`
+	AddBlocker          *jobblocker.Input `json:"add_blocker,omitempty"`
+	ClearBlocker        *jobblocker.Clear `json:"clear_blocker,omitempty"`
+	QuietTimeoutSeconds *int              `json:"quiet_timeout_seconds,omitempty"`
 }
 
 type SendMessageRequest struct {
 	RecipientWorkerID string `json:"recipient_worker_id"`
 	Body              string `json:"body"`
 	ReplyToMessageID  string `json:"reply_to_message_id,omitempty"`
+	Kind              string `json:"kind,omitempty"`
 }
 
 type JobReceipt struct {
@@ -51,6 +51,9 @@ type MessageReceipt struct {
 	ID             string `json:"id"`
 	ConversationID string `json:"conversation_id"`
 	Outcome        string `json:"outcome"`
+	// RecipientWorkerID names the default contact a message sent to
+	// "project" reached.
+	RecipientWorkerID string `json:"recipient_worker_id,omitempty"`
 }
 
 type PageOptions struct {
@@ -58,12 +61,26 @@ type PageOptions struct {
 	Cursor string
 }
 type JobFilter struct{ WorkerID, Status string }
-type InboxFilter struct{ Unread, Unacknowledged, Attention bool }
+
+// InboxFilter selects an inbox page. Unacknowledged selects pending messages,
+// including seen open questions. Attention includes each controller notice's
+// structured subject (PR, lane, operation and evidence IDs).
+type InboxFilter struct{ Unread, Unacknowledged, Newest, Attention bool }
 type Page[T any] struct {
 	Items   []T    `json:"items"`
 	Cursor  string `json:"cursor"`
 	HasMore bool   `json:"has_more"`
 }
+
+// InboxListPage adds the acting worker's pending digest to a bounded inbox list.
+type InboxListPage struct {
+	Summary       string      `json:"summary,omitempty"`
+	OpenQuestions int         `json:"open_questions,omitempty"`
+	Items         []InboxItem `json:"items"`
+	Cursor        string      `json:"cursor"`
+	HasMore       bool        `json:"has_more"`
+}
+
 type Worker struct {
 	Retired   bool   `json:"retired,omitempty"`
 	ID        string `json:"id"`
@@ -82,35 +99,38 @@ type JobSummary struct {
 	BlockerTruncated  bool   `json:"blocker_truncated"`
 }
 type Job struct {
-	ID        string              `json:"id"`
-	ProjectID string              `json:"project_id"`
-	Title     string              `json:"title"`
-	Brief     string              `json:"brief"`
-	WorkerID  string              `json:"worker_id"`
-	Status    string              `json:"status"`
-	Revision  int64               `json:"revision"`
-	CreatedAt string              `json:"created_at"`
-	UpdatedAt string              `json:"updated_at"`
-	Progress  Progress            `json:"progress"`
-	Checklist JobChecklistSummary `json:"checklist"`
-	Notes     Page[NoteSummary]   `json:"notes"`
-	// BlockedBy lists job ids this job waits on; absent from older servers.
-	BlockedBy []string `json:"blocked_by,omitzero"`
+	ID                  string              `json:"id"`
+	ProjectID           string              `json:"project_id"`
+	Title               string              `json:"title"`
+	Brief               string              `json:"brief"`
+	WorkerID            string              `json:"worker_id"`
+	Status              string              `json:"status"`
+	Revision            int64               `json:"revision"`
+	CreatedAt           string              `json:"created_at"`
+	UpdatedAt           string              `json:"updated_at"`
+	Progress            Progress            `json:"progress"`
+	Checklist           JobChecklistSummary `json:"checklist"`
+	Notes               Page[NoteSummary]   `json:"notes"`
+	Blockers            []jobblocker.Entry  `json:"blockers"`
+	QuietTimeoutSeconds int                 `json:"quiet_timeout_seconds"`
 }
 
 // JobState is immutable job history. Older source states may lack progress;
 // that absence does not describe the current job.
 type JobState struct {
-	ID        string    `json:"id"`
-	ProjectID string    `json:"project_id"`
-	Title     string    `json:"title"`
-	Brief     string    `json:"brief"`
-	WorkerID  string    `json:"worker_id"`
-	Status    string    `json:"status"`
-	Revision  int64     `json:"revision"`
-	CreatedAt string    `json:"created_at"`
-	UpdatedAt string    `json:"updated_at"`
-	Progress  *Progress `json:"progress,omitempty"`
+	ID                  string                 `json:"id"`
+	ProjectID           string                 `json:"project_id"`
+	Title               string                 `json:"title"`
+	Brief               string                 `json:"brief"`
+	WorkerID            string                 `json:"worker_id"`
+	Status              string                 `json:"status"`
+	Revision            int64                  `json:"revision"`
+	CreatedAt           string                 `json:"created_at"`
+	UpdatedAt           string                 `json:"updated_at"`
+	Progress            *Progress              `json:"progress,omitempty"`
+	Blockers            []jobblocker.Entry     `json:"blockers,omitempty"`
+	QuietTimeoutSeconds int                    `json:"quiet_timeout_seconds,omitempty"`
+	ClearedBlocker      *jobblocker.Resolution `json:"cleared_blocker,omitempty"`
 }
 type JobHistoryEntry struct {
 	Revision  int64    `json:"revision"`
@@ -118,18 +138,28 @@ type JobHistoryEntry struct {
 	State     JobState `json:"state"`
 	CreatedAt string   `json:"created_at"`
 }
+type RetirementForward struct {
+	FromWorkerID  string `json:"from_worker_id"`
+	ActorWorkerID string `json:"actor_worker_id,omitempty"`
+	ActorID       string `json:"actor_id"`
+}
+
 type InboxItem struct {
-	ID                string          `json:"id"`
-	ConversationID    string          `json:"conversation_id"`
-	SenderWorkerID    string          `json:"sender_worker_id"`
-	RecipientWorkerID string          `json:"recipient_worker_id"`
-	Preview           string          `json:"preview"`
-	PreviewTruncated  bool            `json:"preview_truncated"`
-	Seen              bool            `json:"seen"`
-	Acknowledged      bool            `json:"acknowledged"`
-	CreatedAt         string          `json:"created_at"`
-	OriginKind        string          `json:"origin_kind,omitempty"`
-	Attention         *InboxAttention `json:"attention,omitempty"`
+	Forwarded         *RetirementForward `json:"forwarded_on_retirement,omitempty"`
+	OriginKind        MessageOrigin      `json:"origin_kind,omitempty"`
+	Kind              string             `json:"kind"`
+	QuestionState     string             `json:"question_state,omitempty"`
+	CloseReason       string             `json:"close_reason,omitempty"`
+	ID                string             `json:"id"`
+	ConversationID    string             `json:"conversation_id"`
+	SenderWorkerID    string             `json:"sender_worker_id"`
+	RecipientWorkerID string             `json:"recipient_worker_id"`
+	Preview           string             `json:"preview"`
+	PreviewTruncated  bool               `json:"preview_truncated"`
+	Seen              bool               `json:"seen"`
+	Acknowledged      bool               `json:"acknowledged"`
+	CreatedAt         string             `json:"created_at"`
+	Attention         *InboxAttention    `json:"attention,omitempty"`
 }
 
 // InboxAttention is a Controller notice's structured subject, so callers never
@@ -143,14 +173,18 @@ type InboxAttention struct {
 	Inactive    bool   `json:"inactive,omitempty"`
 }
 type Message struct {
-	OriginKind        string `json:"origin_kind,omitempty"`
-	ID                string `json:"id"`
-	ConversationID    string `json:"conversation_id"`
-	SenderWorkerID    string `json:"sender_worker_id"`
-	RecipientWorkerID string `json:"recipient_worker_id"`
-	ReplyToMessageID  string `json:"reply_to_message_id,omitempty"`
-	Body              string `json:"body"`
-	CreatedAt         string `json:"created_at"`
+	Forwarded         *RetirementForward `json:"forwarded_on_retirement,omitempty"`
+	OriginKind        MessageOrigin      `json:"origin_kind,omitempty"`
+	Kind              string             `json:"kind"`
+	QuestionState     string             `json:"question_state,omitempty"`
+	CloseReason       string             `json:"close_reason,omitempty"`
+	ID                string             `json:"id"`
+	ConversationID    string             `json:"conversation_id"`
+	SenderWorkerID    string             `json:"sender_worker_id"`
+	RecipientWorkerID string             `json:"recipient_worker_id"`
+	ReplyToMessageID  string             `json:"reply_to_message_id,omitempty"`
+	Body              string             `json:"body"`
+	CreatedAt         string             `json:"created_at"`
 }
 type ConversationPage struct {
 	ConversationID string    `json:"conversation_id"`

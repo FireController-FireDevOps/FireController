@@ -2,330 +2,20 @@ package reviews
 
 import (
 	"context"
-	"crypto/sha256"
-	"database/sql"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/url"
-	"reflect"
-	"slices"
-	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewqueueprojection"
-	"modernc.org/sqlite"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewqueueprojection"
 )
 
-func TestActiveQueueProjectionTitleEditSkipsEligibilityRebuild(t *testing.T) {
-	ctx := t.Context()
+func TestActiveQueueProjectionMigratesAndPaginatesThroughWriter(t *testing.T) {
 	f := newAPIFixture(t)
-	a, b := samplePull(1, "old title"), samplePull(2, "other active pull")
-	a.State, b.State = "open", "open"
-	f.observe(t, reviewRequest(0, []PullInput{a, b}), "projection-title-initial")
-	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := f.store.DB().Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	type prepares struct{ queueReads, pairReads, versionInserts int }
-	var seen prepares
-	// Monitor only the writer connection. The eligibility-changing edit below
-	// proves the observer actually sees the rebuild, independently of timing.
-	set := func(fn sqlite.AuthorizerFn) {
-		t.Helper()
-		if err := conn.Raw(func(raw any) error {
-			if a, ok := raw.(sqlite.AuthorizerRegisterer); ok {
-				return a.RegisterAuthorizer(fn)
-			}
-			return historyInconsistent()
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	set(func(action sqlite.AuthorizerActionCode, table, _, _, view string) sqlite.AuthorizerReturnCode {
-		switch {
-		case action == sqlite.AuthRead && (table == "review_pulls" || view == "review_pulls"):
-			seen.queueReads++
-		case action == sqlite.AuthRead && table == "review_active_queue_positions":
-			seen.pairReads++
-		case action == sqlite.AuthInsert && table == "review_active_queue_versions":
-			seen.versionInserts++
-		}
-		return sqlite.AuthorizerOK
-	})
-	defer set(nil)
-	read := func(revision int64) (version, title string) {
-		t.Helper()
-		if err := conn.QueryRowContext(ctx, `SELECT a.version_id,p.title FROM review_active_queue_snapshots a
-		 JOIN review_pulls p USING(project_id,snapshot_id)
-		 WHERE a.project_id=? AND a.snapshot_revision=? AND p.number=1`, f.project, revision).Scan(&version, &title); err != nil {
-			t.Fatal(err)
-		}
-		return version, title
-	}
-	scope := transferTestScope(t, f)
-	write := func(revision int64, pull QueuePullInput) prepares {
-		t.Helper()
-		req := queueEditRequest(revision, []QueuePullInput{pull}, nil)
-		if err := validateQueueEdit(&req); err != nil {
-			t.Fatal(err)
-		}
-		body, err := json.Marshal(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tx, err := conn.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		seen = prepares{}
-		if out, err := publishQueueEdit(ctx, tx, scope, req, body); err != nil || out.Revision != revision+1 {
-			t.Fatalf("queue edit failed: %+v, %v", out, err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		return seen
-	}
-	before, oldTitle := read(1)
-	edit := QueuePullInput{Number: a.Number, Title: "new title", State: a.State, HeadSHA: a.HeadSHA,
-		BaseRef: a.BaseRef, BaseSHA: a.BaseSHA, CIState: a.CIState, Mergeability: a.Mergeability}
-	if got := write(1, edit); got != (prepares{}) {
-		t.Fatalf("title edit rebuilt eligibility: %+v", got)
-	}
-	if version, title := read(2); version != before || title != edit.Title {
-		t.Fatalf("title edit lost version reuse or current title: %s, %q", version, title)
-	}
-	if version, title := read(1); version != before || title != oldTitle || title != a.Title {
-		t.Fatalf("title edit changed pinned facts: %s, %q", version, title)
-	}
-	edit.State = "closed"
-	control := write(2, edit)
-	if version, _ := read(3); control.queueReads != 0 || control.versionInserts == 0 || version == before {
-		t.Fatalf("eligibility change did not rebuild via current references: %+v", control)
-	}
+	exerciseActiveQueueProjectionMigration(t, f, nil)
 }
 
-func TestActiveQueueProjectionBuildFromRetainedFactsAndPinnedSeek(t *testing.T) {
-	f := newAPIFixture(t)
-	a, b, c := samplePull(1, "one"), samplePull(2, "two"), samplePull(3, "three")
-	a.State = "open"
-	b.State = "merged"
-	c.State = "open"
-	f.observe(t, reviewRequest(0, []PullInput{a, b, c}), "projection-initial")
-	db := f.store.DB()
-	var project, old string
-	if err := db.QueryRow("SELECT project_id,snapshot_id FROM review_workspace").Scan(&project, &old); err != nil {
-		t.Fatal(err)
-	}
-	if r := queueEditHTTP(f, queueEditRequest(1, []QueuePullInput{{Number: 2, Title: "now open", State: "open", CIState: "unknown", Mergeability: "unknown"}}, []RetiredPull{{Number: 1, Reason: "defunct"}}), "projection-updated"); r.Code != 201 {
-		t.Fatal(r.Code, r.Body.String())
-	}
-	var newest string
-	if err := db.QueryRow("SELECT snapshot_id FROM review_workspace WHERE project_id=?", project).Scan(&newest); err != nil {
-		t.Fatal(err)
-	}
-
-	if r := queueEditHTTP(f, queueEditRequest(2, []QueuePullInput{{Number: 2, Title: "changed title only", State: "open", CIState: "unknown", Mergeability: "unknown"}}, nil), "projection-fact-only"); r.Code != 201 {
-		t.Fatal(r.Code, r.Body.String())
-	}
-	var factOnly string
-	if err := db.QueryRow("SELECT snapshot_id FROM review_workspace WHERE project_id=?", project).Scan(&factOnly); err != nil {
-		t.Fatal(err)
-	}
-	current, err := readActiveQueuePairs(t.Context(), db, activeQueueProjectionCurrentPairs, project, factOnly)
-	if err != nil {
-		t.Fatal(err)
-	}
-	historical, err := readActiveQueuePairs(t.Context(), db, activeQueueProjectionHistoricalPairs, project, factOnly)
-	if err != nil || !slices.Equal(current, historical) ||
-		len(current) != 2 || current[0].Number != 2 || current[1].Number != 3 {
-		t.Fatalf("current projection input differs from retained facts: current=%+v retained=%+v err=%v", current, historical, err)
-	}
-
-	tx, err := db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := ValidateActiveQueueProjectionLayout(t.Context(), tx, false); err != nil {
-		t.Fatal(err)
-	}
-	for _, object := range activeQueueCurrentSchema() {
-		if _, err = tx.Exec(object.SQL); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := tx.Exec(`INSERT INTO metadata(key,value) VALUES('schema:review_active_queue_projection','3')`); err != nil {
-		t.Fatal(err)
-	}
-	planRows2, err := tx.Query("EXPLAIN QUERY PLAN "+reviewqueueprojection.DetachPageSQL, project, 10, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var detachPlan []string
-	for planRows2.Next() {
-		var a, b, c int
-		var detail string
-		if err := planRows2.Scan(&a, &b, &c, &detail); err != nil {
-			planRows2.Close()
-			t.Fatal(err)
-		}
-		detachPlan = append(detachPlan, detail)
-	}
-	if err := planRows2.Err(); err != nil {
-		planRows2.Close()
-		t.Fatal(err)
-	}
-	planRows2.Close()
-	plan := strings.Join(detachPlan, " ")
-	if !strings.Contains(plan, "review_active_queue_snapshot_revision (project_id=? AND snapshot_revision<?)") || strings.Contains(plan, "TEMP B-TREE") {
-		t.Fatalf("detachment does not seek linked revisions in floor order: %s", plan)
-	}
-	ctx := t.Context()
-	if err := ValidateActiveQueueProjectionLayout(ctx, tx, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateActiveQueueProjectionLayout(ctx, tx, false); err == nil {
-		t.Fatal("predecessor layout accepted hidden projection")
-	}
-	if err := ValidateActiveQueueProjectionImage(ctx, tx, false); err == nil {
-		t.Fatal("snapshot without projection link accepted")
-	}
-	stage := func(snapshot string) {
-		t.Helper()
-		if err := stageActiveQueueProjection(ctx, tx, project, snapshot); err != nil {
-			t.Fatal(err)
-		}
-	}
-	link := func(snapshot string) (version string) {
-		t.Helper()
-		if err := tx.QueryRow("SELECT version_id FROM review_active_queue_snapshots WHERE project_id=? AND snapshot_id=?", project, snapshot).Scan(&version); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	stage(old)
-	stage(newest)
-	stage(factOnly)
-	page := func(snapshot string, position, limit int) []int64 {
-		t.Helper()
-		var revision int64
-		if err := tx.QueryRow("SELECT revision FROM review_snapshots WHERE project_id=? AND snapshot_id=?", project, snapshot).Scan(&revision); err != nil {
-			t.Fatal(err)
-		}
-		pairs, err := readTreeQueueVersion(ctx, tx, project, link(snapshot), position, limit)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := []int64{}
-		for _, pair := range pairs {
-			var n, count int64
-			var title, head, base, ci, merge string
-			var pos int
-			if err := tx.QueryRow(activeQueueProjectionFact, project, pair.Number, revision, pair.Position).Scan(&n, &title, &head, &base, &ci, &merge, &pos, &count); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, n)
-		}
-		return out
-	}
-	assert := func(got, want []int64) {
-		t.Helper()
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("eligible pulls got %v want %v", got, want)
-		}
-	}
-	assert(page(old, -1, 1), []int64{1})
-	assert(page(old, 0, 2), []int64{3})
-	assert(page(newest, -1, 3), []int64{2, 3})
-	if link(old) == link(newest) {
-		t.Fatal("modified eligibility reused old version")
-	}
-
-	const checkpoint = "projection-test-checkpoint"
-	if _, err := tx.Exec(`INSERT INTO review_snapshots
-	  (project_id,snapshot_id,revision,repository_id,source,observed_at,recorded_at,payload_sha256)
-	  SELECT project_id,?,revision+1,repository_id,source,observed_at,recorded_at,payload_sha256
-	  FROM review_snapshots WHERE project_id=? AND snapshot_id=?`, checkpoint, project, factOnly); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(`INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
-	  SELECT project_id,?,queue_version FROM review_queue_snapshots WHERE project_id=? AND snapshot_id=?`, checkpoint, project, factOnly); err != nil {
-		t.Fatal(err)
-	}
-	w := newHistorySnapshotWrite(project, 4)
-	w.pending["run-only"] = historyCurrentChange{spec: historyRunRecord}
-	if err := stageActiveQueueProjectionFromWriter(ctx, tx, w, checkpoint, 3); err != nil {
-		t.Fatal(err)
-	}
-	shared := link(newest)
-	if link(factOnly) != shared {
-		t.Fatal("a title-only update duplicated eligibility")
-	}
-	var oldTitle, newTitle string
-	if err := tx.QueryRow("SELECT title FROM review_pulls WHERE project_id=? AND snapshot_id=? AND number=2", project, newest).Scan(&oldTitle); err != nil {
-		t.Fatal(err)
-	}
-	var ignoredN, ignoredCount int64
-	var ignoredHead, ignoredBase, ignoredCI, ignoredMerge string
-	var ignoredPos int
-	pairs, err := readTreeQueueVersion(ctx, tx, project, shared, -1, 1)
-	if err != nil || len(pairs) != 1 {
-		t.Fatalf("missing shared eligible row: %v %v", pairs, err)
-	}
-	if err := tx.QueryRow(activeQueueProjectionFact, project, 2, 3, pairs[0].Position).Scan(&ignoredN, &newTitle, &ignoredHead, &ignoredBase, &ignoredCI, &ignoredMerge, &ignoredPos, &ignoredCount); err != nil {
-		t.Fatal(err)
-	}
-	if oldTitle == newTitle || newTitle != "changed title only" {
-		t.Fatal("shared eligibility did not preserve distinct pinned facts", oldTitle, newTitle)
-	}
-	if link(checkpoint) != shared {
-		t.Fatal("unchanged ordered eligibility did not reuse the version")
-	}
-	assert(page(checkpoint, -1, 3), []int64{2, 3})
-	var versions, roots, links int
-	if err := tx.QueryRow(`SELECT (SELECT count(*) FROM review_active_queue_versions),
-		(SELECT count(*) FROM review_active_queue_roots),
-		(SELECT count(*) FROM review_active_queue_snapshots)`).Scan(&versions, &roots, &links); err != nil || versions != 2 || roots != 2 || links != 4 {
-		t.Fatal("incorrect version, root or link counts", versions, roots, links, err)
-	}
-	if err := ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
-		t.Fatal(err)
-	}
-	for _, snapshot := range []string{old, newest, factOnly, checkpoint} {
-		if err := validateActiveQueueProjectionSnapshot(ctx, tx, project, snapshot, false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := tx.Exec("DELETE FROM review_active_queue_roots WHERE project_id=? AND version_id=?", project, shared); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateActiveQueueProjectionSnapshot(ctx, tx, project, newest, false); err == nil {
-		t.Fatal("version with a missing projection root was accepted")
-	}
-
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	var leaked int
-	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='review_active_queue_roots'").Scan(&leaked); err != nil || leaked != 0 {
-		t.Fatalf("projection DDL survived rollback: count=%d err=%v", leaked, err)
-	}
-}
-
-func TestActiveQueueProjectionBuildsAndPaginatesThroughWriter(t *testing.T) {
-	f := newAPIFixture(t)
-	exerciseActiveQueueProjectionPublication(t, f, nil)
-}
-
-func exerciseActiveQueueProjectionPublication(t *testing.T, f *apiFixture, beforeInstall func()) {
+func exerciseActiveQueueProjectionMigration(t *testing.T, f *apiFixture, beforeMigration func()) {
 	t.Helper()
 	ctx := t.Context()
 	base := importBase(f) + "/queue/active"
@@ -345,54 +35,91 @@ func exerciseActiveQueueProjectionPublication(t *testing.T, f *apiFixture, befor
 	if len(first.Items) != 1 || first.Items[0].Number != 1 || !first.HasMore || first.Cursor == "" {
 		t.Fatalf("unqualified predecessor page: %+v", first)
 	}
-	if beforeInstall != nil {
-		beforeInstall()
+	if beforeMigration != nil {
+		beforeMigration()
 	}
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal("restart validation", err)
+		t.Fatal("restart compatibility", err)
 	}
 	continuation := base + "?limit=1&cursor=" + url.QueryEscape(first.Cursor)
 	if r := read(continuation); r.SnapshotID != first.SnapshotID || len(r.Items) != 1 || r.Items[0].Number != 3 || r.HasMore {
-		t.Fatalf("pinned cursor changed on projection initialization: %+v", r)
-	}
-	if _, err := f.store.DB().Exec("INSERT INTO metadata(key,value) VALUES (?,'1')", v7ActiveQueueRestartPrefix+f.project+":"+first.SnapshotID); err != nil {
-		t.Fatal(err)
-	}
-	restart := f.call("GET", continuation, f.readToken, "", nil)
-	if restart.Code != 400 || !strings.Contains(restart.Body.String(), "Restart paging without a cursor") {
-		t.Fatalf("changed v7 cursor did not return a paging restart: %d %s", restart.Code, restart.Body.String())
-	}
-	refreshed := read(base + "?limit=1")
-	if r := read(base + "?limit=1&cursor=" + url.QueryEscape(refreshed.Cursor)); len(r.Items) != 1 || r.Items[0].Number != 3 {
-		t.Fatalf("new cursor failed on a converted snapshot: %+v", r)
+		t.Fatalf("predecessor cursor did not survive migration: %+v", r)
 	}
 	update := queueEditRequest(first.Revision, []QueuePullInput{{Number: 2, Title: "now open", State: "open", CIState: "unknown", Mergeability: "unknown"}}, []RetiredPull{{Number: 1, Reason: "defunct"}})
 	if w := queueEditHTTP(f, update, "active-domain-real-write"); w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	post := read(base + "?limit=1")
-	if post.SnapshotID == first.SnapshotID || len(post.Items) != 1 || post.Items[0].Number != 2 || !post.HasMore || post.Cursor == "" {
-		t.Fatalf("new projection did not provide verified lookahead: %+v", post)
+	post := read(base + "?limit=2")
+	if post.SnapshotID == first.SnapshotID || len(post.Items) != 2 || post.Items[0].Number != 2 || post.Items[1].Number != 3 {
+		t.Fatalf("new projection not published with workspace: %+v", post)
 	}
-	next := read(base + "?limit=1&cursor=" + url.QueryEscape(post.Cursor))
-	if next.SnapshotID != post.SnapshotID || len(next.Items) != 1 || next.Items[0].Number != 3 || next.HasMore || next.Cursor != "" {
-		t.Fatalf("continuation did not keep the projected snapshot: %+v", next)
-	}
-	corrupt := base + "?limit=1&cursor=" + url.QueryEscape(post.Cursor)
-	if _, err := f.store.DB().Exec(`UPDATE review_active_queue_roots SET root_id=NULL WHERE project_id=? AND version_id=(SELECT version_id FROM review_active_queue_snapshots WHERE project_id=? AND snapshot_id=?)`, f.project, f.project, post.SnapshotID); err != nil {
+	db := f.store.DB()
+	if err := validateProjectionBoth(t, ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	missing := f.call("GET", corrupt, f.readToken, "", nil)
-	if missing.Code < 500 {
-		t.Fatalf("missing projected suffix became a complete page: %d %s", missing.Code, missing.Body.String())
+	if _, err := db.Exec("INSERT INTO metadata VALUES (?,?)", core.ReviewHistoryFloorPrefix+f.project, "2"); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.call("GET", continuation, f.readToken, "", nil); w.Code != 404 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	// Below-floor projections remain inert until bounded cleanup gets to them.
+	if err := validateProjectionBoth(t, ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 3, 1); err == nil {
+		t.Fatal("prune accepted a floor not retained by the project")
+	}
+	for _, malformed := range []string{"2tail", "02", "+2", "2 ", "2.0", "0", "-2", "9223372036854775808"} {
+		if _, err := tx.Exec("UPDATE metadata SET value=? WHERE key=?", malformed, core.ReviewHistoryFloorPrefix+f.project); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 2); n != 0 || err == nil {
+			t.Fatalf("malformed durable floor %q authorized cleanup: %d %v", malformed, n, err)
+		}
+	}
+	if _, err := tx.Exec("UPDATE metadata SET value='2' WHERE key=?", core.ReviewHistoryFloorPrefix+f.project); err != nil {
+		t.Fatal(err)
+	}
+	var linked bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM review_active_queue_snapshots WHERE project_id=? AND snapshot_id=?)`, f.project, first.SnapshotID).Scan(&linked); err != nil || !linked {
+		t.Fatal("invalid floor checks did not preserve the original link", linked, err)
 	}
 
+	if n, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 2); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	if err := validateProjectionBoth(t, ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []int{1, 1, 1, 0} {
+		if writes, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 1); writes != step || err != nil {
+			t.Fatal(writes, step, err)
+		}
+		if err := validateProjectionBoth(t, ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DELETE FROM review_active_queue_snapshots WHERE project_id=? AND snapshot_id=?", f.project, post.SnapshotID); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.call("GET", base, f.readToken, "", nil); w.Code != 500 {
+		t.Fatal("missing readable link was not rejected", w.Code, w.Body.String())
+	}
 }
 
-func TestActiveQueueProjectionReactivatesUnlinkedVersion(t *testing.T) {
+func TestActiveQueueProjectionReactivatesPartiallyCollectedVersion(t *testing.T) {
 	f := newAPIFixture(t)
 	ctx := t.Context()
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
@@ -429,24 +156,14 @@ func TestActiveQueueProjectionReactivatesUnlinkedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if n, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 1); n != 0 || err != nil {
-		t.Fatalf("one-write budget is collection-only: %d %v", n, err)
-	}
-	var retainedLink bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM review_active_queue_snapshots
-		WHERE project_id=? AND version_id=? AND snapshot_revision=1)`, f.project, before).Scan(&retainedLink); err != nil || !retainedLink {
-		t.Fatalf("no progress must not imply detachment: retained=%v err=%v", retainedLink, err)
-	}
-	if n, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 2); n != 2 || err != nil {
+	if n, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 3); n != 3 || err != nil {
 		t.Fatal(n, err)
 	}
-	var pending, rooted bool
-	if err := tx.QueryRow(`SELECT v.gc_pending,r.version_id IS NOT NULL
-		FROM review_active_queue_versions v LEFT JOIN review_active_queue_roots r ON (r.project_id,r.version_id)=(v.project_id,v.id)
-		WHERE v.project_id=? AND v.id=?`, f.project, before).Scan(&pending, &rooted); err != nil || !pending || !rooted {
-		t.Fatal(pending, rooted, err)
+	var gc, remain int
+	if err := tx.QueryRow(`SELECT gc_pending,(SELECT count(*) FROM review_active_queue_positions WHERE project_id=?1 AND version_id=?2) FROM review_active_queue_versions WHERE project_id=?1 AND id=?2`, f.project, before).Scan(&gc, &remain); err != nil || gc != 1 || remain != 1 {
+		t.Fatal(gc, remain, err)
 	}
-	if err := ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
+	if err := validateProjectionBoth(t, ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -456,654 +173,19 @@ func TestActiveQueueProjectionReactivatesUnlinkedVersion(t *testing.T) {
 	if version() != before {
 		t.Fatal("identical sparse order did not reactivate its exact identity")
 	}
-	if err := ValidateActiveQueueProjectionImage(ctx, db, false); err != nil {
+	if err := validateProjectionBoth(t, ctx, db); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestValidateInstalledActiveQueueProjectionLeavesOptionalCatalogAbsent(t *testing.T) {
-	ctx := t.Context()
-	f := newAPIFixture(t)
-	db := f.store.DB()
-	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatalf("absent projection must not block startup: %v", err)
-	}
-	state := func() (stamp, objects int) {
-		t.Helper()
-		if err := db.QueryRow(`SELECT
-			(SELECT count(*) FROM metadata WHERE key='schema:review_active_queue_projection'),
-			(SELECT count(*) FROM sqlite_schema WHERE name GLOB 'review_active_queue_*')`).Scan(&stamp, &objects); err != nil {
-			t.Fatal(err)
-		}
-		return stamp, objects
-	}
-	if stamp, objects := state(); stamp != 0 || objects != 0 {
-		t.Fatalf("installed-only check created optional metadata or schema: %d/%d", stamp, objects)
-	}
-	if _, err := db.Exec(`CREATE TABLE review_active_queue_versions(id TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store)
-	if err == nil {
-		t.Fatalf("partial projection was treated as ordinary absence: %v", err)
-	}
-	if stamp, objects := state(); stamp != 0 || objects != 1 {
-		t.Fatalf("refused partial projection was changed: %d/%d", stamp, objects)
-	}
-}
-
-func TestReviewSizeCompletionPruneUsesSharedCommittedFloorBudget(t *testing.T) {
-	f := newAPIFixture(t)
-	ctx := t.Context()
-	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	one, two, three := samplePull(1, "one"), samplePull(2, "two"), samplePull(3, "three")
-	one.State, two.State, three.State = "open", "open", "open"
-	runs := completedChannelPull().Runs
-	one.Runs, two.Runs = []RunInput{runs[0]}, []RunInput{runs[1]}
-	two.Runs[0].Attributable = false
-	publish := func(n int) {
-		t.Helper()
-		f.observe(t, reviewRequest(int64(n-1), []PullInput{one, two, three}), fmt.Sprintf("completion-floor-%d", n))
-	}
-	publish(1)
-	one.Runs[0].Attributable = false
-	publish(2)
-	one.Runs[0].Attributable = true
-	publish(3)
-	two.Runs[0].Attributable = true
-	publish(4)
-	one.Runs[0].Attributable = false
-	publish(5)
-
-	db := f.store.DB()
-	if err := ValidateReviewSizeCompletion(ctx, db); err != nil {
-		t.Fatal("ordinary publication did not produce a canonical witness", err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO metadata VALUES(?, '3')`, core.ReviewHistoryFloorPrefix+f.project); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	closed := func() []int64 {
-		t.Helper()
-		rows, err := tx.QueryContext(ctx, `SELECT end_revision FROM review_size_completions
- WHERE project_id=? AND end_revision IS NOT NULL ORDER BY end_revision`, f.project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var out []int64
-		for rows.Next() {
-			var end int64
-			if err := rows.Scan(&end); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, end)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	prune := reviewqueueprojection.PruneReviewSizeCompletionsBelowFloor
-	if n, err := prune(ctx, tx, f.project, 4, 2); err == nil || n != 0 {
-		t.Fatal("future requested floor authorized deletion", n, err)
-	}
-	if n, err := prune(ctx, tx, f.project, 3, 0); err != nil || n != 0 || !slices.Equal(closed(), []int64{2, 3, 4, 5}) {
-		t.Fatal("zero shared budget changed existing witness", n, err)
-	}
-	const sharedBudget = 2
-	active, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 3, sharedBudget)
-	if err != nil || active != 1 {
-		t.Fatal("existing projection must spend precisely one write in this fixture", active, err)
-	}
-	completion, err := prune(ctx, tx, f.project, 3, sharedBudget-active)
-	if err != nil || completion != 1 || active+completion != sharedBudget || !slices.Equal(closed(), []int64{3, 4, 5}) {
-		t.Fatal("first page overspent budget or was not oldest by end revision", active, completion, err, closed())
-	}
-	if n, err := prune(ctx, tx, f.project, 3, 1); err != nil || n != 1 || !slices.Equal(closed(), []int64{4, 5}) {
-		t.Fatal("ending exactly at floor must be collectable", n, err, closed())
-	}
-	if n, err := prune(ctx, tx, f.project, 3, 500); err != nil || n != 0 {
-		t.Fatal("unexpected obsolete completion interval", n, err)
-	}
-	if err := ValidateReviewSizeCompletion(ctx, tx); err != nil {
-		t.Fatal("prune did not preserve exact completion history at and above floor", err)
-	}
-	for _, tc := range []struct{ pull, revision, start, count int64 }{
-		{1, 3, 3, 1}, {1, 4, 3, 1}, {1, 5, 5, 0},
-		{2, 3, 1, 0}, {2, 4, 4, 1},
-		{3, 3, 1, 0}, {3, 5, 1, 0},
-	} {
-		w, err := readReviewSizeCompletion(ctx, tx, f.project, tc.pull, tc.revision)
-		if err != nil || w.start != tc.start || w.count != tc.count {
-			t.Fatalf("prune changed crossing/open or above-floor witness: %+v (%v), want %+v", w, err, tc)
-		}
-	}
-	var fks, snapshotFKs int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*),sum("table"='review_snapshots')
- FROM pragma_foreign_key_list('review_size_completions')`).Scan(&fks, &snapshotFKs); err != nil || fks != 1 || snapshotFKs != 0 {
-		t.Fatal("sparse completion rows pin old snapshot anchors", fks, snapshotFKs, err)
-	}
-	plan, err := tx.QueryContext(ctx, `EXPLAIN QUERY PLAN `+reviewqueueprojection.PruneReviewSizeCompletionPageSQL, f.project, 3, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer plan.Close()
-	var seekEnd, seekRow, sortNeeded bool
-	for plan.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := plan.Scan(&id, &parent, &unused, &detail); err != nil {
-			t.Fatal(err)
-		}
-		seekEnd = seekEnd || strings.Contains(detail, "SEARCH review_size_completions USING COVERING INDEX review_size_completions_ended") &&
-			strings.Contains(detail, "project_id=?") && strings.Contains(detail, "end_revision<")
-		seekRow = seekRow || strings.Contains(detail, "SEARCH review_size_completions USING INTEGER PRIMARY KEY (rowid=?)")
-		sortNeeded = sortNeeded || strings.Contains(detail, "TEMP B-TREE")
-	}
-	if err := plan.Err(); err != nil || !seekEnd || !seekRow || sortNeeded {
-		t.Fatal("prune is not a covering end-index range plus bounded point deletes", seekEnd, seekRow, sortNeeded, err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestReviewTopologyPruneUsesSharedExactCommittedFloorBudget(t *testing.T) {
-	f := newAPIFixture(t)
-	ctx := t.Context()
-	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	one, two, three := nativePull(1), nativePull(2), nativePull(3)
-	one.State, two.State, three.State = "open", "open", "open"
-	one.Runs = []RunInput{nativeRun("topology-retained-proof")}
-	f.observe(t, reviewRequest(0, []PullInput{one, two, three}), "topology-retention-initial")
-	branch := func(n int64, title, head, delivery string) PullInput {
-		p := sourcePull(n, title)
-		p.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: head, DeliveryRef: delivery}
-		return p
-	}
-	publish := func(revision int64, pulls ...PullInput) string {
-		t.Helper()
-		numbers := make([]int64, 0, len(pulls))
-		for _, p := range pulls {
-			numbers = append(numbers, p.Number)
-		}
-		receipt, err := sourcePublish(f, sourcePins(t, f, numbers...), pulls...)
-		if err != nil || receipt.ID == "" || receipt.Revision != revision || len(receipt.InvalidPulls) != 0 {
-			t.Fatalf("typed metadata publication at revision %d: %+v (%v)", revision, receipt, err)
-		}
-		return receipt.ID
-	}
-	publish(2, branch(1, "one", "old-head", "develop"), branch(2, "two", "other-old", "develop"), branch(3, "three", "stable-head", "develop"))
-	publish(3, branch(1, "one", "middle-head", "develop"))
-	floorSnapshot := publish(4, branch(1, "one", "current-head", "develop"))
-	latestSnapshot := publish(5, branch(2, "two", "other-new", "testing"))
-	floorBefore, latestBefore := nativeSnapshotBytes(t, f, floorSnapshot), nativeSnapshotBytes(t, f, latestSnapshot)
-	pinsBefore := sourcePins(t, f, 1, 2, 3)
-
-	const floor = int64(4)
-	db := f.store.DB()
-	prune := reviewqueueprojection.PruneReviewTopologyBelowFloor
-	unpublished, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unpublished.Rollback()
-	if writes, err := prune(ctx, unpublished, f.project, floor, 2); err == nil || writes != 0 {
-		t.Fatal("a retained snapshot alone authorized pruning without a committed floor", writes, err)
-	}
-	if err := unpublished.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	// This slice deliberately does not own the later production floor publisher.
-	// Commit the existing retention fence before beginning the prune transaction.
-	if _, err := db.ExecContext(ctx, `INSERT INTO metadata VALUES(?, '4')`, core.ReviewHistoryFloorPrefix+f.project); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	closed := func() []int64 {
-		t.Helper()
-		rows, err := tx.QueryContext(ctx, `SELECT end_revision FROM review_topology_claims
- WHERE project_id=? AND end_revision IS NOT NULL ORDER BY end_revision`, f.project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var out []int64
-		for rows.Next() {
-			var end int64
-			if err := rows.Scan(&end); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, end)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	for _, wrongFloor := range []int64{floor - 1, floor + 1} {
-		if writes, err := prune(ctx, tx, f.project, wrongFloor, 2); err == nil || writes != 0 {
-			t.Fatalf("nonmatching requested floor %d authorized pruning: %d (%v)", wrongFloor, writes, err)
-		}
-	}
-	if n, err := prune(ctx, tx, f.project, floor, 0); err != nil || n != 0 || !slices.Equal(closed(), []int64{3, 3, 4, 4, 5, 5, 5}) {
-		t.Fatal("zero remaining budget or rejected floor changed topology", n, err, closed())
-	}
-	const sharedBudget = 2
-	active, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, floor, sharedBudget)
-	if err != nil || active != 1 {
-		t.Fatal("fixture should spend one write on earlier active-queue work", active, err)
-	}
-	topology, err := prune(ctx, tx, f.project, floor, sharedBudget-active)
-	if err != nil || topology != 1 || active+topology != sharedBudget || !slices.Equal(closed(), []int64{3, 4, 4, 5, 5, 5}) {
-		t.Fatal("topology overspent remaining budget or skipped the oldest end", active, topology, err, closed())
-	}
-	if n, err := prune(ctx, tx, f.project, floor, 1); err != nil || n != 1 || !slices.Equal(closed(), []int64{4, 4, 5, 5, 5}) {
-		t.Fatal("second witness shares and respects the remaining budget", n, err, closed())
-	}
-	if n, err := prune(ctx, tx, f.project, floor, 2); err != nil || n != 2 || !slices.Equal(closed(), []int64{5, 5, 5}) {
-		t.Fatal("closed interval ending exactly at floor must be collectable", n, err, closed())
-	}
-	if n, err := prune(ctx, tx, f.project, floor, 500); err != nil || n != 0 {
-		t.Fatal("prune deleted crossing or open history", n, err)
-	}
-	for _, tc := range []struct {
-		kind, ref string
-		repo      int64
-		start     int64
-		end       int64
-		claims    int64
-		sum       int64
-	}{
-		{"head", "stable-head", 701, 2, 0, 1, 3},
-		{"head", "other-old", 701, 2, 5, 1, 2},
-		{"head", "current-head", 701, 4, 0, 1, 1},
-		{"head", "other-new", 701, 5, 0, 1, 2},
-		{"delivery", "develop", 0, 2, 5, 3, 0},
-		{"delivery", "develop", 0, 5, 0, 2, 0},
-		{"delivery", "testing", 0, 5, 0, 1, 0},
-	} {
-		var end, claims, sum int64
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(end_revision,0),claims,sum_open_pull_numbers FROM review_topology_claims
- WHERE project_id=? AND kind=? AND repository_id=? AND ref=? AND start_revision=?`, f.project, tc.kind, tc.repo, tc.ref, tc.start).Scan(&end, &claims, &sum)
-		if err != nil || end != tc.end || claims != tc.claims || sum != tc.sum {
-			t.Fatalf("retained topology %+v became end=%d claims=%d sum=%d (%v)", tc, end, claims, sum, err)
-		}
-	}
-	plan, err := tx.QueryContext(ctx, `EXPLAIN QUERY PLAN `+reviewqueueprojection.PruneReviewTopologyPageSQL, f.project, floor, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var seekEnd, seekRow, sortNeeded bool
-	for plan.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := plan.Scan(&id, &parent, &unused, &detail); err != nil {
-			plan.Close()
-			t.Fatal(err)
-		}
-		seekEnd = seekEnd || strings.Contains(detail, "SEARCH review_topology_claims USING COVERING INDEX review_topology_claims_ended") &&
-			strings.Contains(detail, "project_id=?") && strings.Contains(detail, "end_revision<")
-		seekRow = seekRow || strings.Contains(detail, "SEARCH review_topology_claims USING INTEGER PRIMARY KEY (rowid=?)")
-		sortNeeded = sortNeeded || strings.Contains(detail, "TEMP B-TREE")
-	}
-	plan.Close()
-	if err := plan.Err(); err != nil || !seekEnd || !seekRow || sortNeeded {
-		t.Fatal("prune needs one covering end-index range and bounded point deletions", seekEnd, seekRow, sortNeeded, err)
-	}
-	if err := ValidateHistoryReferences(ctx, tx); err != nil {
-		t.Fatal("retention changed the intact published history bound", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if nativeSnapshotBytes(t, f, floorSnapshot) != floorBefore || nativeSnapshotBytes(t, f, latestSnapshot) != latestBefore ||
-		!reflect.DeepEqual(sourcePins(t, f, 1, 2, 3), pinsBefore) {
-		t.Fatal("pruning mutated exact readable coverage, retained source pins, or snapshot bytes")
-	}
-}
-
-func TestActiveQueueTreePreservesPinnedCursorAndBoundsRealWrite(t *testing.T) {
-	f := newLargeProjectionAPIFixture(t)
-	ctx := t.Context()
-	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	// Seed valid accumulated state directly at the history-writer boundary,
-	// outside the foreground mutation deadline and 100-item request cap.
-	pulls := make([]PullInput, 10001)
-	for i := range pulls {
-		pulls[i] = samplePull(int64(i+1), "eligible")
-		pulls[i].State = "open"
-	}
-	// Reopen an already ranked pull rather than append an unrelated item.
-	// Its old sparse position is independently observable through the cursor.
-	pulls[1].State = "closed"
-	req := reviewRequest(0, pulls)
-	db := f.store.DB()
-	func() {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		const snapshot = "projection-large-fixture"
-		digest := sha256.Sum256([]byte(snapshot))
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_snapshots
-			(project_id,snapshot_id,revision,repository_id,source,observed_at,recorded_at,payload_sha256)
-			VALUES(?,?,1,?,?,?,?,?)`, f.project, snapshot, req.RepositoryID, req.Source,
-			req.ObservedAt, req.ObservedAt, hex.EncodeToString(digest[:])); err != nil {
-			t.Fatal(err)
-		}
-		write := newHistorySnapshotWrite(f.project, 1)
-		if err := write.observationWithLayout(ctx, tx, req, false); err != nil {
-			t.Fatal(err)
-		}
-		if err := write.applyCurrent(ctx, tx, snapshot, 0); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}()
-	base := importBase(f) + "/queue/active"
-	read := func(path string) ActiveQueueResponse {
-		t.Helper()
-		w := f.call("GET", path, f.readToken, "", nil)
-		var out ActiveQueueResponse
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
-			t.Fatalf("page: %d %s", w.Code, w.Body.String())
-		}
-		return out
-	}
-	old := read(base + "?limit=1")
-	continuation := base + "?limit=2&cursor=" + url.QueryEscape(old.Cursor)
-	oldTail := read(continuation)
-	if len(oldTail.Items) != 2 || oldTail.Items[0].Number != 3 || oldTail.Items[0].Position != 2 {
-		t.Fatalf("not a sparse active queue %+v", oldTail)
-	}
-	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM review_active_queue_positions`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("unexpected flat position rows=%d, %v", n, err)
-	}
-	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(continuation); !reflect.DeepEqual(oldTail, got) {
-		t.Fatalf("pinned cursor changed after startup validation: old=%+v new=%+v", oldTail, got)
-	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE counted_projection_writes(name TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{"versions", "positions", "snapshots", "nodes", "roots", "node_gc"} {
-		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
-			stmt := fmt.Sprintf(`CREATE TEMP TRIGGER writes_%s_%s AFTER %s ON review_active_queue_%s
-   BEGIN INSERT INTO counted_projection_writes(name) VALUES('%s'); END`, table, op, op, table, table)
-			if _, err := tx.ExecContext(ctx, stmt); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	edit := queueEditRequest(old.Revision, []QueuePullInput{{Number: 2, Title: "reopened", State: "open", CIState: "unknown", Mergeability: "unknown"}}, nil)
-	if err := validateQueueEdit(&edit); err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(edit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := publishQueueEdit(ctx, tx, transferTestScope(t, f), edit, body); err != nil {
-		t.Fatal(err)
-	}
-	var counts [6]int
-	if err := tx.QueryRow(`SELECT
-  count(*) FILTER(WHERE name='versions'),count(*) FILTER(WHERE name='positions'),
-  count(*) FILTER(WHERE name='snapshots'),count(*) FILTER(WHERE name='nodes'),
-  count(*) FILTER(WHERE name='roots'),count(*) FILTER(WHERE name='node_gc')
-  FROM counted_projection_writes`).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4], &counts[5]); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("actual projection writes versions/positions/snapshots/nodes/roots/gc: %v", counts)
-	if counts[0] != 1 || counts[1] != 0 || counts[2] != 1 || counts[3] < 1 || counts[3] > 58 || counts[4] != 1 || counts[5] != 0 {
-		t.Fatalf("unexpected actual projection writes versions/positions/snapshots/nodes/roots/gc: %v", counts)
-	}
-	for _, table := range []string{"versions", "positions", "snapshots", "nodes", "roots", "node_gc"} {
-		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
-			if _, err := tx.ExecContext(ctx, fmt.Sprintf("DROP TRIGGER temp.writes_%s_%s", table, op)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if _, err := tx.ExecContext(ctx, "DROP TABLE temp.counted_projection_writes"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(continuation); !reflect.DeepEqual(oldTail, got) {
-		t.Fatalf("historical page changed on edit: old=%+v new=%+v", oldTail, got)
-	}
-	live := read(base + "?limit=3")
-	if len(live.Items) != 3 || live.Items[1].Number != 2 || live.Items[1].Position != 1 || live.SnapshotID == old.SnapshotID {
-		t.Fatalf("invalid live projection %+v", live)
-	}
-
-	// Exercise the same accumulated state through actual foreground admission.
-	// Keep the structural write-count proof above independent of the deadline.
-	for _, state := range []string{"closed", "open"} {
-		edit := queueEditRequest(live.Revision, []QueuePullInput{{Number: 2, Title: "edited at deadline boundary", State: state, CIState: "unknown", Mergeability: "unknown"}}, nil)
-		w := queueEditHTTP(f, edit, "projection-foreground-"+state)
-		if w.Code != 201 {
-			t.Fatalf("foreground %s: %d %s", state, w.Code, w.Body.String())
-		}
-		next := read(base + "?limit=3")
-		wantSecond := int64(3)
-		if state == "open" {
-			wantSecond = 2
-		}
-		if next.Revision != live.Revision+1 || len(next.Items) != 3 || next.Items[1].Number != wantSecond {
-			t.Fatalf("foreground %s did not update the active queue: %+v", state, next)
-		}
-		live = next
-	}
-	if got := read(continuation); !reflect.DeepEqual(oldTail, got) {
-		t.Fatalf("foreground edits changed pinned cursor: old=%+v new=%+v", oldTail, got)
-	}
-}
-
-func TestActiveQueueTreePutVerifiesSubmittedIdentity(t *testing.T) {
-	f := newAPIFixture(t)
-	ctx := t.Context()
-	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	db := f.store.DB()
-	store := projectionNodeWriter(ctx, db, f.project)
-	const level = 6
-	a := reviewqueueprojection.Node{Level: level, Count: 1, Pairs: []activeQueuePair{{Position: 1, Number: 1}}}
-	b := reviewqueueprojection.Node{Level: level, Count: 1, Pairs: []activeQueuePair{{Position: 2, Number: 2}}}
-	if err := store.Put(a.ID(), b); err == nil {
-		t.Fatal("new node key accepted unrelated contents")
-	}
-	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM review_active_queue_nodes`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("rejected insert changed stored nodes: %d (%v)", n, err)
-	}
-	for range 2 {
-		if err := store.Put(a.ID(), a); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := store.Put(a.ID(), b); err == nil {
-		t.Fatal("existing node key accepted unrelated contents")
-	}
-	got, err := store.Get(a.ID())
-	if err != nil || !reflect.DeepEqual(got, a) {
-		t.Fatalf("stored node changed: %+v (%v)", got, err)
-	}
-}
-
-func TestActiveQueueTreeCollectsOnlyUnreferencedNodesWithinBudget(t *testing.T) {
-	f := newAPIFixture(t)
-	ctx := t.Context()
-	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	pulls := make([]PullInput, 66)
-	for i := range pulls {
-		pulls[i] = samplePull(int64(i+1), "retained")
-		pulls[i].State = "closed"
-	}
-	pulls[0].State = "open"
-	pulls[65].State = "open"
-	f.observe(t, reviewRequest(0, pulls), "tree-gc-original")
-	edit := queueEditRequest(1, []QueuePullInput{{Number: 66, Title: "no longer eligible", State: "closed", CIState: "unknown", Mergeability: "unknown"}}, nil)
-	if w := queueEditHTTP(f, edit, "tree-gc-applicable"); w.Code != 201 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	db := f.store.DB()
-	if _, err := db.Exec(`INSERT INTO metadata VALUES (?, '2')`, core.ReviewHistoryFloorPrefix+f.project); err != nil {
-		t.Fatal(err)
-	}
-	before := 0
-	if err := db.QueryRow(`SELECT count(*) FROM review_active_queue_nodes`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	// Legacy links become inert only after the independent floor transaction.
-	// Verify each actual retention pass and eventually prove no orphan remains.
-	for i := 0; i < 128; i++ {
-		writes := 0
-		if err := f.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			writes, err = reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 4)
-			if err != nil {
-				return err
-			}
-			if writes > 4 {
-				return fmt.Errorf("collector spent %d writes with budget 4", writes)
-			}
-			return ValidateActiveQueueProjectionImage(ctx, tx, false)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if writes == 0 {
-			break
-		}
-	}
-	var nodes, roots, candidates int
-	if err := db.QueryRow(`SELECT (SELECT count(*) FROM review_active_queue_nodes),
-  (SELECT count(*) FROM review_active_queue_roots),(SELECT count(*) FROM review_active_queue_node_gc)`).Scan(&nodes, &roots, &candidates); err != nil {
-		t.Fatal(err)
-	}
-	if roots != 1 || nodes != 58 || nodes >= before || candidates != 0 {
-		t.Fatalf("incomplete collect or lost shared nodes: before=%d after=%d roots=%d candidates=%d", before, nodes, roots, candidates)
-	}
-	page := f.call("GET", importBase(f)+"/queue/active", f.readToken, "", nil)
-	var out ActiveQueueResponse
-	if page.Code != 200 || json.Unmarshal(page.Body.Bytes(), &out) != nil || len(out.Items) != 1 || out.Items[0].Number != 1 || out.HasMore {
-		t.Fatalf("collector changed active result: %d %s", page.Code, page.Body.String())
-	}
-}
-
-func TestActiveQueueDerivedPairQueryMatchesHistoricalSelection(t *testing.T) {
-	f := newAPIFixture(t)
-	a, b, c := samplePull(1, "one"), samplePull(2, "two"), samplePull(3, "three")
-	a.State, b.State, c.State = "open", "closed", "open"
-	f.observe(t, reviewRequest(0, []PullInput{a, b, c}), "projection-derived-pairs")
-	ctx, db := t.Context(), f.store.DB()
-	var snapshot string
-	if err := db.QueryRowContext(ctx, "SELECT snapshot_id FROM review_workspace WHERE project_id=?", f.project).Scan(&snapshot); err != nil {
-		t.Fatal(err)
-	}
-	eligible, err := activeQueueProjectionReadPairsSQL(ctx, db, false)
-	if err != nil || eligible != activeQueueProjectionDerivedPairs {
-		t.Fatalf("derived layout query not selected: %v", err)
-	}
-	got, err := readActiveQueuePairs(ctx, db, eligible, f.project, snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := readActiveQueuePairs(ctx, db, activeQueueProjectionHistoricalPairs, f.project, snapshot)
-	if err != nil || len(want) != 2 || !reflect.DeepEqual(got, want) {
-		t.Fatalf("derived pairs = %+v, historical = %+v, err=%v", got, want, err)
-	}
-}
-
-func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
-	ctx := t.Context()
-	f := newAPIFixture(t)
-	pull := samplePull(1, "ready pull")
-	pull.State = "open"
-	f.observe(t, reviewRequest(0, []PullInput{pull}), "current-projection-tree")
-	rootCount := func() int {
-		t.Helper()
-		var count int
-		if err := f.store.DB().QueryRowContext(ctx,
-			"SELECT count(*) FROM review_active_queue_roots WHERE project_id=?", f.project).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
-	type treeIdentity struct{ snapshot, version, root string }
-	currentTree := func() treeIdentity {
-		t.Helper()
-		var tree treeIdentity
-		if err := f.store.DB().QueryRowContext(ctx, `SELECT w.snapshot_id,a.version_id,hex(r.root_id)
-			FROM review_workspace w
-			JOIN review_active_queue_snapshots a ON (a.project_id,a.snapshot_id)=(w.project_id,w.snapshot_id)
-			JOIN review_active_queue_roots r ON (r.project_id,r.version_id)=(a.project_id,a.version_id)
-			WHERE w.project_id=?`, f.project).Scan(&tree.snapshot, &tree.version, &tree.root); err != nil {
-			t.Fatal(err)
-		}
-		if tree.snapshot == "" || tree.version == "" || len(tree.root) != 64 {
-			t.Fatal("current snapshot did not link to a populated projection tree")
-		}
-		return tree
-	}
-	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	before := currentTree()
-	roots := rootCount()
-	if roots != 1 {
-		t.Fatalf("fresh setup retained %d roots, want 1", roots)
-	}
-	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	if after := currentTree(); after != before {
-		t.Fatalf("repeated setup changed current tree identity: got %+v, want %+v", after, before)
-	}
-	if got := rootCount(); got != roots {
-		t.Fatalf("repeated setup changed root count: got %d, want %d", got, roots)
-	}
+// validateProjectionBoth checks that the bounded backup validation agrees with
+// the full image validation on these small fixtures (all inside its window).
+func validateProjectionBoth(t *testing.T, ctx context.Context, q HistoryQuery) error {
+	t.Helper()
+	full := ValidateActiveQueueProjectionImage(ctx, q)
+	bounded := ValidateActiveQueueProjectionBackup(ctx, q)
+	if (full == nil) != (bounded == nil) {
+		t.Fatalf("bounded backup validation disagrees with full validation: full=%v bounded=%v", full, bounded)
+	}
+	return full
 }

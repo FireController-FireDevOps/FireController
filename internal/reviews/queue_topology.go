@@ -4,9 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"slices"
-	"strconv"
 	"time"
 )
 
@@ -205,7 +203,8 @@ func readQueueNodes(ctx context.Context, tx *sql.Tx, project, snapshot string) (
 	if err := tx.QueryRowContext(ctx, `SELECT repository_id FROM review_snapshots WHERE project_id=? AND snapshot_id=?`, project, snapshot).Scan(&repository); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT p.number,p.position,p.state,p.head_sha,p.base_ref,p.base_sha,p.metadata_json FROM `+deliveryQueueFacts+` p
+	relation := queuePullRelation
+	rows, err := tx.QueryContext(ctx, `SELECT p.number,p.position,p.state,p.head_sha,p.base_ref,p.base_sha,p.metadata_json FROM `+relation+` p
 	WHERE p.project_id=? AND p.snapshot_id=? AND NOT EXISTS(
 	SELECT 1 FROM review_retired_pulls r WHERE r.project_id=p.project_id AND r.snapshot_id=p.snapshot_id AND r.number=p.number) ORDER BY p.position`, project, snapshot)
 	if err != nil {
@@ -221,89 +220,35 @@ func readQueueNodes(ctx context.Context, tx *sql.Tx, project, snapshot string) (
 		}
 		n.metadata, err = ReadPullMetadata(raw, n.state)
 		if err != nil {
-			return nil, 0, &SourceMetadataError{ProjectID: project, PullNumber: n.number, cause: err}
+			return nil, 0, err
 		}
 		nodes = append(nodes, n)
 	}
 	return nodes, repository, rows.Err()
 }
 
-// finishedQueueNodes orders retained terminal history without changing the
-// legacy merged-only view. Missing close times can appear only in history.
-func finishedQueueNodes(nodes []queueNode) []queueNode {
-	finished := make([]queueNode, 0)
-	for _, n := range nodes {
-		if n.state == "merged" || n.state == "closed" {
-			finished = append(finished, n)
-		}
-	}
-	slices.SortStableFunc(finished, func(a, b queueNode) int {
-		at, _ := time.Parse(time.RFC3339Nano, a.metadata.FinishedAt())
-		bt, _ := time.Parse(time.RFC3339Nano, b.metadata.FinishedAt())
-		if cmp := bt.Compare(at); cmp != 0 {
-			return cmp
-		}
-		return cmpQueuePosition(a.position, b.position)
-	})
-	return finished
-}
-
-func cmpQueuePosition(a, b int) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
-}
-
-func activeQueueNodes(nodes []queueNode, repository int64, cutoff time.Time, mode string) ([]queueNode, map[int64]int64) {
-	if mode == "auto" {
-		nodes, _, _ = topologyOrders(nodes, repository)
-	}
-	const maxRecentFinished = 10
-	ordered := make([]queueNode, 0, len(nodes))
-	for _, n := range finishedQueueNodes(nodes) {
-		at, _ := time.Parse(time.RFC3339Nano, n.metadata.FinishedAt())
-		if !at.IsZero() && !at.Before(cutoff) {
-			ordered = append(ordered, n)
-			if len(ordered) == maxRecentFinished {
-				break
-			}
-		}
-	}
-	for _, n := range nodes {
-		if n.state != "merged" && n.state != "closed" {
-			ordered = append(ordered, n)
-		}
-	}
-	return ordered, displayParents(nodes, repository)
-}
-
 func mergedQueueNodes(nodes []queueNode) []queueNode {
-	return mergedQueueNodesMode(nodes, true)
-}
-
-func mergedQueueNodesMode(nodes []queueNode, retainedOrder bool) []queueNode {
+	// Closed PRs finish like merged ones: one history, ordered by when each
+	// left the queue. Reopening makes a PR open again and it rejoins the queue.
 	merged := make([]queueNode, 0)
 	for _, n := range nodes {
-		if n.state == "merged" {
+		if n.state == "merged" || n.state == "closed" {
 			merged = append(merged, n)
 		}
 	}
 	// Equal or missing timestamps keep stored relative order. An unknown
 	// time follows known times without dropping the retained row.
 	slices.SortStableFunc(merged, func(a, b queueNode) int {
-		if a.metadata.MergedAt == "" && b.metadata.MergedAt != "" {
+		af, bf := a.metadata.FinishedAt(), b.metadata.FinishedAt()
+		if af == "" && bf != "" {
 			return 1
 		}
-		if a.metadata.MergedAt != "" && b.metadata.MergedAt == "" {
+		if af != "" && bf == "" {
 			return -1
 		}
-		at, _ := time.Parse(time.RFC3339Nano, a.metadata.MergedAt)
-		bt, _ := time.Parse(time.RFC3339Nano, b.metadata.MergedAt)
-		if order := bt.Compare(at); order != 0 || !retainedOrder {
+		at, _ := time.Parse(time.RFC3339Nano, af)
+		bt, _ := time.Parse(time.RFC3339Nano, bf)
+		if order := bt.Compare(at); order != 0 {
 			return order
 		}
 		return a.position - b.position
@@ -350,105 +295,6 @@ func displayParents(nodes []queueNode, repository int64) map[int64]int64 {
 	return parents
 }
 
-// Each lookup seeks one newest boundary for one key. Checking end_revision
-// after LIMIT prevents an ended predecessor from triggering a scan of older
-// intervals (and from reviving a closed or retired claim).
-const detailTopologyClaimSQL = `SELECT start_revision,end_revision,claims,sum_open_pull_numbers
- FROM review_topology_claims
- WHERE project_id=? AND kind=? AND repository_id=? AND ref=? AND start_revision<=?
- ORDER BY start_revision DESC LIMIT 1`
-
-func readDetailTopologyClaim(ctx context.Context, tx *sql.Tx, meta snapshotMeta, key reviewTopologyKey) (reviewTopologyCounts, error) {
-	var counts reviewTopologyCounts
-	var start int64
-	var end sql.NullInt64
-	err := tx.QueryRowContext(ctx, detailTopologyClaimSQL, meta.ProjectID, key.kind, key.repo, key.ref, meta.Revision).Scan(&start, &end, &counts.claims, &counts.sum)
-	if errors.Is(err, sql.ErrNoRows) {
-		return reviewTopologyCounts{}, nil
-	}
-	if err != nil {
-		return reviewTopologyCounts{}, err
-	}
-	if start < 1 || counts.claims == 0 || !counts.valid(key) || end.Valid && end.Int64 <= start {
-		return reviewTopologyCounts{}, historyInconsistent()
-	}
-	if end.Valid && end.Int64 <= meta.Revision {
-		return reviewTopologyCounts{}, nil
-	}
-	return counts, nil
-}
-
-const detailTopologyParentSQL = `SELECT v.state,v.head_sha,v.base_sha,v.metadata_json,
- EXISTS(SELECT 1 FROM ` + deliveryQueueMembers + ` WHERE (qs.project_id,qs.snapshot_id,member.value)=(?1,?4,?2)),
- EXISTS (
-  SELECT 1 FROM (
-   SELECT end_revision FROM review_retired_memberships
-   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
-  ) AS retired WHERE retired.end_revision IS NULL OR retired.end_revision>?3
- )
- FROM (
-  SELECT version_revision,end_revision FROM review_pull_memberships
-  WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
- ) AS p
- JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(?1,?2,p.version_revision)
- WHERE (p.end_revision IS NULL OR p.end_revision>?3)`
-
-// readDetailParent resolves the displayed relationship from the selected
-// snapshot, without loading any unrelated pull. The project-wide v17 stamp
-// proves backfill/atomic publication coverage for exact readable revisions.
-func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child queueNode) (queueNode, error) {
-	if child.state != "open" || child.base == "" {
-		return queueNode{}, nil
-	}
-	b := child.metadata.Branches
-	if b != nil && child.base == b.DeliveryRef {
-		return queueNode{}, nil
-	}
-	var schema string
-	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (schema != strconv.Itoa(ReviewRetirementOwnershipSchemaVersion) || meta.Revision < 1 || meta.RepositoryID < 1) {
-		return queueNode{}, historyInconsistent()
-	}
-	if err != nil {
-		return queueNode{}, err
-	}
-	if b == nil || b.DeliveryRef == "" {
-		veto, err := readDetailTopologyClaim(ctx, tx, meta, reviewTopologyKey{"delivery", 0, child.base})
-		if err != nil || veto.claims != 0 {
-			return queueNode{}, err
-		}
-	}
-	claim, err := readDetailTopologyClaim(ctx, tx, meta, reviewTopologyKey{"head", meta.RepositoryID, child.base})
-	if err != nil || claim.claims != 1 || claim.sum == 0 || claim.sum == child.number {
-		return queueNode{}, err
-	}
-
-	parent := queueNode{number: claim.sum}
-	var raw string
-	var selected, retired bool
-	err = tx.QueryRowContext(ctx, detailTopologyParentSQL, meta.ProjectID, parent.number, meta.Revision, meta.SnapshotID).
-		Scan(&parent.state, &parent.headSHA, &parent.baseSHA, &raw, &selected, &retired)
-	if errors.Is(err, sql.ErrNoRows) {
-		return queueNode{}, historyInconsistent()
-	}
-	if err != nil {
-		return queueNode{}, err
-	}
-	parent.metadata, err = ReadPullMetadata(raw, parent.state)
-	if err != nil {
-		return queueNode{}, err
-	}
-	p := parent.metadata.Branches
-	if parent.state != "open" || p == nil || p.HeadRepositoryID != meta.RepositoryID || p.HeadRef != child.base {
-		return queueNode{}, historyInconsistent()
-	}
-	// An intact catalog claim need not belong to the selected Delivery queue.
-	if !selected || retired {
-		return queueNode{}, nil
-	}
-	return parent, nil
-}
-
 // parentBaseMovedFromParents marks only comparisons whose same-snapshot open
 // parent relationship and exact commit identities are all known. The parent
 // map is the existing conservative display relationship, not queue adjacency.
@@ -464,34 +310,61 @@ func parentBaseMovedFromParents(nodes []queueNode, repository int64, parents map
 	for childNumber, parentNumber := range parents {
 		child, childOK := byNumber[childNumber]
 		parent, parentOK := byNumber[parentNumber]
-		if childOK && parentOK && knownParentBaseMoved(child, parent, repository) {
+		if !childOK || !parentOK || child.state != "open" || parent.state != "open" ||
+			child.metadata.Branches == nil || parent.metadata.Branches == nil ||
+			child.metadata.Branches.HeadRepositoryID != repository || parent.metadata.Branches.HeadRepositoryID != repository ||
+			!canonicalReviewSHA(child.headSHA) || !canonicalReviewSHA(child.baseSHA) ||
+			!canonicalReviewSHA(parent.headSHA) || !canonicalReviewSHA(parent.baseSHA) {
+			continue
+		}
+		if child.baseSHA != parent.headSHA {
 			moved[childNumber] = true
 		}
 	}
 	return moved
 }
 
-func knownParentBaseMoved(child, parent queueNode, repository int64) bool {
-	return repository > 0 && child.state == "open" && parent.state == "open" &&
-		child.metadata.Branches != nil && parent.metadata.Branches != nil &&
-		child.metadata.Branches.HeadRepositoryID == repository && parent.metadata.Branches.HeadRepositoryID == repository &&
-		canonicalReviewSHA(child.headSHA) && canonicalReviewSHA(child.baseSHA) &&
-		canonicalReviewSHA(parent.headSHA) && canonicalReviewSHA(parent.baseSHA) &&
-		child.baseSHA != parent.headSHA
-}
-
 func canonicalReviewSHA(value string) bool {
 	return value != "" && validSHA(value)
 }
 
-func orderedRecentNodes(nodes []queueNode, repository int64, cutoff time.Time) ([]queueNode, map[int64]int64) {
-	return orderedRecentNodesMode(nodes, repository, cutoff, "auto")
-}
-func orderedRecentNodesMode(nodes []queueNode, repository int64, cutoff time.Time, mode string) ([]queueNode, map[int64]int64) {
-	return orderedRecentNodesWithTie(nodes, repository, cutoff, mode, true)
+// boundedFinishedQueueNodes returns the distinct opt-in window, without
+// retaining a minimum of two old rows like the legacy recent view.
+func boundedFinishedQueueNodes(nodes []queueNode, cutoff time.Time) []queueNode {
+	finished := mergedQueueNodes(nodes)
+	recent := make([]queueNode, 0, recentFinishedLimit)
+	for _, n := range finished {
+		at, err := time.Parse(time.RFC3339Nano, n.metadata.FinishedAt())
+		if err != nil || at.IsZero() || at.Before(cutoff) {
+			break // unknown times sort last; all later rows are older
+		}
+		recent = append(recent, n)
+		if len(recent) == recentFinishedLimit {
+			break
+		}
+	}
+	return recent
 }
 
-func orderedRecentNodesWithTie(nodes []queueNode, repository int64, cutoff time.Time, mode string, retainedOrder bool) ([]queueNode, map[int64]int64) {
+func activeQueueWindowNodes(nodes []queueNode, repository int64, cutoff time.Time, mode string) ([]queueNode, map[int64]int64) {
+	if mode == "auto" {
+		nodes, _, _ = topologyOrders(nodes, repository)
+	}
+	ordered := boundedFinishedQueueNodes(nodes, cutoff)
+	var other []queueNode
+	for _, n := range nodes {
+		switch n.state {
+		case "merged", "closed":
+		case "open", "unknown":
+			ordered = append(ordered, n)
+		default:
+			other = append(other, n)
+		}
+	}
+	return append(ordered, other...), displayParents(nodes, repository)
+}
+
+func orderedRecentNodesMode(nodes []queueNode, repository int64, cutoff time.Time, mode string) ([]queueNode, map[int64]int64) {
 	if mode == "auto" {
 		// Keep terminal metadata available until active ordering is resolved.
 		// topologyOrders pins terminal slots; the browser separates history below.
@@ -500,86 +373,32 @@ func orderedRecentNodesWithTie(nodes []queueNode, repository int64, cutoff time.
 	var open, other []queueNode
 	for _, n := range nodes {
 		switch n.state {
-		case "merged":
+		case "merged", "closed":
 		case "open", "unknown":
 			open = append(open, n)
 		default:
 			other = append(other, n)
 		}
 	}
-	merged := mergedQueueNodesMode(nodes, retainedOrder)
+	merged := mergedQueueNodes(nodes)
 	recent := merged[:0]
 	for i, n := range merged {
-		at, _ := time.Parse(time.RFC3339Nano, n.metadata.MergedAt)
-		if i < 2 || n.metadata.MergedAt == "" || !at.Before(cutoff) {
+		if len(recent) == recentFinishedLimit {
+			break
+		}
+		finished := n.metadata.FinishedAt()
+		// A PR closed before closed times were recorded has no time; it stays
+		// in history rather than pinning itself above the queue.
+		if finished == "" && n.state == "closed" {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, finished)
+		if i < 2 || finished == "" || !at.Before(cutoff) {
 			recent = append(recent, n)
 		}
 	}
 	parents := displayParents(nodes, repository)
 	return append(append(recent, open...), other...), parents
-}
-
-const executionAllHeadClaimSQL = `SELECT claims,sum_open_pull_numbers FROM review_topology_claims INDEXED BY review_topology_claims_open
- WHERE project_id=? AND kind='all_head' AND repository_id=? AND ref=? AND end_revision IS NULL`
-
-// executionMergedAnchors reads one exact current branch claim for each
-// unresolved delivery base. The all-state witness rejects ambiguity even
-// when a competing pull has already left the configured scheduler queue.
-func executionMergedAnchors(ctx context.Context, tx *sql.Tx, project string, repository int64, nodes []queueNode) ([]queueNode, error) {
-	activeHeads := make(map[string]bool, len(nodes))
-	for i := range nodes {
-		n := &nodes[i]
-		if n.state != "open" && n.state != "unknown" {
-			// Keep terminal slots but only use terminal branch evidence
-			// reconstructed below through the global uniqueness witness.
-			n.metadata.Branches = nil
-			continue
-		}
-		if b := n.metadata.Branches; b != nil && b.HeadRepositoryID == repository {
-			activeHeads[b.HeadRef] = true
-		}
-	}
-	seen := map[string]bool{}
-	var anchors []queueNode
-	for _, n := range nodes {
-		b := n.metadata.Branches
-		if b == nil || n.base == "" || n.base == b.DeliveryRef || activeHeads[n.base] || seen[n.base] {
-			continue
-		}
-		seen[n.base] = true
-		var count, number int64
-		err := tx.QueryRowContext(ctx, executionAllHeadClaimSQL, project, repository, n.base).Scan(&count, &number)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (count != 1 || number < 1 || number > reviewTopologyMaxPull) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		// Never turn repaired, foreign or stale projection facts into an
-		// active dependency. Verify the canonical current pull by its key.
-		var base, raw string
-		err = tx.QueryRowContext(ctx, `SELECT v.base_ref,v.metadata_json
- FROM review_current_pulls p
- JOIN review_pull_memberships m USING(project_id,number,start_revision)
- JOIN review_pull_versions v USING(project_id,number,version_revision)
- JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
- WHERE p.project_id=? AND p.number=? AND v.state='merged' AND s.repository_id=?
- AND `+deliverySelectedAtRevisionFor("p.project_id", "p.number", "(SELECT revision FROM review_workspace WHERE project_id=p.project_id)")+`
- AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number)`,
-			project, number, repository).Scan(&base, &raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		metadata, err := ReadPullMetadata(raw, "merged")
-		if err != nil || metadata.Branches == nil || metadata.Branches.HeadRepositoryID != repository || metadata.Branches.HeadRef != n.base {
-			continue
-		}
-		anchors = append(anchors, queueNode{number: number, state: "merged", base: base, metadata: metadata})
-	}
-	return anchors, nil
 }
 
 // OrderedExecutionQueue applies the browser's topology to configured open
@@ -596,23 +415,14 @@ func OrderedExecutionQueue(ctx context.Context, tx *sql.Tx, project string, conf
 	if err != nil {
 		return nil, err
 	}
-	// Use an uncorrelated membership set for the current workspace. SQLite
-	// can look up numbers without expanding the linked queue for each row.
-	rows, err := tx.QueryContext(ctx, `WITH delivery_members AS MATERIALIZED (
-	SELECT DISTINCT member.value AS number FROM review_workspace w
-	CROSS JOIN review_snapshots snapshot ON (snapshot.project_id,snapshot.revision)=(w.project_id,w.revision)
-	CROSS JOIN `+deliveryQueueMembers+`
-	WHERE w.project_id=?2 AND (qs.project_id,qs.snapshot_id)=(snapshot.project_id,snapshot.snapshot_id)
-	)
-	SELECT q.value,v.state,v.base_ref,v.metadata_json,project.github_repository_id,s.repository_id
-	FROM json_each(?1) q CROSS JOIN projects project
+	rows, err := tx.QueryContext(ctx, `SELECT q.value,v.state,v.base_ref,v.metadata_json,project.github_repository_id,s.repository_id
+	FROM json_each(?) q CROSS JOIN projects project
 	LEFT JOIN review_current_pulls p ON p.project_id=project.id AND p.number=q.value
 	AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number)
 	LEFT JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
 	LEFT JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
-	AND p.number IN (SELECT number FROM delivery_members)
 	LEFT JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
-	WHERE project.id=?2 ORDER BY q.key`, string(selected), project)
+	WHERE project.id=? ORDER BY q.key`, string(selected), project)
 	if err != nil {
 		return nil, err
 	}
@@ -642,22 +452,19 @@ func OrderedExecutionQueue(ctx context.Context, tx *sql.Tx, project string, conf
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
 	priority, err := ReadQueuePriority(ctx, tx, project)
 	if err != nil {
 		return nil, err
 	}
 	markPriorityNodes(nodes, priority)
-	anchors, err := executionMergedAnchors(ctx, tx, project, repo, nodes)
-	if err != nil {
-		return nil, err
-	}
-	ordered, _, _ := topologyOrders(append(nodes, anchors...), repo)
+	ordered, _, _ := topologyOrders(nodes, repo)
 	order := slices.Clone(configured)
-	for i, n := range ordered[:len(nodes)] {
+	for i, n := range ordered {
 		order[i] = n.number
 	}
 	return order, nil
+}
+
+func orderedRecentNodes(nodes []queueNode, repository int64, cutoff time.Time) ([]queueNode, map[int64]int64) {
+	return orderedRecentNodesMode(nodes, repository, cutoff, "auto")
 }

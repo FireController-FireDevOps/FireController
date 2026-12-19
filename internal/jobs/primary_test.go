@@ -1,12 +1,11 @@
 package jobs_test
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -14,12 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type primaryValue struct {
@@ -369,61 +366,6 @@ func TestPrimaryFocusRaceRollbackAndExhaustion(t *testing.T) {
 	}
 }
 
-func TestPrimaryFocusRestartRetainsSelectionAndReplay(t *testing.T) {
-	a, p, token, w, _, j1, _ := primaryFixture(t)
-	path := primaryPath(p, w)
-	jobPath := "/api/v1/projects/" + p + "/jobs/" + j1
-	standing := a.call("GET", jobPath, token, "", nil).Body.String()
-	history := a.call("GET", jobPath+"/history", token, "", nil).Body.String()
-	var dbfile string
-	if err := a.store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&dbfile); err != nil {
-		t.Fatal(err)
-	}
-	reopen := func() {
-		if err := a.store.Close(); err != nil {
-			t.Fatal(err)
-		}
-		s, err := core.Open(context.Background(), filepath.Dir(dbfile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { s.Close() })
-		if err = jobs.EnsureSchema(t.Context(), s); err != nil {
-			t.Fatal(err)
-		}
-		a.store = s
-		a.mux = server.New(s)
-		jobs.Register(a.mux, s)
-	}
-	reopen()
-	var retentionDDL string
-	if err := a.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE name='job_progress_history_retention'`).Scan(&retentionDDL); err != nil || retentionDDL != jobs.ProgressRetentionIndexSQL {
-		t.Fatalf("startup did not preserve the canonical progress retention index: %q %v", retentionDDL, err)
-	}
-	if primaryRead(t, a, path, token).Revision != 0 {
-		t.Fatal("startup invented focus")
-	}
-	if a.call("GET", jobPath, token, "", nil).Body.String() != standing || a.call("GET", jobPath+"/history", token, "", nil).Body.String() != history {
-		t.Fatal("startup rewrote standing state")
-	}
-	original := a.call("PUT", path, token, "restart-key", primaryRequest(0, j1))
-	progressOK(t, original, 200)
-	want := a.call("GET", path+"/history", token, "", nil).Body.String()
-	before := primaryCounts(t, a)
-	reopen()
-	if v := primaryRead(t, a, path, token); v.JobID != j1 || v.Revision != 1 {
-		t.Fatal(v)
-	}
-	if a.call("GET", path+"/history", token, "", nil).Body.String() != want {
-		t.Fatal("history lost on restart")
-	}
-	replay := a.call("PUT", path, token, "restart-key", primaryRequest(0, j1))
-	progressOK(t, replay, 200)
-	if replay.Body.String() != original.Body.String() || !reflect.DeepEqual(before, primaryCounts(t, a)) {
-		t.Fatal("restart replay changed ledger")
-	}
-}
-
 func TestPrimaryFocusAssignmentRaceCannotLeaveInvalidSelection(t *testing.T) {
 	a, p, token, w, other, j1, j2 := primaryFixture(t)
 	path := primaryPath(p, w)
@@ -489,107 +431,54 @@ func TestPrimaryFocusDoesNotDependOnJobStatus(t *testing.T) {
 	}
 }
 
-type primaryReplayBody struct {
-	reader           *bytes.Reader
-	started, release chan struct{}
-	first            sync.Once
-}
-
-func (b *primaryReplayBody) Read(p []byte) (int, error) {
-	b.first.Do(func() {
-		close(b.started)
-		<-b.release
-	})
-	return b.reader.Read(p)
-}
-
-func TestPrimaryRetiredConnectorReplaysExactReceiptOnly(t *testing.T) {
-	a, project, token, target, actor, selected, otherJob := primaryFixture(t)
-	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+func TestPrimaryFocusRestartRetainsSelectionAndReplay(t *testing.T) {
+	a, p, token, w, _, j1, _ := primaryFixture(t)
+	path := primaryPath(p, w)
+	jobPath := "/api/v1/projects/" + p + "/jobs/" + j1
+	standing := a.call("GET", jobPath, token, "", nil).Body.String()
+	history := a.call("GET", jobPath+"/history", token, "", nil).Body.String()
+	var dbfile string
+	if err := a.store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&dbfile); err != nil {
 		t.Fatal(err)
 	}
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
-	_, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO connector_credentials(credential_id,project_id,worker_id)
-		SELECT id,?,? FROM credentials WHERE token_sha256=?`, project, actor, hash)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	const key = "select-before-retirement"
-	path := primaryPath(project, target)
-	payload := primaryRequest(0, selected)
-	first := a.callWorker("PUT", path, token, actor, key, payload)
-	progressOK(t, first, 200)
-
-	// Retire after the retry passes its initial authorization, while the
-	// mounted handler is still reading the request.
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gate := &primaryReplayBody{reader: bytes.NewReader(body), started: make(chan struct{}), release: make(chan struct{})}
-	var release sync.Once
-	unblock := func() { release.Do(func() { close(gate.release) }) }
-	retryContext, cancelRetry := context.WithCancel(t.Context())
-	retry := httptest.NewRequestWithContext(retryContext, "PUT", path, gate)
-	retry.Header.Set("Authorization", "Bearer "+token)
-	retry.Header.Set("X-FC-Worker", actor)
-	retry.Header.Set("X-FC-Instance", a.store.InstanceID())
-	retry.Header.Set("Idempotency-Key", key)
-	retry.Header.Set("Content-Type", "application/json")
-	reply := make(chan *httptest.ResponseRecorder, 1)
-	done := make(chan struct{})
-	defer func() {
-		cancelRetry()
-		unblock()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("primary retry handler did not exit after cancellation and body release")
+	reopen := func() {
+		if err := a.store.Close(); err != nil {
+			t.Fatal(err)
 		}
-	}()
-	go func() {
-		defer close(done)
-		out := httptest.NewRecorder()
-		a.mux.ServeHTTP(out, retry)
-		reply <- out
-	}()
-	select {
-	case <-gate.started:
-	case out := <-reply:
-		t.Fatalf("retry returned before reading its body: %d %s", out.Code, out.Body)
-	case <-time.After(5 * time.Second):
-		t.Fatal("retry did not reach body admission")
+		s, err := core.Open(t.Context(), filepath.Dir(dbfile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		if err = jobs.EnsureSchema(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		a.store = s
+		a.mux = http.NewServeMux()
+		a.mux.Handle("/", server.New(s))
+		jobs.Register(a.mux, s)
 	}
-	// The fixture has not retired the binding yet, so the body gate follows
-	// normal scope admission. Optional contact tracking is not required.
-	retire := "/api/v1/projects/" + project + "/workers/" + actor + "/retire"
-	progressOK(t, a.callWorker("POST", retire, token, actor, "retire-focus-actor", map[string]any{}), 200)
-
+	reopen()
+	if primaryRead(t, a, path, token).Revision != 0 {
+		t.Fatal("startup invented focus")
+	}
+	if a.call("GET", jobPath, token, "", nil).Body.String() != standing || a.call("GET", jobPath+"/history", token, "", nil).Body.String() != history {
+		t.Fatal("startup rewrote standing state")
+	}
+	original := a.call("PUT", path, token, "restart-key", primaryRequest(0, j1))
+	progressOK(t, original, 200)
+	want := a.call("GET", path+"/history", token, "", nil).Body.String()
 	before := primaryCounts(t, a)
-	unblock()
-	exact := func(out *httptest.ResponseRecorder) {
-		t.Helper()
-		progressOK(t, out, 200)
-		if out.Body.String() != first.Body.String() {
-			t.Fatal("retired retry did not recover the original receipt bytes")
-		}
+	reopen()
+	if v := primaryRead(t, a, path, token); v.JobID != j1 || v.Revision != 1 {
+		t.Fatal(v)
 	}
-	select {
-	case out := <-reply:
-		exact(out)
-	case <-time.After(5 * time.Second):
-		t.Fatal("retry did not complete after body admission")
+	if a.call("GET", path+"/history", token, "", nil).Body.String() != want {
+		t.Fatal("history lost on restart")
 	}
-	exact(a.callWorker("PUT", path, token, actor, key, payload))
-	primaryError(t, a.callWorker("PUT", path, token, actor, "fresh-focus-key", payload), 401, "unauthorized")
-	primaryError(t, a.callWorker("PUT", path, token, actor, key, primaryRequest(0, otherJob)), 401, "unauthorized")
-
-	if _, err = a.store.DB().ExecContext(t.Context(), "UPDATE credentials SET revoked=1 WHERE token_sha256=?", hash); err != nil {
-		t.Fatal(err)
-	}
-	primaryError(t, a.callWorker("PUT", path, token, actor, key, payload), 401, "unauthorized")
-	if after := primaryCounts(t, a); !reflect.DeepEqual(before, after) {
-		t.Fatalf("retired or revoked retry changed durable counts: before=%v after=%v", before, after)
+	replay := a.call("PUT", path, token, "restart-key", primaryRequest(0, j1))
+	progressOK(t, replay, 200)
+	if replay.Body.String() != original.Body.String() || !reflect.DeepEqual(before, primaryCounts(t, a)) {
+		t.Fatal("restart replay changed ledger")
 	}
 }

@@ -3,16 +3,19 @@ package reviews
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // DeferredFinding is one current finding decided as valid but not worth fixing
-// now: a source decision, or a receiving PR's decision on a routed finding.
+// now: a source decision, a receiving PR's decision on a routed finding, or a
+// deferred route entry (source route_entry, run_id and route_id its route ID).
 type DeferredFinding struct {
 	PullNumber       int64  `json:"pull_number"`
 	RunID            string `json:"run_id"`
@@ -54,8 +57,16 @@ const deferredFindingsSQL = `WITH found AS (
  JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision AND v.pull_number=m.pull_number
  JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision AND f.pull_number=m.pull_number
  JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision
- WHERE c.project_id=?1 AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.state')='active' AND json_extract(f.route_json,'$.disposition')='deferred'))
+ WHERE c.project_id=?1 AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.state')='active' AND json_extract(f.route_json,'$.disposition')='deferred')%s)
 SELECT * FROM found WHERE (?2=0 OR pull_number=?2 OR target=?2)`
+
+// deferredRouteEntriesSQL adds deferred route entries when their table exists.
+const deferredRouteEntriesSQL = `
+ UNION ALL
+ SELECT CASE WHEN e.origin_pull_number>0 THEN e.origin_pull_number ELSE e.target_pull_number END,e.id,'route_entry','','',0,'',json_extract(e.body_json,'$.title'),'',
+  json_extract(e.body_json,'$.reason'),json_extract(e.body_json,'$.actor_id'),json_extract(e.body_json,'$.decided_at'),e.id,e.target_pull_number
+ FROM review_route_entries e
+ WHERE e.project_id=?1 AND json_extract(e.body_json,'$.disposition')='deferred' AND (e.origin_pull_number>0 OR e.target_pull_number>0)`
 
 // Strip the fraction before converting to epoch seconds: SQLite's date
 // functions round sub-millisecond values. Preserve all nine fraction digits
@@ -88,7 +99,7 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 	if limit == 0 {
 		limit = 50
 	}
-	// The old lexically ordered tokens cannot safely continue chronological pages.
+	// Lexically ordered tokens cannot safely continue chronological pages.
 	filter := "reviews.deferred:v2:" + strconv.FormatInt(pull, 10)
 	after, err := store.ParseCursor(scope, filter, cursor)
 	if err != nil {
@@ -115,10 +126,19 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_current_runs')`).Scan(&exists); err != nil || !exists {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+deferredFindingsSQL+`)`, scope.ProjectID, pull).Scan(&out.Total); err != nil {
+		var entries bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_route_entries')`).Scan(&entries); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, deferredPageSQL(deferredFindingsSQL), scope.ProjectID, pull, after != "", afterEpoch, afterFraction, afterRun, afterPosition, limit+1)
+		query := fmt.Sprintf(deferredFindingsSQL, "")
+		if entries {
+			query = fmt.Sprintf(deferredFindingsSQL, deferredRouteEntriesSQL)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+query+`)`, scope.ProjectID, pull).Scan(&out.Total); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, deferredPageSQL(query), scope.ProjectID, pull, after != "",
+			afterEpoch, afterFraction, afterRun, afterPosition, limit+1)
 		if err != nil {
 			return err
 		}
@@ -127,6 +147,13 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 			var item DeferredFinding
 			if err := rows.Scan(&item.PullNumber, &item.RunID, &item.Source, &item.SourceRunID, &item.Channel, &item.Finding, &item.SourceFindingID, &item.Title, &item.Severity, &item.Reason, &item.Actor, &item.DecidedAt, &item.RouteID, &item.TargetPullNumber); err != nil {
 				return err
+			}
+			// DecidedAt is the projected source or receiving decision. The extra
+			// row only proves continuation; validate it when its own page is read.
+			if len(out.Items) < limit {
+				if _, err := parseTimestamp(item.DecidedAt, false); err != nil {
+					return core.Fail("storage_unavailable", "The stored deferred decision timestamp is invalid.", http.StatusInternalServerError)
+				}
 			}
 			out.Items = append(out.Items, item)
 		}
@@ -145,7 +172,7 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 
 func deferredFindings(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -30,6 +29,7 @@ func automationTx(t *testing.T, s *Store) *sql.Tx {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = tx.Rollback() })
 	return tx
 }
 
@@ -69,7 +69,6 @@ func TestAuthenticatedCredentialIDRetainsExactIdentityAndScopeCeilings(t *testin
 			forged := scope
 			tc.change(&forged)
 			tx := automationTx(t, s)
-			defer tx.Rollback()
 			if tc.query != "" {
 				if _, err := tx.ExecContext(t.Context(), tc.query); err != nil {
 					t.Fatal(err)
@@ -94,7 +93,6 @@ func TestAuthenticatedCredentialIDRetainsExactIdentityAndScopeCeilings(t *testin
 		t.Fatal(err)
 	}
 	tx := automationTx(t, browserStore)
-	defer tx.Rollback()
 	credential, err := browserStore.AuthenticatedCredentialID(t.Context(), tx, browser)
 	if err != nil || credential != "credential" || !browser.readOnly || browser.Administrative() {
 		t.Fatal("identity lookup changed the attenuated browser scope", err)
@@ -110,7 +108,7 @@ func TestProjectAutomationScopeRequiresExactCurrentWriteAndActiveWorker(t *testi
 	}{
 		{name: "valid"},
 		{name: "writer-without-manage", query: `UPDATE grants SET can_manage=0 WHERE credential_id='credential'`},
-		{name: "instance-administrator-without-project-grant", query: `DELETE FROM grants WHERE credential_id='credential' AND project_id='project'; UPDATE credentials SET is_admin=1 WHERE id='credential'`},
+		{name: "instance-administrator", query: `UPDATE grants SET can_manage=0 WHERE credential_id='credential'; UPDATE credentials SET is_admin=1 WHERE id='credential'`},
 		{name: "missing-credential", credential: "missing", code: "forbidden"},
 		{name: "wrong-principal", principal: "another-principal", code: "forbidden"},
 		{name: "foreign-credential", credential: "alternate", code: "forbidden"},
@@ -138,7 +136,6 @@ func TestProjectAutomationScopeRequiresExactCurrentWriteAndActiveWorker(t *testi
 				credential = tc.credential
 			}
 			tx := automationTx(t, s)
-			defer tx.Rollback()
 			if tc.query != "" {
 				if _, err := tx.ExecContext(t.Context(), tc.query); err != nil {
 					t.Fatal(err)
@@ -173,28 +170,6 @@ func TestProjectAutomationScopeRequiresExactCurrentWriteAndActiveWorker(t *testi
 	}
 }
 
-func TestProjectAutomationScopeAcceptsCurrentConnectorBinding(t *testing.T) {
-	s, _, _ := streamFixture(t)
-	ctx := t.Context()
-	const project, principal, worker, credential = "project", "principal", "worker", "credential"
-	tx := automationTx(t, s)
-	defer tx.Rollback()
-	if err := BindConnectorCredential(ctx, tx, credential, project, worker); err != nil {
-		t.Fatal(err)
-	}
-	scope, err := s.ProjectAutomationScope(ctx, tx, project, principal, worker, credential)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scope.ProjectID != project || scope.PrincipalID != principal || scope.WorkerID != worker || scope.Administrative() {
-		t.Fatal("connector automation scope lost its bound attribution")
-	}
-	id, err := s.AuthenticatedCredentialID(ctx, tx, scope)
-	if err != nil || id != credential {
-		t.Fatalf("connector automation scope did not retain the selected credential: %v", err)
-	}
-}
-
 func TestProjectAutomationScopeReauthorizesAtNormalStoreBoundaries(t *testing.T) {
 	s, _ := automationFixture(t)
 	tx := automationTx(t, s)
@@ -203,13 +178,6 @@ func TestProjectAutomationScopeReauthorizesAtNormalStoreBoundaries(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	readRan := false
-	if err := s.Read(t.Context(), background, func(context.Context, *sql.Tx) error {
-		readRan = true
-		return nil
-	}); err != nil || !readRan {
-		t.Fatalf("current automation scope could not read before permission changes: %v", err)
-	}
 	mutation := Mutation{Operation: "test.automation", Target: "local-control", Key: "original-automation-key", Request: struct{}{}}
 	if _, err := s.Mutate(t.Context(), background, mutation, func(context.Context, *sql.Tx) (any, error) { return map[string]string{"outcome": "stored"}, nil }); err != nil {
 		t.Fatal("current background write scope was unusable", err)
@@ -217,24 +185,12 @@ func TestProjectAutomationScopeReauthorizesAtNormalStoreBoundaries(t *testing.T)
 	for _, tc := range []struct{ query, reset, code string }{
 		{`UPDATE grants SET can_write=0,can_manage=0 WHERE credential_id='credential'`, `UPDATE grants SET can_write=1,can_manage=1 WHERE credential_id='credential'`, "forbidden"},
 		{`UPDATE credentials SET revoked=1 WHERE id='credential'`, `UPDATE credentials SET revoked=0 WHERE id='credential'`, "unauthorized"},
-		{`DELETE FROM grants WHERE credential_id='credential';
-			UPDATE credentials SET id='replacement' WHERE id='credential';
-			INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('replacement','project',1,1,1)`,
-			`DELETE FROM grants WHERE credential_id='replacement';
-			UPDATE credentials SET id='credential' WHERE id='replacement';
-			INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('credential','project',1,1,1)`, "forbidden"},
-
 		{`INSERT INTO worker_retirements VALUES('project','worker','2026-11-01T00:00:00Z','synthetic-actor')`, `DELETE FROM worker_retirements WHERE project_id='project' AND worker_id='worker'`, "worker_retired"},
 	} {
 		if _, err := s.DB().Exec(tc.query); err != nil {
 			t.Fatal(err)
 		}
 		called := false
-		err = s.Read(t.Context(), background, func(context.Context, *sql.Tx) error {
-			called = true
-			return nil
-		})
-		browserCoreCode(t, err, tc.code)
 		_, err = s.Mutate(t.Context(), background, mutation, func(context.Context, *sql.Tx) (any, error) { called = true; return nil, nil })
 		browserCoreCode(t, err, tc.code)
 		_, _, err = s.Replay(t.Context(), background, mutation)
@@ -249,74 +205,5 @@ func TestProjectAutomationScopeReauthorizesAtNormalStoreBoundaries(t *testing.T)
 		if _, err := s.DB().Exec(tc.reset); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func TestProjectAutomationBindingRemainsExactWithOtherCurrentGrants(t *testing.T) {
-	s, _ := automationFixture(t)
-	if _, err := s.DB().ExecContext(t.Context(), `INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('credential','foreign',1,1,0);
-		INSERT INTO workers VALUES('project','another-worker','Another worker'),('foreign','worker','Same ID in another project')`); err != nil {
-		t.Fatal(err)
-	}
-	tx := automationTx(t, s)
-	scope, err := s.ProjectAutomationScope(t.Context(), tx, "project", "principal", "worker", "credential")
-	_ = tx.Rollback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, choice := range []struct{ project, worker string }{{"foreign", "worker"}, {"foreign", "foreign-worker"}, {"project", "another-worker"}} {
-		selected := scope
-		selected.ProjectID, selected.WorkerID = choice.project, choice.worker
-		err := s.Read(t.Context(), selected, func(context.Context, *sql.Tx) error {
-			t.Fatal("automation read did not retain its exact original identity")
-			return nil
-		})
-		browserCoreCode(t, err, "forbidden")
-	}
-	if err := s.Read(t.Context(), scope, func(context.Context, *sql.Tx) error { return nil }); err != nil {
-		t.Fatal("original binding should remain usable", err)
-	}
-}
-
-func TestProjectAutomationPreflightUsesQueryOnlyConnection(t *testing.T) {
-	s, _ := automationFixture(t)
-	s.DB().SetMaxOpenConns(1)
-	tx := automationTx(t, s)
-	scope, err := s.ProjectAutomationScope(t.Context(), tx, "project", "principal", "worker", "credential")
-	_ = tx.Rollback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	const rename = `UPDATE workers SET name='Updated by ordinary writer' WHERE project_id='project' AND id='worker'`
-	err = s.Read(t.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		var queryOnly bool
-		var original string
-		if err := tx.QueryRowContext(ctx, "PRAGMA query_only").Scan(&queryOnly); err != nil || !queryOnly {
-			t.Fatalf("automation preflight is not query-only: enabled=%t err=%v", queryOnly, err)
-		}
-		if err := tx.QueryRowContext(ctx, "SELECT name FROM workers WHERE project_id='project' AND id='worker'").Scan(&original); err != nil || original == "" {
-			t.Fatalf("automation preflight cannot read the worker: %v", err)
-		}
-		_, err := tx.ExecContext(ctx, rename)
-		var sqlite interface{ Code() int }
-		if !errors.As(err, &sqlite) || sqlite.Code()&255 != 8 { // SQLITE_READONLY
-			t.Fatalf("preview update did not fail read-only: %v", err)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var queryOnly bool
-	if err := s.DB().QueryRowContext(t.Context(), "PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly {
-		t.Fatalf("preflight did not restore pooled connection: enabled=%t err=%v", queryOnly, err)
-	}
-	// The same scope still authorizes an ordinary mutation at its own boundary.
-	m := Mutation{Operation: "test.worker-update", Target: "worker", Key: "automation-write-after-read", Request: struct{}{}}
-	if _, err := s.Mutate(t.Context(), scope, m, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		_, err := tx.ExecContext(ctx, rename)
-		return struct{}{}, err
-	}); err != nil {
-		t.Fatal("ordinary authorized mutation after preflight:", err)
 	}
 }

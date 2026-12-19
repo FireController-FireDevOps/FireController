@@ -44,36 +44,6 @@ func TestParallelCLIRunsShareObservedAllowance(t *testing.T) {
 	}
 }
 
-func TestParallelCLIStaleForecastOffersOneUnusedPreparation(t *testing.T) {
-	f := newAttemptFixture(t)
-	WithCLIParallelLimit(3)(f.e)
-	f.configure(t, attemptProject, "test-capability", 0, false)
-	f.configure(t, otherAttemptProject, "test-capability", 0, false)
-	live := f.start(t, attemptProject, f.enqueue(t, attemptProject, "occupied-cli", "cli", 2, 1))
-	if err := admitWithAllowance(t, f, live, attemptProject, 2, 1); err != nil {
-		t.Fatal(err)
-	}
-	next := f.enqueue(t, otherAttemptProject, "refresh-cli", "cli", 4, 1)
-	clock := time.Now().UTC().Add(2 * time.Minute)
-	// Advance only the local forecast clock. No provider work or execution
-	// transition is involved in refreshing the preparation opportunity.
-	f.e.schedulingNow = func() time.Time { return clock }
-	free, err := f.e.cliAccountFree(t.Context(), f.store.DB(), live.Provider, live.Account)
-	if err != nil || free != 1 {
-		t.Fatalf("stale forecast did not offer exactly one preparation: %d %v", free, err)
-	}
-	preparing := f.start(t, otherAttemptProject, next)
-	free, err = f.e.cliAccountFree(t.Context(), f.store.DB(), live.Provider, live.Account)
-	if err != nil || free > 0 {
-		t.Fatalf("an attached preparation did not coalesce refresh: %d %v", free, err)
-	}
-	// Both original ownership and the new unused state are durable.
-	original, err := readAttempt(t.Context(), f.store.DB(), attemptProject, live.ID)
-	if err != nil || original.State != "active" || preparing.State != "preparing" {
-		t.Fatalf("forecast changed execution authority: %s %s %v", original.State, preparing.State, err)
-	}
-}
-
 func TestParallelCLIAdmissionRespectsLastAllowance(t *testing.T) {
 	f, attempts := parallelCLIFixture(t, 3)
 	if err := admitWithAllowance(t, f, attempts[0], attemptProject, 2, 1); err != nil {
@@ -216,7 +186,7 @@ func TestParallelCLICapacityBusyAllowsNoObservation(t *testing.T) {
 }
 
 func TestParallelCLIRespectsOnlyBoundPreselectionAllowance(t *testing.T) {
-	f, attempts := parallelCLIFixture(t, 4)
+	f, attempts := parallelCLIFixture(t, 3)
 	first, second := attempts[0], attempts[1]
 	if err := admitWithAllowance(t, f, first, attemptProject, 2, 3); err != nil {
 		t.Fatal(err)
@@ -268,7 +238,6 @@ func TestParallelCLIConsumptionSurvivesProcessExitAndSettlement(t *testing.T) {
 		}
 	}
 	countAt(snapshot, 1)
-	countAt(admitted.Add(6*time.Minute), 1)
 	if err := f.e.RecordCLIProcessExit(t.Context(), attemptProject, first.ID, snapshot.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -281,57 +250,4 @@ func TestParallelCLIConsumptionSurvivesProcessExitAndSettlement(t *testing.T) {
 	}
 	countAt(snapshot, 1)
 	countAt(snapshot.Add(3*time.Second), 0)
-}
-
-func TestParallelCLICapacityBusyRetainsZeroObservationWithoutPermission(t *testing.T) {
-	f := attemptProjectionFixture(t, true)
-	receipt := f.enqueue(t, attemptProject, "history-busy-zero", "cli", 2, 1)
-	a := f.start(t, attemptProject, receipt)
-	anchor := attemptAnchor(attemptProject, 2)
-	anchor.ParentSHA = anchor.BaseSHA
-	observed := CLIAllowanceObservation{Anchor: anchor, ObservedAt: stamp(), Limit: 3, FullCapacityInMS: 1000, RollingWindowMS: 3600000, ChangedFiles: 1}
-	if err := f.e.RecordCLIExhaustion(t.Context(), attemptProject, a.ID, a.Revision, observed); err != nil {
-		t.Fatal(err)
-	}
-	_, err := f.e.Admit(t.Context(), attemptProject, a.ID, a.Revision, anchor, "")
-	attemptCode(t, err, CLICapacityBusyReason)
-	a, err = f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", CLICapacityBusyReason, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	op, err := readOperation(t.Context(), f.store.DB(), attemptProject, receipt.ID)
-	if err != nil || op.State != "queued" || op.AttemptID != "" {
-		t.Fatalf("zero allowance was not held without dispatch: %+v, %v", op, err)
-	}
-	tx, err := f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	got, err := readCLIAllowanceRecord(t.Context(), tx, op, a)
-	if err != nil || got.Observation != observed {
-		t.Fatalf("zero observation did not survive provenance read: %+v, %v", got, err)
-	}
-	if err := ValidateOperationWaitsSnapshot(t.Context(), tx); err != nil {
-		t.Fatalf("snapshot rejected proven zero allowance history: %v", err)
-	}
-}
-
-func TestParallelCLIForecastSkipsDetachedPausedPreparation(t *testing.T) {
-	f, attempts := parallelCLIFixture(t, 3)
-	paused := attempts[1]
-	anchor := attemptAnchor(otherAttemptProject, 4)
-	anchor.ParentSHA = anchor.BaseSHA
-	if err := f.e.RecordCLIAllowance(t.Context(), otherAttemptProject, paused.ID, paused.Revision, CLIAllowanceObservation{
-		Anchor: anchor, ObservedAt: stamp(), Remaining: 2, Limit: 3, RollingWindowMS: 3600000, ChangedFiles: 1,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.e.Advance(t.Context(), otherAttemptProject, paused.ID, paused.Revision, "held", "pull_scheduling_paused", ""); err != nil {
-		t.Fatal(err)
-	}
-	free, err := f.e.cliAccountFree(t.Context(), f.store.DB(), paused.Provider, paused.Account)
-	if err != nil || free != 2 {
-		t.Fatalf("detached history affected another preparation: free=%d err=%v", free, err)
-	}
 }

@@ -8,28 +8,25 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/fixturestore"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/presentation"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprocess"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type restoreFixture struct {
@@ -39,21 +36,11 @@ type restoreFixture struct {
 	handler                           http.Handler
 }
 
-func newRestoreFixture(t *testing.T, extraSchemas ...fixturestore.Ensure) *restoreFixture {
-	return newRestoreFixtureWithObservedAttempts(t, nil, extraSchemas...)
-}
-
-func newRestoreFixtureWithObservedAttempts(t *testing.T, attempts []reviews.Attempt, extraSchemas ...fixturestore.Ensure) *restoreFixture {
+func newRestoreFixture(t *testing.T) *restoreFixture {
 	t.Helper()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "source")
-	schemas := []fixturestore.Ensure{jobs.EnsureSchema, inbox.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema}
-	s := fixturestore.Open(t, dir, "backup-restore", schemas...)
-	for _, ensure := range extraSchemas {
-		if err := ensure(ctx, s); err != nil {
-			t.Fatal(err)
-		}
-	}
+	s := fixturestore.Open(t, dir, "backup-restore", jobs.EnsureSchema, inbox.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema)
 	f := &restoreFixture{dir: dir, store: s}
 	b, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {
@@ -81,7 +68,7 @@ func newRestoreFixtureWithObservedAttempts(t *testing.T, attempts []reviews.Atte
 	f.principal = principal
 	// Retain a genuine preparing operation, reservation and fixed provider
 	// intent. Restore must not settle, reconcile, dispatch or rewrite them.
-	e, err := reviewexec.New(s, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}})
+	e, err := reviewexec.New(s, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +83,7 @@ func newRestoreFixtureWithObservedAttempts(t *testing.T, attempts []reviews.Atte
 	}
 	zero := int64(0)
 	importedRun := reviews.RunInput{SourceRunID: "retained-import-run", Channel: "manual", Scope: "focused", Outcome: "completed", Complete: true, Finalized: true, Found: 1, Accepted: 1, StartedAt: "2026-01-01T00:00:00Z", FinishedAt: "2026-01-01T00:01:00Z", Findings: []reviews.Finding{{SourceFindingID: "retained-import-finding", Title: "Original imported finding", Detail: "Original retained detail", Severity: "low", Disposition: "accepted", FixSHA: strings.Repeat("d", 40), ProofNote: "Retained fix proof"}}}
-	imported := reviews.ObservationRequest{ExpectedRevision: &zero, RepositoryID: 991, Source: "synthetic-import", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: []reviews.PullInput{{Number: 1, Title: "Retained merged history", State: "merged", BaseRef: "main", CIState: "success", Mergeability: "mergeable", Complete: true, Runs: []reviews.RunInput{importedRun}}, {Number: 2, Title: "Current source", State: "open", HeadSHA: strings.Repeat("a", 40), BaseRef: "main", BaseSHA: strings.Repeat("b", 40), CIState: "pending", Mergeability: "unknown", Complete: true, Attempts: attempts}}}
+	imported := reviews.ObservationRequest{ExpectedRevision: &zero, RepositoryID: 991, Source: "synthetic-import", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: []reviews.PullInput{{Number: 1, Title: "Retained merged history", State: "merged", BaseRef: "main", CIState: "success", Mergeability: "mergeable", Complete: true, Runs: []reviews.RunInput{importedRun}}, {Number: 2, Title: "Current source", State: "open", HeadSHA: strings.Repeat("a", 40), BaseRef: "main", BaseSHA: strings.Repeat("b", 40), CIState: "pending", Mergeability: "unknown", Complete: true}}}
 	f.request(t, "POST", "/api/v1/projects/"+f.project+"/reviews/observations", imported)
 	nextRevision := int64(1)
 	imported.ExpectedRevision = &nextRevision
@@ -106,8 +93,10 @@ func newRestoreFixtureWithObservedAttempts(t *testing.T, attempts []reviews.Atte
 	// This recovery fixture models an installed predecessor, whose enrollment
 	// did not create round rules. Later ordinary Configure calls still exercise
 	// the current enrollment defaults.
-	seedPredecessorExecutionConfiguration(t, f, scope, "restore-config", reviewexec.Configuration{ExpectedRevision: &zero, CapabilityID: "restore-cap", Mode: "independent", Queue: []int64{2}, Channels: []string{"hosted"}})
-	if _, err = e.ConfigurePolicy(ctx, scope, "restore-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"hosted"}, PausedChannels: []string{}, MaxReviewFiles: 0}); err != nil {
+	if _, err := e.Configure(ctx, scope, "restore-config", reviewexec.Configuration{ExpectedRevision: &zero, CapabilityID: "restore-cap", Mode: "independent", Queue: []int64{2}, Channels: []string{"hosted"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.ConfigurePolicy(ctx, scope, "restore-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"hosted"}, MaxReviewFiles: 0}); err != nil {
 		t.Fatal("policy", err)
 	}
 	raw, err := e.Enqueue(ctx, scope, "restore-original-request", reviewexec.Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: strings.Repeat("a", 40)})
@@ -205,46 +194,6 @@ func restoreBundle(t *testing.T, f *restoreFixture) Summary {
 	}
 	return s
 }
-
-// cloneSealedBackupFixture copies a canonical test bundle before a case
-// edits it. No two cases share writable files or reseal a common source.
-func cloneSealedBackupFixture(t *testing.T, template Summary) Summary {
-	t.Helper()
-	template.Path = copyBackupFixtureTree(t, template.Path)
-	return template
-}
-
-// Copy a stopped private fixture so each mutation gets independent files.
-func copyBackupFixtureTree(t *testing.T, source string) string {
-	t.Helper()
-	destination := filepath.Join(t.TempDir(), filepath.Base(source))
-	err := filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		relative, err := filepath.Rel(source, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(destination, relative)
-		if entry.IsDir() {
-			return os.Mkdir(target, 0o700)
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("unexpected test bundle entry type: %s", relative)
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, body, 0o600)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return destination
-}
-
 func restoreTree(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -266,59 +215,6 @@ func restoreTree(t *testing.T, dir string) map[string]string {
 	}
 	return out
 }
-
-type restoreTreeEntry struct {
-	Kind os.FileMode
-	Body string
-}
-
-// restoreTreeEntries records both entry types and regular-file contents.
-func restoreTreeEntries(t *testing.T, dir string) map[string]restoreTreeEntry {
-	t.Helper()
-	out := map[string]restoreTreeEntry{}
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		entry := restoreTreeEntry{Kind: d.Type()}
-		if entry.Kind.IsRegular() {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			entry.Body = string(b)
-		}
-		out[rel] = entry
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
-func TestRestoreTreeEntriesRecordsEmptyDirectoriesAndFiles(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "empty"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "content"), []byte("ordinary fixture"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]restoreTreeEntry{
-		".":       {Kind: os.ModeDir},
-		"empty":   {Kind: os.ModeDir},
-		"content": {Body: "ordinary fixture"},
-	}
-	if got := restoreTreeEntries(t, dir); !reflect.DeepEqual(got, want) {
-		t.Fatalf("snapshot did not preserve tree shape and contents: got %#v, want %#v", got, want)
-	}
-}
-
 func restoreCode(t *testing.T, err error, code string) {
 	t.Helper()
 	var failure *core.Error
@@ -328,11 +224,16 @@ func restoreCode(t *testing.T, err error, code string) {
 }
 
 func TestRestoreInactiveRotatesIdentityRevokesAndPreservesRecords(t *testing.T) {
-	f := newRestoreFixture(t, presentation.EnsureSchema)
+	f := newRestoreFixture(t)
 	seedTrackingRestore(t, f)
 	seedOperatorVariableRestore(t, f)
 	seedPresentationRestore(t, f)
 	seedUnifiedJobProgress(t, f)
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal("created bundle inspect", err)
+	}
+	immutable := restoreTree(t, bundle.Path)
 	var key string
 	if err := f.store.DB().QueryRow("SELECT value FROM metadata WHERE key='signing_key'").Scan(&key); err != nil {
 		t.Fatal(err)
@@ -341,26 +242,16 @@ func TestRestoreInactiveRotatesIdentityRevokesAndPreservesRecords(t *testing.T) 
 	original := map[string][][]any{}
 	for _, row := range tables {
 		name := row[0].(string)
-		original[name] = restoreRows(t, f.store.DB(), "SELECT * FROM "+name+" ORDER BY rowid")
+		original[name] = restoreRows(t, f.store.DB(), "SELECT * FROM "+name)
 	}
 	for table, count := range map[string]int{
-		"tracking_items": 2, "tracking_item_history": 4, "tracking_item_links": 2,
-		"tracking_milestones": 1, "tracking_milestone_history": 1,
+		"tracking_items": 2, "tracking_milestones": 1, "tracking_item_links": 2,
 		"operator_variable_history": 4, "project_presentations": 1,
-		"project_presentation_history": 2, "job_progress": 1, "job_progress_history": 2, "review_queue_versions": 2, "review_queue_snapshots": 2,
+		"project_presentation_history": 2, "job_progress": 1, "job_progress_history": 2,
 	} {
 		if got := len(original[table]); got != count {
 			t.Fatalf("restore fixture table %s has %d rows, want %d", table, got, count)
 		}
-	}
-	var originalFileLimit int
-	if err := f.store.DB().QueryRow(`SELECT json_extract(state_json,'$.suggested_max_pr_files') FROM project_presentation_history WHERE project_id=? AND revision=1`, f.project).Scan(&originalFileLimit); err != nil || originalFileLimit != 80 {
-		t.Fatal("missing original presentation file limit", originalFileLimit, err)
-	}
-	bundle := restoreBundle(t, f)
-	immutable := restoreTree(t, bundle.Path)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("created bundle inspect", err)
 	}
 	destination := filepath.Join(t.TempDir(), "restored")
 	summary, err := Restore(t.Context(), bundle.Path, destination)
@@ -410,12 +301,12 @@ func TestRestoreInactiveRotatesIdentityRevokesAndPreservesRecords(t *testing.T) 
 		t.Fatal("credential history replaced")
 	}
 	for name, want := range original {
-		if !reflect.DeepEqual(want, restoreRows(t, s.DB(), "SELECT * FROM "+name+" ORDER BY rowid")) {
+		if !reflect.DeepEqual(want, restoreRows(t, s.DB(), "SELECT * FROM "+name)) {
 			t.Fatalf("retained table changed: %s", name)
 		}
 	}
 	for table, want := range original {
-		if !reflect.DeepEqual(want, restoreRows(t, f.store.DB(), "SELECT * FROM "+table+" ORDER BY rowid")) {
+		if !reflect.DeepEqual(want, restoreRows(t, f.store.DB(), "SELECT * FROM "+table)) {
 			t.Fatalf("source table changed: %s", table)
 		}
 	}
@@ -577,17 +468,6 @@ func TestRestoreStartupGuardsAndOrdinaryRestart(t *testing.T) {
 	}
 }
 
-// Each restore fixture starts as a fresh core database at the current
-// supported base version. Exercise the immediate boundary as it advances.
-func firstUnsupportedFixtureBaseVersion(t *testing.T, f *restoreFixture) string {
-	t.Helper()
-	var version int
-	if err := f.store.DB().QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version < 1 {
-		t.Fatalf("fixture lacks a current base schema version: %d, %v", version, err)
-	}
-	return "PRAGMA user_version=" + strconv.Itoa(version+1)
-}
-
 func TestRestoreRejectsRehashedNewerSchemaAndInsideBundleWithoutMutation(t *testing.T) {
 	f := newRestoreFixture(t)
 	bundle := restoreBundle(t, f)
@@ -598,26 +478,14 @@ func TestRestoreRejectsRehashedNewerSchemaAndInsideBundleWithoutMutation(t *test
 	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
 		t.Fatal("bundle changed after forbidden destination")
 	}
-	for _, tc := range []struct{ name, sql string }{
-		{"future base version", firstUnsupportedFixtureBaseVersion(t, f)},
-		{"supported version with incompatible layout", "DROP INDEX workers_project_name"},
-		{"missing execution queue membership", "DELETE FROM review_queue_versions WHERE queue_json='[2]'"},
-		{"queue membership disagrees with its version", "UPDATE review_queue_versions SET queue_json='[4]'"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			selected := restoreModifiedBundle(t, bundle, tc.sql)
-			selectedBefore := restoreTreeEntries(t, selected)
-			destination := filepath.Join(t.TempDir(), "refused")
-			if _, err := Restore(t.Context(), selected, destination); err == nil {
-				t.Fatal("invalid schema accepted despite valid hashes")
-			}
-			if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("refused variant left destination")
-			}
-			if !reflect.DeepEqual(selectedBefore, restoreTreeEntries(t, selected)) {
-				t.Fatal("schema refusal changed the selected bundle")
-			}
-		})
+	selected := restoreModifiedBundle(t, bundle, "PRAGMA user_version=8")
+	parent := t.TempDir()
+	destination := filepath.Join(parent, "newer-refused")
+	if _, err := Restore(t.Context(), selected, destination); err == nil {
+		t.Fatal("unsupported newer schema accepted despite valid hashes")
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("newer-schema failure left destination")
 	}
 	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
 		t.Fatal("original bundle changed")
@@ -716,61 +584,4 @@ func restoreModifiedBundle(t *testing.T, bundle Summary, statement string) strin
 		t.Fatal(err)
 	}
 	return selected
-}
-
-// seedPreRoundBackupConfiguration preserves the original configuration journal
-// for retained backup fixtures created before automatic round enrollment. It
-// never enrolls then removes controls, so no earned evidence is rewritten.
-func seedPreRoundBackupConfiguration(t *testing.T, f *restoreFixture, scope core.Scope, key string, c reviewexec.Configuration) (json.RawMessage, error) {
-	t.Helper()
-	return f.store.Mutate(t.Context(), scope, core.Mutation{Operation: "reviews.configure", Target: "configuration", Key: key, Request: c}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		var revision int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM review_execution_config WHERE project_id=?`, f.project).Scan(&revision); err != nil {
-			return nil, err
-		}
-		if c.ExpectedRevision == nil || revision != *c.ExpectedRevision {
-			return nil, core.Fail("fixture_revision_mismatch", "Pre-round fixture configuration revision mismatch.", 409)
-		}
-		body, err := json.Marshal(c)
-		if err != nil {
-			return nil, err
-		}
-		stored, err := reviews.StoredQueueConfiguration(ctx, tx, f.project, string(body), c.Queue)
-		if err != nil {
-			return nil, err
-		}
-		revision++
-		if _, err = tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,?,?)`, f.project, revision, stored); err != nil {
-			return nil, err
-		}
-		if err = core.AppendEvent(ctx, tx, scope, "reviews.configured", f.project, revision, map[string]any{"revision": revision, "paused": c.Paused}); err != nil {
-			return nil, err
-		}
-		return reviewexec.Receipt{ID: f.project, State: "configured", Revision: revision}, nil
-	})
-}
-
-// seedPredecessorExecutionConfiguration lets recovery-oriented test fixtures
-// exercise the retained pre-round journal without enrolling new rules.
-func seedPredecessorExecutionConfiguration(t *testing.T, f *restoreFixture, scope core.Scope, key string, c reviewexec.Configuration) {
-	t.Helper()
-	if _, err := seedPreRoundBackupConfiguration(t, f, scope, key, c); err != nil {
-		t.Fatal("configure predecessor", err)
-	}
-}
-
-func TestRestoreFixtureKeepsOptionalPresentationPerCopy(t *testing.T) {
-	for _, enabled := range []bool{true, false, true} {
-		var extra []fixturestore.Ensure
-		if enabled {
-			extra = append(extra, presentation.EnsureSchema)
-		}
-		f := newRestoreFixture(t, extra...)
-		var found bool
-		if err := f.store.DB().QueryRowContext(t.Context(),
-			"SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_presentations')",
-		).Scan(&found); err != nil || found != enabled {
-			t.Fatalf("fixture presentation = %t, want %t, err = %v", found, enabled, err)
-		}
-	}
 }

@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprocess"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
 func backupCode(t *testing.T, err error, code string) {
@@ -64,8 +64,13 @@ func backupRows(t *testing.T, db *sql.DB) map[string]string {
 }
 func bundleNativeReferences(t *testing.T, f *restoreFixture) (string, string) {
 	t.Helper()
+	return bundleNativeReferencesWithCLIRecovery(t, f, 0)
+}
+
+func bundleNativeReferencesWithCLIRecovery(t *testing.T, f *restoreFixture, recoveryVersion int) (string, string) {
+	t.Helper()
 	ctx := t.Context()
-	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}, {ID: "bundle-cli", Provider: "coderabbit", Account: "cli-account", Channels: []string{"cli"}}})
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}, {ID: "bundle-cli", Provider: "coderabbit", Account: "cli-account", Channels: []string{"cli"}}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +106,9 @@ func bundleNativeReferences(t *testing.T, f *restoreFixture) (string, string) {
 		t.Fatal(err)
 	}
 	previous := int64(1)
-	seedPredecessorExecutionConfiguration(t, f, scope, "bundle-config", reviewexec.Configuration{ExpectedRevision: &previous, CapabilityID: "bundle-cli", Mode: "independent", Queue: []int64{4}, Channels: []string{"cli"}})
+	if _, err := e.Configure(ctx, scope, "bundle-config", reviewexec.Configuration{ExpectedRevision: &previous, CapabilityID: "bundle-cli", Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli"}}); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := e.Enqueue(ctx, scope, "bundle-cli-review", reviewexec.Request{ExpectedConfigurationRevision: 2, PullNumber: 4, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
 	if err != nil {
 		t.Fatal(err)
@@ -125,17 +132,44 @@ func bundleNativeReferences(t *testing.T, f *restoreFixture) (string, string) {
 	at = time.Now().UTC()
 	capture := reviewprocess.Capture{Stdout: []byte("synthetic captured raw bytes"), Started: true}
 	parsed := reviewprovider.ParsedReview{Outcome: "completed", Complete: true, Findings: []reviewprovider.ParsedFinding{}, ReviewedFiles: []string{"example.go"}}
-
+	if recoveryVersion != 0 {
+		comparison, workspace := "refs/firecontroller/review-base/"+attempt.ID, "/fixture/archive/worktree"
+		var out strings.Builder
+		wire := json.NewEncoder(&out)
+		if err := wire.Encode(map[string]string{"type": "review_context", "reviewType": "committed", "currentBranch": "HEAD", "baseBranch": comparison, "workingDirectory": workspace}); err != nil {
+			t.Fatal(err)
+		}
+		if err := wire.Encode(map[string]any{"type": "complete", "status": "review_completed", "outcome": "completed", "findings": 0, "reviewedFiles": []string{"example.go", "docs/guide.md"}}); err != nil {
+			t.Fatal(err)
+		}
+		capture.Stdout = []byte(out.String())
+		capture.Exited = recoveryVersion == 3
+		parsed, err = reviewprovider.ParseCLIReview(capture.Stdout, capture.ExitCode, reviewprovider.CLIContext{BaseBranch: comparison, WorkingDirectory: workspace})
+		if err != nil || !parsed.Complete {
+			t.Fatal("genuine synthetic CLI transcript did not parse", err)
+		}
+	}
 	captureRef, err := cli.Save(ctx, attempt.ID, reviewruntime.CaptureRecord{Capture: capture, StartedAt: at, FinishedAt: at})
 	if err != nil {
 		t.Fatal(err)
 	}
 	input := reviewexec.ReviewEvidenceInput{CaptureID: captureRef.ID, CaptureSHA256: captureRef.SHA256, CaptureBytes: captureRef.Bytes, StartedAt: at.Format(time.RFC3339Nano), FinishedAt: at.Format(time.RFC3339Nano), ExpectedAnchor: anchor, Review: parsed}
-
+	if recoveryVersion != 0 {
+		input.Review = reviewprovider.ParsedReview{Outcome: "uncertain", Findings: []reviewprovider.ParsedFinding{}, ReviewedFiles: []string{}}
+	}
 	if _, err = e.RecordReviewEvidence(ctx, f.project, attempt.ID, input); err != nil {
 		t.Fatal(err)
 	}
-
+	if recoveryVersion != 0 {
+		attempt, err = e.Advance(ctx, f.project, attempt.ID, attempt.Revision, "uncertain", "capture_invalid", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.Review = parsed
+		if _, err = e.RecoverInvalidCLIProjection(ctx, f.project, attempt.ID, attempt.Revision, input); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return "review-captures/" + attempt.ID + ".json", "hosted-review-captures/" + queryAttempt + "-hosted-" + ref.SHA256 + ".json"
 }
 func TestBundleCreateInspectFullStateReferencesAndForensicFiles(t *testing.T) {

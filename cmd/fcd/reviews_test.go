@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
 func privateTestCatalog(t *testing.T, channels []string) (string, reviewruntime.Catalog) {
@@ -80,7 +79,7 @@ func TestReviewExecutionCompositionIsExplicit(t *testing.T) {
 				}
 				_, catalog = privateTestCatalog(t, channels)
 			}
-			engine, drivers, err := buildReviewExecution(store, dir, catalog)
+			engine, drivers, _, err := buildReviewExecution(store, dir, catalog)
 			if err != nil || engine == nil || len(drivers) != map[string]int{"disabled": 0, "cli": 1, "hosted": 1, "dual": 1}[mode] {
 				t.Fatal("runtime composition failed", err)
 			}
@@ -102,7 +101,7 @@ func TestReviewExecutionCompositionIsExplicit(t *testing.T) {
 			}
 			if mode == "dual" {
 				router, ok := drivers["local-cli"].(*reviewChannelDriver)
-				if !ok || router.selectChannel("cli") != router.cli || router.selectChannel("hosted") != router.hosted || router.selectChannel("unknown") != nil {
+				if !ok || router.selectChannel("cli", "") != router.cli || router.selectChannel("hosted", "") != router.hosted || router.selectChannel("unknown", "") != nil {
 					t.Fatal("dual capability did not retain explicit channel routing")
 				}
 			}
@@ -111,6 +110,17 @@ func TestReviewExecutionCompositionIsExplicit(t *testing.T) {
 			if err != nil || (done == nil) != (mode == "disabled") {
 				cancel()
 				t.Fatal("worker startup failed", err)
+			}
+			if mode == "cli" || mode == "dual" {
+				starter, ok := drivers["local-cli"].(cliRecoveryStarter)
+				if !ok {
+					cancel()
+					t.Fatal("CLI recovery is absent from daemon composition")
+				}
+				if _, err := starter.StartCLIRecovery(workerCtx); err == nil {
+					cancel()
+					t.Fatal("daemon failed to start its one owned CLI recovery observer")
+				}
 			}
 			cancel()
 			if done != nil {
@@ -152,7 +162,7 @@ func TestDaemonExplicitCLICatalogStartsAndStopsWithoutProviderWork(t *testing.T)
 	dir := filepath.Join(t.TempDir(), "private")
 	ctx, cancel := context.WithCancel(t.Context())
 	stdout := &output{ready: make(chan struct{})}
-	stderr := &output{ready: make(chan struct{})}
+	stderr := newReviewTestDiagnostics()
 	done := make(chan int, 1)
 	joined := false
 	t.Cleanup(func() {
@@ -208,35 +218,46 @@ func TestDaemonExplicitCLICatalogStartsAndStopsWithoutProviderWork(t *testing.T)
 		t.Fatal("idle startup created a provider capture", err)
 	}
 }
-func TestCoordinationAndHostedIgnoreUnavailableCLIArtifactRoot(t *testing.T) {
-	for _, hosted := range []bool{false, true} {
-		t.Run(fmt.Sprint(hosted), func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "private")
-			store, err := core.Open(t.Context(), dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			if err := reviewexec.EnsureSchema(t.Context(), store); err != nil {
-				t.Fatal(err)
-			}
-			catalog, err := reviewruntime.LoadCatalog("")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if hosted {
-				_, catalog = privateTestCatalog(t, []string{"hosted"})
-			}
-			if err := os.WriteFile(filepath.Join(dir, "cli-exhaustion-captures"), []byte("not a readable artifact directory"), 0000); err != nil {
-				t.Fatal(err)
-			}
-			engine, _, err := buildReviewExecution(store, dir, catalog)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := engine.RecoverInterrupted(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-		})
+
+func TestReviewExecutionCompositionUsesCLIAllowanceTimeout(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err = reviewexec.EnsureSchema(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := privateTestCatalog(t, []string{"cli"})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Version      int              `json:"version"`
+		Capabilities []map[string]any `json:"capabilities"`
+	}
+	if json.Unmarshal(data, &file) != nil {
+		t.Fatal("catalog fixture")
+	}
+	file.Capabilities[0]["cli_allowance_timeout_seconds"] = 60
+	data, err = json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := reviewruntime.LoadCatalog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = buildReviewExecution(store, dir, catalog); err != nil {
+		t.Fatal("configured timeout not composed", err)
+	}
+	catalog.Capabilities[0].CLIAllowanceTimeoutSeconds = 61
+	if _, _, _, err = buildReviewExecution(store, dir, catalog); err == nil {
+		t.Fatal("inconsistent timeout capability was accepted")
 	}
 }

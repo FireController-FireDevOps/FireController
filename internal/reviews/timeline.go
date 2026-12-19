@@ -8,11 +8,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type timelinePosition struct {
@@ -60,7 +59,7 @@ const timelineSecondsSQL = `CAST(strftime('%s',substr(timeline_time,1,19)||'Z') 
 const timelineKeySQL = `CASE WHEN timeline_time='' THEN '' ELSE
  (CASE WHEN (` + timelineSecondsSQL + `)<0 THEN '-'||printf('%020d',86400+(` + timelineSecondsSQL + `))
  ELSE printf('%020d',` + timelineSecondsSQL + `) END)
- ||'.'||substr((CASE WHEN substr(timeline_time,20,1) IN ('.',',') THEN
+ ||'.'||substr((CASE WHEN substr(timeline_time,20,1)='.' THEN
  substr(timeline_time,21,length(timeline_time)-20-CASE WHEN substr(timeline_time,-1)='Z' THEN 1 ELSE 6 END)
  ELSE '' END)||'000000000',1,9) END`
 const timelineColumns = `id,pull_number,source,source_run_id,channel,head_sha,reviewer,scope,outcome,attributable,complete,started_at,finished_at,found,accepted,routed,finalized,fixed,coverage_limits_json,run_order`
@@ -103,30 +102,12 @@ func serveTimelineRuns(w http.ResponseWriter, r *http.Request, store *core.Store
 			query += ` AND channel=?`
 			args = append(args, channel)
 		}
-		basis, err := effectiveRunOrderBasis(ctx, tx, scope.ProjectID, number, meta.Revision)
-		if err != nil {
-			return err
+		query += `),normalized AS (SELECT *,` + normalizedTimelineTimeSQL + ` AS timeline_time FROM selected),ordered AS (SELECT *,` + timelineKeySQL + ` AS timeline_key FROM normalized) SELECT ` + timelineColumns + `,timeline_key FROM ordered`
+		if p.Snapshot != "" {
+			query += ` WHERE (timeline_key,run_order,id)<(?,?,?)`
+			args = append(args, p.Key, p.Order, p.ID)
 		}
-		query += `),normalized AS (SELECT *,` + normalizedTimelineTimeSQL + ` AS timeline_time FROM selected),ordered AS (SELECT *,` + timelineKeySQL + ` AS timeline_key`
-		if basis.revision != 0 {
-			query += `,run_order>? AS suffix,CASE WHEN run_order>? THEN run_order ELSE -1 END AS suffix_order,source<>'worker-subagent' AS delivery_tie`
-			args = append(args, basis.prefixEndOrder, basis.prefixEndOrder)
-		}
-		query += ` FROM normalized) SELECT ` + timelineColumns + `,timeline_key FROM ordered`
-		if basis.revision == 0 {
-			if p.Snapshot != "" {
-				query += ` WHERE (timeline_key,run_order,id)<(?,?,?)`
-				args = append(args, p.Key, p.Order, p.ID)
-			}
-			query += ` ORDER BY timeline_key DESC,run_order DESC,id DESC LIMIT ?`
-		} else {
-			const tuple = `timeline_key,suffix,suffix_order,delivery_tie,run_order,id`
-			if p.Snapshot != "" {
-				query += ` WHERE (` + tuple + `)<(SELECT ` + tuple + ` FROM ordered WHERE (timeline_key,run_order,id)=(?,?,?))`
-				args = append(args, p.Key, p.Order, p.ID)
-			}
-			query += ` ORDER BY timeline_key DESC,suffix DESC,suffix_order DESC,delivery_tie DESC,run_order DESC,id DESC LIMIT ?`
-		}
+		query += ` ORDER BY timeline_key DESC,run_order DESC,id DESC LIMIT ?`
 		args = append(args, limit+1)
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -166,16 +147,14 @@ func serveTimelineRuns(w http.ResponseWriter, r *http.Request, store *core.Store
 			b, _ := json.Marshal(last)
 			response.Cursor = store.Cursor(scope, filter, string(b))
 		}
-		if err := attachCurrentFindings(ctx, tx, scope.ProjectID, meta.SnapshotID, true, response.Items); err != nil {
-			return err
-		}
-		if err := enrichTimelineSeverity(ctx, tx, scope.ProjectID, meta.SnapshotID, number, response.Items); err != nil {
-			return err
-		}
 		if displayTiming(r) {
-			return attachOptionalRunDisplay(displayTimingContext(ctx, r), tx, scope.ProjectID, meta.SnapshotID, response.Items)
+			if err := attachRunDisplay(displayTimingContext(ctx, r), tx, scope.ProjectID, meta.SnapshotID, response.Items); err != nil {
+				return err
+			}
+		} else if err := attachCurrentFindings(ctx, tx, scope.ProjectID, meta.SnapshotID, true, response.Items); err != nil {
+			return err
 		}
-		return nil
+		return enrichTimelineSeverity(ctx, tx, scope.ProjectID, meta.SnapshotID, number, response.Items)
 	})
 	if err != nil {
 		core.WriteError(w, err)
@@ -198,22 +177,9 @@ func displayBucket(severity string) string {
 		return "unknown"
 	}
 }
-
-const hostedSeverityMaxBytes = 4096
-
-// The text projection preserves SQLite's character decoding. Its bounded
-// character prefix supplies enough UTF-8 bytes for the parser and one lookahead.
-var hostedSeverityPrefixSQL = fmt.Sprintf("substr(t.detail,1,%d)", hostedSeverityMaxBytes+1)
-
 func derivedHostedSeverity(detail string) string {
-	if len(detail) > hostedSeverityMaxBytes {
-		prefix := detail[:hostedSeverityMaxBytes]
-		if detail[hostedSeverityMaxBytes] != '\n' {
-			// A partial final line cannot establish severity. This also
-			// discards any partial UTF-8 character at the byte boundary.
-			prefix = prefix[:strings.LastIndexByte(prefix, '\n')+1]
-		}
-		detail = prefix
+	if len(detail) > 4096 {
+		detail = detail[:4096]
 	}
 	severity := reviewprovider.HostedDisplaySeverity(detail)
 	if oneOf(severity, "critical", "high", "medium", "low", "info") {
@@ -250,12 +216,51 @@ func isPartialCLIResult(run RunSummary) bool {
 	return run.Source == "native-executor" && run.Channel == "cli" && (run.Outcome == "failed" || run.Outcome == "cancelled" || run.Outcome == "rate_limited") && !run.Complete && (run.Found > 0 || run.Finalized)
 }
 
-// Fetch only this selected page's scalar finding inventory, with a bounded
+// Fetch only this selected page's scalar finding inventory, with a byte-bounded
 // detail prefix exclusively for Hosted findings lacking scalar severity.
 func enrichTimelineSeverity(ctx context.Context, tx *sql.Tx, project, snapshot string, number int64, items []RunSummary) error {
 	if len(items) == 0 {
 		return nil
 	}
+	totals, accepted, buckets, err := acceptedSeverityBuckets(ctx, tx, project, snapshot, number, items, timelineFindingRevisionSQL)
+	if err != nil {
+		return err
+	}
+	changed := []RunSummary{}
+	changedIndex := []int{}
+	for i := range items {
+		partial := isPartialCLIResult(items[i])
+		// A partial run can reconcile all recorded accepted findings even if
+		// the provider reported additional findings that were never retained.
+		if (partial || items[i].Complete && totals[i] == items[i].Found) && accepted[i] == items[i].Accepted {
+			buckets[i].Complete = true
+			items[i].AcceptedSeverity = &buckets[i]
+		} else {
+			items[i].AcceptedSeverity = &AcceptedSeverity{Complete: false}
+		}
+		if items[i].CurrentAccepted != nil && *items[i].CurrentAccepted != items[i].Accepted {
+			changed = append(changed, items[i])
+			changedIndex = append(changedIndex, i)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	// Later decisions changed the accepted set: bucket the current version too.
+	_, current, currentBuckets, err := acceptedSeverityBuckets(ctx, tx, project, snapshot, number, changed, "r.version_revision")
+	if err != nil {
+		return err
+	}
+	for j, i := range changedIndex {
+		if current[j] == *items[i].CurrentAccepted {
+			currentBuckets[j].Complete = true
+			items[i].CurrentAcceptedSeverity = &currentBuckets[j]
+		}
+	}
+	return nil
+}
+
+func acceptedSeverityBuckets(ctx context.Context, tx *sql.Tx, project, snapshot string, number int64, items []RunSummary, revisionSQL string) ([]int64, []int64, []AcceptedSeverity, error) {
 	args := []any{}
 	hosted := []string{}
 	ids := []string{}
@@ -268,13 +273,13 @@ func enrichTimelineSeverity(ctx context.Context, tx *sql.Tx, project, snapshot s
 			args = append(args, items[i].ID)
 		}
 	}
-	prefix := `''`
+	prefix := `x''`
 	if len(hosted) > 0 {
-		prefix = `CASE WHEN t.severity IN ('','unknown') AND f.disposition='accepted' AND f.run_id IN (` + strings.Join(hosted, ",") + `) THEN ` + hostedSeverityPrefixSQL + ` ELSE '' END`
+		prefix = `CASE WHEN t.severity IN ('','unknown') AND f.disposition='accepted' AND f.run_id IN (` + strings.Join(hosted, ",") + `) THEN substr(CAST(t.detail AS BLOB),1,4096) ELSE x'' END`
 	}
 	query := `SELECT f.run_id,t.severity,f.disposition,` + prefix + ` FROM review_runs r
  JOIN review_finding_versions f ON f.project_id=r.project_id AND f.run_id=r.id
- AND f.pull_number=r.pull_number AND f.run_version_revision=(` + timelineFindingRevisionSQL + `)` + historyFindingTextJoin + `
+ AND f.pull_number=r.pull_number AND f.run_version_revision=(` + revisionSQL + `)` + historyFindingTextJoin + `
  WHERE r.project_id=? AND r.snapshot_id=? AND r.pull_number=? AND r.id IN (` + strings.Join(ids, ",") + `)`
 	args = append(args, project, snapshot, number)
 	for _, item := range items {
@@ -282,7 +287,7 @@ func enrichTimelineSeverity(ctx context.Context, tx *sql.Tx, project, snapshot s
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
 	defer rows.Close()
 	totals := make([]int64, len(items))
@@ -290,9 +295,9 @@ func enrichTimelineSeverity(ctx context.Context, tx *sql.Tx, project, snapshot s
 	buckets := make([]AcceptedSeverity, len(items))
 	for rows.Next() {
 		var id, severity, disposition string
-		var detail string
+		var detail []byte
 		if err = rows.Scan(&id, &severity, &disposition, &detail); err != nil {
-			return err
+			return nil, nil, nil, err
 		}
 		i := index[id]
 		totals[i]++
@@ -302,7 +307,7 @@ func enrichTimelineSeverity(ctx context.Context, tx *sql.Tx, project, snapshot s
 		accepted[i]++
 		bucket := displayBucket(severity)
 		if bucket == "unknown" && items[i].Channel == "hosted" {
-			bucket = displayBucket(derivedHostedSeverity(detail))
+			bucket = displayBucket(derivedHostedSeverity(string(detail)))
 		}
 		switch bucket {
 		case "critical":
@@ -317,95 +322,5 @@ func enrichTimelineSeverity(ctx context.Context, tx *sql.Tx, project, snapshot s
 			buckets[i].Unknown++
 		}
 	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	for i := range items {
-		// A partial run can reconcile accepted counts only with a retained
-		// inventory or a finalized determination, not a reported count alone.
-		partial := isPartialCLIResult(items[i]) && (totals[i] > 0 || items[i].Finalized && items[i].Found == 0)
-		if (partial || items[i].Complete && totals[i] == items[i].Found) && accepted[i] == items[i].Accepted {
-			buckets[i].Complete = true
-			items[i].AcceptedSeverity = &buckets[i]
-		} else {
-			items[i].AcceptedSeverity = &AcceptedSeverity{Complete: false}
-		}
-	}
-	return nil
-}
-
-const displayStartHeader = "X-FC-Review-Start"
-
-// Read the same first activity shown during execution, bound to the immutable
-// capture's attempt. This does not change recorded start/finish or sort order.
-func attachDisplayStarts(ctx context.Context, tx *sql.Tx, project string, groups ...[]RunSummary) error {
-	runs := make(map[string][]*RunSummary)
-	ids := make([]string, 0)
-	for _, group := range groups {
-		for i := range group {
-			run := &group[i]
-			if run.Source != nativeSource || (run.Channel != "cli" && run.Channel != "hosted") {
-				continue
-			}
-			if _, seen := runs[run.SourceRunID]; !seen {
-				ids = append(ids, run.SourceRunID)
-			}
-			runs[run.SourceRunID] = append(runs[run.SourceRunID], run)
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	var available bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_activity_evidence' AND type='table')").Scan(&available); err != nil || !available {
-		return err
-	}
-	selected, err := json.Marshal(ids)
-	if err != nil {
-		return err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT e.id,o.pull_number,o.channel,o.head_sha,
-		CASE o.channel WHEN 'cli' THEN json_extract(signal.body_json,'$.process_started_at') ELSE json_extract(signal.body_json,'$.observed_at') END
-		FROM json_each(?) selected JOIN review_execution_evidence e ON e.id=selected.value AND e.project_id=?
-		JOIN review_operations o ON o.id=e.operation_id AND o.project_id=e.project_id
-		JOIN review_execution_attempts a ON a.id=e.attempt_id AND a.operation_id=o.id AND a.project_id=e.project_id
-		JOIN review_activity_evidence signal ON signal.attempt_id=a.id AND signal.project_id=e.project_id
-		WHERE json_extract(signal.body_json,'$.attempt_id')=a.id AND json_extract(signal.body_json,'$.head_sha')=o.head_sha
-		AND (o.channel='cli' AND json_extract(signal.body_json,'$.kind')='cli_process_spawned'
-		OR o.channel='hosted' AND json_extract(signal.body_json,'$.kind')='hosted_processing_observed' AND json_extract(signal.body_json,'$.trigger_id')=a.external_id)`, string(selected), project)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, channel, head string
-		var stamp sql.NullString
-		var number int64
-		if err := rows.Scan(&id, &number, &channel, &head, &stamp); err != nil {
-			return err
-		}
-		signal, err := time.Parse(time.RFC3339Nano, stamp.String)
-		if err != nil || signal.IsZero() {
-			continue
-		}
-		for _, run := range runs[id] {
-			if run.PullNumber != number || run.HeadSHA != head || run.Channel != channel {
-				continue
-			}
-			start, startErr := time.Parse(time.RFC3339Nano, run.StartedAt)
-			finish, finishErr := time.Parse(time.RFC3339Nano, run.FinishedAt)
-			if startErr == nil && finishErr == nil && !signal.Before(start) && !signal.After(finish) {
-				run.DisplayStartAt = stamp.String
-			}
-		}
-	}
-	return rows.Err()
-}
-
-func attachQueueDisplayStarts(ctx context.Context, tx *sql.Tx, project, snapshot string, pulls []PullSummary) error {
-	groups := make([][]RunSummary, 0, len(pulls))
-	for _, pull := range pulls {
-		groups = append(groups, pull.RecentRuns)
-	}
-	return attachOptionalRunDisplay(ctx, tx, project, snapshot, groups...)
+	return totals, accepted, buckets, rows.Err()
 }

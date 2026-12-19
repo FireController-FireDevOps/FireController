@@ -8,7 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // RunState follows one finite selection into its original native operation.
@@ -16,14 +17,6 @@ import (
 type RunState struct {
 	Selection Run        `json:"selection"`
 	Operation *Operation `json:"operation,omitempty"`
-}
-
-func runStateForResponse(state RunState, version string, sourceRetry bool) RunState {
-	if state.Operation != nil {
-		operation := operationForResponse(*state.Operation, version, sourceRetry)
-		state.Operation = &operation
-	}
-	return state
 }
 
 func (e *Engine) readRunState(ctx context.Context, scope core.Scope, id string) (RunState, bool, error) {
@@ -45,6 +38,8 @@ func (e *Engine) readRunState(ctx context.Context, scope core.Scope, id string) 
 	out.Operation = &operation
 	return out, !operationPending(operation.State), nil
 }
+
+var errSelectionWaitWindow = errors.New("selection wait window ended")
 
 // Both stages share one deadline. Expiring our collection budget means pending;
 // cancellation of the caller remains an error and never cancels durable work.
@@ -68,16 +63,16 @@ func (e *Engine) waitRunState(ctx context.Context, scope core.Scope, id string, 
 		}
 		return state, terminal, err
 	}
-	budget, cancel := context.WithDeadlineCause(ctx, deadline, errOperationWaitWindow)
+	budget, cancel := context.WithDeadlineCause(ctx, deadline, errSelectionWaitWindow)
 	defer cancel()
 	run, terminal, err := e.WaitRun(budget, scope, id, seconds)
 	if err == nil && terminal && run.State == "selected" {
 		_, _, err = e.WaitOperation(budget, scope, run.OperationID, seconds)
 	}
 	if err != nil {
-		// A nested read can reach the deadline before the budget context
-		// publishes cancellation. Recheck using the outer request context.
-		expired := errors.Is(context.Cause(budget), errOperationWaitWindow) || !time.Now().Before(deadline)
+		// A nested read may reach the deadline before the budget context
+		// publishes cancellation. Recheck with the outer request context.
+		expired := errors.Is(context.Cause(budget), errSelectionWaitWindow) || !time.Now().Before(deadline)
 		if ctx.Err() == nil && (expired || waitCapacityError(err)) {
 			return read()
 		}
@@ -97,10 +92,10 @@ func waitCapacityError(err error) bool {
 }
 
 func (e *Engine) enqueueRunHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Add("Vary", "Prefer")
 	w.Header().Add("Vary", operationWaitHeader)
-	w.Header().Add("Vary", operationSourceRetryHeader)
-	scope, err := e.store.Scope(r, "write")
+	w.Header().Add("Vary", "Prefer")
+	w.Header().Add("Vary", "X-FC-Source-Refusal")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -144,7 +139,8 @@ func (e *Engine) enqueueRunHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if err = operationResponseDeadline(w, seconds); err != nil {
+	responseDeadline := operationResultWriteDeadline(seconds)
+	if err = operationResponseDeadlineAt(w, responseDeadline); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -172,7 +168,15 @@ func (e *Engine) enqueueRunHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if terminal {
-			core.WriteJSON(w, http.StatusOK, runStateForResponse(state, r.Header.Get(operationWaitHeader), operationSourceRetryRequested(r)))
+			if err := e.runSourceRefusalForResponse(r, scope, &state); err != nil {
+				writeOperationWaitError(w, err)
+				return
+			}
+			if state.Operation != nil {
+				state.Operation.Wait = operationWaitForResponse(state.Operation.Wait, state.Operation.Channel, r.Header.Get(operationWaitHeader))
+			}
+			e.queuedRunResponseHeader(w, r, scope, state, responseDeadline)
+			core.WriteJSON(w, http.StatusOK, state)
 			return
 		}
 	}
@@ -180,10 +184,10 @@ func (e *Engine) enqueueRunHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) readRunHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Add("Vary", "Prefer")
 	w.Header().Add("Vary", operationWaitHeader)
-	w.Header().Add("Vary", operationSourceRetryHeader)
-	scope, err := e.store.Scope(r, "read")
+	w.Header().Add("Vary", "Prefer")
+	w.Header().Add("Vary", "X-FC-Source-Refusal")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -201,7 +205,8 @@ func (e *Engine) readRunHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if err = operationResponseDeadline(w, seconds); err != nil {
+	responseDeadline := operationResultWriteDeadline(seconds)
+	if err = operationResponseDeadlineAt(w, responseDeadline); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -211,6 +216,33 @@ func (e *Engine) readRunHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	e.queuedRunResponseHeader(w, r, scope, state)
-	core.WriteJSON(w, http.StatusOK, runStateForResponse(state, r.Header.Get(operationWaitHeader), operationSourceRetryRequested(r)))
+	if err := e.runSourceRefusalForResponse(r, scope, &state); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if state.Operation != nil {
+		state.Operation.Wait = operationWaitForResponse(state.Operation.Wait, state.Operation.Channel, r.Header.Get(operationWaitHeader))
+	}
+	e.queuedRunResponseHeader(w, r, scope, state, responseDeadline)
+	core.WriteJSON(w, http.StatusOK, state)
+}
+
+// Expand only retained child diagnostics under the same selected identities.
+// Reading a run never resolves source or starts another operation.
+func (e *Engine) runSourceRefusalForResponse(r *http.Request, scope core.Scope, state *RunState) error {
+	header := r.Header.Get("X-FC-Source-Refusal")
+	if state.Operation == nil || !sourceRefusalRequested(header) {
+		return nil
+	}
+	op, err := e.readOperationProjection(r.Context(), scope, state.Selection.OperationID, false, true, header == "v2" || header == "v3" || header == "v4")
+	if err != nil {
+		return err
+	}
+	run := state.Selection
+	if op.ProjectID != run.ProjectID || op.ActorID != run.ActorID || op.WorkerID != run.WorkerID || op.Channel != run.Channel || op.ConfigurationRevision != run.ConfigurationRevision || op.PolicyRevision != run.PolicyRevision {
+		return core.Fail("storage_unavailable", "The retained selection link is unavailable.", 500)
+	}
+	op.SourceRefusal = sourceRefusalForResponse(op.SourceRefusal, header, op.Reason)
+	state.Operation = &op
+	return nil
 }

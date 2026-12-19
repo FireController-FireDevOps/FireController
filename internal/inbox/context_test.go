@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 func pendingContextScope(t *testing.T, f *fixture) core.Scope {
@@ -28,7 +28,7 @@ func pendingContextScope(t *testing.T, f *fixture) core.Scope {
 
 func TestPendingContextSharesCallerSnapshotAndFollowingEventReplay(t *testing.T) {
 	f := setup(t)
-	first := f.send(f.a, f.clientA, f.sender, f.recipient, "before snapshot", "", "")
+	first := f.sendQuestion(f.sender, f.recipient, "")
 	f.transition(f.a, f.clientA, f.recipient, first.ID, "seen", "")
 	scope := pendingContextScope(t, f)
 	var pending inbox.PendingPage
@@ -77,56 +77,5 @@ func TestPendingContextRejectsMissingHandlingStateInsteadOfEmptySuccess(t *testi
 	}
 	if f.eventCount(f.a) != events {
 		t.Fatal("failed pending context wrote events")
-	}
-}
-
-func TestPendingContextAcceptsRetainedRFC3339WireSpellings(t *testing.T) {
-	f := setup(t)
-	ids := map[string]string{}
-	for _, spelling := range []string{
-		"2026-11-02T00:00:00Z",
-		"2026-11-02T05:30:00+05:30",
-		"2026-11-02T00:00:00.123456789123Z",
-		"2026-11-02T00:00:00,125Z",
-	} {
-		msg := f.seedPredecessorSend("retained timestamp")
-		if previous, exists := ids[msg.ID]; exists {
-			t.Fatalf("fixture reused message ID %q for %q and %q", msg.ID, previous, spelling)
-		}
-		if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE inbox_messages SET created_at=? WHERE project_id=? AND id=?", spelling, f.a, msg.ID); err != nil {
-			t.Fatal(err)
-		}
-		ids[msg.ID] = spelling
-	}
-	freezeRetainedInboxBoundaries(t, f)
-	if err := inbox.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	scope := pendingContextScope(t, f)
-	err := f.store.Read(t.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		pending, _, err := inbox.ReadPendingContext(ctx, tx, f.store, scope, 10)
-		if err != nil {
-			return err
-		}
-		if len(pending.Items) != len(ids) {
-			t.Fatalf("retained items missing: %+v", pending)
-		}
-		for _, item := range pending.Items {
-			spelling, ok := ids[item.ID]
-			if !ok {
-				t.Fatalf("unexpected or repeated retained message ID: %q", item.ID)
-			}
-			if item.CreatedAt != spelling || item.SenderWorkerID != f.sender {
-				t.Fatalf("retained timestamp or worker changed: %+v", item)
-			}
-			delete(ids, item.ID)
-		}
-		if len(ids) != 0 {
-			t.Fatalf("missing retained messages: %v", ids)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }

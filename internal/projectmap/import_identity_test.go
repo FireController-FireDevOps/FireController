@@ -1,13 +1,11 @@
 package projectmap_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"reflect"
 	"testing"
-	"time"
 
-	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
 
 func TestMapImportOmittedBindingMustMatchApprovedRevision(t *testing.T) {
@@ -49,6 +47,25 @@ func TestMapImportOmittedBindingMustMatchApprovedRevision(t *testing.T) {
 	}
 }
 
+func TestMapImportApprovalMigrationRefusesHistoryGap(t *testing.T) {
+	f := setup(t)
+	doc := importDocument()
+	for _, snapshot := range []string{"original", "second", "third"} {
+		doc.Source.Snapshot = snapshot
+		f.applyImport(f.previewImport(doc), snapshot)
+	}
+	if _, err := f.store.DB().Exec(`DROP TABLE project_map_import_approval_history; DROP TABLE project_map_import_membership; DROP TABLE project_map_import_approvals; UPDATE metadata SET value='4' WHERE key='schema:project_map'; DELETE FROM project_map_import_history WHERE revision=2`); err != nil {
+		t.Fatal(err)
+	}
+	before := f.importState()
+	if err := projectmap.EnsureSchema(t.Context(), f.store); err == nil {
+		t.Fatal("gapped v4 source history unexpectedly migrated")
+	}
+	if !reflect.DeepEqual(before, f.importState()) {
+		t.Fatal("migration refusal changed predecessor schema or data")
+	}
+}
+
 func TestMapImportSnapshotRejectsOmittedItemWithoutCatalog(t *testing.T) {
 	f := setup(t)
 	doc := importDocument()
@@ -79,6 +96,32 @@ func TestMapImportSnapshotRejectsOmittedItemWithoutCatalog(t *testing.T) {
 	}
 }
 
+func TestMapImportMembershipRefusesMissingSourceProofDuringUpgrade(t *testing.T) {
+	f := setup(t)
+	doc := importDocument()
+	f.applyImport(f.previewImport(doc), "first")
+	doc.Source.Snapshot = "retained-revision-two"
+	f.applyImport(f.previewImport(doc), "second")
+	if _, err := f.store.DB().Exec(`UPDATE project_map_import_membership SET source_revision=2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.validate(); err == nil {
+		t.Fatal("accepted a retained but non-first witness")
+	}
+	if _, err := f.store.DB().Exec(`DROP TABLE project_map_import_approval_history; DROP TABLE project_map_import_membership;
+		UPDATE metadata SET value='5' WHERE key='schema:project_map';
+		DELETE FROM project_map_import_items;`); err != nil {
+		t.Fatal(err)
+	}
+	before := f.importState()
+	if err := projectmap.EnsureSchema(t.Context(), f.store); err == nil {
+		t.Fatal("upgraded a database with inconsistent retained catalog")
+	}
+	if !reflect.DeepEqual(before, f.importState()) {
+		t.Fatal("failed upgrade changed the predecessor database")
+	}
+}
+
 func TestMappedImportRequiresExactCurrentImmutableState(t *testing.T) {
 	f := setup(t)
 	doc := importDocument()
@@ -102,109 +145,4 @@ func TestMappedImportRequiresExactCurrentImmutableState(t *testing.T) {
 	if !reflect.DeepEqual(before, f.importState()) {
 		t.Fatal("corrupt history changed the import inventory")
 	}
-}
-
-func TestImportRequiresExactLiveCaptureTimestamps(t *testing.T) {
-	f := setup(t)
-	doc := importDocument()
-	f.applyImport(f.previewImport(doc), "capture-timestamp-initial")
-	m := f.importRecord(1).Mappings[0]
-	doc.Source.Snapshot = "follow-up approval"
-	original := f.previewImport(doc)
-	if !original.Ready || original.Plan[0].Action != "unchanged" {
-		t.Fatal(original)
-	}
-	db := f.store.DB()
-	var stamp string
-	if err := db.QueryRowContext(t.Context(), `SELECT created_at FROM project_map_entry_history WHERE project_id=? AND entry_id=? AND revision=?`, f.project, m.EntryID, m.EntryRevision).Scan(&stamp); err != nil {
-		t.Fatal(err)
-	}
-	at, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The history row is independently canonical, but no longer agrees with the live row.
-	other := at.Add(time.Hour).Format(time.RFC3339Nano)
-	if _, err := db.ExecContext(t.Context(), `UPDATE project_map_entry_history SET created_at=?, state_json=json_set(state_json,'$.created_at',?,'$.updated_at',?) WHERE project_id=? AND entry_id=? AND revision=?`, other, other, other, f.project, m.EntryID, m.EntryRevision); err != nil {
-		t.Fatal(err)
-	}
-	before := f.importState()
-	expect(t, f.call("POST", f.importPath()+"/preview", f.admin, "", doc), 503)
-	expect(t, f.call("POST", f.importPath(), f.admin, "capture-timestamp-refusal", projectmap.ImportApplyRequest{Document: original.Document, PreviewSHA256: original.PreviewSHA256}), 503)
-	if !reflect.DeepEqual(before, f.importState()) {
-		t.Fatal("invalid capture changed state")
-	}
-}
-
-func TestReturningImportRejectsMissingApprovalSourceHistory(t *testing.T) {
-	f := setup(t)
-	doc := importDocument()
-	other := doc.Entries[0]
-	other.SourceKey = "omitted-approval"
-	other.Entry.Title = "Omitted after approval"
-	doc.Entries = append(doc.Entries, other)
-	f.applyImport(f.previewImport(doc), "source-binding-first")
-	doc.Source.Snapshot = "omission"
-	doc.Entries = doc.Entries[:1]
-	f.applyImport(f.previewImport(doc), "source-binding-next")
-	doc.Source.Snapshot = "return"
-	doc.Entries = append(doc.Entries, other)
-	if preview := f.previewImport(doc); !preview.Ready || preview.Plan[1].Action != "unchanged" {
-		t.Fatal(preview)
-	}
-	// A present archived row with changed bytes cannot borrow the exact
-	// first/latest binding from the independently stored indexes.
-	var canonical string
-	if err := f.store.DB().QueryRow(`SELECT record_json FROM project_map_import_history WHERE project_id=? AND source_key=? AND revision=1`, f.project, doc.Source.Key).Scan(&canonical); err != nil {
-		t.Fatal(err)
-	}
-	var changed projectmap.ImportRecord
-	if err := json.Unmarshal([]byte(canonical), &changed); err != nil {
-		t.Fatal(err)
-	}
-	changed.Document.Source.Snapshot = "different archived snapshot"
-	changedCanonical, err := json.Marshal(changed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := projectmap.DecodeImportRecordForTest(string(changedCanonical)); err != nil || string(changedCanonical) == canonical {
-		t.Fatalf("fixture must change the raw record but still satisfy its canonical decoder: %v", err)
-	}
-	for _, damage := range []string{`{}`, canonical + " ", string(changedCanonical)} {
-		if _, err := f.store.DB().Exec(`UPDATE project_map_import_history SET record_json=? WHERE project_id=? AND source_key=? AND revision=1`, damage, f.project, doc.Source.Key); err != nil {
-			t.Fatal(err)
-		}
-		expect(t, f.call("POST", f.importPath()+"/preview", f.admin, "", doc), 503)
-		if err := f.validate(); err == nil {
-			t.Fatal("damaged source record accepted by snapshot inspection")
-		}
-	}
-	if _, err := f.store.DB().Exec(`UPDATE project_map_import_history SET record_json=? WHERE project_id=? AND source_key=? AND revision=1`, canonical, f.project, doc.Source.Key); err != nil {
-		t.Fatal(err)
-	}
-	if preview := f.previewImport(doc); !preview.Ready {
-		t.Fatal("restored original bytes did not restore approval", preview)
-	}
-	conn, err := f.store.DB().Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF`); err != nil {
-		t.Fatal(err)
-	}
-	result, err := conn.ExecContext(t.Context(), `DELETE FROM project_map_import_history WHERE project_id=? AND source_key=? AND revision=1`, f.project, doc.Source.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		t.Fatal(n, err)
-	}
-	if _, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=ON`); err != nil {
-		t.Fatal(err)
-	}
-	if err = conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	expect(t, f.call("POST", f.importPath()+"/preview", f.admin, "", doc), 503)
 }

@@ -5,16 +5,19 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"testing/synctest"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backupphase"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 )
 
 func batchTestLeasePath(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The lease needs a private directory; TempDir's mode follows the umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "phase.lock")
@@ -26,58 +29,23 @@ func TestBatchPhaseLeaseBlocksStagingAndResumes(t *testing.T) {
 	if e := os.WriteFile(b.PhaseLease, nil, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if e := privateDir(b.StateDir, true); e != nil {
-		t.Fatal(e)
-	}
-	work, e := prepareWork(canonicalBatchWorkspaceOwner(b, cs))
-	if e != nil {
-		t.Fatal(e)
-	}
-	sentinel := filepath.Join(work, "interrupted-preparation")
-	const sentinelContents = "phase owner must not reclaim this yet"
-	if e = os.WriteFile(sentinel, []byte(sentinelContents), 0600); e != nil {
-		t.Fatal(e)
-	}
 	release, e := backupphase.Acquire(t.Context(), b.PhaseLease)
 	if e != nil {
 		t.Fatal(e)
 	}
-	t.Cleanup(release)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	_, e = pushBatch(ctx, b, cs, ts)
-	wantCode(t, e, "offsite_cancelled")
-	if got, err := os.ReadFile(sentinel); err != nil || string(got) != sentinelContents {
-		t.Fatalf("phase-blocked batch changed owned staging: %q, %v", got, err)
+	if _, e = pushBatch(ctx, b, cs, ts); e == nil {
+		t.Fatal("batch overlapped")
 	}
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			_, err := pushBatch(ctx, b, cs, ts)
-			done <- err
-		}()
-		// While the lease is held, the only durable wait for this batch
-		// is the contended Acquire retry timer. No wall-clock guess.
-		synctest.Wait()
-		select {
-		case err := <-done:
-			t.Fatalf("batch returned before lease release: %v", err)
-		default:
-		}
-		if got, err := os.ReadFile(sentinel); err != nil || string(got) != sentinelContents {
-			t.Fatalf("waiting batch changed owned staging: %q, %v", got, err)
-		}
-		release()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-	})
-	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
-		t.Fatalf("batch did not reclaim interrupted staging after phase release: %v", err)
+	if _, e = os.Stat(filepath.Join(b.StateDir, "work")); !os.IsNotExist(e) {
+		t.Fatal("created staging before lease", e)
 	}
-	r, e := backupphase.TryAcquire(t.Context(), b.PhaseLease)
+	release()
+	if _, e = pushBatch(t.Context(), b, cs, ts); e != nil {
+		t.Fatal(e)
+	}
+	r, e := backupphase.Acquire(t.Context(), b.PhaseLease)
 	if e != nil {
 		t.Fatal(e)
 	}

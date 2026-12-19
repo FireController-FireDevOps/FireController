@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestCIWatchAcceptsOnlyProvenCurrentFailureThroughSkippedRun(t *testing.T) {
@@ -77,6 +77,10 @@ func (r ciWatchSkippedReader) ObserveCIGateWithWorkflows(ctx context.Context, ta
 	}
 	o, row := ciWatchSkippedFailure(o)
 	return o, []reviewprovider.CIWorkflowFailure{row}, nil
+}
+
+func (r ciWatchSkippedReader) ObserveCIGateWithWorkflowAttention(ctx context.Context, target reviewprovider.CITarget, gate string, ids, _, _ []int64) (reviewprovider.CIObservation, []reviewprovider.CIWorkflowFailure, error) {
+	return r.ObserveCIGateWithWorkflows(ctx, target, gate, ids)
 }
 
 func TestCIWatchSkippedFailureHTTPAcceptedByStrictClient(t *testing.T) {
@@ -143,10 +147,4 @@ func TestCIWatchSkippedFailureHTTPAcceptedByStrictClient(t *testing.T) {
 		t.Fatal("typed CI watch did not return attention")
 	}
 	ciWatchRegistered(t, s, 0)
-}
-
-// The strict client negotiates advanced attention; this fixture intentionally
-// supplies the same retained failure for each supported attention selector.
-func (r ciWatchSkippedReader) ObserveCIGateWithWorkflowAttention(ctx context.Context, target reviewprovider.CITarget, gate string, ids, headIDs, historicalIDs []int64) (reviewprovider.CIObservation, []reviewprovider.CIWorkflowFailure, error) {
-	return r.ObserveCIGateWithWorkflows(ctx, target, gate, ids)
 }

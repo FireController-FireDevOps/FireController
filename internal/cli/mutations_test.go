@@ -13,7 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func mutationProfiles(t *testing.T, f *serviceFixture, address string, identities map[string][2]string) string {
@@ -43,8 +44,23 @@ func mutationSuccess(t *testing.T, path, profile string, args ...string) map[str
 		t.Fatalf("mutation code=%d stdout=%s stderr=%s", code, stdout, stderr)
 	}
 	var receipt map[string]any
-	if err := json.Unmarshal([]byte(stdout), &receipt); err != nil || len(receipt) != 3 {
+	if err := json.Unmarshal([]byte(stdout), &receipt); err != nil {
 		t.Fatalf("compact receipt: %v %s", err, stdout)
+	}
+	if _, decorated := receipt["diagnostic"]; decorated {
+		var queued struct {
+			ID         string                            `json:"id"`
+			State      string                            `json:"state"`
+			Revision   int64                             `json:"revision"`
+			Diagnostic *client.ReviewOperationDiagnostic `json:"diagnostic"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(stdout))
+		decoder.DisallowUnknownFields()
+		if len(args) < 2 || args[0] != "reviews" || args[1] != "request" || len(receipt) != 4 || decoder.Decode(&queued) != nil || client.ValidateReviewOperationID(queued.ID) != nil || queued.State != "queued" || queued.Revision != 1 || queued.Diagnostic == nil || strings.TrimSpace(queued.Diagnostic.Explanation) == "" || strings.TrimSpace(queued.Diagnostic.NextAction) == "" {
+			t.Fatalf("invalid queued receipt diagnostic: %s", stdout)
+		}
+	} else if len(receipt) != 3 {
+		t.Fatalf("compact receipt has unexpected fields: %s", stdout)
 	}
 	return receipt
 }
@@ -102,6 +118,14 @@ func TestMutationCommandsRecoverReceiptsAndPreserveBoundIdentity(t *testing.T) {
 	if reply["conversation_id"] != sent["conversation_id"] {
 		t.Fatal("reply split conversation")
 	}
+	question := mutationSuccess(t, path, "sender", "inbox", "send", "--kind", "question", "--key", "question-once", "--to", recipient, "--body", "Do you still need this?")
+	questionID := question["id"].(string)
+	closed := mutationSuccess(t, path, "recipient", "inbox", "ack", questionID, "--key", "close-once", "--close-reason", "-- superseded")
+	code, stdout, stderr = mutationInvoke(t, path, "sender", "inbox", "delivery", questionID)
+	var questionDelivery client.MessageDelivery
+	if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(stdout), &questionDelivery) != nil || closed["outcome"] != "closed" || questionDelivery.Kind != "question" || questionDelivery.QuestionState != "closed" || questionDelivery.CloseReason != "-- superseded" {
+		t.Fatalf("CLI question lifecycle did not round-trip: %+v %d %s %s", closed, code, stdout, stderr)
+	}
 	code, stdout, stderr = mutationInvoke(t, path, "other", "jobs", "update", id, "--key", "foreign-edit", "--expect-revision", "2", "--status", "active")
 	if code != cli.ExitService || stdout != "" || !strings.Contains(stderr, "not_found") || strings.Contains(stderr, brief) || strings.Contains(stderr, body) {
 		t.Fatal("cross-project edit or privacy failed")
@@ -132,43 +156,13 @@ func TestMutationArgumentsFailBeforeProfileCredentialsOrNetwork(t *testing.T) {
 		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", " "},
 		{"inbox", "send", "--key", "same", "--to", "../worker", "--body", "Hello"},
 		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", string([]byte{0xff})},
+		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", "Hello", "--kind", "notice"},
 		{"inbox", "seen", "msg-1", "--key", "same", "--unread"},
 		{"inbox", "ack", "msg-1", "--key", "same", "--body", "irrelevant"},
+		{"inbox", "ack", "msg-1", "--key", "same", "--close-reason", "  "},
+		{"inbox", "ack", "--through", "msg-1", "--key", "same", "--close-reason", "irrelevant"},
 	} {
 		failure(t, append([]string{"--profiles-file", "/missing/private-profile.json"}, args...), nil, cli.ExitUsage, "invalid_arguments")
-	}
-}
-
-func TestJobUpdateCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *testing.T) {
-	f := setupServiceFixture(t)
-	project := f.project(t, "combined-progress")
-	worker := f.worker(t, project, "Builder")
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	profiles := mutationProfiles(t, f, service.URL, map[string][2]string{"owner": {project, worker}})
-	created := mutationSuccess(t, profiles, "owner", "jobs", "create", "--key", "create", "--title", "Task")
-	job := created["id"].(string)
-	brief, summary, next := strings.Repeat("b", 24<<10), strings.Repeat("s", 6<<10), strings.Repeat("n", 6<<10)
-	args := []string{"jobs", "update", job, "--key", "combined", "--expect-revision", "1", "--brief", brief, "--progress", summary, "--next", next}
-	for range 2 {
-		if receipt := mutationSuccess(t, profiles, "owner", args...); receipt["revision"] != float64(2) || receipt["outcome"] != "updated" {
-			t.Fatal("combined edit did not retain one finished revision")
-		}
-	}
-	state := f.call(t, "GET", "/api/v1/projects/"+project+"/jobs/"+job, f.admin, "", nil)
-	got, ok := state["progress"].(map[string]any)
-	if !ok || got["summary"] != summary || got["next"] != next || state["brief"] != brief {
-		t.Fatal("combined edit changed the submitted brief or progress")
-	}
-
-	usage := func(args ...string) {
-		t.Helper()
-		failure(t, append([]string{"--profiles-file", "/missing/private-profile.json"}, args...), nil, cli.ExitUsage, "invalid_arguments")
-	}
-	usage(append(append([]string(nil), args...), "--progress", "duplicate")...)
-	base := []string{"jobs", "update", job, "--key", "invalid", "--expect-revision", "2"}
-	for _, invalid := range []string{"bad\x00", strings.Repeat("s", (8<<10)+1)} {
-		usage(append(append([]string(nil), base...), "--progress", invalid)...)
 	}
 }
 

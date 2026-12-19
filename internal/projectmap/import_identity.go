@@ -6,77 +6,41 @@ import (
 	"errors"
 )
 
-// ImportIdentitySchemaSQL is the canonical project_map v4 identity index.
-func ImportIdentitySchemaSQL() string {
-	return `CREATE TABLE project_map_import_identities (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- entry_id TEXT NOT NULL,
- PRIMARY KEY(project_id,source_key,item_key),
- UNIQUE(project_id,entry_id),
- FOREIGN KEY(project_id,source_key) REFERENCES project_map_import_sources(project_id,source_key) ON DELETE CASCADE,
- FOREIGN KEY(project_id,entry_id) REFERENCES project_map_entries(project_id,id) ON DELETE CASCADE
- );`
-}
-
 const insertImportIdentity = `INSERT INTO project_map_import_identities(project_id,source_key,item_key,entry_id) VALUES(?,?,?,?)`
-
-// SQLite measures CAST(TEXT AS BLOB) in the database encoding. Keep SQL
-// projections bounded in storage, and enforce the canonical UTF-8 limits
-// after decoding: valid UTF-8 can require twice as many bytes in UTF-16.
-const importTextStorageScale = `(SELECT CASE encoding WHEN 'UTF-8' THEN 1 WHEN 'UTF-16le' THEN 2 WHEN 'UTF-16be' THEN 2 END FROM pragma_encoding)`
 
 type importIdentityReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func readImportIdentity(ctx context.Context, q importIdentityReader, project, source, key string) (string, bool, error) {
-	var id sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(entry_id)='text' AND octet_length(entry_id)<=?*`+importTextStorageScale+` THEN entry_id END
- FROM project_map_import_identities WHERE project_id=? AND source_key=? AND item_key=?`, len("map_entry_")+32, project, source, key).Scan(&id)
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT entry_id FROM project_map_import_identities WHERE project_id=? AND source_key=? AND item_key=?`, project, source, key).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	if !id.Valid || !entryID.MatchString(id.String) {
+	if !entryID.MatchString(id) {
 		return "", false, unavailable()
 	}
-	return id.String, true, nil
-}
-
-// ImportMembershipSchemaSQL is the v6 witness derived from the first canonical
-// source-history occurrence. It has no dependency on the mutable import catalog.
-func ImportMembershipSchemaSQL() string {
-	return `CREATE TABLE project_map_import_membership (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- entry_id TEXT NOT NULL,
- source_revision INTEGER NOT NULL CHECK(source_revision>=1),
- PRIMARY KEY(project_id,source_key,item_key),
- UNIQUE(project_id,entry_id),
- FOREIGN KEY(project_id,source_key,source_revision) REFERENCES project_map_import_history(project_id,source_key,revision) ON DELETE CASCADE
- );`
+	return id, true, nil
 }
 
 const insertImportMembership = `INSERT INTO project_map_import_membership(project_id,source_key,item_key,entry_id,source_revision) VALUES(?,?,?,?,?)`
 
 func readImportMembership(ctx context.Context, q importIdentityReader, project, source, key string) (string, int64, bool, error) {
-	var id sql.NullString
-	var revision sql.NullInt64
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(entry_id)='text' AND octet_length(entry_id)<=?*`+importTextStorageScale+` THEN entry_id END,
- CASE WHEN typeof(source_revision)='integer' AND source_revision>=1 THEN source_revision END FROM project_map_import_membership WHERE project_id=? AND source_key=? AND item_key=?`, len("map_entry_")+32, project, source, key).Scan(&id, &revision)
+	var id string
+	var revision int64
+	err := q.QueryRowContext(ctx, `SELECT entry_id,source_revision FROM project_map_import_membership WHERE project_id=? AND source_key=? AND item_key=?`, project, source, key).Scan(&id, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, false, nil
 	}
 	if err != nil {
 		return "", 0, false, err
 	}
-	if !id.Valid || !entryID.MatchString(id.String) || !revision.Valid {
+	if !entryID.MatchString(id) || revision < 1 {
 		return "", 0, false, unavailable()
 	}
-	return id.String, revision.Int64, true, nil
+	return id, revision, true, nil
 }

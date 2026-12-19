@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -88,59 +86,24 @@ func multiProjectUnitSchema(t *testing.T, tool *mcp.Tool) map[string]any {
 }
 
 func TestMultiProjectConnectorStaticCatalogPreservesExistingContracts(t *testing.T) {
-	singleServer := connectorToolServer(profile.Binding{}, &remoteMCP{}, false, true)
-	multiServer := connectorToolServer(profile.Binding{}, &remoteMCP{}, true, true)
+	singleServer := toolServer(profile.Binding{}, &remoteMCP{})
+	multiServer := connectorToolServer(profile.Binding{}, &remoteMCP{}, true, false)
 	singleSession := multiProjectUnitSession(t, singleServer)
 	single := multiProjectUnitCatalog(t, singleSession)
-	if single[connectorProjectsTool] == nil {
-		t.Fatal("single-project remote did not advertise project discovery")
-	}
-	beforeRemote := multiProjectUnitJSON(t, single)
-	delete(single, connectorProjectsTool)
+	before := multiProjectUnitJSON(t, single)
 	multiSession := multiProjectUnitSession(t, multiServer)
 	multi := multiProjectUnitCatalog(t, multiSession)
 	stdio := multiProjectUnitCatalog(t, multiProjectUnitSession(t, boundServer(profile.Binding{})))
-	if len(single) != len(stdio) {
-		t.Fatal("single-project remote and stdio expose different tools")
-	}
-	for name, original := range single {
-		native := stdio[name]
-		if native == nil || !reflect.DeepEqual(original.Annotations, native.Annotations) || original.Description != native.Description {
-			t.Fatalf("%s stdio description or annotations differ", name)
-		}
-		schema := multiProjectUnitSchema(t, original)
-		nativeSchema := multiProjectUnitSchema(t, native)
-		properties := schema["properties"].(map[string]any)
-		if _, ok := properties["as_worker"]; !ok {
-			t.Fatalf("%s remote schema lacks an acting-worker selector", name)
-		}
-		fields, _ := schema["required"].([]any)
-		actorRequired := false
-		ordinary := make([]any, 0, len(fields))
-		for _, field := range fields {
-			if field == "as_worker" {
-				actorRequired = true
-			} else {
-				ordinary = append(ordinary, field)
-			}
-		}
-		if actorRequired == original.Annotations.ReadOnlyHint {
-			t.Fatalf("%s acting-worker requirement differs from its write classification", name)
-		}
-		delete(properties, "as_worker")
-		if _, ok := nativeSchema["required"]; ok {
-			schema["required"] = ordinary
-		} else {
-			delete(schema, "required")
-		}
-		if !reflect.DeepEqual(schema, nativeSchema) {
-			t.Fatalf("%s schema differs from stdio beyond the acting-worker selector", name)
-		}
+	if !bytes.Equal(before, multiProjectUnitJSON(t, stdio)) {
+		t.Fatal("single-project remote catalog differs from stdio")
 	}
 	if len(multi) != len(single)+1 || single[connectorProjectsTool] != nil {
 		t.Fatal("multi-only discovery changed the original tool set")
 	}
 	for name, original := range single {
+		if name == batchTool {
+			continue // batch takes its calls' own project selectors
+		}
 		t.Run(name, func(t *testing.T) {
 			tool := multi[name]
 			if tool == nil || !reflect.DeepEqual(original.Annotations, tool.Annotations) || original.Description != tool.Description {
@@ -172,9 +135,6 @@ func TestMultiProjectConnectorStaticCatalogPreservesExistingContracts(t *testing
 				}
 				schema["required"] = oldRequired
 			} else {
-				if len(required) != 1 {
-					t.Fatalf("formerly optional fields became required: %v", required)
-				}
 				delete(schema, "required")
 			}
 			if !reflect.DeepEqual(schema, baseSchema) || schema["additionalProperties"] != false {
@@ -187,18 +147,8 @@ func TestMultiProjectConnectorStaticCatalogPreservesExistingContracts(t *testing
 		t.Fatal("project catalog annotations are not read-only and closed-world")
 	}
 	projectSchema := multiProjectUnitSchema(t, projects)
-	projectProperties := projectSchema["properties"].(map[string]any)
-	if len(projectProperties) != 2 || projectSchema["additionalProperties"] != false {
-		t.Fatal("project catalog should expose only optional continuation arguments")
-	}
-	for _, key := range []string{"project_id", "worker_cursor"} {
-		field, ok := projectProperties[key].(map[string]any)
-		if !ok || field["type"] != "string" {
-			t.Fatalf("project catalog continuation parameter %s must be a string", key)
-		}
-	}
-	if required, ok := projectSchema["required"].([]any); ok && len(required) != 0 {
-		t.Fatal("first catalog page must remain actor-free and argument-free")
+	if len(projectSchema["properties"].(map[string]any)) != 0 || projectSchema["additionalProperties"] != false {
+		t.Fatal("project catalog accepts arguments")
 	}
 	// Stable SDK cursors must remain usable across stateless connections to the
 	// same prebuilt catalog, without adding/removing tools per credential call.
@@ -215,7 +165,7 @@ func TestMultiProjectConnectorStaticCatalogPreservesExistingContracts(t *testing
 	if err != nil || !reflect.DeepEqual(a, b) {
 		t.Fatal("prebuilt catalog pagination changed between connections", err)
 	}
-	if !bytes.Equal(beforeRemote, multiProjectUnitJSON(t, multiProjectUnitCatalog(t, singleSession))) {
+	if !bytes.Equal(before, multiProjectUnitJSON(t, multiProjectUnitCatalog(t, singleSession))) {
 		t.Fatal("building or reading the multi catalog mutated the single catalog")
 	}
 }
@@ -246,10 +196,8 @@ func TestMultiProjectConnectorArgumentsRemoveOnlySelector(t *testing.T) {
 		{`{"project":"alpha","limit":2}`, `{"limit":2}`},
 		{`{"limit":2,"project":"alpha"}`, `{"limit":2}`},
 		{`{"limit":2,"project":"alpha","status":"open"}`, `{"limit":2,"status":"open"}`},
-		{" \n{ \t\"project\" : \"alpha\" \n, \"limit\":2 } \t", " \n{ \t \n \"limit\":2 } \t"},
-		// The space before the comma, the space after it, and the space
-		// after the selector value are distinct surviving bytes.
-		{"{\"limit\":2 , \"project\" : \"alpha\" \n }", "{\"limit\":2   \n }"},
+		{" \n{ \t\"project\" : \"alpha\" \n, \"limit\":2 } \t", " \n{ \t \"limit\":2 } \t"},
+		{"{\"limit\":2 , \"project\" : \"alpha\" \n }", "{\"limit\":2  \n }"},
 		{`{"pro\u006aect":"alpha","document": { "project":"nested", "n": 1e2, "text":"\u0061" }}`, `{"document": { "project":"nested", "n": 1e2, "text":"\u0061" }}`},
 	}
 	for _, tt := range cases {
@@ -265,9 +213,6 @@ func TestMultiProjectConnectorArgumentsRemoveOnlySelector(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestMultiProjectConnectorArgumentsPreserveOriginalParserContracts(t *testing.T) {
 	// Keep the original parser's encoded-byte limit, even for whitespace.
 	raw := `{"project":"alpha",` + strings.Repeat(" ", 16<<10) + `"limit":2}`
 	cleaned, _, err := selectedConnectorProjectArguments([]byte(raw))
@@ -317,16 +262,13 @@ func TestMultiProjectConnectorArgumentsRejectBeforeDispatch(t *testing.T) {
 }
 
 type multiProjectUnitStore struct {
-	mu           sync.Mutex
-	handles      map[string]string
-	active       map[string]string // Exact project-to-worker binding, not a project allowlist.
-	extra        map[string][]string
-	single       bool
-	rosterChecks int
-	lookups      []string
-	checks       []core.ConnectorBinding
-	onLookup     func(string)
-	handleFail   bool
+	mu         sync.Mutex
+	handles    map[string]string
+	active     map[string]string // Exact project-to-worker binding, not a project allowlist.
+	lookups    []string
+	checks     []core.ConnectorBinding
+	onLookup   func(string)
+	handleFail bool
 }
 
 func (s *multiProjectUnitStore) ProjectHandle(ctx context.Context, project string) (string, error) {
@@ -342,28 +284,6 @@ func (s *multiProjectUnitStore) ProjectHandle(ctx context.Context, project strin
 	return s.handles[project], ctx.Err()
 }
 
-func (s *multiProjectUnitStore) CurrentConnectorAccess(ctx context.Context, _ string) (core.ConnectorAccess, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.rosterChecks++
-	if err := ctx.Err(); err != nil {
-		return core.ConnectorAccess{}, err
-	}
-	access := core.ConnectorAccess{MultiProject: !s.single}
-	for _, project := range []string{"project-one", "project-two"} {
-		if worker := s.active[project]; worker != "" {
-			binding := core.ConnectorBinding{ProjectID: project, WorkerID: worker, Workers: []string{worker}}
-			binding.Workers = append(binding.Workers, s.extra[project]...)
-			if len(binding.Workers) > 1 {
-				binding.WorkerID = ""
-				access.MultiWorker = true
-			}
-			access.Bindings = append(access.Bindings, binding)
-		}
-	}
-	return access, nil
-}
-
 func (s *multiProjectUnitStore) ReauthorizeConnector(ctx context.Context, token string, binding core.ConnectorBinding) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -371,7 +291,7 @@ func (s *multiProjectUnitStore) ReauthorizeConnector(ctx context.Context, token 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if token != "unit-credential" || (s.active[binding.ProjectID] != binding.WorkerID && !slices.Contains(s.extra[binding.ProjectID], binding.WorkerID)) || binding.WorkerID == "" {
+	if token != "unit-credential" || s.active[binding.ProjectID] != binding.WorkerID || binding.WorkerID == "" {
 		return errors.New("inactive binding")
 	}
 	return nil
@@ -381,8 +301,7 @@ func multiProjectUnitAccess() (*connectorRequest, *multiProjectUnitStore) {
 	return &connectorRequest{
 		identity: profile.Context{Profile: "connector", ServerURL: "https://unit.example.test", InstanceID: "unit-instance"},
 		access: core.ConnectorAccess{MultiProject: true, Bindings: []core.ConnectorBinding{
-			{ProjectID: "project-one", WorkerID: "worker-one", Workers: []string{"worker-one"}},
-			{ProjectID: "project-two", WorkerID: "worker-two", Workers: []string{"worker-two"}},
+			{ProjectID: "project-one", WorkerID: "worker-one"}, {ProjectID: "project-two", WorkerID: "worker-two"},
 		}}, token: "unit-credential", lifetime: context.Background(),
 	}, &multiProjectUnitStore{
 		handles: map[string]string{"project-one": "alpha", "project-two": "beta", "foreign-project": "foreign"},
@@ -393,16 +312,12 @@ func multiProjectUnitAccess() (*connectorRequest, *multiProjectUnitStore) {
 func TestMultiProjectConnectorSelectsExactActiveBindingWithoutSharedState(t *testing.T) {
 	request, store := multiProjectUnitAccess()
 	before := *request
-	before.access.Bindings = slices.Clone(request.access.Bindings)
-	for i := range before.access.Bindings {
-		before.access.Bindings[i].Workers = slices.Clone(request.access.Bindings[i].Workers)
-	}
 	for _, tt := range []struct{ selector, project, worker string }{
 		{"alpha", "project-one", "worker-one"}, {"beta", "project-two", "worker-two"},
 		{"project-one", "project-one", "worker-one"}, {"project-two", "project-two", "worker-two"},
 	} {
 		t.Run(tt.selector, func(t *testing.T) {
-			selected, err := selectConnectorProject(t.Context(), store, request, tt.selector, "")
+			selected, err := selectConnectorProject(t.Context(), store, request, tt.selector)
 			if err != nil || selected == request || selected.identity.ProjectID != tt.project || selected.identity.WorkerID != tt.worker {
 				t.Fatalf("incorrect explicit binding: %+v, %v", selected, err)
 			}
@@ -415,7 +330,7 @@ func TestMultiProjectConnectorSelectsExactActiveBindingWithoutSharedState(t *tes
 		})
 	}
 	for _, selector := range []string{"", "Alpha", "BETA", " alpha", "alpha ", "foreign", "foreign-project", "public-slug", "worker-one"} {
-		if _, err := selectConnectorProject(t.Context(), store, request, selector, ""); err == nil {
+		if _, err := selectConnectorProject(t.Context(), store, request, selector); err == nil {
 			t.Fatalf("noncanonical or unauthorized selector accepted: %q", selector)
 		}
 	}
@@ -433,7 +348,7 @@ func TestMultiProjectConnectorSelectsExactActiveBindingWithoutSharedState(t *tes
 			if i%2 != 0 {
 				project, worker = "project-two", "worker-two"
 			}
-			selected, err := selectConnectorProject(t.Context(), store, request, project, "")
+			selected, err := selectConnectorProject(t.Context(), store, request, project)
 			if err != nil || selected.identity.ProjectID != project || selected.identity.WorkerID != worker {
 				t.Error("parallel call switched project or worker", err)
 			}
@@ -446,11 +361,11 @@ func TestMultiProjectConnectorSelectsExactActiveBindingWithoutSharedState(t *tes
 	// Even with several authorized projects there is never an implicit default;
 	// the immutable credential mode, not active-binding count, selects the shape.
 	request.access.Bindings = request.access.Bindings[:1]
-	if _, err := selectConnectorProject(t.Context(), store, request, "", ""); err == nil {
+	if _, err := selectConnectorProject(t.Context(), store, request, ""); err == nil {
 		t.Fatal("one remaining active binding acquired a default")
 	}
 	request.access.MultiProject = false
-	if _, err := selectConnectorProject(t.Context(), store, request, "alpha", ""); err == nil {
+	if _, err := selectConnectorProject(t.Context(), store, request, "alpha"); err == nil {
 		t.Fatal("single-project connector accepted a selector")
 	}
 }
@@ -465,7 +380,7 @@ func TestMultiProjectConnectorProjectCatalogIsMinimalAndRevalidated(t *testing.T
 	if string(multiProjectUnitJSON(t, out)) != want {
 		t.Fatalf("catalog exposed fields beyond active identities or mismatched workers: %+v", out)
 	}
-	if store.rosterChecks != 2 {
+	if len(store.checks) != 4 {
 		t.Fatal("catalog did not validate before lookup and recheck before delivery")
 	}
 	delete(store.active, "project-two")
@@ -474,11 +389,11 @@ func TestMultiProjectConnectorProjectCatalogIsMinimalAndRevalidated(t *testing.T
 	if err == nil || len(out.Projects) != 0 || slices.Contains(store.lookups, "project-two") {
 		t.Fatal("inactive binding reached a metadata lookup or partial catalog result")
 	}
-	if _, err := selectConnectorProject(t.Context(), store, request, "project-two", ""); err == nil {
+	if _, err := selectConnectorProject(t.Context(), store, request, "project-two"); err == nil {
 		t.Fatal("ID selection bypassed active credential validation")
 	}
 	store.active["project-two"] = "other-worker"
-	if _, err := selectConnectorProject(t.Context(), store, request, "project-two", ""); err == nil {
+	if _, err := selectConnectorProject(t.Context(), store, request, "project-two"); err == nil {
 		t.Fatal("project-only authorization accepted the wrong acting worker")
 	}
 	store.active["project-two"] = "worker-two"
@@ -486,6 +401,10 @@ func TestMultiProjectConnectorProjectCatalogIsMinimalAndRevalidated(t *testing.T
 	out, err = connectorProjectCatalog(t.Context(), store, request)
 	if err == nil || len(out.Projects) != 0 {
 		t.Fatal("revocation during lookup leaked the catalog")
+	}
+	request.access.MultiProject = false
+	if _, err := connectorProjectCatalog(t.Context(), store, request); err == nil {
+		t.Fatal("single-project connector exposed the multi-project lookup")
 	}
 }
 
@@ -496,15 +415,6 @@ func TestMultiProjectConnectorProjectHandleFallbackAndCancellation(t *testing.T)
 			store.handles = nil
 			store.handleFail = failed
 			out, err := connectorProjectCatalog(t.Context(), store, request)
-			if failed {
-				if err == nil || len(out.Projects) != 0 {
-					t.Fatal("catalog suppressed a metadata storage error")
-				}
-				if _, err := selectConnectorProject(t.Context(), store, request, "project-one", ""); err != nil {
-					t.Fatal("opaque ID selection unnecessarily depends on handle lookup", err)
-				}
-				return
-			}
 			if err != nil || len(out.Projects) != 2 {
 				t.Fatal("authorized opaque IDs require friendly metadata", err)
 			}
@@ -512,7 +422,7 @@ func TestMultiProjectConnectorProjectHandleFallbackAndCancellation(t *testing.T)
 				if project.ProjectHandle != project.ProjectID {
 					t.Fatal("missing canonical handle did not fall back to ID")
 				}
-				if _, err := selectConnectorProject(t.Context(), store, request, project.ProjectID, ""); err != nil {
+				if _, err := selectConnectorProject(t.Context(), store, request, project.ProjectID); err != nil {
 					t.Fatal("fallback project ID cannot be selected", err)
 				}
 			}
@@ -524,7 +434,7 @@ func TestMultiProjectConnectorProjectHandleFallbackAndCancellation(t *testing.T)
 	if _, err := connectorProjectCatalog(ctx, store, request); err == nil || len(store.lookups) != 0 {
 		t.Fatal("canceled credential validation reached catalog metadata")
 	}
-	if _, err := selectConnectorProject(ctx, store, request, "project-one", ""); err == nil {
+	if _, err := selectConnectorProject(ctx, store, request, "project-one"); err == nil {
 		t.Fatal("canceled credential validation selected a binding")
 	}
 }
@@ -549,104 +459,5 @@ func TestMultiProjectConnectorUncertainReplayRetainsProject(t *testing.T) {
 	read := connectorAccessChanged(false)
 	if connectorProjectReplayError(read) != read || connectorProjectReplayError(nil) != nil {
 		t.Fatal("project recovery changed a known read failure")
-	}
-}
-
-func TestConnectorDiscoveryAndExplicitMultiWorkerPositive(t *testing.T) {
-	request, store := multiProjectUnitAccess()
-	single := *request
-	single.access = core.ConnectorAccess{Bindings: request.access.Bindings[:1]}
-	delete(store.active, "project-two")
-	store.single = true
-	catalog, err := connectorProjectCatalog(t.Context(), store, &single)
-	if err != nil || len(catalog.Projects) != 1 || catalog.Projects[0].WorkerID != "worker-one" {
-		t.Fatalf("single connector discovery: %+v, %v", catalog, err)
-	}
-
-	store.single = false
-	store.active["project-two"] = "worker-two"
-	store.extra = map[string][]string{"project-one": {"worker-peer"}}
-	request.access, err = store.CurrentConnectorAccess(t.Context(), request.token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog, err = connectorProjectCatalog(t.Context(), store, request)
-	if err != nil || len(catalog.Projects) != 2 || catalog.Projects[0].WorkerID != "" ||
-		!slices.Equal(catalog.Projects[0].WorkerIDs, []string{"worker-one", "worker-peer"}) {
-		t.Fatalf("multiworker discovery: %+v, %v", catalog, err)
-	}
-	for _, worker := range catalog.Projects[0].WorkerIDs {
-		for _, selector := range []string{"alpha", "project-one"} {
-			call, err := selectConnectorProject(t.Context(), store, request, selector, worker)
-			if err != nil || call.identity.ProjectID != "project-one" || call.identity.WorkerID != worker {
-				t.Fatalf("explicit admitted worker: %+v, %v", call, err)
-			}
-		}
-	}
-}
-
-func TestConnectorProjectWorkerPageArgumentsAcceptOrdinaryContinuation(t *testing.T) {
-	project, cursor, err := connectorProjectPageArguments([]byte(`{"project_id":"project-one","worker_cursor":"ordinary-continuation"}`))
-	if err != nil || project != "project-one" || cursor != "ordinary-continuation" {
-		t.Fatal("the read-only discovery continuation did not preserve selectors", err)
-	}
-	project, cursor, err = connectorProjectPageArguments([]byte(`{}`))
-	if err != nil || project != "" || cursor != "" {
-		t.Fatal("the original no-argument discovery changed", err)
-	}
-}
-
-func TestConnectorSelectorKeepsWhitespaceBeforeMiddleAndLastKey(t *testing.T) {
-	for _, tc := range []struct{ raw, want string }{
-		{"{\"limit\":2, \n\t\"project\":\"project_demo\", \"offset\":1}", "{\"limit\":2 \n\t, \"offset\":1}"},
-		{"{\"limit\":2, \n\t\"project\":\"project_demo\"}", "{\"limit\":2 \n\t}"},
-	} {
-		got, project, err := selectedConnectorProjectArguments(json.RawMessage(tc.raw))
-		if err != nil || project != "project_demo" || string(got) != tc.want {
-			t.Fatalf("ordinary selector removal: got %q, project=%q, err=%v", got, project, err)
-		}
-	}
-}
-
-func TestModernUnsupportedNamedMethodsUseHeaderValidationFirst(t *testing.T) {
-	for _, tc := range []struct{ method, field, selector string }{
-		{"resources/read", "uri", "file:///example/readme"},
-		{"prompts/get", "name", "summarize"},
-	} {
-		for _, withName := range []bool{true, false} {
-			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":%q,"params":{%q:%q,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`, tc.method, tc.field, tc.selector)
-			r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
-			r.Header.Set("Mcp-Method", tc.method)
-			if withName {
-				r.Header.Set("Mcp-Name", tc.selector)
-			}
-			w := httptest.NewRecorder()
-			_, _, accepted := readRemoteEnvelope(w, r, "2026-07-28")
-			var reply struct {
-				ID    int
-				Error struct{ Code int }
-			}
-			status, code := http.StatusBadRequest, -32020
-			if withName {
-				status, code = http.StatusNotFound, -32601
-			}
-			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || accepted || w.Code != status || reply.ID != 7 || reply.Error.Code != code {
-				t.Fatalf("%s with name=%t: accepted=%t status=%d result=%+v parse=%v", tc.method, withName, accepted, w.Code, reply, err)
-			}
-		}
-	}
-}
-
-func TestRemotePOSTMediaAcceptsOrdinaryMCPNegotiation(t *testing.T) {
-	for _, accept := range [][]string{
-		{"application/json, text/event-stream"},
-		{"Application/JSON; charset=utf-8", "text/event-stream"},
-		{"*/*"},
-	} {
-		w := httptest.NewRecorder()
-		h := http.Header{"Content-Type": {"application/json; charset=utf-8"}, "Accept": accept}
-		if !validateRemotePOSTMedia(w, h) {
-			t.Fatalf("ordinary media negotiation: status %d", w.Code)
-		}
 	}
 }

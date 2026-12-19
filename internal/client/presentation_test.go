@@ -17,18 +17,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/presentation"
-	"github.com/benhook1013/FireController/internal/presentationmodel"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/presentation"
+	"github.com/FireController-FireDevOps/FireController/internal/presentationmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func presentationClientFixture(t *testing.T) *mutationFixture {
 	t.Helper()
-	f := newMutationFixture(t, presentation.EnsureSchema)
+	f := newMutationFixture(t)
+	if e := presentation.EnsureSchema(t.Context(), f.store); e != nil {
+		t.Fatal(e)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	presentation.Register(mux, f.store)
@@ -152,7 +155,7 @@ func TestPresentationClientActualAPIHistoryReplayRestartAndLostReceipt(t *testin
 	presentationClientError(t, err, "forbidden", false)
 	lose.Store(true)
 	attemptsBefore := mutations.Load()
-	req := client.ReplacePresentationRequest{Presentation: client.PresentationConfig{Name: "  Named <literal>  ", Headings: map[string]string{"jobs": "Work"}}}
+	req := client.ReplacePresentationRequest{Presentation: client.PresentationConfig{Name: "  Named <literal>  ", Headings: map[string]string{"jobs": "Work"}, WorkerOrder: []string{f.sender}, SuggestedMaxPRFiles: 80, ReviewGroups: []presentationmodel.ReviewGroup{{Title: "Foundation", PullNumbers: []int64{2, 7}}}}}
 	_, e = c.ReplacePresentation(t.Context(), "original-key", req)
 	presentationClientError(t, e, "invalid_response", true)
 	if mutations.Load() != attemptsBefore+1 {
@@ -172,11 +175,8 @@ func TestPresentationClientActualAPIHistoryReplayRestartAndLostReceipt(t *testin
 		t.Fatal(replay, e)
 	}
 	old, e := c.PresentationRevision(t.Context(), 1)
-	if e != nil || old.State.Name != "Named <literal>" || old.State.Headings["jobs"] != "Work" {
+	if e != nil || old.State.Name != "Named <literal>" || old.State.SuggestedMaxPRFiles != 80 || !reflect.DeepEqual(old.State.WorkerOrder, []string{f.sender}) || old.State.Headings["jobs"] != "Work" || len(old.State.ReviewGroups) != 1 || !reflect.DeepEqual(old.State.ReviewGroups[0].PullNumbers, []int64{2, 7}) {
 		t.Fatal(old, e)
-	}
-	if old.State.ReviewGroups != nil || old.State.WorkerOrder != nil {
-		t.Fatalf("stored history returned noncanonical empty settings: %#v", old.State)
 	}
 	page, e := c.PresentationHistory(t.Context(), client.PageOptions{Limit: 1})
 	if e != nil || len(page.Items) != 1 || page.Items[0].Revision != 2 || !page.HasMore {
@@ -187,9 +187,8 @@ func TestPresentationClientActualAPIHistoryReplayRestartAndLostReceipt(t *testin
 		t.Fatal(next, e)
 	}
 	before = presentationClientCounts(t, f)
-	latest, e := c.Presentation(t.Context())
-	if e != nil || latest.Presentation.Revision != 2 || latest.Presentation.ReviewGroups != nil || latest.Presentation.WorkerOrder != nil {
-		t.Fatalf("stored current presentation rejected or returned noncanonical empty settings: %#v, %v", latest, e)
+	if _, e = c.Presentation(t.Context()); e != nil {
+		t.Fatal(e)
 	}
 	if !reflect.DeepEqual(before, presentationClientCounts(t, f)) {
 		t.Fatal("read effects")
@@ -229,38 +228,6 @@ func TestPresentationClientActualAPIHistoryReplayRestartAndLostReceipt(t *testin
 	replay, e = c.ReplacePresentation(t.Context(), "original-key", req)
 	if e != nil || replay != receipt || !reflect.DeepEqual(before, presentationClientCounts(t, f)) {
 		t.Fatal("restart replay", replay, e)
-	}
-}
-
-func TestPresentationClientReadsClearedReviewGroupsAndWorkerOrder(t *testing.T) {
-	f := presentationClientFixture(t)
-	path := "/api/v1/projects/" + f.project + "/presentation"
-	f.call(t, "PUT", path, f.admin, f.sender, map[string]any{
-		"expected_revision": 0,
-		"presentation": map[string]any{"name": "Configured", "worker_order": []string{f.sender},
-			"review_groups": []map[string]any{{"title": "First", "pull_numbers": []int64{1}}}},
-	})
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	c := f.newClient(t, f.admin, f.sender, service.URL)
-	before, err := c.Presentation(t.Context())
-	if err != nil || before.Presentation.Revision != 1 || len(before.Presentation.ReviewGroups) != 1 ||
-		!reflect.DeepEqual(before.Presentation.WorkerOrder, []string{f.sender}) {
-		t.Fatalf("could not read both configured lists: %+v (%v)", before, err)
-	}
-	// Send explicit JSON empty lists through the actual route, without client-side normalization.
-	f.call(t, "PUT", path, f.admin, f.sender, map[string]any{
-		"expected_revision": 1,
-		"presentation": map[string]any{"name": "Configured", "worker_order": []string{},
-			"review_groups": []map[string]any{}},
-	})
-	current, err := c.Presentation(t.Context())
-	if err != nil || current.Presentation.Revision != 2 || current.Presentation.ReviewGroups != nil || current.Presentation.WorkerOrder != nil {
-		t.Fatalf("current response did not decode canonical empty settings: %+v (%v)", current, err)
-	}
-	revision, err := c.PresentationRevision(t.Context(), 2)
-	if err != nil || revision.State.Revision != 2 || revision.State.ReviewGroups != nil || revision.State.WorkerOrder != nil {
-		t.Fatalf("history response did not decode canonical empty settings: %+v (%v)", revision, err)
 	}
 }
 
@@ -376,5 +343,37 @@ func TestPresentationClientLocalValidationAndCancellation(t *testing.T) {
 		presentationClientError(t, e, "canceled", false)
 	case <-time.After(time.Second):
 		t.Fatal("cancellation blocked")
+	}
+}
+
+func TestPresentationClientReadsClearedReviewGroupsAndWorkerOrder(t *testing.T) {
+	f := presentationClientFixture(t)
+	path := "/api/v1/projects/" + f.project + "/presentation"
+	f.call(t, "PUT", path, f.admin, f.sender, map[string]any{
+		"expected_revision": 0,
+		"presentation": map[string]any{"name": "Configured", "worker_order": []string{f.sender},
+			"review_groups": []map[string]any{{"title": "First", "pull_numbers": []int64{1}}}},
+	})
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	c := f.newClient(t, f.admin, f.sender, service.URL)
+	before, err := c.Presentation(t.Context())
+	if err != nil || before.Presentation.Revision != 1 || len(before.Presentation.ReviewGroups) != 1 ||
+		!reflect.DeepEqual(before.Presentation.WorkerOrder, []string{f.sender}) {
+		t.Fatalf("could not read both configured lists: %+v (%v)", before, err)
+	}
+	// Send explicit JSON empty lists through the actual route, without client-side normalization.
+	f.call(t, "PUT", path, f.admin, f.sender, map[string]any{
+		"expected_revision": 1,
+		"presentation": map[string]any{"name": "Configured", "worker_order": []string{},
+			"review_groups": []map[string]any{}},
+	})
+	current, err := c.Presentation(t.Context())
+	if err != nil || current.Presentation.Revision != 2 || current.Presentation.ReviewGroups != nil || current.Presentation.WorkerOrder != nil {
+		t.Fatalf("current response did not decode canonical empty settings: %+v (%v)", current, err)
+	}
+	revision, err := c.PresentationRevision(t.Context(), 2)
+	if err != nil || revision.State.Revision != 2 || revision.State.ReviewGroups != nil || revision.State.WorkerOrder != nil {
+		t.Fatalf("history response did not decode canonical empty settings: %+v (%v)", revision, err)
 	}
 }

@@ -13,8 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/privateartifact"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/privateartifact"
 )
 
 type publicationInvocation struct {
@@ -70,7 +70,7 @@ func parsePublication(operation string, args []string) (*publicationInvocation, 
 	}
 	if operation == "prepare" {
 		in.output = values["--output"]
-		if !filepath.IsAbs(in.output) || len(in.output) > 4096 || in.output == in.file {
+		if !filepath.IsAbs(in.output) || len(in.output) > 4096 || filepath.Clean(in.output) == filepath.Clean(in.file) {
 			return nil, false
 		}
 	}

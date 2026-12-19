@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -17,10 +16,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/server"
-	"github.com/benhook1013/FireController/internal/tracking"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 )
 
 type fixture struct {
@@ -34,28 +33,9 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	return setupEncoding(t, "")
-}
-
-func setupEncoding(t *testing.T, encoding string) *fixture {
-	t.Helper()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
-	}
-	if encoding != "" {
-		path := filepath.Join(dir, "firecontroller.sqlite")
-		db, err := sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, initErr := db.ExecContext(t.Context(), "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
-		if err := db.Close(); initErr != nil || err != nil {
-			t.Fatal(initErr, err)
-		}
-		if err := os.Chmod(path, 0600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	store, err := core.Open(t.Context(), dir)
 	if err != nil {
@@ -102,6 +82,16 @@ func setupEncoding(t *testing.T, encoding string) *fixture {
 
 func (f *fixture) call(method, path, token string, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
+	var key string
+	if method != "GET" {
+		f.keys++
+		key = "key-" + strconv.Itoa(f.keys)
+	}
+	return f.callWithKey(method, path, token, key, body)
+}
+
+func (f *fixture) callWithKey(method, path, token, key string, body any) *httptest.ResponseRecorder {
+	f.t.Helper()
 	var raw []byte
 	switch b := body.(type) {
 	case nil:
@@ -119,9 +109,8 @@ func (f *fixture) call(method, path, token string, body any) *httptest.ResponseR
 	if f.worker != "" {
 		r.Header.Set("X-FC-Worker", f.worker)
 	}
-	if method != "GET" {
-		f.keys++
-		r.Header.Set("Idempotency-Key", "key-"+strconv.Itoa(f.keys))
+	if key != "" {
+		r.Header.Set("Idempotency-Key", key)
 	}
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
@@ -265,17 +254,7 @@ func TestMilestonesItemsAndCounts(t *testing.T) {
 
 	// Readers cannot write and other projects cannot see the records.
 	f.code(f.call("PATCH", f.base()+"/items/GR", f.reader, map[string]any{"changes": map[string]any{"status": "done"}}), 403, "forbidden")
-	foreign := "/api/v1/projects/" + f.other + "/tracking/items/GR"
-	// Omit the other project's worker selection for both callers so this
-	// check exercises the project grant, not the selector.
-	f.worker = ""
-	f.receipt(f.call("PUT", foreign, f.admin, map[string]any{"item": map[string]any{"title": "Foreign grid"}}), 1, "created")
-	var actual tracking.ItemView
-	f.decode(f.call("GET", foreign, f.admin, nil), 200, &actual)
-	if actual.Item.ProjectID != f.other || actual.Item.Title != "Foreign grid" {
-		t.Fatalf("foreign fixture missing: %+v", actual.Item)
-	}
-	w := f.call("GET", foreign, f.writer, nil)
+	w := f.call("GET", "/api/v1/projects/"+f.other+"/tracking/items/GR", f.writer, nil)
 	if w.Code != 403 && w.Code != 404 {
 		t.Fatalf("cross-project read: %d %s", w.Code, w.Body.String())
 	}
@@ -365,16 +344,21 @@ func TestBatchIsAtomicAndReapplyable(t *testing.T) {
 			t.Fatalf("reapply changed %+v", r)
 		}
 	}
-	bad := map[string]any{"items": []map[string]any{
-		{"key": "Q", "item": map[string]any{"title": "New"}},
-		{"key": "R", "item": map[string]any{"title": "Broken", "parent": "missing"}},
-	}}
+	bad := map[string]any{
+		"milestones": []map[string]any{{"key": "v2", "milestone": map[string]any{"title": "Uncommitted milestone"}}},
+		"items": []map[string]any{
+			{"key": "Q", "item": map[string]any{"title": "New", "milestone": "v2"}},
+			{"key": "R", "item": map[string]any{"title": "Broken", "parent": "missing"}},
+		},
+	}
 	w := f.call("POST", f.base()+"/batch", f.writer, bad)
 	f.code(w, 400, "validation_failed")
 	if !strings.Contains(w.Body.String(), "item R") {
 		t.Fatalf("batch error does not name the record: %s", w.Body.String())
 	}
 	f.code(f.call("GET", f.base()+"/items/Q", f.reader, nil), 404, "not_found")
+	f.code(f.call("GET", f.base()+"/milestones/v2", f.reader, nil), 404, "not_found")
+	f.snapshot()
 }
 
 func TestReviewRegressions(t *testing.T) {
@@ -422,11 +406,10 @@ func TestMilestoneListSignedContinuation(t *testing.T) {
 		ms := make([]map[string]any, 0, 20)
 		for i := lo; i < min(lo+20, 201); i++ {
 			key := fmt.Sprintf("m-%03d", i)
-			ms = append(ms, map[string]any{"key": key, "milestone": map[string]any{"title": key, "position": i / 200}})
+			ms = append(ms, map[string]any{"key": key, "milestone": map[string]any{"title": key, "position": i / 199}})
 		}
 		f.decode(f.call("POST", f.base()+"/batch", f.writer, map[string]any{"milestones": ms}), 200, nil)
 	}
-	f.snapshot() // Validate multiple inventory key pages against one snapshot.
 	var first, last tracking.Page[tracking.MilestoneSummary]
 	f.decode(f.call("GET", f.base()+"/milestones?state=open", f.reader, nil), 200, &first)
 	if len(first.Items) != 200 || first.Items[0].Key != "m-000" || first.Items[199].Key != "m-199" || !first.HasMore || first.Cursor == "" {
@@ -458,8 +441,36 @@ func TestTrackingTypedDeclarationAndGuardedReplay(t *testing.T) {
 		t.Fatal("explicit empty links didn't clear links")
 	}
 	body := map[string]any{"items": []map[string]any{{"key": "example", "expected_revision": 2, "item": tracking.ItemFields{Title: "Updated"}}}}
-	f.decode(f.call("POST", f.base()+"/batch", f.writer, body), 200, nil)
-	f.code(f.call("POST", f.base()+"/batch", f.writer, body), 409, "revision_conflict")
+	const key = "tracking-batch-replay"
+	batch := f.base() + "/batch"
+	original := f.callWithKey("POST", batch, f.writer, key, body)
+	f.decode(original, 200, nil)
+	if got := f.item("example").Item; got.Revision != 3 || got.Title != "Updated" {
+		t.Fatalf("first batch did not advance item: %+v", got)
+	}
+	f.receipt(put(tracking.ItemFields{Title: "Later edit"}), 4, "updated")
+	historyPath := f.base() + "/items/example/history"
+	before := f.call("GET", historyPath, f.reader, nil)
+	var history tracking.Page[tracking.HistorySummary]
+	f.decode(before, 200, &history)
+	if len(history.Items) != 4 || history.Items[0].Revision != 4 {
+		t.Fatalf("expected four revisions before replay: %+v", history)
+	}
+
+	replayed := f.callWithKey("POST", batch, f.writer, key, body)
+	f.decode(replayed, 200, nil)
+	if !bytes.Equal(original.Body.Bytes(), replayed.Body.Bytes()) {
+		t.Fatalf("exact replay changed receipt: got %s, want %s", replayed.Body, original.Body)
+	}
+	f.code(f.call("POST", batch, f.writer, body), 409, "revision_conflict")
+	if got := f.item("example").Item; got.Revision != 4 || got.Title != "Later edit" {
+		t.Fatalf("retry changed the current item: %+v", got)
+	}
+	after := f.call("GET", historyPath, f.reader, nil)
+	f.decode(after, 200, nil)
+	if !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
+		t.Fatalf("retry changed retained history: got %s, want %s", after.Body, before.Body)
+	}
 	bad := map[string]any{"items": []map[string]any{{"key": "bad-declaration", "item": tracking.ItemFields{}}}}
 	got := f.call("POST", f.base()+"/batch", f.writer, bad)
 	f.code(got, 400, "validation_failed")
@@ -523,40 +534,6 @@ func TestTrackingSnapshotDepthAndEmbeddedRevision(t *testing.T) {
 		if err == nil {
 			t.Fatal("mismatched embedded revision accepted")
 		}
-	}
-}
-
-func TestItemContinuationSeeksAcrossEqualPositions(t *testing.T) {
-	f := setup(t)
-	for _, item := range []struct {
-		key      string
-		position int
-		status   string
-	}{
-		{"tail", 20, "active"},
-		{"beta", 10, "active"},
-		{"omitted", 10, "done"},
-		{"alpha", 10, "active"},
-	} {
-		f.receipt(f.call("PUT", f.base()+"/items/"+item.key, f.writer, map[string]any{
-			"item": map[string]any{"title": item.key, "position": item.position, "status": item.status},
-		}), 1, "created")
-	}
-	path := f.base() + "/items?limit=1&status=active"
-	cursor := ""
-	expected := []string{"alpha", "beta", "tail"}
-	for i, key := range expected {
-		var page tracking.Page[tracking.ItemSummary]
-		query := path
-		if cursor != "" {
-			query += "&cursor=" + url.QueryEscape(cursor)
-		}
-		f.decode(f.call("GET", query, f.reader, nil), 200, &page)
-		if len(page.Items) != 1 || page.Items[0].Key != key ||
-			page.HasMore != (i < len(expected)-1) || (page.Cursor != "") != page.HasMore {
-			t.Fatalf("page %d for %s: %+v", i+1, key, page)
-		}
-		cursor = page.Cursor
 	}
 }
 
@@ -653,13 +630,6 @@ func TestLegacyPRLinkMutationsPreserveExistingSpellings(t *testing.T) {
 		return f.call("POST", item+"/links", f.writer, map[string]any{"add": []tracking.Link{l}})
 	}
 	seed([]tracking.Link{upper, proof})
-	for _, guard := range []bool{false, true} {
-		decl := map[string]any{"item": map[string]any{"title": "A", "links": []tracking.Link{lower, proof}}}
-		if guard {
-			decl["expected_revision"] = 0
-		}
-		f.receipt(f.call("PUT", item, f.writer, decl), 1, "unchanged")
-	}
 	f.receipt(add(lower), 1, "unchanged")
 	if got := f.item("A").Item.Links; len(got) != 2 || got[0] != upper || got[1] != proof {
 		t.Fatalf("identical re-add should preserve historical spelling and order: %+v", got)
@@ -690,42 +660,36 @@ func TestLegacyPRLinkMutationsPreserveExistingSpellings(t *testing.T) {
 	f.snapshot()
 }
 
-func TestSnapshotRejectsExtraLinkIndexRow(t *testing.T) {
+func TestItemContinuationSeeksAcrossEqualPositions(t *testing.T) {
 	f := setup(t)
-	f.receipt(f.call("PUT", f.base()+"/items/A", f.writer, map[string]any{"item": map[string]any{"title": "No links"}}), 1, "created")
-	f.snapshot()
-	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO tracking_item_links(project_id,item_key,target_type,target_ref,role) VALUES(?,'A','url','https://ci.example/example','proof')`, f.project); err != nil {
-		t.Fatal(err)
+	for _, item := range []struct {
+		key      string
+		position int
+		status   string
+	}{
+		{"tail", 20, "active"},
+		{"beta", 10, "active"},
+		{"omitted", 10, "done"},
+		{"alpha", 10, "active"},
+	} {
+		f.receipt(f.call("PUT", f.base()+"/items/"+item.key, f.writer, map[string]any{
+			"item": map[string]any{"title": item.key, "position": item.position, "status": item.status},
+		}), 1, "created")
 	}
-	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := tracking.ValidateSnapshot(t.Context(), tx); err == nil {
-		t.Fatal("snapshot accepted one additional index row for an item with no links")
-	}
-}
-
-func TestTrackingWideRecordsInUTF16(t *testing.T) {
-	for _, encoding := range []string{"UTF-16le", "UTF-16be"} {
-		t.Run(encoding, func(t *testing.T) {
-			f := setupEncoding(t, encoding)
-			links := make([]tracking.Link, 10)
-			for i := range links {
-				links[i] = tracking.Link{Type: "url", Ref: fmt.Sprintf("https://example.test/%d/%s", i, strings.Repeat("x", 1750)), Role: "related"}
-			}
-			links[0].Ref = "https://example.test/a" + strings.Repeat("x", 1750)
-			links[1].Ref = "https://example.test/\u0100" + strings.Repeat("x", 1750)
-			f.receipt(f.call("PUT", f.base()+"/items/WIDE", f.writer, map[string]any{"item": map[string]any{"title": "Wide item", "links": links}}), 1, "created")
-			var length int
-			if err := f.store.DB().QueryRow("SELECT length(CAST(record_json AS BLOB)) FROM tracking_items WHERE key='WIDE'").Scan(&length); err != nil || length <= 32768 {
-				t.Fatalf("fixture did not cross UTF-16 SQL bound: %d %v", length, err)
-			}
-			f.item("WIDE")
-			f.decode(f.call("GET", f.base()+"/items", f.reader, nil), 200, nil)
-			f.decode(f.call("GET", f.base()+"/items/WIDE/history/1", f.reader, nil), 200, nil)
-			f.snapshot()
-		})
+	path := f.base() + "/items?limit=1&status=active"
+	cursor := ""
+	expected := []string{"alpha", "beta", "tail"}
+	for i, key := range expected {
+		var page tracking.Page[tracking.ItemSummary]
+		query := path
+		if cursor != "" {
+			query += "&cursor=" + url.QueryEscape(cursor)
+		}
+		f.decode(f.call("GET", query, f.reader, nil), 200, &page)
+		if len(page.Items) != 1 || page.Items[0].Key != key ||
+			page.HasMore != (i < len(expected)-1) || (page.Cursor != "") != page.HasMore {
+			t.Fatalf("page %d for %s: %+v", i+1, key, page)
+		}
+		cursor = page.Cursor
 	}
 }

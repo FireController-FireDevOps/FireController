@@ -1,206 +1,179 @@
 package jobs_test
 
 import (
+	"context"
 	"database/sql"
-	"errors"
-	"fmt"
-	"math"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func TestJobBlockersBlockAndReleaseOnCompletion(t *testing.T) {
 	a := setupAPI(t)
 	project := a.createProject("deps", "example/deps")
+	worker := a.createWorker(project, "Assignee")
 	base := "/api/v1/projects/" + project + "/jobs"
-	create := func(title string) string {
-		r := a.call(http.MethodPost, base, a.admin, "create-"+title, map[string]any{"title": title})
-		if r.Code != http.StatusOK && r.Code != http.StatusCreated {
-			t.Fatalf("create %s: %d %s", title, r.Code, r.Body.String())
-		}
-		var out receipt
-		decodeResponse(t, r, &out)
-		return out.ID
-	}
-	read := func(id string) (jobValue, []string) {
-		r := a.call(http.MethodGet, base+"/"+id, a.admin, "", nil)
-		if r.Code != http.StatusOK {
-			t.Fatalf("read %s: %d %s", id, r.Code, r.Body.String())
-		}
-		var out struct {
-			jobValue
-			BlockedBy []string `json:"blocked_by"`
-		}
-		decodeResponse(t, r, &out)
-		return out.jobValue, out.BlockedBy
-	}
-	edit := func(key, id string, body map[string]any) *testResponse {
-		current, _ := read(id)
-		body["expected_revision"] = current.Revision
-		r := a.call(http.MethodPatch, base+"/"+id, a.admin, key, body)
-		return &testResponse{r.Code, r.Body.String()}
-	}
-	blocker, other, dependent := create("blocker"), create("other"), create("dependent")
-
-	if r := edit("block", dependent, map[string]any{"blocked_by": []string{blocker, other}}); r.code != http.StatusOK {
-		t.Fatalf("set blockers: %d %s", r.code, r.body)
-	}
-	if got, ids := read(dependent); got.Status != "blocked" || len(ids) != 2 || !slices.Contains(ids, blocker) || !slices.Contains(ids, other) {
-		t.Fatalf("dependent not blocked: %+v %v", got, ids)
-	}
-	for _, c := range []struct {
-		key string
-		id  string
-		ids []string
-	}{{"self", dependent, []string{dependent}}, {"cycle", blocker, []string{dependent}}, {"missing", dependent, []string{"job_missing"}}, {"dup", dependent, []string{other, other}}} {
-		if r := edit(c.key, c.id, map[string]any{"blocked_by": c.ids}); r.code != http.StatusBadRequest {
-			t.Fatalf("%s accepted: %d %s", c.key, r.code, r.body)
-		}
-	}
-	// Completing one blocker leaves the job blocked; completing the last releases it.
-	if r := edit("done-1", blocker, map[string]any{"status": "completed"}); r.code != http.StatusOK {
-		t.Fatalf("complete blocker: %d %s", r.code, r.body)
-	}
-	if got, _ := read(dependent); got.Status != "blocked" {
-		t.Fatalf("released with an open blocker: %+v", got)
-	}
-	if r := edit("done-2", other, map[string]any{"status": "completed"}); r.code != http.StatusOK {
-		t.Fatalf("complete other: %d %s", r.code, r.body)
-	}
-	released, edges := read(dependent)
-	if released.Status != "active" {
-		t.Fatalf("not released after all blockers completed: %+v", released)
-	}
-	done, _ := read(blocker)
-	reopen := map[string]any{"status": "active", "expected_revision": done.Revision}
-	progressOK(t, a.call(http.MethodPatch, base+"/"+blocker, a.admin, "reopen", reopen), http.StatusOK)
-	if got, ids := read(dependent); got.Status != "blocked" || got.Revision != released.Revision+1 || !slices.Equal(edges, ids) {
-		t.Fatalf("reopened prerequisite did not reblock dependent: %+v %v", got, ids)
-	}
-	// The dependent detail view refreshes from this event, not the prerequisite's event.
-	var reblockEvents int
-	if err := a.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM events
-		WHERE project_id=? AND event_type='job.updated' AND resource_id=? AND revision=?`,
-		project, dependent, released.Revision+1).Scan(&reblockEvents); err != nil || reblockEvents != 1 {
-		t.Fatalf("reblock events = %d, want 1: %v", reblockEvents, err)
-	}
-	beforeReplay := contextState(t, a, "job_typed_blockers")
-	progressOK(t, a.call(http.MethodPatch, base+"/"+blocker, a.admin, "reopen", reopen), http.StatusOK)
-	if !reflect.DeepEqual(beforeReplay, contextState(t, a, "job_typed_blockers")) {
-		t.Fatal("replay rewrote job state")
-	}
-	if r := edit("finish-again", blocker, map[string]any{"status": "completed"}); r.code != http.StatusOK {
-		t.Fatalf("recomplete: %d %s", r.code, r.body)
-	}
-	if got, _ := read(dependent); got.Status != "active" || got.Revision != released.Revision+2 {
-		t.Fatalf("recompleting prerequisite did not release dependent: %+v", got)
-	}
-	// Clearing the list is an ordinary edit.
-	if r := edit("clear", dependent, map[string]any{"blocked_by": []string{}}); r.code != http.StatusOK {
-		t.Fatalf("clear: %d %s", r.code, r.body)
-	}
-	if _, ids := read(dependent); len(ids) != 0 {
-		t.Fatalf("blockers not cleared: %v", ids)
-	}
-	snapshot := func(wantInvalid bool) {
+	prerequisite := createBlockedTestJob(t, a, base, "prerequisite", "")
+	other := createBlockedTestJob(t, a, base, "other", "")
+	dependent := createBlockedTestJob(t, a, base, "dependent", worker)
+	add := func(key, job string, revision int64, in jobblocker.Input, want int) {
 		t.Helper()
-		tx, err := a.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			t.Fatal(err)
+		progressOK(t, a.call("PATCH", base+"/"+job, a.admin, key, map[string]any{"expected_revision": revision, "add_blocker": in}), want)
+	}
+	add("block-first", dependent, 1, jobblocker.Input{Kind: jobblocker.Job, JobID: prerequisite}, 200)
+	add("block-second", dependent, 2, jobblocker.Input{Kind: jobblocker.Job, JobID: other}, 200)
+	for _, input := range []struct {
+		name, subject, target string
+		revision              int64
+	}{
+		{"self", dependent, dependent, 3}, {"cycle", prerequisite, dependent, 1}, {"missing", dependent, "job_missing", 3}, {"duplicate", dependent, other, 3},
+	} {
+		add(input.name, input.subject, input.revision, jobblocker.Input{Kind: jobblocker.Job, JobID: input.target}, 400)
+	}
+	finish := func(id string) {
+		t.Helper()
+		progressOK(t, a.call("PATCH", base+"/"+id, a.admin, "completed-"+id, map[string]any{"expected_revision": 1, "status": "completed"}), 200)
+	}
+	assert := func(revision int64, status string, blockers, notices int) {
+		t.Helper()
+		var job client.Job
+		decodeResponse(t, a.call("GET", base+"/"+dependent, a.admin, "", nil), &job)
+		if job.Revision != revision || job.Status != status || len(job.Blockers) != blockers {
+			t.Fatalf("unexpected job after clear: %+v", job)
 		}
-		defer tx.Rollback()
-		err = jobs.ValidateBlockersSnapshot(t.Context(), tx)
-		var failure *core.Error
-		if (wantInvalid && (!errors.As(err, &failure) || failure.Code != "schema_invalid")) || (!wantInvalid && err != nil) {
-			t.Fatalf("blocker snapshot validation = %v, want invalid %t", err, wantInvalid)
+		var count int
+		err := a.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND body LIKE ?`, project, worker, "%"+dependent+" is ready.%").Scan(&count)
+		if err != nil || count != notices {
+			t.Fatalf("notices = %d, expected %d: %v", count, notices, err)
 		}
 	}
-	snapshot(false)
-	// A retained typed wait still blocks a job when the legacy dependency list changes.
-	if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO job_typed_blockers
-		(project_id,job_id,id,kind,detail) VALUES(?,?,'retained-text','text','Await approval')`, project, dependent); err != nil {
-		t.Fatal(err)
-	}
-	snapshot(true)
-	if r := edit("clear-job-edges-retain-typed", dependent, map[string]any{"status": "active", "blocked_by": []string{}}); r.code != http.StatusOK {
-		t.Fatalf("edit with retained blocker: %d %s", r.code, r.body)
-	}
-	if got, ids := read(dependent); got.Status != "blocked" || len(ids) != 0 {
-		t.Fatalf("retained typed wait lost: %+v %v", got, ids)
-	}
-	snapshot(false)
-	var detail string
-	if err := a.store.DB().QueryRowContext(t.Context(), `SELECT detail FROM job_typed_blockers
-		WHERE project_id=? AND job_id=? AND id='retained-text'`, project, dependent).Scan(&detail); err != nil || detail != "Await approval" {
-		t.Fatalf("retained typed wait changed: %q, %v", detail, err)
+	assert(3, "blocked", 2, 0)
+	finish(prerequisite)
+	assert(4, "blocked", 1, 0)
+	finish(other)
+	finish(other) // exact replay cannot send again
+	assert(5, "active", 0, 1)
+	for rev, id := range map[string]string{"4": prerequisite, "5": other} {
+		var entry client.JobHistoryEntry
+		decodeResponse(t, a.call("GET", base+"/"+dependent+"/history/"+rev, a.admin, "", nil), &entry)
+		got := entry.State.ClearedBlocker
+		if got == nil || got.Blocker.JobID != id || got.Outcome != "job_completed" {
+			t.Fatalf("revision %s has no attributable clear: %+v", rev, got)
+		}
 	}
 }
 
-func TestJobBlockerCompletionReleasesOnlyReadyDependentsInOrder(t *testing.T) {
+func TestPullBlockersFollowVerifiedPRFacts(t *testing.T) {
 	a := setupAPI(t)
-	project := a.createProject("fanout", "example/fanout")
-	base := "/api/v1/projects/" + project + "/jobs"
-	create := func(title string, owner ...string) string {
-		body := map[string]any{"title": title}
-		if len(owner) != 0 {
-			body["worker_id"] = owner[0]
-		}
-		r := a.call(http.MethodPost, base, a.admin, "create-"+title, body)
-		progressOK(t, r, http.StatusCreated)
-		var out receipt
-		decodeResponse(t, r, &out)
-		return out.ID
-	}
-	edit := func(key, id string, body map[string]any) {
-		body["expected_revision"] = 1
-		progressOK(t, a.call(http.MethodPatch, base+"/"+id, a.admin, key, body), http.StatusOK)
-	}
-	// The active event can fit this retained owner, but the implicit change to
-	// "blocked" cannot. Automatic release also needs room for the blocker ID.
-	retainedWorker := strings.Repeat("w", 4062)
-	if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, project, retainedWorker, "Retained worker"); err != nil {
+	project := a.createProject("pull-waits", "example/pull-waits")
+	worker := a.createWorker(project, "Assignee")
+	if _, err := a.store.DB().Exec(`UPDATE projects SET github_repository_id=73 WHERE id=?`, project); err != nil {
 		t.Fatal(err)
 	}
-	shared, other := create("shared"), create("other")
-	first, second, waiting := create("first", retainedWorker), create("second"), create("waiting")
-	edit("wait-first", first, map[string]any{"blocked_by": []string{shared}})
-	edit("wait-second", second, map[string]any{"blocked_by": []string{shared}})
-	ready := []string{first, second}
-	for i := range 31 {
-		label := fmt.Sprintf("ready-%d", i)
-		id := create(label)
-		edit("wait-"+label, id, map[string]any{"blocked_by": []string{shared}})
-		ready = append(ready, id)
+	base := "/api/v1/projects/" + project + "/jobs"
+	job := createBlockedTestJob(t, a, base, "PR waiting", worker)
+	for i, kind := range []string{jobblocker.PRMerged, jobblocker.CI} {
+		progressOK(t, a.call("PATCH", base+"/"+job, a.admin, "add-"+kind, map[string]any{"expected_revision": i + 1, "add_blocker": jobblocker.Input{Kind: kind, PullNumber: 19}}), 200)
 	}
-	edit("wait-both", waiting, map[string]any{"blocked_by": []string{shared, other}})
-	edit("complete-shared", shared, map[string]any{"status": "completed"})
-
-	for _, id := range append(slices.Clone(ready), waiting) {
-		r := a.call(http.MethodGet, base+"/"+id, a.admin, "", nil)
-		progressOK(t, r, http.StatusOK)
-		var got jobValue
-		decodeResponse(t, r, &got)
-		wantStatus, wantRevision := "active", int64(3)
-		if id == waiting {
-			wantStatus, wantRevision = "blocked", 2
-		}
-		if got.Status != wantStatus || got.Revision != wantRevision {
-			t.Fatalf("job %s = %s/%d, want %s/%d", id, got.Status, got.Revision, wantStatus, wantRevision)
-		}
-		if id == first && got.WorkerID != retainedWorker {
-			t.Fatal("automatic release did not preserve the retained worker")
+	observe := jobs.ObservePullBlockers(nil)
+	proof := func(repository, pull int64, state, ci string) {
+		t.Helper()
+		if err := a.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			return observe(ctx, tx, project, repository, pull, state, ci)
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
+	var current client.Job
+	read := func() {
+		t.Helper()
+		decodeResponse(t, a.call("GET", base+"/"+job, a.admin, "", nil), &current)
+	}
+	proof(74, 19, "merged", "test proof from the wrong repository")
+	proof(73, 20, "merged", "test proof from the wrong PR")
+	proof(73, 19, "open", "")
+	read()
+	if len(current.Blockers) != 2 || current.Revision != 3 {
+		t.Fatal("unrelated or unproven observation cleared a blocker", current.Blockers)
+	}
+	proof(73, 19, "open", "gate main head abc base def checked ghi")
+	read()
+	if len(current.Blockers) != 1 || current.Blockers[0].Kind != jobblocker.PRMerged || current.Revision != 4 {
+		t.Fatal("CI proof cleared the wrong blockers", current.Blockers)
+	}
+	proof(73, 19, "closed", "")
+	read()
+	if len(current.Blockers) != 1 || current.Revision != 4 {
+		t.Fatal("closed but unmerged PR cleared a merge blocker", current.Blockers)
+	}
+	proof(73, 19, "merged", "")
+	read()
+	if len(current.Blockers) != 0 || current.Status != "active" || current.Revision != 5 {
+		t.Fatal("authoritative merge did not release the job", current)
+	}
+	var entry client.JobHistoryEntry
+	decodeResponse(t, a.call("GET", base+"/"+job+"/history/4", a.admin, "", nil), &entry)
+	if entry.State.ClearedBlocker == nil || !strings.Contains(entry.State.ClearedBlocker.Evidence, "head abc") {
+		t.Fatal("required CI proof was not retained", entry)
+	}
+}
 
-	rows, err := a.store.DB().Query(`SELECT resource_id FROM events
-		WHERE project_id=? AND event_type='job.updated' AND json_extract(payload_json,'$.unblocked_by')=?
-		ORDER BY sequence`, project, shared)
+func createBlockedTestJob(t *testing.T, a *testAPI, base, title, worker string) string {
+	t.Helper()
+	r := a.call(http.MethodPost, base, a.admin, "create-"+title, map[string]any{"title": title, "worker_id": worker})
+	progressOK(t, r, http.StatusCreated)
+	var out receipt
+	decodeResponse(t, r, &out)
+	return out.ID
+}
+
+type testResponse struct {
+	code int
+	body string
+}
+
+func TestTypedBlockerFanoutReleasesOnlyReadyDependents(t *testing.T) {
+	a := setupAPI(t)
+	project := a.createProject("ordinary-fanout", "example/ordinary-fanout")
+	worker := a.createWorker(project, "Assignee")
+	base := "/api/v1/projects/" + project + "/jobs"
+	shared := createBlockedTestJob(t, a, base, "shared", "")
+	other := createBlockedTestJob(t, a, base, "other", "")
+	first := createBlockedTestJob(t, a, base, "first", worker)
+	second := createBlockedTestJob(t, a, base, "second", worker)
+	waiting := createBlockedTestJob(t, a, base, "waiting", worker)
+	add := func(job, prerequisite string, revision int64) {
+		t.Helper()
+		progressOK(t, a.call("PATCH", base+"/"+job, a.admin, "wait-"+job+"-"+prerequisite, map[string]any{
+			"expected_revision": revision, "add_blocker": jobblocker.Input{Kind: jobblocker.Job, JobID: prerequisite},
+		}), 200)
+	}
+	for _, job := range []string{first, second, waiting} {
+		add(job, shared, 1)
+	}
+	add(waiting, other, 2)
+	request := map[string]any{"expected_revision": 1, "status": "completed"}
+	progressOK(t, a.call("PATCH", base+"/"+shared, a.admin, "complete-shared", request), 200)
+	progressOK(t, a.call("PATCH", base+"/"+shared, a.admin, "complete-shared", request), 200)
+	for _, job := range []string{first, second, waiting} {
+		var current client.Job
+		response := a.call("GET", base+"/"+job, a.admin, "", nil)
+		progressOK(t, response, 200)
+		decodeResponse(t, response, &current)
+		wantStatus, wantRevision, wantBlockers := "active", int64(3), 0
+		if job == waiting {
+			wantStatus, wantRevision, wantBlockers = "blocked", 4, 1
+		}
+		if current.Status != wantStatus || current.Revision != wantRevision || len(current.Blockers) != wantBlockers {
+			t.Fatalf("unexpected release for %s: %+v", job, current)
+		}
+	}
+	rows, err := a.store.DB().Query(`SELECT resource_id FROM events WHERE project_id=? AND event_type='job.ready' AND revision=3 AND resource_id IN (?, ?) ORDER BY sequence`, project, first, second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,130 +189,13 @@ func TestJobBlockerCompletionReleasesOnlyReadyDependentsInOrder(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := ready
+	want := []string{first, second}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Fatalf("release order = %v, want %v", got, want)
+		t.Fatalf("ready event ordering or deduplication: got %v want %v", got, want)
 	}
-}
-
-type testResponse struct {
-	code int
-	body string
-}
-
-func TestJobBlockerCompletionAtDependentRevisionLimit(t *testing.T) {
-	a := setupAPI(t)
-	project := a.createProject("revision-limit", "example/revision-limit")
-	base := "/api/v1/projects/" + project + "/jobs"
-	create := func(title string) string {
-		t.Helper()
-		r := a.call(http.MethodPost, base, a.admin, "create-"+title, map[string]any{"title": title})
-		progressOK(t, r, http.StatusCreated)
-		var out receipt
-		decodeResponse(t, r, &out)
-		return out.ID
-	}
-	blocker := create("blocker")
-	dependents := []string{create("dependent-a"), create("dependent-b")}
-	slices.Sort(dependents)
-	for _, id := range dependents {
-		progressOK(t, a.call(http.MethodPatch, base+"/"+id, a.admin, "block-"+id, map[string]any{
-			"expected_revision": 1, "blocked_by": []string{blocker},
-		}), http.StatusOK)
-	}
-	seedRevision := func(id string, revision int64) {
-		t.Helper()
-		if _, err := a.store.DB().Exec(`UPDATE jobs SET revision=? WHERE project_id=? AND id=?`, revision, project, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	seedRevision(dependents[1], math.MaxInt64)
-	before := contextState(t, a, "job_typed_blockers")
-	finish := map[string]any{"expected_revision": 1, "status": "completed"}
-	r := a.call(http.MethodPatch, base+"/"+blocker, a.admin, "finish", finish)
-	primaryError(t, r, http.StatusConflict, "revision_conflict")
-	if !reflect.DeepEqual(before, contextState(t, a, "job_typed_blockers")) {
-		t.Fatal("exhausted dependent did not roll back the completion and earlier sibling release")
-	}
-
-	seedRevision(dependents[1], math.MaxInt64-1)
-	progressOK(t, a.call(http.MethodPatch, base+"/"+blocker, a.admin, "finish", finish), http.StatusOK)
-	assertActive := func(id string, revision int64) {
-		t.Helper()
-		r := a.call(http.MethodGet, base+"/"+id, a.admin, "", nil)
-		progressOK(t, r, http.StatusOK)
-		var got jobValue
-		decodeResponse(t, r, &got)
-		if got.Revision != revision || got.Status != "active" {
-			t.Fatalf("dependent %s: got %+v; want active revision %d", id, got, revision)
-		}
-	}
-	assertActive(dependents[0], 3)
-	assertActive(dependents[1], math.MaxInt64)
-	beforeReopen := contextState(t, a, "job_typed_blockers")
-	r = a.call(http.MethodPatch, base+"/"+blocker, a.admin, "reopen", map[string]any{
-		"expected_revision": 2, "status": "active",
-	})
-	primaryError(t, r, http.StatusConflict, "revision_conflict")
-	if !reflect.DeepEqual(beforeReopen, contextState(t, a, "job_typed_blockers")) {
-		t.Fatal("exhausted dependent did not roll back the reopen and earlier sibling reblock")
-	}
-	assertActive(dependents[0], 3)
-	assertActive(dependents[1], math.MaxInt64)
-}
-
-func TestJobBlockerSetNoopIsIndependentOfDatabaseEncoding(t *testing.T) {
-	for _, encoding := range []string{"UTF-8", "UTF-16le", "UTF-16be"} {
-		t.Run(encoding, func(t *testing.T) {
-			a := setupAPIWithEncoding(t, encoding)
-			project := a.createProject("blocker-encoding", "synthetic/blocker-encoding")
-			base := "/api/v1/projects/" + project + "/jobs"
-			ctx := t.Context()
-			tx, err := a.store.DB().BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			item := preparedJobSnapshot()
-			item.Checkpoints = nil
-			ids := []string{"job-z", "job-Ā"}
-			for _, id := range ids {
-				if err := jobs.InsertPreparedJob(ctx, tx, project, id, item, nil); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			created := a.call(http.MethodPost, base, a.admin, "create", map[string]any{"title": "Dependent"})
-			progressOK(t, created, http.StatusCreated)
-			var target receipt
-			decodeResponse(t, created, &target)
-			path := base + "/" + target.ID
-			edit := func(key string, revision int64, values []string) receipt {
-				t.Helper()
-				r := a.call(http.MethodPatch, path, a.admin, key, map[string]any{"expected_revision": revision, "blocked_by": values})
-				progressOK(t, r, http.StatusOK)
-				var result receipt
-				decodeResponse(t, r, &result)
-				return result
-			}
-			if updated := edit("set", 1, ids); updated.Outcome != "updated" || updated.Revision != 2 {
-				t.Fatal("did not set the blockers", updated)
-			}
-			before := contextState(t, a, "job_typed_blockers")
-			beforeEvents, beforeHistory := before["events"], before["job_history"]
-			if same := edit("same-set", 2, []string{ids[1], ids[0]}); same.Outcome != "unchanged" || same.Revision != 2 {
-				t.Fatal("same blocker set changed revision", same)
-			}
-			after := contextState(t, a, "job_typed_blockers")
-			if after["events"] != beforeEvents || after["job_history"] != beforeHistory || after["job_typed_blockers"] != before["job_typed_blockers"] {
-				t.Fatal("same blocker set changed history, events, or edges")
-			}
-			if changed := edit("remove", 2, ids[:1]); changed.Outcome != "updated" || changed.Revision != 3 {
-				t.Fatal("removing a blocker did not advance the revision", changed)
-			}
-		})
+	var waitingReady int
+	if err := a.store.DB().QueryRow(`SELECT count(*) FROM events WHERE project_id=? AND event_type='job.ready' AND resource_id=? AND revision>1`, project, waiting).Scan(&waitingReady); err != nil || waitingReady != 0 {
+		t.Fatalf("still-blocked job emitted a ready event: %d %v", waitingReady, err)
 	}
 }

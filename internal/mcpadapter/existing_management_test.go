@@ -1,11 +1,9 @@
 package mcpadapter
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -23,9 +21,14 @@ func TestExistingManagementSchemasAndMalformedInputsStayLocal(t *testing.T) {
 		}
 	}
 	for name, raw := range map[string]string{
-		"publication_unpublish": `{"expected_revision":null,"idempotency_key":"chosen"}`,
-		"presentation_replace":  `{"document":{},"idempotency_key":"chosen"}`,
-		"review_import_apply":   `{"document":{},"preview_sha256":"short","idempotency_key":"chosen"}`,
+		"publication_unpublish":      `{"expected_revision":null,"idempotency_key":"chosen"}`,
+		"history_collection_read":    `{"collection_id":""}`,
+		"history_collection_enqueue": `{"pull_numbers":[2,2],"idempotency_key":"chosen"}`,
+		"presentation_replace":       `{"document":{},"idempotency_key":"chosen"}`,
+		"review_import_apply":        `{"document":{},"preview_sha256":"short","idempotency_key":"chosen"}`,
+		"review_obligations_list":    `{"status":""}`,
+		"map_import_read":            `{"source_key":"../escape"}`,
+		"history_collection_pages":   `{"collection_id":"history_collection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","limit":0}`,
 	} {
 		if _, err := parseExistingManagementArguments(name, []byte(raw)); err == nil {
 			t.Fatal("malformed native input accepted", name)
@@ -45,15 +48,13 @@ func TestReviewManagementToolDescriptionsStateAuthority(t *testing.T) {
 		"review_obligations_import_apply":   true,
 		"review_queue_edit":                 false,
 	}
-	definitions := append(existingManagementDefinitions(), adoptionDefinitions()...)
-	definitions = append(definitions, queueEditDefinition())
+	definitions := existingManagementDefinitions()
 	for _, d := range definitions {
 		workerRequired, ok := want[d.name]
 		if !ok {
 			continue
 		}
-		authority := "Requires project management or instance administration"
-		if !strings.Contains(d.description, authority) || workerRequired && !strings.Contains(d.description, "valid project worker") {
+		if !strings.Contains(d.description, "Requires project write") || workerRequired && !strings.Contains(d.description, "valid project worker") {
 			t.Errorf("%s omits its required authority: %s", d.name, d.description)
 		}
 		delete(want, d.name)
@@ -117,69 +118,26 @@ func TestPresentationReplacementRejectsExplicitNullConfig(t *testing.T) {
 	}
 }
 
-func TestHistoryMCPManagementFitsLiveWaitAfterBootstrap(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		for _, tc := range []struct {
-			name       string
-			reserve    time.Duration
-			wantBudget time.Duration
-			wantAtCap  int
-		}{
-			{"history_collection_enqueue", 10 * time.Second, 22 * time.Second, 36},
-			{"history_collection_read", 8 * time.Second, 20 * time.Second, 38},
-		} {
-			args := &existingManagementArgs{name: tc.name, input: existingManagementInput{WaitSeconds: 50}}
-			if got := existingManagementBudget(args); got != 55*time.Second {
-				t.Fatalf("%s total budget = %s, want 55s", tc.name, got)
+func TestHistoryImmediateToolBudgetsReserveIdentityBootstrap(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		tool  string
+		input string
+		want  time.Duration
+	}{
+		{"zero enqueue", "history_collection_enqueue", `{"pull_numbers":[2],"wait_seconds":0,"idempotency_key":"budget-fixture"}`, 15 * time.Second},
+		{"default read", "history_collection_read", `{"collection_id":"history_collection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, 18 * time.Second},
+		{"zero read", "history_collection_read", `{"collection_id":"history_collection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","wait_seconds":0}`, 18 * time.Second},
+		{"explicit read wait", "history_collection_read", `{"collection_id":"history_collection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","wait_seconds":7}`, 25 * time.Second},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			args, err := parseExistingManagementArguments(tc.tool, json.RawMessage(tc.input))
+			if err != nil {
+				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
-			time.Sleep(9 * time.Second)
-			if got := existingHistoryWaitSeconds(ctx, args.input.WaitSeconds, tc.reserve); got != tc.wantAtCap {
-				t.Fatalf("%s forwarded wait = %ds, want %ds after 9s bootstrap", tc.name, got, tc.wantAtCap)
+			if got := toolCallBudget(tc.tool, arguments{existingManagement: args}); got != tc.want {
+				t.Fatalf("outer budget = %s; want %s with identity bootstrap", got, tc.want)
 			}
-			cancel()
-
-			args.input.WaitSeconds = 2
-			if got := existingManagementBudget(args); got != tc.wantBudget {
-				t.Fatalf("%s default wait budget = %s, want %s", tc.name, got, tc.wantBudget)
-			}
-			ctx, cancel = context.WithTimeout(t.Context(), existingManagementBudget(args))
-			time.Sleep(9 * time.Second)
-			if got := existingHistoryWaitSeconds(ctx, 2, tc.reserve); got != 2 {
-				t.Fatalf("%s shortened a fitting wait to %ds", tc.name, got)
-			}
-			cancel()
-
-			args.input.WaitSeconds = 0
-			if got := existingManagementBudget(args); got != 15*time.Second {
-				t.Fatalf("%s zero wait budget = %s", tc.name, got)
-			}
-			if got := existingHistoryWaitSeconds(t.Context(), 0, tc.reserve); got != 0 {
-				t.Fatalf("%s made an explicit zero wait for %ds", tc.name, got)
-			}
-		}
-	})
-}
-
-func TestHistoryMCPCaptureBudgetRetainsBodyAndCallerLimit(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		args := &existingManagementArgs{name: "history_collection_capture_read"}
-		if got := existingManagementBudget(args); got != 30*time.Second {
-			t.Fatalf("capture command budget = %s, want 30s", got)
-		}
-		for _, parentLimit := range []time.Duration{17 * time.Second, 45 * time.Second} {
-			parent, stop := context.WithTimeout(t.Context(), parentLimit)
-			ctx, cancel := context.WithTimeout(parent, existingManagementBudget(args))
-			time.Sleep(13 * time.Second) // local identity + initial response phases
-			if d, _ := ctx.Deadline(); time.Until(d) != min(30*time.Second, parentLimit)-13*time.Second {
-				t.Fatalf("capture body deadline does not honor phase and parent budgets: %v", d)
-			}
-			time.Sleep(3 * time.Second)
-			if ctx.Err() != nil {
-				t.Fatalf("capture body that fits both budgets expired: %v", ctx.Err())
-			}
-			cancel()
-			stop()
-		}
-	})
+		})
+	}
 }

@@ -7,9 +7,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // HostedAllowanceInput binds a reference-checked private query capture and its
@@ -142,9 +142,6 @@ func (e *Engine) recordHostedAllowance(ctx context.Context, project, attemptID s
 			}
 			if !hostedAllowanceBinding(retained, attempt, operation, query) {
 				return hostedAllowanceUnavailable()
-			}
-			if retained.Input.Observation.State == "cooldown_observed" {
-				return validateCooldownReference(ctx, tx, attempt, operation, query, retained.Input)
 			}
 			return nil
 		}
@@ -282,6 +279,13 @@ func (e *Engine) VerifyHostedAction(ctx context.Context, project, attemptID stri
 		}
 		record, attempt, operation, err := readHostedAllowance(ctx, tx, project, attemptID)
 		if err != nil {
+			return err
+		}
+		query, err := readHostedQuery(ctx, tx, attempt, operation)
+		if err != nil {
+			return err
+		}
+		if err := checkHostedChatCooldown(ctx, tx, attempt.Provider, attempt.Account, query.PostingActor, query.ProviderActor, time.Now().UTC()); err != nil {
 			return err
 		}
 		if !validHostedAllowanceInput(record.Input) || operation.Channel != "hosted" || attempt.State != "posting" || attempt.Anchor == nil || !hostedAllowanceSameSource(record.Input.Anchor, *attempt.Anchor) {

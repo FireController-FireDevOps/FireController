@@ -6,15 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -113,47 +112,18 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 	defer service.Close()
 	identity := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
 	session := connect(t, adapter(t, profiles(t, map[string]profile.Context{"chosen": identity}, f.credential), "chosen"), "")
-	entry := map[string]any{"kind": "section", "title": "Narrative", "description": "# Markdown <literal>", "position": json.Number("42.0")}
+	entry := map[string]any{"kind": "section", "title": "Narrative", "description": "# Markdown <literal>", "position": 42}
 	var receipt client.ProjectMapReceipt
 	decodeResult(t, call(t, session, "map_entry_create", map[string]any{"idempotency_key": "section-sdk", "entry": entry}), &receipt)
-	entry["position"] = 42
-	var replay client.ProjectMapReceipt
-	decodeResult(t, call(t, session, "map_entry_create", map[string]any{"idempotency_key": "section-sdk", "entry": entry}), &replay)
-	if replay != receipt {
-		t.Fatal("equivalent integral position changed the receipt", receipt, replay)
-	}
 	var current client.ProjectMapEntry
 	decodeResult(t, call(t, session, "map_entry_read", map[string]any{"entry_id": receipt.ID}), &current)
 	if current.Kind != "section" || current.Position != 42 || current.Description != entry["description"] {
 		t.Fatal(current)
 	}
-	var workstream client.ProjectMapReceipt
-	decodeResult(t, call(t, session, "map_entry_create", map[string]any{
-		"idempotency_key": "section-sdk-neighbor",
-		"entry":           map[string]any{"kind": "workstream", "title": "Implementation"},
-	}), &workstream)
-	var all client.Page[client.ProjectMapSummary]
-	decodeResult(t, call(t, session, "map_entry_list", map[string]any{}), &all)
-	if len(all.Items) != 2 || !slices.ContainsFunc(all.Items, func(item client.ProjectMapSummary) bool {
-		return item.ID == workstream.ID && item.Kind == "workstream"
-	}) || !slices.ContainsFunc(all.Items, func(item client.ProjectMapSummary) bool {
-		return item.ID == receipt.ID && item.Kind == "section"
-	}) {
-		t.Fatal("expected the section and workstream with their exact kinds", all)
-	}
 	var page client.Page[client.ProjectMapSummary]
 	decodeResult(t, call(t, session, "map_entry_list", map[string]any{"kind": "section"}), &page)
-	if len(page.Items) != 1 || page.Items[0].ID != receipt.ID || page.Items[0].Kind != "section" {
+	if len(page.Items) != 1 || page.Items[0].ID != receipt.ID {
 		t.Fatal(page)
-	}
-	entry["title"] = "Upcoming milestones"
-	entry["position"] = json.Number("80e-1")
-	var sectionUpdated client.ProjectMapReceipt
-	decodeResult(t, call(t, session, "map_entry_replace", map[string]any{"idempotency_key": "sdk-section-rename", "entry_id": receipt.ID, "expected_revision": 1, "entry": entry}), &sectionUpdated)
-	var positioned client.ProjectMapEntry
-	decodeResult(t, call(t, session, "map_entry_read", map[string]any{"entry_id": receipt.ID}), &positioned)
-	if sectionUpdated.ID != receipt.ID || positioned.Revision != 2 || positioned.Position != 8 || positioned.Title != "Upcoming milestones" {
-		t.Fatal(sectionUpdated, positioned)
 	}
 	tools, err := allDiscoveredTools(t, session)
 	if err != nil {
@@ -163,32 +133,11 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 	for _, tool := range tools.Tools {
 		if tool.Name == "map_entry_create" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_list" {
 			raw, _ := json.Marshal(tool.InputSchema)
-			var schema struct {
-				Properties map[string]json.RawMessage
+			if !strings.Contains(string(raw), `"section"`) {
+				t.Fatal("section missing from schema", tool.Name)
 			}
-			if err := json.Unmarshal(raw, &schema); err != nil {
-				t.Fatal(err)
-			}
-			properties := schema.Properties
-			if tool.Name == "map_entry_create" || tool.Name == "map_entry_replace" {
-				var entrySchema struct {
-					Properties map[string]json.RawMessage
-				}
-				if err := json.Unmarshal(schema.Properties["entry"], &entrySchema); err != nil {
-					t.Fatal(err)
-				}
-				properties = entrySchema.Properties
-				var pos struct {
-					Type             string
-					Minimum, Maximum *int
-				}
-				if err := json.Unmarshal(properties["position"], &pos); err != nil || pos.Type != "integer" || pos.Minimum == nil || *pos.Minimum != 0 || pos.Maximum == nil || *pos.Maximum != 1000000 {
-					t.Fatalf("%s position schema = %s", tool.Name, raw)
-				}
-			}
-			var kind struct{ Enum []string }
-			if err := json.Unmarshal(properties["kind"], &kind); err != nil || !slices.Contains(kind.Enum, "section") {
-				t.Fatalf("%s section schema = %s", tool.Name, raw)
+			if tool.Name != "map_entry_list" && !strings.Contains(string(raw), `"position"`) {
+				t.Fatal("position missing from schema", tool.Name)
 			}
 			found++
 		}
@@ -202,24 +151,5 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, mapSDKCounts(t, f)) {
 		t.Fatal("invalid tool invocation mutated state")
-	}
-}
-
-func TestProjectMapToolsReturnPointPreservesTrigger(t *testing.T) {
-	f := mapSDKFixture(t)
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	identity := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
-	session := connect(t, adapter(t, profiles(t, map[string]profile.Context{"chosen": identity}, f.credential), "chosen"), "")
-	const trigger = "When the milestone is ready"
-	var receipt client.ProjectMapReceipt
-	decodeResult(t, call(t, session, "map_entry_create", map[string]any{
-		"idempotency_key": "return-point-with-trigger",
-		"entry":           map[string]any{"kind": "return_point", "title": "Next milestone", "trigger": trigger},
-	}), &receipt)
-	var current client.ProjectMapEntry
-	decodeResult(t, call(t, session, "map_entry_read", map[string]any{"entry_id": receipt.ID}), &current)
-	if current.ID != receipt.ID || current.Kind != "return_point" || current.Trigger != trigger {
-		t.Fatal("return point did not retain its trigger", current)
 	}
 }

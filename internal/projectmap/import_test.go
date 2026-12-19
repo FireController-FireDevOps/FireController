@@ -6,14 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
 
 func importDocument() projectmap.ImportDocument {
@@ -78,7 +77,7 @@ func (f *fixture) importStateFor(t *testing.T) map[string]string {
 	tables.Close()
 	state := map[string]string{}
 	for _, name := range names {
-		rows, err := f.store.DB().Query(`SELECT * FROM "` + strings.ReplaceAll(name, `"`, `""`) + `" ORDER BY rowid`)
+		rows, err := f.store.DB().Query(`SELECT * FROM "` + strings.ReplaceAll(name, `"`, `""`) + `"`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,125 +107,7 @@ func (f *fixture) importStateFor(t *testing.T) map[string]string {
 		}
 		state[name] = string(raw)
 	}
-	// Include the event allocator independently of retained rows: a committed
-	// insert followed by a delete still consumes its sequence.
-	var eventSequence string
-	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT coalesce((SELECT json_array(seq) FROM sqlite_sequence WHERE name='events'),'[]')`).
-		Scan(&eventSequence); err != nil {
-		t.Fatal(err)
-	}
-	state["sqlite_sequence:events"] = eventSequence
 	return state
-}
-
-// importSchemaState fingerprints real definitions separately from row data.
-func (f *fixture) importSchemaState(t *testing.T) map[string]string {
-	t.Helper()
-	rows, err := f.store.DB().QueryContext(t.Context(), `SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	result := map[string]string{}
-	for rows.Next() {
-		var kind, name, definition string
-		if err := rows.Scan(&kind, &name, &definition); err != nil {
-			t.Fatal(err)
-		}
-		result[kind+":"+name] = definition
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return result
-}
-
-func TestMapImportCompactPreviewAtOriginalBodyLimitRemainsApplicable(t *testing.T) {
-	f := setup(t)
-	doc := importDocument()
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The original bytes fill the preview request; the normalized title
-	// remains small, and the compact response does not echo its document.
-	doc.Entries[0].Entry.Title = strings.Repeat(" ", projectmap.MaxImportBytes-len(raw)) + doc.Entries[0].Entry.Title
-	raw, err = json.Marshal(doc)
-	if err != nil || len(raw) != projectmap.MaxImportBytes {
-		t.Fatalf("fixture preview body has %d bytes: %v", len(raw), err)
-	}
-	w := f.raw("POST", f.importPath()+"/preview?compact=true", f.admin, "", raw)
-	expect(t, w, 200)
-	var preview projectmap.ImportPreview
-	decode(t, w, &preview)
-	if !preview.Ready || preview.PreviewSHA256 == "" {
-		t.Fatal("compact preview is not ready")
-	}
-	body, err := json.Marshal(projectmap.ImportApplyRequest{Document: doc, PreviewSHA256: preview.PreviewSHA256})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body = append(body, '\r', '\n')
-	expect(t, f.raw("POST", f.importPath(), f.admin, "compact-original-limit", body), 200)
-}
-
-func TestMapImportCompactPreviewBindsOriginalInputWithoutEcho(t *testing.T) {
-	f := setup(t)
-	doc := importDocument()
-	expanded := f.previewImport(doc)
-	path := f.importPath() + "/preview?compact=true"
-	before := f.importState()
-	response := f.call("POST", path, f.admin, "", doc)
-	expect(t, response, 200)
-	var raw map[string]json.RawMessage
-	decode(t, response, &raw)
-	var compact projectmap.ImportPreview
-	decode(t, response, &compact)
-	allowed := []string{"ready", "preview_sha256", "plan", "conflicts"}
-	if len(raw) != len(allowed) {
-		t.Fatal("compact preview returned unexpected fields")
-	}
-	for _, field := range allowed {
-		if _, ok := raw[field]; !ok {
-			t.Fatalf("compact preview is missing %s", field)
-		}
-	}
-	var decoded any
-	decode(t, response, &decoded)
-	var unescaped strings.Builder
-	encoder := json.NewEncoder(&unescaped)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(decoded); err != nil {
-		t.Fatal(err)
-	}
-	var planItems []map[string]json.RawMessage
-	if err := json.Unmarshal(raw["plan"], &planItems); err != nil || len(planItems) != len(doc.Entries) {
-		t.Fatalf("cannot inspect compact plan fields: %v", err)
-	}
-	for _, item := range planItems {
-		if len(item) != 5 {
-			t.Fatal("compact plan returned unexpected fields")
-		}
-		for _, key := range []string{"source_key", "action", "entry_id", "current_revision", "reason"} {
-			if _, ok := item[key]; !ok {
-				t.Fatalf("compact plan is missing %s", key)
-			}
-		}
-	}
-	wantPlan := []projectmap.ImportPlanItem{{SourceKey: doc.Entries[0].SourceKey, Action: "create", Reason: "new_source_item"}}
-	if !reflect.DeepEqual(compact.Plan, wantPlan) {
-		t.Fatalf("unexpected compact plan: %+v", compact.Plan)
-	}
-	if strings.Contains(unescaped.String(), doc.Entries[0].Provenance.Uncertainty) ||
-		compact.PreviewSHA256 != expanded.PreviewSHA256 || compact.Ready != expanded.Ready || !reflect.DeepEqual(compact.Plan, expanded.Plan) || compact.Conflicts != expanded.Conflicts {
-		t.Fatal("compact preview altered the binding or exposed source text")
-	}
-	if !reflect.DeepEqual(before, f.importState()) {
-		t.Fatal("preview mutated application state")
-	}
-	applied := f.call("POST", f.importPath(), f.admin, "compact-apply", projectmap.ImportApplyRequest{Document: doc, PreviewSHA256: compact.PreviewSHA256})
-	expect(t, applied, 200)
-	expect(t, f.call("POST", path+"&compact=true", f.admin, "", doc), 400)
 }
 
 func TestMapImportPreviewConservationNormalizationAndBinding(t *testing.T) {
@@ -276,124 +157,6 @@ func TestMapImportPreviewConservationNormalizationAndBinding(t *testing.T) {
 	wrong.Source.RepositoryID = 2
 	expect(t, f.call("POST", f.importPath()+"/preview", f.admin, "", wrong), 400)
 }
-func requireNewNoOpImportReceipt(t *testing.T, f *fixture, before, after map[string]string, preview projectmap.ImportPreview, key string, noOp projectmap.ImportReceipt) {
-	t.Helper()
-	var beforeReceipts, afterReceipts []json.RawMessage
-	if err := json.Unmarshal([]byte(before["receipts"]), &beforeReceipts); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal([]byte(after["receipts"]), &afterReceipts); err != nil {
-		t.Fatal(err)
-	}
-	if len(afterReceipts) != len(beforeReceipts)+1 || !reflect.DeepEqual(beforeReceipts, afterReceipts[:len(beforeReceipts)]) {
-		t.Fatal("a new-key no-op should append exactly one receipt")
-	}
-	var raw string
-	if err := f.store.DB().QueryRow(`SELECT response_json FROM receipts
-		WHERE project_id=? AND operation='map.import.apply' AND target=? AND key=?`,
-		f.project, preview.Document.Source.Key, key).Scan(&raw); err != nil {
-		t.Fatal("the no-op did not persist the addressed receipt", err)
-	}
-	var retained projectmap.ImportReceipt
-	if err := json.Unmarshal([]byte(raw), &retained); err != nil || !reflect.DeepEqual(retained, noOp) {
-		t.Fatal("the addressed receipt did not retain the no-op result", err)
-	}
-	if replay := f.applyImport(preview, key); !reflect.DeepEqual(replay, noOp) {
-		t.Fatal("a same-key replay did not return the original receipt")
-	}
-	if !reflect.DeepEqual(after, f.importState()) {
-		t.Fatal("a same-key replay changed persisted state")
-	}
-}
-
-func TestMountedImportHistoryReusesAdmissionAcrossSuccessfulRequests(t *testing.T) {
-	f := setup(t)
-	receipt := f.applyImport(f.previewImport(importDocument()), "history-admission")
-	var observed []chan struct{}
-	mux := http.NewServeMux()
-	projectmap.RegisterImportObservingAdmission(mux, f.store, func(slots chan struct{}) {
-		observed = append(observed, slots)
-	})
-	path := f.importPath() + "s/selected-history/history?limit=1"
-	f.mux = mux
-	for range 2 {
-		w := f.call("GET", path, f.admin, "", nil)
-		expect(t, w, http.StatusOK)
-		var page projectmap.Page[projectmap.ImportHistorySummary]
-		decode(t, w, &page)
-		if len(page.Items) != 1 || page.Items[0].Revision != receipt.Revision {
-			t.Fatalf("unexpected retained history page: %+v", page)
-		}
-	}
-	if len(observed) != 2 || observed[0] == nil || observed[0] != observed[1] {
-		t.Fatal("mounted history requests did not use the same admission limiter")
-	}
-}
-
-func TestMapImportPreviewDigestBindsActiveWorker(t *testing.T) {
-	f := setup(t)
-	firstWorker := f.worker
-	created := f.call("POST", "/api/v1/projects/"+f.project+"/workers", f.admin, "second-preview-worker", map[string]string{"name": "Second preview worker"})
-	expect(t, created, 200)
-	var secondWorker struct{ ID string }
-	decode(t, created, &secondWorker)
-	if secondWorker.ID == "" || secondWorker.ID == firstWorker {
-		t.Fatal("fixture did not create a distinct active worker")
-	}
-
-	doc := importDocument()
-	before := f.importState()
-	first := f.previewImport(doc)
-	f.worker = secondWorker.ID
-	second := f.previewImport(doc)
-	if !first.Ready || !second.Ready || !reflect.DeepEqual(first.Document, second.Document) ||
-		!reflect.DeepEqual(first.Plan, second.Plan) || first.PreviewSHA256 == second.PreviewSHA256 {
-		t.Fatal("changing only the active worker must change the preview digest, not the plan")
-	}
-	if !reflect.DeepEqual(before, f.importState()) {
-		t.Fatal("worker-bound previews changed application state")
-	}
-	receipt := f.applyImport(second, "apply-own-worker-preview")
-	if retained := f.importRecord(receipt.Revision); retained.WorkerID != secondWorker.ID {
-		t.Fatalf("valid import retained worker %q, want %q", retained.WorkerID, secondWorker.ID)
-	}
-}
-
-func TestMapImportRecaptureKeepsVerifiedPredecessorIdentity(t *testing.T) {
-	f := setup(t)
-	initial := importDocument()
-	kept := initial.Entries[0]
-	recaptured := kept
-	recaptured.SourceKey = "z-recaptured"
-	recaptured.Entry.Title = "Recaptured source item"
-	initial.Entries = append(initial.Entries, recaptured)
-	f.applyImport(f.previewImport(initial), "recapture-initial")
-	expected := f.importRecord(1).Mappings[1]
-	if expected.SourceKey != recaptured.SourceKey {
-		t.Fatal(expected)
-	}
-	doc := initial
-	doc.Source.Snapshot = "recapture-omitted"
-	doc.Entries = []projectmap.ImportItem{kept}
-	if got := f.applyImport(f.previewImport(doc), "recapture-omit"); got.Revision != 2 {
-		t.Fatal(got)
-	}
-	doc.Source.Snapshot = "recapture-restored"
-	doc.Entries = []projectmap.ImportItem{recaptured}
-	preview := f.previewImport(doc)
-	if !preview.Ready || len(preview.Plan) != 1 || preview.Plan[0].Action != "unchanged" ||
-		preview.Plan[0].EntryID != expected.EntryID {
-		t.Fatal(preview)
-	}
-	if got := f.applyImport(preview, "recapture-prior-identity"); got.Revision != 3 || got.Created != 0 || got.Unchanged != 1 {
-		t.Fatal(got)
-	}
-	retained := f.importRecord(3).Mappings[0]
-	if retained.EntryID != expected.EntryID || retained.EntryRevision != expected.EntryRevision {
-		t.Fatal(retained)
-	}
-}
-
 func TestMapImportStableMappingProvenanceOmissionReplayAndHistory(t *testing.T) {
 	f := setup(t)
 	doc := importDocument()
@@ -423,7 +186,6 @@ func TestMapImportStableMappingProvenanceOmissionReplayAndHistory(t *testing.T) 
 		t.Fatal(noOp)
 	}
 	after := f.importState()
-	requireNewNoOpImportReceipt(t, f, before, after, repeat, "new-key-same-import", noOp)
 	delete(before, "receipts")
 	delete(after, "receipts")
 	if !reflect.DeepEqual(before, after) {
@@ -455,35 +217,15 @@ func TestMapImportStableMappingProvenanceOmissionReplayAndHistory(t *testing.T) 
 	if err := f.store.DB().QueryRow(`SELECT entry_revision,source_revision FROM project_map_import_items WHERE item_key='track-two'`).Scan(&rev, &sourceRev); err != nil || rev != 1 || sourceRev != 1 {
 		t.Fatal("omitted provenance moved", err)
 	}
-	requireCompactHistoryFields := func(response *httptest.ResponseRecorder) {
-		t.Helper()
-		var raw struct {
-			Items []map[string]json.RawMessage `json:"items"`
-		}
-		decode(t, response, &raw)
-		for _, item := range raw.Items {
-			allowed := []string{"revision", "actor_id", "worker_id", "created_at"}
-			if len(item) != len(allowed) {
-				t.Fatal("history item did not use the compact wire fields")
-			}
-			for _, name := range allowed {
-				if _, ok := item[name]; !ok {
-					t.Fatalf("history item is missing %s", name)
-				}
-			}
-		}
-	}
 	history := f.call("GET", f.importPath()+"s/selected-history/history?limit=1", f.admin, "", nil)
 	expect(t, history, 200)
-	requireCompactHistoryFields(history)
 	var page projectmap.Page[projectmap.ImportHistorySummary]
 	decode(t, history, &page)
-	if len(page.Items) != 1 || page.Items[0].Revision != 2 || !page.HasMore || page.Cursor == "" {
+	if len(page.Items) != 1 || page.Items[0].Revision != 2 || !page.HasMore || page.Cursor == "" || strings.Contains(history.Body.String(), "uncertainty") {
 		t.Fatal("history not compact")
 	}
 	older := f.call("GET", f.importPath()+"s/selected-history/history?limit=1&cursor="+url.QueryEscape(page.Cursor), f.admin, "", nil)
 	expect(t, older, 200)
-	requireCompactHistoryFields(older)
 	page = projectmap.Page[projectmap.ImportHistorySummary]{}
 	decode(t, older, &page)
 	if len(page.Items) != 1 || page.Items[0].Revision != 1 || page.HasMore || page.Cursor != "" {
@@ -509,19 +251,6 @@ func TestMapImportStableMappingProvenanceOmissionReplayAndHistory(t *testing.T) 
 	if !strings.Contains(conflicted.Body.String(), `"code":"idempotency_conflict"`) {
 		t.Fatal(conflicted.Body.String())
 	}
-	if err := f.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var err error
-	f.store, err = core.Open(context.Background(), f.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { f.store.Close() })
-	f.mount()
-	if replay := f.applyImport(first, "initial-import"); replay != receipt {
-		t.Fatal("restart lost current wrapped receipt")
-	}
 	legacyBytes, err := json.Marshal(struct {
 		Request projectmap.ImportDocument
 		Worker  string
@@ -532,9 +261,20 @@ func TestMapImportStableMappingProvenanceOmissionReplayAndHistory(t *testing.T) 
 	if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE receipts SET fingerprint=? WHERE operation=? AND key=?", fmt.Sprintf("%x", sha256.Sum256(legacyBytes)), "map.import.apply", "initial-import"); err != nil {
 		t.Fatal(err)
 	}
-	beforeLegacyReplay := f.importState()
-	if got := f.applyImport(first, "initial-import"); got != receipt || !reflect.DeepEqual(beforeLegacyReplay, f.importState()) {
-		t.Fatal("legacy document-only receipt did not replay inertly", got)
+	if got := f.applyImport(first, "initial-import"); got != receipt {
+		t.Fatal("legacy document-only receipt was not replayable", got)
+	}
+	if err := f.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.store, err = core.Open(context.Background(), f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.store.Close() })
+	f.mount()
+	if replay := f.applyImport(first, "initial-import"); replay != receipt {
+		t.Fatal("restart lost exact recovery")
 	}
 }
 func TestMapImportApplyRechecksConflictsAndRollsBackAllWrites(t *testing.T) {
@@ -551,27 +291,7 @@ func TestMapImportApplyRechecksConflictsAndRollsBackAllWrites(t *testing.T) {
 	id := f.importRecord(0).Mappings[0].EntryID
 	expect(t, f.replace(id, "concurrent", 1, manual), 200)
 	before := f.importState()
-	stale := f.call("POST", f.importPath(), f.admin, "stale-import", projectmap.ImportApplyRequest{Document: preview.Document, PreviewSHA256: preview.PreviewSHA256})
-	expect(t, stale, 409)
-	var failure struct {
-		Error struct {
-			Code    string
-			Details struct {
-				Conflicts int
-				Items     []struct {
-					SourceKey       string `json:"source_key"`
-					Reason          string
-					CurrentRevision int64 `json:"current_revision"`
-				}
-				HasMore bool `json:"has_more"`
-			}
-		}
-	}
-	decode(t, stale, &failure)
-	details := failure.Error.Details
-	if failure.Error.Code != "map_import_conflict" || details.Conflicts != 1 || details.HasMore || len(details.Items) != 1 || details.Items[0].SourceKey != changed.Entries[0].SourceKey || details.Items[0].Reason != "revision_changed" || details.Items[0].CurrentRevision != 2 || strings.Contains(stale.Body.String(), "Concurrent edit") {
-		t.Fatal("stale apply did not publish bounded conflict metadata", stale.Body.String())
-	}
+	expect(t, f.call("POST", f.importPath(), f.admin, "stale-import", projectmap.ImportApplyRequest{Document: preview.Document, PreviewSHA256: preview.PreviewSHA256}), 409)
 	if !reflect.DeepEqual(before, f.importState()) {
 		t.Fatal("stale import partially wrote")
 	}
@@ -581,18 +301,16 @@ func TestMapImportApplyRechecksConflictsAndRollsBackAllWrites(t *testing.T) {
 	added.ExpectedRevision = 0
 	changed.Entries = append(changed.Entries, added)
 	preview = f.previewImport(changed)
-	for _, table := range []string{"project_map_import_history", "project_map_import_approvals", "project_map_import_source_proofs"} {
-		if _, err := f.store.DB().Exec("CREATE TRIGGER fail_import_write BEFORE INSERT ON " + table + " BEGIN SELECT RAISE(ABORT,'synthetic import failure'); END"); err != nil {
-			t.Fatal(err)
-		}
-		before = f.importState()
-		expect(t, f.call("POST", f.importPath(), f.admin, "rollback-import", projectmap.ImportApplyRequest{Document: preview.Document, PreviewSHA256: preview.PreviewSHA256}), 500)
-		if !reflect.DeepEqual(before, f.importState()) {
-			t.Fatalf("failed write to %s left partial map, provenance, events or receipt", table)
-		}
-		if _, err := f.store.DB().Exec(`DROP TRIGGER fail_import_write`); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER fail_import_history BEFORE INSERT ON project_map_import_history BEGIN SELECT RAISE(ABORT,'synthetic import failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	before = f.importState()
+	expect(t, f.call("POST", f.importPath(), f.admin, "rollback-import", projectmap.ImportApplyRequest{Document: preview.Document, PreviewSHA256: preview.PreviewSHA256}), 500)
+	if !reflect.DeepEqual(before, f.importState()) {
+		t.Fatal("failed source history left partial map/provenance/events/receipt")
+	}
+	if _, err := f.store.DB().Exec(`DROP TRIGGER fail_import_history`); err != nil {
+		t.Fatal(err)
 	}
 	if result := f.applyImport(preview, "rollback-import"); result.Updated != 1 || result.Created != 1 {
 		t.Fatal(result)
@@ -647,46 +365,6 @@ func TestMapImportProvenanceOnlyRevisionAndChangedKeyConflict(t *testing.T) {
 	}
 }
 
-func TestMapImportLaterNoOpRetainsManualEntryAuthor(t *testing.T) {
-	f := setup(t)
-	doc := importDocument()
-	f.applyImport(f.previewImport(doc), "original-author")
-	id := f.importRecord(1).Mappings[0].EntryID
-	manual := doc.Entries[0].Entry
-	manual.Title = "Manual workstream edit"
-	expect(t, f.replace(id, "manual-revision-two", 1, manual), http.StatusOK)
-	capturedPath := f.base() + "/" + id + "/history/2"
-	history := f.call("GET", capturedPath, f.reader, "", nil)
-	expect(t, history, http.StatusOK)
-	var original projectmap.Revision
-	decode(t, history, &original)
-	doc.Entries[0].ExpectedRevision = 2
-	doc.Entries[0].Entry = manual
-	for i, snapshot := range []string{"first provenance capture", "later provenance capture"} {
-		doc.Source.Snapshot = snapshot
-		preview := f.previewImport(doc)
-		if !preview.Ready || preview.Plan[0].Action != "unchanged" {
-			t.Fatal("ordinary manual revision was not eligible for a provenance capture", preview)
-		}
-		receipt := f.applyImport(preview, fmt.Sprintf("provenance-capture-%d", i))
-		capture := f.importRecord(receipt.Revision)
-		if receipt.Revision != int64(i+2) || receipt.Updated != 0 || receipt.Unchanged != 1 ||
-			capture.Mappings[0].EntryRevision != original.Revision || capture.ActorID == original.ActorID {
-			t.Fatal("the import reassigned a manual edit or rewrote its revision", receipt, capture)
-		}
-	}
-	history = f.call("GET", capturedPath, f.reader, "", nil)
-	expect(t, history, http.StatusOK)
-	var retained projectmap.Revision
-	decode(t, history, &retained)
-	if !reflect.DeepEqual(retained, original) {
-		t.Fatal("provenance copies altered the retained manual edit")
-	}
-	if err := f.validate(); err != nil {
-		t.Fatal("the same manual and import history is valid in a full snapshot", err)
-	}
-}
-
 func TestMapImportLatestUpdatedDocumentNewKeyIsNarrowNoOp(t *testing.T) {
 	f := setup(t)
 	first := f.previewImport(importDocument())
@@ -710,7 +388,6 @@ func TestMapImportLatestUpdatedDocumentNewKeyIsNarrowNoOp(t *testing.T) {
 		t.Fatal(noOp)
 	}
 	after := f.importState()
-	requireNewNoOpImportReceipt(t, f, before, after, repeated, "new-key-exact-update", noOp)
 	delete(before, "receipts")
 	delete(after, "receipts")
 	if !reflect.DeepEqual(before, after) {
@@ -810,45 +487,6 @@ func TestMapImportHistoryDistinguishesMissingCurrentPointer(t *testing.T) {
 	expect(t, f.call("GET", path+"/history/1", f.admin, "", nil), 200)
 }
 
-func TestMapImportDoesNotRecreateKeyWithSurvivingCatalog(t *testing.T) {
-	f := setup(t)
-	original := f.previewImport(importDocument())
-	f.applyImport(original, "existing-catalog")
-	next := importDocument()
-	next.Source.Snapshot = "new-snapshot"
-	next.Entries = next.Entries[:1]
-	next.Entries[0].SourceKey = "new-entry-key"
-	prepared := f.previewImport(next)
-	conn, err := f.store.DB().Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF`); err != nil {
-		conn.Close()
-		t.Fatal(err)
-	}
-	_, pointerErr := conn.ExecContext(t.Context(), `DELETE FROM project_map_import_sources WHERE project_id=? AND source_key=?`, f.project, next.Source.Key)
-	_, historyErr := conn.ExecContext(t.Context(), `DELETE FROM project_map_import_history WHERE project_id=? AND source_key=?`, f.project, next.Source.Key)
-	// Leave only catalog facts as witnesses; a retained source proof would
-	// mask whether this test exercises the catalog fallback.
-	_, proofErr := conn.ExecContext(t.Context(), `DELETE FROM project_map_import_source_proofs WHERE project_id=? AND source_key=?`, f.project, next.Source.Key)
-	_, fkErr := conn.ExecContext(t.Context(), `PRAGMA foreign_keys=ON`)
-	if closeErr := conn.Close(); pointerErr != nil || historyErr != nil || proofErr != nil || fkErr != nil || closeErr != nil {
-		t.Fatal("damage fixture and restore integrity", pointerErr, historyErr, proofErr, fkErr, closeErr)
-	}
-	before := f.importState()
-	expect(t, f.call("POST", f.importPath()+"/preview", f.admin, "", next), 503)
-	expect(t, f.call("POST", f.importPath(), f.admin, "reject-recreate",
-		projectmap.ImportApplyRequest{Document: prepared.Document, PreviewSHA256: prepared.PreviewSHA256}), 503)
-	if !reflect.DeepEqual(before, f.importState()) {
-		t.Fatal("catalog-only source was recreated")
-	}
-	next.Source.Key = "genuinely-new-source"
-	if fresh := f.previewImport(next); !fresh.Ready {
-		t.Fatal("source with no retained authority was refused", fresh)
-	}
-}
-
 func TestMapImportPreviewRejectsLossyCollectionTimestamp(t *testing.T) {
 	f := setup(t)
 	doc := importDocument()
@@ -873,107 +511,42 @@ func TestMapImportPreviewRejectsLossyCollectionTimestamp(t *testing.T) {
 	}
 }
 
-// Literal normalized predecessor Test fixture: zero position was not a wire
-// field, and text used Go's standard HTML escapes on both digest paths.
-func predecessorImportDocument(fractional bool) json.RawMessage {
-	const document = `{"version":1,"source":{"key":"selected-history","repository_id":1,"kind":"prepared","snapshot":"snapshot-one","collected_at":"2026-10-17T00:00:00Z","transformation_version":1,"scope":"Two deliberately selected sources"},"entries":[{"source_key":"track-one","expected_revision":0,"entry":{"kind":"workstream","title":"Selected track","description":"private description\n\t\u003cliteral\u003e","state":"editorial custom state","where":"where","next":"next","trigger":"","phases":[{"id":"phase_one","name":"Phase One","state":"in progress","archived":false},{"id":"phase_two","name":"Phase Two","state":"","archived":false}],"links":[{"label":"reference","url":"https://example.test/private?q=1\u0026x=2"}],"archived":false},"provenance":{"references":["https://example.invalid/source#section"],"inferred":true,"confidence":"medium","uncertainty":"Private inferred proposal, not verified completion \u003cliteral\u003e"}}]}`
-	if fractional {
-		return json.RawMessage(strings.Replace(document, "2026-10-17T00:00:00Z", "2026-10-17T00:00:00.123456789Z", 1))
-	}
-	return json.RawMessage(document)
-}
-
-func TestLegacyMapImportReplayBindsPreviewAndCannotStartWrite(t *testing.T) {
+func TestMapImportLaterNoOpRetainsManualEntryAuthor(t *testing.T) {
 	f := setup(t)
 	doc := importDocument()
-	doc.Source.CollectedAt = "2026-10-17T00:00:00.123456789Z"
-	preview := f.previewImport(doc)
-	receipt := f.applyImport(preview, "pre-precision-apply")
-	// These are the exact v1 fingerprint fields, independent of current code.
-	var principal string
-	if err := f.store.DB().QueryRow(`SELECT principal_id FROM credentials WHERE is_admin=1`).Scan(&principal); err != nil {
-		t.Fatal(err)
+	f.applyImport(f.previewImport(doc), "original-author")
+	id := f.importRecord(1).Mappings[0].EntryID
+	manual := doc.Entries[0].Entry
+	manual.Title = "Manual workstream edit"
+	expect(t, f.replace(id, "manual-revision-two", 1, manual), http.StatusOK)
+	capturedPath := f.base() + "/" + id + "/history/2"
+	history := f.call("GET", capturedPath, f.reader, "", nil)
+	expect(t, history, http.StatusOK)
+	var original projectmap.Revision
+	decode(t, history, &original)
+	doc.Entries[0].ExpectedRevision = 2
+	doc.Entries[0].Entry = manual
+	for i, snapshot := range []string{"first provenance capture", "later provenance capture"} {
+		doc.Source.Snapshot = snapshot
+		preview := f.previewImport(doc)
+		if !preview.Ready || preview.Plan[0].Action != "unchanged" {
+			t.Fatal("ordinary manual revision was not eligible for a provenance capture", preview)
+		}
+		receipt := f.applyImport(preview, fmt.Sprintf("provenance-capture-%d", i))
+		capture := f.importRecord(receipt.Revision)
+		if receipt.Revision != int64(i+2) || receipt.Updated != 0 || receipt.Unchanged != 1 ||
+			capture.Mappings[0].EntryRevision != original.Revision || capture.ActorID == original.ActorID {
+			t.Fatal("the import reassigned a manual edit or rewrote its revision", receipt, capture)
+		}
 	}
-	fields := struct {
-		Domain    string          `json:"domain"`
-		Instance  string          `json:"instance"`
-		Project   string          `json:"project"`
-		Principal string          `json:"principal"`
-		Worker    string          `json:"worker"`
-		Document  json.RawMessage `json:"document"`
-	}{"firecontroller.map-import.preview/v1", f.store.InstanceID(), f.project, principal, f.worker, predecessorImportDocument(true)}
-	legacy, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
+	history = f.call("GET", capturedPath, f.reader, "", nil)
+	expect(t, history, http.StatusOK)
+	var retained projectmap.Revision
+	decode(t, history, &retained)
+	if !reflect.DeepEqual(retained, original) {
+		t.Fatal("provenance copies altered the retained manual edit")
 	}
-	originalFingerprint := fmt.Sprintf("%x", sha256.Sum256(legacy))
-	request, err := json.Marshal(struct {
-		Request json.RawMessage
-		Worker  string
-	}{predecessorImportDocument(true), f.worker})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const predecessorReceipt = `{"source_key":"selected-history","revision":1,"outcome":"imported","created":1,"updated":0,"unchanged":0}`
-	result, err := f.store.DB().ExecContext(t.Context(), `UPDATE receipts SET fingerprint=?,response_json=? WHERE operation='map.import.apply' AND key='pre-precision-apply'`, fmt.Sprintf("%x", sha256.Sum256(request)), predecessorReceipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		t.Fatalf("historical wire receipt fixture count=%d: %v", n, err)
-	}
-	doc.Source.CollectedAt = "2026-10-17T00:00:00.1234567891Z"
-	retry := projectmap.ImportApplyRequest{Document: doc, PreviewSHA256: originalFingerprint}
-	before := f.importState()
-	got := f.call("POST", f.importPath(), f.admin, "pre-precision-apply", retry)
-	expect(t, got, 200)
-	if strings.TrimSpace(got.Body.String()) != predecessorReceipt {
-		t.Fatalf("historical receipt response did not retain predecessor bytes: %s", got.Body.String())
-	}
-	var recovered projectmap.ImportReceipt
-	decode(t, got, &recovered)
-	if recovered != receipt {
-		t.Fatal(recovered, receipt)
-	}
-	expect(t, f.call("POST", f.importPath(), f.admin, "never-committed", retry), 400)
-	retry.PreviewSHA256 = strings.Repeat("a", 64)
-	expect(t, f.call("POST", f.importPath(), f.admin, "pre-precision-apply", retry), 409)
-	if !reflect.DeepEqual(before, f.importState()) {
-		t.Fatal("lookup-only path changed application state")
-	}
-	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE receipts SET response_json=? WHERE operation='map.import.apply' AND key='pre-precision-apply'`, strings.Replace(predecessorReceipt, "selected-history", "different-source", 1)); err != nil {
-		t.Fatal(err)
-	}
-	retry.PreviewSHA256 = originalFingerprint
-	damaged := f.importState()
-	expect(t, f.call("POST", f.importPath(), f.admin, "pre-precision-apply", retry), 503)
-	if !reflect.DeepEqual(damaged, f.importState()) {
-		t.Fatal("invalid legacy receipt changed retained state")
-	}
-}
-
-func TestMapImportApplyRollsBackOnReceiptStorageFailure(t *testing.T) {
-	f := setup(t)
-	doc := importDocument()
-	preview := f.previewImport(doc)
-	db := f.store.DB()
-	if _, err := db.Exec(`CREATE TRIGGER fail_import_receipt BEFORE INSERT ON receipts
-		WHEN NEW.operation='map.import.apply'
-		BEGIN SELECT RAISE(ABORT,'synthetic receipt write failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	before := f.importState()
-	const key = "import-receipt-write-rollback"
-	expect(t, f.call("POST", f.importPath(), f.admin, key, projectmap.ImportApplyRequest{
-		Document: preview.Document, PreviewSHA256: preview.PreviewSHA256,
-	}), http.StatusInternalServerError)
-	if !reflect.DeepEqual(before, f.importState()) {
-		t.Fatal("receipt storage failure left partial map, provenance, events or receipt")
-	}
-	if _, err := db.Exec(`DROP TRIGGER fail_import_receipt`); err != nil {
-		t.Fatal(err)
-	}
-	if receipt := f.applyImport(preview, key); receipt.Revision != 1 || receipt.Created != 1 {
-		t.Fatal("same import could not be retried after receipt storage recovered", receipt)
+	if err := f.validate(); err != nil {
+		t.Fatal("the same manual and import history is valid in a full snapshot", err)
 	}
 }

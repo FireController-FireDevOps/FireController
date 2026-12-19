@@ -2,9 +2,10 @@ package cli
 
 import (
 	"context"
-	"github.com/benhook1013/FireController/internal/client"
 	"strconv"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 type reviewOperationStatusInvocation struct {
@@ -58,14 +59,8 @@ func parseReviewOperationStatus(args []string) (*reviewOperationStatusInvocation
 func executeReviewOperationStatus(ctx context.Context, service *client.Client, value *reviewOperationStatusInvocation) (any, error) {
 	if value.Diagnostics {
 		operation, err := service.WaitReviewOperation(ctx, value.ID, value.WaitSeconds)
-		if out := client.AgentReviewOperation(operation); out.Diagnostic != nil {
-			return out, err
-		}
-		return operation, err
+		return client.AgentReviewOperation(operation), err
 	}
 	status, err := service.WaitReviewOperationStatus(ctx, value.ID, value.WaitSeconds)
-	if out := client.AgentReviewOperationStatus(status); out.Diagnostic != nil {
-		return out, err
-	}
-	return status, err
+	return client.AgentReviewOperationStatus(status), err
 }

@@ -4,32 +4,70 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // LifecycleSyncOptions are trusted process configuration, never browser or
 // worker instructions. Clock and wait injection make cadence proof deterministic.
 type LifecycleSyncOptions struct {
-	Now                                                      func() time.Time
-	Wait                                                     func(context.Context, time.Duration) error
+	// CadenceShadow explicitly enables aggregate diagnostics; it never changes cadence.
+	CadenceShadow bool
+	// BatchMetadata is opt-in; ordinary cadence and individual hints are unchanged.
+	BatchMetadata bool
+	// QualifyMetadataPair admits one natural diagnostic per account; never publishes probe facts.
+	QualifyMetadataPair bool
+	// BatchCIWitnesses is opt-in; no daemon configuration enables it by default.
+	BatchCIWitnesses  bool
+	QualifyCIBatching bool
+	Now               func() time.Time
+	Wait              func(context.Context, time.Duration) error
+	// WebhookHints means signed GitHub webhooks wake the metadata and CI lanes, so
+	// periodic polling of open pull requests is only a slow fallback.
+	WebhookHints                                             bool
 	OpenInterval, ClosedInterval, MergedInterval, CIInterval time.Duration
 	ScanInterval                                             time.Duration
+	// StatePath, when set, keeps the observed schedule across a graceful
+	// restart (see lifecycle_persist.go). Empty keeps it in memory only.
+	StatePath string
 }
 
 func lifecycleOptions(options []LifecycleSyncOptions) (LifecycleSyncOptions, error) {
-	c := LifecycleSyncOptions{Now: time.Now, Wait: lifecycleWait, OpenInterval: time.Minute, ClosedInterval: 5 * time.Minute, MergedInterval: 6 * time.Hour, CIInterval: 5 * time.Minute, ScanInterval: time.Second}
+	// Merged pull requests are terminal and closed ones rarely reopen; webhook
+	// hints still wake either lane, so periodic polling of them is nearly off.
+	c := LifecycleSyncOptions{Now: time.Now, Wait: lifecycleWait, OpenInterval: time.Minute, ClosedInterval: time.Hour, MergedInterval: 30 * 24 * time.Hour, CIInterval: 5 * time.Minute, ScanInterval: time.Second}
 	if len(options) > 1 {
 		return c, invalid()
 	}
 	if len(options) == 1 {
 		o := options[0]
+		if o.WebhookHints {
+			c.WebhookHints = true
+			c.OpenInterval, c.CIInterval = webhookFallbackOpenInterval, webhookFallbackCIInterval
+		}
+		c.CadenceShadow = o.CadenceShadow
+		c.BatchMetadata = o.BatchMetadata
+		c.QualifyMetadataPair = o.QualifyMetadataPair
+		if c.BatchMetadata && c.QualifyMetadataPair {
+			return c, invalid()
+		}
+		c.StatePath = o.StatePath
+		c.BatchCIWitnesses = o.BatchCIWitnesses
+		c.QualifyCIBatching = o.QualifyCIBatching
+		if c.BatchCIWitnesses && c.QualifyCIBatching {
+			return c, invalid()
+		}
 		if o.Now != nil {
 			c.Now = o.Now
 		}
@@ -51,6 +89,11 @@ func lifecycleOptions(options []LifecycleSyncOptions) (LifecycleSyncOptions, err
 	return c, nil
 }
 
+const (
+	webhookFallbackOpenInterval = 10 * time.Minute
+	webhookFallbackCIInterval   = 15 * time.Minute
+)
+
 func lifecycleWait(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -67,19 +110,29 @@ type lifecycleKey struct {
 	number  int64
 }
 type lifecycleDue struct {
-	retireAfter                                          string
-	hints                                                [2]lifecycleHint
-	checkedAt, successAt, ciCheckedAt, hostedCheckedAt   time.Time
-	ciError, hostedError                                 string
-	baseSHA, baseRef                                     string
-	lastErrorCode                                        string
-	next, ci, enrichmentNext                             time.Time
-	head, state                                          string
-	ciHead, ciBaseSHA, ciBaseRef                         string
-	ciCommit                                             string
+	hints                                              [2]lifecycleHint
+	checkedAt, successAt, ciCheckedAt, hostedCheckedAt time.Time
+	ciError, hostedError                               string
+	hostedHead, hostedState                            string
+	baseSHA, baseRef                                   string
+	lastErrorCode                                      string
+	next, ci, enrichmentNext                           time.Time
+	head                                               string
+	ciHead, ciBaseSHA, ciBaseRef                       string
+	ciCommit                                           string
+	ciGateRef, ciGateState                             string
+	ciRequiredChecks, ciFailedChecks                   int64
+	ciTiming                                           ciTimingWindow
+	// ciRequiredNames lists the required check contexts the current verdict
+	// was judged on, each followed by a NUL ("" when unknown; "\x00" for
+	// none), keeping lifecycleDue comparable. Webhook admission uses them to
+	// skip events about other checks.
+	ciRequiredNames                                      string
 	enrichmentHead, enrichmentBaseSHA, enrichmentBaseRef string
-	enrichmentState                                      string
 	enrichmentError                                      string
+	// merged records the last successful metadata read found the PR merged.
+	merged              bool
+	terminalRetireAfter string // local cursor in one confirmed terminal comparison
 }
 type lifecycleAccount struct {
 	lastErrorCode string
@@ -91,6 +144,7 @@ type lifecycleLane uint8
 const (
 	lifecycleMetadata lifecycleLane = iota
 	lifecycleEnrichment
+	healthyHostedInterval = 5 * time.Minute
 )
 
 type lifecycleLaneSchedule struct {
@@ -100,26 +154,110 @@ type lifecycleLaneSchedule struct {
 	accounts    map[string]bool
 }
 type lifecycleSchedule struct {
-	readers         map[string]TargetReader
-	watches         map[ciWatchKey]*ciWatchEntry
-	watchers        map[*ciWatchSubscription]bool
-	watchPrincipals map[string]int
-	watchTurn       bool
-	startedAt       time.Time
-	claim           chan struct{}
-	mu              sync.Mutex
-	lanes           [2]lifecycleLaneSchedule
-	due             map[lifecycleKey]lifecycleDue
-	accounts        map[string]lifecycleAccount
-	options         LifecycleSyncOptions
+	ciFailureLogBusy             map[string]bool
+	qualificationClaimed         map[string]bool
+	metadataQualificationClaimed map[string]bool
+	sharing                      lifecycleSharingTelemetry
+	batching                     lifecycleBatchTelemetry
+	shadowNext                   time.Time
+	demandShadowNext             time.Time
+	readers                      map[string]TargetReader
+	watches                      map[ciWatchKey]*ciWatchEntry
+	watchers                     map[*ciWatchSubscription]bool
+	watchPrincipals              map[string]int
+	watchTurn                    bool
+	startedAt                    time.Time
+	claim                        chan struct{}
+	mu                           sync.Mutex
+	lanes                        [2]lifecycleLaneSchedule
+	due                          map[lifecycleKey]lifecycleDue
+	ciPushes                     map[ciPushKey]time.Time
+	ciTimingSamples              []ciTimingSample
+	accounts                     map[string]lifecycleAccount
+	options                      LifecycleSyncOptions
+	// pollSettings reads a project's explicit poll interval settings; nil
+	// keeps the option intervals. pollCache holds each answer for a minute.
+	pollSettings func(project string) (open, ci time.Duration)
+	pollMu       sync.Mutex
+	pollCache    map[string]projectPoll
 }
+
+type projectPoll struct {
+	open, ci time.Duration
+	at       time.Time
+}
+
+// pollIntervals returns the open-PR and CI poll intervals for project. An
+// operator setting replaces the default; with webhook hints the poll is only
+// a fallback and never runs more often than the webhook fallback interval.
+// The caller must not hold s.mu: a cache miss reads the store.
+func (s *lifecycleSchedule) pollIntervals(project string, now time.Time) (open, ci time.Duration) {
+	open, ci = s.options.OpenInterval, s.options.CIInterval
+	if s.pollSettings == nil {
+		return open, ci
+	}
+	s.pollMu.Lock()
+	defer s.pollMu.Unlock()
+	cached, ok := s.pollCache[project]
+	if !ok || now.Sub(cached.at) >= time.Minute || now.Before(cached.at) {
+		cached = projectPoll{at: now}
+		cached.open, cached.ci = s.pollSettings(project)
+		if s.pollCache == nil {
+			s.pollCache = map[string]projectPoll{}
+		}
+		s.pollCache[project] = cached
+	}
+	if cached.open > 0 {
+		open = cached.open
+		if s.options.WebhookHints {
+			open = max(open, webhookFallbackOpenInterval)
+		}
+	}
+	if cached.ci > 0 {
+		ci = cached.ci
+		if s.options.WebhookHints {
+			ci = max(ci, webhookFallbackCIInterval)
+		}
+	}
+	return open, ci
+}
+
+// projectPollSettings reads the explicitly set poll intervals of a project.
+// Unset or unreadable settings return zero, which keeps the defaults.
+func (e *Engine) projectPollSettings(project string) (open, ci time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for _, setting := range []struct {
+			key    string
+			target *time.Duration
+		}{{settingsmodel.PollOpenSeconds, &open}, {settingsmodel.PollCISeconds, &ci}} {
+			detail, err := opvars.ReadSetting(ctx, tx, project, setting.key)
+			if err != nil || detail.Scope == "default" {
+				continue
+			}
+			if seconds, err := strconv.Atoi(detail.Value); err == nil {
+				*setting.target = time.Duration(seconds) * time.Second
+			}
+		}
+		return nil
+	})
+	return open, ci
+}
+
 type lifecycleTarget struct {
+	blockerOnly        bool
+	cohortOwned        bool
+	ciPreparedBatch    bool
+	prepared           *lifecyclePrepared
+	cohort             *reviewprovider.CIGateCohort
 	watch              *ciWatchClaim
 	hintGeneration     uint64
 	retainCIHint       bool
 	forceCI            bool
 	ciOnly             bool
 	project, account   string
+	repositoryName     string
 	repository, number int64
 	configuration      Configuration
 	fingerprint        string
@@ -170,6 +308,11 @@ func (e *Engine) StartLifecycleSync(ctx context.Context, readers map[string]Targ
 	}
 	s := newLifecycleSchedule(c)
 	s.readers = owned
+	s.pollSettings = e.projectPollSettings
+	if restored := s.restore(c.StatePath); restored > 0 {
+		restored = e.dropStaleRestored(ctx, s)
+		slog.Info("lifecycle schedule restored", "pulls", restored)
+	}
 	e.lifecycleSchedule = s
 	e.lifecycleMu.Unlock()
 	done := make(chan error, 1)
@@ -193,6 +336,7 @@ func (e *Engine) StartLifecycleSync(ctx context.Context, readers map[string]Targ
 		e.lifecycleMu.Lock()
 		e.lifecycleRunning.Store(false)
 		e.lifecycleMu.Unlock()
+		s.saveLogged(c.StatePath)
 		s.mu.Lock()
 		for sub := range s.watchers {
 			select {
@@ -212,12 +356,15 @@ func (e *Engine) lifecycleLoop(ctx context.Context, readers map[string]TargetRea
 		var target *lifecycleTarget
 		err := retrySourceRefreshLocal(ctx, func() error { var err error; target, err = e.claimLifecycleLane(ctx, readers, s, lane); return err })
 		if err == nil && target != nil {
-			err = e.observeLifecycle(ctx, *target, s)
+			err = e.observeLifecycleCohort(ctx, *target, readers, s)
 		}
 		if ctx.Err() != nil {
 			return nil
 		}
 		if err != nil {
+			// The refusal below is deliberately generic; keep the cause in the
+			// operator log, or a stuck CI observer cannot be diagnosed.
+			slog.Warn("lifecycle sync stopped", "claimed", target != nil, "error", err)
 			return core.Fail("lifecycle_sync_persistence_failed", "Automatic source observation stopped because local state is unavailable.", 503)
 		}
 		if target == nil {
@@ -232,15 +379,11 @@ func (e *Engine) lifecycleLoop(ctx context.Context, readers map[string]TargetRea
 	return nil
 }
 
-// The claim guard covers bounded local selection and pins only, never provider
-// I/O. Project and account reservations prevent duplicate ticks or slot hogging.
-func (e *Engine) claimLifecycle(ctx context.Context, readers map[string]TargetReader, s *lifecycleSchedule) (*lifecycleTarget, error) {
-	return e.claimLifecycleLane(ctx, readers, s, lifecycleMetadata)
+func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]TargetReader, s *lifecycleSchedule, lane lifecycleLane) (*lifecycleTarget, error) {
+	return e.claimLifecycleMember(ctx, readers, s, lane, nil)
 }
 
-const lifecycleScanWindow = 100
-
-func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]TargetReader, s *lifecycleSchedule, lane lifecycleLane) (*lifecycleTarget, error) {
+func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]TargetReader, s *lifecycleSchedule, lane lifecycleLane, owner *lifecycleTarget) (*lifecycleTarget, error) {
 	select {
 	case s.claim <- struct{}{}:
 		defer func() { <-s.claim }()
@@ -249,7 +392,7 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 	}
 	s.mu.Lock()
 	last := s.lanes[lane].lastProject
-	watchFirst := lane == lifecycleEnrichment && s.watchTurn
+	watchFirst := owner == nil && lane == lifecycleEnrichment && s.watchTurn
 	s.mu.Unlock()
 	if watchFirst {
 		if target, err := e.claimCIWatch(ctx, readers, s); target != nil || err != nil {
@@ -262,14 +405,14 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		}
 	}
 	type project struct {
-		id                   string
+		id, repositoryName   string
 		revision, repository int64
 		config               Configuration
 		invalid              bool
 	}
 	var projects []project
 	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT p.id,c.revision,c.body_json,p.github_repository_id FROM projects p JOIN review_execution_config c ON c.project_id=p.id AND c.revision=(SELECT MAX(current.revision) FROM review_execution_config current WHERE current.project_id=p.id) ORDER BY (p.id<=?),p.id LIMIT 64`, last)
+		rows, err := tx.QueryContext(ctx, `SELECT p.id,c.revision,c.body_json,p.github_repository_id,p.repository FROM projects p JOIN review_execution_config c ON c.project_id=p.id AND c.revision=(SELECT MAX(current.revision) FROM review_execution_config current WHERE current.project_id=p.id) ORDER BY (p.id<=?),p.id LIMIT 64`, last)
 		if err != nil {
 			return err
 		}
@@ -277,17 +420,11 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		for rows.Next() {
 			var p project
 			var body any
-			if err = rows.Scan(&p.id, &p.revision, &body, &p.repository); err != nil {
+			if err = rows.Scan(&p.id, &p.revision, &body, &p.repository, &p.repositoryName); err != nil {
 				return err
 			}
-			p.config, err = decodeLifecycleConfiguration(ctx, tx, p.id, body)
-			if err != nil {
-				var stored *lifecycleConfigurationError
-				if !errors.As(err, &stored) {
-					return err
-				}
-				p.invalid = true
-			}
+			p.config, err = readLifecycleConfigurationBody(ctx, tx, p.id, body)
+			p.invalid = err != nil
 			projects = append(projects, p)
 		}
 		return rows.Err()
@@ -296,6 +433,9 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		return nil, err
 	}
 	for _, p := range projects {
+		if owner != nil && p.id != owner.project {
+			continue
+		}
 		s.mu.Lock()
 		s.lanes[lane].lastProject = p.id
 		s.mu.Unlock()
@@ -308,6 +448,8 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		}
 		if lane == lifecycleEnrichment {
 			_, ci := readers[p.config.CapabilityID].(sourceCIReader)
+			_, gateCI := readers[p.config.CapabilityID].(ciGateReader)
+			ci = ci || gateCI
 			_, hosted := readers[p.config.CapabilityID].(ExternalHostedReader)
 			if !ci && !hosted {
 				continue
@@ -319,36 +461,42 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		a := s.accounts[account]
 		busy := s.lanes[lane].projects[p.id] || s.lanes[lane].accounts[account] || now.Before(a.until)
 		s.mu.Unlock()
+		if owner != nil {
+			busy = account != owner.account || p.config.CapabilityID != owner.configuration.CapabilityID || cap.Fingerprint != owner.fingerprint || !reflect.DeepEqual(p.config, owner.configuration) || now.Before(a.until)
+		}
 		if busy {
 			continue
 		}
-		// Traverse the validated durable order in bounded windows. Passing only
-		// the window keys keeps the catalog lookup bounded even for a large queue.
-		queue := p.config.Queue
-		s.mu.Lock()
-		pullCursor := s.lanes[lane].lastPull[p.id]
-		s.mu.Unlock()
-		start := slices.Index(queue, pullCursor) + 1
-		window := make([]int64, min(len(queue), lifecycleScanWindow))
-		for offset := range window {
-			window[offset] = queue[(start+offset)%len(queue)]
-		}
 		var numbers []int64
+		blockerOnly := map[int64]bool{}
+		applicable := map[int64]bool{}
 		err = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			rows, err := tx.QueryContext(ctx, `SELECT c.number FROM json_each(?2) ordered
- JOIN review_current_pulls c ON (c.project_id,c.number)=(?1,ordered.value)
- WHERE NOT EXISTS (SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number))
- ORDER BY ordered.key`, p.id, encoded(window))
+			rows, err := tx.QueryContext(ctx, `WITH queued AS (
+	SELECT c.number,q.key FROM json_each(?2) q JOIN review_current_pulls c ON c.project_id=?1 AND c.number=q.value
+	WHERE NOT EXISTS (SELECT 1 FROM review_current_retired r WHERE r.project_id=c.project_id AND r.number=c.number)
+), waiting AS (
+	SELECT b.target_pull AS number,max(b.kind=?5) AS usable FROM job_typed_blockers b
+	JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
+	WHERE ?3 AND b.project_id=?1 AND b.target_repository=?4 AND b.kind IN ('pr_merged','ci') AND j.status<>'completed'
+	AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=b.project_id)
+	GROUP BY b.target_pull
+)
+SELECT number,0 AS standalone,key,1 AS usable FROM queued
+UNION ALL SELECT number,1,number,usable FROM waiting WHERE number NOT IN (SELECT number FROM queued)
+ORDER BY standalone,key`, p.id, encoded(p.config.Queue), e.pullBlockerObserver != nil, p.repository, lifecycleBlockerKind(lane))
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var n int64
-				if err = rows.Scan(&n); err != nil {
+				var n, order int64
+				var standalone, usable bool
+				if err = rows.Scan(&n, &standalone, &order, &usable); err != nil {
 					return err
 				}
 				numbers = append(numbers, n)
+				blockerOnly[n] = standalone
+				applicable[n] = usable
 			}
 			return rows.Err()
 		})
@@ -356,38 +504,37 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 			return nil, err
 		}
 		s.mu.Lock()
-		// A different lane may still finish an observation for a PR removed
-		// from this snapshot. Preserve its hint generation until all project
-		// claims finish. Outside this window, configured PRs remain eligible.
+		// Preserve hint generations while either lane still owns a project claim.
 		if !s.lanes[lifecycleMetadata].projects[p.id] && !s.lanes[lifecycleEnrichment].projects[p.id] {
-			configured := make(map[int64]bool, len(queue))
-			for _, n := range queue {
-				configured[n] = true
-			}
-			absent := make(map[int64]bool, len(window)-len(numbers))
-			for _, n := range window {
-				absent[n] = true
-			}
-			for _, n := range numbers {
-				delete(absent, n)
+			visible := make(map[int64]bool, len(numbers))
+			for _, number := range numbers {
+				visible[number] = true
 			}
 			for k := range s.due {
-				if k.project == p.id && (!configured[k.number] || absent[k.number]) {
+				if k.project == p.id && !visible[k.number] {
 					delete(s.due, k)
 				}
 			}
 		}
+		start := slices.Index(numbers, s.lanes[lane].lastPull[p.id]) + 1
 		var number int64
 		var due lifecycleDue
 		var hinted bool
 		var ordinaryDue bool
-		for _, n := range numbers {
+		for offset := range len(numbers) {
+			n := numbers[(start+offset)%len(numbers)]
+			if !applicable[n] {
+				continue
+			}
 			d := s.due[lifecycleKey{p.id, n}]
+			if owner != nil && (blockerOnly[n] || n == owner.number || lane == lifecycleEnrichment && !periodicCohortDue(d, now) || lane == lifecycleMetadata && !periodicMetadataDue(d, now)) {
+				continue
+			}
 			next := d.next
 			changed := false
 			if lane == lifecycleEnrichment {
 				next = d.enrichmentNext
-				changed = d.head != "" && (d.head != d.enrichmentHead || d.baseSHA != d.enrichmentBaseSHA || d.baseRef != d.enrichmentBaseRef || d.state == "open" && d.enrichmentState == "closed")
+				changed = d.head != "" && (d.head != d.enrichmentHead || d.baseSHA != d.enrichmentBaseSHA || d.baseRef != d.enrichmentBaseRef)
 			}
 			hint := d.hints[lane]
 			eventDue := hint.wanted != hint.done && (hint.attemptAt.IsZero() || !now.Before(hint.attemptAt.Add(5*time.Second)))
@@ -398,53 +545,63 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 				break
 			}
 		}
-		// An idle window must advance too, or a due member beyond it still
-		// starves. On a hit, resume immediately after the selected member.
-		cursor := number
-		if cursor == 0 && len(window) > 0 {
-			cursor = window[len(window)-1]
-		}
-		s.lanes[lane].lastPull[p.id] = cursor
 		s.mu.Unlock()
 		if number == 0 {
 			continue
 		}
 		var pins map[int64]reviews.SourceMetadataPin
 		var comparison lifecycleComparison
-		var frontierRefusal *core.Error
-		err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, hosted := readers[p.config.CapabilityID].(ExternalHostedReader)
+		checkFrontier := hosted && lane == lifecycleEnrichment && !(hinted && !ordinaryDue)
+		pin := func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			pins, err = reviews.PinSourceMetadata(ctx, tx, p.id, []int64{number})
 			if err == nil && len(pins) > 0 {
 				comparison, err = readLifecycleComparison(ctx, tx, p.id, number)
-				if _, ok := readers[p.config.CapabilityID].(ExternalHostedReader); err == nil && ok && lane == lifecycleEnrichment && !(hinted && !ordinaryDue) {
-					_, err = reviews.InitializeExternalHostedFrontier(ctx, tx, p.id, p.repository, number)
-					var refusal *core.Error
-					if errors.As(err, &refusal) && (refusal.Code == "observation_conflict" || refusal.Code == "validation_failed") {
-						frontierRefusal = refusal
-					}
-				}
 			}
 			return err
-		})
+		}
 		hostedRefusal := ""
-		if frontierRefusal != nil && errors.Is(err, frontierRefusal) {
-			// The frontier transaction rolled back. Re-pin the current comparison
-			// without Hosted initialization so independent CI remains available.
-			hostedRefusal = frontierRefusal.Code
+		refuseFrontier := func(err error) bool {
+			var failure *core.Error
+			if errors.As(err, &failure) && (failure.Code == "observation_conflict" || failure.Code == "validation_failed") {
+				hostedRefusal = failure.Code
+				return true
+			}
+			return false
+		}
+		var frontierReady bool
+		err = nil
+		if !blockerOnly[number] {
 			err = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				if err := pin(ctx, tx); err != nil || len(pins) == 0 || !checkFrontier {
+					return err
+				}
 				var err error
-				pins, err = reviews.PinSourceMetadata(ctx, tx, p.id, []int64{number})
-				if err == nil && len(pins) > 0 {
-					comparison, err = readLifecycleComparison(ctx, tx, p.id, number)
+				frontierReady, err = reviews.ExternalHostedFrontierReady(ctx, tx, p.id, p.repository, number)
+				if refuseFrontier(err) {
+					return nil
 				}
 				return err
 			})
 		}
+		if err == nil && len(pins) > 0 && checkFrontier && !frontierReady && hostedRefusal == "" {
+			err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				if err := pin(ctx, tx); err != nil || len(pins) == 0 {
+					return err
+				}
+				_, err := reviews.InitializeExternalHostedFrontier(ctx, tx, p.id, p.repository, number)
+				return err
+			})
+			if refuseFrontier(err) {
+				err = e.readAdmission(ctx, pin)
+			}
+		}
 		if err != nil {
 			if ctx.Err() == nil && lifecycleStoredStateCode(err, p.id, number) != "" {
-				s.holdStoredState(p.id, number, lane, lifecycleComparison{head: due.head, baseSHA: due.baseSHA, baseRef: due.baseRef, state: due.state}, err)
+				s.holdStoredState(p.id, number, lane, lifecycleComparison{head: due.head, baseSHA: due.baseSHA, baseRef: due.baseRef}, err)
 				s.mu.Lock()
+				s.lanes[lane].lastPull[p.id] = number
 				if hinted {
 					// This failed claim consumed only its selected hint. Leaving it
 					// pending would bypass the malformed target's retry cadence.
@@ -460,7 +617,7 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 			return nil, err
 		}
 
-		if len(pins) == 0 {
+		if len(pins) == 0 && !blockerOnly[number] {
 			continue
 		}
 		s.mu.Lock()
@@ -470,7 +627,7 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 			s.mu.Unlock()
 			continue
 		}
-		if hinted && lane == lifecycleEnrichment && due.hints[lane].head != comparison.head {
+		if hinted && !blockerOnly[number] && lane == lifecycleEnrichment && due.hints[lane].head != comparison.head {
 			// The CI event selected an older stored head. Do not spend reads on
 			// a later comparison merely because that event was queued first.
 			key := lifecycleKey{p.id, number}
@@ -493,15 +650,16 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		}
 		s.lanes[lane].projects[p.id] = true
 		s.lanes[lane].accounts[account] = true
+		s.lanes[lane].lastPull[p.id] = number
 		if lane == lifecycleEnrichment {
 			// Idle workers cannot spend the next watch's turn while another
 			// claim owns its project/account. Only admitted work advances it.
 			s.watchTurn = true
 		}
 		s.mu.Unlock()
-		return &lifecycleTarget{project: p.id, account: account, repository: p.repository, number: number, configuration: p.config, fingerprint: cap.Fingerprint, hostedRefusal: hostedRefusal, pins: pins, reader: readers[p.config.CapabilityID], due: due, lane: lane, comparison: comparison, wakeComparison: lifecycleComparison{head: due.head, baseSHA: due.baseSHA, baseRef: due.baseRef, state: due.state}, hintGeneration: generation, forceCI: hinted && lane == lifecycleEnrichment, ciOnly: hinted && lane == lifecycleEnrichment && !ordinaryDue}, nil
+		return &lifecycleTarget{blockerOnly: blockerOnly[number], project: p.id, account: account, repository: p.repository, repositoryName: p.repositoryName, number: number, configuration: p.config, fingerprint: cap.Fingerprint, hostedRefusal: hostedRefusal, pins: pins, reader: readers[p.config.CapabilityID], due: due, lane: lane, comparison: comparison, wakeComparison: lifecycleComparison{head: due.head, baseSHA: due.baseSHA, baseRef: due.baseRef}, hintGeneration: generation, forceCI: hinted && lane == lifecycleEnrichment, ciOnly: hinted && lane == lifecycleEnrichment && !ordinaryDue}, nil
 	}
-	if lane == lifecycleEnrichment && !watchFirst {
+	if owner == nil && lane == lifecycleEnrichment && !watchFirst {
 		target, err := e.claimCIWatch(ctx, readers, s)
 		if target != nil {
 			s.mu.Lock()
@@ -513,13 +671,8 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 	return nil, nil
 }
 
-func lifecycleInventoryInconclusive(err error) bool {
-	var failure *reviewprovider.Error
-	return errors.As(err, &failure) && (failure.Code == "external_hosted_identity_unproven" || failure.Code == "provider_invalid_response") && failure.RetryAfterSeconds <= 0
-}
-
 func lifecycleProviderDelay(err error, previous time.Duration) time.Duration {
-	if err == nil || lifecycleInventoryInconclusive(err) {
+	if !reviewprovider.GitHubBackoffEligible(err) {
 		return 0
 	}
 	delay := min(max(previous*2, 30*time.Second), 5*time.Minute)
@@ -532,15 +685,15 @@ func lifecycleProviderDelay(err error, previous time.Duration) time.Duration {
 
 func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, ci, published bool, providerErr error) {
 	now := s.options.Now()
-	interval := s.options.OpenInterval
+	interval, ciInterval := s.pollIntervals(target.project, now)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if state == "closed" {
 		interval = s.options.ClosedInterval
 	}
 	if state == "merged" {
 		interval = s.options.MergedInterval
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	errorCode, delay := s.finishAccountLocked(target, providerErr, now)
 	interval = max(interval, delay)
 	// Merge only fields owned by this lane. The other lane may have completed
@@ -554,36 +707,61 @@ func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, c
 	}
 	if target.lane == lifecycleMetadata {
 		due.checkedAt, due.lastErrorCode, due.next = now, errorCode, now.Add(interval)
+		if state != "" && providerErr == nil {
+			due.merged = state == "merged"
+		}
 		if published {
 			due.successAt = target.due.successAt
-			due.retireAfter = target.due.retireAfter
-			due.head, due.baseSHA, due.baseRef, due.state = head, target.due.baseSHA, target.due.baseRef, state
+			due.terminalRetireAfter = target.due.terminalRetireAfter
+			due.head, due.baseSHA, due.baseRef = head, target.due.baseSHA, target.due.baseRef
 			if due.ciHead != head || due.ciBaseSHA != due.baseSHA || due.ciBaseRef != due.baseRef {
 				due.ciCommit = ""
 			}
 		}
-		if due.retireAfter != "" {
-			// A full retirement page needs a fresh verified comparison
-			// at closed cadence even when merged reads are normally rarer.
+		if due.terminalRetireAfter != "" {
+			// Continue only after a new authoritative observation and normal
+			// closed cadence; never override the existing account backoff.
 			due.next = now.Add(max(min(interval, s.options.ClosedInterval), delay))
 		}
 	} else {
 		if !target.ciOnly {
 			due.enrichmentNext = now.Add(interval)
 			due.enrichmentError = errorCode
+		} else if lifecycleLocalErrorCode(providerErr) != "" || published && ci && strings.HasPrefix(due.enrichmentError, "controller_") {
+			due.enrichmentError = errorCode
 		}
 		// Consume only the scheduler comparison that caused this claim,
 		// including when nothing publishes. A newer comparison or webhook
 		// generation arriving in flight must remain eligible for its own turn.
-		due.enrichmentHead, due.enrichmentBaseSHA, due.enrichmentBaseRef, due.enrichmentState = target.wakeComparison.head, target.wakeComparison.baseSHA, target.wakeComparison.baseRef, target.wakeComparison.state
+		due.enrichmentHead, due.enrichmentBaseSHA, due.enrichmentBaseRef = target.wakeComparison.head, target.wakeComparison.baseSHA, target.wakeComparison.baseRef
 		if published && ci {
-			due.ci = now.Add(s.options.CIInterval)
+			due.ci = now.Add(ciInterval)
 			due.ciHead, due.ciBaseSHA, due.ciBaseRef = head, target.due.baseSHA, target.due.baseRef
 			due.ciCommit = target.due.ciCommit
+			due.ciGateRef, due.ciGateState = target.due.ciGateRef, target.due.ciGateState
+			due.ciRequiredChecks, due.ciFailedChecks = target.due.ciRequiredChecks, target.due.ciFailedChecks
+			due.ciTiming = target.due.ciTiming
+			if !due.ciTiming.FinishedAt.IsZero() {
+				s.rememberCITiming(ciTimingSample{due.ciTiming.Key, head, due.ciTiming.StartedAt, due.ciTiming.FinishedAt})
+			}
+			due.ciRequiredNames = target.due.ciRequiredNames
 			due.ciCheckedAt, due.ciError = target.due.ciCheckedAt, target.due.ciError
 		}
 		if published && !target.ciOnly && !target.due.hostedCheckedAt.IsZero() {
 			due.hostedCheckedAt, due.hostedError = target.due.hostedCheckedAt, target.due.hostedError
+			due.hostedHead, due.hostedState = target.due.hostedHead, target.due.hostedState
+		}
+		if published && !target.ciOnly && state == "open" && providerErr == nil && !due.hostedCheckedAt.IsZero() && due.hostedError == "" {
+			// An unchanged, healthy comparison has no enrichment work until
+			// either evidence deadline. Webhook hints and moved comparisons
+			// can still claim the lane before this fallback.
+			due.enrichmentNext = due.hostedCheckedAt.Add(healthyHostedInterval)
+			if !due.ci.IsZero() && due.ci.Before(due.enrichmentNext) {
+				due.enrichmentNext = due.ci
+			}
+			if earliest := now.Add(interval); earliest.After(due.enrichmentNext) {
+				due.enrichmentNext = earliest
+			}
 		}
 	}
 	s.due[key] = due
@@ -598,28 +776,33 @@ func readLifecycleComparison(ctx context.Context, tx *sql.Tx, project string, nu
 func (s *lifecycleSchedule) finishAccountLocked(target lifecycleTarget, providerErr error, now time.Time) (string, time.Duration) {
 	var delay time.Duration
 	a := s.accounts[target.account]
-	delete(s.lanes[target.lane].projects, target.project)
-	delete(s.lanes[target.lane].accounts, target.account)
+	if !target.cohortOwned {
+		delete(s.lanes[target.lane].projects, target.project)
+		delete(s.lanes[target.lane].accounts, target.account)
+	}
 	errorCode := lifecycleErrorCode(providerErr)
-	if lifecycleInventoryInconclusive(providerErr) {
-		// Unsupported or malformed inventory is retried at this PR's normal cadence. It is
-		// not evidence that the provider account should stop serving other targets.
-		// An independently established provider cooldown still takes precedence.
-		if !now.Before(a.until) {
-			a.lastErrorCode = ""
-			a.backoff = 0
-			a.until = time.Time{}
-		}
-	} else if providerErr != nil {
+	if reviewprovider.GitHubBackoffEligible(providerErr) {
 		a.lastErrorCode = errorCode
 		a.backoff = lifecycleProviderDelay(providerErr, a.backoff)
 		a.until = maxObservationTime(a.until, now.Add(a.backoff))
 		delay = a.backoff
-	} else if !now.Before(a.until) {
-		a.lastErrorCode = ""
-		a.backoff = 0
-		a.until = time.Time{}
+		slog.Warn("GitHub observer account cooldown", "project_id", target.project, "pull", target.number,
+			"reason", errorCode, "delay_ms", delay.Milliseconds())
+	} else {
+		if code := lifecycleLocalErrorCode(providerErr); code != "" {
+			slog.Info("Controller observer check interrupted", "project_id", target.project, "pull", target.number,
+				"reason", code, "shared_cooldown_applied", false)
+		}
+		if !now.Before(a.until) {
+			a = lifecycleAccount{}
+		}
 	}
 	s.accounts[target.account] = a
 	return errorCode, delay
+}
+
+// The claim guard covers bounded local selection and pins only, never provider
+// I/O. Project and account reservations prevent duplicate ticks or slot hogging.
+func (e *Engine) claimLifecycle(ctx context.Context, readers map[string]TargetReader, s *lifecycleSchedule) (*lifecycleTarget, error) {
+	return e.claimLifecycleLane(ctx, readers, s, lifecycleMetadata)
 }

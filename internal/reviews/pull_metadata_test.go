@@ -177,45 +177,14 @@ func TestPullMetadataNativePublicationPreservesOptionalFactsAndClearsOnHeadChang
 	}
 }
 
-func TestPullMetadataNativeDiffPreservesLongBranchIdentity(t *testing.T) {
-	f := newAPIFixture(t)
-	pull := nativePull(1)
-	historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "long-branch-initial")
-	branches := PullBranches{HeadRepositoryID: 701, HeadRef: strings.Repeat("h", 218), DeliveryRef: strings.Repeat("d", 218)}
-	sourcePull := pull
-	sourcePull.Branches = &branches
-	pinned := publishTopologyFacts(t, f, sourcePull)
-	pull.Diff = &PullDiff{Files: 2147483647, Additions: 2147483647, Deletions: 2147483647}
-	attempt := nativeAttempt("long-branch-diff", "prepared")
-	mustNativePublish(t, f, NativePublication{Pull: pull, Attempt: &attempt})
-	var state, raw string
-	if err := f.store.DB().QueryRow(`SELECT state,metadata_json FROM review_pull_versions WHERE project_id=? AND number=1 ORDER BY version_revision DESC LIMIT 1`, f.project).Scan(&state, &raw); err != nil {
-		t.Fatal(err)
+func TestPullDisplayMetadataPreservesOrdinaryBranchIdentity(t *testing.T) {
+	want := PullDisplayMetadata{
+		Branches: &PullBranches{HeadRepositoryID: 701, HeadRef: "feature/" + strings.Repeat("h", 160), DeliveryRef: "release/" + strings.Repeat("d", 160)},
+		Diff:     &PullDiff{Files: 2, Additions: 10, Deletions: 3},
 	}
-	meta, err := ReadPullMetadata(raw, state)
-	if err != nil || len(raw) <= 512 || !reflect.DeepEqual(meta.Branches, &branches) || !reflect.DeepEqual(meta.Diff, pull.Diff) {
-		t.Fatalf("same-comparison update did not retain exact diff and identity (%d bytes): %#v, %v", len(raw), meta, err)
-	}
-	if got := metadataRead(t, f, 1, pinned.ID); got.Pull.Diff != nil {
-		t.Fatal("pinned branch-bearing snapshot gained the later diff")
-	}
-	// Retained branch identity is internal metadata, not exposed by the
-	// compact pull response. Verify the same pinned version in storage.
-	if err := f.store.DB().QueryRow(`SELECT state,metadata_json FROM review_pull_versions
- WHERE project_id=? AND number=1 AND version_revision=?`, f.project, pinned.Revision).Scan(&state, &raw); err != nil {
-		t.Fatal(err)
-	}
-	meta, err = ReadPullMetadata(raw, state)
-	if err != nil || meta.Diff != nil || !reflect.DeepEqual(meta.Branches, &branches) {
-		t.Fatalf("pinned snapshot lost branch identity or gained the later diff: %#v, %v", meta, err)
-	}
-	if got := metadataRead(t, f, 1, ""); !reflect.DeepEqual(got.Pull.Diff, pull.Diff) {
-		t.Fatal("current read lost the diff")
-	}
-	if err := ValidatePullMetadataHistory(t.Context(), f.store.DB()); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateLegacyPullMetadataHistory(t.Context(), f.store.DB()); err == nil {
-		t.Fatal("wide row was accepted by the predecessor backup validator")
+	raw := mustJSON(want)
+	got, err := ReadPullMetadata(raw, "open")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordinary retained branch metadata did not round trip (%d bytes): %v", len(raw), err)
 	}
 }

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -38,7 +38,7 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 		if r.Method != "POST" || r.URL.Path != "/api/v1/projects/project-one/reviews/ci/watch" || r.URL.RawQuery != "" || r.Header.Get("X-FC-Worker") != identity.WorkerID || r.Header.Get("Idempotency-Key") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body.Targets, pins) {
 			t.Error("watch read lost exact route/targets or became a keyed mutation")
 		}
-		if r.Header.Get("Prefer") == "wait=900" {
+		if r.Header.Get("Prefer") == "wait=180" {
 			entered <- struct{}{}
 			select {
 			case <-r.Context().Done():

@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // CLICaptureReleaseDomain records CLI capture files (review-captures/<attempt>.json)
@@ -20,11 +20,7 @@ const agedFinishedAttempts = `SELECT a.id FROM review_execution_attempts a
 WHERE a.id IN (SELECT value FROM json_each(?)) AND a.state IN ` + hostedTerminalAttemptStates + `
 AND (SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=a.id)<julianday(?)`
 
-const cliUnreadableSettlementReason = "cli_capture_unreadable"
-
 const cliCapturePrunable = `NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=a.id AND t.revision=a.revision AND t.reason='` + cliUnreadableSettlementReason + `')`
-
-const cliCaptureReleaseSelection = agedFinishedAttempts + ` AND ` + cliCapturePrunable + ` ORDER BY a.id`
 
 // CLICaptureReleaseValidSQL is true for a CLI release row r of attempt a that
 // retention allows: a finished attempt released at least the retention period
@@ -42,7 +38,7 @@ func AgedFinishedAttempts(ctx context.Context, db *sql.DB, ids []string, now tim
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, agedFinishedAttempts+` ORDER BY a.id`, string(list), now.Add(-HostedCaptureRetention).UTC().Format(time.RFC3339Nano))
+	rows, err := db.QueryContext(ctx, agedFinishedAttempts+` ORDER BY a.id`, string(list), now.Add(-captureRetentionDB(ctx, db)).UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -72,12 +68,12 @@ func ReleaseCLICaptures(ctx context.Context, store *core.Store, ids []string, no
 	if err != nil {
 		return nil, err
 	}
-	cutoff := now.Add(-HostedCaptureRetention).UTC().Format(time.RFC3339Nano)
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	var released []string
 	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		released = released[:0]
-		rows, err := tx.QueryContext(ctx, cliCaptureReleaseSelection, string(list), cutoff)
+		cutoff := now.Add(-captureRetention(ctx, tx)).UTC().Format(time.RFC3339Nano)
+		rows, err := tx.QueryContext(ctx, agedFinishedAttempts+` AND `+cliCapturePrunable+` ORDER BY a.id`, string(list), cutoff)
 		if err != nil {
 			return err
 		}

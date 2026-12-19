@@ -34,4 +34,18 @@ func TestManagedDeletionCustodyFollowsDestinationAliases(t *testing.T) {
 	if held, err := m.deletionCustodyHeld(t.Context()); err != nil || held {
 		t.Fatal("a different destination inherited custody", held, err)
 	}
+	m.config.Destination = filepath.Join(t.TempDir(), "not-created-yet")
+	if held, err := m.deletionCustodyHeld(t.Context()); err != nil || held {
+		t.Fatal("a fresh destination inherited custody", held, err)
+	}
+	// An exact stored spelling stays held even when the directory is gone and
+	// another stored spelling sorts first.
+	gone := filepath.Join(t.TempDir(), "gone")
+	if _, err := f.store.DB().Exec(`UPDATE managed_backup_bundles SET destination=?, state='cleanup_failed' WHERE sequence=(SELECT max(sequence) FROM managed_backup_bundles)`, gone); err != nil {
+		t.Fatal(err)
+	}
+	m.config.Destination = gone
+	if held, err := m.deletionCustodyHeld(t.Context()); err != nil || !held {
+		t.Fatal("a missing exact destination lost custody", held, err)
+	}
 }

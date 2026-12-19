@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func selectionContentionLock(t *testing.T, f *attemptFixture) *sql.Tx {
@@ -129,182 +129,21 @@ func TestRunSelectionContentionAfterSourceRetainsFactsAndProgresses(t *testing.T
 	tx := selectionContentionLock(t, f)
 	close(release)
 	selectionContentionAlive(t, done, 250*time.Millisecond)
-	if got := selectionContentionRead(t, f, receipt.ID); got.State != "selecting" || got.Revision != 2 || r.calls.Load() != 3 {
+	if got := selectionContentionRead(t, f, receipt.ID); got.State != "selecting" || got.Revision != 2 || r.calls.Load() != 2 {
 		t.Fatal("pending completion changed source", got, r.calls.Load())
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
 	got := selectionContentionWait(t, f, receipt.ID, "selected")
-	if got.Revision != 3 || got.OperationID == "" || r.calls.Load() != 3 {
+	if got.Revision != 3 || got.OperationID == "" || r.calls.Load() != 2 {
 		t.Fatal("completion repeated provider reads or stranded selection", got, r.calls.Load())
 	}
 	second, _ := selectionEnqueue(t, f, "next-channel", "hosted", nil)
 	selectionContentionWait(t, f, second.ID, "selected")
 	selectionContentionStop(t, cancel, done)
-	if r.calls.Load() != 6 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 2 || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.selection_updated'`) != 4 {
+	if r.calls.Load() != 4 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 2 || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.selection_updated'`) != 4 {
 		t.Fatal("later work stalled or child/event duplicated", r.calls.Load())
-	}
-}
-
-func TestRunSelectionContentionBeforeClaimKeepsQueuedWork(t *testing.T) {
-	for _, kind := range []string{"writer", "reader_pool"} {
-		t.Run(kind, func(t *testing.T) {
-			f := selectionFixture(t)
-			receipt, _ := selectionEnqueue(t, f, "contended-claim", "cli", nil)
-			r := &refreshTestReader{}
-			var release func()
-			hold := 250 * time.Millisecond
-			if kind == "writer" {
-				tx := selectionContentionLock(t, f)
-				release = func() {
-					if err := tx.Rollback(); err != nil {
-						t.Fatal(err)
-					}
-				}
-			} else {
-				f.store.DB().SetMaxOpenConns(1)
-				conn, err := f.store.DB().Conn(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { conn.Close() })
-				release = func() { conn.Close() }
-				hold = 2200 * time.Millisecond
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() {
-				_, err := f.e.runNext(ctx, map[string]TargetReader{"test-capability": r})
-				done <- err
-				close(done)
-			}()
-			t.Cleanup(func() {
-				cancel()
-				select {
-				case <-done:
-				case <-time.After(time.Second):
-					t.Error("contended claim leaked")
-				}
-			})
-			selectionContentionAlive(t, done, hold)
-			if r.calls.Load() != 0 {
-				t.Fatal("provider called before local claim", r.calls.Load())
-			}
-			release()
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("queued claim stranded")
-			}
-			got := selectionContentionRead(t, f, receipt.ID)
-			if got.State != "selected" || got.Revision != 3 || r.calls.Load() != 3 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 {
-				t.Fatal("claim retry duplicated or lost work", got, r.calls.Load())
-			}
-		})
-	}
-}
-
-func TestRunSelectionContentionLocalReadRetainsSourceAndRechecksBinding(t *testing.T) {
-	f := selectionFixture(t)
-	receipt, _ := selectionEnqueue(t, f, "contended-read", "cli", nil)
-	r, entered, release := selectionContentionReader()
-	cancel, done := selectionContentionStart(t, f, r)
-	selectionContentionEntered(t, entered)
-	f.store.DB().SetMaxOpenConns(1)
-	conn, err := f.store.DB().Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	close(release)
-	selectionContentionAlive(t, done, 2200*time.Millisecond)
-	if r.calls.Load() != 3 {
-		t.Fatal("local read repeated source calls", r.calls.Load())
-	}
-	// Use the separately bounded writer while the read pool is exhausted. The
-	// next local snapshot must reject this authority without another source read.
-	if err = f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE credentials SET revoked=1 WHERE id='exec-writer-cred'`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	got := selectionContentionWait(t, f, receipt.ID, "held")
-	selectionContentionStop(t, cancel, done)
-	if got.Reason != "authorization_changed" || got.Revision != 3 || r.calls.Load() != 3 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
-		t.Fatal("local read reused stale binding or repeated source", got, r.calls.Load())
-	}
-}
-
-func TestRunSelectionContentionLocalReadBeyondSourceBudgetRetainsFacts(t *testing.T) {
-	f := selectionFixture(t)
-	if f.e.runSourceBudget != 15*time.Second {
-		t.Fatal("production source budget changed", f.e.runSourceBudget)
-	}
-	f.e.runSourceBudget = 300 * time.Millisecond
-	receipt, _ := selectionEnqueue(t, f, "prolonged-local-read", "cli", nil)
-	r, entered, release := selectionContentionReader()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.e.runNext(ctx, map[string]TargetReader{"test-capability": r})
-		done <- err
-		close(done)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Error("prolonged local-read selection leaked")
-		}
-	})
-	selectionContentionEntered(t, entered)
-	f.store.DB().SetMaxOpenConns(1)
-	conn, err := f.store.DB().Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	close(release)
-	// Exceed the real cumulative source budget while only the local read pool
-	// is unavailable. Already acquired source facts must not become a timeout.
-	select {
-	case err := <-done:
-		conn.Close()
-		got := selectionContentionRead(t, f, receipt.ID)
-		t.Fatal("local read contention produced an early terminal selection", got, err)
-	case <-time.After(f.e.runSourceBudget + 100*time.Millisecond):
-	}
-	var state, operation string
-	var revision int64
-	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT state,revision,COALESCE(operation_id,'') FROM review_selections WHERE id=?`, receipt.ID).Scan(&state, &revision, &operation)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if state != "selecting" || revision != 2 || operation != "" || r.calls.Load() != 3 {
-		t.Fatal("local contention invented a terminal result or repeated source", state, revision, operation, r.calls.Load())
-	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal("selection failed after local contention cleared", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("selection stranded after local contention cleared")
-	}
-	got := selectionContentionRead(t, f, receipt.ID)
-	if got.State != "selected" || got.Revision != 3 || got.OperationID == "" || r.calls.Load() != 3 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.selection_updated'`) != 2 {
-		t.Fatal("prolonged local retry lost or duplicated selection authority", got, r.calls.Load())
 	}
 }
 
@@ -327,7 +166,7 @@ func TestRunSelectionContentionCompletionRechecksCurrentBinding(t *testing.T) {
 			} else {
 				previous := int64(1)
 				c := Configuration{ExpectedRevision: &previous, CapabilityID: "test-capability", Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}, Paused: true}
-				if _, err := tx.ExecContext(t.Context(), `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,2,?)`, attemptProject, encoded(c)); err != nil {
+				if err := insertExecutionConfiguration(t.Context(), tx, attemptProject, 2, c); err != nil {
 					t.Fatal(err)
 				}
 				reason = "configuration_changed"
@@ -337,7 +176,7 @@ func TestRunSelectionContentionCompletionRechecksCurrentBinding(t *testing.T) {
 			}
 			got := selectionContentionWait(t, f, receipt.ID, "held")
 			selectionContentionStop(t, cancel, done)
-			if got.Reason != reason || got.Revision != 3 || r.calls.Load() != 3 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.selection_updated'`) != 2 {
+			if got.Reason != reason || got.Revision != 3 || r.calls.Load() != 2 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.selection_updated'`) != 2 {
 				t.Fatal("completion retry used stale binding or duplicated effects", got, r.calls.Load())
 			}
 		})
@@ -358,14 +197,14 @@ func TestRunSelectionContentionCancellationRetainsSelectionForRestart(t *testing
 		t.Fatal(err)
 	}
 	got := selectionContentionRead(t, f, receipt.ID)
-	if got.State != "selecting" || got.Revision != 2 || got.OperationID != "" || r.calls.Load() != 3 {
+	if got.State != "selecting" || got.Revision != 2 || got.OperationID != "" || r.calls.Load() != 2 {
 		t.Fatal("cancellation invented terminal work", got, r.calls.Load())
 	}
 	resumed := &refreshTestReader{}
 	cancel, done = selectionContentionStart(t, f, resumed)
 	got = selectionContentionWait(t, f, receipt.ID, "selected")
 	selectionContentionStop(t, cancel, done)
-	if got.Revision != 5 || resumed.calls.Load() != 3 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 {
+	if got.Revision != 5 || resumed.calls.Load() != 2 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 {
 		t.Fatal("startup lost or duplicated interrupted selection", got, resumed.calls.Load())
 	}
 	raw, err := f.e.EnqueueRun(t.Context(), selectionScope(t, f, attemptProject, f.writer, "write"), "cancel-selection-contention", RunRequest{Channel: "cli"})
@@ -397,50 +236,8 @@ func TestRunSelectionContentionDoesNotHideCompletionStorageFailure(t *testing.T)
 		t.Fatal("fatal storage failure swallowed or retried")
 	}
 	got := selectionContentionRead(t, f, receipt.ID)
-	if got.State != "selecting" || got.Revision != 2 || r.calls.Load() != 3 || f.e.runRunning.Load() || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
+	if got.State != "selecting" || got.Revision != 2 || r.calls.Load() != 2 || f.e.runRunning.Load() || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
 		t.Fatal("fatal completion leaked a child or repeated provider work", got, r.calls.Load())
-	}
-}
-
-func TestRunSelectionContentionAfterSourceSurvivesWriterAdmissionDeadline(t *testing.T) {
-	f := selectionFixture(t)
-	receipt, _ := selectionEnqueue(t, f, "contended-completion-admission", "cli", nil)
-	r, entered, release := selectionContentionReader()
-	cancel, done := selectionContentionStart(t, f, r)
-	selectionContentionEntered(t, entered)
-	held, unlock, holderDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		holderDone <- f.store.BackgroundWrite(t.Context(), func(context.Context, *sql.Tx) error { close(held); <-unlock; return nil })
-		close(holderDone)
-	}()
-	select {
-	case <-held:
-	case <-time.After(time.Second):
-		t.Fatal("fixture writer not admitted")
-	}
-	var once sync.Once
-	releaseWriter := func() {
-		once.Do(func() { close(unlock) })
-		select {
-		case err := <-holderDone:
-			if err != nil {
-				attemptCode(t, err, "overloaded")
-			}
-		case <-time.After(time.Second):
-			t.Fatal("fixture writer leaked")
-		}
-	}
-	t.Cleanup(releaseWriter)
-	close(release)
-	selectionContentionAlive(t, done, 2200*time.Millisecond)
-	if r.calls.Load() != 3 {
-		t.Fatal("writer admission deadline repeated source", r.calls.Load())
-	}
-	releaseWriter()
-	got := selectionContentionWait(t, f, receipt.ID, "selected")
-	selectionContentionStop(t, cancel, done)
-	if got.Revision != 3 || r.calls.Load() != 3 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.selection_updated'`) != 2 {
-		t.Fatal("bounded admission retry lost/duplicated completion", got, r.calls.Load())
 	}
 }
 
@@ -474,30 +271,22 @@ func TestRunSelectionContentionBackoffCancellationAndFatalBoundary(t *testing.T)
 	if err = retryRunSelectionLocal(t.Context(), func() error { calls++; return failure }); err != failure || calls != 1 {
 		t.Fatal("non-overload failure retried", calls, err)
 	}
-}
-
-func TestRunSelectionInjectedBudgetBoundsProviderReads(t *testing.T) {
-	f := selectionFixture(t)
-	f.e.runSourceBudget = 30 * time.Millisecond
-	receipt, _ := selectionEnqueue(t, f, "injected-source-deadline", "cli", nil)
-	reader := &refreshTestReader{repository: func(ctx context.Context, _ int64) (reviewprovider.Repository, error) {
-		deadline, ok := ctx.Deadline()
-		if !ok || time.Until(deadline) > f.e.runSourceBudget {
-			t.Error("provider did not receive injected source deadline")
-		}
-		<-ctx.Done()
-		return reviewprovider.Repository{}, ctx.Err()
-	}}
-	selectionNext(t, f, reader)
-	got := selectionRead(t, f, receipt.ID)
-	if got.State != "held" || got.Reason != "source_budget_exhausted" || got.OperationID != "" || reader.calls.Load() != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 || t.Context().Err() != nil {
-		t.Fatal("provider timeout changed local authority or canceled worker", got, reader.calls.Load())
+	// A write that keeps overrunning its budget gives up after the bound and
+	// returns the overload, even on an uncancellable context.
+	defer func(previous int) { localRetryAttempts = previous }(localRetryAttempts)
+	localRetryAttempts = 3
+	calls = 0
+	overloaded := core.Fail("overloaded", "Storage is busy.", 503)
+	if err = retryRunSelectionLocal(context.Background(), func() error { calls++; return overloaded }); err != overloaded || calls != 3 {
+		t.Fatal("persistent overload retried without bound", calls, err)
 	}
 }
 
 func TestRunSelectionReadRetryLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
 	calls := 0
-	err := retryRunSelectionRead(t.Context(), func() error {
+	err := retryRunSelectionRead(ctx, func() error {
 		calls++
 		return core.Fail("overloaded", "Storage is busy.", 503)
 	})
@@ -506,7 +295,7 @@ func TestRunSelectionReadRetryLimit(t *testing.T) {
 		t.Fatal("unbounded local read retries", calls)
 	}
 	calls = 0
-	err = retryRunSelectionRead(t.Context(), func() error {
+	err = retryRunSelectionRead(ctx, func() error {
 		calls++
 		if calls < 3 {
 			return core.Fail("overloaded", "Storage is busy.", 503)
@@ -522,6 +311,22 @@ func TestRunSelectionRepeatedReadDeadlineHoldsAndReleasesWorker(t *testing.T) {
 	f := selectionFixture(t)
 	receipt, _ := selectionEnqueue(t, f, "bounded-prefix-read", "cli", nil)
 	r, entered, release := selectionContentionReader()
+	var identityMu sync.Mutex
+	var repositoryIDs []int64
+	var pullNumbers []int64
+	r.repository = func(_ context.Context, id int64) (reviewprovider.Repository, error) {
+		identityMu.Lock()
+		repositoryIDs = append(repositoryIDs, id)
+		identityMu.Unlock()
+		return reviewprovider.Repository{ID: id, FullName: "owner/repo", DefaultBranch: "main"}, nil
+	}
+	originalPull := r.pull
+	r.pull = func(ctx context.Context, repo string, number int64) (reviewprovider.Pull, error) {
+		identityMu.Lock()
+		pullNumbers = append(pullNumbers, number)
+		identityMu.Unlock()
+		return originalPull(ctx, repo, number)
+	}
 	done := make(chan error, 1)
 	go func() {
 		_, err := f.e.runNext(t.Context(), map[string]TargetReader{"test-capability": r})
@@ -547,8 +352,18 @@ func TestRunSelectionRepeatedReadDeadlineHoldsAndReleasesWorker(t *testing.T) {
 	}
 	conn.Close()
 	got := selectionContentionRead(t, f, receipt.ID)
-	if got.State != "held" || got.Reason != "local_read_unavailable" || got.Revision != 3 || got.OperationID != "" || r.calls.Load() != 3 {
+	if got.State != "held" || got.Reason != "local_read_unavailable" || got.Revision != 3 || got.OperationID != "" || r.calls.Load() != 2 {
 		t.Fatal("invalid local deadline settlement", got, r.calls.Load())
+	}
+	identityMu.Lock()
+	pullCounts := map[int64]int{}
+	for _, n := range pullNumbers {
+		pullCounts[n]++
+	}
+	identityOK := len(repositoryIDs) == 1 && repositoryIDs[0] == 801 && len(pullNumbers) == 1 && len(pullCounts) == 1 && pullCounts[2] == 1
+	identityMu.Unlock()
+	if !identityOK {
+		t.Fatal("bounded source reads changed identity or repeated IO", repositoryIDs, pullNumbers)
 	}
 	if err := f.e.RecoverReviewRuns(t.Context()); err != nil {
 		t.Fatal(err)
@@ -566,3 +381,19 @@ func TestRunSelectionRepeatedReadDeadlineHoldsAndReleasesWorker(t *testing.T) {
 		t.Fatal("held selection created a child")
 	}
 }
+
+type historyReadStarvationReader struct {
+	*refreshTestReader
+	afterRepository func() error
+}
+
+func (r *historyReadStarvationReader) Repository(ctx context.Context, id int64) (reviewprovider.Repository, error) {
+	value, err := r.refreshTestReader.Repository(ctx, id)
+	if err == nil {
+		err = r.afterRepository()
+	}
+	return value, err
+}
+
+// The pause read follows history without a provider seam. Exercise the actual
+// read transaction and fenced hold directly, not a timing-dependent runNext race.

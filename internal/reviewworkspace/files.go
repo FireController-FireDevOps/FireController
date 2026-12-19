@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -37,24 +36,18 @@ func (m *Manager) ChangedFiles(ctx context.Context, w Workspace) ([]string, erro
 	if err := m.verify(ctx, w); err != nil {
 		return nil, err
 	}
-	paths, err := m.collectChangedPaths(ctx, w)
+	var output bytes.Buffer
+	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+		return nil, err
+	}
+	paths, err := parseChangedPaths(output.Bytes())
 	if err != nil {
 		return nil, err
 	}
-	if err := m.verify(ctx, w); err != nil {
+	if err = m.verify(ctx, w); err != nil {
 		return nil, err
 	}
 	return paths, nil
-}
-
-// collectChangedPaths reads only the pinned comparison. The caller must
-// verify the workspace before collecting and after its last comparison read.
-func (m *Manager) collectChangedPaths(ctx context.Context, w Workspace) ([]string, error) {
-	var output bytes.Buffer
-	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
-		return nil, err
-	}
-	return parseChangedPaths(output.Bytes())
 }
 
 // ReviewFileCount counts a Git-detected rename once for the review budget,
@@ -67,32 +60,12 @@ func (m *Manager) ReviewFileCount(ctx context.Context, w Workspace) (int64, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, materializationBudget)
 	defer cancel()
-	if err := m.verify(ctx, w); err != nil {
-		return 0, err
-	}
-	raw, err := m.collectChangedPaths(ctx, w)
+	raw, err := m.ChangedFiles(ctx, w)
 	if err != nil {
 		return 0, err
-	}
-	// With fewer than two distinct paths the raw read is the last one.
-	// Otherwise reviewPaths verifies after the rename-aware read.
-	if len(raw) < 2 {
-		if err := m.verify(ctx, w); err != nil {
-			return 0, err
-		}
-		if err := ctx.Err(); err != nil {
-			return 0, &operationalError{err}
-		}
-		return int64(len(raw)), nil
 	}
 	logical, err := m.reviewPaths(ctx, w, raw)
-	if err != nil {
-		return 0, err
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, &operationalError{err}
-	}
-	return int64(len(logical)), nil
+	return int64(len(logical)), err
 }
 
 // CoversChangedFiles checks complete raw coverage, allowing only the old side
@@ -104,7 +77,8 @@ func (m *Manager) CoversChangedFiles(ctx context.Context, w Workspace, claims []
 }
 
 // QualifyChangedFileCoverage distinguishes complete raw/logical comparison
-// coverage from a positive proper subset of the verified raw path set. It
+// coverage from a positive proper subset of the verified raw path set.
+// Unclaimed binary paths do not count against coverage. It
 // never accepts duplicate or foreign claims. Source/workspace failures are
 // returned as unavailable with an error; invalid claims return invalid without
 // an error so callers can retain them as an ordinary failed capture.
@@ -114,21 +88,12 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 	}
 	ctx, cancel := context.WithTimeout(ctx, materializationBudget)
 	defer cancel()
-	if err := m.verify(ctx, w); err != nil {
-		return ChangedFileCoverageUnavailable, err
-	}
-	afterRawRead := func(result ChangedFileCoverage) (ChangedFileCoverage, error) {
-		if err := m.verify(ctx, w); err != nil {
-			return ChangedFileCoverageUnavailable, err
-		}
-		return changedFileCoverageResult(ctx, result)
-	}
-	raw, err := m.collectChangedPaths(ctx, w)
+	raw, err := m.ChangedFiles(ctx, w)
 	if err != nil {
-		return ChangedFileCoverageUnavailable, err
+		return ChangedFileCoverageUnavailable, errVerification
 	}
 	if len(raw) == 0 || len(claims) == 0 || len(claims) > len(raw) {
-		return afterRawRead(ChangedFileCoverageInvalid)
+		return ChangedFileCoverageInvalid, nil
 	}
 	allowed := make(map[string]struct{}, len(raw))
 	for _, path := range raw {
@@ -137,118 +102,105 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 	seen := make(map[string]struct{}, len(claims))
 	for _, path := range claims {
 		if _, ok := allowed[path]; !ok {
-			return afterRawRead(ChangedFileCoverageInvalid)
+			return ChangedFileCoverageInvalid, nil
 		}
 		if _, ok := seen[path]; ok {
-			return afterRawRead(ChangedFileCoverageInvalid)
+			return ChangedFileCoverageInvalid, nil
 		}
 		seen[path] = struct{}{}
 	}
-	// Exact coverage needs no rename read. For a subset, reviewPaths verifies
-	// after its read, so there is no intermediate full workspace check.
+	// ChangedFiles has already verified the complete original path set and final
+	// workspace. An exact set needs no additional Git collection.
 	if len(seen) == len(raw) {
-		return afterRawRead(ChangedFileCoverageComplete)
+		if ctx.Err() != nil {
+			return ChangedFileCoverageUnavailable, errVerification
+		}
+		return ChangedFileCoverageComplete, nil
 	}
 	logical, err := m.reviewPaths(ctx, w, raw)
 	if err != nil {
 		return ChangedFileCoverageUnavailable, err
 	}
-	if err := ctx.Err(); err != nil {
-		return ChangedFileCoverageUnavailable, &operationalError{err}
-	}
+	var missing []string
 	for _, path := range logical {
 		if _, ok := seen[path]; !ok {
-			return changedFileCoverageResult(ctx, ChangedFileCoveragePartial)
+			missing = append(missing, path)
 		}
 	}
-	return changedFileCoverageResult(ctx, ChangedFileCoverageComplete)
+	if len(missing) == 0 {
+		return ChangedFileCoverageComplete, nil
+	}
+	// Review providers skip binary content such as images, so an unclaimed
+	// binary path does not make coverage partial. Every text path must still
+	// be claimed.
+	binary, err := m.binaryPaths(ctx, w, raw)
+	if err != nil {
+		return ChangedFileCoverageUnavailable, err
+	}
+	for _, path := range missing {
+		if !binary[path] {
+			return ChangedFileCoveragePartial, nil
+		}
+	}
+	return ChangedFileCoverageComplete, nil
 }
 
-func changedFileCoverageResult(ctx context.Context, result ChangedFileCoverage) (ChangedFileCoverage, error) {
-	if err := ctx.Err(); err != nil {
-		return ChangedFileCoverageUnavailable, &operationalError{err}
+// binaryPaths returns the changed paths Git reports as binary ("-\t-" in
+// --numstat), honouring the comparison's own attributes but no textconv.
+func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw []string) (map[string]bool, error) {
+	var output bytes.Buffer
+	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+		return nil, err
 	}
-	return result, nil
+	data := output.Bytes()
+	if len(data) != 0 && data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) > changedFilesCountLimit {
+		return nil, errVerification
+	}
+	allowed := make(map[string]bool, len(raw))
+	for _, path := range raw {
+		allowed[path] = true
+	}
+	binary := make(map[string]bool)
+	if len(data) == 0 {
+		return binary, nil
+	}
+	for _, entry := range bytes.Split(data[:len(data)-1], []byte{0}) {
+		fields := bytes.SplitN(entry, []byte{'\t'}, 3)
+		if len(fields) != 3 || !allowed[string(fields[2])] {
+			return nil, errVerification
+		}
+		if string(fields[0]) == "-" && string(fields[1]) == "-" {
+			binary[string(fields[2])] = true
+		}
+	}
+	if err := m.verify(ctx, w); err != nil {
+		return nil, err
+	}
+	return binary, nil
 }
 
 // The caller first validates every raw path under this same total deadline.
 func (m *Manager) reviewPaths(ctx context.Context, w Workspace, raw []string) ([]string, error) {
 	var output bytes.Buffer
-	// Raw bytes already include every path and its NUL. Name-status adds
-	// two bytes for a one-path status or five bytes for each two-path rename.
-	statusAllowance := int64(2*len(raw) + len(raw)/2)
-	// Explicitly bound exhaustive rename detection, independent of local Git config.
-	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit+statusAllowance, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--find-renames=50%", "-l1000", "--name-status", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--find-renames=50%", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
 	}
-	logical, err := reconcileRenamePaths(output.Bytes(), raw)
-	if err != nil {
-		return nil, err
+	logical, err := parseChangedPaths(output.Bytes())
+	if err != nil || len(logical) > len(raw) || len(raw) > 0 && len(logical) == 0 {
+		return nil, errVerification
+	}
+	allowed := make(map[string]bool, len(raw))
+	for _, path := range raw {
+		allowed[path] = true
+	}
+	for _, path := range logical {
+		if !allowed[path] {
+			return nil, errVerification
+		}
 	}
 	if err := m.verify(ctx, w); err != nil {
 		return nil, err
 	}
-	return logical, nil
-}
-
-// A logical record must account for every independently collected raw path.
-// Only the old side of an explicit rename may be absent from the result.
-func reconcileRenamePaths(data []byte, raw []string) ([]string, error) {
-	logical := make([]string, 0, len(raw))
-	if len(data) == 0 {
-		if len(raw) != 0 {
-			return nil, errVerification
-		}
-		return logical, nil
-	}
-	if data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) > 2*changedFilesCountLimit {
-		return nil, errVerification
-	}
-	remaining := make(map[string]struct{}, len(raw))
-	for _, path := range raw {
-		remaining[path] = struct{}{}
-	}
-	consume := func(path []byte) bool {
-		value := string(path)
-		if _, ok := remaining[value]; !ok {
-			return false
-		}
-		delete(remaining, value)
-		return true
-	}
-	records := bytes.Split(data[:len(data)-1], []byte{0})
-	for len(records) > 0 {
-		if len(records) < 2 {
-			return nil, errVerification
-		}
-		status, first := string(records[0]), records[1]
-		records = records[2:]
-		switch status {
-		case "A", "D", "M", "T":
-			if !consume(first) {
-				return nil, errVerification
-			}
-			logical = append(logical, string(first))
-		default:
-			if len(status) != 4 || status[0] != 'R' || len(records) == 0 {
-				return nil, errVerification
-			}
-			for _, digit := range status[1:] {
-				if digit < '0' || digit > '9' {
-					return nil, errVerification
-				}
-			}
-			score, err := strconv.Atoi(status[1:])
-			if err != nil || score < 50 || score > 100 || !consume(first) || !consume(records[0]) {
-				return nil, errVerification
-			}
-			logical, records = append(logical, string(records[0])), records[1:]
-		}
-	}
-	if len(remaining) != 0 {
-		return nil, errVerification
-	}
-	sort.Strings(logical)
 	return logical, nil
 }
 

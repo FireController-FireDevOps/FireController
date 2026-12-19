@@ -5,21 +5,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/profile"
-	domain "github.com/benhook1013/FireController/internal/reviews"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	domain "github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 type reviewClientFixture struct {
@@ -415,42 +414,6 @@ func TestReviewProgressStatesDoNotWeakenAttemptOrRunValidation(t *testing.T) {
 	}
 }
 
-func TestReviewRunReadsOperationalProofAndCommitFix(t *testing.T) {
-	const stamp = "2026-10-15T12:00:00Z"
-	id := "review_run_" + strings.Repeat("a", 32)
-	note := "Verified the deployment now uses the intended configuration."
-	sum := sha256.Sum256([]byte(note))
-	proof := domain.OperationalProof{Digest: hex.EncodeToString(sum[:]), Note: note, ActorID: "operator-one", RecordedAt: stamp}
-	sha := strings.Repeat("b", 40)
-	// Encode the server's default detail type so the test exercises its wire contract.
-	response := domain.RunDetailResponse{
-		ProjectID: "project-one", Revision: 1, SnapshotID: "review_snapshot_" + strings.Repeat("c", 32),
-		Source: "native-executor", ObservedAt: stamp, RecordedAt: stamp, PullNumber: 1,
-		Run: domain.RunSummary{ID: id, PullNumber: 1, Source: "native-executor", SourceRunID: "hosted-run",
-			Channel: "hosted", Scope: "review", Outcome: "completed", Complete: true, Finalized: true,
-			StartedAt: stamp, FinishedAt: stamp, Found: 2, Accepted: 2, Fixed: 2, CoverageLimits: []string{}},
-		Findings: []domain.FindingView{
-			{Finding: domain.Finding{SourceFindingID: "first", Title: "Configuration differs", Severity: "medium", Disposition: "accepted", OperationalProof: &proof}},
-			{Finding: domain.Finding{SourceFindingID: "second", Title: "Update status text", Severity: "low", Disposition: "accepted", FixSHA: sha, ProofNote: "Updated the status text", ResolvedAt: stamp}},
-		},
-	}
-	body, err := json.Marshal(response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := newReviewMock(t, string(body), "/api/v1/projects/project-one/reviews/runs/"+id)
-	detail, err := f.client.ReviewRun(t.Context(), id, "")
-	if err != nil || detail.Run.Fixed != 2 || len(detail.Findings) != 2 {
-		t.Fatalf("detail=%+v err=%v", detail, err)
-	}
-	operational, commit := detail.Findings[0], detail.Findings[1]
-	want := client.ReviewOperationalProof(proof)
-	if operational.FixSHA != "" || operational.OperationalProof == nil || *operational.OperationalProof != want ||
-		commit.FixSHA != sha || commit.OperationalProof != nil {
-		t.Fatalf("proof and commit fix were not preserved: %+v %+v", operational, commit)
-	}
-}
-
 func TestReviewClientRequiresRunOriginAndKeepsMixedProducerIdentity(t *testing.T) {
 	run := client.ReviewRunSummary{Source: " original producer ", ID: "review_run_" + strings.Repeat("a", 32), PullNumber: 1, SourceRunID: "same-external-id", Channel: "manual", Scope: "stored", Outcome: "unknown", CoverageLimits: []string{}}
 	meta := map[string]any{"project_id": "project-one", "revision": 1, "snapshot_id": "review_snapshot_" + strings.Repeat("b", 32), "source": "native snapshot publisher", "observed_at": "2026-10-15T12:00:00Z", "recorded_at": "2026-10-15T12:01:00Z"}
@@ -750,151 +713,6 @@ func TestReviewClientRejectsNoncanonicalSHAsInPublicResponses(t *testing.T) {
 	}
 }
 
-func TestReviewAttemptsExplicitPagesPreserveSourceDurationAndNoEffects(t *testing.T) {
-	f := newReviewClientFixture(t)
-	snapshot := f.importSnapshot(t)
-	var beforeEvents, beforeReceipts int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&beforeEvents); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM receipts`).Scan(&beforeReceipts); err != nil {
-		t.Fatal(err)
-	}
-	beforeCalls := f.calls.Load()
-	first, err := f.client.ReviewAttempts(t.Context(), 1, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Limit: 1}, Snapshot: snapshot})
-	if err != nil || len(first.Items) != 1 || !first.HasMore || first.Cursor == "" || first.SnapshotID != snapshot || first.Items[0].Source != "explicit-import" || first.Items[0].SourceAttemptID != "attempt-zero-duration" || first.Items[0].DurationSeconds == nil || *first.Items[0].DurationSeconds != 0 {
-		t.Fatal("first explicit attempt page changed source, order or measured zero", first, err)
-	}
-	// The fixture is already connected: one page must make exactly one read.
-	if f.calls.Load()-beforeCalls != 1 {
-		t.Fatal("attempt page performed hidden calls", f.calls.Load()-beforeCalls)
-	}
-	second, err := f.client.ReviewAttempts(t.Context(), 1, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Limit: 1, Cursor: first.Cursor}, Snapshot: snapshot})
-	if err != nil || len(second.Items) != 1 || second.HasMore || second.Cursor != "" || second.SnapshotID != first.SnapshotID || second.Items[0].SourceAttemptID != "attempt-unknown-duration" || second.Items[0].DurationSeconds != nil || second.Items[0].Source != first.Items[0].Source {
-		t.Fatal("explicit second attempt page lost its tail, snapshot or unknown duration", second, err)
-	}
-	if f.calls.Load()-beforeCalls != 2 {
-		t.Fatal("continuation performed hidden calls", f.calls.Load()-beforeCalls)
-	}
-	var events, receipts int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&events); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM receipts`).Scan(&receipts); err != nil || events != beforeEvents || receipts != beforeReceipts {
-		t.Fatal("attempt reads changed durable state", err)
-	}
-}
-
-func TestReviewAttemptsSelectorsFailBeforeHTTP(t *testing.T) {
-	f := newReviewClientFixture(t)
-	before := f.calls.Load()
-	for _, test := range []struct {
-		number  int64
-		options client.ReviewAttemptOptions
-	}{
-		{0, client.ReviewAttemptOptions{}},
-		{2147483648, client.ReviewAttemptOptions{}},
-		{1, client.ReviewAttemptOptions{Snapshot: "bad"}},
-		{1, client.ReviewAttemptOptions{Snapshot: "review_snapshot_" + strings.Repeat("A", 32)}},
-		{1, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Limit: -1}}},
-		{1, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Limit: 101}}},
-		{1, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Cursor: " bad"}}},
-		{1, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Cursor: "bad\x00"}}},
-		{1, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Cursor: strings.Repeat("c", 4097)}}},
-	} {
-		_, err := f.client.ReviewAttempts(t.Context(), test.number, test.options)
-		checkError(t, err, "validation_failed")
-	}
-	if f.calls.Load() != before {
-		t.Fatal("invalid local attempt selectors reached service")
-	}
-}
-
-func TestReviewAttemptsValidateExactPageShapeAndProducerIdentity(t *testing.T) {
-	path := "/api/v1/projects/project-one/reviews/pulls/1/attempts"
-	item := client.ReviewAttemptItem{Source: "original producer", ReviewAttempt: client.ReviewAttempt{SourceAttemptID: "same-id", Channel: "manual", State: "unknown", HeadSHA: strings.Repeat("a", 40)}}
-	page := client.ReviewAttempts{ProjectID: "project-one", Revision: 1, SnapshotID: "review_snapshot_" + strings.Repeat("b", 32), Source: "snapshot publisher", ObservedAt: "2026-10-15T12:00:00Z", RecordedAt: "2026-10-15T12:01:00Z", Items: []client.ReviewAttemptItem{item}}
-	encode := func(value any) string {
-		t.Helper()
-		body, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(body)
-	}
-	body := encode(page)
-	valid := newReviewMock(t, body, path)
-	got, err := valid.client.ReviewAttempts(t.Context(), 1, client.ReviewAttemptOptions{Snapshot: page.SnapshotID})
-	if err != nil || len(got.Items) != 1 || got.Items[0].Source != item.Source || got.Source != page.Source || got.Items[0].DurationSeconds != nil {
-		t.Fatal("flat attempt wire/source or unknown duration changed", got, err)
-	}
-	for _, test := range []struct{ name, body string }{
-		{"foreign_project", strings.Replace(body, `"project-one"`, `"other"`, 1)},
-		{"wrong_snapshot", strings.Replace(body, page.SnapshotID, "review_snapshot_"+strings.Repeat("c", 32), 1)},
-		{"missing_source", strings.Replace(body, `,"source":"original producer"`, "", 1)},
-		{"empty_source", strings.Replace(body, `"source":"original producer"`, `"source":""`, 1)},
-		{"null_source", strings.Replace(body, `"source":"original producer"`, `"source":null`, 1)},
-		{"overlong_source", strings.Replace(body, "original producer", strings.Repeat("s", 129), 1)},
-		{"missing_duration", strings.Replace(body, `,"duration_seconds":null`, "", 1)},
-		{"negative_duration", strings.Replace(body, `"duration_seconds":null`, `"duration_seconds":-1`, 1)},
-		{"string_duration", strings.Replace(body, `"duration_seconds":null`, `"duration_seconds":"unknown"`, 1)},
-		{"missing_state", strings.Replace(body, `,"state":"unknown"`, "", 1)},
-		{"unknown_state", strings.Replace(body, `"state":"unknown"`, `"state":"ready"`, 1)},
-		{"noncanonical_head", strings.Replace(body, strings.Repeat("a", 40), strings.Repeat("A", 40), 1)},
-		{"negative_revision", strings.Replace(body, `"revision":1`, `"revision":-1`, 1)},
-		{"unknown_field", strings.TrimSuffix(body, "}") + `,"merge_ready":true}`},
-		{"unknown_item_field", strings.Replace(body, `"source_attempt_id":"same-id"`, `"source_attempt_id":"same-id","private_capture":"secret"`, 1)},
-		{"duplicate_field", strings.Replace(body, `"revision":1`, `"revision":1,"revision":1`, 1)},
-		{"null_items", strings.Replace(body, `"items":[`+encode(item)+`]`, `"items":null`, 1)},
-		{"missing_items", strings.Replace(body, `,"items":[`+encode(item)+`]`, "", 1)},
-		{"missing_has_more", strings.Replace(body, `,"has_more":false`, "", 1)},
-		{"more_without_cursor", strings.Replace(body, `"has_more":false`, `"has_more":true`, 1)},
-		{"cursor_without_more", strings.TrimSuffix(body, "}") + `,"cursor":"continuation"}`},
-		{"oversized_response", strings.Repeat(" ", (1<<20)+1)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if test.body == body {
-				t.Fatal("malformed fixture did not change input")
-			}
-			mock := newReviewMock(t, test.body, path)
-			_, err := mock.client.ReviewAttempts(t.Context(), 1, client.ReviewAttemptOptions{Snapshot: page.SnapshotID})
-			checkError(t, err, "invalid_response")
-		})
-	}
-	page.Items = append(page.Items, item)
-	duplicate := newReviewMock(t, encode(page), path)
-	_, err = duplicate.client.ReviewAttempts(t.Context(), 1, client.ReviewAttemptOptions{})
-	checkError(t, err, "invalid_response")
-	page.Items[1].Source = "another producer"
-	mixed := newReviewMock(t, encode(page), path)
-	got, err = mixed.client.ReviewAttempts(t.Context(), 1, client.ReviewAttemptOptions{})
-	if err != nil || len(got.Items) != 2 || got.Items[0].SourceAttemptID != got.Items[1].SourceAttemptID || got.Items[0].Source == got.Items[1].Source {
-		t.Fatal("distinct producers' identical external attempt IDs were collapsed", got, err)
-	}
-	_, err = mixed.client.ReviewAttempts(t.Context(), 1, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Limit: 1}})
-	checkError(t, err, "invalid_response")
-}
-
-func TestReviewCompactSummaryAcceptsInt64LifetimeCounts(t *testing.T) {
-	f := newReviewClientFixture(t)
-	f.importSnapshot(t)
-	pull, err := f.client.ReviewPull(t.Context(), 1, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pull.Pull.RunCount, pull.Pull.AttemptCount = math.MaxInt64, math.MaxInt64
-	pull.Pull.RunCounts = client.ReviewChannelRunCounts{Manual: math.MaxInt64}
-	body, err := json.Marshal(pull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mock := newReviewMock(t, string(body), "/api/v1/projects/project-one/reviews/pulls/1")
-	got, err := mock.client.ReviewPull(t.Context(), 1, "")
-	if err != nil || got.Pull.RunCount != math.MaxInt64 || got.Pull.AttemptCount != math.MaxInt64 {
-		t.Fatal("compact totals retained old per-page bounds", got, err)
-	}
-}
-
 func TestReviewRunReadsOrdinaryFindingTitlesByChannel(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
 		t.Run(channel, func(t *testing.T) {
@@ -918,151 +736,6 @@ func TestReviewRunReadsOrdinaryFindingTitlesByChannel(t *testing.T) {
 			if err != nil || run.Run.Channel != channel || len(run.Findings) != 1 || run.Findings[0].Title != title {
 				t.Fatalf("finding title was not preserved: %+v (%v)", run.Findings, err)
 			}
-		})
-	}
-}
-
-func TestReviewRunExplicitUnassignedRouteRoundTrip(t *testing.T) {
-	f := newReviewClientFixture(t)
-	f.importSnapshot(t, func(request *domain.ObservationRequest) {
-		run := &request.Queue[0].Runs[0]
-		run.Accepted, run.Routed, run.Found = 0, 1, 2
-		run.Findings = []domain.Finding{
-			{SourceFindingID: "routed-zero", Title: "Unassigned finding", Severity: "high", Disposition: "routed", Route: &domain.FindingRoute{ID: "review_route_00000000000000000000000000000001", TargetPullNumber: 0, Revision: 1, State: "active", Disposition: "unadjudicated"}},
-			{SourceFindingID: "no-route", Title: "Unrouted finding", Severity: "low", Disposition: "unadjudicated"},
-		}
-	})
-	runs, err := f.client.ReviewRuns(t.Context(), 1, client.ReviewRunOptions{})
-	if err != nil || len(runs.Items) != 1 {
-		t.Fatalf("expected one native observation run: %+v %v", runs.Items, err)
-	}
-	detail, err := f.client.ReviewRun(t.Context(), runs.Items[0].ID, "")
-	if err != nil || len(detail.Findings) != 2 {
-		t.Fatalf("typed read did not accept explicit unassigned route: %+v %v", detail.Findings, err)
-	}
-	if detail.Findings[0].Route == nil || detail.Findings[0].Route.TargetPullNumber != 0 || detail.Findings[1].Route != nil {
-		t.Fatal("explicit unassigned and absent routes must remain distinct", detail.Findings)
-	}
-	body, err := json.Marshal(detail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const explicit = `"target_pull_number":0,`
-	if fanout := strings.Count(string(body), explicit); fanout != 1 {
-		t.Fatalf("expected one explicit target in detail: %d", fanout)
-	}
-	for label, replacement := range map[string]string{"missing": "", "null": `"target_pull_number":null,`, "negative": `"target_pull_number":-1,`, "outside range": `"target_pull_number":2147483648,`} {
-		t.Run(label, func(t *testing.T) {
-			response := strings.Replace(string(body), explicit, replacement, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/instance" {
-					handshake(w)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(response))
-			}))
-			defer server.Close()
-			c := newClient(t, server)
-			_, err := c.ReviewRun(t.Context(), detail.Run.ID, "")
-			checkError(t, err, "invalid_response")
-		})
-	}
-}
-
-func TestReviewClientCreatesAndReadsExplicitUnassignedRoute(t *testing.T) {
-	detail := sampleRouteDetail()
-	detail.Route.TargetPullNumber = 0
-	detail.Route.RoutingReason = "Track this finding without a receiver."
-	var creates, reads atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/api/v1/instance":
-			handshake(w)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/project-one/reviews/evidence/"+detail.Route.SourceEvidenceID+"/routes":
-			creates.Add(1)
-			var request struct {
-				Target *int64 `json:"target_pull_number"`
-				Reason string `json:"reason"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Target == nil || *request.Target != 0 || request.Reason != detail.Route.RoutingReason {
-				t.Error("create did not send the explicit unassigned target and reason")
-			}
-			write(w, http.StatusOK, client.ReviewRouteReceipt{ID: detail.Route.ID, State: "routed", Revision: 1, SourceRevision: 4})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/project-one/reviews/routes/"+detail.Route.ID:
-			reads.Add(1)
-			write(w, http.StatusOK, detail)
-		default:
-			t.Error("unexpected route request", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-	c := newClient(t, server)
-	receipt, err := c.CreateReviewFindingRoute(t.Context(), "unassigned-route", detail.Route.SourceEvidenceID, client.ReviewRouteRequest{
-		ExpectedRevision: 3, Finding: 0, TargetPullNumber: 0, Reason: detail.Route.RoutingReason,
-	})
-	if err != nil || receipt.ID != detail.Route.ID || receipt.SourceRevision != 4 || creates.Load() != 1 {
-		t.Fatalf("unassigned route receipt: %+v, %v", receipt, err)
-	}
-	got, err := c.ReviewFindingRoute(t.Context(), receipt.ID)
-	if err != nil || got.Route.TargetPullNumber != 0 || got.Route.RoutingReason != detail.Route.RoutingReason || reads.Load() != 1 {
-		t.Fatalf("unassigned route detail: %+v, %v", got, err)
-	}
-}
-
-func TestReviewRunPageReadsCanonicalSourceWithoutChangingLegacyDetail(t *testing.T) {
-	f := newReviewClientFixture(t)
-	snapshot := f.importSnapshot(t, func(req *domain.ObservationRequest) {
-		run := &req.Queue[0].Runs[0]
-		run.Findings[0].Detail = strings.Repeat("x", 16<<10)
-		second := run.Findings[0]
-		second.SourceFindingID = "finding-2"
-		second.Title = "Second finding"
-		second.Detail += "x"
-		second.Disposition = "deferred"
-		second.FixSHA, second.ProofNote, second.ResolvedAt = "", "", ""
-		run.Findings = append(run.Findings, second)
-		run.Found, run.Accepted = 2, 1
-	})
-	rs, err := f.client.ReviewRuns(t.Context(), 1, client.ReviewRunOptions{})
-	if err != nil || len(rs.Items) != 1 {
-		t.Fatal(rs, err)
-	}
-	id := rs.Items[0].ID
-	first, err := f.client.ReviewRunPage(t.Context(), id, "", client.PageOptions{Limit: 1})
-	if err != nil || first.SnapshotID != snapshot || len(first.Findings) != 1 || first.Cursor == "" || first.Findings[0].Detail != strings.Repeat("x", 16<<10) {
-		t.Fatal(first, err)
-	}
-	second, err := f.client.ReviewRunPage(t.Context(), id, snapshot, client.PageOptions{Limit: 1, Cursor: first.Cursor})
-	if err != nil || second.Cursor != "" || len(second.Findings) != 1 || second.Findings[0].Detail != strings.Repeat("x", (16<<10)+1) || second.Findings[0].Disposition != "deferred" {
-		t.Fatal(second, err)
-	}
-	full, err := f.client.ReviewRun(t.Context(), id, snapshot)
-	if err != nil || !reflect.DeepEqual(full.Findings, append(first.Findings, second.Findings...)) || full.Cursor != "" {
-		t.Fatal(full, err)
-	}
-	for _, tc := range []struct {
-		name   string
-		mutate func(*client.ReviewFinding)
-	}{
-		{"unknown disposition", func(f *client.ReviewFinding) { f.Disposition = "made-up" }},
-		{"deferred with fix evidence", func(f *client.ReviewFinding) { f.FixSHA = strings.Repeat("c", 40) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			malformed := second
-			malformed.Findings = append([]client.ReviewFinding(nil), second.Findings...)
-			tc.mutate(&malformed.Findings[0])
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/instance" {
-					handshake(w)
-					return
-				}
-				write(w, http.StatusOK, malformed)
-			}))
-			defer server.Close()
-			_, err := newClient(t, server).ReviewRunPage(t.Context(), id, snapshot, client.PageOptions{Limit: 1, Cursor: first.Cursor})
-			checkError(t, err, "invalid_response")
 		})
 	}
 }

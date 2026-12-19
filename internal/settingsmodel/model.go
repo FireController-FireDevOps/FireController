@@ -5,21 +5,73 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/gitref"
 )
 
 const (
-	Prefix         = "settings."
-	AutoRestack    = Prefix + "review.auto_restack"
-	HostedDispatch = Prefix + "review.hosted_dispatch"
-	CLIDispatch    = Prefix + "review.cli_dispatch"
-	On             = "on"
-	Off            = "off"
-	Hold           = "hold"
-	Quiet          = "quiet"
-	ContactFeed    = Prefix + "contact.feed"
+	Prefix      = "settings."
+	AutoRestack = Prefix + "review.auto_restack"
+	// IntegrationBranch names the branch every open PR's head must reach.
+	IntegrationBranch = Prefix + "review.integration_branch"
+	HostedDispatch    = Prefix + "review.hosted_dispatch"
+	CLIDispatch       = Prefix + "review.cli_dispatch"
+	On                = "on"
+	Off               = "off"
+	Hold              = "hold"
+	Quiet             = "quiet"
+	ContactFeed       = Prefix + "contact.feed"
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
+
+	// Review provider writes and cadence.
+	SummaryPosts     = Prefix + "review.summary_posts"
+	BaseRepair       = Prefix + "review.base_repair"
+	PollOpenSeconds  = Prefix + "review.poll_open_seconds"
+	PollCISeconds    = Prefix + "review.poll_ci_seconds"
+	PlanRescan       = Prefix + "review.plan_rescan_seconds"
+	CLIPrepare       = Prefix + "review.cli_prepare_seconds"
+	HostedPrepare    = Prefix + "review.hosted_prepare_seconds"
+	DispatchBudget   = Prefix + "review.dispatch_seconds"
+	GitFetchBudget   = Prefix + "review.git_fetch_seconds"
+	CLISlots         = Prefix + "review.cli_slots"
+	CaptureDays      = Prefix + "retention.capture_days"
+	DecisionDays     = Prefix + "retention.decision_days"
+	DiskWarnPercent  = Prefix + "health.disk_warn_percent"
+	DiskCritPercent  = Prefix + "health.disk_critical_percent"
+	MemoryPercent    = Prefix + "health.memory_warn_percent"
+	StuckSeconds     = Prefix + "health.stuck_work_seconds"
+	HostedStuck      = Prefix + "health.hosted_stuck_seconds"
+	RestoreProofDays = Prefix + "health.restore_proof_max_age_days"
+	ReminderFirst    = Prefix + "inbox.reminder_first_seconds"
+	ReminderSecond   = Prefix + "inbox.reminder_second_seconds"
+
+	// Settings kept in their own revisioned records. Running review work pins
+	// those records by revision, so the registry reads and writes them there.
+	ReviewPaused     = Prefix + "review.paused"
+	ReviewMode       = Prefix + "review.mode"
+	ReviewQueueSort  = Prefix + "review.queue_sort"
+	ReviewChannels   = Prefix + "review.channels"
+	AutomaticHosted  = Prefix + "review.automatic_hosted"
+	AutomaticCLI     = Prefix + "review.automatic_cli"
+	RequiredChannels = Prefix + "review.required_channels"
+	MaxReviewFiles   = Prefix + "review.max_files"
+	BlockOnIncoming  = Prefix + "review.block_on_incoming_findings"
+	RoundDefaults    = Prefix + "review.round_defaults"
+	RoundSizeTiers   = Prefix + "review.round_size_tiers"
+	WatchedBranches  = Prefix + "ci.watched_branches"
+	OperationsHome   = Prefix + "health.operations_home"
+	Operators        = Prefix + "health.operators"
+
+	// Stores that keep a setting outside the variable history.
+	StoreExecution = "review_execution"
+	StoreSchedule  = "review_scheduling"
+	StorePolicy    = "review_policy"
+	StoreBranches  = "watched_branches"
+	StoreHealth    = "instance_health"
 
 	RoutineWakeIntervalPrefix = Prefix + "wake.routine_interval_seconds."
 	RoutineWakeDefaultSeconds = 900
@@ -45,98 +97,164 @@ type Descriptor struct {
 	InstanceVetoValue string            `json:"instance_veto_value,omitempty"`
 	RestartRequired   bool              `json:"restart_required"`
 	WorkerID          string            `json:"worker_id,omitempty"`
-	MaxSeconds        int               `json:"max_seconds,omitempty"`
+	// Integer settings carry their inclusive bounds and unit.
+	Minimum *int   `json:"minimum,omitempty"`
+	Maximum *int   `json:"maximum,omitempty"`
+	Unit    string `json:"unit,omitempty"`
+	// Store names the record that keeps a setting outside the variable
+	// history. Its revision is that record's revision, shared by its keys.
+	Store string `json:"store,omitempty"`
 }
 
-type reviewDescriptor struct {
-	key, description, effectBoundary, defaultValue, stopValue string
+// MaxTextBytes bounds a text setting's value.
+const MaxTextBytes = 2048
+
+var (
+	bothScopes    = []string{"instance", "project"}
+	projectScope  = []string{"project"}
+	instanceScope = []string{"instance"}
+)
+
+// spec is one registry row. A stop value of off or hold is an instance veto.
+type spec struct {
+	key, description, boundary, def string
+	values                          []string
+	scopes                          []string
+	stop                            string
+	min, max                        int
+	unit                            string
+	// text marks a free-form value its store validates; store names its
+	// record; write lowers project writes to project_write.
+	text         bool
+	store, write string
 }
 
-var reviewDescriptors = [...]reviewDescriptor{
-	{AutoRestack, "Automatically restack stacked review PRs.", "before_automatic_branch_push", Off, Off},
-	{CLIDispatch, "Admit new CLI provider processes.", "before_cli_process_launch", On, Hold},
-	{HostedDispatch, "Admit new Hosted allowance queries and review posts.", "before_hosted_allowance_query_or_review_post", On, Hold},
+const day = 24 * 60 * 60
+
+// registry is the one list of operator settings, in display order.
+var registry = []spec{
+	{key: AutoRestack, description: "Automatically restack stacked review PRs.", boundary: "before_automatic_branch_push", def: Off, values: []string{On, Off}, scopes: bothScopes, stop: Off},
+	{key: IntegrationBranch, description: "Branch that must contain every queued PR's head, for example develop. While auto-restack is on, a PR head the branch lacks is merged into it once the head's own Actions CI is green, and a conflict reaches the PR's review owner. Empty turns this off.", boundary: "before_automatic_branch_push", def: "", text: true, scopes: projectScope},
+	{key: CLIDispatch, description: "Admit new CLI provider processes.", boundary: "before_cli_process_launch", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
+	{key: HostedDispatch, description: "Admit new Hosted allowance queries and review posts.", boundary: "before_hosted_allowance_query_or_review_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
+	{key: SummaryPosts, description: "Post review summaries to GitHub. Hold keeps finished summaries queued until released.", boundary: "before_review_summary_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
+	{key: BaseRepair, description: "Reapply a PR's own base branch when GitHub's recorded base commit is stale. Hold leaves the PR held for its owner.", boundary: "before_pull_base_repair", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
+	{key: PollOpenSeconds, description: "Seconds between metadata polls of an open PR. With signed webhooks the poll is a fallback of at least 600 seconds.", boundary: "next_pull_poll", def: "60", scopes: bothScopes, min: 10, max: day, unit: "seconds"},
+	{key: PollCISeconds, description: "Seconds between CI polls of an open PR. With signed webhooks the poll is a fallback of at least 900 seconds.", boundary: "next_ci_poll", def: "300", scopes: bothScopes, min: 10, max: day, unit: "seconds"},
+	{key: PlanRescan, description: "Seconds between idle review planning passes. State changes still wake planning at once.", boundary: "next_idle_planning_pass", def: "15", scopes: instanceScope, min: 1, max: 300, unit: "seconds"},
+	{key: CLIPrepare, description: "Seconds a CLI review may spend preparing its source before it is retried.", boundary: "before_cli_preparation", def: "120", scopes: bothScopes, min: 30, max: 3600, unit: "seconds"},
+	{key: HostedPrepare, description: "Seconds a Hosted review may spend preparing its source before it is retried.", boundary: "before_hosted_preparation", def: "300", scopes: bothScopes, min: 30, max: 3600, unit: "seconds"},
+	{key: DispatchBudget, description: "Seconds the dispatch phase of one review may run.", boundary: "before_review_dispatch", def: "1200", scopes: bothScopes, min: 60, max: 4 * 3600, unit: "seconds"},
+	{key: GitFetchBudget, description: "Seconds one review workspace Git fetch may take.", boundary: "before_workspace_fetch", def: "60", scopes: bothScopes, min: 10, max: 1800, unit: "seconds"},
+	{key: CLISlots, description: "Most CLI reviews the instance runs at once, across all logins.", boundary: "before_cli_admission", def: "4", scopes: instanceScope, min: 1, max: 16, unit: "count"},
+	{key: CaptureDays, description: "Days a finished review capture is kept before it is released.", boundary: "next_capture_prune", def: "30", scopes: instanceScope, min: 1, max: 3650, unit: "days"},
+	{key: DecisionDays, description: "Days review selection decisions are kept. The newest 256 per project and channel are always kept.", boundary: "next_decision_prune", def: "7", scopes: instanceScope, min: 1, max: 3650, unit: "days"},
+	{key: DiskWarnPercent, description: "Free data-volume percent below which health warns.", boundary: "next_health_check", def: "15", scopes: instanceScope, min: 1, max: 50, unit: "percent"},
+	{key: DiskCritPercent, description: "Free data-volume percent below which health is critical.", boundary: "next_health_check", def: "5", scopes: instanceScope, min: 1, max: 50, unit: "percent"},
+	{key: MemoryPercent, description: "Memory use, as a percent of the controller's limit, that warns after three checks.", boundary: "next_health_check", def: "85", scopes: instanceScope, min: 50, max: 99, unit: "percent"},
+	{key: StuckSeconds, description: "Seconds before queued review work with no progress is reported as stuck.", boundary: "next_health_check", def: "7200", scopes: instanceScope, min: 600, max: 7 * day, unit: "seconds"},
+	{key: HostedStuck, description: "Seconds before a running Hosted review with no progress is reported as stuck.", boundary: "next_health_check", def: "3600", scopes: instanceScope, min: 600, max: 7 * day, unit: "seconds"},
+	{key: RestoreProofDays, description: "Days before a missing weekly restore proof raises a health issue.", boundary: "next_health_check", def: "8", scopes: instanceScope, min: 1, max: 60, unit: "days"},
+	{key: ReminderFirst, description: "Seconds before an unanswered owned condition or pending inbox gets its first reminder.", boundary: "next_reminder_check", def: "3600", scopes: bothScopes, min: 300, max: 7 * day, unit: "seconds"},
+	{key: ReminderSecond, description: "Seconds before the second and later reminders.", boundary: "next_reminder_check", def: "14400", scopes: bothScopes, min: 300, max: 7 * day, unit: "seconds"},
+	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "7200", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
+	{key: WorkerLaunchDeadline, description: "Seconds for a spawned worker to claim its wake and send its startup receipt.", boundary: "before_worker_launch_queued", def: "600", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
+	{key: ReviewPaused, description: "Pause all review execution for the project. Running work settles.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreExecution, write: "project_write"},
+	{key: ReviewMode, description: "Review PRs one at a time in stack order (stacked) or each on its own (independent).", boundary: "before_review_selection", def: "independent", values: []string{"independent", "stacked"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
+	{key: ReviewQueueSort, description: "Order the review queue automatically or keep the saved order.", boundary: "before_review_selection", def: "auto", values: []string{"auto", "manual"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
+	{key: ReviewChannels, description: "Review channels the project runs, comma separated: cli, hosted.", boundary: "before_review_selection", def: "cli,hosted", text: true, scopes: projectScope, store: StoreExecution, write: "project_write"},
+	{key: AutomaticHosted, description: "Start Hosted reviews automatically. Turning it on records you and your worker as the authorizer.", boundary: "before_automatic_review_request", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreSchedule, write: "project_write"},
+	{key: AutomaticCLI, description: "Start CLI reviews automatically. Turning it on records you and your worker as the authorizer.", boundary: "before_automatic_review_request", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreSchedule, write: "project_write"},
+	{key: RequiredChannels, description: "Review channels a PR needs before it counts as reviewed, comma separated: cli, hosted. Set this first; the other policy settings need it.", boundary: "next_policy_assessment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: MaxReviewFiles, description: "Most changed files a PR may have for review; 0 means no limit.", boundary: "before_review_request", def: "0", scopes: projectScope, min: 0, max: 100000, unit: "count", store: StorePolicy, write: "project_write"},
+	{key: BlockOnIncoming, description: "Hold new reviews of a PR while it has incoming findings to decide.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: RoundDefaults, description: "Fixed round limits for new PRs as JSON, for example {\"hosted\":{\"minimum\":1,\"maximum\":2},\"cli\":{\"minimum\":1,\"maximum\":3}}. Replaces round size tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: RoundSizeTiers, description: "Three file-count tiers that set new PRs' rounds, as JSON. Replaces fixed round limits. Unset uses the built-in tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: WatchedBranches, description: "Branches whose CI failures raise an alert, comma separated (at most ten).", boundary: "next_branch_ci_check", def: "", text: true, scopes: projectScope, store: StoreBranches, write: "project_write"},
+	{key: OperationsHome, description: "Project that receives instance health issues. Changing it clears the operators.", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
+	{key: Operators, description: "Workers in the operations home project who receive instance health issues, comma separated (at most 16).", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
+	{key: ContactFeed, description: "Send watched branch CI failures and verified queued PR merges to the project contact. Quiet delivers to the inbox without a wake.", boundary: "before_contact_notice_publication", def: Off, values: []string{Off, On, Quiet}, scopes: projectScope},
 }
 
-// ReviewSettings lists the shared review descriptors.
-func ReviewSettings() []Descriptor {
-	out := make([]Descriptor, 0, len(reviewDescriptors))
-	for _, setting := range reviewDescriptors {
-		out = append(out, setting.descriptor())
+func (s spec) descriptor() Descriptor {
+	write := map[string]string{}
+	for _, scope := range s.scopes {
+		switch {
+		case scope == "instance":
+			write[scope] = "instance_admin"
+		case s.write != "":
+			write[scope] = s.write
+		default:
+			write[scope] = "project_admin"
+		}
 	}
-	return out
+	d := Descriptor{
+		Key: s.key, Description: s.description, Default: s.def, Scopes: slices.Clone(s.scopes),
+		ReadAuthority: "project_read", WriteAuthority: write, Effect: "live", EffectBoundary: s.boundary, Store: s.store,
+	}
+	if s.text {
+		d.Type, d.Values = "text", []string{}
+		return d
+	}
+	if s.unit != "" {
+		minimum, maximum := s.min, s.max
+		d.Type, d.Values, d.Minimum, d.Maximum, d.Unit = "integer", []string{}, &minimum, &maximum, s.unit
+		return d
+	}
+	d.Type, d.Values = "enum", slices.Clone(s.values)
+	if s.stop != "" && slices.Contains(s.scopes, "instance") {
+		d.InstanceOffVeto, d.InstanceVetoValue = s.stop == Off, s.stop
+	}
+	return d
 }
 
-// Settings lists the finite registry. Worker-specific settings are looked up by key.
-func Settings() []Descriptor {
-	out := ReviewSettings()
-	for _, key := range []string{JobQuietTimeout, WorkerLaunchDeadline, ContactFeed} {
+// ReviewSettings lists the shared review dispatch descriptors.
+func ReviewSettings() []Descriptor {
+	out := []Descriptor{}
+	for _, key := range []string{AutoRestack, CLIDispatch, HostedDispatch} {
 		setting, _ := Lookup(key)
 		out = append(out, setting)
 	}
 	return out
 }
 
-func (setting reviewDescriptor) descriptor() Descriptor {
-	return Descriptor{
-		Key: setting.key, Description: setting.description, Type: "enum", Default: setting.defaultValue,
-		Values: []string{On, setting.stopValue}, Scopes: []string{"instance", "project"},
-		ReadAuthority: "project_read", WriteAuthority: map[string]string{"instance": "instance_admin", "project": "project_admin"},
-		Effect: "live", EffectBoundary: setting.effectBoundary,
-		InstanceOffVeto: setting.stopValue == Off, InstanceVetoValue: setting.stopValue,
+// Settings lists the finite registry. Worker-specific settings are looked up by key.
+func Settings() []Descriptor {
+	out := make([]Descriptor, 0, len(registry))
+	for _, s := range registry {
+		out = append(out, s.descriptor())
 	}
-}
-
-func contactFeedSetting() Descriptor {
-	return Descriptor{
-		Key: ContactFeed, Description: "Send watched branch CI failures and verified queued PR merges to the project contact. Quiet delivers to the inbox without a wake.",
-		Type: "enum", Default: Off, Values: []string{Off, On, Quiet}, Scopes: []string{"project"},
-		ReadAuthority: "project_read", WriteAuthority: map[string]string{"project": "project_admin"},
-		Effect: "live", EffectBoundary: "before_contact_notice_publication",
-	}
+	return out
 }
 
 func Lookup(key string) (Descriptor, bool) {
-	if key == ContactFeed {
-		return contactFeedSetting(), true
-	}
-	for _, setting := range reviewDescriptors {
-		if setting.key == key {
-			return setting.descriptor(), true
+	for _, s := range registry {
+		if s.key == key {
+			return s.descriptor(), true
 		}
-	}
-	var description, defaultValue, boundary string
-	switch key {
-	case JobQuietTimeout:
-		description, defaultValue, boundary = "Seconds before an active job without a blocker is quiet.", "7200", "before_quiet_work_check"
-	case WorkerLaunchDeadline:
-		description, defaultValue, boundary = "Seconds for a spawned worker to claim its wake and send its startup receipt.", "600", "before_worker_launch_queued"
-	}
-	if defaultValue != "" {
-		return Descriptor{
-			Key: key, Type: "integer", Description: description, Default: defaultValue, Values: []string{},
-			Scopes: []string{"instance", "project"}, ReadAuthority: "project_read",
-			WriteAuthority: map[string]string{"instance": "instance_admin", "project": "project_admin"},
-			Effect:         "live", EffectBoundary: boundary, MaxSeconds: 30 * 24 * 60 * 60,
-		}, true
 	}
 	worker, found := strings.CutPrefix(key, RoutineWakeIntervalPrefix)
 	id, validPrefix := strings.CutPrefix(worker, "worker_")
 	if found && validPrefix && len(id) == 32 && strings.Trim(id, "0123456789abcdef") == "" {
-		return Descriptor{
-			Key: key, Description: "Minimum seconds between automatic routine wakes for this worker (0 disables the minimum).",
-			Type: "integer", ReadAuthority: "project_read", WriteAuthority: map[string]string{"project": "project_admin"},
-			Default: strconv.Itoa(RoutineWakeDefaultSeconds), Values: []string{}, Scopes: []string{"project"},
-			Effect: "live", EffectBoundary: "before_automatic_routine_wake", WorkerID: worker, MaxSeconds: RoutineWakeMaxSeconds,
-		}, true
+		d := spec{key: key, description: "Minimum seconds between automatic routine wakes for this worker (0 disables the minimum).",
+			boundary: "before_automatic_routine_wake", def: strconv.Itoa(RoutineWakeDefaultSeconds), scopes: projectScope,
+			min: 0, max: RoutineWakeMaxSeconds, unit: "seconds"}.descriptor()
+		d.WorkerID = worker
+		return d, true
 	}
 	return Descriptor{}, false
 }
 
 func (d Descriptor) ValidValue(value string) bool {
-	if d.MaxSeconds > 0 {
-		seconds, err := strconv.Atoi(value)
-		return err == nil && (seconds > 0 || seconds == 0 && d.WorkerID != "") && seconds <= d.MaxSeconds && strconv.Itoa(seconds) == value
+	if d.Type == "integer" {
+		n, err := strconv.Atoi(value)
+		return err == nil && d.Minimum != nil && d.Maximum != nil && n >= *d.Minimum && n <= *d.Maximum && strconv.Itoa(n) == value
+	}
+	if d.Key == IntegrationBranch && value != "" && !gitref.ValidBranchName(value) {
+		return false
+	}
+	if d.Type == "text" {
+		return len(value) <= MaxTextBytes && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
 	}
 	return slices.Contains(d.Values, value)
 }

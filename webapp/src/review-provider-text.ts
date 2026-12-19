@@ -66,9 +66,14 @@ function outline(text: string, htmlBlocks = false): Outline {
         root = false;
         break;
     }
-    if ('children' in node) for (const child of (node as Parents).children) visit(child, root, inList || node.type === 'listItem');
+    if ('children' in node)
+      for (const child of (node as Parents).children) visit(child, root, inList || node.type === 'listItem');
   };
-  visit(fromMarkdown(text, htmlBlocks ? undefined : { extensions: [{ disable: { null: ['htmlFlow'] } }] }), true, false);
+  visit(
+    fromMarkdown(text, htmlBlocks ? undefined : { extensions: [{ disable: { null: ['htmlFlow'] } }] }),
+    true,
+    false,
+  );
   return result;
 }
 
@@ -240,6 +245,29 @@ class Edits {
   }
 }
 
+const htmlCodeReference = /&(?:#[0-9]{1,7}|#x[A-Fa-f0-9]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});/giu;
+
+function htmlCodeSpan(body: string, references: Map<string, string>): string {
+  const value = body
+    .replace(htmlCodeReference, (reference) => {
+      const cached = references.get(reference);
+      if (cached !== undefined) return cached;
+      // Sentinel letters make this one unambiguous Markdown text node. Decode
+      // only complete references, never Markdown escapes or the original body.
+      const paragraph = fromMarkdown('x' + reference + 'x').children[0];
+      const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
+      const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
+      references.set(reference, decoded);
+      return decoded;
+    })
+    .replace(/[\r\n]/gu, ' ');
+  let width = 1;
+  for (const run of value.matchAll(/`+/gu)) width = Math.max(width, run[0].length + 1);
+  const fence = '`'.repeat(width);
+  const pad = value.startsWith('`') || value.endsWith('`') || (/^ .* $/u.test(value) && /[^ ]/u.test(value));
+  return pad ? fence + ' ' + value + ' ' + fence : fence + value + fence;
+}
+
 function tagReplacement(name: string, tag: string): string {
   switch (name) {
     case 'picture':
@@ -352,9 +380,9 @@ function cleanHTML(text: string, compact: boolean): string {
   for (const [index, { name, closing }] of tags.entries()) {
     const scope = scopes[index];
     let stacks = byScope.get(scope);
-    if (!stacks) byScope.set(scope, stacks = new Map());
+    if (!stacks) byScope.set(scope, (stacks = new Map()));
     let stack = stacks.get(name);
-    if (!stack) stacks.set(name, stack = []);
+    if (!stack) stacks.set(name, (stack = []));
     if (!closing) stack.push(index);
     else {
       const opener = stack.pop();
@@ -396,8 +424,14 @@ function cleanHTML(text: string, compact: boolean): string {
       const tag = tags[i];
       if (tag.closing || tag.name !== 'details' || edits.covers(tag.start)) continue;
       const label = tags[i + 1];
-      if (!label || label.name !== 'summary' || label.closing || scopes[i] !== scopes[i + 1] ||
-          !between.test(mask.slice(tag.end, label.start))) continue;
+      if (
+        !label ||
+        label.name !== 'summary' ||
+        label.closing ||
+        scopes[i] !== scopes[i + 1] ||
+        !between.test(mask.slice(tag.end, label.start))
+      )
+        continue;
       const labelCloseIndex = closers.get(i + 1);
       // Inspect only the immediate label, never re-read a nested disclosure.
       if (labelCloseIndex === undefined || nextLabelBoundary[i + 1] !== labelCloseIndex) continue;
@@ -419,8 +453,24 @@ function cleanHTML(text: string, compact: boolean): string {
     for (const block of shape.code) if (block.block) edits.add(block.start, block.end);
   }
 
-  for (const tag of tags) {
+  const references = new Map<string, string>();
+  for (const [index, tag] of tags.entries()) {
     if (edits.covers(tag.start)) continue;
+    if (
+      tag.name === 'code' &&
+      !tag.closing &&
+      closers.get(index) === index + 1 &&
+      tags[index + 1] &&
+      !edits.covers(tags[index + 1].start) &&
+      !text.slice(tag.start, tag.end).endsWith('/>')
+    ) {
+      const close = tags[index + 1];
+      const body = text.slice(tag.end, close.start);
+      if (body && !/[<\r\n]/u.test(body)) {
+        edits.add(tag.start, close.end, htmlCodeSpan(body, references));
+        continue;
+      }
+    }
     const replacement = tagReplacement(tag.name, text.slice(tag.start, tag.end));
     if (replacement !== text.slice(tag.start, tag.end)) edits.add(tag.start, tag.end, replacement);
   }
@@ -532,14 +582,27 @@ function markerOnlyLine(line: string): boolean {
 function cleanedLines(text: string, title: string, compact: boolean): string {
   const shape = outline(text);
   const lines = text.split('\n');
-  const inCode = (line: number) =>
-    shape.code.some((range) => range.block && range.startLine <= line && line <= range.endLine);
-  const containerOf = (line: number) => {
-    let found: Container | undefined;
-    for (const item of shape.containers) {
-      if (item.startLine <= line && line <= item.endLine && (!found || item.start >= found.start)) found = item;
+  // Parser ranges arrive in source order. Advance only once per range,
+  // including across lines skipped with a title block.
+  let nextCode = 0;
+  let blockCodeThrough = 0;
+  let inlineCodeThrough = 0;
+  let nextContainer = 0;
+  const activeContainers: Container[] = [];
+  const discardEnded = (line: number) => {
+    while (activeContainers.length && activeContainers[activeContainers.length - 1].endLine < line) {
+      activeContainers.pop();
     }
-    return found;
+  };
+  const containerOf = (line: number) => {
+    while (nextContainer < shape.containers.length && shape.containers[nextContainer].startLine <= line) {
+      const item = shape.containers[nextContainer++];
+      discardEnded(item.startLine);
+      // Preorder puts the innermost/later container last, even on a shared line.
+      activeContainers.push(item);
+    }
+    discardEnded(line);
+    return activeContainers[activeContainers.length - 1];
   };
   let first = true;
   let skipThrough = 0;
@@ -561,7 +624,12 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
   for (const [index, line] of lines.entries()) {
     const number = index + 1;
     if (number <= skipThrough) continue;
-    const code = inCode(number);
+    while (nextCode < shape.code.length && shape.code[nextCode].startLine <= number) {
+      const range = shape.code[nextCode++];
+      if (range.block) blockCodeThrough = Math.max(blockCodeThrough, range.endLine);
+      else inlineCodeThrough = Math.max(inlineCodeThrough, range.endLine);
+    }
+    const code = number <= blockCodeThrough;
     const block = code ? undefined : shape.blocks.get(number);
     if (compact) {
       const container = containerOf(number);
@@ -581,8 +649,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       result.push({ line, code: true });
       continue;
     }
-    const metadata = !shape.code.some((range) => !range.block && range.startLine <= number && number <= range.endLine)
-      && providerMetadata(line);
+    const metadata = number > inlineCodeThrough && providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
     if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
@@ -606,20 +673,20 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     }
     result.push({ line, code: false });
   }
-  // Keep an empty quote line only where it separates two lines at its depth.
+  // Keep an empty quote line only where it separates two lines at its depth or deeper.
   let next = '';
   const separators = new Set<number>();
   for (let i = result.length - 1; i >= 0; i--) {
     const item = result[i];
     if (!item.code && emptyQuote.test(item.line)) {
-      if (quoteDepth(item.line) === quoteDepth(next)) separators.add(i);
+      if (quoteDepth(item.line) <= quoteDepth(next)) separators.add(i);
     } else if (item.code || item.line.trim()) next = item.line;
   }
   let previous = '';
   const kept: { line: string; code: boolean }[] = [];
   for (const [i, item] of result.entries()) {
     if (!item.code && emptyQuote.test(item.line)) {
-      if (!separators.has(i) || quoteDepth(item.line) !== quoteDepth(previous)) continue;
+      if (!separators.has(i) || quoteDepth(item.line) > quoteDepth(previous)) continue;
     } else if (item.code || item.line.trim()) previous = item.line;
     const blank = !item.code && !item.line.trim();
     if (blank && (!kept.length || kept[kept.length - 1].line === '')) continue;

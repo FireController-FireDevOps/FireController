@@ -24,11 +24,12 @@ var instancePattern = regexp.MustCompile(`^instance_[0-9a-f]{32}$`)
 var reasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,79}$`)
 
 type Row struct {
-	Label         string `json:"label,omitempty"`
-	State         string `json:"state"`
-	LastSuccessAt string `json:"last_success_at,omitempty"`
-	LastAttemptAt string `json:"last_attempt_at,omitempty"`
-	Reason        string `json:"reason,omitempty"`
+	Label          string `json:"label,omitempty"`
+	State          string `json:"state"`
+	LastSuccessAt  string `json:"last_success_at,omitempty"`
+	LastAttemptAt  string `json:"last_attempt_at,omitempty"`
+	LastTransferAt string `json:"last_transfer_at,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 type Snapshot struct {
@@ -36,6 +37,7 @@ type Snapshot struct {
 	CheckedAt string `json:"checked_at"`
 	Local     Row    `json:"local"`
 	Offsite   []Row  `json:"offsite"`
+	Restore   *Row   `json:"restore,omitempty"`
 }
 
 // Mirror is an operator-authored projection of retained transfer facts. ObservedAt
@@ -82,7 +84,7 @@ func (m Mirror) Valid() bool {
 		if m.LastAttemptAt != "" || m.AttemptReason != "" {
 			return false
 		}
-	case "running", "complete", "unchanged", "failed", "interrupted":
+	case "running", "complete", "unchanged", "failed", "interrupted", "cancelled_by_deploy":
 		if m.LastAttemptAt == "" {
 			return false
 		}

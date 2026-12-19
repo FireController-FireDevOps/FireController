@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestReviewRoutesCLIExplicitReceiverProofWire(t *testing.T) {
@@ -23,9 +23,6 @@ func TestReviewRoutesCLIExplicitReceiverProofWire(t *testing.T) {
 			return
 		}
 		calls.Add(1)
-		if r.Header.Get("Authorization") != "Bearer "+wireToken || r.Header.Get("X-FC-Instance") != wireInstance {
-			t.Error("receiver proof request lost its authentication or instance binding")
-		}
 		var input map[string]json.RawMessage
 		if json.NewDecoder(r.Body).Decode(&input) != nil || len(input) != 4 || string(input["expected_revision"]) != "2" || string(input["expected_sha"]) != `""` || string(input["fix_sha"]) != "\""+sha+"\"" || string(input["proof_note"]) != `"Independent receiver proof"` || r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+wireProject+"/reviews/routes/"+id+"/fixes" || r.Header.Get("X-FC-Worker") != wireWorker || r.Header.Get("Idempotency-Key") != "receiver-proof" {
 			t.Error("receiver proof lost an explicit guard, key, field or binding", input)

@@ -2,12 +2,14 @@ package reviewruntime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // StartCLIRecovery owns local verification, publication and settlement of
@@ -50,12 +52,7 @@ func (d *CLIDriver) StartCLIRecovery(ctx context.Context) (<-chan error, error) 
 			delay := 15 * time.Second
 			if err != nil {
 				// Keep recovering other PRs; a damaged attempt only slows the loop.
-				var custody *retainedCLICustodyError
-				if errors.As(err, &custody) {
-					slog.WarnContext(ctx, custody.Error(), "error_code", "retained_cli_capture_custody", "attempt_id", custody.attemptID)
-				} else {
-					slog.WarnContext(ctx, "Retained CLI recovery pass failed; retrying with backoff", "error_code", recoveryCode(err))
-				}
+				slog.WarnContext(ctx, "Retained CLI recovery pass failed; retrying with backoff", "error_code", recoveryCode(err))
 				if backoff == 0 {
 					backoff = 30 * time.Second
 				} else {
@@ -107,14 +104,29 @@ func (d *CLIDriver) recoverRawCLI(ctx context.Context) error {
 func (d *CLIDriver) recoverOneRawCLI(ctx context.Context, a reviewexec.Attempt) error {
 	exists, err := d.captures.Exists(a.ID)
 	if err != nil {
-		return retainedCLICustodyFailure(ctx, a.ID, err)
+		return err
 	}
 	if !exists {
 		return nil
 	}
-	record, _, err := d.captures.Read(ctx, a.ID)
+	data, err := d.captures.readCaptureBytes(ctx, a.ID)
 	if err != nil {
-		return retainedCLICustodyFailure(ctx, a.ID, err)
+		return err
+	}
+	record, err := decodeCaptureArtifact(a.ID, data, false)
+	if err != nil {
+		disposition := unreadableCLICapture(a.ID, data)
+		if disposition == "" || ctx.Err() != nil || d.engine == nil {
+			return err
+		}
+		// The original writer synced the bytes before linking the file. Ensure
+		// its directory entry is durable even if the writer's sync failed.
+		if syncErr := syncCaptureDirectory(d.captures.root); syncErr != nil {
+			return captureStorageFailure(syncErr)
+		}
+		ref := captureReference(data)
+		_, err = d.engine.SettleUnreadableCLI(ctx, d.capability.ID, a, ref.SHA256, ref.Bytes, disposition)
+		return err
 	}
 	if record.Capture.Started && record.Capture.Exited {
 		if err := d.engine.RecordCLIProcessExit(ctx, a.ProjectID, a.ID, record.FinishedAt); err != nil {
@@ -126,8 +138,36 @@ func (d *CLIDriver) recoverOneRawCLI(ctx context.Context, a reviewexec.Attempt) 
 	if err != nil {
 		return err
 	}
-	_, err = retainCLI(ctx, d.captures, d.engine, d.manager, a, w, record.Capture, record.StartedAt, record.FinishedAt, true)
+	_, err = RetainCLI(ctx, d.captures, d.engine, d.manager, a, w, record.Capture, record.StartedAt, record.FinishedAt)
 	return err
+}
+
+// The caller has read stable, bounded bytes and the ordinary decoder refused
+// them. Unknown formats and positively foreign envelopes stay unresolved.
+func unreadableCLICapture(attemptID string, data []byte) reviewexec.CLICaptureRefusal {
+	if len(data) == 0 {
+		return ""
+	}
+	if !json.Valid(data) {
+		return reviewexec.CLICaptureInvalidJSON
+	}
+	// Decode the identity independently of envelope fields that may be invalid.
+	var fields map[string]json.RawMessage
+	var owner string
+	var version int
+	if strictjson.Decode(data, &fields) != nil ||
+		json.Unmarshal(fields["attempt_id"], &owner) != nil || owner != attemptID ||
+		json.Unmarshal(fields["version"], &version) != nil {
+		return ""
+	}
+	switch version {
+	case 1:
+		return reviewexec.CLICaptureLegacyVersion
+	case 2, 3:
+		return reviewexec.CLICaptureInvalidEnvelope
+	default:
+		return ""
+	}
 }
 
 // A restart ended the process of these attempts. Settle each one whose raw
@@ -144,30 +184,19 @@ func (d *CLIDriver) settleRestartedCLI(ctx context.Context) error {
 		d.restartCursor = ""
 		return nil
 	}
+	d.restartCursor = attempts[len(attempts)-1].AttemptID
 	var failures []error
 	for _, a := range attempts {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(failures, err)...)
-		}
 		if !a.HasEvidence {
 			exists, err := d.captures.Exists(a.AttemptID)
-			if stop := ctx.Err(); stop != nil {
-				return errors.Join(append(failures, stop)...)
-			}
 			if err != nil {
-				d.restartCursor = a.AttemptID
-				failures = append(failures, retainedCLICustodyFailure(ctx, a.AttemptID, err))
+				failures = append(failures, err)
 				continue
 			}
 			if exists {
-				d.restartCursor = a.AttemptID
 				continue
 			}
 		}
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(failures, err)...)
-		}
-		d.restartCursor = a.AttemptID
 		if _, err := d.engine.SettleRestartedCLI(ctx, a); err != nil {
 			failures = append(failures, err)
 			continue
@@ -175,25 +204,6 @@ func (d *CLIDriver) settleRestartedCLI(ctx context.Context) error {
 		slog.InfoContext(ctx, "Settled a CLI review interrupted by a restart", "attempt_id", a.AttemptID)
 	}
 	return errors.Join(failures...)
-}
-
-// An inability to read or verify retained custody is not a review outcome.
-type retainedCLICustodyError struct {
-	attemptID string
-}
-
-func (*retainedCLICustodyError) Error() string {
-	return "Retained CLI recovery is held: cannot read or verify the original capture. Restore read access or restore the original capture from backup; recovery will retry automatically."
-}
-
-func retainedCLICustodyFailure(ctx context.Context, attemptID string, err error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if recoveryCode(err) != "capture_unavailable" {
-		return err
-	}
-	return &retainedCLICustodyError{attemptID: attemptID}
 }
 
 func recoveryCode(err error) string {

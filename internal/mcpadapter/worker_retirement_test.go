@@ -5,19 +5,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
 
-func TestWorkerRetirementSDKAndCLIExplicitRecipientWithoutIdentitySwitch(t *testing.T) {
+func TestWorkerRetirementSDKAndCLIForwardWithoutIdentitySwitch(t *testing.T) {
 	f := mutationFixture(t)
 	var retirePosts atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,12 +29,7 @@ func TestWorkerRetirementSDKAndCLIExplicitRecipientWithoutIdentitySwitch(t *test
 	}))
 	defer service.Close()
 	binding := profile.Context{Profile: "writer", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
-	adminFile := filepath.Join(t.TempDir(), "admin.token")
-	if err := os.WriteFile(adminFile, []byte(f.admin), 0600); err != nil {
-		t.Fatal(err)
-	}
 	writerPath := profiles(t, map[string]profile.Context{"writer": binding}, f.credential)
-	adminPath := profiles(t, map[string]profile.Context{"admin": binding}, adminFile)
 	sdk := reviewControlsStdio(t, writerPath, "writer")
 	invoke := func(path, selected string, args ...string) []byte {
 		t.Helper()
@@ -51,21 +44,11 @@ func TestWorkerRetirementSDKAndCLIExplicitRecipientWithoutIdentitySwitch(t *test
 	decodeResult(t, call(t, sdk, "inbox_send", map[string]any{"recipient_worker_id": f.recipient, "body": "Retirement must not silently acknowledge this", "idempotency_key": "retirement-message"}), &message)
 	var preview client.WorkerRetirement
 	decodeResult(t, call(t, sdk, "worker_retirement_read", map[string]any{"worker_id": f.recipient}), &preview)
-	if preview.CanRetire || preview.Retired || preview.Blockers.Messages.Count != 1 || !reflect.DeepEqual(preview.Blockers.Messages.IDs, []string{message.ID}) {
-		t.Fatal("unacknowledged message not visible", preview)
+	if !preview.CanRetire || preview.Retired || preview.MessagesToForward.Count != 1 || !reflect.DeepEqual(preview.MessagesToForward.IDs, []string{message.ID}) {
+		t.Fatal("message to forward not visible", preview)
 	}
-	blocked := diagnosticResult(t, call(t, sdk, "worker_retire", map[string]any{"worker_id": f.recipient, "idempotency_key": "blocked-retirement"}), "worker_retirement_blocked", false)
-	var blockers client.WorkerRetirementBlockers
-	data, _ := json.Marshal(blocked.Details)
-	if json.Unmarshal(data, &blockers) != nil || blockers.Messages.Count != 1 || !reflect.DeepEqual(blockers.Messages.IDs, []string{message.ID}) {
-		t.Fatal("blocked retirement lost current safe handles", blocked)
-	}
-	diagnosticResult(t, call(t, sdk, "inbox_ack", map[string]any{"message_id": message.ID, "worker_id": f.recipient, "idempotency_key": "writer-cannot-ack-other"}), "forbidden", false)
+	diagnosticResult(t, call(t, sdk, "inbox_ack", map[string]any{"message_id": message.ID, "worker_id": f.recipient, "idempotency_key": "removed-override"}), "invalid_arguments", false)
 	diagnosticResult(t, call(t, sdk, "inbox_seen", map[string]any{"message_id": message.ID, "worker_id": f.recipient, "idempotency_key": "seen-stays-own"}), "invalid_arguments", false)
-	var ack client.MessageReceipt
-	if json.Unmarshal(invoke(adminPath, "admin", "inbox", "ack", message.ID, "--worker", f.recipient, "--key", "manager-selected-ack"), &ack) != nil || ack.Outcome != "acknowledged" {
-		t.Fatal("manager recipient ACK failed", ack)
-	}
 	if json.Unmarshal(invoke(writerPath, "writer", "workers", "retirement", f.recipient), &preview) != nil || !preview.CanRetire {
 		t.Fatal(preview)
 	}
@@ -98,7 +81,7 @@ func TestWorkerRetirementSDKAndCLIExplicitRecipientWithoutIdentitySwitch(t *test
 	if json.Unmarshal(invoke(writerPath, "writer", "workers", "list", "--include-retired"), &cliArchive) != nil || !reflect.DeepEqual(cliArchive, archive) {
 		t.Fatal("CLI archive differs", cliArchive, archive)
 	}
-	if retirePosts.Load() != 4 || f.providers.Load() != 1 {
+	if retirePosts.Load() != 3 || f.providers.Load() != 1 {
 		t.Fatal("automatic retry/provider work", retirePosts.Load(), f.providers.Load())
 	}
 	var retirementEvents int
@@ -120,7 +103,7 @@ func TestWorkerRetirementSDKAndCLIInvalidStayOffline(t *testing.T) {
 	}
 	for _, operation := range []string{"retirement", "retire"} {
 		var out, diag bytes.Buffer
-		if code := cli.RunContext(t.Context(), []string{"workers", operation, "--help"}, nil, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "unacknowledged") || !strings.Contains(out.String(), "nothing is moved") {
+		if code := cli.RunContext(t.Context(), []string{"workers", operation, "--help"}, nil, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "Pending messages move") || !strings.Contains(out.String(), "project contact") {
 			t.Fatal("missing offline retirement help", code, out.String(), diag.String())
 		}
 	}

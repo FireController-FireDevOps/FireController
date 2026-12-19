@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 const (
@@ -72,32 +72,22 @@ func PruneHostedCaptures(ctx context.Context, store *core.Store, captures *Hoste
 		return 0, err
 	}
 	var removed int64
-	var itemErr, canceled error
 	for _, r := range released {
-		if canceled = ctx.Err(); canceled != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return removed, err
 		}
 		gone, err := captures.remove(r.AttemptID, r.CaptureSHA256)
 		if err != nil {
-			// Keep the first safe error without accumulating an unbounded
-			// error list. A partial sweep can never confirm file absence.
-			if itemErr == nil {
-				itemErr = err
-			}
-			continue
+			return removed, err
 		}
 		if gone {
 			removed++
 		}
 	}
-	// Settle successful unlinks even on a partial sweep. A complete pass
-	// also settles prior unlinks whose names are no longer visible.
-	canceled = ctx.Err()
-	var syncErr error
-	if removed > 0 || (canceled == nil && len(released) > 0) {
+	if removed > 0 {
 		if err := syncCaptureDirectory(captures.root); err != nil {
-			syncErr = captureError("capture_unavailable")
+			return removed, captureError("capture_unavailable")
 		}
 	}
-	return removed, errors.Join(itemErr, canceled, syncErr)
+	return removed, nil
 }

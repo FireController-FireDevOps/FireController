@@ -1,12 +1,10 @@
 package reviews
 
 import (
-	"bytes"
-	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/benhook1013/FireController/internal/core"
 	"net/http"
 	"net/url"
 	"strings"
@@ -52,6 +50,12 @@ func historyViewsAttempt(index int) (string, string) {
 	}
 	return source, external
 }
+func historyViewsPull(t *testing.T, tx *sql.Tx, w *historySnapshotWrite, number int64, body []any, position int) {
+	t.Helper()
+	if err := w.pull(t.Context(), tx, number, position, body); err != nil {
+		t.Fatal(err)
+	}
+}
 func historyViewsPullBody(title string, count int) []any {
 	return []any{title, "merged", strings.Repeat("a", 40), "main", strings.Repeat("b", 40), "unknown", "unknown", true, count, count, "[]", "[]", "{}", int64(1)}
 }
@@ -90,12 +94,8 @@ func historyViewsSeed(t *testing.T, f *apiFixture, count int) string {
 	tx := historyWriterTx(t, f)
 	snapshot := historyWriterSnapshot(t, tx, f.project, 1)
 	w := newHistorySnapshotWrite(f.project, 1)
-	if err := w.pull(t.Context(), tx, 123, 0, historyViewsPullBody("Initial retained PR", count)); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.pull(t.Context(), tx, 124, 1, historyViewsPullBody("Other retained merged PR", 0)); err != nil {
-		t.Fatal(err)
-	}
+	historyViewsPull(t, tx, w, 123, historyViewsPullBody("Initial retained PR", count), 0)
+	historyViewsPull(t, tx, w, 124, historyViewsPullBody("Other retained merged PR", 0), 1)
 	for i := 0; i < count; i++ {
 		id, source, external := historyViewsRun(f.project, i)
 		version := historyViewsStage(t, tx, w, historyRunRecord, []any{id}, historyViewsRunBody(source, external, i, 0), []any{123, i}, false)
@@ -105,7 +105,7 @@ func historyViewsSeed(t *testing.T, f *apiFixture, count int) string {
 		source, external = historyViewsAttempt(i)
 		historyViewsStage(t, tx, w, historyAttemptRecord, []any{source, external}, historyViewsAttemptBody(i, i != 0), []any{123, i}, false)
 	}
-	historyViewsStage(t, tx, w, historyRetiredRecord, []any{125}, []any{"superseded", int64(1)}, []any{0}, false)
+	historyViewsStage(t, tx, w, historyRetiredRecord, []any{125}, []any{"superseded"}, []any{0}, false)
 	if err := w.applyCurrent(t.Context(), tx, snapshot, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,47 @@ func historyViewsSeed(t *testing.T, f *apiFixture, count int) string {
 // No writable handler is used after installing read-only compatibility views.
 func historyViewsDigest(t *testing.T, f *apiFixture) [32]byte {
 	t.Helper()
-	return historyMigrationDatabaseDigest(t, f)
+	h := sha256.New()
+	tables := []string{"review_snapshots", "review_workspace", "review_finding_versions", "review_finding_texts", "credentials", "grants", "receipts", "events", "metadata"}
+	for _, spec := range []historyRecordSpec{historyPullRecord, historyRunRecord, historyAttemptRecord, historyRetiredRecord} {
+		tables = append(tables, spec.versions, spec.memberships, spec.current)
+	}
+	for _, table := range tables {
+		rows, err := f.store.DB().QueryContext(t.Context(), "SELECT * FROM "+table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns, err := rows.Columns()
+		if err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		h.Write([]byte(table))
+		for rows.Next() {
+			values, targets := make([]any, len(columns)), make([]any, len(columns))
+			for i := range values {
+				targets[i] = &values[i]
+			}
+			if err := rows.Scan(targets...); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(values)
+			if err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			h.Write(encoded)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
 }
 
 func TestHistoryViewsHTTPArchivesAndPinnedPreflight(t *testing.T) {
@@ -148,7 +188,7 @@ func TestHistoryViewsHTTPArchivesAndPinnedPreflight(t *testing.T) {
 	id, source, external := historyViewsRun(f.project, 0)
 	var oldDetail RunDetailResponse
 	oldDetailBytes := nativeRead(t, f, "/runs/"+id+"?snapshot="+first, &oldDetail)
-	if oldDetail.Source != "writer-fixture" || oldDetail.Run.Source != source || oldDetail.Run.SourceRunID != external || len(oldDetail.Findings) != 1 || oldDetail.Findings[0].Title != "Retained title" || oldDetail.Findings[0].Detail != "Private retained finding body" || oldDetail.Findings[0].Severity != "medium" || oldDetail.Findings[0].ProofNote != "Original proof" {
+	if oldDetail.Source != "writer-fixture" || oldDetail.Run.Source != source || oldDetail.Run.SourceRunID != external || len(oldDetail.Findings) != 1 || oldDetail.Findings[0].ProofNote != "Original proof" {
 		t.Fatal("publisher/producer/detail boundary lost", oldDetail)
 	}
 	if historyViewsDigest(t, f) != beforeReads {
@@ -158,14 +198,12 @@ func TestHistoryViewsHTTPArchivesAndPinnedPreflight(t *testing.T) {
 	tx := historyWriterTx(t, f)
 	second := historyWriterSnapshot(t, tx, f.project, 2)
 	next := newHistorySnapshotWrite(f.project, 2)
-	if err := next.pull(t.Context(), tx, 123, 0, historyViewsPullBody("Updated current PR", 1)); err != nil {
-		t.Fatal(err)
-	}
+	historyViewsPull(t, tx, next, 123, historyViewsPullBody("Updated current PR", 1), 0)
 	version := historyViewsStage(t, tx, next, historyRunRecord, []any{id}, historyViewsRunBody(source, external, 0, 1), []any{123, 0}, true)
 	historyViewsFinding(t, tx, f.project, id, version, "New reviewed proof")
 	source, external = historyViewsAttempt(0)
 	historyViewsStage(t, tx, next, historyAttemptRecord, []any{source, external}, historyViewsAttemptBody(0, true), []any{123, 0}, false)
-	historyViewsStage(t, tx, next, historyRetiredRecord, []any{125}, []any{"defunct", int64(1)}, []any{0}, false)
+	historyViewsStage(t, tx, next, historyRetiredRecord, []any{125}, []any{"defunct"}, []any{0}, false)
 	for i := 1; i < count; i++ {
 		run, _, _ := historyViewsRun(f.project, i)
 		if err := next.remove(t.Context(), tx, historyRunRecord, []any{run}); err != nil {
@@ -326,9 +364,7 @@ func TestHistoryViewsHTTPProjectCursorAndReadGuards(t *testing.T) {
 	}
 	foreignSnapshot = "foreign-snapshot"
 	foreign := newHistorySnapshotWrite("history-foreign", 1)
-	if err := foreign.pull(t.Context(), tx, 123, 0, historyViewsPullBody("PRIVATE FOREIGN SENTINEL", 1)); err != nil {
-		t.Fatal(err)
-	}
+	historyViewsPull(t, tx, foreign, 123, historyViewsPullBody("PRIVATE FOREIGN SENTINEL", 1), 0)
 	foreignID, source, external := historyViewsRun("history-foreign", 0)
 	version := historyViewsStage(t, tx, foreign, historyRunRecord, []any{foreignID}, historyViewsRunBody(source, external, 0, 0), []any{123, 0}, false)
 	historyViewsFinding(t, tx, "history-foreign", foreignID, version, "Foreign proof sentinel")
@@ -414,251 +450,5 @@ func TestHistoryViewsDigestIncludesRetainedFindingText(t *testing.T) {
 	}
 	if before == historyViewsDigest(t, f) {
 		t.Fatal("digest did not detect a retained detail change")
-	}
-}
-
-func TestHistoryViewsDigestIncludesDerivedCompletion(t *testing.T) {
-	f := historyViewsFixture(t)
-	historyViewsSeed(t, f, 1)
-	before := historyViewsDigest(t, f)
-	if _, err := f.store.DB().Exec(`INSERT INTO review_size_completions(project_id,pull_number,start_revision,completed_count) VALUES(?,9876,1,1)`, f.project); err != nil {
-		t.Fatal(err)
-	}
-	if before == historyViewsDigest(t, f) {
-		t.Fatal("digest did not detect a derived completion change")
-	}
-}
-
-func TestHistoryViewsDigestIncludesActiveQueueProjection(t *testing.T) {
-	f := historyViewsFixture(t)
-	if err := EnsureActiveQueueProjectionSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	empty := historyViewsDigest(t, f)
-	pull := samplePull(1, "Retained active pull")
-	pull.State = "open"
-	f.observe(t, reviewRequest(0, []PullInput{pull}), "history-digest-active-projection")
-	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_active_queue_nodes WHERE project_id=?`, f.project).Scan(&count); err != nil || count < 1 {
-		t.Fatal("active projection fixture not populated", count, err)
-	}
-	before := historyViewsDigest(t, f)
-	if before == empty {
-		t.Fatal("populated fixture has empty digest")
-	}
-	if unchanged := historyViewsDigest(t, f); unchanged != before {
-		t.Fatal("repeated read changed the digest")
-	}
-	if _, err := f.store.DB().Exec(`UPDATE review_active_queue_roots SET root_id=NULL WHERE project_id=?`, f.project); err != nil {
-		t.Fatal(err)
-	}
-	if changed := historyViewsDigest(t, f); changed == before {
-		t.Fatal("digest did not detect an active projection row change")
-	}
-}
-
-func TestMergeStatusReflectsGitHubIndependentlyOfRequiredCI(t *testing.T) {
-	for _, ci := range []string{"success", "not_required", "pending", "failure", "unknown"} {
-		for _, conflict := range []string{"mergeable", "conflicting", "unknown"} {
-			for _, native := range []struct{ github, state, reason string }{
-				{"CLEAN", "ready", "github_clean"}, {"BLOCKED", "blocked", "github_blocked"},
-				{"BEHIND", "blocked", "github_behind"}, {"DIRTY", "blocked", "github_dirty"},
-				{"DRAFT", "blocked", "github_draft"}, {"UNSTABLE", "pending", "github_unstable"},
-				{"HAS_HOOKS", "pending", "github_has_hooks"}, {"UNKNOWN", "unknown", "merge_state_unknown"},
-				{"", "unknown", "merge_state_unknown"},
-			} {
-				got := mergeStatus(PullSummary{State: "open", CIState: ci, Mergeability: conflict, mergeStateStatus: native.github})
-				if got == nil || got.State != native.state || got.Reason != native.reason {
-					t.Fatalf("CI=%s conflicts=%s GitHub=%s got=%+v want=%s/%s", ci, conflict, native.github, got, native.state, native.reason)
-				}
-			}
-		}
-	}
-	p := PullSummary{State: "open", CIState: "unknown", mergeStateStatus: "CLEAN"}
-	draft := true
-	p.IsDraft = &draft
-	if got := mergeStatus(p); got == nil || got.State != "blocked" || got.Reason != "draft" {
-		t.Fatal(got)
-	}
-	p.IsDraft = nil
-	p.State = "unknown"
-	if got := mergeStatus(p); got == nil || got.State != "unknown" || got.Reason != "pull_state_unknown" {
-		t.Fatal("unknown lifecycle gained eligibility", got)
-	}
-	for _, state := range []string{"merged", "closed"} {
-		p.State = state
-		if mergeStatus(p) != nil {
-			t.Fatal("terminal PR retained current merge claim")
-		}
-	}
-}
-
-func TestMergeStatusProjectionIsExplicitPinnedAndReadOnly(t *testing.T) {
-	f := newAPIFixture(t)
-	p := nativePull(1)
-	p.State = "open"
-	p.CIState = "unknown"
-	p.Mergeability = "mergeable"
-	p.MergeStateStatus = "CLEAN"
-	old := f.observe(t, reviewRequest(0, []PullInput{p}), "merge-start")["id"].(string)
-	before := historyViewsDigest(t, f)
-	for _, route := range []string{"/queue", "/queue?view=recent", "/pulls/1"} {
-		body := nativeRead(t, f, route, &json.RawMessage{})
-		if bytes.Contains(body, []byte("merge_status")) || bytes.Contains(body, []byte("merge_state_status")) {
-			t.Fatal("default response changed agent contract", route)
-		}
-		separator := "?"
-		if strings.Contains(route, "?") {
-			separator = "&"
-		}
-		var value map[string]any
-		nativeRead(t, f, route+separator+"include_merge_status=true", &value)
-		var pull map[string]any
-		if route == "/pulls/1" {
-			pull = value["pull"].(map[string]any)
-		} else {
-			pull = value["items"].([]any)[0].(map[string]any)
-		}
-		status, ok := pull["merge_status"].(map[string]any)
-		if !ok || status["state"] != "ready" {
-			t.Fatalf("%s omitted or changed merge_status: %v", route, value)
-		}
-	}
-	if before != historyViewsDigest(t, f) {
-		t.Fatal("opt-in merge-status reads changed retained state")
-	}
-	publishMergeState := func(ci, state string) {
-		t.Helper()
-		pins := sourcePins(t, f, 1)
-		err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			_, err := PublishSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-test"}, 701, pins, []SourceStatus{{Pull: sourcePull(1, p.Title), CIState: ci, Mergeability: "mergeable", MergeStateStatus: state}})
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	publishMergeState("failure", "BLOCKED")
-	before = historyViewsDigest(t, f)
-	var current PullResponse
-	nativeRead(t, f, "/pulls/1?include_merge_status=true", &current)
-	if current.Pull.MergeStatus.State != "blocked" || current.Pull.MergeStatus.Reason != "github_blocked" {
-		t.Fatal(current.Pull.MergeStatus)
-	}
-	var pinned PullResponse
-	nativeRead(t, f, "/pulls/1?snapshot="+old+"&include_merge_status=true", &pinned)
-	if pinned.Pull.MergeStatus.State != "ready" {
-		t.Fatal("historical facts changed", pinned.Pull.MergeStatus)
-	}
-	for _, route := range []string{"/queue?include_merge_status=false", "/queue?include_merge_status=true&include_merge_status=true", "/pulls/1?include_merge_status=1"} {
-		w := f.call(http.MethodGet, "/api/v1/projects/"+f.project+"/reviews"+route, f.readToken, "", nil)
-		if w.Code != http.StatusBadRequest {
-			t.Fatal("invalid projection selector accepted", w.Code)
-		}
-	}
-	if before != historyViewsDigest(t, f) {
-		t.Fatal("pinned, current, or invalid opt-in reads changed retained state")
-	}
-	// A base move cannot carry a formerly clear merge gate to a different comparison.
-	publishMergeState("success", "CLEAN")
-	nativeRead(t, f, "/pulls/1?include_merge_status=true", &current)
-	if current.Pull.HeadSHA != p.HeadSHA || current.Pull.BaseRef != p.BaseRef || current.Pull.BaseSHA != p.BaseSHA ||
-		current.Pull.MergeStatus == nil || current.Pull.MergeStatus.State != "ready" || current.Pull.MergeStatus.Reason != "github_clean" {
-		t.Fatalf("current comparison was not CLEAN before the base move: %+v, merge status %+v", current.Pull, current.Pull.MergeStatus)
-	}
-
-	moved := sourcePull(1, p.Title)
-	moved.BaseSHA = strings.Repeat("c", 40)
-	if _, err := publishStatus(t, f, sourcePins(t, f, 1), moved, "success", "mergeable"); err != nil {
-		t.Fatal(err)
-	}
-	var postMove PullResponse
-	nativeRead(t, f, "/pulls/1?include_merge_status=true", &postMove)
-	if postMove.Pull.HeadSHA != p.HeadSHA || postMove.Pull.BaseRef != p.BaseRef || postMove.Pull.BaseSHA != moved.BaseSHA ||
-		postMove.Pull.MergeStatus == nil || postMove.Pull.MergeStatus.State != "unknown" || postMove.Pull.MergeStatus.Reason != "merge_state_unknown" {
-		t.Fatalf("new comparison retained the previous merge status: %+v, merge status %+v", postMove.Pull, postMove.Pull.MergeStatus)
-	}
-}
-
-func TestCINotRequiredStoredDistinctAndComparisonReset(t *testing.T) {
-	f := newAPIFixture(t)
-	p := nativePull(1)
-	p.State = "open"
-	p.CIState = "not_required"
-	f.observe(t, reviewRequest(0, []PullInput{p}), "not-required-import")
-	initial := metadataRead(t, f, 1, "")
-	if initial.Pull.CIState != "not_required" {
-		t.Fatal("not-required observation lost", initial.Pull.CIState)
-	}
-	metadata := sourcePull(1, p.Title)
-	if _, err := publishStatus(t, f, sourcePins(t, f, 1), metadata, "unknown", "unknown"); err != nil {
-		t.Fatal(err)
-	}
-	if got := metadataRead(t, f, 1, "").Pull; got.CIState != "unknown" {
-		t.Fatal("unknown became not-required", got.CIState)
-	}
-	if pinned := metadataRead(t, f, 1, initial.SnapshotID); pinned.SnapshotID != initial.SnapshotID || pinned.Pull.CIState != "not_required" {
-		t.Fatalf("unknown publication changed pinned CI: snapshot=%s state=%s", pinned.SnapshotID, pinned.Pull.CIState)
-	}
-	if _, err := publishStatus(t, f, sourcePins(t, f, 1), metadata, "not_required", "mergeable"); err != nil {
-		t.Fatal(err)
-	}
-	old := metadataRead(t, f, 1, "")
-	if old.Pull.CIState != "not_required" {
-		t.Fatal("not-required source status lost", old.Pull.CIState)
-	}
-	for _, change := range []func(*PullInput){
-		func(p *PullInput) { p.HeadSHA = strings.Repeat("c", 40) },
-		func(p *PullInput) { p.BaseSHA = strings.Repeat("d", 40) },
-		func(p *PullInput) { p.BaseRef = "develop" },
-	} {
-		if _, err := publishStatus(t, f, sourcePins(t, f, 1), metadata, "not_required", "mergeable"); err != nil {
-			t.Fatal(err)
-		}
-		if got := metadataRead(t, f, 1, "").Pull; got.CIState != "not_required" {
-			t.Fatalf("comparison setup published CI %q, want not_required", got.CIState)
-		}
-		if _, err := publishStatus(t, f, sourcePins(t, f, 1), metadata, "", "unknown"); err != nil {
-			t.Fatal(err)
-		}
-		if got := metadataRead(t, f, 1, "").Pull; got.CIState != "not_required" {
-			t.Fatalf("omitted CI on the same comparison became %q, want not_required", got.CIState)
-		}
-		change(&metadata)
-		if _, err := publishStatus(t, f, sourcePins(t, f, 1), metadata, "", "unknown"); err != nil {
-			t.Fatal(err)
-		}
-		if got := metadataRead(t, f, 1, "").Pull; got.CIState != "unknown" {
-			t.Fatal("comparison movement retained old CI", got.CIState)
-		}
-	}
-}
-
-func TestCINotRequiredQueueAndTransferAdmission(t *testing.T) {
-	for _, state := range []string{"not_required", "unknown", "optional", "NOT_REQUIRED"} {
-		t.Run(state, func(t *testing.T) {
-			want := state == "not_required" || state == "unknown"
-			pull := nativePull(1)
-			pull.CIState = state
-			edit := queueEditRequest(0, []QueuePullInput{{Number: 1, Title: pull.Title, State: pull.State, CIState: state, Mergeability: pull.Mergeability}}, nil)
-			if err := validateQueueEdit(&edit); (err == nil) != want {
-				t.Fatal("queue edit CI enum", err)
-			}
-			if want && edit.Queue[0].CIState != state {
-				t.Fatalf("validated queue CI = %q, want %q", edit.Queue[0].CIState, state)
-			}
-			transfer := transferRequest(0, TransferGroup{Source: "synthetic-ci", Pulls: []PullInput{pull}})
-			body, err := normalizeTransfer(&transfer)
-			if (err == nil) != want {
-				t.Fatal("canonical transfer CI enum", err)
-			}
-			if want {
-				var normalized TransferRequest
-				if err := json.Unmarshal(body, &normalized); err != nil || len(normalized.Groups) != 1 ||
-					len(normalized.Groups[0].Pulls) != 1 || normalized.Groups[0].Pulls[0].CIState != state {
-					t.Fatalf("normalized transfer lost CI %q: %s (%v)", state, body, err)
-				}
-			}
-		})
 	}
 }

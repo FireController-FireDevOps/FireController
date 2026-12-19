@@ -141,24 +141,6 @@ func TestReviewGroupsValidateAndOwnMemberships(t *testing.T) {
 	}
 }
 
-func TestReviewGroupsUseTheRemainingMembershipBudget(t *testing.T) {
-	first := make([]int64, 999)
-	for i := range first {
-		first[i] = int64(i + 1)
-	}
-	c := Config{Name: "Project", ReviewGroups: []ReviewGroup{
-		{Title: "First", PullNumbers: first}, {Title: "Second", PullNumbers: []int64{1000}},
-	}}
-	out, err := Normalize(c)
-	if err != nil || len(out.ReviewGroups[1].PullNumbers) != 1 {
-		t.Fatalf("the exact membership budget should fit: %v", err)
-	}
-	c.ReviewGroups[1].PullNumbers = append(c.ReviewGroups[1].PullNumbers, 1001)
-	if _, err := Normalize(c); err == nil {
-		t.Fatal("accepted groups beyond the remaining total membership budget")
-	}
-}
-
 func TestWorkerOrderValidationAndCopies(t *testing.T) {
 	ids := []string{"worker_two", "worker_one"}
 	c, err := Normalize(Config{Name: "one", WorkerOrder: ids})
@@ -183,5 +165,22 @@ func TestWorkerOrderValidationAndCopies(t *testing.T) {
 	}
 	if _, err := Normalize(Config{Name: "one", WorkerOrder: overLimit}); err == nil {
 		t.Fatal("unbounded order accepted")
+	}
+}
+
+func TestReviewGroupsAcceptExactCombinedMembershipBudget(t *testing.T) {
+	first := make([]int64, 999)
+	for i := range first {
+		first[i] = int64(i + 1)
+	}
+	input := Config{Name: "Project", ReviewGroups: []ReviewGroup{
+		{Title: "First", PullNumbers: first}, {Title: "Second", PullNumbers: []int64{1000}},
+	}}
+	got, err := Normalize(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ReviewGroups) != 2 || len(got.ReviewGroups[0].PullNumbers) != 999 || len(got.ReviewGroups[1].PullNumbers) != 1 || got.ReviewGroups[1].PullNumbers[0] != 1000 {
+		t.Fatal("exact membership budget did not preserve both groups")
 	}
 }

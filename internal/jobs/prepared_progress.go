@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"sort"
 	"strconv"
 	"time"
@@ -15,26 +16,45 @@ func conversionID(project, job string, kind int, id string) string {
 	return "job_progress_" + hex.EncodeToString(sum[:16])
 }
 
-// Bound storage reads by SQLite encoding width while keeping the decoded
-// checkpoint and progress limits below unchanged.
-func storePreparedCheckpointProgress(ctx context.Context, tx *sql.Tx, j job, id string) error {
-	row := tx.QueryRowContext(ctx, `SELECT sequence,id,project_id,job_id,job_revision,actor_id,worker_id,
- CASE WHEN typeof(done)='text' AND octet_length(done)<=8192*octet_length('a') THEN done END,
- CASE WHEN typeof(next)='text' AND octet_length(next)<=8192*octet_length('a') THEN next END,
- CASE WHEN typeof(blocker)='text' AND octet_length(blocker)<=4096*octet_length('a') THEN blocker END,
- CASE WHEN typeof(evidence_json)='text' AND octet_length(evidence_json)<=65536*octet_length('a') THEN evidence_json END,created_at
- FROM job_checkpoints WHERE project_id=? AND job_id=? AND id=?`, j.ProjectID, j.ID, id)
-	cp, err := scanCheckpoint(row)
-	if err != nil {
-		return err
+// Startup stages only sort keys on SQLite's temporary store. Source bodies are
+// read one at a time; neither a job's lifetime archive nor all jobs enter RAM.
+func convertLegacyProgress(ctx context.Context, q progressWriter, j job, current progress, kind int, id string) (progress, error) {
+	var actor, worker, at string
+	var revision int64
+	if kind == 0 {
+		row := q.QueryRowContext(ctx, `SELECT sequence,id,project_id,job_id,job_revision,actor_id,worker_id,CASE WHEN length(CAST(done AS BLOB))<=8192 THEN done END,CASE WHEN length(CAST(next AS BLOB))<=8192 THEN next END,CASE WHEN length(CAST(blocker AS BLOB))<=4096 THEN blocker END,CASE WHEN length(CAST(evidence_json AS BLOB))<=65536 THEN evidence_json END,created_at FROM job_checkpoints WHERE project_id=? AND job_id=? AND id=?`, j.ProjectID, j.ID, id)
+		cp, err := scanCheckpoint(row)
+		if err != nil {
+			return current, err
+		}
+		if !validContextCheckpoint(cp, j) {
+			return current, progressUnavailable()
+		}
+		current = progress{Summary: cp.Done, Next: cp.Next, Blocker: cp.Blocker, Evidence: cp.Evidence}
+		revision, actor, worker, at = cp.JobRevision, cp.ActorID, cp.WorkerID, cp.CreatedAt
+	} else {
+		var body, refs string
+		err := q.QueryRowContext(ctx, `SELECT job_revision,actor_id,worker_id,CASE WHEN length(CAST(body AS BLOB))<=8192 THEN body END,CASE WHEN length(CAST(evidence_json AS BLOB))<=65536 THEN evidence_json END,created_at FROM job_updates WHERE project_id=? AND job_id=? AND id=?`, j.ProjectID, j.ID, id).Scan(&revision, &actor, &worker, &body, &refs, &at)
+		if err != nil {
+			return current, err
+		}
+		var evidence []string
+		if json.Unmarshal([]byte(refs), &evidence) != nil || evidence == nil || validateUpdate(updateRequest{ExpectedJobRevision: revision, Body: body, Evidence: evidence}) != nil {
+			return current, progressUnavailable()
+		}
+		current.Summary, current.Evidence = body, evidence
+		// Valid legacy records can exceed the new aggregate when combined. Keep
+		// the whole newest narrative; earlier next/blocker survive in history/source.
+		if !validProgress(current) {
+			current = progress{Summary: body, Evidence: evidence}
+		}
 	}
-	current := progress{Summary: cp.Done, Next: cp.Next, Blocker: cp.Blocker, Evidence: cp.Evidence}
-	if !validContextCheckpoint(cp, j) || !validPrimaryID(cp.ActorID) ||
-		cp.WorkerID != "" && !validPrimaryID(cp.WorkerID) || !validProgress(current) {
-		return progressUnavailable()
+	if !validPrimaryID(actor) || worker != "" && !validPrimaryID(worker) || !contextTime(at) || revision < 1 || revision > j.Revision || !validProgress(current) {
+		return current, progressUnavailable()
 	}
-	j.Revision = cp.JobRevision
-	return storeProgress(ctx, tx, j, current, conversionID(j.ProjectID, j.ID, 0, id), cp.ActorID, cp.WorkerID, cp.CreatedAt)
+	recorded := j
+	recorded.Revision = revision
+	return current, storeProgress(ctx, q, recorded, current, conversionID(j.ProjectID, j.ID, kind, id), actor, worker, at)
 }
 
 // Prepared imports have at most one hundred checkpoints and retain their source
@@ -61,8 +81,11 @@ func seedPreparedProgress(ctx context.Context, tx *sql.Tx, j job, ids []string, 
 		}
 		return keys[i].id < keys[j].id
 	})
+	current := emptyProgress()
 	for _, k := range keys {
-		if err := storePreparedCheckpointProgress(ctx, tx, j, k.id); err != nil {
+		var err error
+		current, err = convertLegacyProgress(ctx, tx, j, current, 0, k.id)
+		if err != nil {
 			return err
 		}
 	}

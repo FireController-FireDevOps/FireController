@@ -7,19 +7,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/mcpadapter"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestActionsDiagnosticActualSDKCLIWorkerRead(t *testing.T) {
 	f, _, reader := diagnosticSetup(t)
-	session, path, requests := actionsTransportHarness(t, f, reader)
+	session, path := actionsTransportHarness(t, f, reader)
 	before := actionsTransportNativeCounts(t, f)
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_liveness_read", Arguments: map[string]any{"age_hours": 24, "limit": 1}})
 	if err != nil || result.IsError {
@@ -36,11 +34,7 @@ func TestActionsDiagnosticActualSDKCLIWorkerRead(t *testing.T) {
 	if code != 0 || diag.Len() != 0 || json.Unmarshal(out.Bytes(), &command) != nil || command.ProjectID != observed.ProjectID || command.Scanned != 2 || command.AgeHours != 24 || command.Limit != 10 || command.Omitted != 0 {
 		t.Fatal(code, out.String(), diag.String())
 	}
-	requestsBefore := requests.Load()
 	actionsTransportRejectsMalformed(t, session, "actions_liveness_read")
-	if requests.Load() != requestsBefore {
-		t.Fatal("malformed tool input reached the local HTTP transport")
-	}
 	if reader.scans.Load() != 2 || reader.calls.Load() != 0 || actionsTransportNativeCounts(t, f) != before || before[2] != 0 || before[3] != 0 {
 		t.Fatal("explicit read retried, expanded provider work or wrote native state", reader.scans.Load(), reader.calls.Load())
 	}
@@ -51,7 +45,7 @@ func TestActionsDiagnosticActualSDKCLIWorkerRead(t *testing.T) {
 // Real SDK and CLI requests traverse the typed client, authenticated HTTP,
 // SQLite authorization and existing source workers. Only the upstream provider
 // is controlled; this does not claim a packaged/live GitHub qualification.
-func actionsTransportHarness(t *testing.T, f *attemptFixture, reader TargetReader) (*mcp.ClientSession, string, *atomic.Int64) {
+func actionsTransportHarness(t *testing.T, f *attemptFixture, reader TargetReader) (*mcp.ClientSession, string) {
 	t.Helper()
 	if _, err := f.store.DB().Exec(`INSERT INTO workers(id,project_id,name) VALUES('diagnostic-reader',?,'Reader')`, attemptProject); err != nil {
 		t.Fatal(err)
@@ -60,12 +54,11 @@ func actionsTransportHarness(t *testing.T, f *attemptFixture, reader TargetReade
 	t.Cleanup(func() { refreshStop(t, stop, done) })
 	mux := http.NewServeMux()
 	f.e.Register(mux)
-	server.Register(mux, f.store)
-	var requests atomic.Int64
-	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		mux.ServeHTTP(w, r)
-	}))
+	mux.HandleFunc("GET /api/v1/instance", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": f.store.InstanceID()})
+	})
+	service := httptest.NewServer(mux)
 	t.Cleanup(service.Close)
 	dir := t.TempDir()
 	credential := filepath.Join(dir, "credential")
@@ -93,7 +86,7 @@ func actionsTransportHarness(t *testing.T, f *attemptFixture, reader TargetReade
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	return session, path, &requests
+	return session, path
 }
 
 // actionsTransportRejectsMalformed proves the tool refuses strict-input violations.

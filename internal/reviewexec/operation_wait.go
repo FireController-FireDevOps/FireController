@@ -5,11 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type operationWaiter struct {
@@ -24,6 +22,12 @@ func operationPending(state string) bool {
 // Notifications are coalesced hints emitted only after the owning transaction
 // commits. Every result is read and authorized afresh; no wait owns provider work.
 func (e *Engine) notifyOperation(id string) {
+	// An operation change can free a reservation or a queue turn; let an
+	// idle supervisor rescan now rather than on its idle interval.
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
 	e.operationMu.Lock()
 	defer e.operationMu.Unlock()
 	for waiter := range e.operationWaiters[id] {
@@ -35,7 +39,6 @@ func (e *Engine) notifyOperation(id string) {
 }
 
 var errResultWaitLifetime = errors.New("result wait lifetime ended")
-var errOperationWaitWindow = errors.New("review operation wait window ended")
 
 func (e *Engine) resultWaitContext(ctx context.Context) (context.Context, func()) {
 	waitCtx, cancelWait := context.WithCancelCause(ctx)
@@ -89,21 +92,30 @@ func (e *Engine) WaitOperation(ctx context.Context, scope core.Scope, id string,
 	}
 	waitCtx, cleanupWait := e.resultWaitContext(ctx)
 	defer cleanupWait()
+	var deadline time.Time
+	if waitSeconds > 0 {
+		deadline = time.Now().Add(time.Duration(waitSeconds) * time.Second)
+	}
 	canceled := func() error {
 		return resultWaitCanceled(waitCtx, "The review result wait was canceled; the retained operation is unchanged.")
 	}
-	read := func(readCtx context.Context) (Operation, error) {
+	read := func() (Operation, error) {
 		if waitCtx.Err() != nil {
 			return Operation{}, canceled()
 		}
-		value, err := e.ReadOperation(readCtx, scope, id)
+		var value Operation
+		err := core.RetryReadAdmission(waitCtx, deadline, func(readCtx context.Context) error {
+			var err error
+			value, err = e.ReadOperation(readCtx, scope, id)
+			return err
+		})
 		if waitCtx.Err() != nil {
 			return Operation{}, canceled()
 		}
 		return value, err
 	}
 	if waitSeconds == 0 {
-		value, err := read(waitCtx)
+		value, err := read()
 		return value, err == nil && !operationPending(value.State), err
 	}
 	if waitCtx.Err() != nil {
@@ -139,30 +151,10 @@ func (e *Engine) WaitOperation(ctx context.Context, scope core.Scope, id string,
 			delete(e.operationWaiterPrincipals, waiter.principal)
 		}
 	}()
-	window, stopWindow := context.WithTimeoutCause(waitCtx, time.Duration(waitSeconds)*time.Second, errOperationWaitWindow)
-	defer stopWindow()
-	windowExpired := func() bool {
-		deadline, ok := window.Deadline()
-		return errors.Is(context.Cause(window), errOperationWaitWindow) ||
-			ok && !time.Now().Before(deadline)
-	}
-	// Speculative reads share the polling window. Reserve only one final
-	// authorized read on expiry, using the outer context as before.
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
 	for {
-		if waitCtx.Err() != nil {
-			return Operation{}, false, canceled()
-		}
-		if windowExpired() {
-			value, err := read(waitCtx)
-			return value, err == nil && !operationPending(value.State), err
-		}
-		value, err := read(window)
-		if waitCtx.Err() != nil {
-			return Operation{}, false, canceled()
-		}
-		if windowExpired() {
-			continue
-		}
+		value, err := read()
 		if err != nil {
 			return Operation{}, false, err
 		}
@@ -170,30 +162,26 @@ func (e *Engine) WaitOperation(ctx context.Context, scope core.Scope, id string,
 			return value, true, nil
 		}
 		select {
-		case <-window.Done():
+		case <-waitCtx.Done():
+			return Operation{}, false, canceled()
+		case <-timer.C:
+			value, err = read()
+			return value, err == nil && !operationPending(value.State), err
 		case <-waiter.changed:
 		}
 	}
 }
 
 func operationPreference(r *http.Request, defaultSeconds int) (int, error) {
-	values, present := r.Header["Prefer"]
-	if !present {
-		return defaultSeconds, nil
-	}
-	if len(values) != 1 || !strings.HasPrefix(values[0], "wait=") {
-		return 0, invalid()
-	}
-	raw := strings.TrimPrefix(values[0], "wait=")
-	seconds, err := strconv.Atoi(raw)
-	if err != nil || seconds < 0 || seconds > 900 || strconv.Itoa(seconds) != raw {
-		return 0, invalid()
-	}
-	return seconds, nil
+	return core.WaitPreference(r, defaultSeconds)
+}
+
+func operationResultWriteDeadline(seconds int) time.Time {
+	return time.Now().Add(time.Duration(seconds+5) * time.Second)
 }
 
 func operationResponseDeadline(w http.ResponseWriter, seconds int) error {
-	return operationResponseDeadlineAt(w, time.Now().Add(time.Duration(seconds+5)*time.Second))
+	return operationResponseDeadlineAt(w, operationResultWriteDeadline(seconds))
 }
 
 func operationResponseDeadlineAt(w http.ResponseWriter, deadline time.Time) error {

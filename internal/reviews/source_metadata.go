@@ -6,291 +6,67 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"reflect"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/publicsite"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
 // SourceMetadataPin binds an already visible PR to its display facts before
 // provider I/O. Attempts and findings may advance independently of this pin.
 // Its private fields prevent an in-process caller from inventing a baseline.
 type SourceMetadataPin struct {
-	project         string
-	number          int64
-	fingerprint     string
-	withoutTitle    string
-	start, revision int64
-	causal          sourceMetadataCausal
-}
-
-// SameDisplayExceptTitle compares retained display facts without the title.
-// Callers must separately prove source metadata continuity before using it.
-func (p SourceMetadataPin) SameDisplayExceptTitle(current SourceMetadataPin) bool {
-	return p.Present() && p.project == current.project && p.number == current.number && p.withoutTitle == current.withoutTitle
-}
-
-// Present reports whether the pin represents a visible retained PR.
-func (p SourceMetadataPin) Present() bool { return p.project != "" }
-
-type sourceMetadataCausal struct {
-	state, head, baseRef, baseSHA string
-	deliverySelected              int64
-	branches                      PullBranches
-	hasBranches                   bool
-}
-
-func newSourceMetadataCausal(state, head, baseRef, baseSHA, raw string, deliverySelected int64) (sourceMetadataCausal, error) {
-	m, err := ReadPullMetadata(raw, state)
-	c := sourceMetadataCausal{state: state, head: head, baseRef: baseRef, baseSHA: baseSHA, deliverySelected: deliverySelected}
-	if m.Branches != nil {
-		c.branches, c.hasBranches = *m.Branches, true
-	}
-	return c, err
-}
-
-// CheckSourceMetadataPin checks the original pre-I/O comparison against an
-// indexed, bounded slice of this PR's retained membership history. The returned
-// pin can refresh display-only facts (such as CI) only after continuity is proved.
-// A false continuity result grants no permission to publish the old read.
-func CheckSourceMetadataPin(ctx context.Context, tx *sql.Tx, pin SourceMetadataPin) (SourceMetadataPin, bool, bool, error) {
-	return checkSourceMetadataPin(ctx, tx, pin, false)
-}
-
-// CheckEnrichmentSourceMetadataPin additionally requires uninterrupted display
-// custody. Metadata refreshes may still rebase display-only changes.
-func CheckEnrichmentSourceMetadataPin(ctx context.Context, tx *sql.Tx, pin SourceMetadataPin) (SourceMetadataPin, bool, bool, error) {
-	return checkSourceMetadataPin(ctx, tx, pin, true)
-}
-
-func checkSourceMetadataPin(ctx context.Context, tx *sql.Tx, pin SourceMetadataPin, requireDisplayContinuity bool) (current SourceMetadataPin, continuous, sameDisplay bool, err error) {
-	if pin.project == "" || pin.number < 1 {
-		return current, false, false, nil
-	}
-	pins, err := PinSourceMetadata(ctx, tx, pin.project, []int64{pin.number})
-	if err != nil {
-		return current, false, false, err
-	}
-	current, ok := pins[pin.number]
-	if !ok {
-		return current, false, false, nil
-	}
-	sameDisplay = current.fingerprint == pin.fingerprint
-	continuous, err = sourceMetadataContinuous(ctx, tx, pin, current, requireDisplayContinuity, &sameDisplay)
-	return current, continuous, sameDisplay, err
-}
-
-const maxSourceMetadataIntervals = 64
-
-func sourceMetadataContinuous(ctx context.Context, tx *sql.Tx, pin, current SourceMetadataPin, requireDisplayContinuity bool, sameDisplay *bool) (bool, error) {
-	if pin.causal != current.causal || pin.start > current.start || pin.revision < pin.start || pin.revision > current.revision {
-		return false, nil
-	}
-	var rawFloor string
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT value FROM metadata WHERE key=?), '1')`, core.ReviewHistoryFloorPrefix+pin.project).Scan(&rawFloor); err != nil {
-		return false, err
-	}
-	floor, parseErr := strconv.ParseInt(rawFloor, 10, 64)
-	if parseErr != nil || strconv.FormatInt(floor, 10) != rawFloor || floor < 1 || floor > current.revision {
-		return false, historyInconsistent()
-	}
-	if pin.revision < floor {
-		return false, nil
-	}
-	var retired bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_retired_memberships
- WHERE project_id=? AND number=? AND start_revision>? AND start_revision<=?)`, pin.project, pin.number, pin.revision, current.revision).Scan(&retired); err != nil || retired {
-		return false, err
-	}
-	// Same-project global revisions are deliberately not scanned: unrelated PR
-	// activity cannot invalidate this observation or increase the work here.
-	rows, err := tx.QueryContext(ctx, `SELECT m.start_revision,m.end_revision,v.state,v.head_sha,v.base_ref,v.base_sha,v.metadata_json,`+deliverySelectedAtRevisionFor("m.project_id", "m.number", "m.start_revision")+`,v.title,v.ci_state,v.mergeability
- FROM review_pull_memberships m CROSS JOIN review_pull_versions v
- ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
- WHERE m.project_id=? AND m.number=? AND m.start_revision BETWEEN ? AND ?
- ORDER BY m.start_revision LIMIT ?`, pin.project, pin.number, pin.start, current.revision, maxSourceMetadataIntervals+1)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	expected := pin.start
-	count := 0
-	proven := false
-	for rows.Next() {
-		var start, selected int64
-		var end sql.NullInt64
-		var state, head, baseRef, baseSHA, raw, title, ci, mergeability string
-		if err := rows.Scan(&start, &end, &state, &head, &baseRef, &baseSHA, &raw, &selected, &title, &ci, &mergeability); err != nil {
-			return false, err
-		}
-		causal, err := newSourceMetadataCausal(state, head, baseRef, baseSHA, raw, selected)
-		if err != nil {
-			return false, &SourceMetadataError{ProjectID: pin.project, PullNumber: pin.number, cause: err}
-		}
-		if !validText(title, 500, true) || !oneOf(state, "open", "merged", "closed", "unknown") ||
-			!validSHA(head) || !validText(baseRef, 256, false) || !validSHA(baseSHA) ||
-			!oneOf(ci, "unknown", "pending", "success", "failure", "not_required") ||
-			!oneOf(mergeability, "unknown", "mergeable", "conflicting") {
-			return false, &SourceMetadataError{ProjectID: pin.project, PullNumber: pin.number, cause: historyInconsistent()}
-		}
-		if count >= maxSourceMetadataIntervals || proven || start != expected || causal != pin.causal || (count == 0 && end.Valid && end.Int64 <= pin.revision) {
-			return false, nil
-		}
-		if requireDisplayContinuity && *sameDisplay &&
-			fingerprintSourceDisplay([]any{title, state, head, baseRef, baseSHA, ci, mergeability}, raw) != pin.fingerprint {
-			*sameDisplay = false
-		}
-		count++
-		if !end.Valid {
-			proven = start == current.start
-			if !proven {
-				return false, nil
-			}
-		} else {
-			expected = end.Int64
-		}
-	}
-	return proven, rows.Err()
+	project     string
+	number      int64
+	fingerprint string
 }
 
 func sourceMetadataFingerprint(body []any) string {
 	// Exclude completeness, run/attempt counts and summaries: this publication
 	// must preserve concurrent evidence while rejecting changed display facts.
-	return fingerprintSourceDisplay(body[:7], body[12])
-}
-
-func fingerprintSourceDisplay(fields []any, metadata any) string {
-	sum := sha256.Sum256([]byte(mustJSON([]any{fields, metadata})))
+	sum := sha256.Sum256([]byte(mustJSON([]any{body[:7], body[12]})))
 	return hex.EncodeToString(sum[:])
 }
 
 // PinSourceMetadata uses indexed current references only. Missing/retired PRs
 // are deliberately omitted; a provider read cannot reactivate queue entries.
 func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers []int64) (map[int64]SourceMetadataPin, error) {
-	if len(numbers) > maxQueuePulls {
-		return nil, validationError("Select a bounded source prefix.")
-	}
 	pins := make(map[int64]SourceMetadataPin, len(numbers))
 	if len(numbers) == 0 {
 		return pins, nil
 	}
-	selection, err := pinSourceMetadataSelection(ctx, tx, project)
-	if err != nil {
-		return nil, err
-	}
-	if err := pinSourceMetadataBatch(ctx, tx, project, numbers, selection, pins); err != nil {
-		return nil, err
-	}
-	return pins, nil
-}
-
-// Read the exact linked Delivery snapshot at the workspace revision once for
-// the whole pin operation. A workspace without a linked observation keeps
-// the original absent-selection behavior.
-func pinSourceMetadataSelection(ctx context.Context, tx *sql.Tx, project string) (map[int64]bool, error) {
-	var version string
-	var raw []byte
-	err := tx.QueryRowContext(ctx, `SELECT qs.queue_version,v.queue_json
- FROM review_workspace w
- CROSS JOIN review_snapshots s ON (s.project_id,s.revision)=(w.project_id,w.revision)
- CROSS JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)
- CROSS JOIN review_queue_versions v ON (v.project_id,v.id)=(qs.project_id,qs.queue_version)
- WHERE w.project_id=?`, project).Scan(&version, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	numbers, err := decodeQueueMembership(version, raw)
-	if err != nil {
-		return nil, err
-	}
-	selection := make(map[int64]bool, len(numbers))
-	for _, number := range numbers {
-		selection[number] = true
-	}
-	return selection, nil
-}
-
-func pinSourceMetadataBatch(ctx context.Context, tx *sql.Tx, project string, numbers []int64, selection map[int64]bool, pins map[int64]SourceMetadataPin) error {
 	columns := make([]string, len(historyPullFactsRecord.body))
 	body := make([]any, len(columns))
-	var number, start int64
-	var revision sql.NullInt64
-	targets := []any{&number, &start, &revision}
+	targets := make([]any, 1, len(columns)+1)
+	var number int64
+	targets[0] = &number
 	for i, column := range historyPullFactsRecord.body {
 		columns[i] = "v." + column
 		targets = append(targets, &body[i])
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT c.number,c.start_revision,w.revision,`+strings.Join(columns, ",")+`
- FROM json_each(?2) requested
- CROSS JOIN review_current_pulls c ON c.project_id=?1 AND c.number=requested.value
- CROSS JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(c.project_id,c.number,c.start_revision,c.position)
- CROSS JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- LEFT JOIN review_workspace w ON w.project_id=c.project_id
- WHERE NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number))`, project, mustJSON(numbers))
+	rows, err := tx.QueryContext(ctx, "SELECT c.number,"+strings.Join(columns, ",")+`
+ FROM json_each(?) q
+ CROSS JOIN review_current_pulls c ON c.project_id=? AND c.number=q.value
+ CROSS JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision AND m.position=c.position
+ CROSS JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ WHERE NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=c.project_id AND r.number=c.number)`, mustJSON(numbers), project)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		if err := rows.Scan(targets...); err != nil {
-			return err
-		}
-		if err := validateSourceMetadataBody(project, number, body); err != nil {
-			return err
-		}
-		if !revision.Valid {
-			return historyInconsistent()
-		}
-		pin := SourceMetadataPin{project: project, number: number, fingerprint: sourceMetadataFingerprint(body), withoutTitle: fingerprintSourceDisplay(body[1:7], body[12]), start: start, revision: revision.Int64}
-		state, stateOK := body[1].(string)
-		head, headOK := body[2].(string)
-		baseRef, refOK := body[3].(string)
-		baseSHA, baseOK := body[4].(string)
-		raw, rawOK := body[12].(string)
-		if !stateOK || !headOK || !refOK || !baseOK || !rawOK {
-			return historyInconsistent()
-		}
-		var selected int64
-		if selection[number] {
-			selected = 1
-		}
-		pin.causal, err = newSourceMetadataCausal(state, head, baseRef, baseSHA, raw, selected)
-		if err != nil {
-			return err
-		}
-		pins[number] = pin
-	}
-	return rows.Err()
-}
-
-// PinSelectionSourceMetadata reads the complete validated execution queue in
-// one transaction before provider I/O. The ordinary source-prefix query keeps
-// its per-query bound. Missing pull pins are not synthesized.
-func PinSelectionSourceMetadata(ctx context.Context, tx *sql.Tx, project string, order []int64) (map[int64]SourceMetadataPin, error) {
-	if len(order) <= maxQueuePulls {
-		return PinSourceMetadata(ctx, tx, project, order)
-	}
-	selection, err := pinSourceMetadataSelection(ctx, tx, project)
-	if err != nil {
-		return nil, err
-	}
-	pins := make(map[int64]SourceMetadataPin)
-	for batch := range slices.Chunk(order, maxQueuePulls) {
-		if err := pinSourceMetadataBatch(ctx, tx, project, batch, selection, pins); err != nil {
 			return nil, err
 		}
+		if err := validateSourceMetadataBody(project, number, body); err != nil {
+			return nil, err
+		}
+		pins[number] = SourceMetadataPin{project, number, sourceMetadataFingerprint(body)}
 	}
-	return pins, nil
+	return pins, rows.Err()
 }
 
 // SourcePublication reports invalid provider display records separately from
@@ -316,30 +92,6 @@ func PublishSourceMetadata(ctx context.Context, tx *sql.Tx, scope core.Scope, re
 }
 
 func publishSourceMetadata(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, pulls []PullInput, statuses map[int64]SourceStatus) (SourcePublication, error) {
-	return publishSourceMetadataWithTerminal(ctx, tx, scope, repositoryID, pins, pulls, statuses, nil)
-}
-
-// PublishVerifiedSourceStatus can deliver a terminal notice backed by the
-// timestamp in the same verified provider observation. Missing proof can still
-// settle display and CI without creating an inferred event.
-func PublishVerifiedSourceStatus(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, status SourceStatus, terminalAt string) (SourcePublication, error) {
-	if !oneOf(status.CIState, "", "unknown", "pending", "success", "failure", "not_required") || !oneOf(status.Mergeability, "", "unknown", "mergeable", "conflicting") || !oneOf(status.MergeStateStatus, "", "BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE") {
-		return SourcePublication{}, validationError("Source status contains an unsupported observation.")
-	}
-	return publishSourceMetadataWithTerminal(ctx, tx, scope, repositoryID, pins, []PullInput{status.Pull}, map[int64]SourceStatus{status.Pull.Number: status}, map[int64]string{status.Pull.Number: terminalAt})
-}
-
-func publishSourceMetadataWithTerminal(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, pulls []PullInput, statuses map[int64]SourceStatus, providerTimes map[int64]string) (SourcePublication, error) {
-	if len(pulls) > maxQueuePulls {
-		return SourcePublication{}, validationError("Select a bounded source prefix.")
-	}
-	return publishSourceMetadataSnapshot(ctx, tx, scope, repositoryID, pins, pulls, statuses, providerTimes)
-}
-
-// publishSourceMetadataSnapshot accumulates all validated inputs before any
-// current reference moves. Its SQL reads are per pull; the history writer
-// batches current-reference SQL and advances the revision once.
-func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, pulls []PullInput, statuses map[int64]SourceStatus, providerTimes map[int64]string) (SourcePublication, error) {
 	var actualRepo int64
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&actualRepo); err != nil {
 		return SourcePublication{}, err
@@ -348,22 +100,16 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		return SourcePublication{}, validationError("Source repository identity changed.")
 	}
 	type change struct {
-		number   int64
-		position int
-		body     []any
-		notice   bool
-		reopened bool
-		files    int64
+		number          int64
+		position        int
+		body            []any
+		notice          bool
+		ciNotice        bool
+		mergeNotice     bool
+		stateTransition string
+		fileCount       int64
 	}
 	changes := []change{}
-	type terminalNotice struct {
-		number     int64
-		state      string
-		title      string
-		at         time.Time
-		repository string
-	}
-	verifiedNotices := []terminalNotice{}
 	invalid := []int64{}
 	seen := map[int64]bool{}
 	for _, pull := range pulls {
@@ -381,16 +127,25 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		if pin.project != scope.ProjectID || pin.number != pull.Number {
 			return SourcePublication{}, validationError("Source baseline belongs to another project or PR.")
 		}
-		_, continuous, sameDisplay, err := CheckSourceMetadataPin(ctx, tx, pin)
-		if err != nil {
+		var retired bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_retired WHERE project_id=? AND number=?)`, scope.ProjectID, pull.Number).Scan(&retired); err != nil {
 			return SourcePublication{}, err
 		}
-		if !continuous || !sameDisplay {
+		if retired {
 			continue
 		}
 		old, position, err := retainedTransferPullBody(ctx, tx, scope.ProjectID, pull.Number)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		if err != nil {
 			return SourcePublication{}, err
+		}
+		if err := validateSourceMetadataBody(scope.ProjectID, pull.Number, old); err != nil {
+			return SourcePublication{}, err
+		}
+		if sourceMetadataFingerprint(old) != pin.fingerprint {
+			continue
 		}
 		if pull.Title == "" {
 			pull.Title, _ = old[0].(string)
@@ -415,19 +170,10 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 				pull.Mergeability = status.Mergeability
 			}
 			pull.MergeStateStatus = status.MergeStateStatus
+			pull.autoMerge, pull.autoMergeObserved = status.AutoMerge, status.AutoMergeObserved
+			pull.unavailableMergeAction = status.UnavailableMergeAction
 			if status.CIState != "" {
 				pull.CIState = status.CIState
-			}
-		}
-		status, hasStatus := statuses[pull.Number]
-		terminalAt, providerTerminal := providerTimes[pull.Number]
-		repo := status.VerifiedRepository
-		// The browser finish time comes only from an exact repository's
-		// verified source observation, not an import or the observation clock.
-		if providerTerminal && pull.State == "closed" && len(terminalAt) <= 64 &&
-			repo.ID == repositoryID && reviewprovider.ValidGitHubRepositoryFullName(repo.FullName) {
-			if at, parseErr := time.Parse(time.RFC3339Nano, terminalAt); parseErr == nil && !at.IsZero() {
-				pull.closedAt = at.UTC().Format(time.RFC3339Nano)
 			}
 		}
 		if err = validateObservationContent([]PullInput{pull}, nil, true); err != nil {
@@ -442,50 +188,23 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		if old[2] != pull.HeadSHA {
 			body[7] = int64(0)
 		}
-		terminal := pull.State == "merged" || pull.State == "closed"
-		legacyNotice := hasStatus && !providerTerminal && old[1] == "open" && terminal
 		if !reflect.DeepEqual(old, body) {
-			reopened := pull.State == "open" && (old[1] == "closed" || old[1] == "merged")
-			changes = append(changes, change{pull.Number, position, body, legacyNotice, reopened, enrollmentObservedFileCount(pull)})
-		}
-		if providerTerminal && terminal && len(terminalAt) <= 64 &&
-			repo.ID == repositoryID && reviewprovider.ValidGitHubRepositoryFullName(repo.FullName) {
-			at, err := time.Parse(time.RFC3339Nano, terminalAt)
-			if err != nil || at.IsZero() {
-				continue // Metadata can settle without proof of a terminal event.
+			c := change{number: pull.Number, position: position, body: body, fileCount: enrollmentObservedFileCount(pull)}
+			if statuses != nil && old[1] != pull.State {
+				c.stateTransition = pull.State
+				c.notice = old[1] == "open" && (pull.State == "merged" || pull.State == "closed") || old[1] == "closed" && pull.State == "merged"
 			}
-			eligible := old[1] == "open"
-			if !eligible && (old[1] == "unknown" || old[1] == pull.State || old[1] == "closed" && pull.State == "merged") {
-				// A display-only read may clear or advance the state, or
-				// the PR may have reopened and merged between polls. Require
-				// tracked open history; imported terminal baselines stay quiet.
-				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_pull_versions
- WHERE project_id=? AND number=? AND state='open' AND version_revision<=?)`, scope.ProjectID, pull.Number, pin.revision).Scan(&eligible)
-				if err != nil {
-					return SourcePublication{}, err
-				}
+			// Required CI finishing on a head (pass or fail) wakes its owner once.
+			if status, ok := statuses[pull.Number]; ok && pull.State == "open" && (status.CIState == "success" || status.CIState == "failure") && (old[2] != pull.HeadSHA || old[5] != status.CIState) {
+				c.ciNotice = true
 			}
-			if eligible {
-				verifiedNotices = append(verifiedNotices, terminalNotice{pull.Number, pull.State, pull.Title, at.UTC(), repo.FullName})
+			// With required CI passed, GitHub first reporting the head mergeable
+			// (conversations resolved, rules met) wakes its owner once too.
+			oldState, _ := old[1].(string)
+			if _, ok := statuses[pull.Number]; ok && !c.ciNotice && pull.State == "open" && pull.CIState == "success" && mergeableState(metadataMergeState(metadata, pull.State)) && (old[2] != pull.HeadSHA || !mergeableState(metadataMergeState(old[12], oldState))) {
+				c.mergeNotice = true
 			}
-		}
-	}
-	// Core Inbox messages predate the optional attention projection. In
-	// its absence, keep the same durable notices without projecting them.
-	var attentionEnabled bool
-	if len(verifiedNotices) > 0 || slices.ContainsFunc(changes, func(c change) bool { return c.reopened || c.notice }) {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)`, "schema:"+inbox.AttentionDomain).Scan(&attentionEnabled); err != nil {
-			return SourcePublication{}, err
-		}
-	}
-	for _, notice := range verifiedNotices {
-		if attentionEnabled {
-			if err := inbox.ClosePullAttention(ctx, tx, scope.ProjectID, notice.number); err != nil {
-				return SourcePublication{}, err
-			}
-		}
-		if err := publishProviderTerminalNotice(ctx, tx, scope, repositoryID, notice.number, notice.state, notice.title, notice.at, notice.repository, attentionEnabled); err != nil {
-			return SourcePublication{}, err
+			changes = append(changes, c)
 		}
 	}
 	if len(changes) == 0 {
@@ -515,261 +234,57 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 	if err := write.applyCurrent(ctx, tx, id, revision); err != nil {
 		return SourcePublication{}, err
 	}
+	event := map[string]any{"snapshot_id": id, "source": nativeSource, "source_status_verified": true}
+	fileCounts := make(map[int64]int64)
 	for _, c := range changes {
-		if c.reopened && attentionEnabled {
+		if len(fileCounts) == 100 {
+			break
+		}
+		if c.fileCount > 0 {
+			fileCounts[c.number] = c.fileCount
+		}
+	}
+	if len(fileCounts) > 0 {
+		event["enrollment_files"] = fileCounts
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, event); err != nil {
+		return SourcePublication{}, err
+	}
+	for _, c := range changes {
+		switch c.stateTransition {
+		case "closed", "merged":
+			if err := inbox.ClosePullAttention(ctx, tx, scope.ProjectID, c.number); err != nil {
+				return SourcePublication{}, err
+			}
+			if err := inbox.RefreshPullEvidenceAttention(ctx, tx, scope.ProjectID, c.number); err != nil {
+				return SourcePublication{}, err
+			}
+		case "open":
 			if err := inbox.ReopenPullAttention(ctx, tx, scope.ProjectID, c.number); err != nil {
+				return SourcePublication{}, err
+			}
+			if err := inbox.RefreshPullEvidenceAttention(ctx, tx, scope.ProjectID, c.number); err != nil {
+				return SourcePublication{}, err
+			}
+		}
+		if c.ciNotice {
+			if err := publishCINotice(ctx, tx, scope, c.number, c.body[2].(string), c.body[5].(string), metadataMergeState(c.body[12], c.body[1].(string))); err != nil {
+				return SourcePublication{}, err
+			}
+		}
+		if c.mergeNotice {
+			if err := publishMergeableNotice(ctx, tx, scope, c.number, c.body[2].(string)); err != nil {
 				return SourcePublication{}, err
 			}
 		}
 		if c.notice {
-			if err := publishTerminalNotices(ctx, tx, scope, id, c.number, c.body[1].(string), c.body[0].(string), attentionEnabled); err != nil {
+			if err := publishTerminalNotices(ctx, tx, scope, id, previous, c.number, c.body[1].(string), c.body[0].(string), c.body[3].(string)); err != nil {
 				return SourcePublication{}, err
 			}
 		}
-	}
-	event := map[string]any{"snapshot_id": id, "source": nativeSource}
-	files := map[int64]int64{}
-	for _, c := range changes {
-		retainEnrollmentFileCount(files, c.number, c.files)
-	}
-	if len(files) > 0 {
-		event["enrollment_files"] = files
-	}
-	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, event); err != nil {
-		return SourcePublication{}, err
 	}
 	if err := publicsite.Refresh(ctx, tx, scope.ProjectID, PublicSiteReviewFacts); err != nil {
 		return SourcePublication{}, err
 	}
 	return SourcePublication{Receipt: Receipt{ID: id, Revision: next, Outcome: "source_observed"}, InvalidPulls: invalid}, nil
-}
-
-// NotificationSchemaSQL owns current worker preferences, independently of the
-// immutable review-history schema and its expensive startup backfill.
-func NotificationSchemaSQL() []string {
-	return []string{`CREATE TABLE review_pr_followers (
- project_id TEXT NOT NULL REFERENCES projects(id),
- pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
- worker_id TEXT NOT NULL,
- mode TEXT NOT NULL CHECK(mode IN ('auto','follow','muted')),
- revision INTEGER NOT NULL CHECK(revision>=1),
- updated_at TEXT NOT NULL,
- PRIMARY KEY(project_id,pull_number,worker_id),
- FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id)
-);`}
-}
-
-func EnsureNotificationSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "review_notifications", NotificationSchemaSQL())
-}
-
-type Following struct {
-	ProjectID  string `json:"project_id"`
-	PullNumber int64  `json:"pull_number"`
-	WorkerID   string `json:"worker_id"`
-	Mode       string `json:"mode"`
-	Revision   int64  `json:"revision"`
-	Tracked    bool   `json:"tracked"`
-}
-
-func ReadFollowing(ctx context.Context, q HistoryQuery, project, worker string, number int64) (Following, error) {
-	v := Following{ProjectID: project, PullNumber: number, WorkerID: worker, Mode: "none"}
-	err := q.QueryRowContext(ctx, `SELECT mode,revision FROM review_pr_followers WHERE project_id=? AND pull_number=? AND worker_id=?`, project, number, worker).Scan(&v.Mode, &v.Revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return v, nil
-	}
-	if err == nil && (!oneOf(v.Mode, "auto", "follow", "muted") || v.Revision < 1) {
-		err = historyInconsistent()
-	}
-	return v, err
-}
-
-// AutoFollow records actual explicit participation and refreshes its time. An existing explicit mute
-// wins permanently until that worker deliberately follows again.
-func AutoFollow(ctx context.Context, tx *sql.Tx, scope core.Scope, number int64) error {
-	if scope.WorkerID == "" {
-		return nil
-	}
-	if number < 1 || number > 2147483647 {
-		return validationError("Select a positive 32-bit PR number.")
-	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO review_pr_followers(project_id,pull_number,worker_id,mode,revision,updated_at)
- SELECT ?,?,w.id,'auto',1,? FROM workers w WHERE w.project_id=? AND w.id=?
- AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
- ON CONFLICT(project_id,pull_number,worker_id) DO UPDATE SET updated_at=excluded.updated_at WHERE mode<>'muted'`, scope.ProjectID, number, time.Now().UTC().Format(time.RFC3339Nano), scope.ProjectID, scope.WorkerID)
-	return err
-}
-
-// ValidateNotificationPreferences is a read-only backup boundary; exact schema
-// definitions and ordinary foreign keys remain the inspection owner's checks.
-func ValidateNotificationPreferences(ctx context.Context, q HistoryQuery) error {
-	var seeded sql.NullString
-	if err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(value)='text' AND value='1' THEN value END FROM metadata WHERE key='review_notifications:manual_seed_v1'`).Scan(&seeded); err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-	} else if !seeded.Valid {
-		return historyInconsistent()
-	}
-	rows, err := q.QueryContext(ctx, `SELECT
- CASE WHEN typeof(f.project_id)='text' AND length(CAST(f.project_id AS BLOB)) BETWEEN 1 AND 128 THEN f.project_id END,
- CASE WHEN typeof(f.pull_number)='integer' AND f.pull_number BETWEEN 1 AND 2147483647 THEN f.pull_number END,
- CASE WHEN typeof(f.worker_id)='text' AND length(CAST(f.worker_id AS BLOB)) BETWEEN 1 AND 128 THEN f.worker_id END,
- CASE WHEN typeof(f.mode)='text' AND f.mode IN ('auto','follow','muted') THEN f.mode END,
- CASE WHEN typeof(f.revision)='integer' AND f.revision>=1 THEN f.revision END,
- CASE WHEN typeof(f.updated_at)='text' AND length(CAST(f.updated_at AS BLOB)) BETWEEN 1 AND 64 THEN f.updated_at END,
- w.id IS NOT NULL
- FROM review_pr_followers f LEFT JOIN workers w ON w.project_id=f.project_id AND w.id=f.worker_id ORDER BY f.project_id,f.pull_number,f.worker_id`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var project, worker, mode, updated sql.NullString
-		var number, revision sql.NullInt64
-		var owner bool
-		if err := rows.Scan(&project, &number, &worker, &mode, &revision, &updated, &owner); err != nil {
-			return err
-		}
-		// Each SQL projection admits only supported values. A NULL from
-		// that check is retained-state inconsistency, not a driver error.
-		if !project.Valid || !worker.Valid || !mode.Valid || !updated.Valid || !number.Valid || !revision.Valid || !owner {
-			return historyInconsistent()
-		}
-		if at, err := time.Parse(time.RFC3339Nano, updated.String); err != nil || at.IsZero() {
-			return historyInconsistent()
-		}
-	}
-	return rows.Err()
-}
-
-// The provider instant identifies the event, not its mutable display title or
-// repository slug. Replays leave the first message and link intact.
-func publishProviderTerminalNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID, number int64, state, title string, at time.Time, repository string, attentionEnabled bool) error {
-	key := fmt.Sprintf("pr-provider-terminal:%s:%d:%d:%s:%s", scope.ProjectID, repositoryID, number, state, at.Format(time.RFC3339Nano))
-	body := fmt.Sprintf("PR #%d was %s: %s\nhttps://github.com/%s/pull/%d", number, state, title, repository, number)
-	worker, err := FollowerNoticeRecipient(ctx, tx, scope.ProjectID, number, true)
-	if err != nil || worker == "" {
-		return err
-	}
-	id, err := inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
-	if err != nil || !attentionEnabled {
-		return err
-	}
-	return inbox.RecordControllerAttention(ctx, tx, scope.ProjectID, id, inbox.Attention{PullNumber: number, Kind: inbox.AttentionTerminal})
-}
-
-func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, snapshot string, number int64, state, title string, attentionEnabled bool) error {
-	project := scope.ProjectID
-	var repository string
-	if err := tx.QueryRowContext(ctx, `SELECT repository FROM projects WHERE id=?`, project).Scan(&repository); err != nil {
-		return err
-	}
-	body := fmt.Sprintf("PR #%d was %s: %s\nhttps://github.com/%s/pull/%d", number, state, title, repository, number)
-	key := fmt.Sprintf("pr-terminal:%s:%d:%s", snapshot, number, state)
-	return publishFollowerNotice(ctx, tx, scope, number, key, body, true, attentionEnabled)
-}
-
-// PublishFollowerNotice notifies the one owner of a nonterminal review event.
-// Unowned review work can reach the project contact; merge and close never do.
-func PublishFollowerNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, number int64, key, body string) error {
-	return publishFollowerNotice(ctx, tx, scope, number, key, body, false, false)
-}
-
-func publishFollowerNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, number int64, key, body string, terminal, attentionEnabled bool) error {
-	if number < 1 || number > 2147483647 {
-		return validationError("Select a positive 32-bit PR number.")
-	}
-	id, err := inbox.PublishControllerMessageForEvent(ctx, tx, scope, key, body, func() (string, error) {
-		return FollowerNoticeRecipient(ctx, tx, scope.ProjectID, number, terminal)
-	})
-	if err != nil || !terminal || !attentionEnabled {
-		return err
-	}
-	return inbox.RecordControllerAttention(ctx, tx, scope.ProjectID, id, inbox.Attention{PullNumber: number, Kind: inbox.AttentionTerminal})
-}
-
-func FollowerNoticeRecipient(ctx context.Context, tx *sql.Tx, project string, number int64, terminal bool) (string, error) {
-	roles, err := noticeRolesInstalled(ctx, tx)
-	if err != nil {
-		return "", err
-	}
-	if roles {
-		if worker, err := noticeRoleHolder(ctx, tx, project, "review-queue-owner"); err != nil || worker != "" {
-			return worker, err
-		}
-	}
-	worker, err := latestNoticeFollower(ctx, tx, project, number)
-	if err != nil || worker != "" || terminal || !roles {
-		return worker, err
-	}
-	worker, err = noticeRoleHolder(ctx, tx, project, "contact")
-	if err != nil || worker == "" {
-		return worker, err
-	}
-	preference, err := ReadFollowing(ctx, tx, project, worker, number)
-	if err != nil || preference.Mode == "muted" {
-		return "", err
-	}
-	return worker, nil
-}
-
-// The release stack predates installing project_roles. Recognize the exact
-// canonical v1 ledger when present; never treat a partial or unknown ledger as
-// vacant. Its owning slice can replace this bridge with the native accessor.
-const noticeRoleTableV1 = `CREATE TABLE project_roles (project_id TEXT NOT NULL REFERENCES projects(id),role TEXT NOT NULL CHECK(length(role) BETWEEN 1 AND 63),worker_id TEXT,revision INTEGER NOT NULL CHECK(revision>=1),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,role),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`
-const noticeRoleHistoryV1 = `CREATE TABLE project_role_history (sequence INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL REFERENCES projects(id),role TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>=1),worker_id TEXT,actor_id TEXT NOT NULL,actor_worker_id TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(project_id,role,revision),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`
-
-func noticeRolesInstalled(ctx context.Context, tx *sql.Tx) (bool, error) {
-	var stamp, roles, history sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT
- (SELECT CASE WHEN typeof(value)='text' THEN value ELSE '' END FROM metadata WHERE key='schema:project_roles'),
- (SELECT CASE WHEN type='table' THEN sql ELSE '' END FROM main.sqlite_schema WHERE name='project_roles'),
- (SELECT CASE WHEN type='table' THEN sql ELSE '' END FROM main.sqlite_schema WHERE name='project_role_history')`).Scan(&stamp, &roles, &history)
-	if err != nil {
-		return false, err
-	}
-	if !stamp.Valid && !roles.Valid && !history.Valid {
-		return false, nil
-	}
-	if stamp.String != "1" || roles.String != noticeRoleTableV1 || history.String != noticeRoleHistoryV1 {
-		return false, core.Fail("schema_invalid", "The project-role ledger is not a recognized v1 layout.", 500)
-	}
-	return true, nil
-}
-
-func noticeRoleHolder(ctx context.Context, tx *sql.Tx, project, role string) (string, error) {
-	var worker string
-	err := tx.QueryRowContext(ctx, `SELECT r.worker_id FROM main.project_roles r
- JOIN main.workers w ON w.project_id=r.project_id AND w.id=r.worker_id
- WHERE r.project_id=? AND r.role=?
- AND NOT EXISTS(SELECT 1 FROM main.worker_retirements x WHERE x.project_id=r.project_id AND x.worker_id=r.worker_id)`, project, role).Scan(&worker)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return worker, err
-}
-
-func latestNoticeFollower(ctx context.Context, tx *sql.Tx, project string, number int64) (string, error) {
-	// SQLite date functions round away sub-millisecond ownership ordering.
-	rows, err := tx.QueryContext(ctx, `SELECT f.worker_id,f.updated_at FROM review_pr_followers f
- WHERE f.project_id=? AND f.pull_number=? AND f.mode IN ('auto','follow')
- AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=f.project_id AND r.worker_id=f.worker_id)`, project, number)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var worker string
-	var latest time.Time
-	for rows.Next() {
-		var id, stamp string
-		if err := rows.Scan(&id, &stamp); err != nil {
-			return "", err
-		}
-		at, _ := time.Parse(time.RFC3339Nano, stamp) // An invalid legacy time ranks oldest.
-		if worker == "" || at.After(latest) || at.Equal(latest) && id < worker {
-			worker, latest = id, at
-		}
-	}
-	return worker, rows.Err()
 }

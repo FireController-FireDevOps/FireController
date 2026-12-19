@@ -13,11 +13,16 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/benhook1013/FireController/internal/backupphase"
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 const managedSettlementTimeout = 5 * time.Second
+
+// managedStartupTimeout bounds the startup guard, source validation and status
+// write. Their reads scale with the database, and a busy host has slowed them
+// past five seconds: the daemon then exited and crash-looped until load eased.
+const managedStartupTimeout = 2 * time.Minute
 
 // DefaultMaxBytes bounds retained managed copies, not transient snapshot space.
 const DefaultMaxBytes int64 = 5 << 30
@@ -140,7 +145,25 @@ func safeManaged(err error) error {
 	}
 	return unavailable()
 }
-func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager, error) {
+
+// ManagerOption adjusts how NewManager starts.
+type ManagerOption func(*managerOptions)
+
+type managerOptions struct{ sourceValidated bool }
+
+// WithSourceValidated records that the daemon already ran ValidateSource on
+// this data directory before it took the daemon lock (a zero-gap handover
+// preflight), so startup does not repeat the full scan. Each backup attempt
+// still validates its source.
+func WithSourceValidated() ManagerOption {
+	return func(o *managerOptions) { o.sourceValidated = true }
+}
+
+func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig, options ...ManagerOption) (*Manager, error) {
+	var opts managerOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	if store == nil {
 		return nil, unavailable()
 	}
@@ -148,7 +171,7 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), managedStartupTimeout)
 	defer cancel()
 	if err = CheckDataDirectory(dataDir); err != nil {
 		return nil, err
@@ -156,7 +179,7 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 	if err = StartupGuard(ctx, store); err != nil {
 		return nil, err
 	}
-	if cfg.Destination != "" {
+	if cfg.Destination != "" && !opts.sourceValidated {
 		if err = ValidateSource(ctx, dataDir); err != nil {
 			return nil, err
 		}
@@ -176,6 +199,7 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 	phaseLease := cfg.PhaseLease
 	cfg.PhaseLease = "" // Runtime custody is not restored authority or a backup-format change.
 	m := &Manager{phaseLease: phaseLease, store: store, dataDir: dataDir, config: cfg, now: time.Now, wait: scheduleWait, create: createManaged, remove: removeManagedBundle}
+	staleSchema := cfg.Destination != "" && m.retainedSchemaMismatch(ctx)
 	now := time.Now().UTC()
 	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		old, err := loadManaged(ctx, tx)
@@ -194,34 +218,17 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 			r.Status = old.Status
 		}
 		s := &r.Status
+		interrupted := false
 		if s.State == "running" {
 			if s.LastAttempt != nil && s.LastAttempt.State == "running" {
+				interrupted = true
 				origin := s.LastAttempt.SourceInstanceID
 				if origin == "" {
 					origin = old.SourceInstanceID
 				}
 				s.LastAttempt = &AttemptStatus{StartedAt: s.LastAttempt.StartedAt, FinishedAt: managedFinish(s.LastAttempt.StartedAt, now), State: "interrupted", Reason: "backup_interrupted", SourceInstanceID: origin}
-			} else if s.LastAttempt != nil && s.LastAttempt.State == "complete" {
-				// Modern running records have a durable scoped pending bit.
-				// A warning carried forward at registration belongs to the
-				// preceding phase even if its wall time appears later.
-				interrupted := !retentionSettledAfter(s.Retention, s.LastAttempt.FinishedAt)
-				if currentGeneration && old.Configuration.Destination != "" {
-					var pending int
-					err := tx.QueryRowContext(ctx, `SELECT pending FROM managed_backup_retention_scopes WHERE source_instance_id=? AND destination=?`,
-						store.InstanceID(), old.Configuration.Destination).Scan(&pending)
-					if err == nil {
-						if pending != 0 && pending != 1 {
-							return invalid()
-						}
-						interrupted = pending == 1
-					} else if !errors.Is(err, sql.ErrNoRows) {
-						return err
-					}
-				}
-				if interrupted {
-					s.Retention = &RetentionStatus{AttemptedAt: managedStamp(now), State: "failed", Reason: "backup_retention_interrupted"}
-				}
+			} else if s.LastAttempt != nil && s.LastAttempt.State == "complete" && !retentionSettledAfter(s.Retention, s.LastAttempt.FinishedAt) {
+				s.Retention = &RetentionStatus{AttemptedAt: managedStamp(now), State: "failed", Reason: "backup_retention_interrupted"}
 			}
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE managed_backup_bundles SET state='cleanup_failed' WHERE state='deleting' AND source_instance_id=?`, store.InstanceID()); err != nil {
@@ -235,11 +242,18 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 			m.next = now.Add(cfg.Interval)
 			if currentGeneration && old.Configuration == cfg && old.Status.NextAttemptAt != "" {
 				m.next, _ = time.Parse(time.RFC3339Nano, old.Status.NextAttemptAt)
+			} else if currentGeneration && interrupted {
+				// A restart (usually a deploy) cut this attempt short: run it
+				// again now rather than a whole interval later.
+				m.next = now
 			} else if currentGeneration && s.LastAttempt != nil && s.LastAttempt.FinishedAt != "" {
 				if s.LastAttempt.SourceInstanceID == store.InstanceID() || s.LastAttempt.SourceInstanceID == "" && recovery.State == "ordinary" {
 					finish, _ := time.Parse(time.RFC3339Nano, s.LastAttempt.FinishedAt)
 					m.next = finish.Add(cfg.Interval)
 				}
+			}
+			if staleSchema && m.next.After(now) {
+				m.next = now
 			}
 			s.NextAttemptAt = managedStamp(m.next)
 			var held string
@@ -268,6 +282,32 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 	}
 	return m, nil
 }
+
+// A version probe is enough to advance the schedule. The normal worker still
+// owns snapshot creation, verification and retention.
+func (m *Manager) retainedSchemaMismatch(parent context.Context) bool {
+	ctx, cancel := context.WithTimeout(parent, managedSettlementTimeout)
+	defer cancel()
+	var id string
+	err := m.store.DB().QueryRowContext(ctx, `SELECT id FROM managed_backup_bundles
+		WHERE destination=? AND source_instance_id=? AND state='retained'
+		ORDER BY sequence DESC LIMIT 1`, m.config.Destination, m.store.InstanceID()).Scan(&id)
+	if err != nil || !backupID.MatchString(id) {
+		return false
+	}
+	path := filepath.Join(m.config.Destination, id)
+	if privateDirectory(path, false) != nil {
+		return false
+	}
+	db, err := openSnapshot(ctx, filepath.Join(path, "firecontroller.sqlite"))
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	matches, err := schemaVersionsMatch(ctx, db)
+	return err == nil && ctx.Err() == nil && !matches
+}
+
 func (m *Manager) update(ctx context.Context, fn func(*managedRecord, *sql.Tx) error) error {
 	return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		r, err := loadManaged(ctx, tx)
@@ -311,8 +351,14 @@ func (m *Manager) Run(ctx context.Context, report func(error)) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		due := m.next
 		err := m.attempt(ctx)
 		m.next = m.now().Add(m.config.Interval)
+		if ctx.Err() != nil {
+			// Shutdown (usually a deploy) cut the attempt or its lease wait
+			// short: keep the due time so the next instance runs it at once.
+			m.next = due
+		}
 		settle, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		saved := m.update(settle, func(r *managedRecord, _ *sql.Tx) error {
 			r.Status.State = "scheduled"
@@ -361,72 +407,66 @@ func retentionSettledAfter(r *RetentionStatus, finished string) bool {
 	return aok && eok && !at.Before(end)
 }
 
-// The singleton is an operator status projection, not a custody record.
-// An upgraded destination without a scoped row must settle its retained
-// copies once, even if another destination overwrote the old status.
-func (m *Manager) pendingRetention(ctx context.Context, db sqlReader) (bool, error) {
-	var pending int
-	err := db.QueryRowContext(ctx, `SELECT pending FROM managed_backup_retention_scopes WHERE source_instance_id=? AND destination=?`,
-		m.store.InstanceID(), m.config.Destination).Scan(&pending)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state!='deleted')`,
-			m.config.Destination, m.store.InstanceID()).Scan(&pending)
+// Registration records a completed creation and clears retention in one
+// transaction. A failed maintenance-start write may leave exactly this state
+// even after Run settles the due time; nil is not proof that pruning finished.
+func maintenancePending(s Status, instance string) bool {
+	if s.Retention != nil {
+		return s.Retention.State != "complete"
 	}
-	if err != nil {
-		return false, unavailable()
-	}
-	if pending != 0 && pending != 1 {
-		return false, invalid()
-	}
-	return pending != 0, nil
-}
-
-func (m *Manager) storeRetentionScope(ctx context.Context, tx *sql.Tx, pending bool) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO managed_backup_retention_scopes(source_instance_id,destination,pending) VALUES(?,?,?)
-  ON CONFLICT(source_instance_id,destination) DO UPDATE SET pending=excluded.pending`, m.store.InstanceID(), m.config.Destination, pending)
-	return err
+	return s.LastAttempt != nil && s.LastAttempt.State == "complete" &&
+		(s.LastAttempt.SourceInstanceID == "" || s.LastAttempt.SourceInstanceID == instance)
 }
 
 func (m *Manager) attempt(parent context.Context) error {
+	parent, stop, watchErr := backupphase.WatchDeploy(parent, m.phaseLease)
+	if watchErr != nil {
+		return unavailable()
+	}
+	defer stop()
 	release, leaseErr := backupphase.Acquire(parent, m.phaseLease)
 	if leaseErr != nil {
+		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+			return nil
+		}
 		return unavailable()
 	}
 	defer release()
+	carryKeeperWarning := false
 	// An incomplete pass must be resumed before more snapshot
 	// growth. The same serial worker owns this bounded phase; no second job
 	// or unverified cache is created. Once maintenance completes, normal
 	// creation proceeds immediately with its unchanged phase budget.
 	readCtx, readDone := context.WithTimeout(parent, managedSettlementTimeout)
-	prior, pending, readErr := func() (*managedRecord, bool, error) {
-		tx, err := m.store.DB().BeginTx(readCtx, &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return nil, false, unavailable()
-		}
-		defer tx.Rollback()
-		prior, err := loadManaged(readCtx, tx)
-		if err != nil {
-			return nil, false, err
-		}
-		pending, err := m.pendingRetention(readCtx, tx)
-		return prior, pending, err
-	}()
+	prior, readErr := loadManaged(readCtx, m.store.DB())
 	readDone()
 	if readErr != nil {
+		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+			return nil
+		}
 		return readErr
 	}
-	carryKeeperWarning := false
-	requireRetainedBudget := false
-	if pending {
-		// Keep the existing fail-closed rule for legacy data with no recorded creation.
-		if prior == nil || prior.Status.LastAttempt == nil {
-			return core.Fail("backup_retention_failed", "Managed maintenance requires retained creation history; existing owned bundles are preserved.", 503)
-		}
-		if outcome, err := m.maintain(parent, resumedRetentionBudget(m.config.Timeout), false); err != nil {
-			// A pass that cannot establish keeper validity cannot authorize
-			// deletion. A fresh snapshot can still be attempted if the
-			// retained bytes are measurable and remain below budget.
-			if parent.Err() != nil || !outcome.canConsiderGrowth {
+	if prior != nil && prior.SourceInstanceID == m.store.InstanceID() && maintenancePending(prior.Status, m.store.InstanceID()) {
+		if prior.Status.LastAttempt == nil {
+			// Legacy retention-only history cannot be labelled as a running
+			// creation. With no owned files there is no maintenance to perform;
+			// otherwise preserve custody and surface the missing history.
+			check, done := context.WithTimeout(parent, managedSettlementTimeout)
+			var owned int
+			e := m.store.DB().QueryRowContext(check, `SELECT EXISTS(SELECT 1 FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state!='deleted')`, m.config.Destination, m.store.InstanceID()).Scan(&owned)
+			done()
+			if e != nil {
+				return unavailable()
+			}
+			if owned != 0 {
+				return core.Fail("backup_retention_failed", "Managed maintenance requires retained creation history; existing owned bundles are preserved.", 503)
+			}
+		} else if err := m.maintainCarrying(parent, false); err != nil {
+			// Unfinished or failed maintenance deletes nothing more, but it no
+			// longer stops fresh copies while the retained bytes, bad copies
+			// included, are under budget. This replaces 56ff5d49's rule that
+			// any maintenance debt blocked growth (Ben, 11 Dec 2026).
+			if parent.Err() != nil {
 				return err
 			}
 			check, done := context.WithTimeout(parent, m.config.Timeout)
@@ -435,11 +475,14 @@ func (m *Manager) attempt(parent context.Context) error {
 			if budgetErr != nil || exhausted {
 				return err
 			}
-			carryKeeperWarning = outcome.keeperSetAside
-			requireRetainedBudget = true
+			// Keep the set-aside warning visible past this attempt's own
+			// clean follow-up pass, so the operator alert is not lost.
+			carryKeeperWarning = errors.Is(err, errManagedRetentionKeeperDropped)
 		}
 	}
-
+	if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(parent, m.config.Timeout)
 	defer cancel()
 	start := managedStamp(m.now())
@@ -450,22 +493,21 @@ func (m *Manager) attempt(parent context.Context) error {
 		return nil
 	})
 	if err != nil {
+		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+			return nil
+		}
 		return err
 	}
 	var result createdBundle
-	witness, err := m.admitSnapshotGrowth(ctx, requireRetainedBudget)
+	err = m.admitSnapshotGrowth(ctx)
 	if err == nil {
-		creationContext := ctx
-		if witness != nil {
-			creationContext = context.WithValue(ctx, managedDestinationWitnessKey{}, witness)
-		}
-		result, err = m.create(creationContext, m.store, m.dataDir, m.config.Destination)
+		result, err = m.create(ctx, m.store, m.dataDir, m.config.Destination)
 	}
 	if err == nil {
 		// Creation already verified these exact bytes. Settlement must not use
 		// an expired snapshot context or rescan a potentially large bundle.
 		settle, done := context.WithTimeout(context.Background(), managedSettlementTimeout)
-		err = m.registerCreatedWithKeeperWarning(settle, result, start, carryKeeperWarning)
+		err = m.registerCreatedCarrying(settle, result, start, carryKeeperWarning)
 		done()
 		if err != nil {
 			m.publicationHeld = true
@@ -476,6 +518,8 @@ func (m *Manager) attempt(parent context.Context) error {
 		state := "failed"
 		if m.publicationHeld {
 			reason = "backup_registration_failed"
+		} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+			state, reason = backupphase.CancelledByDeploy, ""
 		} else if ctx.Err() != nil {
 			reason = "backup_interrupted"
 			state = "interrupted"
@@ -505,24 +549,18 @@ func (m *Manager) attempt(parent context.Context) error {
 		if saveErr != nil {
 			return saveErr
 		}
+		if state == backupphase.CancelledByDeploy {
+			return nil
+		}
 		return safeManaged(err)
 	}
-	_, err = m.maintain(parent, m.config.Timeout, carryKeeperWarning)
-	return err
+	return m.maintainCarrying(parent, carryKeeperWarning)
 }
 
-// A retry re-verifies the keeper and candidate. Give the combined work a
-// bounded longer window; a fresh attempt keeps its configured phase budget.
-func resumedRetentionBudget(normal time.Duration) time.Duration {
-	return min(2*normal, 24*time.Hour)
-}
-
-type maintenanceResult struct {
-	canConsiderGrowth bool
-	keeperSetAside    bool
-}
-
-func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKeeperWarning bool) (maintenanceResult, error) {
+// maintainCarrying runs one maintenance pass. carryKeeperWarning keeps a
+// keeper set aside earlier in the same attempt reported even when this pass
+// is clean; a later attempt's clean pass clears it.
+func (m *Manager) maintainCarrying(parent context.Context, carryKeeperWarning bool) error {
 	// Persist activity before hashing; retain prior maintenance debt until a
 	// complete pass, including across cancellation, restart or a true error.
 	startCtx, startDone := context.WithTimeout(context.WithoutCancel(parent), managedSettlementTimeout)
@@ -532,63 +570,57 @@ func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKe
 	})
 	startDone()
 	if startErr != nil {
-		return maintenanceResult{}, startErr
+		return startErr
 	}
 	// Retention has its own bounded phase budget, still owned by this worker's
 	// parent cancellation rather than detached from shutdown.
-	retentionCtx, cancelRetention := context.WithTimeout(parent, budget)
-	var outcome managedRetentionOutcome
-	err := m.retainObserved(retentionCtx, &outcome)
+	retentionCtx, cancelRetention := context.WithTimeout(parent, m.config.Timeout)
+	err := m.retain(retentionCtx)
+	deployCancelled := err != nil && errors.Is(context.Cause(retentionCtx), backupphase.ErrCancelledByDeploy)
 	cancelRetention()
-	// A stalled diagnostic sink must not prevent the status update below.
-	defer outcome.log(retentionCtx)
+	if err == nil && carryKeeperWarning {
+		err = errManagedRetentionKeeperDropped
+	}
 	if errors.Is(err, errManagedRetentionSafetyFloor) {
 		// The capacity warning does not imply unsettled deletion custody.
 		// A later successful snapshot can replace the oversize safety copy.
 		err = nil
 	}
-	// A clean pass in the same scheduling attempt does not acknowledge
-	// the warning from resumed maintenance. A subsequent pass can clear
-	// it, and a real error from this pass takes precedence.
-	if err == nil && carryKeeperWarning {
-		err = errManagedRetentionKeeperSetAside
-	}
 	stamp := managedStamp(m.now())
 	settle, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
-	saveErr := m.update(settle, func(r *managedRecord, tx *sql.Tx) error {
-		r.Status.Retention = &RetentionStatus{AttemptedAt: stamp, State: "complete"}
+	saveErr := m.update(settle, func(r *managedRecord, _ *sql.Tx) error {
 		m.settleAttemptStatus(r)
-		if err != nil {
+		if deployCancelled {
+			// Leave any existing real failure visible until a full pass succeeds.
+			if r.Status.Retention == nil || r.Status.Retention.State != "failed" {
+				r.Status.Retention = &RetentionStatus{AttemptedAt: stamp, State: backupphase.CancelledByDeploy}
+			}
+		} else if err != nil {
+			r.Status.Retention = &RetentionStatus{AttemptedAt: stamp}
 			r.Status.Retention.State = "failed"
 			r.Status.Retention.Reason = "backup_retention_failed"
-			return nil
+		} else {
+			r.Status.Retention = &RetentionStatus{AttemptedAt: stamp, State: "complete"}
 		}
-		return m.storeRetentionScope(settle, tx, false)
+		return nil
 	})
 	if saveErr != nil {
-		return maintenanceResult{}, saveErr
+		return saveErr
+	}
+	if deployCancelled {
+		return nil
+	}
+	if errors.Is(err, errManagedRetentionKeeperDropped) {
+		return errors.Join(errManagedRetentionKeeperDropped, core.Fail("backup_retention_failed", "A protected backup was missing or corrupt; it was set aside without deletion and newer backups replace it.", 503))
 	}
 	if err != nil {
-		if errors.Is(err, errManagedRetentionKeeperSetAside) {
-			return maintenanceResult{canConsiderGrowth: true, keeperSetAside: true}, core.Fail("backup_retention_failed", "A protected backup was set aside without deletion; fresh backups can replace it.", 503)
-		}
-		settled := maintenanceResult{canConsiderGrowth: outcome.keeperCheckInconclusive && outcome.deleted == 0, keeperSetAside: outcome.setAside > 0}
-		if settled.keeperSetAside {
-			return settled, core.Fail("backup_retention_failed", "A protected backup was set aside without deletion; managed retention did not complete.", 503)
-		}
-		return settled, core.Fail("backup_retention_failed", "Managed retention failed; the newest verified backup remains retained.", 503)
+		return core.Fail("backup_retention_failed", "Managed retention failed; the newest verified backup remains retained.", 503)
 	}
-	return maintenanceResult{}, nil
+	return nil
 }
 
-// A returned transaction error does not prove rollback. Recover only an exact
-// committed row plus its atomic success record; otherwise preserve the bundle.
-func (m *Manager) registerCreated(ctx context.Context, b createdBundle, started string) error {
-	return m.registerCreatedWithKeeperWarning(ctx, b, started, false)
-}
-
-func (m *Manager) registerCreatedWithKeeperWarning(ctx context.Context, b createdBundle, started string, carryKeeperWarning bool) error {
+func (m *Manager) registerCreatedCarrying(ctx context.Context, b createdBundle, started string, carryKeeperWarning bool) error {
 	current, err := os.Lstat(b.Path)
 	if err != nil || b.owned == nil || !os.SameFile(b.owned, current) || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || filepath.Dir(b.Path) != m.config.Destination || b.SourceInstanceID != m.store.InstanceID() || b.manifest.ID != b.ID || b.manifest.SourceInstanceID != b.SourceInstanceID || !digest.MatchString(b.hash) {
 		return invalid()
@@ -597,13 +629,9 @@ func (m *Manager) registerCreatedWithKeeperWarning(ctx context.Context, b create
 		if _, e := tx.ExecContext(ctx, `INSERT INTO managed_backup_bundles(id,destination,source_instance_id,manifest_sha256,created_at,state) VALUES(?,?,?,?,?,'retained')`, b.ID, m.config.Destination, b.SourceInstanceID, b.hash, managedStamp(m.now())); e != nil {
 			return e
 		}
-		if err := m.storeRetentionScope(ctx, tx, true); err != nil {
-			return err
-		}
 		r.Status.LastSuccess = &b.Summary
 		// A newly registered creation starts its own unsettled pruning phase.
-		// Only a keeper warning from this same attempt carries into that
-		// phase. Preserve it atomically across a crash after registration.
+		// Wall-clock ordering cannot attribute the previous pass's result.
 		if !carryKeeperWarning {
 			r.Status.Retention = nil
 		}
@@ -633,3 +661,11 @@ func (m *Manager) registerCreatedWithKeeperWarning(ctx context.Context, b create
 	}
 	return nil
 }
+
+// A returned transaction error does not prove rollback. Recover only an exact
+// committed row plus its atomic success record; otherwise preserve the bundle.
+func (m *Manager) registerCreated(ctx context.Context, b createdBundle, started string) error {
+	return m.registerCreatedCarrying(ctx, b, started, false)
+}
+
+func (m *Manager) maintain(parent context.Context) error { return m.maintainCarrying(parent, false) }

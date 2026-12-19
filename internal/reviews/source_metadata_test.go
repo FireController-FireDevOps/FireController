@@ -3,12 +3,11 @@ package reviews
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func sourcePins(t *testing.T, f *apiFixture, numbers ...int64) map[int64]SourceMetadataPin {
@@ -40,6 +39,37 @@ func sourcePull(number int64, title string) PullInput {
 	p.CIState = ""
 	p.Mergeability = ""
 	return p
+}
+
+func TestSourceMetadataForExecutionQueuePastLegacyLimit(t *testing.T) {
+	f := newAPIFixture(t)
+	scope := core.Scope{ProjectID: f.project, PrincipalID: "source-fixture"}
+	queue := make([]int64, 102)
+	observations := make([]SourceStatus, len(queue))
+	for i := range queue {
+		queue[i] = int64(i + 1)
+		observations[i] = SourceStatus{Pull: sourcePull(queue[i], "Observed title")}
+	}
+	storeSortingConfiguration(t, f, 1, `{"queue":[]}`, queue)
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := PublishExecutionQueue(ctx, tx, scope, nil, queue, 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pins := sourcePins(t, f, queue...)
+	if len(pins) != len(queue) {
+		t.Fatalf("pinned %d of %d enrolled PRs", len(pins), len(queue))
+	}
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := PublishSourceStatus(ctx, tx, scope, 701, pins, observations)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := metadataRead(t, f, queue[len(queue)-1], "").Pull; got.Title != "Observed title" || got.State != "open" {
+		t.Fatal("the tail of the configured queue was not updated", got)
+	}
 }
 
 func TestSourceMetadataPreservesConcurrentEvidenceAndPinnedHistory(t *testing.T) {
@@ -95,21 +125,12 @@ func TestSourceMetadataNoopAndConcurrentEditWins(t *testing.T) {
 	edited := p
 	edited.Title = "Newer deliberate edit"
 	f.observe(t, reviewRequest(1, []PullInput{edited}), "source-edit")
-	if titleOnly := sourcePins(t, f, 1)[1]; !pins[1].SameDisplayExceptTitle(titleOnly) {
-		t.Fatal("title-only edit changed readiness")
-	}
 	stale := sourcePull(1, "Stale in-flight provider response")
 	if r, err := sourcePublish(f, pins, stale); err != nil || r.ID != "" {
 		t.Fatal(r, err)
 	}
 	if got := metadataRead(t, f, 1, ""); got.Pull.Title != edited.Title {
 		t.Fatal("concurrent display edit lost")
-	}
-	draft := true
-	edited.IsDraft = &draft
-	f.observe(t, reviewRequest(2, []PullInput{edited}), "source-draft")
-	if changed := sourcePins(t, f, 1)[1]; pins[1].SameDisplayExceptTitle(changed) {
-		t.Fatal("draft edit did not change readiness")
 	}
 }
 
@@ -141,9 +162,6 @@ func TestSourceMetadataMergedDateHeadChangesAndRetirement(t *testing.T) {
 		t.Fatal("actual merge or known zero lost", got)
 	}
 	pins := sourcePins(t, f, 2)
-	if len(pins) != 1 || pins[2].causal.deliverySelected != 1 {
-		t.Fatal("selected pull lost its exact Delivery pin")
-	}
 	if w := queueEditHTTP(f, queueEditRequest(3, nil, []RetiredPull{{Number: 2, Reason: "superseded"}}), "source-retire"); w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -173,34 +191,11 @@ func historyTableCounts(t *testing.T, f *apiFixture) map[string]int64 {
 	return out
 }
 
-func TestSourceMetadataRetargetReadback(t *testing.T) {
-	f := newAPIFixture(t)
-	p := nativePull(1)
-	p.State = "open"
-	p.Diff = &PullDiff{1, 2, 3}
-	f.observe(t, reviewRequest(0, []PullInput{p}), "source-start")
-	newBase := sourcePull(1, p.Title)
-	newBase.BaseRef = "release/retarget"
-	newBase.BaseSHA = strings.Repeat("e", 40)
-	if _, err := sourcePublish(f, sourcePins(t, f, 1), newBase); err != nil {
-		t.Fatal(err)
-	}
-	got := metadataRead(t, f, 1, "").Pull
-	if got.HeadSHA != p.HeadSHA || got.BaseRef != newBase.BaseRef || got.BaseSHA != newBase.BaseSHA {
-		t.Fatal("retarget returned the wrong comparison identity", got)
-	}
-	if got.CIState != "unknown" || got.Mergeability != "unknown" || got.Diff != nil {
-		t.Fatal("retarget reused stale comparison facts", got)
-	}
-}
-
 func TestSourceMetadataRetargetAndEventFailureAreSafe(t *testing.T) {
 	f := newAPIFixture(t)
 	p := nativePull(1)
 	p.State = "open"
 	p.Diff = &PullDiff{1, 2, 3}
-	draft := false
-	p.IsDraft = &draft
 	old := f.observe(t, reviewRequest(0, []PullInput{p}), "source-start")["id"].(string)
 	pins := sourcePins(t, f, 1)
 	newBase := sourcePull(1, p.Title)
@@ -223,11 +218,8 @@ func TestSourceMetadataRetargetAndEventFailureAreSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := metadataRead(t, f, 1, "").Pull
-	if got.BaseSHA != newBase.BaseSHA || got.CIState != "unknown" || got.Mergeability != "unknown" || got.Diff != nil {
-		t.Fatal("retarget reused stale comparison facts", got)
-	}
-	if got.IsDraft == nil || *got.IsDraft != draft {
-		t.Fatal("retarget lost same-head draft metadata", got)
+	if got.BaseSHA != newBase.BaseSHA || got.CIState != "unknown" || got.Mergeability != "unknown" || !reflect.DeepEqual(got.Diff, p.Diff) {
+		t.Fatal("retarget reused stale CI/merge facts or lost same-head display metadata", got)
 	}
 }
 
@@ -313,103 +305,24 @@ func TestSourceMetadataInvalidOptionalDoesNotMaskMandatoryFailure(t *testing.T) 
 	}
 }
 
-func TestSourceMetadataPinRefusesBelowCommittedHistoryFloor(t *testing.T) {
+func TestSourceMetadataRetargetPreservesSameHeadDisplayReadback(t *testing.T) {
 	f := newAPIFixture(t)
 	p := nativePull(1)
 	p.State = "open"
-	f.observe(t, reviewRequest(0, []PullInput{p, nativePull(2)}), "floor-source-start")
-	pins := sourcePins(t, f, 1)
-	peer := nativePull(2)
-	peer.Title = "Unrelated revision"
-	f.observe(t, reviewRequest(1, []PullInput{p, peer}), "floor-peer-change")
-	key := core.ReviewHistoryFloorPrefix + f.project
-	historyPhysicalExec(t, f, "INSERT INTO metadata(key,value) VALUES(?, '02')", key)
-	stale := sourcePull(1, p.Title)
-	stale.State = "closed"
-	before := historyMigrationDatabaseDigest(t, f)
-	fresh := sourcePins(t, f, 1)
-	receipt, err := sourcePublish(f, fresh, stale)
-	var public *core.Error
-	if !errors.As(err, &public) || public.Code != "storage_unavailable" || receipt.ID != "" || historyMigrationDatabaseDigest(t, f) != before {
-		t.Fatal("noncanonical retained floor authorized fresh publication", receipt, err)
-	}
-	historyPhysicalExec(t, f, "UPDATE metadata SET value='2' WHERE key=?", key)
-
-	if r, err := sourcePublish(f, pins, stale); err != nil || r.ID != "" {
-		t.Fatal("retained anchor below floor authorized stale source read", r, err)
-	}
-	if r, err := sourcePublish(f, sourcePins(t, f, 1), stale); err != nil || r.ID == "" {
-		t.Fatal("fresh pin could not bind surviving interval", r, err)
-	}
-}
-
-func TestSourceMetadataScopesMalformedClosedDisplayInterval(t *testing.T) {
-	for _, defect := range []string{"closed display metadata", "shared floor"} {
-		t.Run(defect, func(t *testing.T) {
-			f := newAPIFixture(t)
-			p, peer := nativePull(1), nativePull(2)
-			p.State, peer.State = "open", "open"
-			f.observe(t, reviewRequest(0, []PullInput{p, peer}), "metadata-history-original")
-			pins := sourcePins(t, f, 1, 2)
-			p.Title = "Newer display title"
-			f.observe(t, reviewRequest(1, []PullInput{p, peer}), "metadata-history-new-title")
-			if defect == "closed display metadata" {
-				historyPhysicalExec(t, f, `UPDATE review_pull_versions SET metadata_json='{' WHERE project_id=? AND number=1 AND version_revision=1`, f.project)
-				if pin := sourcePins(t, f, 1)[1]; !pin.Present() || pin.start != 2 {
-					t.Fatal("only the closed interval should be malformed")
-				}
-			} else {
-				historyPhysicalExec(t, f, `INSERT INTO metadata(key,value) VALUES(?, '3')`, core.ReviewHistoryFloorPrefix+f.project)
-			}
-			before := historyMigrationDatabaseDigest(t, f)
-			receipt, err := sourcePublish(f, pins, sourcePull(1, "Stale provider response"))
-			var scoped *SourceMetadataError
-			var public *core.Error
-			if !errors.As(err, &public) || public.Code != "storage_unavailable" || receipt.ID != "" {
-				t.Fatal("inconsistent source history must fail closed", receipt, err)
-			}
-			if after := historyMigrationDatabaseDigest(t, f); after != before {
-				t.Fatal("refused publication changed retained state")
-			}
-			if defect == "shared floor" {
-				if errors.As(err, &scoped) {
-					t.Fatal("shared history must not be downgraded to one PR", err)
-				}
-			} else {
-				if !errors.As(err, &scoped) || scoped.ProjectID != f.project || scoped.PullNumber != 1 {
-					t.Fatal("closed display corruption needs exact PR isolation", err)
-				}
-				peerUpdate, err := sourcePublish(f, pins, sourcePull(2, "Fresh peer title"))
-				if err != nil || peerUpdate.ID == "" || metadataRead(t, f, 2, "").Pull.Title != "Fresh peer title" {
-					t.Fatal("healthy peer cannot publish independently", peerUpdate, err)
-				}
-			}
-		})
-	}
-}
-
-func TestEnrichmentPinDistinguishesDisplayChangesFromComparisonContinuity(t *testing.T) {
-	f := newAPIFixture(t)
-	p := nativePull(1)
-	p.State = "open"
-	f.observe(t, reviewRequest(0, []PullInput{p}), "display-start")
-	initial := sourcePins(t, f, 1)[1]
-	for _, title := range []string{"Updated title", p.Title} {
-		if receipt, err := sourcePublish(f, sourcePins(t, f, 1), sourcePull(1, title)); err != nil || receipt.ID == "" {
-			t.Fatal(receipt, err)
-		}
-	}
-	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, continuous, same, err := CheckSourceMetadataPin(ctx, tx, initial)
-		if err != nil || !continuous || !same {
-			t.Fatalf("display refresh lost current comparison: continuous=%v same=%v err=%v", continuous, same, err)
-		}
-		_, continuous, same, err = CheckEnrichmentSourceMetadataPin(ctx, tx, initial)
-		if err != nil || !continuous || same {
-			t.Fatalf("enrichment did not distinguish intervening display revisions: continuous=%v same=%v err=%v", continuous, same, err)
-		}
-		return nil
-	}); err != nil {
+	p.Diff = &PullDiff{Files: 1, Additions: 2, Deletions: 3}
+	draft := false
+	p.IsDraft = &draft
+	f.observe(t, reviewRequest(0, []PullInput{p}), "retarget-start")
+	next := sourcePull(1, p.Title)
+	next.BaseRef, next.BaseSHA = "release/retarget", strings.Repeat("e", 40)
+	if _, err := sourcePublish(f, sourcePins(t, f, 1), next); err != nil {
 		t.Fatal(err)
+	}
+	got := metadataRead(t, f, 1, "").Pull
+	if got.HeadSHA != p.HeadSHA || got.BaseRef != next.BaseRef || got.BaseSHA != next.BaseSHA {
+		t.Fatal("retarget returned the wrong comparison identity", got)
+	}
+	if got.CIState != "unknown" || got.Mergeability != "unknown" || !reflect.DeepEqual(got.Diff, p.Diff) || got.IsDraft == nil || *got.IsDraft != draft {
+		t.Fatal("retarget lost same-head display facts or reused stale status", got)
 	}
 }

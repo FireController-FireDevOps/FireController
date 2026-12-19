@@ -1,36 +1,39 @@
 package backup
 
 import (
-	"github.com/benhook1013/FireController/internal/reviews"
+	"database/sql"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-func TestChannelRunCountsCanonicalSchema(t *testing.T) {
-	store, _ := historyInventoryFixture(t)
-	var actual string
-	if err := store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE name='review_current_totals'`).Scan(&actual); err != nil {
+func TestChannelRunCountsValidateInReadOnlyCurrentCatalog(t *testing.T) {
+	f := currentSummaryInventoryFixture(t)
+	ctx := t.Context()
+	before := backupRows(t, f.store.DB())
+	tx, err := f.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range reviews.CurrentSummarySchemaSQL() {
-		if strings.HasPrefix(s, "CREATE TABLE review_current_totals ") && historyDefinitionSQL(s) != historyDefinitionSQL(actual) {
-			t.Fatalf("totals DDL mismatch\nactual %s\nexpected %s", actual, s)
-		}
+	defer tx.Rollback()
+	if _, err := validateSchema(ctx, tx, false); err != nil {
+		t.Fatal("fixture was not on the current catalog", err)
 	}
-	var version int
-	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != reviews.ReviewRetirementOwnershipSchemaVersion {
-		t.Fatal("current reviews schema", version, err)
+	if err := reviews.ValidateCurrentSummaries(ctx, tx); err != nil {
+		t.Fatal("current summary inventory refused an ordinary archived run", err)
 	}
-	if err := validateHistoryPhysicalSchema(t.Context(), store.DB(), true); err != nil {
-		t.Fatal("physical", err)
+	var cli, hosted int
+	if err := tx.QueryRowContext(ctx, `SELECT cli_run_count,hosted_run_count
+		FROM review_current_totals WHERE project_id=? AND pull_number=7`, f.project).Scan(&cli, &hosted); err != nil || cli != 1 || hosted != 0 {
+		t.Fatal("unexpected retained per-channel totals", cli, hosted, err)
 	}
-	if err := validateHistoryViews(t.Context(), store.DB(), version > 0); err != nil {
-		t.Fatal("views", err)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := validateSchema(t.Context(), store.DB(), false); err != nil {
-		t.Fatal("inventory", err)
+	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
+		t.Fatal("inventory validation changed the fixture")
 	}
 }
 

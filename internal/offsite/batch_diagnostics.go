@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // Fixed phase names and numeric indices only. No paths, remote names, receipt
@@ -28,7 +28,7 @@ type batchTransportTiming struct {
 }
 type batchTimedTransport struct {
 	transport
-	timings [5]batchTransportTiming
+	timings [4]batchTransportTiming
 }
 
 func (t *batchTimedTransport) record(op int, started time.Time, err error) {
@@ -58,30 +58,9 @@ func (t *batchTimedTransport) remove(ctx context.Context, name string) (err erro
 	defer func() { t.record(3, started, err) }()
 	return t.transport.remove(ctx, name)
 }
-func (t *batchTimedTransport) archiveAbsent(ctx context.Context, name string) (_ bool, err error) {
-	probe, ok := t.transport.(archiveAbsenceProbe)
-	if !ok {
-		return false, nil
-	}
-	started := time.Now()
-	defer func() { t.record(4, started, err) }()
-	return probe.archiveAbsent(ctx, name)
-}
-func (t *batchTimedTransport) receiptAbsent(ctx context.Context, name string) (_ bool, err error) {
-	probe, ok := t.transport.(receiptAbsenceProbe)
-	if !ok {
-		return false, nil
-	}
-	started := time.Now()
-	defer func() { t.record(4, started, err) }()
-	return probe.receiptAbsent(ctx, name)
-}
 func (t *batchTimedTransport) report(ctx context.Context, destination int) {
-	for i, op := range []string{"read_receipt", "upload", "download", "delete_owned", "probe_remote_metadata"} {
+	for i, op := range []string{"read_receipt", "upload", "download", "delete_owned"} {
 		m := t.timings[i]
-		if i == 4 && m.calls == 0 {
-			continue
-		}
 		slog.InfoContext(context.WithoutCancel(ctx), "Offsite batch transport totals", "destination", destination, "operation", op, "calls", m.calls, "failures", m.failures, "duration_ms", m.elapsed.Milliseconds())
 	}
 }

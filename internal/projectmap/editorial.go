@@ -6,31 +6,11 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// Match the editor's supported integer range. Missing positions use zero.
-// Keep invalid positions NULL in selected rows, so retained malformed rows
-// are never accepted as ordinary zero-position entries.
-const editorialPositionProjection = `CASE WHEN json_valid(state_json) THEN
- CASE COALESCE(json_type(state_json,'$.position'),'null')
- WHEN 'null' THEN 0
- WHEN 'integer' THEN CASE WHEN json_extract(state_json,'$.position') BETWEEN 0 AND 1000000
- THEN json_extract(state_json,'$.position') END END END`
-
-// The index and seek share a fixed integer sentinel for invalid positions.
-// In particular, an unrelated archived row cannot store a large text key.
-const editorialPositionSQL = `COALESCE(` + editorialPositionProjection + `,-1)`
-
-// Bound response fields before SQLite transfers them into Go, independently
-// of the index key.
-const editorialBaseColumns = `SELECT
- CASE WHEN typeof(id)='text' AND octet_length(id)<=42*` + importTextStorageScale + ` THEN id END,
- CASE WHEN typeof(kind)='text' AND octet_length(kind)<=16*` + importTextStorageScale + ` THEN kind END,
- CASE WHEN typeof(title)='text' AND octet_length(title)<=240*` + importTextStorageScale + ` THEN title END,
- CASE WHEN typeof(state)='text' AND octet_length(state)<=240*` + importTextStorageScale + ` THEN state END,
- CASE WHEN typeof(archived)='integer' THEN archived END,
- CASE WHEN typeof(revision)='integer' THEN revision END,` + entryBodyProjection + `,` + editorialPositionProjection + ` FROM project_map_entries WHERE project_id=? AND archived=0`
+const editorialPositionSQL = `COALESCE(json_extract(state_json,'$.position'),0)`
+const editorialBaseColumns = `SELECT id,kind,title,state,archived,revision,CASE WHEN length(CAST(state_json AS BLOB))<=? THEN state_json ELSE NULL END,` + editorialPositionSQL + ` FROM project_map_entries WHERE project_id=? AND archived=0`
 const editorialColumns = editorialBaseColumns + ` AND `
 const editorialFirstPageQuery = editorialBaseColumns + ` ORDER BY ` + editorialPositionSQL + `,id LIMIT ?`
 const editorialSamePositionQuery = editorialColumns + editorialPositionSQL + `=? AND id>? ORDER BY id LIMIT ?`
@@ -45,7 +25,7 @@ type editorialPosition struct {
 
 func editorialEntries(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "limit", "cursor")
+		scope, ok := scopeFor(store, w, r, "limit", "cursor")
 		if !ok {
 			return
 		}
@@ -66,10 +46,6 @@ func editorialEntries(store *core.Store) http.HandlerFunc {
 		raw, err := store.ParseCursor(scope, editorialCursorScope, cursor)
 		if err != nil {
 			core.WriteError(w, err)
-			return
-		}
-		if cursor != "" && raw == "" {
-			core.WriteError(w, invalid())
 			return
 		}
 		after := editorialPosition{Position: -1}
@@ -96,21 +72,21 @@ func editorialEntries(store *core.Store) http.HandlerFunc {
 				}
 				defer rows.Close()
 				for rows.Next() {
-					var id, kind, title, state, body sql.NullString
-					var archived, revision, pos sql.NullInt64
-					if err := rows.Scan(&id, &kind, &title, &state, &archived, &revision, &body, &pos); err != nil {
+					var summary Summary
+					var body sql.NullString
+					var rawPosition any
+					if err := rows.Scan(&summary.ID, &summary.Kind, &summary.Title, &summary.State, &summary.Archived, &summary.Revision, &body, &rawPosition); err != nil {
 						return err
 					}
-					if !id.Valid || !kind.Valid || !title.Valid || !state.Valid || !archived.Valid || archived.Int64 != 0 ||
-						!revision.Valid || !body.Valid || !pos.Valid || pos.Int64 < 0 || pos.Int64 > 1000000 {
+					pos, validPosition := rawPosition.(int64)
+					if !body.Valid || !validPosition || pos < 0 || pos > 1000000 {
 						return unavailable()
 					}
-					summary := Summary{id.String, kind.String, title.String, state.String, false, revision.Int64}
 					value, err := decodeEntry(body.String)
 					if err != nil {
 						return err
 					}
-					if value.ProjectID != scope.ProjectID || summary != (Summary{value.ID, value.Kind, value.Title, value.State, value.Archived, value.Revision}) || value.Archived || value.Position != pos.Int64 {
+					if value.ProjectID != scope.ProjectID || summary != (Summary{value.ID, value.Kind, value.Title, value.State, value.Archived, value.Revision}) || value.Archived || value.Position != pos {
 						return unavailable()
 					}
 					result.Items = append(result.Items, value)

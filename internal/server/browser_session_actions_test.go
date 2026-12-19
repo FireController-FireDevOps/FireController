@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/presentation"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/presentation"
 )
 
 func browserActionsFixture(t *testing.T) *fixture {
@@ -33,7 +31,7 @@ func browserActionsFixture(t *testing.T) *fixture {
 
 func browserActionsLogin(t *testing.T, f *fixture, project, token, id string, admin bool) *http.Cookie {
 	t.Helper()
-	w := browserRequest(f, "POST", "/api/v1/projects/"+project+"/browser-session", token, "", `{"session_id":"`+id+`","allow_writes":true}`, "localhost")
+	w := browserRequest(f, "POST", "/api/v1/projects/"+project+"/browser-session", token, "", `{"session_id":"`+id+`"}`, "localhost")
 	v := require(t, w, 200)
 	if len(v) != 6 || v["allow_writes"] != true || v["can_edit_presentation"] != admin || v["session_id"] != id || v["project_id"] != project || v["instance_id"] != f.store.InstanceID() {
 		t.Fatal("write session capability mismatch")
@@ -65,61 +63,28 @@ func serveBrowserAction(f *fixture, r *http.Request) *httptest.ResponseRecorder 
 	return w
 }
 
-func TestBrowserSessionExplicitLoginCapabilitiesAndNoEffects(t *testing.T) {
+func TestBrowserSessionAutomaticLoginCapabilitiesAndNoEffects(t *testing.T) {
 	f := browserActionsFixture(t)
 	project := f.project(t, "owner/one")
 	reader, writer := "synthetic-auto-browser-read-token-1234567", "synthetic-auto-browser-write-token-1234567"
-	readerCredential := f.grant(t, project, reader, false)
-	writerCredential := f.grant(t, project, writer, true)
-	type authority struct {
-		principal, tokenHash                string
-		admin, revoked, read, write, manage int
-	}
-	readAuthority := func(id string) authority {
-		t.Helper()
-		var a authority
-		err := f.store.DB().QueryRowContext(t.Context(), `SELECT c.principal_id,c.token_sha256,c.is_admin,c.revoked,g.can_read,g.can_write,g.can_manage
-			FROM credentials c JOIN grants g ON g.credential_id=c.id WHERE c.id=? AND g.project_id=?`, id, project).
-			Scan(&a.principal, &a.tokenHash, &a.admin, &a.revoked, &a.read, &a.write, &a.manage)
-		if err != nil {
-			t.Fatal("could not read fixture credential and grant:", err)
-		}
-		return a
-	}
-	beforeAuthority := map[string]authority{
-		readerCredential: readAuthority(readerCredential),
-		writerCredential: readAuthority(writerCredential),
-	}
-	sender, recipient := f.worker(t, project, "Sender"), f.worker(t, project, "Recipient")
+	f.grant(t, project, reader, false)
+	f.grant(t, project, writer, true)
 	before := map[string]int{}
 	for _, table := range []string{"projects", "workers", "credentials", "grants", "receipts", "events", "inbox_messages", "project_presentations", "project_presentation_history"} {
 		before[table] = count(t, f.store, table)
 	}
 	providers := f.calls.Load()
 	for index, test := range []struct {
-		name, token                                  string
-		approval, writes, settings, explicitReadOnly bool
-	}{{"reader write request refused", reader, true, false, false, false}, {"reader", reader, false, false, false, false}, {"writer", writer, true, true, false, false}, {"administrator", f.admin, true, true, true, false}, {"writer without approval", writer, false, false, false, false}, {"writer explicitly read-only", writer, false, false, false, true}} {
+		name, token      string
+		writes, settings bool
+	}{{"reader", reader, false, false}, {"writer", writer, true, false}, {"administrator", f.admin, true, true}} {
 		t.Run(test.name, func(t *testing.T) {
 			id := strings.Repeat(string(rune('a'+index)), 32)
 			path := "/api/v1/projects/" + project + "/browser-session"
-			body := `{"session_id":"` + id + `"}`
-			if test.approval {
-				body = `{"session_id":"` + id + `","allow_writes":true}`
-			} else if test.explicitReadOnly {
-				body = `{"session_id":"` + id + `","allow_writes":false}`
-			}
-			w := browserRequest(f, "POST", path, test.token, "", body, "localhost")
-			if test.token == reader && test.approval {
-				require(t, w, http.StatusForbidden)
-				if len(w.Result().Cookies()) != 0 {
-					t.Fatal("refused write approval emitted a cookie")
-				}
-				return
-			}
+			w := browserRequest(f, "POST", path, test.token, "", `{"session_id":"`+id+`"}`, "localhost")
 			value := require(t, w, 200)
 			if len(value) != 6 || value["allow_writes"] != test.writes || value["can_edit_presentation"] != test.settings {
-				t.Fatalf("credential capabilities did not respect explicit approval: %#v", value)
+				t.Fatalf("credential capabilities were not automatic: %#v", value)
 			}
 			cookies := w.Result().Cookies()
 			if len(cookies) != 1 {
@@ -129,17 +94,6 @@ func TestBrowserSessionExplicitLoginCapabilitiesAndNoEffects(t *testing.T) {
 			if current["allow_writes"] != test.writes || current["can_edit_presentation"] != test.settings {
 				t.Fatal("current session changed initial credential capabilities")
 			}
-			if test.token == writer && !test.approval {
-				// A live write grant does not replace the browser's explicit consent.
-				message := `{"recipient_worker_id":"` + recipient + `","body":"Synthetic unapproved message"}`
-				r := browserActionRequest(f, "POST", "/api/v1/projects/"+project+"/messages", id, cookies[0], sender, core.NewID("key"), message)
-				require(t, serveBrowserAction(f, r), http.StatusForbidden)
-				var canRead, canWrite int
-				err := f.store.DB().QueryRow(`SELECT can_read, can_write FROM grants WHERE project_id=? AND credential_id=?`, project, writerCredential).Scan(&canRead, &canWrite)
-				if err != nil || canRead != 1 || canWrite != 1 {
-					t.Fatalf("read-only browser session changed the writer's project grant: read=%d write=%d err=%v", canRead, canWrite, err)
-				}
-			}
 		})
 	}
 	for table, expected := range before {
@@ -147,62 +101,8 @@ func TestBrowserSessionExplicitLoginCapabilitiesAndNoEffects(t *testing.T) {
 			t.Fatalf("login wrote domain state in %s", table)
 		}
 	}
-	for credential, expected := range beforeAuthority {
-		if actual := readAuthority(credential); actual != expected {
-			t.Fatalf("login changed credential or grant %s", credential)
-		}
-	}
 	if f.calls.Load() != providers {
 		t.Fatal("login contacted provider")
-	}
-}
-
-func TestBrowserSessionRetiresExactRetainedWorkerIdentity(t *testing.T) {
-	f, project, actor, other := retirementFixture(t)
-	token := "synthetic-browser-retire-worker-token-1234567"
-	f.grant(t, project, token, true)
-	id := strings.Repeat("a", 32)
-	cookie := browserActionsLogin(t, f, project, token, id, false)
-	base := "/api/v1/projects/" + project + "/workers/"
-	for _, tc := range []struct{ name, target string }{
-		{"escaped identifier", "team?1"},
-		{"escaped slash in retained identifier", "team/worker"},
-		{"escaped backslash in retained identifier", `ops\west`},
-		{"escaped slash and backslash in retained identifier", `team/ops\west`},
-		{"beyond the presence selector bound", strings.Repeat("w", 129)},
-		{"at the retained identity bound", strings.Repeat("w", 4096)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, project, tc.target, "Retained "+tc.name); err != nil {
-				t.Fatal(err)
-			}
-			path := base + url.PathEscape(tc.target)
-			preview := require(t, serveBrowserAction(f, browserActionRequest(f, "GET", path+"/retirement", id, cookie, "", "", "")), http.StatusOK)
-			if preview["worker_id"] != tc.target || preview["can_retire"] != true {
-				t.Fatalf("retirement preview lost the exact worker: %v", preview)
-			}
-			key := core.NewID("key")
-			retire := func() *httptest.ResponseRecorder {
-				return serveBrowserAction(f, browserActionRequest(f, "POST", path+"/retire", id, cookie, actor, key, "{}"))
-			}
-			first := retire()
-			res := require(t, first, http.StatusOK)
-			if res["id"] != tc.target || res["outcome"] != "retired" {
-				t.Fatalf("retirement receipt lost the exact worker: %v", res)
-			}
-			var retiredID string
-			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT worker_id FROM worker_retirements WHERE project_id=? AND worker_id=?`, project, tc.target).Scan(&retiredID); err != nil || retiredID != tc.target {
-				t.Fatalf("retirement did not persist the exact worker: %q, %v", retiredID, err)
-			}
-			replay := retire()
-			require(t, replay, http.StatusOK)
-			if replay.Body.String() != first.Body.String() {
-				t.Fatal("retirement replay changed the exact receipt")
-			}
-		})
-	}
-	if preview := retirementStatus(t, f, base+other+"/retirement", token); preview.Retired {
-		t.Fatal("retirement touched a different worker")
 	}
 }
 
@@ -293,8 +193,6 @@ func TestBrowserSessionActionsCSRFRouteAllowlistAndReadPreservation(t *testing.T
 	cookie := browserActionsLogin(t, f, p, f.admin, id, true)
 	base := "/api/v1/projects/" + p
 	body := `{"recipient_worker_id":"` + b + `","body":"Synthetic"}`
-	readToken := "synthetic-browser-actions-read-token-1234567"
-	f.grant(t, p, readToken, false)
 	before := count(t, f.store, "receipts")
 	for _, change := range []string{"missing_origin", "null_origin", "other_origin", "wrong_port", "duplicate_origin", "cross_site", "duplicate_site", "forwarded", "missing_instance", "wrong_instance", "duplicate_instance", "duplicate_worker"} {
 		t.Run(change, func(t *testing.T) {
@@ -340,27 +238,22 @@ func TestBrowserSessionActionsCSRFRouteAllowlistAndReadPreservation(t *testing.T
 		})
 	}
 	for _, route := range []struct{ method, path, body string }{
-		{"POST", base + "/workers", `{"name":"blocked"}`},
 		{"POST", base + "/credentials", `{}`},
-		{"DELETE", base + "/credentials/synthetic", `{}`},
 		{"POST", "/api/v1/projects", `{}`},
 	} {
 		require(t, serveBrowserAction(f, browserActionRequest(f, route.method, route.path, id, cookie, a, core.NewID("key"), route.body)), 403)
 	}
+	// Manager lifecycle routes (docs/project-lifecycle.md) reach their handler.
+	require(t, serveBrowserAction(f, browserActionRequest(f, "DELETE", base+"/credentials/synthetic", id, cookie, a, core.NewID("key"), `{}`)), 404)
 	require(t, browserRequest(f, "GET", "/api/v1/projects", "", id, "", "localhost", cookie), 403)
 	require(t, browserRequest(f, "GET", base, "", id, "", "localhost", cookie), 200)
-	for _, tc := range []struct{ name, token, selector string }{
-		{"reader", readToken, strings.Repeat("c", 32)},
-		{"admin", f.admin, strings.Repeat("d", 32)},
-	} {
-		t.Run("without write approval/"+tc.name, func(t *testing.T) {
-			readonly := browserLogin(t, f, p, tc.token, tc.selector, "localhost")
-			require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+"/messages", tc.selector, readonly, a, "readonly-"+tc.name, body)), http.StatusForbidden)
-		})
-	}
 	if count(t, f.store, "receipts") != before || count(t, f.store, "inbox_messages") != 0 {
 		t.Fatal("forbidden action committed state")
 	}
+	readToken := "synthetic-browser-actions-read-token-1234567"
+	f.grant(t, p, readToken, false)
+	readonly := browserLogin(t, f, p, readToken, strings.Repeat("c", 32), "localhost")
+	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+"/messages", strings.Repeat("c", 32), readonly, a, "readonly-action", body)), 403)
 }
 
 func TestBrowserSessionActionsAdminPresentationAndCurrentCapabilities(t *testing.T) {
@@ -434,94 +327,20 @@ func TestBrowserSessionActionsStrictCreationAndReadOnlyCredential(t *testing.T) 
 	id := strings.Repeat("f", 32)
 	token := "synthetic-browser-readonly-action-token-1234567"
 	f.grant(t, p, token, false)
-	for _, value := range []string{`null`, `"true"`, `1`, `{}`, `[]`} {
+	for _, value := range []string{`true`, `false`, `null`, `"true"`, `1`, `{}`, `[]`} {
 		require(t, browserRequest(f, "POST", "/api/v1/projects/"+p+"/browser-session", f.admin, "", `{"session_id":"`+id+`","allow_writes":`+value+`}`, "localhost"), 400)
 	}
 	for _, extra := range []string{`,"allow_writes":true`, `,"Allow_Writes":true`, `,"unexpected":true`} {
 		require(t, browserRequest(f, "POST", "/api/v1/projects/"+p+"/browser-session", f.admin, "", `{"session_id":"`+id+`","allow_writes":false`+extra+`}`, "localhost"), 400)
 	}
 	w := browserRequest(f, "POST", "/api/v1/projects/"+p+"/browser-session", token, "", `{"session_id":"`+id+`","allow_writes":true}`, "localhost")
-	require(t, w, http.StatusForbidden)
+	require(t, w, 400)
 	if len(w.Result().Cookies()) != 0 {
-		t.Fatal("refused write approval emitted a cookie")
+		t.Fatal("unsupported connection field installed cookie")
 	}
 	cookie := browserLogin(t, f, p, token, id, "localhost")
 	current := require(t, browserRequest(f, "GET", "/api/v1/projects/"+p+"/browser-session", "", id, "", "localhost", cookie), 200)
 	if raw, err := json.Marshal(current); err != nil || current["allow_writes"] != false || current["can_edit_presentation"] != false || strings.Contains(string(raw), token) || strings.Contains(string(raw), cookie.Value) {
 		t.Fatal("unsafe readonly capabilities")
-	}
-}
-func TestBrowserSessionSendsMessageByHandleForRetainedProject(t *testing.T) {
-	f := browserActionsFixture(t)
-	const project, handle = "legacy.project,one:old", "legacy-project"
-	for _, sql := range []struct {
-		query string
-		args  []any
-	}{
-		{"INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?)", []any{project, "Retained project", 91, "synthetic/legacy"}},
-		{"INSERT INTO project_handles(project_id,handle) VALUES(?,?)", []any{project, handle}},
-	} {
-		if _, err := f.store.DB().ExecContext(t.Context(), sql.query, sql.args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	token := "synthetic-browser-retained-project-token-12345"
-	f.grant(t, handle, token, true)
-	sender, recipient := f.worker(t, handle, "Sender"), f.worker(t, handle, "Recipient")
-	id := strings.Repeat("a", 32)
-	base := "/api/v1/projects/" + handle
-	login := browserRequest(f, "POST", base+"/browser-session", token, "", `{"session_id":"`+id+`","allow_writes":true}`, "localhost")
-	response := require(t, login, http.StatusOK)
-	cookies := login.Result().Cookies()
-	if response["project_id"] != project || response["allow_writes"] != true || len(cookies) != 1 {
-		t.Fatal("login did not bind the writable session to the retained project")
-	}
-	body := `{"recipient_worker_id":"` + recipient + `","body":"Retained project message"}`
-	send := require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+"/messages", id, cookies[0], sender, "retained-project-send", body)), http.StatusCreated)
-	var storedProject string
-	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT project_id FROM inbox_messages WHERE id=?`, send["id"]).Scan(&storedProject); err != nil || storedProject != project {
-		t.Fatalf("handle did not bind the message to the retained project: %q, %v", storedProject, err)
-	}
-}
-
-func TestBrowserAppearanceEditPreservesExtendedFields(t *testing.T) {
-	f := browserActionsFixture(t)
-	project := f.project(t, "owner/one")
-	worker := f.worker(t, project, "Editor")
-	session := strings.Repeat("f", 32)
-	cookie := browserActionsLogin(t, f, project, f.admin, session, true)
-	path := "/api/v1/projects/" + project + "/presentation"
-	config := map[string]any{
-		"name": "Original", "brand_name": "FireController", "tagline": "Project workspace",
-		"headings": map[string]any{}, "theme": map[string]any{},
-		"worker_order": []any{worker}, "review_groups": []any{map[string]any{"title": "Queue", "pull_numbers": []any{float64(42)}}},
-		"suggested_max_pr_files": float64(83),
-	}
-	write := func(revision int, key string) {
-		t.Helper()
-		raw, err := json.Marshal(map[string]any{"expected_revision": revision, "presentation": config})
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", path, session, cookie, worker, key, string(raw))), http.StatusOK)
-		if got["outcome"] != "updated" || got["revision"] != float64(revision+1) {
-			t.Fatalf("unexpected persistence receipt: %v", got)
-		}
-	}
-	write(0, "extended-seed")
-	config["name"] = "Renamed"
-	write(1, "extended-rename")
-	for _, suffix := range []string{"", "/history/2"} {
-		read := require(t, browserRequest(f, "GET", path+suffix, "", session, "", "localhost", cookie), http.StatusOK)
-		field := "presentation"
-		if suffix != "" {
-			field = "state"
-		}
-		got := read[field].(map[string]any)
-		for key, want := range config {
-			if !reflect.DeepEqual(got[key], want) {
-				t.Errorf("%s persisted %s=%v, want %v", path+suffix, key, got[key], want)
-			}
-		}
 	}
 }

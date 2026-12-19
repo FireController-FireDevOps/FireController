@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/githubhook"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestLifecycleCIHintSurvivesMetadataPinConflict(t *testing.T) {
@@ -110,9 +110,9 @@ func TestLifecycleWebhookAdmissionPrecedesWatchDemand(t *testing.T) {
 				cancel()
 			} else {
 				for n := range maxPendingWebhookTargets {
-					due := lifecycleDue{}
-					due.hints[lifecycleMetadata].wanted = 1
-					s.due[lifecycleKey{"other", int64(n + 1)}] = due
+					d := lifecycleDue{}
+					d.hints[lifecycleMetadata].wanted = 1
+					s.due[lifecycleKey{"other", int64(n + 1)}] = d
 				}
 			}
 			if err = f.e.HintGitHub(ctx, hint); !lifecycleHintOverloaded(err) {
@@ -122,9 +122,7 @@ func TestLifecycleWebhookAdmissionPrecedesWatchDemand(t *testing.T) {
 				t.Fatal("rejected delivery created watch demand")
 			}
 			if failure == "capacity" {
-				for key := range s.due {
-					s.due[key] = lifecycleDue{}
-				}
+				clear(s.due)
 			}
 			if err = f.e.HintGitHub(t.Context(), hint); err != nil {
 				t.Fatal(err)

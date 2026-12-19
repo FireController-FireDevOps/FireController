@@ -4,53 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
-
-type PullScheduling struct {
-	ProjectID  string `json:"project_id"`
-	PullNumber int64  `json:"pull_number"`
-	Revision   int64  `json:"revision"`
-	Paused     bool   `json:"paused"`
-	Reason     string `json:"reason"`
-	ActorID    string `json:"actor_id,omitempty"`
-	UpdatedAt  string `json:"updated_at,omitempty"`
-}
-
-func validSchedulingReason(s string) bool {
-	return len(s) <= 256 && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
-}
-func schedulingUnavailable() error {
-	return core.Fail("storage_unavailable", "Stored review scheduling is unavailable.", 503)
-}
 
 // ValidateSchedulingSnapshot checks retained control/attribution, not current
 // authority: revoked credentials and retired authors remain valid history.
-// Accept the original Hosted-only domain and the additive CLI setting.
 func ValidateSchedulingSnapshot(ctx context.Context, tx *sql.Tx) error {
-	var version string
-	if err := scanSchedulingSnapshot(tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_scheduling'`), &version); err != nil {
-		return err
-	}
-	cli := "0"
-	channels := "'hosted'"
-	switch version {
-	case "1":
-		// Version one predates automatic CLI scheduling.
-	case "2":
-		cli = "automatic_cli"
-		channels = "'hosted','cli'"
-	default:
-		return schedulingUnavailable()
-	}
+	cli := "automatic_cli"
+	channels := "'hosted','cli'"
 	rows, err := tx.QueryContext(ctx, `SELECT project_id,revision,automatic_hosted,`+cli+`,actor_id,worker_id,credential_id,updated_at FROM review_scheduling`)
 	if err != nil {
 		return err
 	}
-	var schedules []schedulingRecord
 	for rows.Next() {
 		var project, actor, worker, credential, at string
 		var revision int64
@@ -58,14 +24,11 @@ func ValidateSchedulingSnapshot(ctx context.Context, tx *sql.Tx) error {
 		if err = scanSchedulingSnapshot(rows, &project, &revision, &enabled, &cliEnabled, &actor, &worker, &credential, &at); err != nil {
 			break
 		}
-		anyEnabled := enabled || cliEnabled
-		if !identifier.MatchString(project) || revision < 1 || !identifier.MatchString(actor) || !roundTime(at) || worker != "" && !identifier.MatchString(worker) || anyEnabled && (!identifier.MatchString(worker) || !identifier.MatchString(credential)) || !anyEnabled && credential != "" {
+		enabled = enabled || cliEnabled
+		if !identifier.MatchString(project) || revision < 1 || !identifier.MatchString(actor) || !roundTime(at) || worker != "" && !identifier.MatchString(worker) || enabled && (!identifier.MatchString(worker) || !identifier.MatchString(credential)) || !enabled && credential != "" {
 			err = schedulingUnavailable()
 			break
 		}
-		s := schedulingRecord{actor: actor}
-		s.ProjectID, s.Revision, s.AutomaticHosted, s.AutomaticCLI = project, revision, enabled, cliEnabled
-		schedules = append(schedules, s)
 	}
 	if err == nil {
 		err = rows.Err()
@@ -76,11 +39,6 @@ func ValidateSchedulingSnapshot(ctx context.Context, tx *sql.Tx) error {
 	}
 	if closeErr != nil {
 		return closeErr
-	}
-	for _, s := range schedules {
-		if _, _, err := schedulingBasisRevisions(ctx, tx, s); err != nil {
-			return err
-		}
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT project_id,pull_number,revision,paused,reason,actor_id,updated_at FROM review_pull_scheduling`)
 	if err != nil {

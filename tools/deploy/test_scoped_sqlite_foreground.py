@@ -8,6 +8,7 @@ import unittest
 from artifact_test_fixtures import temporary_directory
 from qualify_scoped_launches import CASE_NAME
 from scoped_sqlite_foreground import foreground_trace_hook
+from artifact_test_fixtures import temporary_directory
 
 
 class ForegroundHookTest(unittest.TestCase):

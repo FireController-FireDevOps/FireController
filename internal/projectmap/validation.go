@@ -11,8 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const maxEditableBytes = 64 << 10
@@ -33,11 +33,8 @@ func notFound() error {
 func conflict(rev int64) error {
 	return &core.Error{Code: "revision_conflict", Message: "Reload the current record before replacing it.", Status: 409, Details: map[string]int64{"current_revision": rev}}
 }
-
-const maxProjectMapIDBytes = 128
-
 func validID(v string) bool {
-	return v != "" && len(v) <= maxProjectMapIDBytes && utf8.ValidString(v) && v != "." && v != ".." && !strings.ContainsAny(v, "/\\%?#") && strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0
+	return v != "" && len(v) <= 128 && utf8.ValidString(v) && v != "." && v != ".." && !strings.ContainsAny(v, "/\\%?#") && strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0
 }
 func text(v string, n int) bool {
 	return len(v) <= n && utf8.ValidString(v) && strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) < 0
@@ -62,10 +59,6 @@ func validateEditable(e Editable) error {
 	if err := validateEditableFields(e); err != nil {
 		return err
 	}
-	return validateEditableEncoding(e)
-}
-
-func validateEditableEncoding(e Editable) error {
 	data, err := json.Marshal(e)
 	if err != nil || len(data) > maxEditableBytes {
 		return invalid()
@@ -210,7 +203,7 @@ func (r editableRequest) value() (Editable, error) {
 	if err != nil {
 		return Editable{}, err
 	}
-	return value, validateEditableEncoding(value)
+	return value, validateEditable(value)
 }
 
 func (r editableRequest) fields() (Editable, error) {

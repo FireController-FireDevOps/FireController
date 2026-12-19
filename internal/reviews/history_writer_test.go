@@ -9,7 +9,7 @@ import (
 
 var historyWriterRetiredSpec = historyRecordSpec{
 	versions: "review_retired_versions", memberships: "review_retired_memberships", current: "review_current_retired",
-	keys: []string{"number"}, body: []string{"reason", "delivery_owned"}, placement: []string{"position"},
+	keys: []string{"number"}, body: []string{"reason"}, placement: []string{"position"},
 }
 
 func newHistoryWriterFixture(t *testing.T) *apiFixture {
@@ -40,7 +40,7 @@ func historyWriterTx(t *testing.T, f *apiFixture) *sql.Tx {
 
 func historyWriterStage(t *testing.T, tx *sql.Tx, write *historySnapshotWrite, number, position int64, reason string) int64 {
 	t.Helper()
-	version, err := write.version(t.Context(), tx, historyWriterRetiredSpec, []any{number}, []any{reason, int64(1)}, false)
+	version, err := write.version(t.Context(), tx, historyWriterRetiredSpec, []any{number}, []any{reason}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,10 @@ func TestHistoryWriterRejectsReplacementAndRollsBackFailedPublication(t *testing
 	tx := historyWriterTx(t, f)
 	first := historyWriterSnapshot(t, tx, f.project, 1)
 	one := newHistorySnapshotWrite(f.project, 1)
-	historyWriterStage(t, tx, one, 7, 0, "superseded")
+	staged := historyWriterStage(t, tx, one, 7, 0, "superseded")
+	if replay, err := one.version(t.Context(), tx, historyWriterRetiredSpec, []any{int64(7)}, []any{"superseded"}, false); err != nil || replay != staged {
+		t.Fatal("exact staged body did not replay", replay, err)
+	}
 	if _, err := one.version(t.Context(), tx, historyWriterRetiredSpec, []any{int64(7)}, []any{"defunct"}, false); err == nil {
 		t.Fatal("replaced an already staged immutable body")
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backup"
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestBackupPublicationHoldKeepsDaemonServingAcrossRestart(t *testing.T) {
@@ -106,7 +107,14 @@ func TestBackupPublicationHoldKeepsDaemonServingAcrossRestart(t *testing.T) {
 			go func() {
 				done <- run(ctx, []string{"--data-dir", source, "--listen", "127.0.0.1:0", "--backup-destination", destination, "--backup-interval", "1m", "--backup-keep", "1"}, stdout, stderr)
 			}()
-			started := awaitDaemonListening(t, cancel, stdout, stderr, done, &stopped)
+			select {
+			case <-stdout.ready:
+			case code := <-done:
+				stopped = true
+				t.Fatalf("held destination stopped startup: code=%d diagnostics=%s", code, stderr.String())
+			case <-time.After(5 * time.Second):
+				t.Fatal("held destination startup deadline")
+			}
 			// Give an incorrectly completed supervisor time to reach main's
 			// worker-exit branch before assessing live HTTP behavior.
 			select {
@@ -115,8 +123,9 @@ func TestBackupPublicationHoldKeepsDaemonServingAcrossRestart(t *testing.T) {
 				t.Fatalf("publication hold stopped HTTP serving: code=%d diagnostics=%s", code, stderr.String())
 			case <-time.After(100 * time.Millisecond):
 			}
-			if started["instance_id"] != instance {
-				t.Fatal("held restart changed instance", started)
+			var started map[string]string
+			if err := json.Unmarshal([]byte(stdout.String()), &started); err != nil || started["instance_id"] != instance {
+				t.Fatal("held restart changed instance", started, err)
 			}
 			client := &http.Client{Timeout: time.Second}
 			defer client.CloseIdleConnections()

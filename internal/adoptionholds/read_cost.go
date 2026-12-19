@@ -33,19 +33,6 @@ type costCollector struct {
 
 var admissionCosts costCollector
 
-// Aggregate telemetry is best-effort. Keep at most one queued window and one
-// process-lifetime writer so slow stderr cannot delay review admission.
-var admissionCostSink = sync.OnceValue(func() chan<- costWindow {
-	windows := make(chan costWindow, 1)
-	go func() {
-		for window := range windows {
-			data, _ := json.Marshal(window)
-			log.Print(string(data))
-		}
-	}()
-	return windows
-})
-
 func (c *costCollector) record(now time.Time, elapsed time.Duration, stats readCost, err error) *costWindow {
 	c.Lock()
 	defer c.Unlock()
@@ -84,9 +71,7 @@ func (c *costCollector) record(now time.Time, elapsed time.Duration, stats readC
 func observeReadCost(started time.Time, stats readCost, err error) {
 	now := time.Now()
 	if window := admissionCosts.record(now, now.Sub(started), stats, err); window != nil {
-		select {
-		case admissionCostSink() <- *window:
-		default: // Drop this completed window if the sink is still behind.
-		}
+		data, _ := json.Marshal(window)
+		log.Print(string(data))
 	}
 }

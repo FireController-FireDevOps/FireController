@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/fixturestore"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 )
 
 type apiFixture struct {
@@ -36,10 +36,10 @@ func newTemplateAPIFixture(t *testing.T) *apiFixture {
 	return seedAPIFixture(t, store, dir)
 }
 
-func newAPIFixtureWithSchema(t *testing.T, install func(context.Context, *core.Store) error, options ...core.OpenOption) *apiFixture {
+func newAPIFixtureWithSchema(t *testing.T, install func(context.Context, *core.Store) error) *apiFixture {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
-	store, err := core.Open(context.Background(), dir, options...)
+	store, err := core.Open(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func seedAPIFixture(t *testing.T, store *core.Store, dir string) *apiFixture {
 		t.Fatal(err)
 	}
 	f := &apiFixture{store: store, admin: strings.TrimSpace(string(data)), readToken: "reviews-read-test-token-000000000000"}
-	if _, err := store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-review-test','Review test',701,'owner/reviews'); INSERT INTO project_handles VALUES('project-review-test','project-review-test')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-review-test','Review test',701,'owner/reviews')`); err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte(f.readToken))
@@ -159,65 +159,6 @@ func TestQueueImportReplayAndSnapshotStableCursor(t *testing.T) {
 	wrong := f.call("GET", base+"/queue?limit=1&cursor="+firstPage.Cursor, "", "", nil)
 	if wrong.Code != 401 {
 		t.Fatalf("unauthenticated cursor read: %d", wrong.Code)
-	}
-}
-
-func TestLegacyObservationOnlyReplaysAnExactStoredReceipt(t *testing.T) {
-	f := newTemplateAPIFixture(t)
-	base := "/api/v1/projects/" + f.project + "/reviews/observations"
-	req := reviewRequest(0, []PullInput{samplePull(4, "Prior receipt")})
-	req.ObservedAt = "2026-01-02T3:04:06,1Z"
-	if err := validateObservationShape(&req, true, true); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Seed an earlier writer's receipt directly in the isolated fixture.
-	scopeRequest := httptest.NewRequest(http.MethodPost, base, nil)
-	scopeRequest.SetPathValue("project_id", f.project)
-	scopeRequest.Header.Set("Authorization", "Bearer "+f.admin)
-	scope, err := f.store.AdminScope(scopeRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prior, err := recordObservation(t.Context(), f.store, scope, "legacy-observe", req, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	replay := f.call(http.MethodPost, base, f.admin, "legacy-observe", req)
-	var got, want map[string]any
-	if replay.Code != http.StatusCreated || json.Unmarshal(replay.Body.Bytes(), &got) != nil ||
-		json.Unmarshal(prior, &want) != nil || got["id"] == nil || got["id"] != want["id"] {
-		t.Fatalf("exact retained reply: %d %s, want %s", replay.Code, replay.Body.String(), prior)
-	}
-
-	changed := req
-	changed.Source = "changed-request"
-	if response := f.call(http.MethodPost, base, f.admin, "legacy-observe", changed); response.Code != http.StatusConflict {
-		t.Fatalf("changed same-key request: %d %s", response.Code, response.Body.String())
-	}
-	if response := f.call(http.MethodPost, base, f.admin, "legacy-new-key", req); response.Code != http.StatusBadRequest {
-		t.Fatalf("new request accepted legacy spelling: %d %s", response.Code, response.Body.String())
-	}
-	invalid := req
-	invalid.ObservedAt = "2026-02-30T3:04:06,1Z"
-	if response := f.call(http.MethodPost, base, f.admin, "legacy-observe", invalid); response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid retained timestamp was not rejected: %d %s", response.Code, response.Body.String())
-	}
-	if _, err := f.store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-other-test','Other test',702,'owner/other'); INSERT INTO project_handles VALUES('project-other-test','project-other-test')`); err != nil {
-		t.Fatal(err)
-	}
-	other := "/api/v1/projects/project-other-test/reviews/observations"
-	if response := f.call(http.MethodPost, other, f.admin, "legacy-observe", req); response.Code != http.StatusBadRequest {
-		t.Fatalf("legacy request borrowed another project's receipt: %d %s", response.Code, response.Body.String())
-	}
-	var count int
-	if err := f.store.DB().QueryRow("SELECT COUNT(*) FROM review_snapshots").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("legacy request created an extra snapshot: count=%d err=%v", count, err)
 	}
 }
 

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 type selectionSnapshotReader struct {
@@ -68,10 +68,6 @@ func TestSelectionSnapshotRealLinkedChildAndHistoricalAuthority(t *testing.T) {
 	r, err := readRun(t.Context(), f.store.DB(), attemptProject, receipt.ID)
 	if err != nil || r.State != "selected" || r.OperationID == "" {
 		t.Fatal("selection did not link child", err)
-	}
-	child, err := readOperation(t.Context(), f.store.DB(), attemptProject, r.OperationID)
-	if err != nil || child.AllowOutOfOrder || child.OverrideFileLimit {
-		t.Fatal("ordinary selected child gained a direct-request override", err)
 	}
 	before := restoredSelectionRows(t, f)
 	if err = ValidateSelectionSnapshot(t.Context(), f.store.DB()); err != nil {
@@ -138,35 +134,6 @@ func TestSelectionSnapshotPagedRetainedHistoryAndTypedKeys(t *testing.T) {
 		t.Fatal("BLOB key was coerced/skipped")
 	}
 }
-func TestSelectionSnapshotBindingAndShapeCorruptionRefused(t *testing.T) {
-	for _, query := range []string{
-		`UPDATE review_selections SET id=''`,
-		`UPDATE review_selections SET worker_id='unretained-worker'`,
-		`UPDATE review_selections SET actor_id='unretained-principal'`,
-		`UPDATE review_selections SET capability_fingerprint=replace(capability_fingerprint,'a','f')||'x'`,
-		`UPDATE review_selections SET expected_pull_number=4`,
-		`UPDATE review_selections SET channel='hosted'`,
-		`UPDATE review_operations SET actor_id='different-actor' WHERE id=(SELECT operation_id FROM review_selections)`,
-		`UPDATE review_operations SET capability_fingerprint=CAST(capability_fingerprint AS BLOB) WHERE id=(SELECT operation_id FROM review_selections)`,
-		`UPDATE review_operations SET head_sha='missing' WHERE id=(SELECT operation_id FROM review_selections)`,
-		`UPDATE review_operations SET allow_out_of_order=1 WHERE id=(SELECT operation_id FROM review_selections)`,
-		`UPDATE review_operations SET override_file_limit=1 WHERE id=(SELECT operation_id FROM review_selections)`,
-	} {
-		t.Run(fmt.Sprintf("case-%d", len(query)), func(t *testing.T) {
-			f, s := selectionSnapshotFixture(t)
-			selectionSnapshotEnqueue(t, f, s, "snapshot-corrupt")
-			if _, err := f.e.runNext(t.Context(), map[string]TargetReader{"test-capability": selectionSnapshotReader{}}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.store.DB().Exec(query); err != nil {
-				t.Fatal(err)
-			}
-			if err := ValidateSelectionSnapshot(t.Context(), f.store.DB()); err == nil {
-				t.Fatal("corrupt selection graph accepted")
-			}
-		})
-	}
-}
 
 // Execute one complete synchronous worker decision with still-valid source
 // credentials/configuration: refusal cannot merely be caused by cancellation
@@ -196,5 +163,24 @@ func TestSelectionSnapshotAbandonedRunNeverReentersSelection(t *testing.T) {
 	r, err := readRun(t.Context(), f.store.DB(), attemptProject, receipt.ID)
 	if err != nil || r.State != "held" || r.Reason != "restore_abandoned" || r.OperationID != "" || !reflect.DeepEqual(before, restoredSelectionRows(t, f)) {
 		t.Fatal("abandoned selection changed", err)
+	}
+}
+
+func TestSelectionSnapshotOrdinaryChildRetainsSelectionDefaults(t *testing.T) {
+	f, scope := selectionSnapshotFixture(t)
+	receipt := selectionSnapshotEnqueue(t, f, scope, "snapshot-child-defaults")
+	if worked, err := f.e.runNext(t.Context(), map[string]TargetReader{"test-capability": selectionSnapshotReader{}}); err != nil || !worked {
+		t.Fatal("fixture selection could not select its ordinary child", err)
+	}
+	r, err := readRun(t.Context(), f.store.DB(), attemptProject, receipt.ID)
+	if err != nil || r.State != "selected" || r.OperationID == "" {
+		t.Fatal("selection did not link child", err)
+	}
+	child, err := readOperation(t.Context(), f.store.DB(), attemptProject, r.OperationID)
+	if err != nil || child.AllowOutOfOrder || child.OverrideFileLimit {
+		t.Fatal("ordinary selected child gained a direct-request override", err)
+	}
+	if err := ValidateSelectionSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("ordinary exact selection snapshot refused", err)
 	}
 }

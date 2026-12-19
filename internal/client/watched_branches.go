@@ -2,12 +2,8 @@ package client
 
 import (
 	"context"
-	"math"
-	"net/http"
-	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // WatchedBranches is a project's list of branches whose head CI the instance
@@ -19,18 +15,9 @@ type WatchedBranches struct {
 	UpdatedAt string   `json:"updated_at,omitempty"`
 }
 
-type ReplaceWatchedBranchesRequest struct {
-	ExpectedRevision int64    `json:"expected_revision"`
-	Branches         []string `json:"branches"`
-}
-
 // ValidWatchedBranch mirrors the service's plain branch name check.
 func ValidWatchedBranch(value string) bool {
-	return value != "HEAD" && validRetainedBranchName(value)
-}
-
-func validRetainedBranchName(value string) bool {
-	if value == "" || len(value) > 200 || !utf8.ValidString(value) || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
+	if value == "" || len(value) > 200 || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
 		return false
 	}
 	if strings.IndexFunc(value, func(r rune) bool {
@@ -48,17 +35,12 @@ func validRetainedBranchName(value string) bool {
 
 // ValidWatchedBranches accepts zero to ten distinct names.
 func ValidWatchedBranches(branches []string) bool {
-	return validWatchedBranches(branches, false)
-}
-
-// Keep pre-validation selections readable so an operator can replace them.
-func validWatchedBranches(branches []string, retained bool) bool {
 	if len(branches) > 10 {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, b := range branches {
-		if !validRetainedBranchName(b) || b == "HEAD" && !retained || seen[b] {
+		if !ValidWatchedBranch(b) || seen[b] {
 			return false
 		}
 		seen[b] = true
@@ -71,27 +53,8 @@ func (c *Client) WatchedBranches(ctx context.Context) (WatchedBranches, error) {
 	if err := c.get(ctx, c.projectPath("watched-branches"), nil, true, &result); err != nil {
 		return WatchedBranches{}, err
 	}
-	if result.ProjectID != c.identity.ProjectID || result.Revision < 0 || result.Branches == nil || !validWatchedBranches(result.Branches, true) {
+	if result.ProjectID != c.identity.ProjectID || result.Revision < 0 || result.Branches == nil {
 		return WatchedBranches{}, invalidResponse()
-	}
-	return result, nil
-}
-
-// ReplaceWatchedBranches sets the project's watched branches under the
-// current revision; an empty list watches nothing.
-func (c *Client) ReplaceWatchedBranches(ctx context.Context, key string, request ReplaceWatchedBranchesRequest) (WatchedBranches, error) {
-	if !validMutationKey(key) || request.ExpectedRevision < 0 || request.ExpectedRevision == math.MaxInt64 || !ValidWatchedBranches(request.Branches) {
-		return WatchedBranches{}, mutationValidation()
-	}
-	if request.Branches == nil {
-		request.Branches = []string{}
-	}
-	var result WatchedBranches
-	if err := c.mutate(ctx, http.MethodPut, c.projectPath("watched-branches"), key, request, http.StatusOK, &result); err != nil {
-		return WatchedBranches{}, err
-	}
-	if result.ProjectID != c.identity.ProjectID || result.Revision != request.ExpectedRevision+1 || result.Branches == nil || !slices.Equal(result.Branches, request.Branches) {
-		return WatchedBranches{}, unknownMutation("invalid_response", "The service returned invalid watched branches; the outcome is unknown.", http.StatusOK)
 	}
 	return result, nil
 }

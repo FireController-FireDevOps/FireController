@@ -62,7 +62,7 @@ func (f *ciObservationFixture) run(id int64, head string) map[string]any {
 	return r
 }
 func (f *ciObservationFixture) checks(head string, call int) []map[string]any {
-	if head == candidateMerge && (f.mode == "fallback" || f.mode == "move_empty_merge") && !(f.mode == "move_empty_merge" && call > 1) {
+	if head == candidateMerge && (f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge") && !(f.mode == "move_empty_merge" && call > 1) {
 		return []map[string]any{}
 	}
 	check := ciCheckFixture(1070)
@@ -191,7 +191,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			if f.mode == "workflow_capacity" {
 				n = 17
 			}
-			if head == candidateMerge && (f.mode == "fallback" || f.mode == "move_empty_merge") {
+			if head == candidateMerge && (f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge") {
 				n = 0
 				if f.mode == "move_empty_merge" && call > 2 {
 					n = 1
@@ -227,6 +227,12 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 					statuses[0], statuses[1] = statuses[1], statuses[0]
 				}
 			}
+			if f.mode == "gate_status_merge" && head == candidateMerge {
+				// Only the merge gate's own status: not CI, so the head is read.
+				gate := ciStatusFixture(95)
+				gate["context"], gate["state"] = MergeGateContext, "success"
+				statuses = append(statuses, gate)
+			}
 			body = statuses
 		default:
 			f.t.Error("unrelated commit endpoint", r.URL.Path)
@@ -261,11 +267,6 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		} else if f.mode == "move_actions" && headWalk > 1 {
 			rows[0]["run_attempt"] = 3
 		}
-		if f.mode == "branch_only_drift" && headWalk > 1 {
-			for _, row := range rows {
-				row["head_branch"] = "renamed-branch"
-			}
-		}
 		body = actionsEnvelope("workflow_runs", rows, len(rows))
 	case strings.HasPrefix(r.URL.Path, actionsRunsPath+"/"):
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, actionsRunsPath+"/"), "/")
@@ -275,7 +276,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("fetched irrelevant/superseded workflow", r.URL.Path)
 		}
 		head := candidateMerge
-		if f.mode == "fallback" || f.mode == "move_empty_merge" || f.mode == "conflicting" ||
+		if f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge" || f.mode == "conflicting" ||
 			runsHead == candidateHead {
 			head = candidateHead
 		}
@@ -302,7 +303,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestObserveRequiredCISelectsMergeOrProvenEmptyHeadFallback(t *testing.T) {
-	for _, mode := range []string{"merge", "fallback", "conflicting"} {
+	for _, mode := range []string{"merge", "fallback", "gate_status_merge", "conflicting"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCIObservationFixture(t, mode)
 			start := time.Now()
@@ -342,19 +343,6 @@ func TestObserveRequiredCISelectsMergeOrProvenEmptyHeadFallback(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestObserveRequiredCIRemainsSatisfiedWithBranchAttributionDrift(t *testing.T) {
-	f := newCIObservationFixture(t, "branch_only_drift")
-	got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
-	if err != nil || got.State != "satisfied" || got.Assessment.State != "satisfied" || got.SelectedCommitSHA != candidateMerge || len(got.Attempts) != 1 || got.Attempts[0].RunID != 50 {
-		t.Fatal("branch-only attribution drift invalidated exact CI", got, err)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.headWalks < 2 {
-		t.Fatal("did not reach changed confirmation inventory", f.headWalks)
 	}
 }
 
@@ -464,17 +452,5 @@ func TestObserveRequiredCISharedCallerDeadlineAndCancellation(t *testing.T) {
 	paths, _ = f.snapshot()
 	if len(paths) != 0 {
 		t.Fatal("cancelled collector queried provider", paths)
-	}
-}
-
-func TestSameCIActionsIgnoresBranchAttributionOnly(t *testing.T) {
-	a := ActionsHeadInventory{Runs: []ActionsHeadRun{{ID: 9, Status: "completed", Conclusion: "success", HeadBranch: "feature"}}}
-	b := ActionsHeadInventory{Runs: []ActionsHeadRun{{ID: 9, Status: "completed", Conclusion: "success", HeadBranch: "main"}}}
-	if !sameCIActions(a, b) || a.Runs[0].HeadBranch != "feature" || b.Runs[0].HeadBranch != "main" {
-		t.Fatal("branch attribution changed comparison or was erased from the caller's run")
-	}
-	b.Runs[0].Conclusion = "failure"
-	if sameCIActions(a, b) {
-		t.Fatal("changed conclusion escaped CI evidence comparison")
 	}
 }

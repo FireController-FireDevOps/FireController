@@ -8,10 +8,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"bytes"
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // Register mounts provider-free project-map and job association endpoints.
@@ -30,8 +28,8 @@ func Register(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("PUT "+base+"/jobs/{job_id}/workstream", replaceJobWorkstream(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/jobs/{job_id}/workstream/history", jobWorkstreamHistory(store))
 }
-func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, permission string, keys ...string) (core.Scope, bool) {
-	scope, err := store.Scope(r, permission)
+func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, keys ...string) (core.Scope, bool) {
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "invalid_query", keys...)
 	}
@@ -76,27 +74,19 @@ func revisionCursor(store *core.Store, scope core.Scope, filter string, r *http.
 	}
 	return n, nil
 }
-
-const entryRevisionProjection = `CASE WHEN typeof(revision)='integer' THEN revision END`
-
-func readEntry(ctx context.Context, tx importIdentityReader, project, id string) (Entry, error) {
+func readEntry(ctx context.Context, tx *sql.Tx, project, id string) (Entry, error) {
 	var summary Summary
-	var title, state, raw sql.NullString
-	var revision sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT id,kind,
- CASE WHEN typeof(title)='text' AND octet_length(title)<=240*`+importTextStorageScale+` THEN title END,
- CASE WHEN typeof(state)='text' AND octet_length(state)<=240*`+importTextStorageScale+` THEN state END,
- archived,`+entryRevisionProjection+`,`+entryBodyProjection+` FROM project_map_entries WHERE project_id=? AND id=?`, maxEntryBytes, project, id).Scan(&summary.ID, &summary.Kind, &title, &state, &summary.Archived, &revision, &raw)
+	var raw sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT id,kind,title,state,archived,revision,CASE WHEN length(CAST(state_json AS BLOB))<=? THEN state_json ELSE NULL END FROM project_map_entries WHERE project_id=? AND id=?`, maxEntryBytes, project, id).Scan(&summary.ID, &summary.Kind, &summary.Title, &summary.State, &summary.Archived, &summary.Revision, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Entry{}, notFound()
 	}
 	if err != nil {
 		return Entry{}, err
 	}
-	if !title.Valid || !state.Valid || !raw.Valid || !revision.Valid {
+	if !raw.Valid {
 		return Entry{}, unavailable()
 	}
-	summary.Title, summary.State, summary.Revision = title.String, state.String, revision.Int64
 	e, err := decodeEntry(raw.String)
 	if err != nil {
 		return Entry{}, err
@@ -139,7 +129,7 @@ func writeEntry(ctx context.Context, tx *sql.Tx, scope core.Scope, e Entry, crea
 }
 func createEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -166,7 +156,7 @@ func createEntry(store *core.Store) http.HandlerFunc {
 }
 func replaceEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -202,7 +192,7 @@ func replaceEntry(store *core.Store) http.HandlerFunc {
 }
 func getEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -221,7 +211,7 @@ func getEntry(store *core.Store) http.HandlerFunc {
 }
 func listEntries(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "kind", "archived", "cursor", "limit")
+		scope, ok := scopeFor(store, w, r, "kind", "archived", "cursor", "limit")
 		if !ok {
 			return
 		}
@@ -296,7 +286,7 @@ func listEntries(store *core.Store) http.HandlerFunc {
 }
 func entryHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "limit", "cursor")
+		scope, ok := scopeFor(store, w, r, "limit", "cursor")
 		if !ok {
 			return
 		}
@@ -328,13 +318,10 @@ func entryHistory(store *core.Store) http.HandlerFunc {
 			defer rows.Close()
 			for rows.Next() {
 				var item HistorySummary
-				var actor, createdAt sql.NullString
-				var revision sql.NullInt64
-				if err = rows.Scan(&revision, &actor, &createdAt); err != nil {
+				if err = rows.Scan(&item.Revision, &item.ActorID, &item.CreatedAt); err != nil {
 					return err
 				}
-				item.ActorID, item.CreatedAt, item.Revision = actor.String, createdAt.String, revision.Int64
-				if !revision.Valid || item.Revision < 1 || !actor.Valid || !validID(item.ActorID) || !createdAt.Valid || len(item.CreatedAt) > maxEntryStampBytes || !validStamp(item.CreatedAt) {
+				if item.Revision < 1 || !validID(item.ActorID) || !validStamp(item.CreatedAt) {
 					return unavailable()
 				}
 				if len(result.Items) == limit {
@@ -356,8 +343,8 @@ func entryHistory(store *core.Store) http.HandlerFunc {
 }
 
 func entryHistoryQuery(project, id string, before int64, limit int) (string, []any) {
-	query := `SELECT ` + entryRevisionProjection + `,` + entryActorProjection + `,` + entryStampProjection + ` FROM project_map_entry_history WHERE project_id=? AND entry_id=?`
-	args := []any{maxProjectMapIDBytes, maxEntryStampBytes, project, id}
+	query := `SELECT revision,actor_id,created_at FROM project_map_entry_history WHERE project_id=? AND entry_id=?`
+	args := []any{project, id}
 	if before > 0 {
 		query += ` AND revision<?`
 		args = append(args, before)
@@ -371,63 +358,31 @@ func ReadRevision(ctx context.Context, tx *sql.Tx, project, id string, rev int64
 	if ctx == nil || tx == nil || !validID(project) || !entryID.MatchString(id) || rev < 1 {
 		return Revision{}, invalid()
 	}
-	return readCapturedEntryRevision(ctx, tx, project, id, rev)
-}
-
-// SQLite measures stored bytes in its database encoding. The coarse SQL
-// projections bound materialization; decodeEntry and the revision checks
-// enforce the exact UTF-8, identity and timestamp contracts after scanning.
-const entryBodyProjection = `CASE WHEN typeof(state_json)='text' AND octet_length(state_json)<=?*` + importTextStorageScale + ` THEN state_json END`
-const entryActorProjection = `CASE WHEN typeof(actor_id)='text' AND octet_length(actor_id)<=?*` + importTextStorageScale + ` THEN actor_id END`
-const entryStampProjection = `CASE WHEN typeof(created_at)='text' AND octet_length(created_at)<=?*` + importTextStorageScale + ` THEN created_at END`
-const entryRevisionColumns = entryRevisionProjection + `,` + entryActorProjection + `,` + entryStampProjection + `,` + entryBodyProjection
-const maxEntryStampBytes = 64
-
-func capturedEntryRevisionRow(ctx context.Context, q importIdentityReader, project, id string, rev int64) *sql.Row {
-	return q.QueryRowContext(ctx, `SELECT `+entryRevisionColumns+` FROM project_map_entry_history WHERE project_id=? AND entry_id=? AND revision=?`, maxProjectMapIDBytes, maxEntryStampBytes, maxEntryBytes, project, id, rev)
-}
-
-func readCapturedEntryRevision(ctx context.Context, q importIdentityReader, project, id string, rev int64) (Revision, error) {
 	var value Revision
-	var actor, created, raw sql.NullString
-	err := capturedEntryRevisionRow(ctx, q, project, id, rev).Scan(&value.Revision, &actor, &created, &raw)
+	var raw sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT revision,actor_id,created_at,CASE WHEN length(CAST(state_json AS BLOB))<=? THEN state_json ELSE NULL END FROM project_map_entry_history WHERE project_id=? AND entry_id=? AND revision=?`, maxEntryBytes, project, id, rev).Scan(&value.Revision, &value.ActorID, &value.CreatedAt, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Revision{}, notFound()
 	}
 	if err != nil {
 		return Revision{}, err
 	}
-	if !raw.Valid || !actor.Valid || !created.Valid || !validID(actor.String) || len(created.String) > maxEntryStampBytes {
+	if !raw.Valid {
 		return Revision{}, unavailable()
 	}
-	value.ActorID, value.CreatedAt = actor.String, created.String
 	value.State, err = decodeEntry(raw.String)
 	if err != nil {
 		return Revision{}, err
 	}
-	if value.Revision != rev || value.State.ID != id || value.State.ProjectID != project || value.State.Revision != rev || value.State.UpdatedAt != value.CreatedAt || (rev == 1 && value.State.CreatedAt != value.CreatedAt) {
+	if value.State.ID != id || value.State.ProjectID != project || value.State.Revision != rev || value.State.UpdatedAt != value.CreatedAt || !validID(value.ActorID) {
 		return Revision{}, unavailable()
-	}
-	if rev > 1 {
-		var original sql.NullString
-		err := q.QueryRowContext(ctx, `SELECT `+entryStampProjection+`
-			FROM project_map_entry_history WHERE project_id=? AND entry_id=? AND revision=1`, maxEntryStampBytes, project, id).Scan(&original)
-		if errors.Is(err, sql.ErrNoRows) {
-			return Revision{}, unavailable()
-		}
-		if err != nil {
-			return Revision{}, err
-		}
-		if !original.Valid || value.State.CreatedAt != original.String {
-			return Revision{}, unavailable()
-		}
 	}
 	return value, nil
 }
 
 func getRevision(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -484,131 +439,16 @@ func replaceEntryTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id string
 	if err != nil {
 		return Receipt{}, err
 	}
-	return replaceCurrentEntryTx(ctx, tx, scope, current, expected, value)
-}
-
-func replaceCurrentEntryTx(ctx context.Context, tx *sql.Tx, scope core.Scope, current Entry, expected int64, value Editable) (Receipt, error) {
 	changed, err := admitEntryReplacement(current, expected, value)
 	if err != nil {
 		return Receipt{}, err
 	}
 	if !changed {
-		return Receipt{current.ID, current.Revision, "unchanged"}, nil
+		return Receipt{id, current.Revision, "unchanged"}, nil
 	}
-	next := entry(value, scope.ProjectID, current.ID, current.Revision+1, current.CreatedAt, stamp())
+	next := entry(value, scope.ProjectID, id, current.Revision+1, current.CreatedAt, stamp())
 	if err := writeEntry(ctx, tx, scope, next, false); err != nil {
 		return Receipt{}, err
 	}
-	return Receipt{current.ID, next.Revision, "updated"}, nil
-}
-
-type updateRequest struct {
-	ExpectedRevision *int64          `json:"expected_revision"`
-	Changes          json.RawMessage `json:"changes"`
-}
-
-// normalizeChanges validates only supplied fields. Kind-specific combinations
-// and retained phase identities are checked after merging inside the transaction.
-func normalizeChanges(data []byte) (map[string]json.RawMessage, error) {
-	if strictjson.Validate(data) != nil {
-		return nil, invalid()
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) != nil || len(fields) == 0 {
-		return nil, invalid()
-	}
-	for name, raw := range fields {
-		if name == "kind" || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return nil, invalid()
-		}
-	}
-	candidate := make(map[string]json.RawMessage, len(fields)+2)
-	for name, raw := range fields {
-		candidate[name] = raw
-	}
-	candidate["kind"] = json.RawMessage(`"workstream"`)
-	if _, ok := candidate["title"]; !ok {
-		candidate["title"] = json.RawMessage(`"partial update"`)
-	}
-	trigger := candidate["trigger"]
-	delete(candidate, "trigger")
-	encoded, _ := json.Marshal(candidate)
-	var request editableRequest
-	if strictjson.Decode(encoded, &request) != nil {
-		return nil, invalid()
-	}
-	value, err := request.fields()
-	if err != nil {
-		return nil, err
-	}
-	var triggerValue string
-	if trigger != nil && (json.Unmarshal(trigger, &triggerValue) != nil || !text(triggerValue, 8<<10)) {
-		return nil, invalid()
-	}
-	normalized, _ := json.Marshal(value)
-	var all map[string]json.RawMessage
-	_ = json.Unmarshal(normalized, &all)
-	// Zero position is omitted by full snapshots, but remains an explicit change.
-	all["position"], _ = json.Marshal(value.Position)
-	for name := range fields {
-		if name == "trigger" {
-			fields[name], _ = json.Marshal(triggerValue)
-		} else {
-			fields[name] = all[name]
-		}
-	}
-	return fields, nil
-}
-
-func updateEntry(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
-		if !ok {
-			return
-		}
-		id, ok := selectedEntry(w, r)
-		if !ok {
-			return
-		}
-		var request updateRequest
-		if err := core.ReadJSON(w, r, &request); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if !validGuard(request.ExpectedRevision, 1) {
-			core.WriteError(w, invalid())
-			return
-		}
-		changes, err := normalizeChanges(request.Changes)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		key, err := core.IdempotencyKey(r, "idempotency_key_required")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		normalized := struct {
-			ExpectedRevision int64                      `json:"expected_revision"`
-			Changes          map[string]json.RawMessage `json:"changes"`
-		}{*request.ExpectedRevision, changes}
-		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "map.entries.update", Target: id, Key: key, Request: normalized}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			current, err := readEntry(ctx, tx, scope.ProjectID, id)
-			if err != nil {
-				return nil, err
-			}
-			value := editable(current)
-			// Decode may reuse slice backing arrays; keep the current snapshot immutable
-			// until validation and equality checks complete.
-			value.Phases = append([]Phase{}, current.Phases...)
-			value.Links = append([]Link{}, current.Links...)
-			encoded, _ := json.Marshal(changes)
-			if strictjson.Decode(encoded, &value) != nil {
-				return nil, invalid()
-			}
-			return replaceCurrentEntryTx(ctx, tx, scope, current, normalized.ExpectedRevision, value)
-		})
-		respond(w, json.RawMessage(result), err, http.StatusOK)
-	}
+	return Receipt{id, next.Revision, "updated"}, nil
 }

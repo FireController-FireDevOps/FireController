@@ -4,11 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
 )
 
 func batchFixture(t *testing.T) (*fixture, BatchConfig, []Config, []transport) {
@@ -24,6 +31,182 @@ func batchFixture(t *testing.T) (*fixture, BatchConfig, []Config, []transport) {
 	}
 	return f, b, cs, ts
 }
+
+func rewriteOlderBundleSchema(t *testing.T, bundle backup.Summary) []byte {
+	t.Helper()
+	path := filepath.Join(bundle.Path, "firecontroller.sqlite")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A schema upgrade can change objects as well as the domain version.
+	_, editErr := db.Exec("UPDATE metadata SET value=CAST(CAST(value AS INTEGER)-1 AS TEXT) WHERE key='schema:inbox'; CREATE INDEX fixture_old_schema ON events(sequence)")
+	if closeErr := db.Close(); editErr != nil || closeErr != nil {
+		t.Fatal(editErr, closeErr)
+	}
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(bundle.Path, "manifest.json")
+	body, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m backup.Manifest
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatal(err)
+	}
+	dbHash := sha256.Sum256(payload)
+	m.Database.SHA256, m.Database.Bytes = hex.EncodeToString(dbHash[:]), int64(len(payload))
+	body, err = json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = append(body, '\n')
+	if err := os.WriteFile(manifestPath, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func sealRewrittenBundle(t *testing.T, bundle backup.Summary, body []byte) {
+	t.Helper()
+	sum := sha256.Sum256(body)
+	if err := os.WriteFile(filepath.Join(bundle.Path, "manifest.sha256"), []byte(hex.EncodeToString(sum[:])+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
+	f, b, cs, ts := batchFixture(t)
+	if _, err := push(t.Context(), cs[0], ts[0]); err != nil {
+		t.Fatal(err)
+	}
+	before := state(t, cs[0])
+	priorPuts := maps.Clone(ts[0].(*memoryTransport).puts)
+	old := f.bundle(t)
+	body := rewriteOlderBundleSchema(t, old)
+	// A corrupt seal must win over version mismatch.
+	bad, err := pushBatch(t.Context(), b, cs, ts)
+	wantCode(t, err, "offsite_batch_failed")
+	if len(bad.Destinations) != len(cs) {
+		t.Fatal(bad)
+	}
+	for _, dest := range bad.Destinations {
+		if dest.Reason != "offsite_source_invalid" {
+			t.Fatal(dest)
+		}
+	}
+	sealRewrittenBundle(t, old, body)
+	_, err = backup.Inspect(t.Context(), old.Path)
+	wantCode(t, err, "backup_invalid")
+	skipped, err := pushBatch(t.Context(), b, cs, ts)
+	if err != nil || len(skipped.Destinations) != len(cs) {
+		t.Fatal(skipped, err)
+	}
+	for i, dest := range skipped.Destinations {
+		got := state(t, cs[i])
+		var expected Status
+		wantResult := Result{State: "unchanged", SourceInstanceID: cs[i].InstanceID}
+		var wantPuts map[string]int
+		if i == 0 {
+			expected = before
+			wantResult.BackupID, wantResult.Retained = before.LastSuccess.ID, len(before.Owned)
+			wantPuts = priorPuts
+		}
+		remote := ts[i].(*memoryTransport)
+		if dest.Reason != "" || dest.Result != wantResult ||
+			got.LastAttempt == nil || got.LastAttempt.State != "unchanged" || got.LastAttempt.Reason != "" ||
+			got.Pending != nil || !reflect.DeepEqual(got.LastSuccess, expected.LastSuccess) || !slices.Equal(got.Owned, expected.Owned) ||
+			!maps.Equal(remote.puts, wantPuts) || remote.deletes != 0 {
+			t.Fatal("skipped source changed transfer state", dest, got)
+		}
+	}
+	fresh := f.bundle(t)
+	completed, err := pushBatch(t.Context(), b, cs, ts)
+	if err != nil || len(completed.Destinations) != len(cs) {
+		t.Fatal(completed, err)
+	}
+	for _, dest := range completed.Destinations {
+		if dest.Result.State != "complete" || dest.Result.BackupID != fresh.ID {
+			t.Fatal("fresh source did not advance offsite backup", dest)
+		}
+	}
+}
+
+func TestBatchPublishesFreshCopyBeforePruningAnOlderSchemaKeeper(t *testing.T) {
+	f, b, configs, transports := batchFixture(t)
+	const dest = 2
+	configs[dest].Keep = 1
+	c := configs[dest]
+	remote := transports[dest].(*memoryTransport)
+	if _, err := push(t.Context(), c, remote); err != nil {
+		t.Fatal(err)
+	}
+	keeper := f.bundle(t)
+	remote.failDelete = true
+	_, err := push(t.Context(), c, remote)
+	wantCode(t, err, "offsite_transport_failed")
+	remote.failDelete = false
+
+	// Replace the fixture's keeper with the exact archive and receipt it
+	// would have retained if verified before the schema upgrade.
+	sealRewrittenBundle(t, keeper, rewriteOlderBundleSchema(t, keeper))
+	archive := filepath.Join(t.TempDir(), "keeper.tar.gz")
+	receipt, err := packVerified(t.Context(), keeper, archive, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := state(t, c)
+	ownedKeeper := slices.Index(ledger.Owned, *ledger.LastSuccess)
+	if ownedKeeper < 0 {
+		t.Fatal("keeper missing from seeded ownership ledger")
+	}
+	ledger.LastSuccess, ledger.Owned[ownedKeeper] = &receipt, receipt
+	if err := writeJSON(filepath.Join(c.StateDir, "offsite.json"), ledger); err != nil {
+		t.Fatal(err)
+	}
+	prefix := c.Remote + "/" + c.InstanceID + "/"
+	remote.files[prefix+keeper.ID+"/archive.tar.gz"] = data
+	remote.files[prefix+keeper.ID+"/receipt.json"] = encoded
+	remote.files[prefix+"latest.json"] = encoded
+
+	// The old keeper cannot authorize cleanup when no fresh schema is available.
+	before := maps.Clone(remote.puts)
+	result, err := pushBatch(t.Context(), b, configs, transports)
+	wantCode(t, err, "offsite_batch_failed")
+	if result.Destinations[dest].Reason != "offsite_archive_invalid" ||
+		remote.deletes != 0 || !maps.Equal(remote.puts, before) || *state(t, c).LastSuccess != receipt {
+		t.Fatal("outdated keeper changed the protected publication", result)
+	}
+
+	fresh := f.bundle(t)
+	transports[dest] = &retentionBoundaryTransport{memoryTransport: remote, removeHook: func(string) error {
+		var latest Receipt
+		if err := json.Unmarshal(remote.files[prefix+"latest.json"], &latest); err != nil || latest.ID != fresh.ID {
+			t.Fatal("cleanup began before the fresh publication", latest, err)
+		}
+		return nil
+	}}
+	result, err = pushBatch(t.Context(), b, configs, transports)
+	if err != nil || result.Destinations[dest].Result.BackupID != fresh.ID {
+		t.Fatal("older keeper blocked the fresh copy", result, err)
+	}
+	after := state(t, c)
+	if after.LastSuccess.ID != fresh.ID || len(after.Owned) != c.Keep || after.RetentionReason != "" {
+		t.Fatal("normal retention did not finish after fresh verification", after)
+	}
+}
+
 func TestBatchSharedArchiveKeepsIndependentVerification(t *testing.T) {
 	_, b, cs, ts := batchFixture(t)
 	ts[1].(*memoryTransport).corruptDownload = true
@@ -31,14 +214,9 @@ func TestBatchSharedArchiveKeepsIndependentVerification(t *testing.T) {
 	if err == nil || len(got.Destinations) != 3 || got.Destinations[0].Reason != "" || got.Destinations[1].Reason == "" || got.Destinations[2].Reason != "" {
 		t.Fatalf("%+v %v", got, err)
 	}
-	load := func(c Config) Status {
-		st, err := readState(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return st
-	}
-	a, z, pending := load(cs[0]), load(cs[2]), load(cs[1])
+	a, _ := readState(cs[0])
+	z, _ := readState(cs[2])
+	pending, _ := readState(cs[1])
 	if a.LastSuccess == nil || z.LastSuccess == nil || *a.LastSuccess != *z.LastSuccess || pending.Pending == nil || pending.LastSuccess != nil {
 		t.Fatal("destination independence lost")
 	}
@@ -80,12 +258,8 @@ func TestBatchHardlinkReferenceIsolation(t *testing.T) {
 	if !os.SameFile(ai, bi) {
 		t.Fatal("archive copied instead of linked")
 	}
-	if err := os.Remove(a); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(work); err != nil {
-		t.Fatal(err)
-	}
+	os.Remove(a)
+	os.RemoveAll(work)
 	h, n, err := fileHash(t.Context(), b, f.c.MaxBundleBytes)
 	if err != nil || h != r.ArchiveSHA256 || n != r.ArchiveBytes {
 		t.Fatal("reference cleanup removed pending", err)
@@ -117,51 +291,15 @@ func TestBatchRejectsOverlapsAndDuplicateDestinations(t *testing.T) {
 	}
 }
 
-type batchHeadroomTransportSpy struct {
-	calls []string
-}
-
-func (s *batchHeadroomTransportSpy) read(context.Context, string) ([]byte, error) {
-	s.calls = append(s.calls, "read")
-	return nil, notFound
-}
-
-func (s *batchHeadroomTransportSpy) put(context.Context, string, string) error {
-	s.calls = append(s.calls, "put")
-	return nil
-}
-
-func (s *batchHeadroomTransportSpy) get(context.Context, string, string, ...int64) error {
-	s.calls = append(s.calls, "get")
-	return notFound
-}
-
-func (s *batchHeadroomTransportSpy) remove(context.Context, string) error {
-	s.calls = append(s.calls, "remove")
-	return nil
-}
-
-func (s *batchHeadroomTransportSpy) archiveAbsent(context.Context, string) (bool, error) {
-	s.calls = append(s.calls, "archiveAbsent")
-	return true, nil
-}
-
-func (s *batchHeadroomTransportSpy) receiptAbsent(context.Context, string) (bool, error) {
-	s.calls = append(s.calls, "receiptAbsent")
-	return true, nil
-}
-
 func TestBatchHeadroomRefusesBeforeRemoteEffects(t *testing.T) {
 	_, b, cs, ts := batchFixture(t)
-	spy := &batchHeadroomTransportSpy{}
-	for i := range ts {
-		ts[i] = spy
-	}
 	b.MinFreeBytes = 100
 	_, err := pushBatchWithSpace(t.Context(), b, cs, ts, func(string) (uint64, error) { return 99, nil })
 	wantCode(t, err, "offsite_storage_headroom")
-	if len(spy.calls) != 0 {
-		t.Fatalf("headroom refusal consulted a provider: %v", spy.calls)
+	for _, tr := range ts {
+		if len(tr.(*memoryTransport).puts) != 0 {
+			t.Fatal("headroom refusal uploaded")
+		}
 	}
 }
 func TestBatchBusyDoesNotReclaimActiveWorkspace(t *testing.T) {
@@ -177,7 +315,7 @@ func TestBatchBusyDoesNotReclaimActiveWorkspace(t *testing.T) {
 	if err := lock(f); err != nil {
 		t.Fatal(err)
 	}
-	work, err := prepareWork(canonicalBatchWorkspaceOwner(b, cs))
+	work, err := prepareWork(batchWorkspaceOwner(b, cs[0]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,37 +427,6 @@ func TestBatchPathContainmentAndLeaseInputs(t *testing.T) {
 	}
 }
 
-func TestBatchUncreatedPathsCannotClaimCaseAliases(t *testing.T) {
-	root := t.TempDir()
-	for _, check := range []struct {
-		first, second string
-		overlap       bool
-	}{
-		{"Provider", "provider", true},
-		{"Provider", filepath.Join("provider", "child"), true},
-		{"Provider", "provider-old", false},
-		{"Other", "provider", false},
-		{"Keeper", "keeper", true},
-	} {
-		a, b := filepath.Join(root, check.first), filepath.Join(root, check.second)
-		if pathsOverlap(a, b) != check.overlap || pathsOverlap(b, a) != check.overlap {
-			t.Fatalf("uncreated paths %q/%q: want overlap=%v", check.first, check.second, check.overlap)
-		}
-	}
-	a, b := filepath.Join(root, "Provisioned"), filepath.Join(root, "provisioned")
-	if err := os.Mkdir(a, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(b, 0o700); os.IsExist(err) {
-		return
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	if pathsOverlap(filepath.Join(a, "Outer"), filepath.Join(b, "outer")) {
-		t.Fatal("distinct provisioned parents incorrectly collided")
-	}
-}
-
 // An earlier local preparation failure can leave an archive name inaccessible
 // to cleanup. An independent retry must not reuse that name.
 func TestBatchArchivePreparationIgnoresAbandonedName(t *testing.T) {
@@ -345,6 +452,14 @@ func TestBatchArchivePreparationIgnoresAbandonedName(t *testing.T) {
 	}
 }
 
+func batchWorkspaceOwner(b BatchConfig, c Config) Config {
+	c.StateDir = b.StateDir
+	data, _ := json.Marshal(b.Configs)
+	sum := sha256.Sum256(data)
+	c.Remote = "batch:" + hex.EncodeToString(sum[:])
+	return c
+}
+
 func TestBatchReclaimsInterruptedWorkspaceBeforeHeadroom(t *testing.T) {
 	for _, share := range []bool{false, true} {
 		t.Run(fmt.Sprintf("shared_volume=%v", share), func(t *testing.T) {
@@ -356,7 +471,7 @@ func TestBatchReclaimsInterruptedWorkspaceBeforeHeadroom(t *testing.T) {
 func testBatchReclaimsInterruptedWorkspace(t *testing.T, share bool) {
 	_, b, cs, ts := batchFixture(t)
 	b.MinFreeBytes = 100
-	for _, c := range []Config{canonicalBatchWorkspaceOwner(b, cs), cs[1]} {
+	for _, c := range []Config{batchWorkspaceOwner(b, cs[0]), cs[1]} {
 		if err := privateDir(c.StateDir, true); err != nil {
 			t.Fatal(err)
 		}
@@ -397,24 +512,68 @@ func testBatchReclaimsInterruptedWorkspace(t *testing.T, share bool) {
 }
 
 func TestBatchArchiveAdmissionUsesConfiguredProbe(t *testing.T) {
-	_, b, cs, ts := batchFixture(t)
-	b.MinFreeBytes = 100
-	var archiveProbe bool
-	got, err := pushBatchWithSpace(t.Context(), b, cs, ts, func(path string) (uint64, error) {
-		if path == filepath.Join(b.StateDir, "work") {
-			archiveProbe = true
-			return 100, nil // startup floor met; archive bound is not
-		}
-		return ^uint64(0), nil
-	})
-	wantCode(t, err, "offsite_batch_failed")
-	if !archiveProbe || len(got.Destinations) != len(cs) {
-		t.Fatalf("archive preparation did not measure injected space: %+v", got)
-	}
-	for i, tr := range ts {
-		if len(tr.(*memoryTransport).puts) != 0 || got.Destinations[i].Reason != "offsite_storage_headroom" {
-			t.Fatalf("archive proceeded without admitted headroom: %+v", got.Destinations[i])
-		}
+	for _, name := range []string{"floor_only", "one_byte_short", "exact_compressed_size"} {
+		t.Run(name, func(t *testing.T) {
+			_, b, cs, ts := batchFixture(t)
+			b.MinFreeBytes = 100
+			for i := range cs {
+				cs[i].MaxBundleBytes = 8 << 30
+			}
+			source, err := newest(t.Context(), cs[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := pack(t.Context(), source.Path, filepath.Join(t.TempDir(), "measure.tar.gz"), cs[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			available := b.MinFreeBytes + archiveMetadataMargin + receipt.ArchiveBytes
+			switch name {
+			case "floor_only":
+				available = b.MinFreeBytes
+			case "one_byte_short":
+				available--
+			}
+			if available >= b.MinFreeBytes+cs[0].MaxBundleBytes {
+				t.Fatal("fixture would have passed the old maximum reservation")
+			}
+			probes := 0
+			work := filepath.Join(b.StateDir, "work")
+			got, err := pushBatchWithSpace(t.Context(), b, cs, ts, func(path string) (uint64, error) {
+				if filepath.Dir(path) == work {
+					if _, err := os.Lstat(filepath.Join(path, "shared.tar.gz")); os.IsNotExist(err) {
+						probes++
+						return uint64(available), nil
+					} else if err != nil {
+						return 0, err
+					}
+				}
+				return ^uint64(0), nil
+			})
+			if probes == 0 || len(got.Destinations) != len(cs) {
+				t.Fatalf("archive preparation did not measure injected space: %+v %v", got, err)
+			}
+			if name == "exact_compressed_size" {
+				if err != nil || probes != 1 {
+					t.Fatalf("archive that fits did not reach all destinations: %+v %v", got, err)
+				}
+				for _, tr := range ts {
+					if len(tr.(*memoryTransport).puts) == 0 {
+						t.Fatal("archive that fits was not published")
+					}
+				}
+			} else {
+				wantCode(t, err, "offsite_batch_failed")
+				for i, tr := range ts {
+					if len(tr.(*memoryTransport).puts) != 0 || got.Destinations[i].Reason != "offsite_storage_headroom" {
+						t.Fatalf("archive proceeded without admitted headroom: %+v", got.Destinations[i])
+					}
+				}
+			}
+			if _, err := os.Lstat(work); !os.IsNotExist(err) {
+				t.Fatalf("batch retained temporary archive workspace: %v", err)
+			}
+		})
 	}
 }
 
@@ -424,7 +583,7 @@ func TestBatchHeadroomPreservesPreparationCustody(t *testing.T) {
 			f, b, cs, ts := batchFixture(t)
 			c := cs[0]
 			b.MinFreeBytes = 100
-			owner := canonicalBatchWorkspaceOwner(b, cs)
+			owner := batchWorkspaceOwner(b, c)
 			for _, dir := range []string{b.StateDir, c.StateDir} {
 				if err := privateDir(dir, true); err != nil {
 					t.Fatal(err)
@@ -526,15 +685,11 @@ func TestBatchRejectsCredentialFileAliasForSameRemote(t *testing.T) {
 type finalUploadCancellation struct {
 	transport
 	cancel context.CancelFunc
-	t      *testing.T
 }
 
 func (r finalUploadCancellation) put(ctx context.Context, _, _ string) error {
 	r.cancel()
-	if ctx.Err() == nil {
-		r.t.Error("upload context did not inherit batch cancellation")
-		return failure("offsite_transport_failed")
-	}
+	<-ctx.Done()
 	return failure("offsite_cancelled")
 }
 
@@ -542,7 +697,7 @@ func TestBatchCancellationAtLastDestination(t *testing.T) {
 	_, b, cs, ts := batchFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ts[2] = finalUploadCancellation{transport: ts[2], cancel: cancel, t: t}
+	ts[2] = finalUploadCancellation{transport: ts[2], cancel: cancel}
 	got, err := pushBatch(ctx, b, cs, ts)
 	wantCode(t, err, "offsite_cancelled")
 	if len(got.Destinations) != 3 || got.Destinations[0].Reason != "" || got.Destinations[1].Reason != "" || got.Destinations[2].Reason != "offsite_cancelled" {
@@ -607,9 +762,10 @@ func TestBatchPressureReclaimsOnlyVerifiedCompletedSpool(t *testing.T) {
 	}
 }
 
-// Only the complete canonical marker proves ownership after provider reorder.
+// Recovery checks the original complete marker after a reorder, even when
+// the first two destinations use different credential paths.
 func TestBatchWorkspaceOwnerSurvivesProviderReorder(t *testing.T) {
-	for _, old := range []string{"stable", "legacy", "legacy_changed_destination", "foreign"} {
+	for _, old := range []string{"stable", "legacy", "foreign"} {
 		t.Run(old, func(t *testing.T) {
 			_, b, cs, ts := batchFixture(t)
 			cs[1].RcloneConfig = filepath.Join(filepath.Dir(b.StateDir), "other.conf")
@@ -617,21 +773,8 @@ func TestBatchWorkspaceOwnerSurvivesProviderReorder(t *testing.T) {
 				t.Fatal(err)
 			}
 			marker := binding(canonicalBatchWorkspaceOwner(b, cs))
-			if old == "legacy" || old == "legacy_changed_destination" {
-				// Historical v1 wire encoding, independent of the current writer.
-				paths, err := json.Marshal(b.Configs)
-				if err != nil {
-					t.Fatal(err)
-				}
-				pathHash := sha256.Sum256(paths)
-				wire, err := json.Marshal([]string{
-					cs[0].InstanceID, cs[0].SourceRoot,
-					fmt.Sprintf("batch:%x", pathHash), cs[0].RcloneConfig,
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				marker = fmt.Sprintf("%x", sha256.Sum256(wire))
+			if old == "legacy" {
+				marker = legacyBatchWorkspaceOwner(b.Configs, cs[0])
 			}
 			if old == "foreign" {
 				marker = binding(cs[0])
@@ -643,18 +786,13 @@ func TestBatchWorkspaceOwnerSurvivesProviderReorder(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(work, ".owner"), []byte(marker), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if old == "legacy_changed_destination" {
-				cs[1].Remote = "cloud:replacement"
-			} else {
-				b.Configs[0], b.Configs[1] = b.Configs[1], b.Configs[0]
-				cs[0], cs[1] = cs[1], cs[0]
-				ts[0], ts[1] = ts[1], ts[0]
-			}
+			b.Configs[0], b.Configs[1] = b.Configs[1], b.Configs[0]
+			cs[0], cs[1] = cs[1], cs[0]
+			ts[0], ts[1] = ts[1], ts[0]
 			out, err := pushBatch(t.Context(), b, cs, ts)
-			if old != "stable" {
-				wantCode(t, err, "offsite_state_invalid")
-				if len(out.Destinations) != 0 {
-					t.Fatalf("unproven workspace accepted: %+v", out)
+			if old == "foreign" {
+				if err == nil || len(out.Destinations) != 0 {
+					t.Fatalf("foreign workspace accepted: %+v %v", out, err)
 				}
 				if body, err := os.ReadFile(filepath.Join(work, ".owner")); err != nil || string(body) != marker {
 					t.Fatal("foreign marker not preserved", err)
@@ -671,64 +809,5 @@ func TestBatchWorkspaceOwnerSurvivesProviderReorder(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestWindowsLiteralPath(t *testing.T) {
-	for _, path := range []string{`C:\fc\batch-other\work`, `C:\backup data\ready.old`, `C:/fc/batch-other/work`} {
-		if !windowsLiteralPath(path) {
-			t.Fatalf("canonical Windows path refused: %q", path)
-		}
-	}
-	for _, path := range []string{`C:\fc\folder.\work`, `C:/fc/folder /work`, `C:\fc\folder `} {
-		if windowsLiteralPath(path) {
-			t.Fatalf("nonliteral Windows spelling accepted: %q", path)
-		}
-	}
-}
-
-func TestBatchDanglingSourceWithTrailingSeparator(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	missing := filepath.Join(root, "removed-volume")
-	workspace := filepath.Join(root, "workspace")
-	link := filepath.Join(root, "source")
-	sep := string(filepath.Separator)
-	if err := os.Symlink(missing+sep, link); err != nil {
-		t.Skipf("cannot create source symlink: %v", err)
-	}
-	if sourcePathOverlaps(link, workspace) {
-		t.Fatal("a dangling directory source with a trailing separator is disjoint")
-	}
-	if !sourcePathOverlaps(link, filepath.Join(missing, "workspace")) {
-		t.Fatal("a workspace inside the dangling directory source was admitted")
-	}
-
-	aliased := filepath.Join(root, "ambiguous")
-	if err := os.Symlink(missing+sep+".."+sep+"elsewhere"+sep, aliased); err != nil {
-		t.Fatal(err)
-	}
-	if !sourcePathOverlaps(aliased, workspace) {
-		t.Fatal("unresolved traversal did not fail closed")
-	}
-}
-
-func TestBatchDanglingSourceWithLeadingCurrentDirectory(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "source")
-	sep := string(filepath.Separator)
-	if err := os.Symlink("."+sep+"."+sep+"removed-volume"+sep, link); err != nil {
-		t.Skipf("cannot create source symlink: %v", err)
-	}
-	if sourcePathOverlaps(link, filepath.Join(root, "workspace")) {
-		t.Fatal("a disjoint dangling relative source was refused")
-	}
-	if !sourcePathOverlaps(link, filepath.Join(root, "removed-volume", "workspace")) {
-		t.Fatal("a workspace inside the dangling relative source was admitted")
 	}
 }

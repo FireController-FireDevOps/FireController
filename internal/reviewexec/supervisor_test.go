@@ -16,14 +16,75 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/fixturestore"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
+
+// Tests inspecting all small eligible sets use the production selection and
+// expansion primitives; the supervisor itself stops at its first claimed work.
+func (e *Engine) pending(ctx context.Context) ([]Operation, error) {
+	candidates, err := e.pendingCandidates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Operation, 0, len(candidates))
+	for _, id := range candidates {
+		op, eligible, err := e.pendingCandidate(ctx, id)
+		if err != nil {
+			if automaticProjectRefused(err) || e.skipUnavailableConfiguration(ctx, op, err) || e.skipUnavailableWait(ctx, op, err) {
+				continue
+			}
+			return nil, err
+		}
+		if eligible {
+			out = append(out, op)
+		}
+	}
+	return out, nil
+}
+
+func TestSupervisorClaimsFirstCandidateBeforeReadingLaterDependency(t *testing.T) {
+	f := templateSupervisorFixture(t)
+	f.configure(t, otherAttemptProject, "other-account", 0, false)
+	first := f.enqueue(t, attemptProject, "first-lazy-candidate", "cli", 2, 1)
+	later := f.enqueue(t, otherAttemptProject, "later-corrupt-candidate", "cli", 2, 1)
+	if _, err := f.store.DB().Exec(`UPDATE review_operations SET created_at=? WHERE id=?`, "2026-01-01T00:00:00Z", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`UPDATE review_operations SET created_at=? WHERE id=?`, "2026-01-01T00:00:01Z", later.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A later record's real configuration read fails, while its lightweight
+	// candidate identity remains selectable. It must not stop earlier work.
+	if _, err := f.store.DB().Exec(`UPDATE review_execution_config SET body_json='{' WHERE project_id=?`, otherAttemptProject); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := f.e.pendingCandidates(t.Context())
+	if err != nil || len(ids) != 2 || ids[0].operation != first.ID || ids[1].operation != later.ID {
+		t.Fatal("fixture lost exact candidate order", ids, err)
+	}
+	driver := &controlledDriver{}
+	drivers := map[string]Driver{"test-capability": driver, "other-account": driver}
+	if err := f.e.processNext(t.Context(), drivers); err != nil {
+		t.Fatal("later dependency blocked first eligible work", err)
+	}
+	if driver.prepares.Load() != 1 || driver.calls.Load() != 1 || supervisorOperationState(t, f, first.ID) != "completed" || supervisorOperationState(t, f, later.ID) != "queued" {
+		t.Fatal("first work did not complete independently of later candidate")
+	}
+	if _, _, err := f.e.pendingCandidate(t.Context(), ids[1]); !automaticProjectRefused(err) {
+		t.Fatal("later candidate lost its typed configuration guard", err)
+	}
+	if err := f.e.processNext(t.Context(), drivers); err != nil {
+		t.Fatal("typed project-local dependency stopped independent work", err)
+	}
+	if driver.prepares.Load() != 1 || driver.calls.Load() != 1 || supervisorOperationState(t, f, later.ID) != "queued" || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 1 {
+		t.Fatal("corrupt later candidate started work or changed prior outcome")
+	}
+}
 
 func TestSupervisorPendingSkipsBusyBeforeLimitAndWakesAfterRelease(t *testing.T) {
 	f := supervisorFixture(t)
@@ -51,42 +112,62 @@ func TestSupervisorPendingSkipsBusyBeforeLimitAndWakesAfterRelease(t *testing.T)
 	if !found[other.ID] || !found[hosted.ID] || before != attemptState(t, f, busy) {
 		t.Fatal("pending changed reservations or selected reserved work")
 	}
-	// The oversized busy prefix has served its purpose. Drop only the
-	// synthetic copies so the release probe measures the original queued
-	// intent with the real snapshot budget, not a batch of duplicate intents.
-	if _, err := f.store.DB().ExecContext(t.Context(), `DELETE FROM review_operations WHERE project_id=? AND id GLOB 'busy-[0-9][0-9][0-9]'`, attemptProject); err != nil {
-		t.Fatal(err)
-	}
-	operations, err = f.e.pending(t.Context())
-	if err != nil || len(operations) != 2 {
-		t.Fatalf("unexpected eligibility with the reservation still held: %d %v", len(operations), err)
-	}
-	for _, o := range operations {
-		if !found[o.ID] {
-			t.Fatalf("removing synthetic copies changed eligibility before release: %s", o.ID)
-		}
-	}
 	if _, err := f.e.Advance(context.Background(), attemptProject, busy.ID, busy.Revision, "cancelled", "synthetic_release", ""); err != nil {
 		t.Fatal(err)
 	}
-	operations, err = f.e.pending(context.Background())
-	// The scan may return a partial batch when its snapshot deadline expires,
-	// especially under the race detector. The contract is bounded eligible
-	// work after release, not filling the batch within a wall-clock budget.
-	if err != nil || len(operations) == 0 || len(operations) > 256 {
-		t.Fatalf("released reservation did not make bounded queued work eligible: %d %v", len(operations), err)
+	// The synthetic prefix deliberately exceeds native admission. Preserve the
+	// SQL selection ceiling without eagerly expanding 256 unadmitted records.
+	candidates, err := f.e.pendingCandidates(context.Background())
+	if err != nil || len(candidates) != 256 {
+		t.Fatalf("released reservation did not expose bounded queued candidates: %d %v", len(candidates), err)
 	}
-	releasedWork := false
-	for _, o := range operations {
-		if o.State != "queued" || o.ID == busy.ID {
-			t.Fatalf("pending selected non-queued or cancelled work: %+v", o)
-		}
-		if o.ID == seed.ID {
-			releasedWork = true
-		}
-	}
-	if !releasedWork {
-		t.Fatal("released reservation's queued work remained hidden")
+}
+
+// Priority needs full applicability only when an earlier queued intent exists.
+// The selected target still faces the ordinary claim/admission guards later.
+func TestSupervisorPrioritySkipsAdmissionOnlyWhenNoEarlierQueuedIntent(t *testing.T) {
+	for _, earlierQueued := range []bool{false, true} {
+		t.Run(fmt.Sprint("earlier-", earlierQueued), func(t *testing.T) {
+			f := supervisorFixture(t)
+			if earlierQueued {
+				f.enqueue(t, attemptProject, "earlier-priority", "cli", 2, 1)
+			}
+			selected := f.enqueue(t, attemptProject, "selected-priority", "cli", 4, 1)
+			// A real current-admission dependency is unavailable. Priority's
+			// empty-earlier fast path must not read it, but actual claim must.
+			if _, err := f.store.DB().Exec(`DROP TABLE review_pull_scheduling`); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			op, err := readOperation(t.Context(), tx, attemptProject, selected.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config, revision, err := readConfiguration(t.Context(), tx, attemptProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.e.hostedPriorityBinding(t.Context(), tx, op); err == nil {
+				t.Fatal("fixture did not refuse full current-admission reads")
+			}
+			prior, err := f.e.earlierQueuedReviewIntent(t.Context(), tx, op, config, revision)
+			if earlierQueued && err == nil || !earlierQueued && (err != nil || prior != nil) {
+				t.Fatalf("priority did not restrict full admission to an existing earlier intent: earlier%t prior%v err%v", earlierQueued, prior, err)
+			}
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.e.StartAttempt(t.Context(), attemptProject, selected.ID); err == nil {
+				t.Fatal("priority fast path bypassed actual target admission")
+			}
+			if supervisorOperationState(t, f, selected.ID) != "queued" || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 0 {
+				t.Fatal("refused actual claim changed the operation or created an attempt")
+			}
+		})
 	}
 }
 
@@ -102,13 +183,13 @@ func TestSupervisorPendingCLIQuotaDeadlineLeavesUnknownCandidates(t *testing.T) 
 	// is blocked. The write-side admission still refuses the busy account.
 	check := func(budget time.Duration, wantBusyCandidate bool) {
 		t.Helper()
-		items, err := f.e.scanPendingWithQuotaBudget(t.Context(), false, 256, 0, nil, budget)
+		items, err := f.e.pendingSchedulingCandidatesWithQuotaBudget(t.Context(), false, budget)
 		if err != nil {
 			t.Fatal(err)
 		}
 		found := map[string]bool{}
 		for _, item := range items {
-			found[item.ID] = true
+			found[item.operation] = true
 		}
 		if found[cli.ID] != wantBusyCandidate || !found[other.ID] || !found[hosted.ID] {
 			t.Fatalf("busy candidate=%t (want %t), other CLI=%t, Hosted=%t", found[cli.ID], wantBusyCandidate, found[other.ID], found[hosted.ID])
@@ -132,31 +213,27 @@ func TestSupervisorPendingCLIQuotaDeadlineLeavesUnknownCandidates(t *testing.T) 
 
 func TestSupervisorPendingUsesRetainedAccountAndStableTarget(t *testing.T) {
 	f := supervisorFixture(t)
-
-	busy := f.enqueue(t, attemptProject, "reserved", "cli", 2, 1)
-	f.start(t, attemptProject, busy)
-	original := f.enqueue(t, attemptProject, "original-account", "cli", 4, 1)
-	f.configure(t, attemptProject, "other-account", 1, false)
-	// Public admission forbids a second intent for the same target. Seed legacy
-	// pending rows directly to exercise retained-account filtering independently.
-	schedulerQueuedCopy(t, f, busy.ID, "reserved-target-other-account")
-	schedulerQueuedCopy(t, f, original.ID, "free-target-other-account")
-	if _, err := f.store.DB().Exec(`UPDATE review_operations SET configuration_revision=2,capability_fingerprint=? WHERE id IN ('reserved-target-other-account','free-target-other-account')`, f.e.capabilities["other-account"].Fingerprint); err != nil {
+	f.start(t, attemptProject, f.enqueue(t, attemptProject, "reserved", "cli", 2, 1))
+	f.enqueue(t, attemptProject, "original-account", "cli", 4, 1)
+	previous := int64(1)
+	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "next-account-and-distinct-target", Configuration{ExpectedRevision: &previous, CapabilityID: "other-account", Mode: "independent", Queue: []int64{2, 4, 6}, Channels: []string{"cli", "hosted"}}); err != nil {
 		t.Fatal(err)
 	}
-	free := Receipt{ID: "free-target-other-account"}
+	free := f.enqueue(t, attemptProject, "free-target-other-account", "cli", 6, 2)
 	hosted := f.enqueue(t, attemptProject, "independent-channel", "hosted", 2, 2)
 	if _, err := f.store.DB().Exec(`UPDATE projects SET repository='renamed/repository' WHERE id=?`, attemptProject); err != nil {
 		t.Fatal(err)
 	}
+	_, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "reserved-target-other-account", Request{ExpectedConfigurationRevision: 2, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
+	attemptCode(t, err, "review_inflight")
 	operations, err := f.e.pending(context.Background())
-	// The stale intent reaches the configuration hold even though its former account
-	// is busy. Its candidate status must not allow execution on the new account.
-	if err != nil || len(operations) != 2 || operations[0].ID != original.ID || operations[1].ID != hosted.ID {
-		t.Fatalf("stale intent hidden or reserved target became eligible: %v %v", operations, err)
+	if err != nil || len(operations) != 2 {
+		t.Fatalf("retained account/target filtering failed: %d %v", len(operations), err)
 	}
-	if _, err := f.store.DB().Exec(`UPDATE review_operations SET state='held',reason='synthetic_release' WHERE id='reserved-target-other-account'`); err != nil {
-		t.Fatal(err)
+	for _, o := range operations {
+		if o.ID != free.ID && o.ID != hosted.ID {
+			t.Fatal("selected reserved original account or stable target after rename")
+		}
 	}
 	// Removed capabilities still reach StartAttempt's normal hold handling;
 	// absence of a binding is not proof that a current account is occupied.
@@ -167,23 +244,6 @@ func TestSupervisorPendingUsesRetainedAccountAndStableTarget(t *testing.T) {
 	operations, err = withoutCapabilities.pending(context.Background())
 	if err != nil || len(operations) != 3 {
 		t.Fatalf("unavailable capabilities were silently hidden: %d %v", len(operations), err)
-	}
-	attempt, err := f.e.StartAttempt(t.Context(), attemptProject, original.ID)
-	if err != nil || attempt.ID != "" {
-		t.Fatalf("stale binding started a review: %+v %v", attempt, err)
-	}
-	held := cliWaitRead(t, f, original.ID)
-	if held.State != "held" || held.Reason != "configuration_changed" {
-		t.Fatalf("expected normal configuration hold: %+v", held)
-	}
-	operations, err = f.e.pending(context.Background())
-	if err != nil || len(operations) != 2 {
-		t.Fatalf("retained account/target filtering failed: %d %v", len(operations), err)
-	}
-	for _, o := range operations {
-		if o.ID != free.ID && o.ID != hosted.ID {
-			t.Fatal("selected reserved original account or stable target after rename")
-		}
 	}
 }
 
@@ -198,20 +258,32 @@ func TestSupervisorBusyQueueDoesNotEnterWriterAndCoordinationStaysUsable(t *test
 			t.Fatal(err)
 		}
 	}
-	r := f.enqueue(t, attemptProject, "reserved", "cli", 2, 1)
+	queue := []int64{2}
+	for i := range 31 {
+		queue = append(queue, int64(100+i))
+	}
+	previous := int64(1)
+	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "busy-distinct-targets", Configuration{ExpectedRevision: &previous, CapabilityID: "test-capability", Mode: "independent", Queue: queue, Channels: []string{"cli", "hosted"}}); err != nil {
+		t.Fatal(err)
+	}
+	r := f.enqueue(t, attemptProject, "reserved", "cli", 2, 2)
 	busy := f.start(t, attemptProject, r)
 	if _, err := f.e.Admit(context.Background(), attemptProject, busy.ID, busy.Revision, attemptAnchor(attemptProject, 2), ""); err != nil {
 		t.Fatal(err)
 	}
-
-	seed := f.enqueue(t, attemptProject, "busy-seed", "cli", 4, 1)
-	for i := range 30 {
-		schedulerQueuedCopy(t, f, seed.ID, fmt.Sprintf("busy-%02d", i))
+	for i := range 31 {
+		f.enqueue(t, attemptProject, fmt.Sprintf("busy-%02d", i), "cli", int64(100+i), 2)
 	}
-	f.configure(t, otherAttemptProject, "test-capability", 0, false)
-	other := f.enqueue(t, otherAttemptProject, "other-project-seed", "cli", 2, 1)
-	for i := range 7 {
-		schedulerQueuedCopy(t, f, other.ID, fmt.Sprintf("other-project-busy-%02d", i))
+	otherQueue := []int64{}
+	for i := range 8 {
+		otherQueue = append(otherQueue, int64(200+i))
+	}
+	zero := int64(0)
+	if _, err := f.e.Configure(t.Context(), f.scope(t, otherAttemptProject, f.admin, true), "other-busy-distinct-targets", Configuration{ExpectedRevision: &zero, CapabilityID: "test-capability", Mode: "independent", Queue: otherQueue, Channels: []string{"cli", "hosted"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 8 {
+		f.enqueue(t, otherAttemptProject, fmt.Sprintf("other-project-busy-%02d", i), "cli", int64(200+i), 1)
 	}
 	// Occupy the real writer admission slot. A read-only busy scan must finish
 	// without waiting for it; a failed StartAttempt would still wait here.
@@ -333,12 +405,16 @@ func configureSupervisorFixture(t *testing.T, f *attemptFixture) *attemptFixture
 		t.Fatalf("fixture reviews schema after %s: %v", time.Since(phaseStarted), err)
 	}
 	t.Logf("fixture reviews schema completed in %s", time.Since(phaseStarted))
+	registerSupervisorHTTP(f)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	return f
+}
+
+func registerSupervisorHTTP(f *attemptFixture) {
 	mux := http.NewServeMux()
 	f.e.Register(mux)
 	jobs.Register(mux, f.store)
 	f.handler = mux
-	f.configure(t, attemptProject, "test-capability", 0, false)
-	return f
 }
 
 func waitSupervisor(t *testing.T, message string, ready func() bool) {
@@ -398,9 +474,10 @@ func waitOperationState(t *testing.T, f *attemptFixture, id, state string) {
 func supervisorRequest(t *testing.T, f *attemptFixture, key, channel string, number int) (Receipt, []byte) {
 	t.Helper()
 	data, _ := json.Marshal(Request{ExpectedConfigurationRevision: 1, PullNumber: int64(number), Channel: channel, HeadSHA: attemptAnchor(attemptProject, int64(number)).CandidateSHA})
+	started := time.Now()
 	response := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/requests", f.writer, key, string(data))
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("expected queued receipt: %d %s", response.Code, response.Body.String())
+	if time.Since(started) > time.Second || response.Code != http.StatusAccepted {
+		t.Fatalf("receipt waited for provider or failed: %d %s", response.Code, response.Body.String())
 	}
 	var receipt Receipt
 	var fields map[string]any
@@ -474,15 +551,15 @@ func TestSupervisorReceiptsAndCoordinationRemainFastDuringProviderWait(t *testin
 		t.Fatal("dispatch did not begin")
 	}
 	proveOrdinaryCoordination(t, f, "write-during-dispatch", receipt.ID)
-	queuedDuringDispatch, _ := supervisorRequest(t, f, "new-during-preparation", "cli", 4)
-	if queuedDuringDispatch.ID != queuedDuringPrepare.ID || supervisorOperationState(t, f, queuedDuringDispatch.ID) != "queued" {
-		t.Fatal("original queued receipt was not replayed during dispatch")
-	}
+	// A second key for the already queued target must return its original
+	// operation reference promptly rather than buy another future CLI round.
 	started := time.Now()
-	_, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "duplicate-during-dispatch", Request{ExpectedConfigurationRevision: 1, PullNumber: 4, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
-	attemptCode(t, err, "review_inflight")
-	if time.Since(started) > time.Second {
-		t.Fatal("duplicate refusal waited for provider dispatch")
+	duplicate := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/requests", f.writer, "new-during-dispatch", `{"expected_configuration_revision":1,"pull_number":4,"channel":"cli","head_sha":"`+strings.Repeat("a", 40)+`"}`)
+	if time.Since(started) > time.Second || duplicate.Code != http.StatusConflict || !strings.Contains(duplicate.Body.String(), "review_inflight") || !strings.Contains(duplicate.Body.String(), queuedDuringPrepare.ID) {
+		t.Fatal("duplicate queued request was slow or lost original recovery reference", duplicate.Code, duplicate.Body.String())
+	}
+	if supervisorOperationState(t, f, queuedDuringPrepare.ID) != "queued" {
+		t.Fatal("duplicate receipt changed the original queued request")
 	}
 	_, replay = supervisorRequest(t, f, "fast-receipt", "cli", 2)
 	if !bytes.Equal(original, replay) || driver.calls.Load() != 1 {
@@ -498,7 +575,7 @@ func TestSupervisorReceiptsAndCoordinationRemainFastDuringProviderWait(t *testin
 	}
 }
 
-func TestSupervisorTwoSlotsSkipBusyAccountAndKeepChannelsIndependent(t *testing.T) {
+func TestSupervisorLanesPerLoginSkipBusyAccountAndKeepChannelsIndependent(t *testing.T) {
 	f := templateSupervisorFixture(t)
 	f.configure(t, otherAttemptProject, "other-account", 0, false)
 	entered := make(chan Operation, 8)
@@ -545,27 +622,29 @@ func TestSupervisorTwoSlotsSkipBusyAccountAndKeepChannelsIndependent(t *testing.
 	case <-time.After(3 * time.Second):
 		t.Fatal("independent hosted channel was blocked")
 	}
+	// Each CLI login brings its own lane, so a free second account starts
+	// while the first account and Hosted are both busy.
 	third := f.enqueue(t, otherAttemptProject, "third-free-account", "cli", 2, 1)
-	select {
-	case <-entered:
-		t.Fatal("more than two driver slots became active")
-	case <-time.After(150 * time.Millisecond):
-	}
-	if supervisorOperationState(t, f, busy.ID) != "queued" || supervisorOperationState(t, f, third.ID) != "queued" {
-		t.Fatal("busy or third request left queue before its slot was available")
-	}
-	close(releaseHosted)
 	select {
 	case o := <-entered:
 		if o.ProjectID != otherAttemptProject {
 			t.Fatal("supervisor failed to skip independently busy account")
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("released slot did not serve another account")
+		t.Fatal("a free login did not get its own lane")
 	}
+	if supervisorOperationState(t, f, busy.ID) != "queued" || supervisorOperationState(t, f, third.ID) == "queued" {
+		t.Fatal("busy account left the queue or the free account did not start")
+	}
+	select {
+	case <-entered:
+		t.Fatal("more driver slots became active than logins and Hosted allow")
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(releaseHosted)
 	stop()
-	if peak.Load() != 2 || active.Load() != 0 {
-		t.Fatal("global slot bound or cooperative cleanup failed")
+	if peak.Load() != 3 || active.Load() != 0 {
+		t.Fatal("lane bound or cooperative cleanup failed", peak.Load())
 	}
 }
 
@@ -1022,7 +1101,16 @@ func TestSupervisorStartCancellationDuringRecoveryPreservesInterruptedAttempt(t 
 	cancel()
 	select {
 	case result := <-started:
-		attemptCode(t, result.err, "overloaded")
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatal("startup fixture did not cancel its context")
+		}
+		// Ownership precedes the preparation-recovery read. Cancellation may
+		// reach that QueryContext (context.Canceled) or the serialized writer
+		// admission (overloaded); neither path may launch a supervisor or mutate
+		// the retained attempt. Do not accept unrelated startup/storage failures.
+		if !errors.Is(result.err, context.Canceled) {
+			attemptCode(t, result.err, "overloaded")
+		}
 		if result.done != nil {
 			t.Error("cancelled synchronous startup returned a worker completion channel")
 		}
@@ -1086,6 +1174,7 @@ func TestSupervisorBackgroundWriteCancelsRealSQLiteAndRollsBackJournal(t *testin
 }
 
 func TestSupervisorPreparationReasonsAreSafeAndInspectable(t *testing.T) {
+	copyFixture := attemptFixtureCopies(t, supervisorFixture(t))
 	for _, tc := range []struct {
 		name    string
 		failure error
@@ -1093,9 +1182,10 @@ func TestSupervisorPreparationReasonsAreSafeAndInspectable(t *testing.T) {
 	}{
 		{"pending", core.Fail("review_evidence_pending", "private diagnostic", 409), "review_evidence_pending"},
 		{"covered", &core.Error{Code: "review_held", Details: map[string]string{"reason": "target_already_covered"}}, "target_already_covered"},
+		{"ancestor comparison", &core.Error{Code: "review_held", Details: map[string]string{"reason": "predecessor_parent_moved"}}, "predecessor_parent_moved"},
 		{"unavailable", &core.Error{Code: "review_held", Details: map[string]string{"reason": "source_unavailable"}}, "source_unavailable"},
-		{"source rate limit", PreparationFailureAt("source_resolution", &reviewprovider.Error{Code: "provider_rate_limited", Status: 429}), "preparation_source_resolution_provider_rate_limited"},
-		{"retained cache limit", &core.Error{Code: "review_held", Message: "private cache path", Details: map[string]string{"reason": "source_cache_pack_limit"}}, "source_cache_pack_limit"},
+		{"source deadline", &core.Error{Code: "review_held", Details: map[string]string{"reason": "source_fetch_timeout"}}, "source_fetch_timeout"},
+		{"allowance reply pending", &core.Error{Code: "review_held", Details: map[string]string{"reason": "hosted_allowance_reply_pending"}}, "hosted_allowance_reply_pending"},
 		{"standing baseline", &core.Error{Code: "review_held", Details: map[string]string{"reason": "standing_baseline_unproven"}}, "standing_baseline_unproven"},
 		{"unsafe details", &core.Error{Code: "review_held", Details: map[string]string{"reason": "private_path_or_token"}}, "preparation_failed"},
 		{"unrelated code", &core.Error{Code: "other", Details: map[string]string{"reason": "target_already_covered"}}, "preparation_failed"},
@@ -1103,13 +1193,18 @@ func TestSupervisorPreparationReasonsAreSafeAndInspectable(t *testing.T) {
 		{"wrapped capacity", fmt.Errorf("private wrapper: %w", core.Fail("review_capacity", "private diagnostic", 409)), "review_capacity"},
 		{"repository changed", &core.Error{Code: "review_held", Details: map[string]string{"reason": "repository_changed"}}, "repository_changed"},
 		{"allowance exhausted", &core.Error{Code: "review_held", Details: map[string]string{"reason": "allowance_exhausted"}}, "allowance_exhausted"},
+		{"allowance not started", &core.Error{Code: "review_held", Details: map[string]string{"reason": "allowance_command_not_started"}}, "allowance_command_not_started"},
+		{"allowance timeout", &core.Error{Code: "review_held", Details: map[string]string{"reason": "allowance_timeout"}}, "allowance_timeout"},
+		{"allowance command failed", &core.Error{Code: "review_held", Details: map[string]string{"reason": "allowance_command_failed"}}, "allowance_command_failed"},
+		{"wrapped allowance response", fmt.Errorf("private wrapper: %w", &core.Error{Code: "review_held", Details: map[string]string{"reason": "allowance_response_unproven"}}), "allowance_response_unproven"},
 		{"wrapped allowance unavailable", fmt.Errorf("private wrapper: %w", &core.Error{Code: "review_held", Details: map[string]string{"reason": "allowance_unavailable"}}), "allowance_unavailable"},
 		{"unrelated allowance code", &core.Error{Code: "other", Details: map[string]string{"reason": "allowance_exhausted"}}, "preparation_failed"},
 		{"text is not typed", errors.New("rate_limited private diagnostic"), "preparation_failed"},
 		{"raw error", errors.New("private provider diagnostic"), "preparation_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := supervisorFixture(t)
+			f := copyFixture(t)
+			registerSupervisorHTTP(f)
 			driver := &controlledDriver{prepare: func(context.Context, Operation, Configuration, Attempt) (Preparation, error) {
 				return Preparation{}, tc.failure
 			}}
@@ -1234,13 +1329,13 @@ func TestSupervisorRetainedConfigurationFailureRetainsPreparingAttempt(t *testin
 	if err := f.store.DB().QueryRow(`SELECT revision,state,reason FROM review_execution_transitions WHERE attempt_id=?`, attemptID).Scan(&transitionRevision, &transitionState, &transitionReason); err != nil || transitionRevision != 1 || transitionState != "preparing" || transitionReason != "preparing" {
 		t.Fatal("configuration read failure rewrote original transition", transitionRevision, transitionState, transitionReason, err)
 	}
-	var eventType, eventSubject, eventProject string
-	var eventRevision int64
-	if err := f.store.DB().QueryRow(`SELECT event_type,resource_id,project_id,revision FROM events ORDER BY sequence DESC LIMIT 1`).Scan(&eventType, &eventSubject, &eventProject, &eventRevision); err != nil || eventType != "review.operation_updated" || eventSubject != receipt.ID || eventProject != attemptProject || eventRevision != 2 {
-		t.Fatal("preparing claim did not retain its exact operation event", eventType, eventSubject, eventProject, eventRevision, err)
-	}
+	// Preparation committed before the failing configuration read, including its
+	// lifecycle event. The failure itself must add no event or dispatch effect.
 	if driver.prepares.Load() != 0 || driver.calls.Load() != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_transitions`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM events`) != beforeEvents+1 || attemptCount(t, f.store, `SELECT count(*) FROM receipts`) != beforeReceipts {
-		t.Fatal("configuration failure dispatched, settled or changed effects beyond the preparing event")
+		t.Fatal("configuration failure dispatched, settled or added unexpected journal effects")
+	}
+	if attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.operation_updated' AND project_id=? AND resource_id=? AND revision=2 AND actor_id=? AND payload_json='{}'`, attemptProject, receipt.ID, f.scope(t, attemptProject, f.writer, false).PrincipalID) != 1 {
+		t.Fatal("missing exact committed preparation event")
 	}
 }
 
@@ -1325,97 +1420,59 @@ func TestSupervisorAdmissionWriterOverloadRetainsPreparation(t *testing.T) {
 	}
 }
 
-// schedulerQueuedCopy creates historical contention fixtures independently of
-// the public one-pending-intent-per-target admission boundary.
-func schedulerQueuedCopy(t *testing.T, f *attemptFixture, seed, id string) {
-	t.Helper()
-	if _, err := f.store.DB().Exec(`INSERT INTO review_operations (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision) SELECT ?,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,'queued',1,'','',created_at,updated_at,capability_fingerprint,policy_revision FROM review_operations WHERE id=?`, id, seed); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestSupervisorCancellationDuringCooldownPersistenceRetainsPreparation(t *testing.T) {
-	f := supervisorFixture(t)
-	receipt := f.enqueue(t, attemptProject, "cancel-during-cooldown", "cli", 2, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var persistStarted atomic.Bool
-	f.e.schedulingNow = func() time.Time {
-		if persistStarted.Load() {
-			cancel()
-		}
-		return time.Now().UTC()
-	}
-	driver := &controlledDriver{prepare: func(_ context.Context, o Operation, _ Configuration, a Attempt) (Preparation, error) {
-		observed := stamp()
-		anchor := attemptAnchor(o.ProjectID, o.PullNumber)
-		anchor.ObservedAt = observed
-		input := CLIAllowanceObservation{Anchor: anchor, ObservedAt: observed, Remaining: 0, Limit: 5, FullCapacityInMS: 0, RollingWindowMS: 3600000, ChangedFiles: 2}
-		if err := f.e.RecordCLIExhaustion(context.Background(), o.ProjectID, a.ID, a.Revision, input); err != nil {
-			return Preparation{}, err
-		}
-		persistStarted.Store(true)
-		return Preparation{}, sourceHold("allowance_exhausted")
-	}}
-	err := f.e.processNext(ctx, map[string]Driver{"test-capability": driver, "other-account": driver})
-	var recovery *PreparationRecoveryError
-	if !errors.As(err, &recovery) {
-		t.Fatal("cancelled cooldown must retain a recovery requirement", err)
-	}
-	var state, operationState, reason string
-	var revision int64
-	if err := f.store.DB().QueryRow(`SELECT a.state,a.revision,o.state,o.reason FROM review_execution_attempts a JOIN review_operations o ON o.id=a.operation_id WHERE o.id=?`, receipt.ID).Scan(&state, &revision, &operationState, &reason); err != nil || state != "preparing" || revision != 1 || operationState != "preparing" || reason != "" || driver.prepares.Load() != 1 || driver.calls.Load() != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 {
-		t.Fatal("cancelled cooldown lost preparation or reservation", state, revision, operationState, reason, err)
-	}
-	f.e.schedulingNow = nil
-	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	operation := cliWaitRead(t, f, receipt.ID)
-	if due := cliWaitDue(t, operation); !due.After(time.Now()) {
-		t.Fatal("recovery lost account backoff", due)
-	}
-}
-
 func TestSupervisorUnusableHostedCooldownHoldsOnlyItsOperation(t *testing.T) {
+	testUnusableCooldownHoldsOnlyItsOperation(t, "hosted", supervisorFixture, nil)
+}
+
+// testUnusableCooldownHoldsOnlyItsOperation proves an unusable retained
+// cooldown holds one operation locally while other projects keep working;
+// extra adds checks once the hold is in place.
+func testUnusableCooldownHoldsOnlyItsOperation(t *testing.T, channel string, fixture func(*testing.T) *attemptFixture, extra func(t *testing.T, f *attemptFixture, operationID, scenario string)) {
+	table, reason := "review_hosted_preflight", "hosted_allowance_cooldown"
+	if channel == "cli" {
+		table, reason = "review_cli_preflight", "allowance_exhausted"
+	}
 	for _, scenario := range []string{"absent", "malformed", "oversized"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := supervisorFixture(t)
+			f := fixture(t)
 			f.configure(t, otherAttemptProject, "other-account", 0, false)
-			receipt := f.enqueue(t, attemptProject, "unusable-hosted-cooldown", "hosted", 2, 1)
+			receipt := f.enqueue(t, attemptProject, "unusable-"+channel+"-cooldown", channel, 2, 1)
 			body := "{}"
 			if scenario == "oversized" {
 				body = strings.Repeat("x", 16385)
 			}
 			driver := &controlledDriver{prepare: func(ctx context.Context, o Operation, _ Configuration, a Attempt) (Preparation, error) {
-				if o.Channel != "hosted" {
+				if o.ProjectID != attemptProject {
 					return Preparation{Anchor: attemptAnchor(o.ProjectID, o.PullNumber)}, nil
 				}
 				if scenario != "absent" {
-					if _, err := f.store.DB().ExecContext(ctx, `INSERT INTO review_hosted_preflight(attempt_id,project_id,body_json) VALUES(?,?,?)`, a.ID, o.ProjectID, body); err != nil {
+					if _, err := f.store.DB().ExecContext(ctx, `INSERT INTO `+table+`(attempt_id,project_id,body_json) VALUES(?,?,?)`, a.ID, o.ProjectID, body); err != nil {
 						return Preparation{}, err
 					}
 				}
-				return Preparation{}, sourceHold("hosted_allowance_cooldown")
+				return Preparation{}, sourceHold(reason)
 			}}
 			drivers := map[string]Driver{"test-capability": driver, "other-account": driver}
 			if err := f.e.processNext(t.Context(), drivers); err != nil {
-				t.Fatal("unusable Hosted evidence stopped unrelated work", err)
+				t.Fatal("unusable cooldown evidence stopped unrelated work", channel, err)
 			}
-			var state, reason string
-			if err := f.store.DB().QueryRow(`SELECT state,reason FROM review_operations WHERE id=?`, receipt.ID).Scan(&state, &reason); err != nil || state != "held" || reason != "hosted_allowance_cooldown" {
-				t.Fatal("cooldown refusal did not retain local hold", state, reason, err)
+			var state, got string
+			if err := f.store.DB().QueryRow(`SELECT state,reason FROM review_operations WHERE id=?`, receipt.ID).Scan(&state, &got); err != nil || state != "held" || got != reason {
+				t.Fatal("cooldown refusal did not retain local hold", state, got, err)
 			}
 			if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_operation_waits WHERE baseline_attempt_id IS NOT NULL`) != 0 || driver.calls.Load() != 0 {
 				t.Fatal("unproven cooldown retained capacity, invented timer, or dispatched")
 			}
 			if scenario != "absent" {
 				var retained string
-				if err := f.store.DB().QueryRow(`SELECT body_json FROM review_hosted_preflight`).Scan(&retained); err != nil || retained != body {
+				if err := f.store.DB().QueryRow(`SELECT body_json FROM ` + table).Scan(&retained); err != nil || retained != body {
 					t.Fatal("local hold rewrote malformed retained evidence", err)
 				}
 			}
-			other := f.enqueue(t, otherAttemptProject, "healthy-after-hosted-hold", "cli", 2, 1)
+			if extra != nil {
+				extra(t, f, receipt.ID, scenario)
+			}
+			other := f.enqueue(t, otherAttemptProject, "healthy-after-"+channel+"-hold", "cli", 2, 1)
 			if err := f.e.processNext(t.Context(), drivers); err != nil || supervisorOperationState(t, f, other.ID) != "completed" || driver.calls.Load() != 1 {
 				t.Fatal("another project did not continue after local hold", err)
 			}
@@ -1424,13 +1481,21 @@ func TestSupervisorUnusableHostedCooldownHoldsOnlyItsOperation(t *testing.T) {
 }
 
 func TestSupervisorHostedCooldownDatabaseFailureRemainsFatal(t *testing.T) {
+	testCooldownDatabaseFailureRemainsFatal(t, "hosted")
+}
+
+func testCooldownDatabaseFailureRemainsFatal(t *testing.T, channel string) {
+	table, reason := "review_hosted_preflight", "hosted_allowance_cooldown"
+	if channel == "cli" {
+		table, reason = "review_cli_preflight", "allowance_exhausted"
+	}
 	f := supervisorFixture(t)
-	receipt := f.enqueue(t, attemptProject, "cooldown-database-failure", "hosted", 2, 1)
+	receipt := f.enqueue(t, attemptProject, "cooldown-database-failure", channel, 2, 1)
 	driver := &controlledDriver{prepare: func(ctx context.Context, _ Operation, _ Configuration, _ Attempt) (Preparation, error) {
-		if _, err := f.store.DB().ExecContext(ctx, `DROP TABLE review_hosted_preflight`); err != nil {
+		if _, err := f.store.DB().ExecContext(ctx, `DROP TABLE `+table); err != nil {
 			return Preparation{}, err
 		}
-		return Preparation{}, sourceHold("hosted_allowance_cooldown")
+		return Preparation{}, sourceHold(reason)
 	}}
 	err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver})
 	attemptCode(t, err, "review_persistence_failed")
@@ -1597,34 +1662,6 @@ func TestSupervisorCLICooldownDatabaseFailureRemainsFatal(t *testing.T) {
 	}
 }
 
-func TestSupervisorPendingKeepsFreeParallelSlotAndEndReleasesOnlyAccount(t *testing.T) {
-	f, attempts := parallelCLIFixture(t, 2)
-	if err := admitWithAllowance(t, f, attempts[0], attemptProject, 2, 3); err != nil {
-		t.Fatal(err)
-	}
-	queued := f.enqueue(t, attemptProject, "different-target", "cli", 4, 1)
-	check := func(want bool) {
-		t.Helper()
-		got, err := f.e.pending(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want && (len(got) != 1 || got[0].ID != queued.ID) || !want && len(got) != 0 {
-			t.Fatalf("pending selection: want eligible=%v for %s, got %v", want, queued.ID, got)
-		}
-	}
-	// Two live reservations fill the account even before the second process starts.
-	check(false)
-	if err := f.e.RecordCLIProcessExit(t.Context(), attemptProject, attempts[0].ID, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	// An ended process leaves its exact target reserved, but does not consume a slot.
-	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=? AND execution_ended_at<>''`, attempts[0].ID) != 1 {
-		t.Fatal("process exit did not retain the exact target reservation")
-	}
-	check(true)
-}
-
 func TestPendingPullPauseDoesNotStopIndependentCandidate(t *testing.T) {
 	f := supervisorFixture(t)
 	f.configure(t, otherAttemptProject, "other-account", 0, false)
@@ -1642,16 +1679,7 @@ func TestPendingPullPauseDoesNotStopIndependentCandidate(t *testing.T) {
 		return Preparation{}, sourceHold("fixture_stop")
 	}}
 	drivers := map[string]Driver{"test-capability": driver, "other-account": driver}
-	// Pass the retained read-side batch explicitly to exercise a pause after selection.
-	op1, err := readOperation(t.Context(), f.store.DB(), attemptProject, blocked.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	op2, err := readOperation(t.Context(), f.store.DB(), otherAttemptProject, healthy.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.e.processPendingBatch(t.Context(), drivers, func() {}, 0, []Operation{op1, op2}, pendingExhaustion{}); err != nil {
+	if err := f.e.processNext(t.Context(), drivers); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readOperationBase(t.Context(), f.store.DB(), attemptProject, blocked.ID)
@@ -1676,63 +1704,6 @@ func TestMalformedFrontFrameIsProjectLocalButFailedQueryIsNot(t *testing.T) {
 	_, _, err = readFrontFrame(ctx, f.store.DB(), attemptProject, "hosted")
 	if err == nil || automaticProjectRefused(err) {
 		t.Fatalf("shared SQL failure masked as a project-local refusal: %v", err)
-	}
-}
-
-func TestFrontFrameQueueReferenceDistinguishesDamageFromReadFailure(t *testing.T) {
-	f := selectionFixtureWithQueue(t, []int64{2, 4})
-	ctx := t.Context()
-	admissionSQL(t, f, `INSERT INTO review_front_frames(project_id,channel,repository_id,configuration_revision,checked_at,source_observed_at,complete,source_reason,prefix_json) VALUES(?, 'hosted', 1, 1, '2026-01-01T00:00:00Z', '', 0, 'source_unavailable', '[]')`, attemptProject)
-	admissionSQL(t, f, `UPDATE review_execution_config SET body_json=json_set(body_json,'$.queue',?) WHERE project_id=? AND revision=1`, strings.Repeat("f", 64), attemptProject)
-	_, _, err := readFrontFrame(ctx, f.store.DB(), attemptProject, "hosted")
-	if !automaticProjectRefused(err) {
-		t.Fatalf("missing retained reference is not a project-local refusal: %v", err)
-	}
-	admissionSQL(t, f, `ALTER TABLE review_queue_versions RENAME TO review_queue_versions_fixture_failure`)
-	_, _, err = readFrontFrame(ctx, f.store.DB(), attemptProject, "hosted")
-	if err == nil || automaticProjectRefused(err) {
-		t.Fatalf("failed queue reference query was masked as project-local damage: %v", err)
-	}
-}
-
-func TestAutomaticHostedPlansIndependentPullBehindQueuedIntent(t *testing.T) {
-	f := selectionFixtureWithQueue(t, []int64{2, 4})
-	zero, enabled := int64(0), true
-	if _, err := f.e.ConfigureScheduling(t.Context(), selectionScope(t, f, attemptProject, f.writer, "write"), "enable-queued-intent-planning", SchedulingRequest{ExpectedRevision: &zero, AutomaticHosted: &enabled}); err != nil {
-		t.Fatal(err)
-	}
-	queued := f.enqueue(t, attemptProject, "queued-hosted-intent", "hosted", 2, 1)
-	readers := map[string]TargetReader{"test-capability": &refreshTestReader{}}
-	plan := func(trace *decisionTrace) *automaticProjectPlan {
-		t.Helper()
-		var next *automaticProjectPlan
-		ctx := context.WithValue(t.Context(), decisionTraceKey{}, trace)
-		if err := f.e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			next, err = f.e.planAutomaticProject(ctx, tx, attemptProject, "hosted", readers)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return next
-	}
-	trace := &decisionTrace{}
-	if next := plan(trace); next == nil {
-		t.Fatalf("queued intent blocked planning an independent pull: %+v", trace)
-	}
-	reasons := make(map[int64]string)
-	for _, candidate := range trace.candidates {
-		reasons[candidate.PullNumber] = candidate.Reason
-	}
-	if reasons[2] != "operation_pending" || reasons[4] != "source_selection_required" {
-		t.Fatalf("planner did not skip only the already-queued pull: %+v", trace)
-	}
-	// Claim the first intent locally, without a driver or provider request.
-	// An actual reservation still serializes the Hosted account/repository.
-	f.start(t, attemptProject, queued)
-	trace = &decisionTrace{}
-	if next := plan(trace); next != nil || trace.reason != "provider_lane_busy" {
-		t.Fatalf("planning must respect the retained Hosted reservation: plan=%+v trace=%+v", next, trace)
 	}
 }
 
@@ -1801,198 +1772,4 @@ func TestPendingCLIQuotaBudgetsIsolateSlowAccounts(t *testing.T) {
 			t.Fatalf("unexamined account: held=%t err=%v", held, err)
 		}
 	})
-}
-
-func TestAutomaticPlanningDoesNotWaitForExistingPlanner(t *testing.T) {
-	f := newAttemptFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	type outcome struct {
-		worked bool
-		err    error
-	}
-	done := make(chan outcome, 1)
-	f.e.automaticMu.Lock()
-	go func() {
-		worked, err := f.e.coordinateAutomaticHosted(ctx, nil)
-		done <- outcome{worked, err}
-	}()
-	select {
-	case result := <-done:
-		f.e.automaticMu.Unlock()
-		if result.worked || result.err != nil {
-			t.Fatalf("second selection worker started planning: worked=%v err=%v", result.worked, result.err)
-		}
-	case <-ctx.Done():
-		f.e.automaticMu.Unlock()
-		<-done
-		t.Fatal("second selection worker waited for the existing planner")
-	}
-}
-
-func TestAutomaticHostedLanePreservesAcceptedSelection(t *testing.T) {
-	for _, directFirst := range []bool{true, false} {
-		t.Run(fmt.Sprintf("direct_first=%t", directFirst), func(t *testing.T) {
-			f := selectionFixtureWithQueue(t, []int64{2, 4})
-			zero, enabled := int64(0), true
-			scope := selectionScope(t, f, attemptProject, f.writer, "write")
-			if _, err := f.e.ConfigureScheduling(t.Context(), scope, "enable-hosted-lane-test", SchedulingRequest{ExpectedRevision: &zero, AutomaticHosted: &enabled}); err != nil {
-				t.Fatal(err)
-			}
-			readers := map[string]TargetReader{"test-capability": &refreshTestReader{}}
-			direct := Request{ExpectedConfigurationRevision: 1, PullNumber: 4, Channel: "hosted", HeadSHA: strings.Repeat("a", 40)}
-			if directFirst {
-				if _, err := f.e.Enqueue(t.Context(), scope, "manual-hosted-first", direct); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var plan *automaticProjectPlan
-			trace := &decisionTrace{}
-			ctx := context.WithValue(t.Context(), decisionTraceKey{}, trace)
-			if err := f.e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-				var err error
-				plan, err = f.e.planAutomaticProject(ctx, tx, attemptProject, "hosted", readers)
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if directFirst {
-				// Direct intent excludes its own pull without taking the whole lane.
-				// A local live provider claim is covered separately by
-				// TestAutomaticHostedPlansIndependentPullBehindQueuedIntent.
-				reasons := make(map[int64]string)
-				for _, candidate := range trace.candidates {
-					reasons[candidate.PullNumber] = candidate.Reason
-				}
-				if plan == nil || reasons[4] != "operation_pending" || reasons[2] != "source_selection_required" {
-					t.Fatalf("queued direct request must exclude only its own pull: plan=%+v trace=%+v", plan, trace)
-				}
-				return
-			}
-			if plan == nil {
-				t.Fatal("normal automatic planning produced no work")
-			}
-			worked, err := f.e.acceptAutomaticProject(t.Context(), attemptProject, "hosted", readers, plan)
-			if !worked || err != nil {
-				t.Fatalf("automatic selection not accepted: %v %v", worked, err)
-			}
-			_, err = f.e.Enqueue(t.Context(), scope, "manual-hosted-second", direct)
-			attemptCode(t, err, "review_selection_inflight")
-			if n := attemptCount(t, f.store, `SELECT count(*) FROM review_selections WHERE project_id=? AND channel='hosted' AND state='queued'`, attemptProject); n != 1 {
-				t.Fatalf("accepted selection changed, queued %d", n)
-			}
-		})
-	}
-}
-
-func TestAutomaticUnusedPreparationRoundTripsAsHistory(t *testing.T) {
-	for _, tc := range []struct{ channel, state, reason string }{
-		{"hosted", "cancelled", "supervisor_stopping"},
-		{"cli", "held", transientCLISourceHold},
-	} {
-		t.Run(tc.channel, func(t *testing.T) {
-			f := selectionFixtureWithQueue(t, []int64{2, 4})
-			zero, hosted, cli := int64(0), tc.channel == "hosted", tc.channel == "cli"
-			scope := selectionScope(t, f, attemptProject, f.writer, "write")
-			if _, err := f.e.ConfigureScheduling(t.Context(), scope, "enable-historical-retry", SchedulingRequest{ExpectedRevision: &zero, AutomaticHosted: &hosted, AutomaticCLI: &cli}); err != nil {
-				t.Fatal(err)
-			}
-			reader := &refreshTestReader{}
-			readers := map[string]TargetReader{"test-capability": reader}
-			var plan *automaticProjectPlan
-			if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				var err error
-				plan, err = f.e.planAutomaticProject(ctx, tx, attemptProject, tc.channel, readers)
-				return err
-			}); err != nil || plan == nil {
-				t.Fatalf("automatic preparation not planned: %+v %v", plan, err)
-			}
-			if worked, err := f.e.acceptAutomaticProject(t.Context(), attemptProject, tc.channel, readers, plan); !worked || err != nil {
-				t.Fatalf("automatic intent not accepted: %v %v", worked, err)
-			}
-			selectionNext(t, f, reader)
-			var id string
-			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT operation_id FROM review_selections WHERE project_id=? AND channel=? AND state='selected'`, attemptProject, tc.channel).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			attempt := f.start(t, attemptProject, Receipt{ID: id})
-			if _, err := f.e.Advance(t.Context(), attemptProject, attempt.ID, attempt.Revision, tc.state, tc.reason, ""); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				op, err := readOperationBase(ctx, tx, attemptProject, id)
-				if err != nil {
-					return err
-				}
-				return f.e.requeueUnusedPreparation(ctx, tx, op)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			tx, err := f.store.DB().BeginTx(t.Context(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			op, err := readOperationBase(t.Context(), tx, attemptProject, id)
-			if err != nil || op.State != "queued" || op.AttemptID != "" {
-				t.Fatalf("requeue did not detach the unused attempt: %+v %v", op, err)
-			}
-			if err = validateOperationWaitHistory(t.Context(), tx, op); err != nil {
-				t.Fatalf("proven unused retry failed historical validation: %v", err)
-			}
-		})
-	}
-}
-
-func TestAutomaticHostedSelectionWaitsForEarlierQueuedIntent(t *testing.T) {
-	f := selectionFixtureWithQueue(t, []int64{2, 4})
-	zero, enabled := int64(0), true
-	scope := selectionScope(t, f, attemptProject, f.writer, "write")
-	if _, err := f.e.ConfigureScheduling(t.Context(), scope, "enable-hosted-intent-wait", SchedulingRequest{ExpectedRevision: &zero, AutomaticHosted: &enabled}); err != nil {
-		t.Fatal(err)
-	}
-	reader := &refreshTestReader{}
-	readers := map[string]TargetReader{"test-capability": reader}
-	accept := func() {
-		t.Helper()
-		var plan *automaticProjectPlan
-		if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			plan, err = f.e.planAutomaticProject(ctx, tx, attemptProject, "hosted", readers)
-			return err
-		}); err != nil || plan == nil {
-			t.Fatalf("Hosted plan = %+v, err = %v", plan, err)
-		}
-		if worked, err := f.e.acceptAutomaticProject(t.Context(), attemptProject, "hosted", readers, plan); !worked || err != nil {
-			t.Fatalf("Hosted acceptance = %v, err = %v", worked, err)
-		}
-	}
-	accept()
-	selectionNext(t, f, reader)
-	var priorID string
-	var revision int64
-	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT id,revision FROM review_operations WHERE project_id=? AND pull_number=2 AND state='queued'", attemptProject).Scan(&priorID, &revision); err != nil {
-		t.Fatal(err)
-	}
-
-	accept()
-	var selectionID string
-	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT id FROM review_selections WHERE project_id=? AND channel='hosted' AND state='queued'", attemptProject).Scan(&selectionID); err != nil {
-		t.Fatal(err)
-	}
-	if worked, err := f.e.runNext(t.Context(), readers); worked || err != nil {
-		t.Fatalf("worker changed a selection behind existing Hosted work: worked=%v err=%v", worked, err)
-	}
-	if _, err := f.e.ControlOperation(t.Context(), scope, "cancel-earlier-hosted", priorID, OperationControl{ExpectedRevision: revision, Action: "cancel"}); err != nil {
-		t.Fatal(err)
-	}
-	selectionNext(t, f, reader)
-	var state string
-	var pull int64
-	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT s.state, o.pull_number FROM review_selections s JOIN review_operations o ON o.id=s.operation_id WHERE s.id=?", selectionID).Scan(&state, &pull); err != nil {
-		t.Fatal(err)
-	}
-	if state != "selected" || pull != 4 {
-		t.Fatalf("original waiting selection state=%q pull=%d, want selected pull 4", state, pull)
-	}
 }

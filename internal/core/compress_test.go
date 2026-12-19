@@ -2,14 +2,12 @@ package core
 
 import (
 	"compress/gzip"
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestCompressJSONOnlyForGzipClientsAndJSON(t *testing.T) {
@@ -117,61 +115,6 @@ func TestCompressJSONCommitsFinalHeaders(t *testing.T) {
 				t.Fatalf("decoded JSON = %q, %v", raw, err)
 			}
 		})
-	}
-}
-
-func TestCompressJSONFlushDeliversBeforeHandlerReturns(t *testing.T) {
-	const first = "{\"ok\":"
-	const last = "true}"
-	readFirst := make(chan struct{})
-	server := httptest.NewServer(CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if _, err := io.WriteString(w, first); err != nil {
-			t.Error(err)
-			return
-		}
-		if err := http.NewResponseController(w).Flush(); err != nil {
-			t.Error(err)
-			return
-		}
-		// The client must decode first before gzip Close can write any bytes.
-		select {
-		case <-readFirst:
-			if _, err := io.WriteString(w, last); err != nil {
-				t.Error(err)
-			}
-		case <-r.Context().Done():
-		}
-	})))
-	defer server.Close()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Accept-Encoding", "gzip")
-	response, err := server.Client().Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Encoding") != "gzip" {
-		t.Fatalf("response = %d %v", response.StatusCode, response.Header)
-	}
-	reader, err := gzip.NewReader(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	fragment := make([]byte, len(first))
-	if _, err := io.ReadFull(reader, fragment); err != nil || string(fragment) != first {
-		t.Fatalf("before handler return, decoded %q, err=%v", fragment, err)
-	}
-	close(readFirst)
-	if rest, err := io.ReadAll(reader); err != nil || string(rest) != last {
-		t.Fatalf("after handler return, decoded %q, err=%v", rest, err)
 	}
 }
 

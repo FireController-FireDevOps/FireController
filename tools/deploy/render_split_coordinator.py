@@ -56,14 +56,23 @@ def _is_path_constructor(node):
     return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'Path'
 
 
+def _is_string_literal(node):
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
 def _literal_path_expression(node, *, in_join=False):
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
         left = _literal_path_expression(node.left, in_join=True)
+        if left is None and _is_string_literal(node.left):
+            if not _is_path_constructor(node.right):
+                return None  # division of two strings is not a Path join
+            return posixpath.join(node.left.value, _literal_path_expression(node.right, in_join=True))
+        right = node.right.value if _is_string_literal(node.right) else None
         if left is None:
-            return None
-        if not isinstance(node.right, ast.Constant) or not isinstance(node.right.value, str):
+            return right if right is not None and right.startswith('/') else None
+        if right is None:
             raise ValueError('unsupported coordinator literal Path join')
-        return posixpath.join(left, node.right.value)
+        return posixpath.join(left, right)
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -71,10 +80,18 @@ def _literal_path_expression(node, *, in_join=False):
     ):
         left = _literal_path_expression(node.func.value, in_join=True)
         if left is None:
-            return None
-        if node.keywords or not all(
-            isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args
-        ):
+            if node.keywords:
+                return None
+            # An absolute operand discards an unknown receiver and prefix.
+            # Only the final uninterrupted literal suffix proves a result.
+            suffix = []
+            for arg in node.args:
+                if not _is_string_literal(arg):
+                    suffix = []
+                elif arg.value.startswith('/') or suffix:
+                    suffix.append(arg.value)
+            return posixpath.join(*suffix) if suffix else None
+        if node.keywords or not all(_is_string_literal(arg) for arg in node.args):
             raise ValueError('unsupported coordinator literal Path join')
         return posixpath.join(left, *(arg.value for arg in node.args))
     if not _is_path_constructor(node):

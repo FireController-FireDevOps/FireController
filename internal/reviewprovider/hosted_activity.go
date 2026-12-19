@@ -65,6 +65,9 @@ type githubActivityCheck struct {
 	Conclusion  *string `json:"conclusion"`
 }
 
+// checkClockSkew is the most a check's completed_at may precede its started_at.
+const checkClockSkew = time.Second
+
 func activityTime(value string, observed time.Time) (time.Time, bool) {
 	t, err := time.Parse(time.RFC3339Nano, value)
 	return t, err == nil && !t.IsZero() && value == t.UTC().Format(time.RFC3339Nano) && !t.After(observed)
@@ -161,9 +164,6 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
 			continue
 		}
-		if selector.CheckID != 0 && r.ID != selector.CheckID {
-			continue
-		}
 		// A complete inventory still validates identities and contradictions
 		// above; lifecycle detail applies only to this exact selected surface.
 		var start, finish time.Time
@@ -174,22 +174,24 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 			}
 		}
 		if r.CompletedAt != nil {
-			if finish, ok = activityTime(*r.CompletedAt, observed); !ok || !start.IsZero() && finish.Before(start) {
+			if finish, ok = activityTime(*r.CompletedAt, observed); !ok || !start.IsZero() && finish.Add(checkClockSkew).Before(start) {
 				return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
+			}
+			// GitHub stores whole seconds and records a check that ends at once
+			// (a skipped CodeRabbit run, FireMUD #3578) one second before its
+			// start. Such a check finished when it started.
+			if finish.Before(start) {
+				finish = start
 			}
 		}
 		if !selector.TriggerAt.IsZero() {
-			if selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
+			if selector.CheckID != 0 && r.ID != selector.CheckID ||
+				selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
 				continue
 			}
 			if matched {
 				return HostedActivity{State: "unproven", Reason: "activity_ambiguous", ObservedAt: observed}, nil
 			}
-		}
-		// Conclusion is optional lifecycle detail, not part of the inventory
-		// identity. Bound it on this selected surface before copying it.
-		if r.Conclusion != nil && !validIdentifierText(*r.Conclusion, 64) {
-			return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
 		}
 		isActive := false
 		switch r.Status {
@@ -204,7 +206,6 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		}
 		if !matched || isActive && !active {
 			result.SourceID, result.StartedAt, result.CompletedAt, result.CheckStatus = r.ID, start, finish, r.Status
-			result.Conclusion = ""
 			if r.Conclusion != nil {
 				result.Conclusion = *r.Conclusion
 			}

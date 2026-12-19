@@ -9,8 +9,9 @@ import (
 	"slices"
 	"time"
 
-	m "github.com/benhook1013/FireController/internal/adoptionholdsmodel"
-	"github.com/benhook1013/FireController/internal/core"
+	m "github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type rowScanner interface{ Scan(...any) error }
@@ -34,17 +35,16 @@ func readRetargetRecord(row rowScanner, original m.Obligation) (m.Retarget, stri
 	return result, targets, nil
 }
 
-func readRetargetState(ctx context.Context, q Query, detail *m.Detail) (int64, error) {
-	var count, first, last, noninteger int64
-	var countValue, firstValue, lastValue, nonintegerValue any
-	// The bounds and count prove a contiguous history only when every distinct revision is an integer.
-	if err := q.QueryRowContext(ctx, `SELECT count(*),COALESCE(min(revision),1),COALESCE(max(revision),1),
-		COALESCE(max(CASE WHEN typeof(revision) <> 'integer' THEN 1 ELSE 0 END),0)
-		FROM review_adoption_retargets WHERE obligation_id=?`, detail.ID).Scan(&countValue, &firstValue, &lastValue, &nonintegerValue); err != nil {
+func readRetargetState(ctx context.Context, q Query, detail *m.Detail, version string) (int64, error) {
+	if version != "2" {
+		return 0, unavailable()
+	}
+	var count, first, last int64
+	var countValue, firstValue, lastValue any
+	if err := q.QueryRowContext(ctx, `SELECT count(*),COALESCE(min(revision),1),COALESCE(max(revision),1) FROM review_adoption_retargets WHERE obligation_id=?`, detail.ID).Scan(&countValue, &firstValue, &lastValue); err != nil {
 		return 0, err
 	}
-	if !retainedInteger(countValue, &count) || !retainedInteger(firstValue, &first) || !retainedInteger(lastValue, &last) ||
-		!retainedInteger(nonintegerValue, &noninteger) || noninteger != 0 {
+	if !retainedInteger(countValue, &count) || !retainedInteger(firstValue, &first) || !retainedInteger(lastValue, &last) {
 		return 0, projectStateUnavailable()
 	}
 	if count == 0 {
@@ -144,7 +144,7 @@ func (s *Service) Retarget(ctx context.Context, scope core.Scope, id, key string
 }
 
 func (s *Service) retargetHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(s.store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed")
 	}
@@ -170,8 +170,7 @@ func (s *Service) retargetHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, 200, out)
 }
 
-// validateRetargetHistory walks bounded pages during snapshot inspection and
-// before a multi-step retarget releases a hold as explicitly unassigned.
+// validateRetargetHistory walks bounded pages only during snapshot inspection.
 func validateRetargetHistory(ctx context.Context, q Query, detail m.Detail) error {
 	after := int64(1)
 	previous, _ := time.Parse(time.RFC3339Nano, detail.CreatedAt)
@@ -190,7 +189,7 @@ func validateRetargetHistory(ctx context.Context, q Query, detail m.Detail) erro
 			changed, _ := time.Parse(time.RFC3339Nano, change.ChangedAt)
 			if change.Revision != after+1 || changed.Before(previous) || detail.Resolution != nil && change.Revision >= detail.Resolution.Revision {
 				rows.Close()
-				return projectStateUnavailable()
+				return unavailable()
 			}
 			after, previous = change.Revision, changed
 			count++

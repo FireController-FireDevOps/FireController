@@ -12,8 +12,8 @@ type readAdmissionOverload struct{ error }
 
 func (e *readAdmissionOverload) Unwrap() error { return e.error }
 
-// IsReadAdmissionOverload identifies a Read transaction-admission deadline that
-// the store budget caused. Authorization, query, and caller failures do not match.
+// IsReadAdmissionOverload identifies a Read transaction-admission deadline while
+// its caller is still live. Authorization, query, and caller failures do not match.
 func IsReadAdmissionOverload(err error) bool {
 	var admission *readAdmissionOverload
 	return errors.As(err, &admission)
@@ -23,15 +23,6 @@ func IsReadAdmissionOverload(err error) bool {
 // finish local queries without waiting on clients or external work.
 func (s *Store) Read(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx) error) error {
 	return s.read(ctx, scope, "read", fn)
-}
-
-// ReadWakeManager rechecks the native project manager grant in the same
-// snapshot as host wake reads, not just at HTTP admission.
-func (s *Store) ReadWakeManager(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx) error) error {
-	if !scope.Administrative() || scope.BrowserSession() || scope.ProjectID == "" {
-		return Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
-	}
-	return s.read(ctx, scope, "admin", fn)
 }
 
 // ReadForWrite previews a project mutation without writing or reserving anything.
@@ -45,99 +36,49 @@ func (s *Store) ReadForWrite(ctx context.Context, scope Scope, fn func(context.C
 }
 
 func (s *Store) read(ctx context.Context, scope Scope, permission string, fn func(context.Context, *sql.Tx) error) error {
-	preview := permission == "write"
-	deadline := time.Now().Add(2 * time.Second)
-	cause := errors.New("store read budget elapsed")
-	if callerDeadline, ok := ctx.Deadline(); ok && !deadline.Before(callerDeadline) {
-		deadline = callerDeadline
-		cause = nil // an earlier or equal deadline belongs to the caller
-	}
-	if preview {
-		// Own the earlier timer even when the caller delays publishing
-		// cancellation, while preserving the caller's values and Done signal.
-		ctx = mutationDeadlineParent{ctx}
-	}
-	ctx, cancel := context.WithDeadlineCause(ctx, deadline, cause)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if preview {
-		if err := mutationDeadlineError(ctx, time.Now()); err != nil {
-			return storageError(err)
-		}
-	}
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		s.readerPool.observe(s.db, time.Now)
-		return readAdmissionError(ctx, err, cause)
-	}
-	defer conn.Close()
-	if preview || scope.automation != nil {
+	var tx *sql.Tx
+	var err error
+	if permission == "write" {
 		// SQLite's ReadOnly transaction option selects deferred BEGIN, but
 		// does not prohibit writes. Guard the exact pooled connection for
-		// the lifetime of the preview or automation preflight, then restore it
-		// after rollback. Authorization still checks current write authority.
-		defer restorePreviewConnection(conn)
-		_, setupErr := conn.ExecContext(ctx, "PRAGMA query_only=ON")
-		if setupErr == nil && preview {
-			// Setup may have returned successfully after the deadline.
-			setupErr = mutationDeadlineError(ctx, time.Now())
+		// the lifetime of the write preview, then restore it after rollback.
+		var conn *sql.Conn
+		conn, err = s.db.Conn(ctx)
+		if err == nil {
+			defer conn.Close()
+			defer restorePreviewConnection(conn)
+			if _, err = conn.ExecContext(ctx, "PRAGMA query_only=ON"); err == nil {
+				tx, err = conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			}
 		}
-		if setupErr != nil {
-			s.readerPool.observe(s.db, time.Now)
-			return storageError(setupErr)
-		}
+	} else {
+		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	}
-	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	s.readerPool.observe(s.db, time.Now)
+	s.readerPool.observe(s.db, time.Now())
 	if err != nil {
-		// Guarded write previews are already past pool admission. Keep failures
-		// while starting the preview distinct from a retryable Read refusal.
-		if preview {
-			return storageError(err)
+		if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
+			return &readAdmissionOverload{storageError(err)}
 		}
-		return readAdmissionError(ctx, err, cause)
+		return storageError(err)
 	}
 	defer tx.Rollback()
-	if preview {
-		// A successful driver BEGIN can return after the owned budget.
-		if err := mutationDeadlineError(ctx, time.Now()); err != nil {
-			return storageError(err)
-		}
-	}
 	if scope.admin {
 		permission = "admin"
 	}
-	err = s.authorize(ctx, tx, scope, permission)
-	cancellation := ctx.Err()
-	if preview {
-		cancellation = mutationDeadlineError(ctx, time.Now())
-	}
-	if cancellation != nil {
-		return storageError(cancellation)
-	}
-	if err != nil {
+	if err = s.authorize(ctx, tx, scope, permission); err != nil {
 		return err
 	}
-	err = fn(s.callbackContext(ctx), tx)
-	cancellation = ctx.Err()
-	if preview {
-		cancellation = mutationDeadlineError(ctx, time.Now())
-	}
-	if cancellation != nil {
-		return storageError(cancellation)
+	err = fn(ctx, tx)
+	if ctx.Err() != nil {
+		return storageError(ctx.Err())
 	}
 	if err != nil {
 		return mutationError(ctx, err)
 	}
 	return nil
-}
-
-func readAdmissionError(ctx context.Context, err, ownCause error) error {
-	// The first cancellation cause is stable even if the caller expires
-	// before this goroutine runs again. Keep the public deadline error.
-	if ownCause != nil && errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) == ownCause {
-		return &readAdmissionOverload{storageError(err)}
-	}
-	return storageError(err)
 }
 
 func restorePreviewConnection(conn *sql.Conn) {

@@ -16,13 +16,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 type refreshTestReader struct {
@@ -46,6 +47,9 @@ func (r *refreshTestReader) Pull(ctx context.Context, repository string, number 
 	}
 	return reviewprovider.Pull{Number: number, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}, nil
 }
+
+// Only explicitly published head branches resolve parents; the fake never
+// guesses from the execution queue or enumerates unrelated pull requests.
 func (r *refreshTestReader) ParentPull(_ context.Context, _ string, branch string) (reviewprovider.Pull, error) {
 	r.calls.Add(1)
 	pull, ok := r.parents[branch]
@@ -54,7 +58,6 @@ func (r *refreshTestReader) ParentPull(_ context.Context, _ string, branch strin
 	}
 	return pull, nil
 }
-
 func refreshRequest() SourceRefreshRequest {
 	return SourceRefreshRequest{ExpectedConfigurationRevision: 1, PullNumber: 2, HeadSHA: strings.Repeat("a", 40)}
 }
@@ -378,7 +381,7 @@ func TestSourceRefreshCurrentAssessmentUsesNativeCoverageAndCurrentPolicy(t *tes
 	if err != nil || assessment.State != "held" || assessment.Channels[1].Covered {
 		t.Fatal("imported history credited hosted", assessment, err)
 	}
-	assessmentPolicy(t, f, 1, []string{"cli"}, []string{"cli"})
+	assessmentPolicy(t, f, 1, []string{"cli"})
 	assessment, err = f.e.ReadSourcePolicyAssessment(t.Context(), scope, 2)
 	if err != nil || assessment.State != "sufficient" || assessment.PolicyRevision != 2 || assessment.Channels[0].Pending {
 		t.Fatal("current paused policy erased credit", assessment, err)
@@ -594,12 +597,15 @@ func TestSourceRefreshFIFOAndRelevantStackParentOnly(t *testing.T) {
 }
 
 func TestSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
+	synctest.Test(t, testSourceRefreshEmptyQueueNeverEntersHeldWriter)
+}
+
+func testSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
 	f := newAttemptFixture(t)
 	f.configure(t, attemptProject, "test-capability", 0, false)
 	reader := &refreshTestReader{}
 	cancel, done := refreshStart(t, f, reader)
 	entered, release := make(chan struct{}), make(chan struct{})
-	writerExited := make(chan struct{})
 	writeDone := make(chan error, 1)
 	go func() {
 		writeDone <- f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -607,7 +613,6 @@ func TestSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
 				return err
 			}
 			close(entered)
-			defer close(writerExited)
 			select {
 			case <-release:
 				return nil
@@ -632,16 +637,13 @@ func TestSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
 			t.Error("fixture writer did not stop")
 		}
 	}()
-	// Prove the empty snapshot returns before the occupied writer is released.
-	// Keep the production read bound rather than a runner-speed assertion.
-	worked, err := f.e.refreshNext(t.Context(), map[string]TargetReader{"test-capability": reader})
+	// The virtual clock advances if the read waits for the held writer. A runnable
+	// snapshot can finish without spending the request budget on CI scheduling.
+	localCtx, stop := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	worked, err := f.e.refreshNext(localCtx, map[string]TargetReader{"test-capability": reader})
+	stop()
 	if err != nil || worked {
-		t.Fatal("empty source queue did not return idle", worked, err)
-	}
-	select {
-	case <-writerExited:
-		t.Fatal("empty source queue did not return while the writer was held")
-	default:
+		t.Fatal("empty source queue contended for writer admission", worked, err)
 	}
 	time.Sleep(550 * time.Millisecond)
 	select {
@@ -668,7 +670,7 @@ func TestSourceRefreshMovedHeadStillReportsOlderPendingNativeEvidence(t *testing
 	cancel, done := refreshStart(t, f, reader)
 	refreshWait(t, f, receipt.ID, "completed")
 	refreshStop(t, cancel, done)
-	assessmentPolicy(t, f, 1, []string{"cli"}, []string{})
+	assessmentPolicy(t, f, 1, []string{"cli"})
 	scope := evidenceReadScope(t, f, attemptProject, f.reader)
 	value, err := f.e.ReadSourcePolicyAssessment(t.Context(), scope, 2)
 	if err != nil || value.State != "held" || value.Target.HeadSHA != request.HeadSHA || !value.Channels[0].Pending || value.Channels[0].Covered {
@@ -676,7 +678,7 @@ func TestSourceRefreshMovedHeadStillReportsOlderPendingNativeEvidence(t *testing
 	}
 	adjudicationDecide(t, f, id, "older-rejected", 0, 0, "rejected")
 	body, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), "older-finalized", id, FinalizeReviewRequest{ExpectedRevision: adjudicationRevision(1)})
-	adjudicationReceipt(t, body, err, id, "finalized", 2)
+	adjudicationReceipt(t, body, err, id, "finalized", 1)
 	value, err = f.e.ReadSourcePolicyAssessment(t.Context(), scope, 2)
 	if err != nil || value.State != "sufficient" || value.Target.HeadSHA != request.HeadSHA || value.Channels[0].Pending || !value.Channels[0].Covered {
 		t.Fatal("new observation lost earned completion after old obligations closed", value, err)

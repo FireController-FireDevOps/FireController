@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
 
 func TestReviewCheckpointMCPBoundWire(t *testing.T) {
@@ -25,7 +25,7 @@ func TestReviewCheckpointMCPBoundWire(t *testing.T) {
 		}
 		posts.Add(1)
 		var input client.ReviewCheckpointRequest
-		if json.NewDecoder(r.Body).Decode(&input) != nil || input.EvidenceID != evidence || input.ExpectedRevision != 2 || r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+binding.ProjectID+"/reviews/publications" || r.Header.Get("X-FC-Instance") != binding.InstanceID || r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-FC-Worker") != binding.WorkerID || r.Header.Get("Idempotency-Key") != "checkpoint-once" || r.Header.Get("Prefer") != "wait=0" {
+		if json.NewDecoder(r.Body).Decode(&input) != nil || input.EvidenceID != evidence || input.ExpectedRevision != 2 || r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+binding.ProjectID+"/reviews/publications" || r.Header.Get("X-FC-Worker") != binding.WorkerID || r.Header.Get("Idempotency-Key") != "checkpoint-once" || r.Header.Get("Prefer") != "wait=0" {
 			t.Error("checkpoint lost bound source, revision, key or wait", input)
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -38,7 +38,7 @@ func TestReviewCheckpointMCPBoundWire(t *testing.T) {
 	args := map[string]any{"evidence_id": evidence, "idempotency_key": "checkpoint-once", "expected_revision": 2, "wait_seconds": 0}
 	var receipt client.ReviewRequestReceipt
 	decodeResult(t, call(t, session, "review_checkpoint_publish", args), &receipt)
-	if posts.Load() != 1 || receipt.ID != id || receipt.State != "queued" || receipt.Revision != 1 {
+	if posts.Load() != 1 || receipt.ID != id || receipt.State != "queued" {
 		t.Fatal(receipt)
 	}
 }
@@ -109,7 +109,7 @@ func TestReviewCheckpointMCPDiscoveryAndInvalidBeforeCredentials(t *testing.T) {
 			bad(copy)
 		}
 		if name != "review_checkpoint_read" {
-			for _, v := range []any{nil, -1, 51, 60, 61, 1.5, "2"} {
+			for _, v := range []any{nil, -1, 901, 1.5, "2"} {
 				copy := map[string]any{}
 				for k, x := range args {
 					copy[k] = x

@@ -5,16 +5,19 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/gitref"
 )
 
-// MaxWatchedBranches bounds a project's stored branch selections.
-// This slice stores selections and revisions only; it does not poll GitHub
-// or raise branch CI health issues.
+// Watched branches are the branches of a project's repository whose CI the
+// instance health monitor watches: a red head opens a branch_ci_failed issue
+// for the operators. The project manager picks them at project setup and can
+// replace them later; nothing is added automatically. See
+// docs/instance-health.md#watched-branch-ci.
+
+// MaxWatchedBranches bounds one project's list; each costs a few GitHub
+// reads every health check.
 const MaxWatchedBranches = 10
 
 // WatchedBranches is one project's current list. Revision 0 means never set.
@@ -26,40 +29,16 @@ type WatchedBranches struct {
 }
 
 // ValidBranchName accepts a plain Git branch name (no refs/heads/ prefix).
-func ValidBranchName(value string) bool {
-	return value != "HEAD" && validRetainedBranchName(value)
-}
-
-func validRetainedBranchName(value string) bool {
-	if value == "" || len(value) > 200 || !utf8.ValidString(value) || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
-		return false
-	}
-	if strings.IndexFunc(value, func(r rune) bool {
-		return unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune("~^:?*[\\", r)
-	}) >= 0 {
-		return false
-	}
-	for _, part := range strings.Split(value, "/") {
-		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
-			return false
-		}
-	}
-	return true
-}
+func ValidBranchName(value string) bool { return gitref.ValidBranchName(value) }
 
 // ValidWatchedBranches accepts zero to MaxWatchedBranches distinct names.
 func ValidWatchedBranches(branches []string) bool {
-	return validWatchedBranches(branches, false)
-}
-
-// Keep pre-validation selections readable so an operator can replace them.
-func validWatchedBranches(branches []string, retained bool) bool {
 	if branches == nil || len(branches) > MaxWatchedBranches {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, b := range branches {
-		if !validRetainedBranchName(b) || b == "HEAD" && !retained || seen[b] {
+		if !ValidBranchName(b) || seen[b] {
 			return false
 		}
 		seen[b] = true
@@ -78,7 +57,7 @@ func ReadWatchedBranches(ctx context.Context, q querier, project string) (Watche
 	if err != nil {
 		return out, storageError(err)
 	}
-	if json.Unmarshal([]byte(raw), &out.Branches) != nil || !validWatchedBranches(out.Branches, true) {
+	if json.Unmarshal([]byte(raw), &out.Branches) != nil || !ValidWatchedBranches(out.Branches) {
 		return out, Fail("storage_unavailable", "Stored watched branches are unavailable.", 500)
 	}
 	return out, nil
@@ -87,7 +66,7 @@ func ReadWatchedBranches(ctx context.Context, q querier, project string) (Watche
 // ReplaceWatchedBranches sets a project's list under an exact revision guard
 // (0 for a project never set).
 func ReplaceWatchedBranches(ctx context.Context, tx *sql.Tx, project, actor string, expected int64, branches []string, now time.Time) (WatchedBranches, error) {
-	if expected < 0 || expected == math.MaxInt64 || !ValidWatchedBranches(branches) {
+	if !ValidWatchedBranches(branches) {
 		return WatchedBranches{}, Fail("validation_failed", "Give zero to ten distinct plain branch names, such as main and develop.", 400)
 	}
 	current, err := ReadWatchedBranches(ctx, tx, project)
@@ -116,46 +95,27 @@ type ProjectBranchWatch struct {
 	Branches                           []string
 }
 
-// AllWatchedBranches lists every unarchived project's non-empty list, for the
-// strict callers. Read-only.
-func AllWatchedBranches(ctx context.Context, q interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}) ([]ProjectBranchWatch, error) {
-	watches, unreadable, err := WatchedBranchRoster(ctx, q)
-	if err == nil && len(unreadable) != 0 {
-		err = UnreadableWatchedBranchesError()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return watches, nil
-}
-
-// UnreadableWatchedBranchesError reports invalid retained data without echoing it.
-func UnreadableWatchedBranchesError() error {
-	return Fail("storage_unavailable", "Stored watched branches are unavailable.", 500)
-}
-
-// WatchedBranchRoster isolates only retained watch-list validation failures.
-// SQL query, scan and iteration errors mean the whole snapshot is untrusted.
-func WatchedBranchRoster(ctx context.Context, q interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}) ([]ProjectBranchWatch, map[string]bool, error) {
+// WatchedBranchRoster isolates malformed known rows while preserving the existing
+// 100-project observation cap. SQL or roster completeness failures fail closed.
+func WatchedBranchRoster(ctx context.Context, q rowsQuerier) ([]ProjectBranchWatch, map[string]bool, error) {
 	rows, err := q.QueryContext(ctx, `SELECT w.project_id,p.name,p.repository,p.github_repository_id,w.revision,w.branches_json FROM project_watched_branches w JOIN projects p ON p.id=w.project_id
- WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id`)
+ WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id LIMIT 101`)
 	if err != nil {
 		return nil, nil, storageError(err)
 	}
 	defer rows.Close()
 	var out []ProjectBranchWatch
-	unreadable := make(map[string]bool)
-	for rows.Next() {
+	unreadable := map[string]bool{}
+	for n := 0; rows.Next(); n++ {
+		if n == 100 {
+			return nil, nil, Fail("storage_unavailable", "Stored watched branch roster exceeds its observation limit.", 500)
+		}
 		var p ProjectBranchWatch
 		var raw string
 		if err = rows.Scan(&p.ProjectID, &p.ProjectName, &p.Repository, &p.RepositoryID, &p.Revision, &raw); err != nil {
 			return nil, nil, storageError(err)
 		}
-		if json.Unmarshal([]byte(raw), &p.Branches) != nil || !validWatchedBranches(p.Branches, true) {
+		if json.Unmarshal([]byte(raw), &p.Branches) != nil || !ValidWatchedBranches(p.Branches) {
 			unreadable[p.ProjectID] = true
 			continue
 		}

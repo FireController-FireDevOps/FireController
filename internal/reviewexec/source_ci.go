@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const sourceCIMaxBytes = 8 << 20
@@ -128,10 +128,11 @@ func sourceCIErrorReason(ctx context.Context, err error) string {
 }
 
 func sourceCIErrorClass(ctx context.Context, err error) string {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+	providerFailure := reviewprovider.GitHubBackoffEligible(err)
+	if reviewprovider.IsGitHubRequestDeadline(err) || errors.Is(err, context.DeadlineExceeded) || !providerFailure && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return "ci_collection_deadline"
 	}
-	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || !providerFailure && errors.Is(ctx.Err(), context.Canceled) {
 		return "ci_collection_canceled"
 	}
 	var failure *reviewprovider.Error
@@ -176,6 +177,8 @@ func decodeSourceCI(body string, r *sourceRefresh) error {
 	if err != nil || string(encoded) != body {
 		return refreshStorageError()
 	}
+	// The stored observation is the one record of this fact; reads present it
+	// as stored and never re-derive it. The next source refresh replaces it.
 	r.ciObservation = &observation
 	summary := summarizeSourceCI(observation)
 	r.CI = &summary
@@ -329,6 +332,20 @@ func summarizeSourceCI(o reviewprovider.CIObservation) SourceCISummary {
 		s.Reason = unprovenReason
 	}
 	return s
+}
+
+// CIWaitingForRequiredWorkflow recognizes a missing required check while a
+// workflow for the selected commit is still active.
+func CIWaitingForRequiredWorkflow(o reviewprovider.CIObservation) bool {
+	if o.Actions == nil || o.State != "unproven" || summarizeSourceCI(o).Reason != "ci_required_check_missing" {
+		return false
+	}
+	for _, run := range o.Actions.Runs {
+		if run.Status != "completed" && run.Event != "workflow_dispatch" && run.Event != "workflow_run" {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadSourceCIAssessment performs one authorized local snapshot read. Current

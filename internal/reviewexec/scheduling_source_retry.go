@@ -18,7 +18,6 @@ var automaticSourceHoldReasons = [...]string{
 	"source_fetch_timeout",
 	"source_provider_unavailable",
 	automaticLocalReadHold,
-	"selection_changed",
 }
 
 // The selection's retained monotonic revision is a conservative transition
@@ -32,25 +31,6 @@ func transientAutomaticSourceHold(r Run) bool {
 		return false
 	}
 	return slices.Contains(automaticSourceHoldReasons[:], r.Reason)
-}
-
-// retryAutomaticSourceTx only requeues a previously accepted read-only intent.
-// It is called after the normal coordinator's restore, authorizer, pause and
-// active-operation checks, and only for an already suppressed semantic basis.
-// No operation, attempt, grant or new selection is created here.
-func (e *Engine) retryAutomaticSourceTx(ctx context.Context, tx *sql.Tx, project, basis string, schedulingRevision int64, now time.Time) (bool, error) {
-	return e.retryAutomaticSourceChannelTx(ctx, tx, project, basis, schedulingRevision, now, "hosted")
-}
-
-func (e *Engine) retryAutomaticSourceChannelTx(ctx context.Context, tx *sql.Tx, project, basis string, schedulingRevision int64, now time.Time, channel string) (bool, error) {
-	r, err := e.automaticSourceRetryCandidate(ctx, tx, project, basis, schedulingRevision, now, channel)
-	if err != nil || r == nil {
-		return false, err
-	}
-	if err = updateRunAt(ctx, tx, *r, "queued", "", "", now); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // This read-only check is shared by preflight and writer revalidation.
@@ -71,17 +51,7 @@ func (e *Engine) automaticSourceRetryCandidate(ctx context.Context, tx *sql.Tx, 
 		channelBasis = cliBasis
 	}
 	var id string
-	// Nominate in the same durable order as the supersession check. A row
-	// without an acceptance cannot retry, but still fences a proven candidate
-	// through the unchanged conservative supersession check below.
-	err = tx.QueryRowContext(ctx, `SELECT s.id FROM review_selections s
- JOIN review_automatic_selections a ON a.selection_id=s.id AND a.project_id=s.project_id
- JOIN events accepted ON accepted.project_id=s.project_id AND accepted.resource_id=s.id
-  AND accepted.event_type='review.selection_requested' AND accepted.revision=1
- WHERE s.project_id=? AND s.channel=? AND s.state='held' AND s.operation_id IS NULL
-  AND s.revision BETWEEN 3 AND 6 AND a.scheduling_revision BETWEEN ? AND ?
-  AND (a.basis_sha256=? OR a.settled_basis_sha256=?)
- ORDER BY accepted.sequence DESC LIMIT 1`, project, channel, channelBasis, current.Revision, basis, basis).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT s.id FROM review_selections s JOIN review_automatic_selections a ON a.selection_id=s.id AND a.project_id=s.project_id WHERE s.project_id=? AND s.channel=? AND s.state='held' AND s.operation_id IS NULL AND s.revision BETWEEN 3 AND 6 AND a.scheduling_revision BETWEEN ? AND ? AND (a.basis_sha256=? OR a.settled_basis_sha256=?) ORDER BY s.created_at DESC,s.id LIMIT 1`, project, channel, channelBasis, current.Revision, basis, basis).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -206,21 +176,10 @@ func automaticSourceRetryHistory(ctx context.Context, tx *sql.Tx, r Run) (bool, 
 	var count, distinct, first, last, invalid, holds, currentHold int64
 	err := tx.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT revision),COALESCE(min(revision),0),COALESCE(max(revision),0),COALESCE(sum(
  CASE WHEN typeof(revision)='integer' AND json_valid(payload_json) THEN
-  CASE WHEN json_extract(payload_json,'$.state')='queued' AND json_extract(payload_json,'$.reason')='' THEN 0
-   WHEN json_extract(payload_json,'$.state')='selecting' AND json_extract(payload_json,'$.reason')=''
-    AND (revision=2 OR EXISTS(SELECT 1 FROM events prev WHERE prev.project_id=events.project_id AND prev.resource_id=events.resource_id
-     AND prev.event_type=events.event_type AND prev.revision=events.revision-1
-     AND CASE WHEN json_valid(prev.payload_json) THEN json_extract(prev.payload_json,'$.state')='queued'
-     AND json_extract(prev.payload_json,'$.reason')='' ELSE 0 END))
-    THEN 0
-   WHEN revision BETWEEN 3 AND 6 AND json_extract(payload_json,'$.state')='held' AND json_extract(payload_json,'$.reason') IN (?,?,?,?,?,?)
-    AND EXISTS(SELECT 1 FROM events prev WHERE prev.project_id=events.project_id AND prev.resource_id=events.resource_id
-     AND prev.event_type=events.event_type AND prev.revision=events.revision-1
-     AND CASE WHEN json_valid(prev.payload_json) THEN json_extract(prev.payload_json,'$.state')='selecting'
-     AND json_extract(prev.payload_json,'$.reason')='' ELSE 0 END)
-    THEN 0 ELSE 1 END
+  CASE WHEN json_extract(payload_json,'$.state') IN ('queued','selecting') AND json_extract(payload_json,'$.reason')='' THEN 0
+   WHEN revision IN (3,6) AND json_extract(payload_json,'$.state')='held' AND json_extract(payload_json,'$.reason') IN (?,?,?,?,?) THEN 0 ELSE 1 END
  ELSE 1 END),0),COALESCE(sum(CASE WHEN json_valid(payload_json) THEN CASE WHEN json_extract(payload_json,'$.state')='held' THEN 1 ELSE 0 END ELSE 0 END),0),COALESCE(sum(CASE WHEN json_valid(payload_json) THEN CASE WHEN revision=? AND json_extract(payload_json,'$.state')='held' AND json_extract(payload_json,'$.reason')=? THEN 1 ELSE 0 END ELSE 0 END),0)
- FROM events WHERE project_id=? AND resource_id=? AND event_type='review.selection_updated' AND revision BETWEEN 2 AND ?`, automaticSourceHoldReasons[0], automaticSourceHoldReasons[1], automaticSourceHoldReasons[2], automaticSourceHoldReasons[3], automaticSourceHoldReasons[4], automaticSourceHoldReasons[5], r.Revision, r.Reason, r.ProjectID, r.ID, r.Revision).Scan(&count, &distinct, &first, &last, &invalid, &holds, &currentHold)
+ FROM events WHERE project_id=? AND resource_id=? AND event_type='review.selection_updated' AND revision BETWEEN 2 AND ?`, automaticSourceHoldReasons[0], automaticSourceHoldReasons[1], automaticSourceHoldReasons[2], automaticSourceHoldReasons[3], automaticSourceHoldReasons[4], r.Revision, r.Reason, r.ProjectID, r.ID, r.Revision).Scan(&count, &distinct, &first, &last, &invalid, &holds, &currentHold)
 	if err != nil {
 		return false, err
 	}
@@ -244,20 +203,25 @@ func automaticSourceSuperseded(ctx context.Context, tx *sql.Tx, r Run) (bool, er
 		return false, err
 	}
 	var superseded bool
-	err = tx.QueryRowContext(ctx, `SELECT
- EXISTS(SELECT 1 FROM review_selections s WHERE s.project_id=? AND s.channel=? AND s.id<>?
-  AND julianday(s.created_at)>=julianday(?) AND NOT EXISTS (
-   SELECT 1 FROM events e WHERE e.project_id=s.project_id AND e.resource_id=s.id
-    AND e.event_type='review.selection_requested' AND e.revision=1))
- OR EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=? AND o.channel=?
-  AND julianday(o.created_at)>=julianday(?) AND NOT EXISTS (
-   SELECT 1 FROM events e WHERE e.project_id=o.project_id AND e.resource_id=o.id
-    AND e.event_type='review.requested' AND e.revision=1))
- OR EXISTS(SELECT 1 FROM events e JOIN review_selections s ON s.project_id=e.project_id AND s.id=e.resource_id
-  WHERE e.project_id=? AND e.sequence>? AND e.event_type='review.selection_requested' AND s.channel=?)
- OR EXISTS(SELECT 1 FROM events e JOIN review_operations o ON o.project_id=e.project_id AND o.id=e.resource_id
-  WHERE e.project_id=? AND e.sequence>? AND e.event_type='review.requested' AND o.channel=?)`,
-		r.ProjectID, r.Channel, r.ID, r.CreatedAt, r.ProjectID, r.Channel, r.CreatedAt,
-		r.ProjectID, accepted, r.Channel, r.ProjectID, accepted, r.Channel).Scan(&superseded)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND channel=? AND id<>? AND julianday(created_at)>=julianday(?)) OR EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND julianday(created_at)>=julianday(?)) OR EXISTS(SELECT 1 FROM events e JOIN review_selections s ON s.project_id=e.project_id AND s.id=e.resource_id WHERE e.project_id=? AND e.sequence>? AND e.event_type='review.selection_requested' AND s.channel=?) OR EXISTS(SELECT 1 FROM events e JOIN review_operations o ON o.project_id=e.project_id AND o.id=e.resource_id WHERE e.project_id=? AND e.sequence>? AND e.event_type='review.requested' AND o.channel=?)`, r.ProjectID, r.Channel, r.ID, r.CreatedAt, r.ProjectID, r.Channel, r.CreatedAt, r.ProjectID, accepted, r.Channel, r.ProjectID, accepted, r.Channel).Scan(&superseded)
 	return superseded, err
+}
+
+func (e *Engine) retryAutomaticSourceChannelTx(ctx context.Context, tx *sql.Tx, project, basis string, schedulingRevision int64, now time.Time, channel string) (bool, error) {
+	r, err := e.automaticSourceRetryCandidate(ctx, tx, project, basis, schedulingRevision, now, channel)
+	if err != nil || r == nil {
+		return false, err
+	}
+	if err = updateRunAt(ctx, tx, *r, "queued", "", "", now); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// retryAutomaticSourceTx only requeues a previously accepted read-only intent.
+// It is called after the normal coordinator's restore, authorizer, pause and
+// active-operation checks, and only for an already suppressed semantic basis.
+// No operation, attempt, grant or new selection is created here.
+func (e *Engine) retryAutomaticSourceTx(ctx context.Context, tx *sql.Tx, project, basis string, schedulingRevision int64, now time.Time) (bool, error) {
+	return e.retryAutomaticSourceChannelTx(ctx, tx, project, basis, schedulingRevision, now, "hosted")
 }

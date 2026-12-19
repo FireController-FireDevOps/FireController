@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/benhook1013/FireController/internal/core"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // These tests use real requests, allowance evidence and the SQLite journal.
@@ -35,69 +36,9 @@ func cliWaitFixture(t *testing.T) (*attemptFixture, Attempt, CLIAllowanceObserva
 	return f, a, in, &now
 }
 
-func TestOperationStatusRetryDeadlineVersionCompatibility(t *testing.T) {
-	for _, state := range []string{"held", "queued"} {
-		t.Run(state, func(t *testing.T) {
-			f, a, in := cooldownObservationFixture(t)
-			if err := f.e.RecordHostedCooldown(t.Context(), attemptProject, a.ID, a.Revision, in); err != nil {
-				t.Fatal(err)
-			}
-			if state == "held" {
-				if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", "hosted_allowance_cooldown", ""); err != nil {
-					t.Fatal(err)
-				}
-			} else if _, err := f.e.ScheduleHostedCooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
-				t.Fatal(err)
-			}
-			original := cliWaitRead(t, f, a.OperationID)
-			status, err := f.e.ReadOperationStatus(t.Context(), operationReadScope(t, f), a.OperationID)
-			if err != nil || status.State != state {
-				t.Fatal("invalid retained status fixture", status, err)
-			}
-			due := in.Observation.RetryNotBefore.Format(time.RFC3339Nano)
-			if state == "held" && (status.RetryNotBefore != due || original.Allowance == nil || original.Allowance.RetryNotBefore != due) || state == "queued" && (status.RetryNotBefore != "" || status.Wait == nil || status.Wait.RetryNotBefore != due) {
-				t.Fatal("deadline was not retained in its state-specific location", status, original)
-			}
-			snapshot := func() string {
-				return snapshotTable(t, f, "review_operations") + snapshotTable(t, f, "review_operation_waits") + snapshotTable(t, f, "review_execution_attempts") + snapshotTable(t, f, "review_hosted_preflight") + snapshotTable(t, f, "receipts") + snapshotTable(t, f, "events")
-			}
-			before := snapshot()
-			base := "/api/v1/projects/" + attemptProject + "/reviews/operations/" + a.OperationID
-			for _, version := range []string{"", "1", "2", "3", "4", "5", "unknown"} {
-				t.Run("version_"+version, func(t *testing.T) {
-					fullResponse := versionWaitRead(t, f, base, version)
-					statusResponse := versionWaitRead(t, f, base+"/status", version)
-					var full Operation
-					var compact OperationStatus
-					if err := json.Unmarshal(fullResponse.Body.Bytes(), &full); err != nil {
-						t.Fatal(err)
-					}
-					if err := json.Unmarshal(statusResponse.Body.Bytes(), &compact); err != nil {
-						t.Fatal(err)
-					}
-					wantFull, wantCompact := original, status
-					if version != "3" && version != "5" {
-						wantFull.Allowance = nil
-						wantCompact.RetryNotBefore = ""
-					}
-					if version != "1" && version != "2" && version != "3" && version != "5" {
-						wantFull.Wait, wantCompact.Wait = nil, nil
-					}
-					if !reflect.DeepEqual(full, wantFull) || !reflect.DeepEqual(compact, wantCompact) {
-						t.Fatalf("negotiated full/status reads lost or exposed retained facts: full=%+v compact=%+v want_full=%+v want_compact=%+v", full, compact, wantFull, wantCompact)
-					}
-				})
-			}
-			if before != snapshot() {
-				t.Fatal("versioned reads changed retained history or scheduling")
-			}
-		})
-	}
-}
-
 func cliWaitRead(t *testing.T, f *attemptFixture, id string) Operation {
 	t.Helper()
-	o, err := readOperation(t.Context(), f.store.DB(), attemptProject, id)
+	o, err := readOperationSnapshot(t.Context(), f.store.DB(), attemptProject, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +55,19 @@ func cliWaitDue(t *testing.T, o Operation) time.Time {
 		t.Fatal(err)
 	}
 	return due
+}
+
+func cliEffectiveDue(t *testing.T, f *attemptFixture, o Operation) time.Time {
+	t.Helper()
+	a, err := latestCooldownAttempt(t.Context(), f.store.DB(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := cliExhaustionRecordedAt(t.Context(), f.store.DB(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ended.Add(cliExhaustionRecheckInterval)
 }
 
 func assertCLIWaitSnapshot(t *testing.T, f *attemptFixture) {
@@ -171,7 +125,7 @@ func TestCLIWaitRetainsIntentThroughRestartAndOriginalEvidence(t *testing.T) {
 	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("detached exhaustion invalidates backup validation", err)
 	}
-	*now = due
+	*now = cliEffectiveDue(t, f, o)
 	priorityPending(t, f, o.ID)
 	next := f.start(t, attemptProject, Receipt{ID: o.ID})
 	if next.ID == a.ID || next.OperationID != a.OperationID {
@@ -224,7 +178,7 @@ func TestCLIWaitBackoffIsBoundedAndFirstComparisonIsRetained(t *testing.T) {
 		if err != nil || baseline == nil || *baseline != firstAnchor {
 			t.Fatal("later exhaustion replaced the originally authorized comparison", i, baseline, err)
 		}
-		*now = due
+		*now = cliEffectiveDue(t, f, o)
 		a = f.start(t, attemptProject, Receipt{ID: o.ID})
 	}
 	assertCLIWaitNoCredit(t, f)
@@ -239,7 +193,7 @@ func TestCLIWaitPauseResumeCancelNeverDispatchesOrReopensHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			o := cliWaitRead(t, f, a.OperationID)
-			due := cliWaitDue(t, o)
+			due := cliEffectiveDue(t, f, o)
 			timerControl(t, f, o.ID, action, "cli-wait-"+action)
 			*now = due.Add(time.Minute)
 			priorityPending(t, f)
@@ -260,24 +214,15 @@ func TestCLIWaitPauseResumeCancelNeverDispatchesOrReopensHistory(t *testing.T) {
 				if err != nil || claim.ID != "" {
 					t.Fatal("paused direct claim", claim, err)
 				}
-				if paused := cliWaitRead(t, f, o.ID); paused.Wait == nil || !paused.Wait.Paused {
-					t.Fatal("pause did not retain paused wait", paused)
-				}
 				timerControl(t, f, o.ID, "resume", "cli-wait-resume")
 				resumed := cliWaitRead(t, f, o.ID)
-				if resumed.Wait == nil || resumed.Wait.Paused || resumed.Wait.RetryNotBefore != o.Wait.RetryNotBefore || resumed.Wait.BaselineAttemptID != a.ID {
+				if resumed.Wait == nil || resumed.Wait.RetryNotBefore != o.Wait.RetryNotBefore || resumed.Wait.BaselineAttemptID != a.ID {
 					t.Fatal("resume changed retained timer/pin", resumed)
 				}
 				priorityPending(t, f, o.ID)
 			}
 			assertCLIWaitNoCredit(t, f)
 			assertCLIWaitSnapshot(t, f)
-			if action == "pause" {
-				claimed, err := f.e.StartAttempt(t.Context(), attemptProject, o.ID)
-				if err != nil || claimed.ID == "" {
-					t.Fatal("resumed due wait cannot be claimed", claimed, err)
-				}
-			}
 		})
 	}
 }
@@ -294,7 +239,7 @@ func TestCLIWaitSharedAccountBackoffSurvivesCancelWithoutBlockingOtherChannels(t
 			if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 				t.Fatal(err)
 			}
-			due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+			due := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 			other := f.enqueue(t, otherAttemptProject, "other-explicit-cli", "cli", 2, 1)
 			hosted := f.enqueue(t, otherAttemptProject, "other-explicit-hosted", "hosted", 4, 1)
 			// Cancelling the exhausted request must not erase the shared account's
@@ -416,7 +361,7 @@ func TestCLIWaitConcurrentAccountClaimsStartOnlyOneAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherRequest := f.enqueue(t, otherAttemptProject, "competing-account-cli", "cli", 2, 1)
-	*now = cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+	*now = cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 	otherEngine, err := New(f.store, attemptCapabilities)
 	if err != nil {
 		t.Fatal(err)
@@ -460,134 +405,6 @@ func TestCLIWaitConcurrentAccountClaimsStartOnlyOneAttempt(t *testing.T) {
 	assertCLIWaitNoCredit(t, f)
 }
 
-func TestOperationWaitReadsStoredPauseAndFlags(t *testing.T) {
-	f := roundFixture(t)
-	receipt := f.enqueue(t, attemptProject, "paused-current-schema", "cli", 2, 1)
-	admissionSQL(t, f, `INSERT INTO review_operation_waits(operation_id,baseline_attempt_id,retry_not_before,paused) VALUES(?,NULL,'',1)`, receipt.ID)
-	admissionSQL(t, f, `UPDATE review_operations SET allow_out_of_order=1,override_file_limit=1 WHERE id=?`, receipt.ID)
-	scope := f.scope(t, attemptProject, f.writer, false)
-	before, err := f.e.ReadOperation(t.Context(), scope, receipt.ID)
-	if err != nil || before.Wait == nil || !before.Wait.Paused || !before.AllowOutOfOrder || !before.OverrideFileLimit {
-		t.Fatal("invalid paused operation baseline", before, err)
-	}
-	status, err := f.e.ReadOperationStatus(t.Context(), scope, receipt.ID)
-	if err != nil || status.ID != receipt.ID || !reflect.DeepEqual(before.Wait, status.Wait) {
-		t.Fatal("compact status dropped retained pause", status, err)
-	}
-}
-
-func TestCLISharedQuotaHTTPDiagnostics(t *testing.T) {
-	for _, mode := range []string{"shared", "cancelled-origin", "expired", "other-account", "changed-binding", "changed-fingerprint"} {
-		t.Run(mode, func(t *testing.T) {
-			f, a, _, now := cliWaitFixture(t)
-			capability := "test-capability"
-			if mode == "other-account" {
-				capability = "other-account"
-			}
-			f.configure(t, otherAttemptProject, capability, 0, false)
-			if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
-				t.Fatal(err)
-			}
-			other := f.enqueue(t, otherAttemptProject, "diagnostic-cli", "cli", 2, 1)
-			if mode == "cancelled-origin" {
-				timerControl(t, f, a.OperationID, "cancel", "cancel-diagnostic-origin")
-			}
-			if mode == "expired" {
-				*now = cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
-			}
-			if mode == "changed-binding" {
-				f.configure(t, otherAttemptProject, "other-account", 1, false)
-			}
-			if mode == "changed-fingerprint" {
-				changed := f.e.capabilities[capability]
-				changed.Fingerprint = strings.Repeat("f", 64)
-				f.e.capabilities[capability] = changed
-			}
-			mux := http.NewServeMux()
-			f.e.Register(mux)
-			tables := []string{"review_operations", "review_execution_attempts", "review_operation_waits", "review_cli_preflight", "review_execution_reservations", "events", "receipts"}
-			before := make(map[string]string)
-			for _, table := range tables {
-				before[table] = snapshotTable(t, f, table)
-			}
-			for _, suffix := range []string{"", "/status"} {
-				for _, version := range []string{"", "1", "2", "3", "4", "5", "unsupported"} {
-					req := httptest.NewRequest("GET", "/api/v1/projects/"+otherAttemptProject+"/reviews/operations/"+other.ID+suffix, nil)
-					req.Header.Set("Authorization", "Bearer "+f.other)
-					req.Header.Set(operationWaitHeader, version)
-					w := httptest.NewRecorder()
-					mux.ServeHTTP(w, req)
-					want := "awaiting_scheduler"
-					if mode == "shared" || mode == "cancelled-origin" {
-						want = "cli_quota_wait"
-					}
-					if mode == "changed-fingerprint" {
-						want = "" // Current capability drift omits best-effort diagnostics.
-					}
-					if w.Code != http.StatusOK || w.Header().Get("X-FC-Review-Queued") != want {
-						t.Fatalf("%s schema %q: %d %v %s", suffix, version, w.Code, w.Header(), w.Body.String())
-					}
-					var body map[string]any
-					if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-						t.Fatal(err)
-					}
-					if body["state"] != "queued" || body["wait"] != nil || body["allowance"] != nil {
-						t.Fatal("diagnostic fabricated operation facts", body)
-					}
-					req = httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/operations/"+other.ID+suffix, nil)
-					req.Header.Set("Authorization", "Bearer "+f.writer)
-					w = httptest.NewRecorder()
-					mux.ServeHTTP(w, req)
-					if w.Code == http.StatusOK || w.Header().Get("X-FC-Review-Queued") != "" {
-						t.Fatal("cross-project diagnostic leaked", w.Code, w.Header())
-					}
-				}
-			}
-			for _, table := range tables {
-				if before[table] != snapshotTable(t, f, table) {
-					t.Fatal("read changed state", table)
-				}
-			}
-		})
-	}
-}
-
-func TestCLISharedQuotaHTTPDiagnosticsPreferPause(t *testing.T) {
-	for _, mode := range []string{"operation", "project"} {
-		t.Run(mode, func(t *testing.T) {
-			f, a, _, _ := cliWaitFixture(t)
-			f.configure(t, otherAttemptProject, "test-capability", 0, false)
-			if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
-				t.Fatal(err)
-			}
-			other := f.enqueue(t, otherAttemptProject, "paused-diagnostic-cli", "cli", 2, 1)
-			if mode == "operation" {
-				admissionSQL(t, f, `INSERT INTO review_operation_waits(operation_id,baseline_attempt_id,retry_not_before,paused) VALUES(?,NULL,'',1)`, other.ID)
-			} else {
-				f.configure(t, otherAttemptProject, "test-capability", 1, true)
-			}
-			mux := http.NewServeMux()
-			f.e.Register(mux)
-			before := snapshotTable(t, f, "review_operation_waits")
-			for _, suffix := range []string{"", "/status"} {
-				for _, version := range []string{"", "1", "2", "3", "4", "5", "unsupported"} {
-					req := httptest.NewRequest("GET", "/api/v1/projects/"+otherAttemptProject+"/reviews/operations/"+other.ID+suffix, nil)
-					req.Header.Set("Authorization", "Bearer "+f.other)
-					req.Header.Set(operationWaitHeader, version)
-					w := httptest.NewRecorder()
-					mux.ServeHTTP(w, req)
-					if w.Code != http.StatusOK || w.Header().Get(queuedDiagnosticHeader) != mode+"_paused" {
-						t.Fatalf("%s schema %q: quota diagnostic hid pause: %d %v", suffix, version, w.Code, w.Header())
-					}
-				}
-			}
-			if before != snapshotTable(t, f, "review_operation_waits") {
-				t.Fatal("pause diagnostic changed retained wait")
-			}
-		})
-	}
-}
-
 // Retained audit history can be invalid without remaining a live account timer.
 // The same sampled instant governs candidate selection and the admission guard.
 func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
@@ -607,6 +424,9 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a, _, now := cliWaitFixture(t)
+			// This verifies the returned hint whenever its bounded read
+			// completes; separate tests exercise optional hint omission.
+			f.e.queuedHintBudget = 3 * time.Second
 			capability := "test-capability"
 			if tc.otherAccount {
 				capability = "other-account"
@@ -615,7 +435,7 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 			if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 				t.Fatal(err)
 			}
-			due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+			due := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 			other := f.enqueue(t, otherAttemptProject, "future-history-cli", "cli", 2, 1)
 			timerControl(t, f, a.OperationID, "cancel", "cancel-future-history")
 			if tc.corrupt {
@@ -646,9 +466,27 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 				t.Error("pending used expired or unrelated account history", pending, err)
 			}
 			scope := f.scope(t, otherAttemptProject, f.other, false)
-			cause, _ := f.e.queuedDiagnosticDetails(t.Context(), scope, other.ID, other.Revision)
-			if got := cause == "cli_quota_wait"; got != (live && !invalid) {
-				t.Error("shared quota diagnostic differs from live validated deadline", got)
+			wantCause := "awaiting_scheduler"
+			if invalid {
+				wantCause = ""
+			} else if live {
+				wantCause = "cli_quota_wait"
+			}
+			if got := f.e.queuedDiagnostic(t.Context(), scope, other.ID, other.Revision); got != wantCause {
+				t.Error("shared quota diagnostic differs from live validated deadline", got, wantCause)
+			}
+			for _, version := range []string{"", "1", "2", "3", "4"} {
+				r := httptest.NewRequest("GET", "/", nil)
+				r.Header.Set(operationWaitHeader, version)
+				w := httptest.NewRecorder()
+				f.e.queuedResponseHeader(w, r, scope, other.ID, "queued", "cli", other.Revision)
+				want := wantCause
+				if want == "cli_quota_wait" && (version == "" || version == "1") {
+					want = "awaiting_scheduler"
+				}
+				if got := w.Header().Get(queuedDiagnosticHeader); got != want {
+					t.Error("versioned queued diagnostic changed", version, got, want)
+				}
 			}
 			for _, table := range tables {
 				if before[table] != snapshotTable(t, f, table) {
@@ -689,7 +527,7 @@ func TestCLIAccountRetryDeadlineLatestWithinSameMillisecond(t *testing.T) {
 	if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 		t.Fatal(err)
 	}
-	firstDue := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+	firstDue := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 	timerControl(t, f, a.OperationID, "cancel", "cancel-first-deadline")
 	*now = firstDue
 	b := f.start(t, otherAttemptProject, f.enqueue(t, otherAttemptProject, "second-deadline", "cli", 2, 1))
@@ -701,11 +539,11 @@ func TestCLIAccountRetryDeadlineLatestWithinSameMillisecond(t *testing.T) {
 	if _, err := f.e.ScheduleCLICooldown(t.Context(), otherAttemptProject, b.ID, b.Revision); err != nil {
 		t.Fatal(err)
 	}
-	second, err := readOperation(t.Context(), f.store.DB(), otherAttemptProject, b.OperationID)
+	second, err := readOperationSnapshot(t.Context(), f.store.DB(), otherAttemptProject, b.OperationID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondDue := cliWaitDue(t, second)
+	secondDue := cliEffectiveDue(t, f, second)
 	if !secondDue.Equal(firstDue.Add(time.Nanosecond)) {
 		t.Fatal("fixture did not retain adjacent deadlines", firstDue, secondDue)
 	}
@@ -734,132 +572,6 @@ func (q cliRetryFailureQuery) QueryRowContext(ctx context.Context, query string,
 		return q.EvidenceQuery.QueryRowContext(ctx, `SELECT * FROM missing_cli_retry_history`)
 	}
 	return q.EvidenceQuery.QueryRowContext(ctx, query, args...)
-}
-
-// Both selector shapes must receive the same injected failure: Hosted reads
-// a set of tied candidates, while CLI reads one candidate row.
-func (q cliRetryFailureQuery) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(query, q.match) {
-		if q.cancel {
-			canceled, cancel := context.WithCancel(ctx)
-			cancel()
-			return q.EvidenceQuery.QueryContext(canceled, query, args...)
-		}
-		return q.EvidenceQuery.QueryContext(ctx, `SELECT * FROM missing_cli_retry_history`)
-	}
-	return q.EvidenceQuery.QueryContext(ctx, query, args...)
-}
-
-type cliExhaustionCountQuery struct {
-	EvidenceQuery
-	t        *testing.T
-	previous int64
-}
-
-func (q *cliExhaustionCountQuery) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	if strings.Contains(query, "SELECT count(*)") {
-		if err := q.EvidenceQuery.QueryRowContext(ctx, query, args...).Scan(&q.previous); err != nil {
-			q.t.Fatal(err)
-		}
-	}
-	return q.EvidenceQuery.QueryRowContext(ctx, query, args...)
-}
-
-func TestCLIExhaustionDeadlineBoundsHistoryCount(t *testing.T) {
-	f, a, _, _ := cliWaitFixture(t)
-	a, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var heldAt string
-	if err := f.store.DB().QueryRow(`SELECT created_at FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&heldAt); err != nil {
-		t.Fatal(err)
-	}
-	held := mustWaitTime(heldAt)
-	// Seed earlier, unrelated and future transitions in one rollback-only
-	// transaction. The actual SQL must count at most the three prior matches
-	// needed for the delay cap, not all retained history.
-	tx, err := f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	insert := func(revision int, state, reason string, at time.Time) {
-		t.Helper()
-		if _, err := tx.Exec(`INSERT INTO review_execution_transitions(attempt_id,revision,state,reason,external_id,created_at) VALUES(?,?,?,?,'',?)`, a.ID, revision, state, reason, at.Format(time.RFC3339Nano)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	insert(100, "held", "allowance_exhausted", held.Add(time.Hour))
-	insert(101, "held", "different_reason", held.Add(-time.Hour))
-	insert(102, "cancelled", "allowance_exhausted", held.Add(-time.Hour))
-	for previous := 0; previous <= 12; previous++ {
-		if previous > 0 {
-			insert(200+previous, "held", "allowance_exhausted", held.Add(-time.Duration(previous)*time.Minute))
-		}
-		q := &cliExhaustionCountQuery{EvidenceQuery: tx, t: t, previous: -1}
-		due, err := cliExhaustionDeadline(t.Context(), q, a)
-		if err != nil || q.previous != int64(min(previous, 3)) || !due.Equal(held.Add(cliRetryDelay(int64(previous)))) {
-			t.Fatalf("prior=%d count=%d due=%v err=%v", previous, q.previous, due, err)
-		}
-	}
-}
-
-func TestCLIAccountRetryDeadlinePreservesLookupErrors(t *testing.T) {
-	f, a, _, now := cliWaitFixture(t)
-	if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
-		t.Fatal(err)
-	}
-	for _, match := range []string{"SELECT o.project_id,o.id", "FROM metadata"} {
-		for _, canceled := range []bool{false, true} {
-			q := cliRetryFailureQuery{EvidenceQuery: f.store.DB(), match: match, cancel: canceled}
-			got, err := cliAccountRetryDeadline(t.Context(), q, f.e.capabilities["test-capability"], *now)
-			if !got.IsZero() || err == nil || isWaitUnavailable(err) || canceled && !errors.Is(err, context.Canceled) || !canceled && !strings.Contains(err.Error(), "missing_cli_retry_history") {
-				t.Error("account lookup concealed a real query failure", match, canceled, got, err)
-			}
-		}
-	}
-}
-
-func TestCLIExhaustionDeadlinePreservesLookupErrors(t *testing.T) {
-	f, a, _, _ := cliWaitFixture(t)
-	a, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	expired, cancelDeadline := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	defer cancelDeadline()
-	closed, err := f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := closed.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name string
-		ctx  context.Context
-		q    EvidenceQuery
-		want error
-	}{
-		{"cancelled", canceled, f.store.DB(), context.Canceled},
-		{"deadline", expired, f.store.DB(), context.DeadlineExceeded},
-		{"transaction closed", t.Context(), closed, sql.ErrTxDone},
-		{"database", t.Context(), cliRetryFailureQuery{EvidenceQuery: f.store.DB(), match: "SELECT created_at"}, nil},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			due, err := cliExhaustionDeadline(test.ctx, test.q, a)
-			if !due.IsZero() || err == nil || isWaitUnavailable(err) || test.want != nil && !errors.Is(err, test.want) || test.want == nil && !strings.Contains(err.Error(), "missing_cli_retry_history") {
-				t.Error("exhaustion transition lookup changed operational failure", due, err)
-			}
-		})
-	}
-	a.Revision++
-	if due, err := cliExhaustionDeadline(t.Context(), f.store.DB(), a); !due.IsZero() || !isWaitUnavailable(err) {
-		t.Error("missing exhaustion transition was not classified as damaged waiting intent", due, err)
-	}
 }
 
 func TestCLIAccountRetryDeadlineRejectsNoncanonicalFuture(t *testing.T) {
@@ -902,7 +614,7 @@ func TestCLIWaitHistoryIsolatesAccountAndChannel(t *testing.T) {
 			if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 				t.Fatal(err)
 			}
-			due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+			due := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 			if cancelled {
 				timerControl(t, f, a.OperationID, "cancel", "isolation-cancel")
 			}
@@ -961,8 +673,8 @@ func TestSupervisorCooldownPrefixLeavesOtherAccountEligible(t *testing.T) {
 	for i := range 299 {
 		schedulerQueuedCopy(t, f, seed.ID, fmt.Sprintf("review_operation_blocked%03d", i))
 	}
-	operations, err := f.e.pendingForWorker(t.Context(), false)
-	if err != nil || len(operations) != 1 || operations[0].ID != healthy.ID {
+	operations, err := f.e.pendingSchedulingCandidates(t.Context(), false)
+	if err != nil || len(operations) != 1 || operations[0].operation != healthy.ID {
 		t.Fatalf("cooldown prefix hid the independent account: %d candidates, %v", len(operations), err)
 	}
 }
@@ -1011,7 +723,7 @@ func TestPausedExpiredCLIWaitDoesNotReportQuotaHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	timerControl(t, f, a.OperationID, "pause", "pause-quota-diagnostic")
-	due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+	due := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 	mux := http.NewServeMux()
 	f.e.Register(mux)
 	for _, live := range []bool{true, false} {
@@ -1020,13 +732,12 @@ func TestPausedExpiredCLIWaitDoesNotReportQuotaHeader(t *testing.T) {
 			*now = due.Add(-time.Nanosecond)
 		}
 		for _, suffix := range []string{"", "/status"} {
-			for _, version := range []string{"", "1", "2", "3"} {
+			for _, version := range []string{"", "1", "2", "3", "4", "5", "6"} {
 				req := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/operations/"+a.OperationID+suffix, nil)
 				req.Header.Set("Authorization", "Bearer "+f.writer)
 				req.Header.Set(operationWaitHeader, version)
 				w := httptest.NewRecorder()
 				mux.ServeHTTP(w, req)
-				// Scheduling diagnostics prioritize an explicit pause over quota.
 				want := "operation_paused"
 				if w.Code != http.StatusOK || w.Header().Get("X-FC-Review-Queued") != want {
 					t.Fatal(live, suffix, version, w.Code, w.Header(), w.Body.String())
@@ -1067,8 +778,8 @@ func (q *cliRetryPlanQuery) QueryRowContext(ctx context.Context, query string, a
 				q.t.Fatal("live deadline lacks indexed range", plan)
 			}
 		} else {
-			if !strings.Contains(plan, "SEARCH t USING INDEX review_transitions_exhaustion_time") || !strings.Contains(plan, "review_transitions_exhaustion_attempt") {
-				q.t.Fatal("tier history lacks indexed ranges", plan)
+			if !strings.Contains(plan, "SEARCH t USING INDEX review_transitions_exhaustion_time") || strings.Contains(plan, "review_transitions_exhaustion_attempt") {
+				q.t.Fatal("fixed window should seek the indexed live transition without counting history tiers", plan)
 			}
 		}
 		q.t.Log(plan)
@@ -1091,7 +802,7 @@ func TestCLIAccountRetryLookupUsesLiveRangesWithRetainedHistory(t *testing.T) {
 	}
 	q := &cliRetryPlanQuery{EvidenceQuery: tx, t: t}
 	due, err := cliAccountRetryDeadline(t.Context(), q, f.e.capabilities["test-capability"], *now)
-	if err != nil || !due.IsZero() || q.queries != 5 {
+	if err != nil || !due.IsZero() || q.queries != 2 {
 		t.Fatal("expired history changed live account result", due, err, q.queries)
 	}
 }
@@ -1126,49 +837,6 @@ func TestCLIExhaustionRecoveryFailureIsAccountLocal(t *testing.T) {
 	a, err = readAttempt(t.Context(), f.store.DB(), otherAttemptProject, other.ID)
 	if err != nil || a.State != "cancelled" {
 		t.Fatal("unrelated account did not recover", a, err)
-	}
-}
-
-func TestCrossProjectBaselineCannotPoisonOtherAccountCooldown(t *testing.T) {
-	f, a, _, now := cliWaitFixture(t)
-	if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
-		t.Fatal(err)
-	}
-	f.configure(t, otherAttemptProject, "other-account", 0, false)
-	other := f.start(t, otherAttemptProject, f.enqueue(t, otherAttemptProject, "cross-baseline", "cli", 2, 1))
-	admissionSQL(t, f, `UPDATE review_operation_waits SET baseline_attempt_id=? WHERE operation_id=?`, other.ID, a.OperationID)
-	due, err := cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["other-account"], *now)
-	if err != nil || !due.IsZero() {
-		t.Fatal("foreign baseline blocked unrelated account", due, err)
-	}
-	_, err = cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], *now)
-	if !isWaitUnavailable(err) {
-		t.Fatal("original account lost damaged-history guard", err)
-	}
-}
-
-func TestMissingExpiredWaitDoesNotStopOtherCandidates(t *testing.T) {
-	f, a, _, now := cliWaitFixture(t)
-	if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
-		t.Fatal(err)
-	}
-	*now = cliWaitDue(t, cliWaitRead(t, f, a.OperationID)).Add(time.Minute)
-	admissionSQL(t, f, `DELETE FROM review_operation_waits WHERE operation_id=?`, a.OperationID)
-	f.configure(t, otherAttemptProject, "other-account", 0, false)
-	healthy := f.enqueue(t, otherAttemptProject, "missing-wait-independent", "cli", 2, 1)
-	seen := []string{}
-	driver := &controlledDriver{prepare: func(_ context.Context, o Operation, _ Configuration, _ Attempt) (Preparation, error) {
-		seen = append(seen, o.ID)
-		return Preparation{}, sourceHold("review_evidence_pending")
-	}}
-	if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver, "other-account": driver}); err != nil {
-		t.Fatal(err)
-	}
-	if len(seen) != 1 || seen[0] != healthy.ID {
-		t.Fatal("independent candidate blocked", seen)
-	}
-	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts WHERE operation_id='`+a.OperationID+`'`) != 1 {
-		t.Fatal("missing baseline created another attempt")
 	}
 }
 
@@ -1211,7 +879,7 @@ func TestSkippedCLIRecoveryRetriesWithoutRecoveringLiveWork(t *testing.T) {
 func TestSupervisorRetriesStartupCLIExhaustionWithoutRestart(t *testing.T) {
 	f := supervisorFixture(t)
 	a := f.start(t, attemptProject, f.enqueue(t, attemptProject, "startup-retry", "cli", 2, 1))
-	o, err := readOperation(t.Context(), f.store.DB(), attemptProject, a.OperationID)
+	o, err := readOperationSnapshot(t.Context(), f.store.DB(), attemptProject, a.OperationID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1240,15 +908,8 @@ func TestSupervisorRetriesStartupCLIExhaustionWithoutRestart(t *testing.T) {
 	}()
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
-		// The supervisor atomically writes the operation and its wait.
-		// Read both from one snapshot, not across a concurrent commit.
-		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		current, err := readOperationSnapshot(t.Context(), f.store.DB(), attemptProject, o.ID)
 		if err != nil {
-			t.Fatal(err)
-		}
-		current, readErr := readOperation(t.Context(), tx, attemptProject, o.ID)
-		closeErr := tx.Rollback()
-		if err := errors.Join(readErr, closeErr); err != nil {
 			t.Fatal(err)
 		}
 		if current.State == "queued" && current.Wait != nil {

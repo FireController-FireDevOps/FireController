@@ -3,38 +3,30 @@ package mcpadapter
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
-	remotePayloadBytes = 2 << 20
-	remoteBodyBytes    = remotePayloadBytes + 16<<10
-	remoteRequests     = 32
-	remoteWaits        = 8
-	remoteActionsReads = 2
-	remoteLifetime     = 930 * time.Second
-	remoteWriteBudget  = 10 * time.Second
+	remoteBodyBytes = client.ReviewBatchMaxBytes + 16<<10
+	remoteRequests  = 32
+	remoteWaits     = 8
+	remoteLifetime  = 930 * time.Second
 )
 
 var remoteProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
@@ -54,83 +46,12 @@ func (c RemoteConfig) Validate() error {
 	if !validHTTPSOrigin(c.Origin) || len(c.AllowedOrigins) > 8 {
 		return invalid
 	}
-	if explicitDefaultHTTPSPort(c.Origin) {
-		return errors.New("Omit the default HTTPS port (:443) from the canonical origin.")
-	}
-	if want := canonicalHTTPSOriginSpelling(c.Origin); want != c.Origin {
-		return fmt.Errorf("Use the canonical HTTPS origin spelling %q.", want)
-	}
 	for _, origin := range c.AllowedOrigins {
 		if !validHTTPSOrigin(origin) {
 			return invalid
 		}
-		if explicitDefaultHTTPSPort(origin) {
-			return errors.New("Omit the default HTTPS port (:443) from allowed origins.")
-		}
-		if want := canonicalHTTPSOriginSpelling(origin); want != origin {
-			return fmt.Errorf("Use the canonical HTTPS allowed-origin spelling %q.", want)
-		}
 	}
 	return nil
-}
-
-// explicitDefaultHTTPSPort receives an origin already parsed by validHTTPSOrigin.
-func explicitDefaultHTTPSPort(origin string) bool {
-	u, _ := url.Parse(origin)
-	port, _ := strconv.ParseUint(u.Port(), 10, 16)
-	return port == 443
-}
-
-// canonicalHTTPSOriginSpelling receives a validated origin with no explicit
-// default port. Match browser host case and decimal service-port spelling,
-// without rewriting the configured Origin used by the exact request check.
-func canonicalHTTPSOriginSpelling(origin string) string {
-	u, _ := url.Parse(origin)
-	host := strings.ToLower(u.Hostname())
-	if strings.HasPrefix(u.Host, "[") {
-		ip, _ := netip.ParseAddr(host)
-		host = ip.String()
-		if ip.Is4In6() {
-			// WHATWG uses hexadecimal IPv6 pieces even for mapped IPv4.
-			bytes := ip.As16()
-			host = fmt.Sprintf("::ffff:%x:%x", uint16(bytes[12])<<8|uint16(bytes[13]), uint16(bytes[14])<<8|uint16(bytes[15]))
-		}
-		host = "[" + host + "]"
-	} else {
-		host, _ = canonicalUnbracketedHTTPSHost(host)
-	}
-	if port := u.Port(); port != "" {
-		value, _ := strconv.ParseUint(port, 10, 16)
-		host += ":" + strconv.FormatUint(value, 10)
-	}
-	return "https://" + host
-}
-
-// canonicalUnbracketedHTTPSHost requires domains in their browser-serialized
-// ASCII form (A-labels for internationalized names). Numeric hosts use exact
-// dotted decimal, not the alternate spellings accepted by a URL parser.
-func canonicalUnbracketedHTTPSHost(host string) (string, bool) {
-	for _, r := range host {
-		if r >= 128 {
-			return "", false
-		}
-	}
-	trimmed := strings.TrimSuffix(host, ".")
-	last := trimmed[strings.LastIndexByte(trimmed, '.')+1:]
-	if last == "" {
-		return "", false
-	}
-	decimal := strings.Trim(last, "0123456789") == ""
-	hexadecimal := strings.HasPrefix(last, "0x") &&
-		strings.Trim(last[2:], "0123456789abcdef") == ""
-	if !decimal && !hexadecimal {
-		return host, true
-	}
-	ip, err := netip.ParseAddr(trimmed)
-	if err != nil || !ip.Is4() {
-		return "", false
-	}
-	return ip.String(), true
 }
 
 func validHTTPSOrigin(origin string) bool {
@@ -138,22 +59,7 @@ func validHTTPSOrigin(origin string) bool {
 		return false
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || origin != "https://"+u.Host {
-		return false
-	}
-	if strings.HasPrefix(u.Host, "[") {
-		ip, err := netip.ParseAddr(u.Hostname())
-		if err != nil || !ip.Is6() || ip.Zone() != "" {
-			return false
-		}
-	} else if _, ok := canonicalUnbracketedHTTPSHost(strings.ToLower(u.Hostname())); !ok {
-		return false
-	}
-	if port := u.Port(); port != "" {
-		value, err := strconv.ParseUint(port, 10, 16)
-		return err == nil && value != 0
-	}
-	return !strings.HasSuffix(u.Host, ":")
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && origin == "https://"+u.Host
 }
 
 type connectorRequestKey struct{}
@@ -167,12 +73,11 @@ type connectorRequest struct {
 }
 
 type remoteMCP struct {
-	store        *core.Store
-	destination  string
-	pool         *client.TransportPool
-	waits        chan struct{}
-	actionsReads chan struct{}
-	events       *eventDispatcher
+	store       *core.Store
+	destination string
+	pool        *client.TransportPool
+	waits       chan struct{}
+	events      *eventDispatcher
 }
 
 // NewRemoteHandler exposes the same typed tool dispatch as stdio through an
@@ -190,8 +95,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 	remote := &remoteMCP{
 		store: store, destination: "http://" + address,
 		pool: client.NewTransportPool(), waits: make(chan struct{}, remoteWaits),
-		actionsReads: make(chan struct{}, remoteActionsReads),
-		events:       newEventDispatcher(lifetime, store),
+		events: newEventDispatcher(lifetime, store),
 	}
 	remote.events.start()
 	// Remote catalogs always offer as_worker: hosted clients such as ChatGPT
@@ -265,23 +169,21 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			return
 		}
 		versions := r.Header.Values("Mcp-Protocol-Version")
-		if len(versions) > 1 || len(versions) == 1 && versions[0] == "" {
+		if len(versions) > 1 || len(versions) == 1 && !slices.Contains(remoteProtocolVersions, versions[0]) {
 			core.WriteError(w, core.Fail("validation_failed", "Select a supported MCP protocol version.", http.StatusBadRequest))
 			return
 		}
 		method, body, ok := readRemoteEnvelope(w, r, r.Header.Get("Mcp-Protocol-Version"))
-		if !ok || !validateRemotePOSTMedia(w, r.Header) {
+		if !ok {
+			return
+		}
+		if strings.HasPrefix(method, "events/") {
+			remote.events.serveEvents(w, ctx, method, body, token)
 			return
 		}
 		controller := http.NewResponseController(w)
-		// The host's ordinary absolute deadline must not cover the tool wait.
-		// Every actual response write instead gets a separate short budget.
-		if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			return
-		}
-		w = privateRemoteResponse{w}
-		if strings.HasPrefix(method, "events/") {
-			remote.events.serveEvents(w, ctx, method, body, token, access.ExpectedIdentity(), r.Header.Get("Mcp-Protocol-Version"))
+		deadline, _ := ctx.Deadline()
+		if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
 		}
 		request := &connectorRequest{
@@ -301,12 +203,9 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			capture.finish(w)
 			return
 		}
-		streamable.ServeHTTP(w, r)
+		streamable.ServeHTTP(privateRemoteResponse{w}, r)
 	})
-	return handler, func() {
-		remote.events.close()
-		remote.pool.Close()
-	}, nil
+	return handler, remote.pool.Close, nil
 }
 
 // The SDK sets cache directives for event streams. Preserve no-store for
@@ -314,33 +213,17 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 type privateRemoteResponse struct{ http.ResponseWriter }
 
 func (w privateRemoteResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func (w privateRemoteResponse) startWrite() error {
-	w.Header().Set("Cache-Control", "no-store, no-transform")
-	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(remoteWriteBudget))
-	if errors.Is(err, http.ErrNotSupported) {
-		return nil
-	}
-	return err
-}
-
 func (w privateRemoteResponse) WriteHeader(status int) {
-	if w.startWrite() == nil {
-		w.ResponseWriter.WriteHeader(status)
-	}
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	w.ResponseWriter.WriteHeader(status)
 }
 func (w privateRemoteResponse) Write(data []byte) (int, error) {
-	if err := w.startWrite(); err != nil {
-		return 0, err
-	}
+	w.Header().Set("Cache-Control", "no-store, no-transform")
 	return w.ResponseWriter.Write(data)
 }
-func (w privateRemoteResponse) Flush() { _ = w.FlushError() }
-
-func (w privateRemoteResponse) FlushError() error {
-	if err := w.startWrite(); err != nil {
-		return err
-	}
-	return http.NewResponseController(w.ResponseWriter).Flush()
+func (w privateRemoteResponse) Flush() {
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) (string, []byte, bool) {
@@ -365,155 +248,21 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 		core.WriteError(w, core.Fail("validation_failed", "Send one JSON-RPC request or notification per POST.", http.StatusBadRequest))
 		return "", nil, false
 	}
-	const unavailable = "The requested MCP method is unavailable."
-	allowed := false
 	switch request.Method {
 	case "server/discover", "initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list", "tools/call",
 		"events/list", "events/subscribe", "events/unsubscribe":
-		allowed = true
-	}
-	if version != "" && !slices.Contains(remoteProtocolVersions, version) {
-		// Qualify only an authenticated, well-formed modern-style call for
-		// negotiation before checking method availability. Neither an
-		// untrusted version nor selector is echoed.
-		parsed, dateErr := time.Parse(time.DateOnly, version)
-		if dateErr == nil && parsed.Format(time.DateOnly) == version &&
-			request.IsCall() && request.Method != "" && matchingMCPHeaders(r.Header, request) &&
-			matchingDeclaredProtocolVersion(version, request.Params) {
-			if !validateRemotePOSTMedia(w, r.Header) || writeRemoteEnvelopeErrorWithData(w, body, http.StatusBadRequest,
-				-32022, "Unsupported MCP protocol version.", map[string]any{"supported": remoteProtocolVersions}) {
-				return "", nil, false
-			}
-		}
-		core.WriteError(w, core.Fail("validation_failed", "Select a supported MCP protocol version.", http.StatusBadRequest))
-		return "", nil, false
-	}
-	modern := version == "2026-07-28"
-	if !allowed && (!modern || !request.IsCall()) {
-		core.WriteError(w, core.Fail("method_not_allowed", unavailable, http.StatusBadRequest))
+	default:
+		core.WriteError(w, core.Fail("method_not_allowed", "The requested MCP method is unavailable.", http.StatusBadRequest))
 		return "", nil, false
 	}
 	// The SDK's header mismatch text includes the supplied values. Check its
 	// modern method and tool selectors here so the refusal stays generic.
-	eventMethod := strings.HasPrefix(request.Method, "events/")
-	versionMismatch := !eventMethod && version != "" &&
-		conflictingProtocolVersion(version, request.Params)
-	if ((eventMethod || !allowed) && !matchingEventProtocolVersion(version, request.Params)) ||
-		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) || versionMismatch {
-		const detail = "The MCP selectors must match the request."
-		if (version == "2026-07-28" || versionMismatch) && request.IsCall() {
-			if writeRemoteEnvelopeError(w, body, http.StatusBadRequest, -32020, detail) {
-				return "", nil, false
-			}
-		}
-		core.WriteError(w, core.Fail("validation_failed", detail, http.StatusBadRequest))
-		return "", nil, false
-	}
-	if !allowed {
-		if !writeRemoteEnvelopeError(w, body, http.StatusNotFound, -32601, unavailable) {
-			core.WriteError(w, core.Fail("method_not_allowed", unavailable, http.StatusBadRequest))
-		}
+	if version == "2026-07-28" && !matchingMCPHeaders(r.Header, request) {
+		core.WriteError(w, core.Fail("validation_failed", "The MCP selectors must match the request.", http.StatusBadRequest))
 		return "", nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return request.Method, body, true
-}
-
-func writeRemoteEnvelopeError(w http.ResponseWriter, body []byte, status, code int, message string) bool {
-	return writeRemoteEnvelopeErrorWithData(w, body, status, code, message, nil)
-}
-
-func writeRemoteEnvelopeErrorWithData(w http.ResponseWriter, body []byte, status, code int, message string, data map[string]any) bool {
-	// Preserve the original JSON-RPC id's wire value.
-	var envelope map[string]json.RawMessage
-	if json.Unmarshal(body, &envelope) != nil || len(envelope["id"]) == 0 {
-		return false
-	}
-	failure := map[string]any{"code": code, "message": message}
-	if data != nil {
-		failure["data"] = data
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      envelope["id"],
-		"error":   failure,
-	})
-	return true
-}
-
-// Match the SDK's case-sensitive object keys, not encoding/json's struct
-// field matching. Omitted metadata remains valid for legacy requests.
-func remoteDeclaredProtocolVersion(raw json.RawMessage) (string, bool, error) {
-	var params map[string]json.RawMessage
-	if len(raw) == 0 {
-		return "", false, nil
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return "", false, err
-	}
-	metadata, present := params["_meta"]
-	if !present {
-		return "", false, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(metadata, &fields); err != nil {
-		return "", false, err
-	}
-	value, present := fields[mcp.MetaKeyProtocolVersion]
-	if !present {
-		return "", false, nil
-	}
-	var version string
-	err := json.Unmarshal(value, &version)
-	return version, true, err
-}
-
-func conflictingProtocolVersion(header string, raw json.RawMessage) bool {
-	version, present, err := remoteDeclaredProtocolVersion(raw)
-	return err != nil || present && version != header
-}
-
-func matchingDeclaredProtocolVersion(header string, raw json.RawMessage) bool {
-	version, present, err := remoteDeclaredProtocolVersion(raw)
-	return err == nil && present && version != "" && version == header
-}
-
-// Events are handled before the SDK, so mirror its modern protocol-envelope
-// selection here instead of letting an older header choose the legacy path.
-func matchingEventProtocolVersion(header string, raw json.RawMessage) bool {
-	version, present, err := remoteDeclaredProtocolVersion(raw)
-	return err == nil && (!present && header != "2026-07-28" ||
-		present && version != "" && version == header)
-}
-
-// Events bypass the SDK dispatcher but use the same stateless HTTP media
-// contract. Preserve the SDK's media-range, list and parameter handling.
-func validateRemotePOSTMedia(w http.ResponseWriter, headers http.Header) bool {
-	if mediaType, _, err := mime.ParseMediaType(headers.Get("Content-Type")); err != nil || mediaType != "application/json" {
-		http.Error(w, "Content-Type must be 'application/json'", http.StatusUnsupportedMediaType)
-		return false
-	}
-	var jsonOK, streamOK bool
-	for _, value := range headers.Values("Accept") {
-		for _, mediaRange := range strings.Split(value, ",") {
-			base, _, _ := strings.Cut(mediaRange, ";")
-			switch strings.ToLower(strings.TrimSpace(base)) {
-			case "application/json", "application/*":
-				jsonOK = true
-			case "text/event-stream", "text/*":
-				streamOK = true
-			case "*/*":
-				jsonOK, streamOK = true, true
-			}
-		}
-	}
-	if !jsonOK || !streamOK {
-		http.Error(w, "Accept must contain both 'application/json' and 'text/event-stream'", http.StatusBadRequest)
-		return false
-	}
-	return true
 }
 
 func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
@@ -521,43 +270,20 @@ func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
 	if len(method) != 1 || method[0] != request.Method {
 		return false
 	}
-	switch request.Method {
-	case "tools/call", "prompts/get", "resources/read":
-	default:
+	if request.Method != "tools/call" {
 		return true
 	}
-	// Match the SDK's exact field lookup before forwarding a selector.
-	var params map[string]json.RawMessage
-	names := headers.Values("Mcp-Name")
-	if len(names) != 1 || names[0] == "" || json.Unmarshal(request.Params, &params) != nil {
-		return false
+	var params struct {
+		Name string `json:"name"`
 	}
-	field := "name"
-	if request.Method == "resources/read" {
-		field = "uri"
-	}
-	var expected string
-	if json.Unmarshal(params[field], &expected) != nil || expected == "" {
-		return false
-	}
-	name := names[0]
-	if encoded, ok := strings.CutPrefix(name, "=?base64?"); ok && strings.HasSuffix(encoded, "?=") {
-		decoded, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSuffix(encoded, "?="))
-		if err != nil {
-			return false
-		}
-		name = string(decoded)
-	}
-	return name != "" && name == expected
+	name := headers.Values("Mcp-Name")
+	return len(name) == 1 && name[0] != "" && json.Unmarshal(request.Params, &params) == nil && name[0] == params.Name
 }
 
 // connectorRecheckFailure classifies a failed access recheck. A recheck that
 // could not finish (storage busy, deadline) withholds the result like a real
 // access change, but says so: the caller should retry, not rebind.
 func connectorRecheckFailure(err error, write bool) *Diagnostic {
-	if errors.Is(err, core.ErrConnectorWorkerSelectionRequired) && !write {
-		return diagnostic("invalid_arguments", "More than one worker is now eligible; the implicitly selected read result was withheld.", "Pass the exact as_worker for this chat and retry the read.")
-	}
 	var failure *core.Error
 	if errors.As(err, &failure) && (failure.Code == "overloaded" || failure.Code == "storage_unavailable") {
 		d := diagnostic("overloaded", "The connector's final access check could not finish in time, so the result was withheld. No access change was found.", "Retry the same call shortly.")

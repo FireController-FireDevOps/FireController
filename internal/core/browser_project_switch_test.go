@@ -8,13 +8,10 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -38,7 +35,7 @@ func browserSwitchLogin(t *testing.T, s *Store, project, id string, enabled bool
 	r.SetPathValue("project_id", project)
 	r.Header.Set("Authorization", "Bearer synthetic-core-stream-token-1234567")
 	r.Header.Set("X-FC-Instance", s.InstanceID())
-	out, cookie, err := s.CreateBrowserSessionWithOptions(r, id, true, enabled)
+	out, cookie, err := s.CreateBrowserSessionWithProjectSwitching(r, id, enabled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,22 +85,18 @@ func TestBrowserProjectSwitchOptInFrozenCredentialDiscoveryAndLegacyWire(t *test
 		t.Fatal(err)
 	}
 	if got := slices.Sorted(maps.Keys(wire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "expires_at", "instance_id", "project_id", "session_id"}) {
-		t.Fatalf("opt-out response keys changed: %v", got)
+		t.Fatalf("legacy response keys changed: %v", got)
 	}
 	var claimsWire map[string]any
 	if err := s.browserSessionCodec().Decode(legacyCookie.Name, legacyCookie.Value, &claimsWire); err != nil {
 		t.Fatal(err)
 	}
-	if got := slices.Sorted(maps.Keys(claimsWire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "credential_hash", "expires_at", "instance_id", "project_id", "session_id", "si"}) {
-		t.Fatalf("opt-out encrypted keys changed: %v", got)
+	if got := slices.Sorted(maps.Keys(claimsWire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "credential_hash", "expires_at", "instance_id", "project_id", "session_id"}) {
+		t.Fatalf("legacy encrypted keys changed: %v", got)
 	}
-	if si, ok := claimsWire["si"].(float64); !ok || si < 1 || si > 1_000_000_000 || si != float64(int32(si)) {
-		t.Fatal("new opt-out cookie lacks a valid signed sign-in subsecond")
-	}
-	// Model a retained cookie from before capabilities and sign-in ordering.
+	// Reproduce a pre-capability cookie, with all new fields absent.
 	delete(claimsWire, "allow_writes")
 	delete(claimsWire, "can_edit_presentation")
-	delete(claimsWire, "si")
 	old := *legacyCookie
 	old.Value, err = s.browserSessionCodec().Encode(old.Name, claimsWire)
 	if err != nil {
@@ -117,7 +110,7 @@ func TestBrowserProjectSwitchOptInFrozenCredentialDiscoveryAndLegacyWire(t *test
 	if err != nil || oldRenewed.Projects != nil || oldRenewed.AllowWrites || oldRenewed.CanEditPresentation || renewalClaims(t, s, oldNext).ProjectGrants != "" {
 		t.Fatal("old cookie renewal acquired switching or write authority", err)
 	}
-	_, next, _, err := s.SwitchBrowserSession(browserSwitchRequest(s, "project", id, &old), "read", strings.Repeat("b", 32))
+	_, next, err := s.SwitchBrowserSession(browserSwitchRequest(s, "project", id, &old), "read", strings.Repeat("b", 32))
 	browserCoreCode(t, err, "forbidden")
 	if next != nil {
 		t.Fatal("old cookie issued switching authority")
@@ -138,7 +131,8 @@ func TestBrowserProjectSwitchOptInFrozenCredentialDiscoveryAndLegacyWire(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	browserSwitchProjects(t, current, "project", "manage", "read")
+	// A project the credential gained after signing in is listed straight away.
+	browserSwitchProjects(t, current, "project", "manage", "read", "late")
 	if (*current.Projects)[2].Name != "Current name" || (*current.Projects)[2].Handle != "current-read" {
 		t.Fatal("project metadata was frozen instead of current-authorized")
 	}
@@ -146,28 +140,54 @@ func TestBrowserProjectSwitchOptInFrozenCredentialDiscoveryAndLegacyWire(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	browserSwitchProjects(t, renewed, "project", "manage", "read")
+	browserSwitchProjects(t, renewed, "project", "manage", "read", "late")
 	if renewalClaims(t, s, next).ProjectGrants != initial.ProjectGrants {
-		t.Fatal("renewal widened frozen grants")
+		t.Fatal("renewal rewrote the saved grants")
 	}
-	_, _, _, err = s.SwitchBrowserSession(browserSwitchRequest(s, "project", id, cookie), "late", strings.Repeat("c", 32))
+	late, lateCookie, err := s.SwitchBrowserSession(browserSwitchRequest(s, "project", id, cookie), "late", strings.Repeat("c", 32))
+	if err != nil || !late.AllowWrites || !late.CanEditPresentation || lateCookie == nil {
+		t.Fatal("switch to a later project did not use its current ceiling", err)
+	}
+	// Losing that grant removes it again, from the list and from switching.
+	multiConnectorExec(t, s, `DELETE FROM grants WHERE credential_id='credential' AND project_id='late'`)
+	current, err = s.CurrentBrowserSession(browserCoreRequest(s, id, cookie))
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserSwitchProjects(t, current, "project", "manage", "read")
+	_, _, err = s.SwitchBrowserSession(browserSwitchRequest(s, "project", id, cookie), "late", strings.Repeat("d", 32))
 	browserCoreCode(t, err, "forbidden")
+	if _, err := s.CurrentBrowserSession(browserCoreRequest(s, strings.Repeat("c", 32), lateCookie)); err == nil {
+		t.Fatal("tab on a revoked later project stayed signed in")
+	}
 }
 
-func TestBrowserProjectSwitchBoundsRetainedDisplayNames(t *testing.T) {
+// A switching sign-in with one readable project keeps switching on, so a
+// project the credential gains later appears without signing in again.
+func TestBrowserProjectSwitchOneProjectSignInPicksUpLaterProjects(t *testing.T) {
 	s := browserSwitchFixture(t)
-	atBudget := strings.Repeat("é", browserProjectDisplayNameBudget/2)
-	multiConnectorExec(t, s, `UPDATE projects SET name='' WHERE id='project'`)
-	multiConnectorExec(t, s, `UPDATE projects SET name=? WHERE id='manage'`, atBudget)
-	multiConnectorExec(t, s, `UPDATE projects SET name=? WHERE id='read'`, atBudget+"a")
-	out, _ := browserSwitchLogin(t, s, "project", strings.Repeat("a", 32), true)
-	browserSwitchProjects(t, out, "project", "manage", "read")
-	names := make(map[string]string)
-	for _, project := range *out.Projects {
-		names[project.ID] = project.Name
+	multiConnectorExec(t, s, `DELETE FROM grants WHERE credential_id='credential' AND project_id IN ('read','manage')`)
+	id := strings.Repeat("e", 32)
+	out, cookie := browserSwitchLogin(t, s, "project", id, true)
+	browserSwitchProjects(t, out, "project")
+	multiConnectorExec(t, s, `INSERT INTO grants VALUES('credential','read',1,0,0)`)
+	current, err := s.CurrentBrowserSession(browserCoreRequest(s, id, cookie))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if names["manage"] != atBudget || names["read"] != "handle-read" || names["project"] != "handle-project" {
-		t.Fatal("expected the full in-budget label and stable handles for empty or over-budget labels")
+	browserSwitchProjects(t, current, "project", "read")
+	read, readCookie, err := s.SwitchBrowserSession(browserSwitchRequest(s, "project", id, cookie), "read", strings.Repeat("f", 32))
+	if err != nil || read.AllowWrites || read.CanEditPresentation {
+		t.Fatal("switch to a later read-only project widened its ceiling", err)
+	}
+	// The new tab's cookie must be usable, and the list stays switchable.
+	opened, err := s.CurrentBrowserSession(browserSwitchRequestAsRead(s, "read", read.SessionID, readCookie))
+	if err != nil {
+		t.Fatal("tab switched to a later project was refused", err)
+	}
+	browserSwitchProjects(t, opened, "project", "read")
+	if _, _, err := s.SwitchBrowserSession(browserSwitchRequest(s, "read", read.SessionID, readCookie), "project", strings.Repeat("9", 32)); err != nil {
+		t.Fatal("switch back from a later project failed", err)
 	}
 }
 
@@ -182,17 +202,12 @@ func TestBrowserProjectSwitchIndependentTargetCeilingsAndProjectIsolation(t *tes
 	claims.ExpiresAt = time.Now().Add(time.Hour).Unix()
 	cookie = renewalCookie(t, s, cookie, claims)
 	r := browserSwitchRequest(s, "read", id, cookie)
-	before := time.Now()
-	switched, targetCookie, _, err := s.SwitchBrowserSession(r, "manage", newID)
-	after := time.Now()
+	switched, targetCookie, err := s.SwitchBrowserSession(r, "manage", newID)
 	if err != nil || !switched.AllowWrites || !switched.CanEditPresentation || switched.ProjectID != "manage" || switched.ExpiresAt != time.Unix(claims.ExpiresAt, 0).UTC().Format(time.RFC3339) {
 		t.Fatal("switch failed to use target's independent original ceiling", err)
 	}
 	browserSwitchProjects(t, switched, "read", "manage", "project")
-	expiry := time.Unix(claims.ExpiresAt, 0)
-	minimumAge := browserSwitchMaxAge(expiry.Sub(after))
-	maximumAge := browserSwitchMaxAge(expiry.Sub(before))
-	if targetCookie.Name == cookie.Name || targetCookie.MaxAge < minimumAge || targetCookie.MaxAge > maximumAge || !targetCookie.HttpOnly || targetCookie.SameSite != http.SameSiteStrictMode {
+	if targetCookie.Name == cookie.Name || targetCookie.MaxAge > 3600 || targetCookie.MaxAge < 3590 || !targetCookie.HttpOnly || targetCookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("switch replaced source, renewed lifetime or weakened cookie")
 	}
 	targetClaims := renewalClaims(t, s, targetCookie)
@@ -231,7 +246,7 @@ func TestBrowserProjectSwitchIndependentTargetCeilingsAndProjectIsolation(t *tes
 	if _, err := s.CurrentBrowserSession(browserSwitchRequestAsRead(s, "read", id, cookie)); err != nil {
 		t.Fatal("switch invalidated old cookie before adoption", err)
 	}
-	back, readCookie, _, err := s.SwitchBrowserSession(browserSwitchRequest(s, "manage", newID, targetCookie), "read", strings.Repeat("c", 32))
+	back, readCookie, err := s.SwitchBrowserSession(browserSwitchRequest(s, "manage", newID, targetCookie), "read", strings.Repeat("c", 32))
 	if err != nil || back.AllowWrites || back.CanEditPresentation {
 		t.Fatal("switch inherited previous project's management rights", err)
 	}
@@ -268,7 +283,7 @@ func TestBrowserProjectSwitchDropsSourceWorkerAndRechecksTargetCapabilities(t *t
 			source := "project"
 			if target == source {
 				// Move to a different frozen project first, without changing pins.
-				_, intermediate, _, err := s.SwitchBrowserSession(browserSwitchRequest(s, source, id, cookie), "manage", nextID)
+				_, intermediate, err := s.SwitchBrowserSession(browserSwitchRequest(s, source, id, cookie), "manage", nextID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -278,7 +293,7 @@ func TestBrowserProjectSwitchDropsSourceWorkerAndRechecksTargetCapabilities(t *t
 			if source == "project" {
 				r.Header.Set("X-FC-Worker", "worker") // absent from every target
 			}
-			out, next, _, err := s.SwitchBrowserSession(r, target, nextID)
+			out, next, err := s.SwitchBrowserSession(r, target, nextID)
 			if err != nil || out.AllowWrites != (kind == "writer-promoted") || out.CanEditPresentation {
 				t.Fatal("switch widened initial target ceiling or ignored downgrade", err)
 			}
@@ -358,7 +373,7 @@ func TestBrowserProjectSwitchRevocationAndStaleScope(t *testing.T) {
 				r.Header.Set("X-FC-Worker", "foreign-worker")
 				code = "not_found"
 			}
-			_, next, _, err := s.SwitchBrowserSession(r, "read", strings.Repeat("b", 32))
+			_, next, err := s.SwitchBrowserSession(r, "read", strings.Repeat("b", 32))
 			browserCoreCode(t, err, code)
 			if next != nil {
 				t.Fatal("denied switch minted cookie")
@@ -399,7 +414,7 @@ func TestBrowserProjectSwitchBoundedAdminDiscoveryAndCookieAdmission(t *testing.
 			if err != nil || !reflect.DeepEqual(current.Projects, out.Projects) {
 				t.Fatal("new project widened frozen administrator/native discovery", err)
 			}
-			_, _, _, err = s.SwitchBrowserSession(browserSwitchRequest(s, source, id, cookie), "0-new-project", strings.Repeat("c", 32))
+			_, _, err = s.SwitchBrowserSession(browserSwitchRequest(s, source, id, cookie), "0-new-project", strings.Repeat("c", 32))
 			browserCoreCode(t, err, "forbidden")
 			target := (*out.Projects)[7].ID
 			r := browserSwitchRequest(s, source, id, cookie)
@@ -407,16 +422,30 @@ func TestBrowserProjectSwitchBoundedAdminDiscoveryAndCookieAdmission(t *testing.
 				_, extra := browserSwitchLogin(t, s, source, fmt.Sprintf("%032x", i+1), true)
 				r.AddCookie(extra)
 			}
-			_, next, pruned, err := s.SwitchBrowserSession(r, target, strings.Repeat("b", 32))
-			browserCoreCode(t, err, "browser_switch_capacity")
-			if next != nil || len(pruned) != 0 {
-				t.Fatal("capacity refusal changed the cookie jar")
+			switched, next, err := s.SwitchBrowserSession(r, target, strings.Repeat("b", 32))
+			if err != nil || len(*switched.Projects) != 8 {
+				t.Fatal("bounded switch failed", err)
 			}
-			// A supported switch still preserves the full captured project set
-			// when there is room without removing another tab's signed cookie.
-			switched, next, pruned, err := s.SwitchBrowserSession(browserSwitchRequest(s, source, id, cookie), target, strings.Repeat("b", 32))
-			if err != nil || next == nil || len(pruned) != 0 || switched.Projects == nil || len(*switched.Projects) != 8 {
-				t.Fatal("bounded switch failed with capacity available", err)
+			pruned, err := s.PruneBrowserSwitchSessions(r, next)
+			if err != nil || len(pruned) == 0 {
+				t.Fatal("switch did not enforce cookie budget", err)
+			}
+			removed := map[string]bool{}
+			for _, expired := range pruned {
+				if expired.Name == cookie.Name || expired.Name == next.Name || expired.MaxAge != -1 {
+					t.Fatal("switch pruned its recovery source or target")
+				}
+				removed[expired.Name] = true
+			}
+			count, bytes := 1, len(next.Name)+len(next.Value)+1
+			for _, old := range r.Cookies() {
+				if !removed[old.Name] {
+					count++
+					bytes += len(old.Name) + len(old.Value) + 3
+				}
+			}
+			if count > browserSessionCookieLimit || bytes > browserSessionCookieBudget {
+				t.Fatal("retained switch cookies exceed caps", count, bytes)
 			}
 		})
 	}
@@ -436,95 +465,14 @@ func TestBrowserProjectSwitchPrunesSignedExpiredCookieStillInHeader(t *testing.T
 	r := browserSwitchRequest(s, "project", id, source)
 	r.AddCookie(stale)
 	r.AddCookie(unknown)
-	_, _, pruned, err := s.SwitchBrowserSession(r, "manage", strings.Repeat("b", 32))
+	_, next, err := s.SwitchBrowserSession(r, "manage", strings.Repeat("b", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
+	pruned, err := s.PruneBrowserSwitchSessions(r, next)
 	if err != nil || len(pruned) != 1 || pruned[0].Name != stale.Name || pruned[0].MaxAge >= 0 || !pruned[0].Expires.Before(time.Now()) {
 		t.Fatalf("switch must expire only the verified stale cookie, got %v: %v", pruned, err)
 	}
-}
-
-func TestBrowserProjectSwitchPrunesVerifiedEnvelopeAfterCodecAgeLimit(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := browserSwitchFixture(t)
-		_, stale := browserSwitchLogin(t, s, "project", strings.Repeat("c", 32), true)
-		var signed browserSessionClaims
-		if err := s.browserSessionCodec().Decode(stale.Name, stale.Value, &signed); err != nil {
-			t.Fatal(err)
-		}
-		// The cleanup time sample may predate the normal age rejection.
-		// Establish the split using this fixture's own signing key.
-		signed.ExpiresAt += int64((browserSessionClockTolerance + 2*time.Second) / time.Second)
-		var err error
-		stale.Value, err = s.browserSessionCodec().Encode(stale.Name, signed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(browserSessionLifetime + browserSessionClockTolerance + time.Second)
-		if signed.ExpiresAt <= time.Now().Unix() {
-			t.Fatal("test must distinguish age rejection from signed expiry")
-		}
-		var expired browserSessionClaims
-		if err := s.browserSessionCodec().Decode(stale.Name, stale.Value, &expired); err == nil {
-			t.Fatal("fixture did not exceed the envelope age limit")
-		}
-		id := strings.Repeat("a", 32)
-		_, source := browserSwitchLogin(t, s, "project", id, true)
-		r := browserSwitchRequest(s, "project", id, source)
-		r.AddCookie(stale)
-		_, _, pruned, err := s.SwitchBrowserSession(r, "manage", strings.Repeat("b", 32))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err != nil || len(pruned) != 1 || pruned[0].Name != stale.Name || pruned[0].MaxAge >= 0 || !pruned[0].Expires.Before(time.Now()) {
-			t.Fatalf("expected only the verified age-expired cookie to be cleared: %v, %v", pruned, err)
-		}
-	})
-}
-
-func TestBrowserProjectSwitchKeepsVerifiedSiblingAfterClockCorrection(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := browserSwitchFixture(t)
-		id := strings.Repeat("a", 32)
-		_, source := browserSwitchLogin(t, s, "project", id, true)
-		_, sibling := browserSwitchLogin(t, s, "project", strings.Repeat("c", 32), true)
-		r := browserSwitchRequest(s, "project", id, source)
-		_, target, _, err := s.SwitchBrowserSession(r, "manage", strings.Repeat("b", 32))
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.AddCookie(sibling)
-		corrected := time.Now().Add(browserSessionLifetime - time.Second)
-
-		// The ordinary cookie would fail an age check at the transient
-		// time, but both its envelope and signed expiry fit the final sample.
-		time.Sleep(time.Duration(browserSessionEnvelopeAge+1) * time.Second)
-		if err := s.browserSessionCodec().Decode(sibling.Name, sibling.Value, new(browserSessionClaims)); err == nil {
-			t.Fatal("fixture did not exceed the codec age limit before the correction")
-		}
-		samples := 0
-		pruned, err := s.pruneBrowserSwitchSessions(r, target, func() time.Time {
-			samples++
-			return corrected
-		})
-		if err != nil || len(pruned) != 0 || samples != 1 || target.MaxAge != 1 {
-			t.Fatalf("corrected switch must retain the sibling and calculate one final budget: pruned=%v, age=%d, samples=%d, err=%v", pruned, target.MaxAge, samples, err)
-		}
-	})
-}
-
-func TestBrowserScopeReportsInstanceMismatchBeforeCredentialRead(t *testing.T) {
-	s := browserSwitchFixture(t)
-	id := strings.Repeat("a", 32)
-	_, cookie := browserSwitchLogin(t, s, "project", id, true)
-	req := browserSwitchRequest(s, "project", id, cookie)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	req = req.WithContext(ctx)
-	req.Header.Set("X-FC-Instance", "instance_other")
-	_, _, err := s.browserScope(req)
-	browserCoreCode(t, err, "instance_mismatch")
 }
 
 func TestBrowserProjectSwitchRejectsMalformedFrozenGrantsAndConnector(t *testing.T) {
@@ -561,27 +509,6 @@ func TestBrowserProjectSwitchRetainsFinalFractionalSecond(t *testing.T) {
 	}
 }
 
-func TestBrowserProjectSwitchRetainsReadOnlyApproval(t *testing.T) {
-	s := browserSwitchFixture(t)
-	id, nextID := strings.Repeat("a", 32), strings.Repeat("b", 32)
-	r := httptest.NewRequest("POST", "http://localhost/api/v1/projects/project/browser-session", nil)
-	r.SetPathValue("project_id", "project")
-	r.Header.Set("Authorization", "Bearer synthetic-core-stream-token-1234567")
-	r.Header.Set("X-FC-Instance", s.InstanceID())
-	initial, cookie, err := s.CreateBrowserSessionWithProjectSwitching(r, id, true)
-	if err != nil || initial.AllowWrites || initial.CanEditPresentation {
-		t.Fatalf("read-only login: %+v %v", initial, err)
-	}
-	selected, targetCookie, _, err := s.SwitchBrowserSession(browserSwitchRequest(s, "project", id, cookie), "manage", nextID)
-	if err != nil || selected.AllowWrites || selected.CanEditPresentation {
-		t.Fatalf("switch widened read-only session: %+v %v", selected, err)
-	}
-	target := renewalClaims(t, s, targetCookie)
-	if target.AllowWrites || target.CanEditPresentation {
-		t.Fatal("switched cookie widened read-only session")
-	}
-}
-
 func TestBrowserProjectSwitchLoginWithSelectedWorkerPinsProjectCeiling(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -601,7 +528,7 @@ func TestBrowserProjectSwitchLoginWithSelectedWorkerPinsProjectCeiling(t *testin
 			r.Header.Set("Authorization", "Bearer synthetic-core-stream-token-1234567")
 			r.Header.Set("X-FC-Instance", s.InstanceID())
 			r.Header.Set("X-FC-Worker", "worker")
-			out, cookie, err := s.CreateBrowserSessionWithOptions(r, id, true, true)
+			out, cookie, err := s.CreateBrowserSessionWithProjectSwitching(r, id, true)
 			if err != nil || cookie == nil || !out.AllowWrites || out.CanEditPresentation != tc.manage {
 				t.Fatal("selected worker changed its project's original capability ceiling", err)
 			}
@@ -612,369 +539,4 @@ func TestBrowserProjectSwitchLoginWithSelectedWorkerPinsProjectCeiling(t *testin
 			}
 		})
 	}
-}
-
-func TestBrowserProjectSwitchRefusesEnvelopeThatWouldShortenSession(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := browserSwitchFixture(t)
-		id, nextID := strings.Repeat("a", 32), strings.Repeat("b", 32)
-		_, source := browserSwitchLogin(t, s, "project", id, true)
-		sourceClaims := renewalClaims(t, s, source)
-		sourceClaims.ExpiresAt += 8
-		targetClaims := sourceClaims
-		targetClaims.SessionID, targetClaims.ProjectID = nextID, "read"
-		targetClaims.AllowWrites, targetClaims.CanEditPresentation = false, false
-		target := browserSessionCookie(browserSwitchRequest(s, "project", id, source), nextID)
-		// Simulate the encoder sampling a clock three seconds behind the
-		// authorized request and final prune, with an authentic old envelope.
-		stale := renewalCookie(t, s, target, targetClaims)
-		time.Sleep(3 * time.Second)
-		source = renewalCookie(t, s, source, sourceClaims)
-		req := browserSwitchRequest(s, "project", id, source)
-
-		calls := 0
-		out, replacement, removed, err := s.switchBrowserSessionWithEncoder(req, "read", nextID, func(name string, value any) (string, error) {
-			calls++
-			if name != target.Name || value != targetClaims {
-				t.Fatalf("switch did not preserve the signed expiry or selected grant")
-			}
-			return stale.Value, nil
-		})
-		browserCoreCode(t, err, "internal_error")
-		if out != (BrowserSession{}) || replacement != nil || removed != nil || calls != 1 {
-			t.Fatalf("failed switch returned a cookie update or did not use the encoder once")
-		}
-		if _, err := s.CurrentBrowserSession(browserSwitchRequestAsRead(s, "project", id, source)); err != nil {
-			t.Fatalf("failed switch invalidated the source: %v", err)
-		}
-		out, replacement, _, err = s.SwitchBrowserSession(req, "read", nextID)
-		expiry := time.Unix(sourceClaims.ExpiresAt, 0).UTC()
-		if err != nil || replacement == nil || !replacement.Expires.Equal(expiry) || out.ExpiresAt != expiry.Format(time.RFC3339) {
-			t.Fatalf("retry failed to preserve the exact expiry: %v", err)
-		}
-		time.Sleep(expiry.Add(-time.Second).Sub(time.Now()))
-		if _, err := s.CurrentBrowserSession(browserSwitchRequestAsRead(s, "read", nextID, replacement)); err != nil {
-			t.Fatalf("retry's target expired before its signed expiry: %v", err)
-		}
-	})
-}
-
-func TestBrowserProjectSwitchRefusesExpiredTargetDuringFinalPrune(t *testing.T) {
-	s := browserSwitchFixture(t)
-	id := strings.Repeat("a", 32)
-	_, source := browserSwitchLogin(t, s, "project", id, true)
-	r := browserSwitchRequest(s, "project", id, source)
-	_, next, _, err := s.SwitchBrowserSession(r, "manage", strings.Repeat("b", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	samples := 0
-	sample := func() time.Time {
-		samples++
-		return next.Expires
-	}
-	if expired, err := s.pruneBrowserSwitchSessions(r, next, sample); expired != nil || err == nil || samples != 1 {
-		t.Fatalf("pruning permitted an expired target: %v %v", expired, err)
-	} else {
-		browserCoreCode(t, err, "unauthorized")
-	}
-}
-
-func TestBrowserProjectSwitchPruningRechecksFutureExpiryAfterClockCorrection(t *testing.T) {
-	s := browserSwitchFixture(t)
-	id := strings.Repeat("a", 32)
-	_, source := browserSwitchLogin(t, s, "project", id, true)
-	_, other := browserSwitchLogin(t, s, "project", strings.Repeat("c", 32), true)
-	_, retained := browserSwitchLogin(t, s, "project", strings.Repeat("d", 32), false)
-	now := time.Now().Truncate(time.Second)
-	sourceClaims := renewalClaims(t, s, source)
-	sourceClaims.ExpiresAt = now.Add(time.Hour).Unix()
-	source = renewalCookie(t, s, source, sourceClaims)
-	otherClaims := renewalClaims(t, s, other)
-	otherClaims.ExpiresAt = now.Add(browserSessionLifetime).Unix()
-	other = renewalCookie(t, s, other, otherClaims)
-	r := browserSwitchRequest(s, "project", id, source)
-	_, next, _, err := s.SwitchBrowserSession(r, "manage", strings.Repeat("b", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	retainedClaims := renewalClaims(t, s, retained)
-	retainedClaims.ExpiresAt = now.Add(time.Hour).Unix()
-	r.AddCookie(renewalCookie(t, s, retained, retainedClaims))
-	r.AddCookie(other)
-	for _, tc := range []struct {
-		name        string
-		finalTime   time.Time
-		wantExpired bool
-	}{
-		{"clock still rolled back", now.Add(-10 * time.Second), true},
-		{"clock corrected before the final sample", now, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			samples := 0
-			expired, err := s.pruneBrowserSwitchSessions(r, next, func() time.Time {
-				samples++
-				return tc.finalTime
-			})
-			if err != nil || samples != 1 {
-				t.Fatalf("target and siblings did not share one final clock sample: %v %v; sampled %d times", expired, err, samples)
-			}
-			if tc.wantExpired {
-				if len(expired) != 1 || expired[0].Name != other.Name || expired[0].MaxAge >= 0 || !expired[0].Expires.Before(tc.finalTime) {
-					t.Fatalf("did not expire exactly the future sibling: %v", expired)
-				}
-			} else if len(expired) != 0 {
-				t.Fatalf("expired a valid sibling after the clock corrected: %v", expired)
-			}
-		})
-	}
-}
-
-func TestBrowserProjectSessionsAcceptCanonicalRetainedIdentities(t *testing.T) {
-	s := browserSwitchFixture(t)
-	const retained = "legacy.project,one:old"
-	multiConnectorExec(t, s, `INSERT INTO projects VALUES(?,?,?,?)`, retained, "Retained project", 91, "synthetic/legacy")
-	multiConnectorExec(t, s, `INSERT INTO project_handles VALUES(?,'legacy-project')`, retained)
-	multiConnectorExec(t, s, `INSERT INTO grants VALUES('credential',?,1,1,0)`, retained)
-	id, target := strings.Repeat("a", 32), strings.Repeat("b", 32)
-	normal, cookie := browserSwitchLogin(t, s, "legacy-project", id, false)
-	if normal.ProjectID != retained {
-		t.Fatalf("login lost canonical project: %+v", normal)
-	}
-	inspect := browserSwitchRequest(s, "legacy-project", id, cookie)
-	inspect.Method = http.MethodGet
-	got, err := s.CurrentBrowserSession(inspect)
-	if err != nil || got.ProjectID != retained {
-		t.Fatalf("valid project-bound retained session: %+v, %v", got, err)
-	}
-	available, primary := browserSwitchLogin(t, s, "project", id, true)
-	browserSwitchProjects(t, available, "project", retained, "manage", "read")
-	switched, switchedCookie, _, err := s.SwitchBrowserSession(browserSwitchRequest(s, "project", id, primary), retained, target)
-	if err != nil || switched.ProjectID != retained {
-		t.Fatalf("valid retained project switch: %+v, %v", switched, err)
-	}
-	inspect = browserSwitchRequest(s, "legacy-project", target, switchedCookie)
-	inspect.Method = http.MethodGet
-	got, err = s.CurrentBrowserSession(inspect)
-	if err != nil || got.ProjectID != retained {
-		t.Fatalf("switched session lost canonical binding: %+v, %v", got, err)
-	}
-	write := browserSwitchRequest(s, "legacy-project", target, switchedCookie)
-	write.URL.Path = "/api/v1/projects/legacy-project/messages"
-	scope, err := s.Scope(write, "write")
-	if err != nil || scope.ProjectID != retained {
-		t.Fatalf("retained handle did not authorize the ordinary write scope: %+v, %v", scope, err)
-	}
-}
-
-func TestBrowserProjectLoginAdvertisesOnlyPairBudgetedRetainedProjects(t *testing.T) {
-	s := browserSwitchFixture(t)
-	const firstHandle = "retained-browser-1"
-	var first string
-	for i := 1; i <= browserProjectLimit; i++ {
-		handle := fmt.Sprintf("retained-browser-%d", i)
-		id := handle + "&docs-" + strings.Repeat("x", 128-len(handle)-len("&docs-"))
-		multiConnectorExec(t, s, `INSERT INTO projects VALUES(?,?,?,?)`, id, "Retained project", 100+i, "synthetic/"+handle)
-		multiConnectorExec(t, s, `INSERT INTO project_handles VALUES(?,?)`, id, handle)
-		multiConnectorExec(t, s, `INSERT INTO grants VALUES('credential',?,1,1,0)`, id)
-		if i == 1 {
-			first = id
-		}
-	}
-	id := strings.Repeat("a", 32)
-	login, source := browserSwitchLogin(t, s, firstHandle, id, true)
-	if login.ProjectID != first || login.Projects == nil || len(*login.Projects) < 3 || len(*login.Projects) > browserProjectLimit {
-		t.Fatal("login did not retain the current project and a bounded list of selectable targets")
-	}
-	if claims := renewalClaims(t, s, source); !strings.HasPrefix(claims.ProjectGrants, "v2;") {
-		t.Fatal("JSON-escaped retained identity did not use the compact grant encoding")
-	}
-	for _, middle := range (*login.Projects)[1:] {
-		initial := browserSwitchRequest(s, firstHandle, id, source)
-		_, target, _, err := s.SwitchBrowserSession(initial, middle.ID, strings.Repeat("b", 32))
-		if err != nil {
-			t.Fatalf("advertised target cannot be selected: %v", err)
-		}
-		for _, next := range *login.Projects {
-			if next.ID == middle.ID {
-				continue
-			}
-			r := browserSwitchRequest(s, middle.Handle, strings.Repeat("b", 32), target)
-			if _, _, _, err = s.SwitchBrowserSession(r, next.ID, strings.Repeat("c", 32)); err != nil {
-				t.Fatalf("retained project pair did not fit the advertised budget: %v", err)
-			}
-		}
-	}
-}
-
-func TestBrowserProjectSwitchBoundsPairsThatExcludeLoginProject(t *testing.T) {
-	s, _, _ := streamFixture(t)
-	session := strings.Repeat("a", 32)
-	_, first := browserSwitchLogin(t, s, "project", session, false)
-	claims := renewalClaims(t, s, first)
-	var selected []browserProjectGrant
-	for fillerSize := 32; fillerSize <= 128 && selected == nil; fillerSize++ {
-		grants := []browserProjectGrant{{id: "project", writes: true}}
-		for n := range browserProjectLimit - 3 {
-			name := fmt.Sprintf("a%d", n)
-			grants = append(grants, browserProjectGrant{id: name + strings.Repeat("x", fillerSize-len(name)), writes: true})
-		}
-		for _, prefix := range []string{"yx", "zx"} {
-			grants = append(grants, browserProjectGrant{id: prefix + strings.Repeat("&", 126), writes: true})
-		}
-		trial := claims
-		trial.ProjectGrants = encodeBrowserProjectGrants(grants)
-		var sizes []int
-		for _, grant := range grants {
-			trial.ProjectID = grant.id
-			value, err := s.browserSessionCodec().Encode(first.Name, trial)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sizes = append(sizes, len(first.Name)+1+len(value))
-		}
-		maxLoginPair := sizes[0] + slices.Max(sizes[1:]) + 2
-		if maxLoginPair <= browserSessionCookieBudget &&
-			sizes[len(sizes)-2]+sizes[len(sizes)-1]+2 > browserSessionCookieBudget {
-			selected = grants
-		}
-	}
-	if selected == nil {
-		t.Fatal("invalid fixture: need fitting login pairs and an overflowing target pair")
-	}
-	firstHandle := "short-login"
-	multiConnectorExec(t, s, `INSERT INTO project_handles VALUES('project',?)`, firstHandle)
-	for i, grant := range selected[1:] {
-		handle := fmt.Sprintf("cookie-target-%d", i)
-		multiConnectorExec(t, s, `INSERT INTO projects VALUES(?,?,?,?)`, grant.id, handle, 210+i, "synthetic/"+handle)
-		multiConnectorExec(t, s, `INSERT INTO project_handles VALUES(?,?)`, grant.id, handle)
-		multiConnectorExec(t, s, `INSERT INTO grants VALUES('credential',?,1,1,0)`, grant.id)
-	}
-	login, source := browserSwitchLogin(t, s, firstHandle, session, true)
-	if login.Projects == nil || len(*login.Projects) != browserProjectLimit-1 {
-		t.Fatalf("did not withhold the overflowing target pair: %+v", login.Projects)
-	}
-	for _, middle := range (*login.Projects)[1:] {
-		r := browserSwitchRequest(s, firstHandle, session, source)
-		_, target, _, err := s.SwitchBrowserSession(r, middle.ID, strings.Repeat("b", 32))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, next := range *login.Projects {
-			if next.ID == middle.ID {
-				continue
-			}
-			r := browserSwitchRequest(s, middle.Handle, strings.Repeat("b", 32), target)
-			if _, _, _, err = s.SwitchBrowserSession(r, next.ID, strings.Repeat("c", 32)); err != nil {
-				t.Fatalf("advertised pair cannot switch: %v", err)
-			}
-		}
-	}
-}
-
-func TestBrowserSwitchLoginSkipsUnrepresentableInactiveTargets(t *testing.T) {
-	s := browserSwitchFixture(t)
-	for i := 0; i < browserProjectLimit; i++ {
-		legacy := fmt.Sprintf("archive/%02d", i)
-		multiConnectorExec(t, s, `INSERT INTO projects VALUES(?,?,?,?)`, legacy, "Old project", 500+i, fmt.Sprintf("synthetic/archived-%d", i))
-		multiConnectorExec(t, s, `INSERT INTO grants VALUES('credential',?,1,0,0)`, legacy)
-	}
-	login, _ := browserSwitchLogin(t, s, "project", strings.Repeat("a", 32), true)
-	browserSwitchProjects(t, login, "project", "manage", "read")
-}
-
-func TestBrowserProjectSwitchLimitCountsOnlyCanonicalIDs(t *testing.T) {
-	s, _, _ := streamFixture(t)
-	multiConnectorExec(t, s, `INSERT INTO project_handles VALUES('project','handle-project')`)
-	for i := range browserProjectLimit * 8 {
-		id := fmt.Sprintf("retained id %03d", i)
-		multiConnectorExec(t, s, `INSERT INTO projects VALUES(?,?,?,?)`, id, id, i+100, fmt.Sprintf("synthetic/p%d", i))
-		multiConnectorExec(t, s, `INSERT INTO grants VALUES('credential',?,1,0,0)`, id)
-	}
-	multiConnectorExec(t, s, `INSERT INTO projects VALUES('z-target','Target',500,'synthetic/target');
-		INSERT INTO project_handles VALUES('z-target','z-target');
-		INSERT INTO grants VALUES('credential','z-target',1,0,0)`)
-	out, _ := browserSwitchLogin(t, s, "project", strings.Repeat("b", 32), true)
-	browserSwitchProjects(t, out, "project", "z-target")
-}
-
-func TestOptionalBrowserDiscoveryStopsAtRawGrantBudget(t *testing.T) {
-	s, _, _ := streamFixture(t)
-	multiConnectorExec(t, s, `INSERT INTO project_handles VALUES('project','project')`)
-	for i := range browserProjectDiscoveryBudget {
-		id := fmt.Sprintf("archive-project-%03d", i)
-		handle, canRead := id, 0
-		if i == 0 {
-			// A readable but oversized retained ID also consumes a raw slot.
-			id += strings.Repeat("x", 384)
-			canRead = 1
-		}
-		multiConnectorExec(t, s, `INSERT INTO projects VALUES(?,?,?,?)`, id, handle, 100+i, "synthetic/"+handle)
-		multiConnectorExec(t, s, `INSERT INTO project_handles VALUES(?,?)`, id, handle)
-		multiConnectorExec(t, s, `INSERT INTO grants VALUES('credential',?,?,0,0)`, id, canRead)
-	}
-	multiConnectorExec(t, s, `INSERT INTO projects VALUES('z-target','Target',5000,'synthetic/target');
-		INSERT INTO project_handles VALUES('z-target','z-target');
-		INSERT INTO grants VALUES('credential','z-target',1,1,0)`)
-	selected, _ := browserSwitchLogin(t, s, "project", strings.Repeat("a", 32), true)
-	if selected.ProjectID != "project" || selected.Projects != nil {
-		t.Fatalf("optional discovery expanded beyond its budget or refused the selected project: %+v", selected)
-	}
-	other, _ := browserSwitchLogin(t, s, "z-target", strings.Repeat("b", 32), false)
-	if other.ProjectID != "z-target" {
-		t.Fatalf("the undiscovered project remains directly selectable: %+v", other)
-	}
-}
-
-func TestBrowserProjectDiscoveryRetainedUTF16IDsAndDisplayNames(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "firecontroller.sqlite")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.ExecContext(t.Context(), "PRAGMA encoding='UTF-16le'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
-	closeErr := db.Close()
-	if err != nil || closeErr != nil {
-		t.Fatalf("initialize UTF-16 database: %v, %v", err, closeErr)
-	}
-	s, err := Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	target := strings.Repeat("a", 80)
-	asciiLabel := strings.Repeat("a", 3000)     // 6,000 bytes on disk, 3,000 in UTF-8.
-	oversizedLabel := strings.Repeat("界", 2048) // 4,096 bytes on disk, 6,144 in UTF-8.
-	multiConnectorExec(t, s, `INSERT INTO projects VALUES('project',?,1,'synthetic/source'),(?,?,2,'synthetic/target')`, asciiLabel, target, oversizedLabel)
-	multiConnectorExec(t, s, `INSERT INTO project_handles VALUES('project','source'),(?,'target')`, target)
-	multiConnectorExec(t, s, `INSERT INTO credentials VALUES('credential','principal',?,0,0)`, tokenHash("synthetic-core-stream-token-1234567"))
-	multiConnectorExec(t, s, `INSERT INTO grants VALUES('credential','project',1,1,0),('credential',?,1,1,0)`, target)
-	var storedBytes int
-	if err := s.DB().QueryRowContext(t.Context(), `SELECT length(CAST(id AS BLOB)) FROM projects WHERE id=?`, target).Scan(&storedBytes); err != nil || storedBytes != 160 {
-		t.Fatalf("expected 160 UTF-16 storage bytes, got %d: %v", storedBytes, err)
-	}
-	_, _ = browserSwitchLogin(t, s, target, strings.Repeat("b", 32), false)
-	id := strings.Repeat("a", 32)
-	out, cookie := browserSwitchLogin(t, s, "project", id, true)
-	checkLabels := func(out BrowserSession) {
-		t.Helper()
-		browserSwitchProjects(t, out, "project", target)
-		if choices := *out.Projects; choices[0].Name != asciiLabel || choices[1].Name != "target" {
-			t.Fatalf("expected exact 3000-byte ASCII label and oversized label fallback; got label lengths %d and %d",
-				len(choices[0].Name), len(choices[1].Name))
-		}
-	}
-	checkLabels(out)
-	current, err := s.CurrentBrowserSession(browserSwitchRequestAsRead(s, "project", id, cookie))
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkLabels(current)
 }

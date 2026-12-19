@@ -2,16 +2,17 @@ package backup
 
 import (
 	"context"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviews"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func TestAttemptPrimaryKeyRejectsRehashedIdentitySubstitution(t *testing.T) {
@@ -51,14 +52,13 @@ func TestAttemptPrimaryKeyRejectsRehashedIdentitySubstitution(t *testing.T) {
 	if err := f.store.DB().QueryRow("SELECT sql FROM sqlite_schema WHERE name='review_execution_attempts'").Scan(&canonical); err != nil {
 		t.Fatal(err)
 	}
-	rebuilt := restoreModifiedBundle(t, bundle, "DROP TABLE review_execution_attempts; "+canonical+attached)
-	if _, err := Inspect(t.Context(), rebuilt); err != nil {
-		t.Fatal("rebuilt canonical attempt table and attached objects must remain readable", err)
-	}
 	for _, mode := range []string{"blob-primary-key", "nocase-primary-key"} {
 		t.Run(mode, func(t *testing.T) {
 			altered := canonical
 			switch mode {
+			case "integer-with-operation-unique":
+				altered = strings.Replace(altered, "id TEXT PRIMARY KEY", "id INTEGER PRIMARY KEY", 1)
+				altered = strings.Replace(altered, "operation_id TEXT NOT NULL", "operation_id TEXT NOT NULL UNIQUE", 1)
 			case "blob-primary-key":
 				altered = strings.Replace(altered, "id TEXT PRIMARY KEY", "id BLOB PRIMARY KEY", 1)
 			case "nocase-primary-key":

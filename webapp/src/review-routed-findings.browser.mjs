@@ -175,27 +175,18 @@ test('populated routed list remains refreshable when its only detail read fails'
   });
 });
 
-for (const scenario of ['empty-pull', 'empty-attention']) {
-  test('an initially empty ' + scenario + ' still permits an explicit refresh', async () => {
-    await withRoutedFixture(scenario, async (page) => {
-      const attention = scenario === 'empty-attention';
-      const panel = page.getByRole('region', {
-        name: attention ? 'Routed findings requiring attention' : 'PR #9 routed findings',
-      });
-      const refresh = page.getByRole('button', {
-        name: attention ? 'Refresh routed findings requiring attention' : 'Refresh routed findings',
-        exact: true,
-      });
-      await refresh.waitFor();
-      if (attention) assert.equal(await panel.count(), 0);
-      else await panel.getByText('No routes recorded.').waitFor();
-      await page.evaluate(() => window.showRouteFixture());
-      await refresh.click();
-      await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
-      assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 2, detail: 0 });
-    });
+test('an initially empty PR list still permits an explicit refresh', async () => {
+  await withRoutedFixture('empty-pull', async (page) => {
+    const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+    const refresh = page.getByRole('button', { name: 'Refresh routed findings', exact: true });
+    await refresh.waitFor();
+    await panel.getByText('No routes recorded.').waitFor();
+    await page.evaluate(() => window.showRouteFixture());
+    await refresh.click();
+    await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 2, detail: 0 });
   });
-}
+});
 
 for (const recovery of ['retry', 'previous']) {
   test('a failed continuation recovers through ' + recovery, async () => {

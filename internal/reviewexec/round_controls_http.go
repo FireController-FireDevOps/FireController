@@ -5,7 +5,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func roundHTTPSelection(r *http.Request) (int64, string, error) {
@@ -21,7 +22,7 @@ func roundHTTPSelection(r *http.Request) (int64, string, error) {
 }
 
 func (e *Engine) readRoundControlHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -31,7 +32,7 @@ func (e *Engine) readRoundControlHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	value, err := e.ReadRoundControl(r.Context(), scope, number, channel)
+	value, err := e.ReadRoundControlView(r.Context(), scope, number, channel)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -40,7 +41,7 @@ func (e *Engine) readRoundControlHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) configureRoundControlHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

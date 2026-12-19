@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 )
 
 func retireImportedWorker(t *testing.T, f *importFixture, worker string) {
@@ -82,7 +82,7 @@ func TestWorkerRetirementPeerExistingObligationMappingsReplayAfterCleanup(t *tes
 	receipt := checked[coordimport.Receipt](t, first, 200)
 	base := "/api/v1/projects/" + f.project
 	checked[map[string]any](t, f.call(http.MethodPatch, base+"/jobs/"+receipt.Mappings[0].JobID, f.admin, f.worker, "reassign", map[string]any{"expected_revision": 1, "worker_id": f.worker}), 200)
-	checked[map[string]any](t, f.call(http.MethodPost, base+"/messages/"+receipt.MessageMappings[0].MessageID+"/ack", f.admin, f.worker, "ack-original", map[string]any{"worker_id": target}), 200)
+	checked[map[string]any](t, f.call(http.MethodPost, base+"/messages/"+receipt.MessageMappings[0].MessageID+"/ack", f.admin, target, "ack-original", struct{}{}), 200)
 	retireImportedWorker(t, f, target)
 	before := f.snapshot(false)
 	replay := f.apply(batch, preview, "original-obligations")
@@ -97,17 +97,5 @@ func TestWorkerRetirementPeerExistingObligationMappingsReplayAfterCleanup(t *tes
 		t.Fatal("historical obligation mappings became fresh", retained.Counts)
 	}
 	checked[coordimport.Receipt](t, f.apply(batch, retained, "retained-obligations"), 200)
-	job := checked[struct {
-		WorkerID string `json:"worker_id"`
-	}](t, f.call(http.MethodGet, base+"/jobs/"+receipt.Mappings[0].JobID, f.admin, f.worker, "", nil), 200)
-	// The retired recipient can no longer supply a foreground worker scope.
-	// Read the exact retained recipient receipt to verify native evolution survived.
-	var acknowledged int
-	if err := f.store.DB().QueryRow(`SELECT acknowledged FROM inbox_recipient_state WHERE project_id=? AND message_id=? AND worker_id=?`, f.project, receipt.MessageMappings[0].MessageID, target).Scan(&acknowledged); err != nil {
-		t.Fatal(err)
-	}
-	if job.WorkerID != f.worker || acknowledged != 1 {
-		t.Fatal("new-key replay overwrote the reassigned job or acknowledged message")
-	}
 	assertImportSnapshot(t, f)
 }

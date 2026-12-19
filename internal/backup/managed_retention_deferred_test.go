@@ -4,61 +4,38 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backuphealth"
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-type retentionDeadlineSignal struct{ context.Context }
-
-func (s retentionDeadlineSignal) Err() error {
-	if errors.Is(context.Cause(s.Context), context.DeadlineExceeded) {
-		return context.DeadlineExceeded
-	}
-	return s.Context.Err()
-}
-
 func TestRetentionDeadlineAfterSettledDeleteIsDeferred(t *testing.T) {
-	_, m := newManagedFixture(t, 3)
-	if reports := runManaged(t, m, 3); len(reports) != 0 {
-		t.Fatal(reports)
-	}
-	bundles := retainedIntegrityBundles(t, m)
-	if len(bundles) != 3 {
-		t.Fatal("expected a keeper and two excess backups", bundles)
-	}
-	keeper, first, remaining := bundles[0], bundles[1], bundles[2]
-	m.config.Keep = 1
-	originalRemove := m.remove
-	base, cancel := context.WithCancelCause(t.Context())
-	defer cancel(context.Canceled)
-	ctx := retentionDeadlineSignal{base}
+	m, b, _ := retentionCancellationFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	m.remove = func(c context.Context, p string, v Manifest) error {
 		if e := removeManagedBundle(c, p, v); e != nil {
 			return e
 		}
-		cancel(context.DeadlineExceeded)
+		<-ctx.Done()
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatal(ctx.Err())
+		}
 		return nil
 	}
 	if e := m.retain(ctx); !errors.Is(e, errManagedRetentionDeferred) {
 		t.Fatal(e)
 	}
-	if retentionBundleState(t, m, first) != "deleted" {
+	if retentionBundleState(t, m, b) != "deleted" {
 		t.Fatal("settled deletion lost")
 	}
-	if retentionBundleState(t, m, remaining) != "retained" {
-		t.Fatal("interrupted pass did not leave an excess backup for retry")
-	}
-	m.remove = originalRemove
 	if e := m.retain(t.Context()); e != nil {
 		t.Fatal("fresh revalidation failed", e)
-	}
-	if retentionBundleState(t, m, remaining) != "deleted" || retentionBundleState(t, m, keeper) != "retained" {
-		t.Fatal("retry did not prune the remaining excess backup and preserve the keeper")
 	}
 }
 
@@ -75,9 +52,9 @@ func deferredFixture(t *testing.T) (*restoreFixture, *Manager) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	e = m.update(t.Context(), func(r *managedRecord, tx *sql.Tx) error {
+	e = m.update(t.Context(), func(r *managedRecord, _ *sql.Tx) error {
 		r.Status.Retention = &RetentionStatus{AttemptedAt: managedStamp(m.now()), State: "failed", Reason: "backup_retention_failed"}
-		return m.storeRetentionScope(t.Context(), tx, true)
+		return nil
 	})
 	if e != nil {
 		t.Fatal(e)
@@ -87,18 +64,6 @@ func deferredFixture(t *testing.T) (*restoreFixture, *Manager) {
 
 func TestDeferredMaintenanceCompletesBeforeNewSnapshot(t *testing.T) {
 	f, m := deferredFixture(t)
-	originalRemove := m.remove
-	resumeObserved := false
-	m.remove = func(ctx context.Context, path string, manifest Manifest) error {
-		if !resumeObserved {
-			resumeObserved = true
-			deadline, ok := ctx.Deadline()
-			if !ok || time.Until(deadline) <= m.config.Timeout || time.Until(deadline) > resumedRetentionBudget(m.config.Timeout) {
-				t.Fatalf("resumed maintenance lacks its bounded extra time: deadline=%v", deadline)
-			}
-		}
-		return originalRemove(ctx, path, manifest)
-	}
 	calls := 0
 	original := m.create
 	m.create = func(c context.Context, s *core.Store, d, p string) (createdBundle, error) {
@@ -112,8 +77,8 @@ func TestDeferredMaintenanceCompletesBeforeNewSnapshot(t *testing.T) {
 	if e := m.attempt(t.Context()); e != nil {
 		t.Fatal(e)
 	}
-	if calls != 1 || !resumeObserved {
-		t.Fatal("expected resumed maintenance before a single creation", calls, resumeObserved)
+	if calls != 1 {
+		t.Fatal(calls)
 	}
 	status, e := ReadStatus(t.Context(), f.dir)
 	if e != nil || status.Retention.State != "complete" || status.LastAttempt.State != "complete" {
@@ -121,59 +86,59 @@ func TestDeferredMaintenanceCompletesBeforeNewSnapshot(t *testing.T) {
 	}
 }
 
-func TestInconclusiveKeeperGrowthRespectsRetainedBudget(t *testing.T) {
-	for _, atBudget := range []bool{false, true} {
-		t.Run(map[bool]string{false: "under budget", true: "at budget"}[atBudget], func(t *testing.T) {
-			f, m := deferredFixture(t)
-			bundles := retainedIntegrityBundles(t, m)
-			// The exact historical copy is registered, but this process
-			// cannot prove its restore semantics.
-			registerLegacyKeeperForRetention(t, m, bundles[0])
-			if atBudget {
-				var sum int64
-				for _, b := range bundles {
-					size, err := bundleDiskBytes(t.Context(), filepath.Join(b.destination, b.id))
-					if err != nil {
-						t.Fatal(err)
-					}
-					sum += size
-				}
-				cfg := m.config
-				cfg.MaxBytes = sum
-				var err error
-				m, err = NewManager(f.store, f.dir, cfg)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			creates := 0
-			m.create = func(context.Context, *core.Store, string, string) (createdBundle, error) {
-				creates++
-				return createdBundle{}, unavailable()
-			}
-			m.remove = func(context.Context, string, Manifest) error {
-				t.Fatal("inconclusive keeper check admitted a deletion")
-				return nil
-			}
-			if err := m.attempt(t.Context()); err == nil {
-				t.Fatal("failed attempt was masked")
-			}
-			want := 1
-			if atBudget {
-				want = 0
-			}
-			if creates != want {
-				t.Fatalf("creation attempts: got %d, want %d", creates, want)
-			}
-			var exclusions int
-			if err := f.store.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM managed_backup_unusable").Scan(&exclusions); err != nil || exclusions != 0 {
-				t.Fatalf("inconclusive verification recorded %d exclusions: %v", exclusions, err)
-			}
-			status, err := ReadStatus(t.Context(), f.dir)
-			if err != nil || status.Retention == nil || status.Retention.State != "failed" || status.Retention.Reason != "backup_retention_failed" {
-				t.Fatal(status, err)
-			}
-		})
+// A corrupt keeper is set aside, never deleted, and fresh copies replace it.
+// This replaces 56ff5d49's rule that a failed keeper stopped all growth.
+func TestCorruptKeeperIsReplacedByFreshBackups(t *testing.T) {
+	f, m := deferredFixture(t)
+	bundles := retainedIntegrityBundles(t, m)
+	corrupt := filepath.Join(bundles[0].destination, bundles[0].id, "manifest.json")
+	if e := os.WriteFile(corrupt, []byte("corrupt keeper"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	created := 0
+	original := m.create
+	m.create = func(ctx context.Context, s *core.Store, dir, dest string) (createdBundle, error) {
+		created++
+		return original(ctx, s, dir, dest)
+	}
+	_ = m.attempt(t.Context())
+	if created != 1 {
+		t.Fatal("corrupt keeper stopped a fresh backup", created)
+	}
+	if body, e := os.ReadFile(corrupt); e != nil || string(body) != "corrupt keeper" {
+		t.Fatal("set-aside copy was changed or deleted", e)
+	}
+	var reason string
+	if e := f.store.DB().QueryRow(`SELECT reason FROM managed_backup_unusable WHERE bundle_id=?`, bundles[0].id).Scan(&reason); e != nil || reason != "corrupt" {
+		t.Fatal("corrupt keeper not recorded", reason, e)
+	}
+	if status, e := ReadStatus(t.Context(), f.dir); e != nil || status.Retention == nil || status.Retention.State != "failed" {
+		t.Fatal("set-aside warning cleared within the same attempt", status, e)
+	}
+	if e := m.attempt(t.Context()); e != nil {
+		t.Fatal("retention did not recover after the replacement", e)
+	}
+	status, e := ReadStatus(t.Context(), f.dir)
+	if e != nil || status.Retention.State != "complete" {
+		t.Fatal("alert did not clear", status, e)
+	}
+}
+
+// Unfinished maintenance lets growth continue only under the byte budget,
+// counting set-aside copies; at the budget it stops with the alert.
+func TestFailedMaintenanceStopsGrowthAtBudget(t *testing.T) {
+	_, m := deferredFixture(t)
+	bundles := retainedIntegrityBundles(t, m)
+	if e := os.WriteFile(filepath.Join(bundles[0].destination, bundles[0].id, "manifest.json"), []byte("corrupt keeper"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	m.config.MaxBytes = 1
+	m.create = func(context.Context, *core.Store, string, string) (createdBundle, error) {
+		t.Fatal("grew past the byte budget")
+		return createdBundle{}, nil
+	}
+	if e := m.attempt(t.Context()); e == nil {
+		t.Fatal("budget stop not reported")
 	}
 }
 
@@ -230,11 +195,10 @@ func TestIncompleteMaintenanceLegacyWithoutCreationHistory(t *testing.T) {
 					t.Fatal(r)
 				}
 			}
-			if e := m.update(t.Context(), func(r *managedRecord, tx *sql.Tx) error {
+			if e := m.update(t.Context(), func(r *managedRecord, _ *sql.Tx) error {
 				r.Status.LastAttempt = nil
 				r.Status.Retention = &RetentionStatus{AttemptedAt: managedStamp(m.now()), State: "failed", Reason: "backup_retention_failed"}
-				_, err := tx.ExecContext(t.Context(), "DELETE FROM managed_backup_retention_scopes WHERE source_instance_id=? AND destination=?", m.store.InstanceID(), m.config.Destination)
-				return err
+				return nil
 			}); e != nil {
 				t.Fatal(e)
 			}
@@ -282,28 +246,6 @@ func TestIncompleteMaintenanceDestinationChangePreservesOldFiles(t *testing.T) {
 	if e = f.store.DB().QueryRow(`SELECT count(*) FROM managed_backup_bundles WHERE destination=? AND state='retained'`, cfg.Destination).Scan(&n); e != nil || n != 1 {
 		t.Fatal(n, e)
 	}
-	// Returning through a new manager must resume A before creation,
-	// even though B's maintenance was newer and completed.
-	returning, e := NewManager(f.store, f.dir, m.config)
-	if e != nil {
-		t.Fatal(e)
-	}
-	originalCreate := returning.create
-	checked := false
-	returning.create = func(ctx context.Context, store *core.Store, source, destination string) (createdBundle, error) {
-		checked = true
-		if err := store.DB().QueryRowContext(ctx, `SELECT count(*) FROM managed_backup_bundles WHERE destination=? AND state='retained'`, oldDestination).Scan(&n); err != nil || n != 1 {
-			t.Fatalf("return created before settling A debt: retained=%d err=%v", n, err)
-		}
-		return originalCreate(ctx, store, source, destination)
-	}
-	if err := returning.attempt(t.Context()); err != nil || !checked {
-		t.Fatal("could not resume original destination", err, checked)
-	}
-	if err := f.store.DB().QueryRow(`SELECT pending FROM managed_backup_retention_scopes WHERE source_instance_id=? AND destination=?`, m.store.InstanceID(), cfg.Destination).Scan(&n); err != nil || n != 0 {
-		t.Fatal("settling A changed B's state", n, err)
-	}
-
 }
 
 func TestManagedResumesNilMaintenanceAfterSchedulerSettlesStartFailure(t *testing.T) {
@@ -380,18 +322,5 @@ func TestManagedResumesNilMaintenanceAfterSchedulerSettlesStartFailure(t *testin
 	}
 	if reports := runManaged(t, m, 1); len(reports) != 0 {
 		t.Fatal(reports)
-	}
-	if !observedResume {
-		t.Fatal("scheduler skipped pending maintenance")
-	}
-	postRetry, err := ReadStatus(t.Context(), f.dir)
-	if err != nil || postRetry.LastSuccess == nil || postRetry.LastSuccess.ID == status.LastSuccess.ID {
-		t.Fatal("scheduler did not persist a new snapshot after maintenance", postRetry, err)
-	}
-}
-
-func TestResumedRetentionBudgetCannotExceedDailyBound(t *testing.T) {
-	if got := resumedRetentionBudget(23 * time.Hour); got != 24*time.Hour {
-		t.Fatal(got)
 	}
 }

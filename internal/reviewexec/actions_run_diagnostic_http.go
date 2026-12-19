@@ -5,7 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request) {
@@ -19,7 +20,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithDeadline(lifetime, started.Add(actionsDiagnosticBudget))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -33,7 +34,12 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 		RunAttempt *int64 `json:"run_attempt"`
 		Limit      *int   `json:"limit"`
 	}
-	err = readActionsDiagnosticJSON(w, r, &input)
+	finished := make(chan struct{})
+	stop := context.AfterFunc(r.Context(), func() { defer close(finished); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
+	err = core.ReadJSONLimitWithTimeout(w, r, &input, 4096)
+	if !stop() {
+		<-finished
+	}
 	if err != nil {
 		core.WriteError(w, err)
 		return

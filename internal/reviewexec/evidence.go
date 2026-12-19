@@ -12,8 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 const evidenceInputLimit = 2 << 20
@@ -22,17 +22,19 @@ const evidenceInputLimit = 2 << 20
 // Trusted capture integrations use this same budget before attempting ingestion.
 const MaxEvidenceInputBytes = evidenceInputLimit
 
+// MaxCLICaptureBytes is the shared limit for an original CLI capture artifact.
+const MaxCLICaptureBytes = 24 << 20
+
 // ReviewEvidenceInput is trusted parsed capture metadata, never a raw upload.
 type ReviewEvidenceInput struct {
-	CaptureID            string                      `json:"capture_id"`
-	CaptureSHA256        string                      `json:"capture_sha256"`
-	CaptureBytes         int64                       `json:"capture_bytes"`
-	StartedAt            string                      `json:"started_at"`
-	FinishedAt           string                      `json:"finished_at"`
-	Review               reviewprovider.ParsedReview `json:"review"`
-	ExpectedAnchor       Anchor                      `json:"expected_anchor"`
-	Hosted               *HostedEvidenceMetadata     `json:"hosted,omitempty"`
-	CLISourceUnavailable bool                        `json:"cli_source_unavailable,omitempty"`
+	CaptureID      string                      `json:"capture_id"`
+	CaptureSHA256  string                      `json:"capture_sha256"`
+	CaptureBytes   int64                       `json:"capture_bytes"`
+	StartedAt      string                      `json:"started_at"`
+	FinishedAt     string                      `json:"finished_at"`
+	Review         reviewprovider.ParsedReview `json:"review"`
+	ExpectedAnchor Anchor                      `json:"expected_anchor"`
+	Hosted         *HostedEvidenceMetadata     `json:"hosted,omitempty"`
 }
 
 type EvidenceRecovery struct {
@@ -91,7 +93,7 @@ func ValidateRetainedReviewCapture(input ReviewEvidenceInput) error {
 // validateReviewEvidence checks immutable structure, never current wall-clock
 // freshness. Retained captures remain valid after a host clock correction.
 func validateReviewEvidence(in ReviewEvidenceInput) error {
-	limit := int64(24 << 20)
+	limit := int64(MaxCLICaptureBytes)
 	if in.Hosted != nil {
 		limit = 48 << 20
 	}
@@ -110,9 +112,6 @@ func validateReviewEvidence(in ReviewEvidenceInput) error {
 		}
 	}
 	r := in.Review
-	if in.CLISourceUnavailable && (in.Hosted != nil || r.Outcome != "uncertain" || r.Complete) {
-		return invalid()
-	}
 	switch r.Outcome {
 	case "completed", "failed", "cancelled", "rate_limited", "uncertain":
 	default:
@@ -168,40 +167,6 @@ func validateNewCoverageLimits(in ReviewEvidenceInput) error {
 	return nil
 }
 
-// ReplayCLIReviewEvidence returns an existing exact CLI receipt without
-// admitting, changing, or crediting a capture. This trusted runtime read lets
-// a retired interpretation identify an already-recorded projection, never
-// create one using the old rules.
-func (e *Engine) ReplayCLIReviewEvidence(ctx context.Context, project, attemptID string, input ReviewEvidenceInput) (Receipt, bool, error) {
-	if !identifier.MatchString(project) || !identifier.MatchString(attemptID) || input.Hosted != nil || validateReviewEvidence(input) != nil {
-		return Receipt{}, false, invalid()
-	}
-	_, fingerprint, err := evidenceFingerprint(input)
-	if err != nil {
-		return Receipt{}, false, err
-	}
-	var id string
-	err = e.store.DB().QueryRowContext(ctx, `SELECT e.id FROM review_execution_evidence e
- JOIN review_operations o ON o.project_id=e.project_id AND o.id=e.operation_id
- WHERE e.project_id=? AND e.attempt_id=? AND e.fingerprint=? AND o.channel='cli'`, project, attemptID, fingerprint).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Receipt{}, false, nil
-	}
-	if err != nil {
-		return Receipt{}, false, err
-	}
-	return Receipt{ID: id, State: "captured", Revision: 1}, true, nil
-}
-
-func evidenceFingerprint(input ReviewEvidenceInput) ([]byte, string, error) {
-	canonical, err := json.Marshal(input)
-	if err != nil || len(canonical) > evidenceInputLimit {
-		return nil, "", invalid()
-	}
-	digest := sha256.Sum256(canonical)
-	return canonical, hex.EncodeToString(digest[:]), nil
-}
-
 // RecordReviewEvidence retains one immutable capture without settling or crediting
 // its attempt. Only trusted in-process capture integration may call this method.
 func (e *Engine) RecordReviewEvidence(ctx context.Context, project, attemptID string, input ReviewEvidenceInput) (Receipt, error) {
@@ -217,14 +182,16 @@ func (e *Engine) recordReviewEvidenceAt(ctx context.Context, project, attemptID 
 	if err := validateReviewEvidence(input); err != nil {
 		return Receipt{}, err
 	}
-	canonical, fingerprint, err := evidenceFingerprint(input)
-	if err != nil {
-		return Receipt{}, err
+	canonical, err := json.Marshal(input)
+	if err != nil || len(canonical) > evidenceInputLimit {
+		return Receipt{}, invalid()
 	}
 	var owned ReviewEvidenceInput
 	if json.Unmarshal(canonical, &owned) != nil {
 		return Receipt{}, invalid()
 	}
+	digest := sha256.Sum256(canonical)
+	fingerprint := hex.EncodeToString(digest[:])
 	var receipt Receipt
 	err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		a, err := readAttempt(ctx, tx, project, attemptID)

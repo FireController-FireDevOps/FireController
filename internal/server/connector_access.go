@@ -7,7 +7,8 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type credentialProjectGrant struct {
@@ -27,7 +28,7 @@ func (a *api) grantMultiProjectBrowserCredential(w http.ResponseWriter, r *http.
 }
 
 func (a *api) grantMultiProjectCredential(w http.ResponseWriter, r *http.Request, connector bool) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -64,8 +65,8 @@ func (a *api) grantMultiProjectCredential(w http.ResponseWriter, r *http.Request
 		}
 		extra := map[string]bool{grant.WorkerID: true}
 		for _, worker := range grant.AdditionalWorkerIDs {
-			if worker == core.AllWorkers || !boundedText(worker, 128) || extra[worker] {
-				core.WriteError(w, core.Fail("validation_failed", "List distinct concrete additional workers, other than the bound worker.", 400))
+			if !boundedText(worker, 128) || extra[worker] {
+				core.WriteError(w, core.Fail("validation_failed", "List distinct additional workers, other than the bound worker.", 400))
 				return
 			}
 			extra[worker] = true
@@ -95,13 +96,6 @@ func (a *api) grantMultiProjectCredential(w http.ResponseWriter, r *http.Request
 			return nil, err
 		}
 		for _, grant := range request.Projects {
-			archived, _, err := core.ProjectArchived(ctx, tx, grant.ProjectID)
-			if err != nil {
-				return nil, err
-			}
-			if archived {
-				return nil, core.Fail("project_archived", "This project is archived and read-only. A manager can restore it.", 409)
-			}
 			insert, err := tx.ExecContext(ctx, `INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage)
 SELECT ?,id,1,?,? FROM projects WHERE id=?`, id, slices.Contains(grant.Permissions, "write"), slices.Contains(grant.Permissions, "manage"), grant.ProjectID)
 			if err != nil {

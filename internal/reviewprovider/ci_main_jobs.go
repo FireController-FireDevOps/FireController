@@ -123,7 +123,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 			return o, failures, err
 		}
 	}
-	final, readErr := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
+	final, readErr := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, make(map[string]githubCIMerge, 2))
 	if readErr != nil {
 		if err != nil {
 			return o, failures, err

@@ -10,12 +10,49 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-func TestRetentionPreservesExactMutationReceipt(t *testing.T) {
+func TestReceiptRetentionCutoffAndDryRun(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cutoff := time.Date(2026, 1, 20, 12, 34, 56, 0, time.UTC)
+	// A zero-precision boundary and its immediate nanosecond neighbors make a
+	// lexical comparison using variable-width RFC3339 formatting fail this test.
+	_, err = store.DB().ExecContext(ctx, `
+		WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<503)
+		INSERT INTO receipts(instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json,created_at)
+		SELECT ?, 'p', '', 'test', 'resource', 'key-' || n, 'fingerprint', '{}',
+			CASE WHEN n<=501 THEN ? WHEN n=502 THEN ? ELSE ? END FROM numbers
+	`, store.InstanceID(), core.ReceiptTimestamp(cutoff.Add(-time.Nanosecond)),
+		core.ReceiptTimestamp(cutoff), core.ReceiptTimestamp(cutoff.Add(time.Nanosecond)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(dry bool, deleted, rows int64) {
+		t.Helper()
+		p := &pass{store: store, dryRun: dry, deleted: map[string]int64{}}
+		if err := pruneReceipts(ctx, p, cutoff); err != nil {
+			t.Fatal(err)
+		}
+		var retained int64
+		if err := store.DB().QueryRowContext(ctx, `SELECT count(*) FROM receipts`).Scan(&retained); err != nil {
+			t.Fatal(err)
+		}
+		if p.deleted["receipts"] != deleted || retained != rows {
+			t.Fatalf("dry-run=%v: deleted=%d (want %d), retained=%d (want %d)", dry, p.deleted["receipts"], deleted, retained, rows)
+		}
+	}
+	run(true, 501, 503)
+	run(false, 501, 2)
+	run(false, 0, 2)
+}
+
+func TestReceiptRetentionReopensExpiredMutationKey(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "data")
 	store, err := core.Open(ctx, dir)
@@ -46,24 +83,16 @@ func TestRetentionPreservesExactMutationReceipt(t *testing.T) {
 	if replay, err := store.Mutate(ctx, scope, m, apply); err != nil || string(replay) != `{"call":1}` || calls != 1 {
 		t.Fatalf("retained exact replay applied twice: calls=%d response=%s err=%v", calls, replay, err)
 	}
-	if err = reviews.EnsureSchema(ctx, store); err != nil {
+	cutoff := time.Now().Add(-30 * 24 * time.Hour)
+	if _, err := store.DB().ExecContext(ctx, `UPDATE receipts SET created_at=? WHERE key=?`,
+		core.ReceiptTimestamp(cutoff.Add(-time.Nanosecond)), m.Key); err != nil {
 		t.Fatal(err)
 	}
-	if err = jobs.EnsureSchema(ctx, store); err != nil {
-		t.Fatal(err)
+	p := &pass{store: store, deleted: map[string]int64{}}
+	if err := pruneReceipts(ctx, p, cutoff); err != nil || p.deleted["receipts"] != 1 {
+		t.Fatalf("expiry did not remove the exact receipt: %v, count=%d", err, p.deleted["receipts"])
 	}
-	if _, err = store.DB().ExecContext(ctx, `CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	lease := filepath.Join(retentionLeaseTestDir(t), "phase.lock")
-	if err = os.WriteFile(lease, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := Config{Interval: DefaultInterval, ReviewHistory: DefaultHistory, JobHistory: DefaultHistory, Diagnostics: DefaultDiagnostics, PhaseLease: lease}
-	if report, skip, err := RunPass(ctx, store, cfg, time.Now().Add(2*DefaultHistory)); err != nil || skip || report.Deleted["receipts"] != 0 {
-		t.Fatalf("retention did not preserve receipts: report=%+v skip=%v err=%v", report, skip, err)
-	}
-	if replay, err := store.Mutate(ctx, scope, m, apply); err != nil || string(replay) != `{"call":1}` || calls != 1 {
-		t.Fatalf("old exact replay lost original result: calls=%d response=%s err=%v", calls, replay, err)
+	if fresh, err := store.Mutate(ctx, scope, m, apply); err != nil || string(fresh) != `{"call":2}` || calls != 2 {
+		t.Fatalf("expired key was not a new authorized request: calls=%d response=%s err=%v", calls, fresh, err)
 	}
 }

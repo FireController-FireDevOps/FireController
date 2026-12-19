@@ -23,64 +23,6 @@ type comparisonWriter interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-// The installed writer distinguishes verified partial CLI captures from other
-// failures. They may reserve adjudication capacity, but never prove full coverage.
-func usablePartialOperation(operation Operation) bool {
-	return operation.Channel == "cli" && operation.State == "failed" && operation.Reason == "coverage_partial"
-}
-
-func usablePartialCapture(capture ReviewEvidenceInput) bool {
-	review := capture.Review
-	if capture.Hosted != nil || review.Complete || review.Outcome != "failed" || len(review.ReviewedFiles) == 0 ||
-		review.ReportedFindings != int64(len(review.Findings)) {
-		return false
-	}
-	seen := make(map[string]bool, len(review.ReviewedFiles))
-	for _, path := range review.ReviewedFiles {
-		if seen[path] {
-			return false
-		}
-		seen[path] = true
-	}
-	return true
-}
-
-// The live driver records process exit and immutable evidence before settling.
-// Match those exact facts before terminal settlement deletes the reservation.
-func usableLiveCLIPartial(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) (bool, error) {
-	if o.AttemptID != a.ID || o.State != a.State || a.ExternalID != "" || a.Anchor == nil {
-		return false, nil
-	}
-	var id, fingerprint, ended string
-	err := tx.QueryRowContext(ctx, `SELECT v.id,v.fingerprint,r.execution_ended_at
-FROM review_execution_evidence v JOIN review_execution_reservations r ON r.attempt_id=v.attempt_id
-WHERE v.attempt_id=? AND v.project_id=? AND v.operation_id=? AND r.action_class='cli'
-AND r.repository_id=? AND r.pull_number=? AND r.provider=? AND r.account=? AND r.execution_ended_at<>''`,
-		a.ID, o.ProjectID, o.ID, a.Anchor.RepositoryID, o.PullNumber, a.Provider, a.Account).Scan(&id, &fingerprint, &ended)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	evidence, _, err := loadReviewAdjudication(ctx, tx, o.ProjectID, id)
-	if err != nil {
-		return false, err
-	}
-	_, digest, err := evidenceFingerprint(evidence.Capture)
-	if err != nil {
-		return false, err
-	}
-	exit, exitValid := hostedObservationTime(ended)
-	finish, finishValid := hostedObservationTime(evidence.Capture.FinishedAt)
-	if !exitValid || !finishValid || !exit.Equal(finish) || fingerprint != digest ||
-		evidence.AttemptID != a.ID || evidence.OperationID != o.ID || evidence.Anchor != *a.Anchor ||
-		evidence.Capture.ExpectedAnchor != *a.Anchor || evidence.CapabilityFingerprint != o.CapabilityFingerprint {
-		return false, nil
-	}
-	return usablePartialCapture(evidence.Capture), nil
-}
-
 // Evaluate exactly one native operation using the same retained authority as
 // the former all-history comparison loop. Missing capture remains an obligation.
 func deriveComparisonProof(ctx context.Context, q EvidenceQuery, project, id string) (comparisonProof, error) {
@@ -100,14 +42,31 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 	if err != nil {
 		return comparisonProof{}, err
 	}
+	proof, evidence, state, err := deriveComparisonProofFromOperation(ctx, q, project, id, operation)
+	if err == nil && occupied != nil && proof.evidence != "" {
+		*occupied = !state.Finalized && evidence.Capture.Review.Complete && evidence.Capture.Review.Outcome == "completed"
+	}
+	return proof, err
+}
+
+// The supplied operation was read and validated by this caller in this same
+// transaction. Return the evidence already validated during derivation so a
+// snapshot-only caller need not deserialize and validate it a second time.
+// Nothing survives this synchronous call or is shared across operations.
+func deriveComparisonProofFromOperation(ctx context.Context, q EvidenceQuery, project, id string, operation Operation) (comparisonProof, ReviewEvidence, ReviewAdjudication, error) {
+	var evidence ReviewEvidence
+	var state ReviewAdjudication
+	if !identifier.MatchString(project) || !identifier.MatchString(id) || operation.ID != id || operation.ProjectID != project {
+		return comparisonProof{}, evidence, state, adjudicationStorageError()
+	}
 	proof := comparisonProof{operation: id, project: project, number: operation.PullNumber, channel: operation.Channel, state: "pending"}
 	partial := usablePartialOperation(operation)
 	if operation.State != "completed" && !partial || operation.Channel != "cli" && operation.Channel != "hosted" {
-		return proof, adjudicationStorageError()
+		return proof, evidence, state, adjudicationStorageError()
 	}
 	rows, err := q.QueryContext(ctx, `SELECT id,attempt_id FROM review_execution_evidence WHERE project_id=? AND operation_id=? ORDER BY id LIMIT 2`, project, id)
 	if err != nil {
-		return proof, err
+		return proof, evidence, state, err
 	}
 	var evidenceID, evidenceAttempt string
 	found := 0
@@ -122,55 +81,46 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 	}
 	rows.Close()
 	if err != nil {
-		return proof, err
+		return proof, evidence, state, err
 	}
 	if found == 0 {
-		return proof, nil
+		return proof, evidence, state, nil
 	}
 	if found != 1 || evidenceAttempt != operation.AttemptID {
-		return proof, adjudicationStorageError()
+		return proof, evidence, state, adjudicationStorageError()
 	}
-	evidence, state, err := loadReviewAdjudication(ctx, q, project, evidenceID)
+	evidence, state, err = loadReviewAdjudication(ctx, q, project, evidenceID)
 	if err != nil {
-		return proof, err
+		return proof, evidence, state, err
 	}
 	attempt, err := readAttempt(ctx, q, project, operation.AttemptID)
 	if err != nil {
-		return proof, err
+		return proof, evidence, state, err
 	}
 	var repositoryID int64
 	if err = q.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repositoryID); err != nil {
-		return proof, err
+		return proof, evidence, state, err
 	}
 	if validateReviewEvidence(evidence.Capture) != nil || !identifier.MatchString(evidence.ID) || !identifier.MatchString(evidence.AttemptID) || !identifier.MatchString(evidence.OperationID) || !identifier.MatchString(operation.ActorID) || operation.WorkerID != "" && !identifier.MatchString(operation.WorkerID) || evidence.AttemptID != attempt.ID || evidence.OperationID != operation.ID || attempt.OperationID != operation.ID || operation.AttemptID != attempt.ID || attempt.State != operation.State || operation.ConfigurationRevision < 1 ||
 		!identifier.MatchString(attempt.Provider) || !identifier.MatchString(attempt.Account) || !hash.MatchString(evidence.CapabilityFingerprint) || evidence.CapabilityFingerprint != operation.CapabilityFingerprint || attempt.Anchor == nil || !validEvidenceAnchor(evidence.Anchor) || *attempt.Anchor != evidence.Anchor || evidence.Capture.ExpectedAnchor != evidence.Anchor || operation.PullNumber != evidence.Anchor.PullNumber || operation.HeadSHA != evidence.Anchor.CandidateSHA || evidence.Anchor.RepositoryID != repositoryID {
-		return proof, adjudicationStorageError()
+		return proof, evidence, state, adjudicationStorageError()
 	}
 	if operation.Channel == "hosted" && validateHostedEvidenceIdentity(attempt, operation, evidence.Capture) != nil {
-		return proof, adjudicationStorageError()
+		return proof, evidence, state, adjudicationStorageError()
 	}
-	usablePartial := partial && usablePartialCapture(evidence.Capture)
-	if partial && !usablePartial && state.Finalized {
-		return proof, adjudicationStorageError()
+	if partial && !usablePartialCapture(evidence.Capture) {
+		return proof, evidence, state, adjudicationStorageError()
 	}
-	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel, usablePartial)
+	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel, partial)
 	if err != nil {
-		return proof, err
-	}
-	// An unfinalized, structurally valid failed diagnostic need not be
-	// adequate for finalization; retain no occupancy or proof authority.
-	if partial && !usablePartial {
-		return proof, nil
+		return proof, evidence, state, err
 	}
 	if ready {
 		proof.state = "ready"
 	}
 	a := evidence.Anchor
 	proof.repository, proof.candidate, proof.base, proof.parent, proof.parentNumber, proof.baseRef, proof.evidence = a.RepositoryID, a.CandidateSHA, a.BaseSHA, a.ParentSHA, a.ParentPullNumber, a.BaseRef, evidence.ID
-	if occupied != nil {
-		*occupied = !state.Finalized && (partial || evidence.Capture.Review.Complete && evidence.Capture.Review.Outcome == "completed")
-	}
-	return proof, nil
+	return proof, evidence, state, nil
 }
 
 func refreshComparisonProof(ctx context.Context, q comparisonWriter, project, id string) error {

@@ -6,10 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 const (
@@ -35,9 +34,6 @@ type Boot struct {
 	store   *core.Store
 	id      string
 	started time.Time
-
-	reportMu         sync.Mutex
-	previousReported bool
 }
 
 // RecordBoot registers an unclean start after the guarded store open. It
@@ -58,7 +54,7 @@ func RecordBoot(ctx context.Context, store *core.Store, now time.Time, stage Boo
 		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`, bootStagePrefix+boot.id, stage); err != nil {
 			return err
 		}
-		const oldBoots = `SELECT id FROM instance_boots ORDER BY rowid DESC LIMIT -1 OFFSET ?`
+		const oldBoots = `SELECT id FROM instance_boots ORDER BY started_at DESC,rowid DESC LIMIT -1 OFFSET ?`
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key IN (SELECT ?||id FROM (`+oldBoots+`))`, bootStagePrefix, keepBoots); err != nil {
 			return err
 		}
@@ -80,14 +76,10 @@ func (b *Boot) SetStage(ctx context.Context, stage BootStage) error {
 	})
 }
 
-// ReportPrevious persists the restart issue before the daemon serves. A failed reconciliation leaves the boot ledger intact.
+// ReportPrevious reconciles the restart issue once the inbox and other daemon
+// schemas are usable. A failed reconciliation leaves the boot ledger intact.
 func (b *Boot) ReportPrevious(ctx context.Context) error {
-	b.reportMu.Lock()
-	defer b.reportMu.Unlock()
-	if b.previousReported {
-		return nil
-	}
-	err := b.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	return b.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var previous string
 		var clean bool
 		var stage BootStage
@@ -95,7 +87,7 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 			SELECT b.started_at,b.clean_shutdown,coalesce(m.value,'')
 			FROM instance_boots b LEFT JOIN metadata m ON m.key=?||b.id
 			WHERE b.instance_id=? AND b.rowid<(SELECT rowid FROM instance_boots WHERE id=?)
-			ORDER BY b.rowid DESC LIMIT 1`, bootStagePrefix, b.store.InstanceID(), b.id).Scan(&previous, &clean, &stage)
+			ORDER BY b.started_at DESC,b.rowid DESC LIMIT 1`, bootStagePrefix, b.store.InstanceID(), b.id).Scan(&previous, &clean, &stage)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && clean {
 			return nil
 		}
@@ -104,10 +96,10 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 		}
 		var recent int
 		if err = tx.QueryRowContext(ctx, `
-			SELECT count(*) FROM instance_boots
-			WHERE instance_id=? AND rowid<(SELECT rowid FROM instance_boots WHERE id=?)
-			AND started_at>=? AND started_at<=? AND clean_shutdown=0`,
-			b.store.InstanceID(), b.id, stamp(b.started.Add(-crashLoopWindow)), stamp(b.started)).Scan(&recent); err != nil {
+			SELECT count(*) FROM (SELECT clean_shutdown FROM instance_boots
+			WHERE instance_id=? AND rowid<(SELECT rowid FROM instance_boots WHERE id=?) AND started_at>=?
+			ORDER BY started_at DESC,rowid DESC LIMIT 20) WHERE clean_shutdown=0`,
+			b.store.InstanceID(), b.id, stamp(b.started.Add(-crashLoopWindow))).Scan(&recent); err != nil {
 			return err
 		}
 		severity := "warning"
@@ -122,25 +114,8 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 		if recent > 1 {
 			detail += fmt.Sprintf(" %d unclean starts in the last hour.", recent)
 		}
-		// A discrete restart observation after a quiet window starts a
-		// new episode, even if no monitor ran to close the old one.
-		open, err := openIssues(ctx, tx, "unclean_restart")
-		if err != nil {
-			return err
-		}
-		for _, issue := range open {
-			if issue.Subject == "" && b.started.Sub(parse(issue.LastSeenAt)) >= uncleanResolveAfter {
-				if err := resolve(ctx, tx, issue, stamp(b.started), "cleared"); err != nil {
-					return err
-				}
-			}
-		}
-		return reconcileFindings(ctx, tx, b.started, []finding{{kind: "unclean_restart", ok: true, problems: []observation{{kind: "unclean_restart", severity: severity, detail: detail, repeat: true}}, resolveAfter: uncleanResolveAfter}})
+		return reconcile(ctx, tx, b.started, []finding{{kind: "unclean_restart", ok: true, problems: []observation{{kind: "unclean_restart", severity: severity, detail: detail, repeat: true}}, resolveAfter: uncleanResolveAfter}})
 	})
-	if err == nil {
-		b.previousReported = true
-	}
-	return err
 }
 
 // CleanShutdown marks this boot clean after a successful service shutdown.

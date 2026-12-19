@@ -6,45 +6,65 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
-// ContactFeedRecipient returns only the current inbox-eligible project contact.
-// Missing optional Roles storage or an inactive contact means no delivery.
-func ContactFeedRecipient(ctx context.Context, tx *sql.Tx, project string) (string, error) {
-	var installed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_roles')`).Scan(&installed); err != nil {
-		return "", err
+const (
+	ContactRed   = "branch_red"
+	ContactMerge = "queued_merge"
+)
+
+// ContactFeedRecipient resolves the current role when a producer has a new fact.
+func ContactFeedRecipient(ctx context.Context, tx *sql.Tx, project string) (worker string, quiet bool, err error) {
+	mode, err := opvars.ReadSetting(ctx, tx, project, settingsmodel.ContactFeed)
+	var failure *core.Error
+	if errors.As(err, &failure) && failure.Code == "setting_key_collision" {
+		return "", false, nil
 	}
-	if !installed {
-		return "", ValidateAbsentRolesSchema(ctx, tx)
+	if err != nil || mode.Value == settingsmodel.Off {
+		return "", false, err
 	}
-	if err := ValidateRolesSchema(ctx, tx); err != nil {
-		return "", err
-	}
-	var worker string
-	err := tx.QueryRowContext(ctx, `SELECT r.worker_id FROM project_roles r
- JOIN workers w ON w.project_id=r.project_id AND w.id=r.worker_id
- WHERE r.project_id=? AND r.role='contact' AND NOT EXISTS (
-  SELECT 1 FROM worker_retirements d WHERE d.project_id=w.project_id AND d.worker_id=w.id
- )`, project).Scan(&worker)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if !core.ValidMessageReplayID(worker) {
-		return "", nil
-	}
-	return worker, nil
+	worker, err = RoleHolder(ctx, tx, project, RoleContact)
+	return worker, mode.Value == settingsmodel.Quiet, err
 }
 
-// PublishContactRed reuses the current authorized Controller-origin Inbox and
-// event schemas. This message is an immutable fact, not current branch status.
-func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, branch, head, transition string, failed []string, overflow bool) (string, error) {
+// PublishContactNotice registers the branch fact in the producer's transaction.
+func PublishContactNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, key, worker, body, kind, branch string, pull int64, checks string, quiet bool) error {
+	if !core.ValidBranchName(branch) || !utf8.ValidString(branch) || !utf8.ValidString(checks) {
+		return core.Fail("validation_failed", "Contact feed branch facts are invalid.", 400)
+	}
+	id, err := PublishControllerMessage(ctx, tx, scope, key, worker, body)
+	if err != nil || id == "" {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO inbox_contact_notices(project_id,message_id,kind,branch,pull_number,checks,quiet)
+ VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,message_id) DO NOTHING`, scope.ProjectID, id, kind, branch, pull, checks, quiet)
+	return err
+}
+
+func WithdrawContactRed(ctx context.Context, tx *sql.Tx, project, branch string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE inbox_contact_notices SET inactive=1
+ WHERE project_id=? AND kind='branch_red' AND branch=? AND inactive=0`, project, branch)
+	return err
+}
+
+func WithdrawUnwatchedContactRed(ctx context.Context, tx *sql.Tx, project string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE inbox_contact_notices SET inactive=1
+ WHERE project_id=? AND kind='branch_red' AND inactive=0 AND NOT EXISTS (
+ SELECT 1 FROM project_watched_branches p,json_each(p.branches_json) w
+ WHERE p.project_id=inbox_contact_notices.project_id AND w.value=inbox_contact_notices.branch)`, project)
+	return err
+}
+
+// PublishContactRed presents project-local check names in one notice.
+func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, branch, head, transition string, failed []string, quiet bool) error {
 	names := make([]string, 0, 3)
 	for _, check := range failed[:min(len(failed), 2)] {
 		runes := []rune(strings.Join(strings.Fields(check), " "))
@@ -53,10 +73,74 @@ func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker
 	if len(failed) > 2 {
 		names = append(names, fmt.Sprintf("%d more", len(failed)-2))
 	}
-	body := fmt.Sprintf("Branch %s is red at %s. Failed checks: %s.", branch, head[:min(len(head), 12)], strings.Join(names, ", "))
-	if overflow {
-		body += " The retained failure history is full; the prior failure set remains recorded."
-	}
+	checks := strings.Join(names, ", ")
+	body := fmt.Sprintf("Branch %s is red at %s. Failed checks: %s.", branch, head[:min(len(head), 12)], checks)
 	key := fmt.Sprintf("contact:branch-red:%x", sha256.Sum256([]byte(branch+"\x00"+transition)))
-	return PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
+	return PublishContactNotice(ctx, tx, scope, key, worker, body, ContactRed, branch, 0, checks, quiet)
+}
+
+const contactDigestGroups = 3
+const contactDigestPulls = 3
+
+type contactMergeGroup struct {
+	pulls []int64
+	count int
+}
+
+type contactDigest struct {
+	red    map[string]string
+	merges map[string]contactMergeGroup
+}
+
+func (d *contactDigest) add(kind, branch, checks string, pull int64) {
+	switch kind {
+	case ContactRed:
+		if d.red == nil {
+			d.red = make(map[string]string)
+		}
+		d.red[branch] = checks
+	case ContactMerge:
+		if d.merges == nil {
+			d.merges = make(map[string]contactMergeGroup)
+		}
+		group := d.merges[branch]
+		if len(group.pulls) < contactDigestPulls {
+			group.pulls = append(group.pulls, pull)
+		}
+		group.count++
+		d.merges[branch] = group
+	}
+}
+
+func (d contactDigest) line() string {
+	var groups []string
+	overflow := 0
+	for _, branch := range slices.Sorted(maps.Keys(d.red)) {
+		if len(groups) == contactDigestGroups {
+			overflow++
+			continue
+		}
+		group := branch + " red"
+		if checks := d.red[branch]; checks != "" {
+			group += " (" + checks + ")"
+		}
+		groups = append(groups, group)
+	}
+	for _, branch := range slices.Sorted(maps.Keys(d.merges)) {
+		group := d.merges[branch]
+		if len(groups) == contactDigestGroups {
+			overflow += group.count
+			continue
+		}
+		pulls := make([]string, 0, len(group.pulls))
+		for _, number := range group.pulls {
+			pulls = append(pulls, fmt.Sprintf("#%d", number))
+		}
+		groups = append(groups, "merged to "+branch+" "+strings.Join(pulls, ", "))
+		overflow += group.count - len(group.pulls)
+	}
+	if overflow > 0 {
+		groups = append(groups, fmt.Sprintf("+%d more", overflow))
+	}
+	return strings.Join(groups, " · ")
 }

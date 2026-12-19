@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // HostedEvidenceMetadata binds a proven final capture to its provider inventory.
@@ -29,6 +29,9 @@ type HostedEvidenceMetadata struct {
 type HostedSubmittedReviewMetadata struct {
 	ProviderRunID            string `json:"provider_run_id"`
 	AcknowledgementCommentID int64  `json:"acknowledgement_comment_id"`
+	// CheckRunID replaces the reply when CodeRabbit's own finished check run
+	// on the exact head proved the review finished; exactly one is set.
+	CheckRunID int64 `json:"check_run_id,omitempty"`
 }
 
 type HostedStandingSummaryMetadata struct {
@@ -92,7 +95,7 @@ func validateHostedEvidenceMetadata(h *HostedEvidenceMetadata, anchor Anchor, re
 		return nil
 	}
 	if submitted := h.SubmittedReview; submitted != nil {
-		if h.PublicationID != "" || h.ProviderAttemptID != "" || len(h.ReviewIDs) < 1 || len(h.ReviewIDs) > 2 || len(h.Sources) == 0 || !hostedEvidenceUUID.MatchString(submitted.ProviderRunID) || submitted.AcknowledgementCommentID <= 0 || submitted.AcknowledgementCommentID == h.TriggerCommentID {
+		if h.PublicationID != "" || h.ProviderAttemptID != "" || len(h.ReviewIDs) < 1 || len(h.ReviewIDs) > 2 || len(h.Sources) == 0 || !hostedEvidenceUUID.MatchString(submitted.ProviderRunID) || (submitted.AcknowledgementCommentID > 0) == (submitted.CheckRunID > 0) || submitted.AcknowledgementCommentID < 0 || submitted.CheckRunID < 0 || submitted.AcknowledgementCommentID == h.TriggerCommentID {
 			return invalid()
 		}
 	} else {

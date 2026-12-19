@@ -1,57 +1,392 @@
-import { InfiniteQueryObserver, QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
+import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
 import { projectEventTypes } from './project-event-types';
-import { isEditorialChainInvalidated, refreshProjectMetadata, subscribeEditorialInvalidation } from './project-metadata';
+import { refreshProjectMetadata } from './project-metadata';
 import { validMetadataPage } from './presentation';
 import type { ProjectMetadataEvent, ProjectMetadataPage } from './types';
 
 const key = ['fc', 'session', 'instance', 'project', 'worker'];
 const page = (items: Pick<ProjectMetadataEvent, 'event_type' | 'resource_id'>[]): ProjectMetadataPage => ({
   items: items.map((item, i) => ({ ...item, revision: 2, event_cursor: `cursor_${i}` })),
-  event_cursor: 'end_cursor', has_more: false,
+  event_cursor: 'end_cursor',
+  has_more: false,
 });
 function fixture() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });
-  const counts = new Map<string, number>(), subscriptions: (() => void)[] = [];
-  const add = (suffix: QueryKey, active = true, prefix: QueryKey = key) => {
-    const queryKey = [...prefix, ...suffix], id = JSON.stringify(queryKey);
-    const queryFn = async () => {
-      counts.set(id, counts.get(id)! + 1); return 'committed';
-    };
-    counts.set(id, 0);
-    // Inactive entries must still be fetchable so a read would reach the counter.
-    client.setQueryDefaults(queryKey, { queryFn });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  const counts = new Map<string, number>(),
+    subscriptions: (() => void)[] = [];
+  const add = (suffix: QueryKey, active = true, prefix: QueryKey = key, readError?: Error) => {
+    const queryKey = [...prefix, ...suffix],
+      id = JSON.stringify(queryKey);
     client.setQueryData(queryKey, 'old');
-    if (active) subscriptions.push(new QueryObserver(client, { queryKey, queryFn }).subscribe(() => {}));
+    counts.set(id, 0);
+    if (active)
+      subscriptions.push(
+        new QueryObserver(client, {
+          queryKey,
+          queryFn: async () => {
+            counts.set(id, counts.get(id)! + 1);
+            if (readError) throw readError;
+            return 'committed';
+          },
+        }).subscribe(() => {}),
+      );
     return { reads: () => counts.get(id), state: () => client.getQueryState(queryKey) };
   };
-  return { client, add, close: () => { subscriptions.forEach(stop => stop()); client.clear(); } };
+  return {
+    client,
+    add,
+    close: () => {
+      subscriptions.forEach((stop) => stop());
+      client.clear();
+    },
+  };
 }
 
 describe('live private project views', () => {
-  it.each(['policy event', 'full replay'] as const)('refreshes only this project’s enrollment defaults on %s', async (trigger) => {
+  it.each([
+    ['delivery', false],
+    ['delivery', true],
+    ['job-summary', false],
+    ['job-summary', true],
+  ] as const)('isolates %s observer cancellation only after the view leaves (active=%s)', async (domain, active) => {
     const f = fixture();
+    const owner = new AbortController();
+    const queryKey = domain === 'delivery' ? [...key, domain, '', ''] : [...key, domain, 'job_one'];
+    const eventType = domain === 'delivery' ? 'job.updated' : 'job.summary_replaced';
+    let refetch: (signal: AbortSignal) => void = () => {};
+    const started = new Promise<AbortSignal>((resolve) => {
+      refetch = resolve;
+    });
+    let requests = 0;
+    const detach = new QueryObserver(f.client, {
+      queryKey,
+      queryFn: ({ signal }) => {
+        if (++requests === 2) refetch(signal);
+        return new Promise<string>(() => {});
+      },
+    }).subscribe(() => {});
     try {
-      const suffix = ['settings', 'review-enrollment-defaults'];
-      const defaults = f.add(suffix);
-      const unrelatedSetting = f.add(['settings', 'unrelated']);
-      const otherProject = f.add(suffix, true, ['fc', 'session', 'instance', 'other', 'worker']);
-      const signal = new AbortController().signal;
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'reviews.rounds_configured', resource_id: 'review' }]), signal);
-      expect(defaults.reads()).toBe(0);
-      const event = page([{ event_type: 'reviews.policy_configured', resource_id: 'project' }]);
-      await refreshProjectMetadata(f.client, key, trigger === 'policy event' ? event : undefined, signal);
-      expect(defaults.reads()).toBe(1);
-      expect(unrelatedSetting.reads()).toBe(0);
-      expect(otherProject.reads()).toBe(0);
-    } finally { f.close(); }
+      const refresh = refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: eventType, resource_id: 'job_one' }]),
+        owner.signal,
+      );
+      const completed = refresh.then(
+        () => true,
+        () => false,
+      );
+      const querySignal = await started;
+      if (active) await f.client.cancelQueries({ queryKey, exact: true });
+      else detach();
+      expect(querySignal.aborted).toBe(true);
+      expect(owner.signal.aborted).toBe(false);
+      expect(await completed).toBe(!active);
+      expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    } finally {
+      detach();
+      f.close();
+    }
   });
 
+  it('propagates an authorization refusal from a live job summary refresh', async () => {
+    const f = fixture();
+    const denied = new ApiError('forbidden', 'Access revoked', 403);
+    const summary = f.add(['job-summary', 'job_one'], true, key, denied);
+    try {
+      await expect(
+        refreshProjectMetadata(
+          f.client,
+          key,
+          page([{ event_type: 'job.summary_replaced', resource_id: 'job_one' }]),
+          new AbortController().signal,
+        ),
+      ).rejects.toBe(denied);
+      expect(summary.reads()).toBe(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('refreshes only current round progress when a live activity signal arrives', async () => {
+    const f = fixture(),
+      progress = f.add(['reviews', 'current', 'round-progress', [31]]),
+      queue = f.add(['reviews', 'current', 'queue', '']),
+      history = f.add(['reviews', 'snapshot_old', 'runs']),
+      other = f.add(['reviews', 'current', 'round-progress', [31]], true, [
+        'fc',
+        'session',
+        'instance',
+        'other',
+        'worker',
+      ]);
+    try {
+      const change = page([
+        { event_type: 'review.activity_observed', resource_id: `review_attempt_${'a'.repeat(32)}` },
+      ]);
+      expect(validMetadataPage(change, 25)).toBe(true);
+      await refreshProjectMetadata(f.client, key, change, new AbortController().signal);
+      expect(progress.reads()).toBe(1);
+      for (const query of [queue, history, other]) expect(query.reads()).toBe(0);
+      for (const resource_id of [
+        'record_one',
+        `review_operation_${'a'.repeat(32)}`,
+        `review_attempt_${'a'.repeat(32)}\n`,
+      ])
+        expect(validMetadataPage(page([{ event_type: 'review.activity_observed', resource_id }]), 25)).toBe(false);
+    } finally {
+      f.close();
+    }
+  });
+  it('leaves content-keyed queue lane runs alone on observations and refreshes them on decisions', async () => {
+    const f = fixture(),
+      lane = f.add(['review-lane-runs', 'pull', 31, 'runs', 'cli', 'archive-first', 5, 6, '[3]']),
+      queue = f.add(['reviews', 'current', 'queue', 'recent', '']);
+    try {
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: 'review.observed', resource_id: 'review_snapshot_one' }]),
+        new AbortController().signal,
+      );
+      expect(queue.reads()).toBe(1);
+      expect(lane.reads()).toBe(0);
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: 'review.evidence.adjudicated', resource_id: 'finding_one' }]),
+        new AbortController().signal,
+      );
+      expect(lane.reads()).toBe(1);
+    } finally {
+      f.close();
+    }
+  });
+  it('refreshes selected job summaries and delivery without touching private briefs, archives or another project', async () => {
+    const f = fixture(),
+      summary = f.add(['job-summary', 'job_one']),
+      delivery = f.add(['delivery', '', '']),
+      brief = f.add(['job', 'job_one']),
+      other = f.add(['job-summary', 'job_one'], true, ['fc', 'session', 'instance', 'other', 'worker']);
+    try {
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: 'job.summary_replaced', resource_id: 'job_one' }]),
+        new AbortController().signal,
+      );
+      expect(summary.reads()).toBe(1);
+      expect(delivery.reads()).toBe(1);
+      expect(brief.reads()).toBe(0);
+      expect(other.reads()).toBe(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('refreshes retirement, active/archive worker lists and lanes without changing retained history', async () => {
+    const f = fixture(),
+      active = f.add(['workers', '']),
+      archive = f.add(['workers', 'archive', '']),
+      worker = f.add(['worker', 'worker_one']),
+      preview = f.add(['worker-retirement', 'worker_one']),
+      delivery = f.add(['delivery', '', '']);
+    const history = f.add(['worker-primary-history', 'worker_one']),
+      other = f.add(['workers', ''], true, ['fc', 'session', 'instance', 'other_project', 'worker']);
+    try {
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: 'workers.retired', resource_id: 'worker_one' }]),
+        new AbortController().signal,
+      );
+      for (const view of [active, archive, worker, preview, delivery]) expect(view.reads()).toBe(1);
+      for (const view of [history, other]) {
+        expect(view.reads()).toBe(0);
+        expect(view.state()?.data).toBe('old');
+      }
+    } finally {
+      f.close();
+    }
+  });
+
+  it('refreshes policy after failed progress and preserves permission failure priority', async () => {
+    const f = fixture();
+    const service = new ApiError('service_unavailable', 'Progress unavailable', 503);
+    const denied = new ApiError('forbidden', 'Policy not available to this role', 403);
+    const progress = f.add(['reviews', 'current', 'round-progress', '32'], true, key, service);
+    const assessment = f.add(['reviews', 'policy-assessment', 'evidence_one'], true, key, denied);
+    const lifecycle = new AbortController();
+    const update = page([
+      { event_type: 'review.operation_updated', resource_id: `review_operation_${'a'.repeat(32)}` },
+    ]);
+    try {
+      await expect(refreshProjectMetadata(f.client, key, update, lifecycle.signal)).rejects.toBe(denied);
+      expect(progress.reads()).toBe(1);
+      expect(assessment.reads()).toBe(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('validates operation resources and refreshes current progress, fronts and assessments without crossing project or history boundaries', async () => {
+    const f = fixture();
+    const operation = `review_operation_${'a'.repeat(32)}`;
+    const progress = f.add(['reviews', 'current', 'round-progress', [31, 32]]);
+    const fronts = f.add(['reviews', 'current', 'fronts']);
+    const inactiveProgress = f.add(['reviews', 'current', 'round-progress', [18]], false);
+    const inactiveFronts = f.add(['reviews', 'current', 'fronts', 'closed'], false);
+    const queue = f.add(['reviews', 'current', 'queue', '']);
+    const assessment = f.add(['reviews', 'policy-assessment', 'evidence_one']);
+    const history = f.add(['reviews', 'snapshot_old', 'run', 'run_one']);
+    const inbox = f.add(['inbox', '']);
+    const otherProject = f.add(['reviews', 'current', 'round-progress', [31, 32]], true, [
+      'fc',
+      'session',
+      'instance',
+      'other',
+      'worker',
+    ]);
+    try {
+      for (const event_type of ['review.requested', 'review.operation_updated'] as const) {
+        const change = page([{ event_type, resource_id: operation }]);
+        expect(validMetadataPage(change, 25)).toBe(true);
+        await refreshProjectMetadata(f.client, key, change, new AbortController().signal);
+      }
+      for (const query of [progress, fronts, assessment]) expect(query.reads()).toBe(2);
+      for (const query of [inactiveProgress, inactiveFronts]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(true);
+      }
+      for (const query of [queue, history, inbox, otherProject]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(false);
+      }
+      for (const resource_id of [
+        'record_one',
+        'review_operation_abc',
+        `review_operation_${'A'.repeat(32)}`,
+        `review_attempt_${'a'.repeat(32)}`,
+        `${operation}\n`,
+        ` ${operation}`,
+      ]) {
+        for (const event_type of ['review.requested', 'review.operation_updated'] as const) {
+          expect(validMetadataPage(page([{ event_type, resource_id }]), 25)).toBe(false);
+        }
+      }
+    } finally {
+      f.close();
+    }
+  });
+
+  it('refreshes active job and message views once for an import without opening bodies or crossing identities', async () => {
+    const f = fixture();
+    const jobs = f.add(['jobs', '', false, '']);
+    const checkpoint = f.add(['checkpoint-latest', 'job_one']);
+    const inactive = f.add(['job', 'not_open'], false);
+    const inbox = f.add(['inbox', '']);
+    const thread = f.add(['thread', 'conversation_one', '']);
+    const unopenedThread = f.add(['thread', 'not_open', ''], false);
+    const unopenedInboxPage = f.add(['inbox', 'older_cursor'], false);
+    const reviews = f.add(['reviews', 'current', 'queue', '']);
+    const captured = f.add(['reviews', 'snapshot_old', 'run', 'run_one']);
+    const otherIdentities = [
+      ['fc', 'other_session', 'instance', 'project', 'worker'],
+      ['fc', 'session', 'other_instance', 'project', 'worker'],
+      ['fc', 'session', 'instance', 'other_project', 'worker'],
+      ['fc', 'session', 'instance', 'project', 'other_worker'],
+    ].flatMap((prefix) => [
+      f.add(['inbox', ''], true, prefix),
+      f.add(['thread', 'conversation_one', ''], true, prefix),
+    ]);
+    try {
+      // A message-only import emits this batch hint, not historical message events.
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([
+          { event_type: 'coordination.imported', resource_id: 'project' },
+          { event_type: 'coordination.imported', resource_id: 'project' },
+        ]),
+        new AbortController().signal,
+      );
+      for (const query of [jobs, checkpoint, inbox, thread]) {
+        expect(query.reads()).toBe(1);
+        expect(query.state()?.data).toBe('committed');
+      }
+      for (const query of [inactive, unopenedThread, unopenedInboxPage]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(true);
+        expect(query.state()?.data).toBe('old');
+      }
+      for (const query of [reviews, captured, ...otherIdentities]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(false);
+        expect(query.state()?.data).toBe('old');
+      }
+      expect(f.client.getMutationCache().getAll()).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  });
+  it('refreshes unified current progress and invalidates only its explicit history on job changes', async () => {
+    const f = fixture(),
+      job = f.add(['job', 'job_one']),
+      history = f.add(['job-progress-history', 'job_one', ''], false),
+      openHistory = f.add(['job-progress-history', 'job_one', 'open']),
+      other = f.add(['job', 'job_two']),
+      inbox = f.add(['inbox', '']),
+      old = f.add(['job-progress-history', 'job_one', ''], false, ['fc', 'old', 'instance', 'project', 'worker']);
+    try {
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: 'job.updated', resource_id: 'job_one' }]),
+        new AbortController().signal,
+      );
+      expect(job.reads()).toBe(1);
+      expect(openHistory.reads()).toBe(1);
+      expect(history.reads()).toBe(0);
+      expect(history.state()?.isInvalidated).toBe(true);
+      for (const query of [other, inbox, old]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(false);
+      }
+    } finally {
+      f.close();
+    }
+  });
+  it('refreshes default attached notes through active jobs without opening histories or worker inboxes', async () => {
+    const f = fixture(),
+      job = f.add(['job', 'job_one']),
+      history = f.add(['job-progress-history', 'job_one', ''], false),
+      inbox = f.add(['inbox', '']),
+      other = f.add(['job', 'job_one'], true, ['fc', 'session', 'instance', 'foreign', 'worker']);
+    try {
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: 'note.updated', resource_id: 'note_one' }]),
+        new AbortController().signal,
+      );
+      expect(job.reads()).toBe(1);
+      for (const query of [history, inbox, other]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(false);
+      }
+    } finally {
+      f.close();
+    }
+  });
   it('coalesces job changes into affected active reads without fetching unrelated context or archives', async () => {
     const f = fixture();
     const jobs = f.add(['jobs', '', false, '']);
     const job = f.add(['job', 'job_one']);
+    const summary = f.add(['job-summary', 'job_one']);
     const checklist = f.add(['checklist-current', 'job_one']);
     const checkpoint = f.add(['checkpoint-latest', 'job_one']);
     const updates = f.add(['job-updates', 'job_one', '']);
@@ -62,115 +397,52 @@ describe('live private project views', () => {
     const inbox = f.add(['inbox', '']);
     const otherProject = f.add(['jobs', '', false, ''], true, ['fc', 'session', 'instance', 'other', 'worker']);
     try {
-      await refreshProjectMetadata(f.client, key, page([
-        { event_type: 'job.updated', resource_id: 'job_one' },
-        { event_type: 'job.updated', resource_id: 'job_one' },
-        { event_type: 'job.checkpointed', resource_id: 'checkpoint_record' },
-        { event_type: 'job.checklist_replaced', resource_id: 'job_one' },
-        { event_type: 'job.update_appended', resource_id: 'update_record' },
-      ]), new AbortController().signal);
-      for (const query of [jobs, job, checklist, checkpoint, updates, notes]) expect(query.reads()).toBe(1);
-      expect(closedArchive.reads()).toBe(0); expect(closedArchive.state()?.isInvalidated).toBe(true);
-      expect(inactiveNotes.reads()).toBe(0); expect(inactiveNotes.state()?.isInvalidated).toBe(true);
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([
+          { event_type: 'job.updated', resource_id: 'job_one' },
+          { event_type: 'job.updated', resource_id: 'job_one' },
+          { event_type: 'job.checkpointed', resource_id: 'checkpoint_record' },
+          { event_type: 'job.checklist_replaced', resource_id: 'job_one' },
+          { event_type: 'job.update_appended', resource_id: 'update_record' },
+        ]),
+        new AbortController().signal,
+      );
+      for (const query of [jobs, job, summary, checklist, checkpoint, updates, notes]) expect(query.reads()).toBe(1);
+      expect(closedArchive.reads()).toBe(0);
+      expect(closedArchive.state()?.isInvalidated).toBe(true);
+      expect(inactiveNotes.reads()).toBe(0);
+      expect(inactiveNotes.state()?.isInvalidated).toBe(true);
       for (const query of [otherJob, inbox, otherProject]) expect(query.reads()).toBe(0);
-    } finally { f.close(); }
-  });
-
-  it('refreshes sibling waits and only the changed authored summary within the current scope', async () => {
-    const f = fixture();
-    const wait = f.add(['job-waits', 'job_waiter', 3]);
-    const hiddenWait = f.add(['job-waits', 'job_hidden', 4], false);
-    const summary = f.add(['job-authored-summary', 'job_waiter', 3]);
-    const otherSummary = f.add(['job-authored-summary', 'job_other', 3]);
-    const otherScope = f.add(['job-waits', 'job_waiter', 3], true, ['fc', 'session', 'instance', 'other', 'worker']);
-    const signal = new AbortController().signal;
-    try {
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_dependency' }]), signal);
-      expect(wait.reads()).toBe(1);
-      expect(hiddenWait.reads()).toBe(0);
-      expect(hiddenWait.state()?.isInvalidated).toBe(true);
-      expect(summary.reads()).toBe(0);
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.summary_replaced', resource_id: 'job_waiter' }]), signal);
-      expect(summary.reads()).toBe(1);
-      expect(otherSummary.reads()).toBe(0);
-      expect(wait.reads()).toBe(1);
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'coordination.imported', resource_id: 'project' }]), signal);
-      await refreshProjectMetadata(f.client, key, undefined, signal);
-      expect(wait.reads()).toBe(3);
-      expect(summary.reads()).toBe(3);
-      expect(otherSummary.reads()).toBe(2);
-      expect(otherScope.reads()).toBe(0);
-      expect(otherScope.state()?.isInvalidated).toBe(false);
-    } finally { f.close(); }
-  });
-
-  it.each([
-    ['job-waits', 'job.updated', 'job_dependency'],
-    ['job-authored-summary', 'job.summary_replaced', 'job_panel'],
-    ['job-waits', 'coordination.imported', 'project'],
-    ['job-authored-summary', 'coordination.imported', 'project'],
-    ['job-waits', undefined, 'project'],
-    ['job-authored-summary', undefined, 'project'],
-  ] as const)('settles %s cancellation during %s only after the panel becomes inactive', async (domain, event, id) => {
-    for (const stillActive of [false, true]) {
-      const f = fixture();
-      const queryKey = [...key, domain, 'job_panel', 3];
-      const scope = new AbortController();
-      let requests = 0;
-      let resolveStarted!: (signal: AbortSignal) => void;
-      const started = new Promise<AbortSignal>(resolve => { resolveStarted = resolve; });
-      const detach = new QueryObserver(f.client, {
-        queryKey,
-        queryFn: ({ signal }) => {
-          if (++requests === 2) resolveStarted(signal);
-          return new Promise<string>(() => {});
-        },
-      }).subscribe(() => {});
-      try {
-        const refresh = refreshProjectMetadata(f.client, key, event === undefined ? undefined : page([{ event_type: event, resource_id: id }]), scope.signal);
-        const completed = refresh.then(() => true, () => false);
-        const querySignal = await started;
-        if (stillActive) await f.client.cancelQueries({ queryKey, exact: true });
-        else detach();
-        expect(querySignal.aborted).toBe(true);
-        expect(scope.signal.aborted).toBe(false);
-        expect(await completed).toBe(!stillActive);
-        expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
-      } finally { detach(); f.close(); }
+    } finally {
+      f.close();
     }
   });
 
-  it.each(['job-waits', 'job-authored-summary'])('still propagates a terminal failure from %s refresh', async domain => {
-    const f = fixture();
-    const queryKey = [...key, domain, 'job_panel', 3];
-    f.client.setQueryData(queryKey, 'old');
-    const refusal = new ApiError('forbidden', 'Access revoked', 403);
-    const detach = new QueryObserver(f.client, { queryKey, queryFn: async () => { throw refusal; } }).subscribe(() => {});
-    try {
-      await expect(refreshProjectMetadata(f.client, key, undefined, new AbortController().signal)).rejects.toBe(refusal);
-    } finally { detach(); f.close(); }
-  });
-
-  it('refreshes scoped Jobs and open threads after a coordination import', async () => {
-    const f = fixture();
-    const jobs = f.add(['jobs', '', false, '']);
-    const thread = f.add(['thread', 'conversation_open', '']);
-    const inactive = f.add(['thread', 'conversation_closed', ''], false);
-    const inbox = f.add(['inbox', '']);
-    const other = f.add(['thread', 'conversation_open', ''], true, ['fc', 'session', 'instance', 'other', 'worker']);
-    try {
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'coordination.imported', resource_id: 'project' }]), new AbortController().signal);
-      expect(jobs.reads()).toBe(1);
-      expect(thread.reads()).toBe(1);
-      expect(thread.state()?.data).toBe('committed');
-      expect(inactive.reads()).toBe(0);
-      expect(inactive.state()?.isInvalidated).toBe(true);
-      for (const query of [inbox, other]) {
-        expect(query.reads()).toBe(0);
-        expect(query.state()?.isInvalidated).toBe(false);
+  it.each(['job.update_appended', 'job.checklist_replaced'] as const)(
+    'refreshes Delivery and any identified current job on %s without archive fanout',
+    async (event_type) => {
+      const f = fixture(),
+        delivery = f.add(['delivery', '', '']),
+        job = f.add(['job', 'job_one']),
+        archive = f.add(['checkpoints', 'job_one', ''], false);
+      try {
+        await refreshProjectMetadata(
+          f.client,
+          key,
+          page([{ event_type, resource_id: event_type === 'job.checklist_replaced' ? 'job_one' : 'record_one' }]),
+          new AbortController().signal,
+        );
+        expect(delivery.reads()).toBe(1);
+        expect(job.reads()).toBe(event_type === 'job.checklist_replaced' ? 1 : 0);
+        expect(archive.reads()).toBe(0);
+        expect(archive.state()?.isInvalidated).toBe(false);
+      } finally {
+        f.close();
       }
-    } finally { f.close(); }
-  });
+    },
+  );
 
   it('updates worker, note and current review views while preserving captured history and private inbox scope', async () => {
     const f = fixture();
@@ -184,415 +456,121 @@ describe('live private project views', () => {
     const captured = f.add(['reviews', 'snapshot_old', 'run', 'run_one']);
     const inbox = f.add(['inbox', '']);
     try {
-      await refreshProjectMetadata(f.client, key, page([
-        { event_type: 'workers.created', resource_id: 'worker_two' },
-        { event_type: 'worker.pause_changed', resource_id: 'worker_one' },
-        { event_type: 'worker.primary_job_changed', resource_id: 'worker_one' },
-        { event_type: 'note.updated', resource_id: 'note_one' },
-        { event_type: 'review.observed', resource_id: 'snapshot_new' },
-        { event_type: 'reviews.policy_configured', resource_id: 'project' },
-        { event_type: 'review.evidence.finalized', resource_id: 'evidence_one' },
-      ]), new AbortController().signal);
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([
+          { event_type: 'workers.created', resource_id: 'worker_two' },
+          { event_type: 'worker.pause_changed', resource_id: 'worker_one' },
+          { event_type: 'worker.primary_job_changed', resource_id: 'worker_one' },
+          { event_type: 'note.updated', resource_id: 'note_one' },
+          { event_type: 'review.observed', resource_id: 'snapshot_new' },
+          { event_type: 'reviews.policy_configured', resource_id: 'project' },
+          { event_type: 'reviews.adoption_obligations_imported', resource_id: 'sealed-source' },
+          { event_type: 'reviews.adoption_obligation_resolved', resource_id: 'adoption_obligation_one' },
+          { event_type: 'reviews.adoption_obligation_retargeted', resource_id: 'adoption_obligation_one' },
+          { event_type: 'review.evidence.finalized', resource_id: 'evidence_one' },
+        ]),
+        new AbortController().signal,
+      );
       for (const query of [workers, pause, focus, notes, note, current, assessment]) expect(query.reads()).toBe(1);
-      for (const query of [captured, inbox]) { expect(query.reads()).toBe(0); expect(query.state()?.isInvalidated).toBe(false); }
-    } finally { f.close(); }
-  });
-
-  it('refreshes active imported job views without crossing into message delivery', async () => {
-    const f = fixture();
-    const jobs = f.add(['jobs', '']);
-    const progress = f.add(['checkpoints', 'job_one', '']);
-    const closed = f.add(['job', 'job_closed'], false);
-    const inbox = f.add(['inbox', '']);
-    const worker = f.add(['worker', 'worker_one']);
-    try {
-      await refreshProjectMetadata(f.client, key, page([
-        { event_type: 'coordination.imported', resource_id: 'project' },
-      ]), new AbortController().signal);
-      for (const query of [jobs, progress]) expect(query.reads()).toBe(1);
-      expect(closed.reads()).toBe(0);
-      expect(closed.state()?.isInvalidated).toBe(true);
-      for (const query of [inbox, worker]) {
+      for (const query of [captured, inbox]) {
         expect(query.reads()).toBe(0);
         expect(query.state()?.isInvalidated).toBe(false);
       }
-    } finally { f.close(); }
+    } finally {
+      f.close();
+    }
   });
 
   it('resnapshots all mutable domains without opening inactive private bodies or rereading immutable revisions', async () => {
     const f = fixture();
-    const active = ['jobs', 'workers', 'notes', 'map'].map(domain => f.add([domain, '']));
+    const active = ['jobs', 'workers', 'notes', 'map'].map((domain) => f.add([domain, '']));
     const reviews = f.add(['reviews', 'current', 'queue', '']);
-    const thread = f.add(['thread', 'conversation_open', '']);
-    const inactiveThread = f.add(['thread', 'conversation_closed', ''], false);
-    const otherProjectThread = f.add(['thread', 'conversation_open', ''], true, ['fc', 'session', 'instance', 'other', 'worker']);
     const inactiveBody = f.add(['note', 'not_open'], false);
     const immutable = f.add(['map-revision', 'entry_one', 1]);
     const inbox = f.add(['inbox', '']);
+    const thread = f.add(['thread', 'conversation_one', '']);
+    const unopenedThread = f.add(['thread', 'not_open', ''], false);
+    const unopenedInboxPage = f.add(['inbox', 'older_cursor'], false);
+    const captured = f.add(['reviews', 'snapshot_old', 'run', 'run_one']);
+    const otherIdentities = [
+      ['fc', 'other_session', 'instance', 'project', 'worker'],
+      ['fc', 'session', 'other_instance', 'project', 'worker'],
+      ['fc', 'session', 'instance', 'other_project', 'worker'],
+      ['fc', 'session', 'instance', 'project', 'other_worker'],
+    ].flatMap((prefix) => [
+      f.add(['inbox', ''], true, prefix),
+      f.add(['thread', 'conversation_one', ''], true, prefix),
+    ]);
     try {
       await refreshProjectMetadata(f.client, key, undefined, new AbortController().signal);
-      for (const query of [...active, reviews, thread]) expect(query.reads()).toBe(1);
-      expect(inactiveBody.reads()).toBe(0); expect(inactiveBody.state()?.isInvalidated).toBe(true);
-      expect(thread.state()?.data).toBe('committed');
-      expect(inactiveThread.reads()).toBe(0);
-      expect(inactiveThread.state()?.isInvalidated).toBe(true);
-      for (const query of [immutable, inbox, otherProjectThread]) {
-        expect(query.reads()).toBe(0);
-        expect(query.state()?.isInvalidated).toBe(false);
-      }
-      const canceled = new AbortController(); canceled.abort();
-      await refreshProjectMetadata(f.client, key, undefined, canceled.signal);
-      for (const query of [...active, reviews, thread]) expect(query.reads()).toBe(1);
-    } finally { f.close(); }
-  });
-
-  it('refreshes worker delivery after job reassignment, bulk import and full recovery without opening dormant views', async () => {
-    const f = fixture();
-    const first = f.add(['worker-delivery-console', 'worker_one']);
-    const second = f.add(['worker-delivery-console', 'worker_two']);
-    const dormant = f.add(['worker-delivery-console', 'worker_three'], false);
-    const otherProject = f.add(['worker-delivery-console', 'worker_one'], true, ['fc', 'session', 'instance', 'other', 'worker']);
-    const unrelated = f.add(['inbox', '']);
-    const signal = new AbortController().signal;
-    try {
-      await refreshProjectMetadata(f.client, key, page([
-        { event_type: 'job.updated', resource_id: 'job_one' },
-        { event_type: 'job.summary_replaced', resource_id: 'job_one' },
-        { event_type: 'worker.pause_changed', resource_id: 'worker_one' },
-      ]), signal);
-      expect(first.reads()).toBe(1); expect(second.reads()).toBe(1);
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'coordination.imported', resource_id: 'project' }]), signal);
-      expect(first.reads()).toBe(2); expect(second.reads()).toBe(2);
-      await refreshProjectMetadata(f.client, key, undefined, signal);
-      for (const query of [first, second]) {
-        expect(query.reads()).toBe(3);
+      for (const query of [...active, reviews, inbox, thread]) {
+        expect(query.reads()).toBe(1);
         expect(query.state()?.data).toBe('committed');
       }
-      expect(dormant.reads()).toBe(0); expect(dormant.state()?.isInvalidated).toBe(true);
-      for (const query of [otherProject, unrelated]) {
+      for (const query of [inactiveBody, unopenedThread, unopenedInboxPage]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(true);
+        expect(query.state()?.data).toBe('old');
+      }
+      for (const query of [immutable, captured, ...otherIdentities]) {
         expect(query.reads()).toBe(0);
         expect(query.state()?.isInvalidated).toBe(false);
+        expect(query.state()?.data).toBe('old');
       }
-    } finally { f.close(); }
-  });
-
-  it('refetches only the named delivery console for pause, primary focus and worker retirement events', async () => {
-    const f = fixture();
-    const target = f.add(['worker-delivery-console', 'worker_one']);
-    const other = f.add(['worker-delivery-console', 'worker_two']);
-    const inactive = f.add(['worker-delivery-console', 'worker_three'], false);
-    const signal = new AbortController().signal;
-    try {
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'note.updated', resource_id: 'note_one' }]), signal);
-      expect(target.reads()).toBe(0);
-      for (const [i, event_type] of (['worker.pause_changed', 'worker.primary_job_changed', 'workers.retired'] as const).entries()) {
-        await refreshProjectMetadata(f.client, key, page([{ event_type, resource_id: 'worker_one' }]), signal);
-        expect(target.reads()).toBe(i + 1);
-        expect(target.state()?.data).toBe('committed');
-      }
-      expect(other.reads()).toBe(0); expect(other.state()?.isInvalidated).toBe(false);
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'worker.pause_changed', resource_id: 'worker_three' }]), signal);
-      expect(inactive.reads()).toBe(0); expect(inactive.state()?.isInvalidated).toBe(true);
-      expect(target.reads()).toBe(3);
-    } finally { f.close(); }
-  });
-
-  it.each([false, true])('ignores first delivery refetch cancellation only after the view leaves (active=%s)', async (active) => {
-    const f = fixture();
-    const scope = new AbortController();
-    const queryKey = [...key, 'worker-delivery-console', 'worker_one'];
-    let refetch: (signal: AbortSignal) => void = () => {};
-    const started = new Promise<AbortSignal>(resolve => { refetch = resolve; });
-    let requests = 0;
-    const observer = new QueryObserver(f.client, {
-      queryKey,
-      queryFn: ({ signal }) => {
-        if (++requests === 2) refetch(signal);
-        return new Promise<string>(() => {});
-      },
-    });
-    const detach = observer.subscribe(() => {});
-    const changed = page([{ event_type: 'worker.pause_changed', resource_id: 'worker_one' }]);
-    try {
-      const refresh = refreshProjectMetadata(f.client, key, changed, scope.signal);
-      const completed = refresh.then(() => ({ advanced: true }), error => ({ advanced: false, error }));
-      const fetchSignal = await started;
-      if (active) await f.client.cancelQueries({ queryKey, exact: true });
-      else detach();
-      expect(fetchSignal.aborted).toBe(true);
-      expect(scope.signal.aborted).toBe(false);
-      expect(await completed).toMatchObject({ advanced: !active });
-      expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
-      if (!active) {
-        const another = f.add(['worker-delivery-console', 'worker_two']);
-        await refreshProjectMetadata(f.client, key, page([{ event_type: 'worker.pause_changed', resource_id: 'worker_two' }]), scope.signal);
-        expect(another.reads()).toBe(1);
-      }
-    } finally { detach(); f.close(); }
-  });
-
-  it('propagates an actual authorization failure from delivery-console refresh', async () => {
-    const f = fixture();
-    const queryKey = [...key, 'worker-delivery-console', 'worker_one'];
-    f.client.setQueryData(queryKey, 'old');
-    const forbidden = new ApiError('forbidden', 'Access revoked', 403);
-    const detach = new QueryObserver(f.client, { queryKey, queryFn: async () => { throw forbidden; } }).subscribe(() => {});
-    try {
-      await expect(refreshProjectMetadata(f.client, key,
-        page([{ event_type: 'worker.pause_changed', resource_id: 'worker_one' }]),
-        new AbortController().signal)).rejects.toBe(forbidden);
-    } finally { detach(); f.close(); }
-  });
-
-  it('binds project-owned resources exactly and keeps ordinary job and worker identifiers strict', () => {
-    const projectId = 'release.β';
-    for (const event_type of ['project.presentation_changed', 'reviews.configured', 'reviews.policy_configured', 'reviews.adoption_obligations_imported', 'coordination.imported'] as const) {
-      expect(validMetadataPage(page([{ event_type, resource_id: projectId }]), 1, projectId)).toBe(true);
-      expect(validMetadataPage(page([{ event_type, resource_id: 'another.project' }]), 1, projectId)).toBe(false);
-      expect(validMetadataPage(page([{ event_type, resource_id: 'another_project' }]), 1, projectId)).toBe(false);
-    }
-    expect(validMetadataPage(page([{ event_type: 'job.summary_replaced', resource_id: 'job_one' }]), 1, projectId)).toBe(true);
-    for (const event_type of ['job.summary_replaced', 'workers.created'] as const) {
-      expect(validMetadataPage(page([{ event_type, resource_id: projectId }]), 1, projectId)).toBe(false);
+      expect(f.client.getMutationCache().getAll()).toHaveLength(0);
+      const canceled = new AbortController();
+      canceled.abort();
+      await refreshProjectMetadata(f.client, key, undefined, canceled.signal);
+      for (const query of [...active, reviews, inbox, thread]) expect(query.reads()).toBe(1);
+    } finally {
+      f.close();
     }
   });
 
-  it('accepts exact retained worker IDs on retirement with other event validators unchanged', () => {
-    const projectId = 'project_one';
-    const retirement = (resource_id: string) => ({ event_type: 'workers.retired', resource_id } as const);
-    const retained = ['team?1', 'team/worker', 'ops\\west', 'w'.repeat(129), 'ops\twest', 'β'.repeat(2048)];
-    expect(validMetadataPage(page(retained.map(retirement)), retained.length, projectId)).toBe(true);
-    expect(validMetadataPage(page([retirement('β'.repeat(2049))]), 1, projectId)).toBe(false);
-    for (const resource_id of ['', 'ops\nwest', 'ops\u007fwest', '\uD800']) {
-      expect(validMetadataPage(page([retirement(resource_id)]), 1, projectId)).toBe(false);
+  it('refreshes the shared scheduling read and current fronts on a PR pause or resume', async () => {
+    const f = fixture();
+    const scheduling = f.add(['review-scheduling']);
+    const fronts = f.add(['reviews', 'current', 'fronts']);
+    const queue = f.add(['reviews', 'current', 'queue']);
+    try {
+      const change = page([{ event_type: 'review.pull_scheduling_updated', resource_id: '3458' }]);
+      expect(validMetadataPage(change, 25)).toBe(true);
+      expect(
+        validMetadataPage(page([{ event_type: 'review.pull_scheduling_updated', resource_id: '03458' }]), 25),
+      ).toBe(false);
+      await refreshProjectMetadata(f.client, key, change, new AbortController().signal);
+      expect(scheduling.reads()).toBe(1);
+      expect(fronts.reads()).toBe(1);
+      expect(queue.reads()).toBe(0);
+    } finally {
+      f.close();
     }
-    expect(validMetadataPage(page([{ event_type: 'workers.created', resource_id: 'team/worker' }]), 1, projectId)).toBe(false);
-    expect(validMetadataPage(page([{ event_type: 'workers.renamed', resource_id: 'team?1' }]), 1, projectId)).toBe(false);
   });
 
   it('accepts only the bounded explicit change vocabulary without messages or payloads', () => {
-    const complete = page(projectEventTypes.map(event_type => ({ event_type, resource_id: 'record_one' })));
-    expect(validMetadataPage(complete, projectEventTypes.length, 'record_one')).toBe(true);
-    const roundThenJob = page([
-      { event_type: 'reviews.rounds_configured', resource_id: '42/cli' },
-      { event_type: 'job.updated', resource_id: 'job_one' },
-    ]);
-    expect(validMetadataPage(roundThenJob, 2, 'record_one')).toBe(true);
-    expect(validMetadataPage(page([{ event_type: 'reviews.rounds_configured', resource_id: '42/other' }]), 1, 'record_one')).toBe(false);
-    expect(validMetadataPage(page([{ event_type: 'job.updated', resource_id: '42/cli' }]), 1, 'record_one')).toBe(false);
+    const complete = page(
+      projectEventTypes.map((event_type) => ({
+        event_type,
+        resource_id:
+          event_type === 'review.pull_scheduling_updated'
+            ? '3458'
+            : event_type === 'reviews.rounds_configured'
+              ? '32/cli'
+              : event_type === 'review.activity_observed'
+                ? `review_attempt_${'a'.repeat(32)}`
+                : event_type === 'review.requested' || event_type === 'review.operation_updated'
+                  ? `review_operation_${'a'.repeat(32)}`
+                  : 'record_one',
+      })),
+    );
+    expect(validMetadataPage(complete, 100)).toBe(true);
     for (const kind of ['message.sent', 'credentials.revoked', 'review.cli_preflight', 'review.future_kind']) {
-      expect(validMetadataPage({ ...complete, items: [{ ...complete.items[0], event_type: kind }] }, 25, 'record_one')).toBe(false);
+      expect(validMetadataPage({ ...complete, items: [{ ...complete.items[0], event_type: kind }] }, 25)).toBe(false);
     }
-    expect(validMetadataPage({ ...complete, items: [{ ...complete.items[0], payload: { body: 'private' } }] }, 25, 'record_one')).toBe(false);
+    expect(
+      validMetadataPage({ ...complete, items: [{ ...complete.items[0], payload: { body: 'private' } }] }, 25),
+    ).toBe(false);
   });
-});
-
-it.each([
-  new ApiError('invalid_response', 'Editorial response did not decode'),
-  new ApiError('deadline_exceeded', 'Editorial read exceeded its deadline'),
-  new ApiError('forbidden', 'Project access ended', 403),
-  new ApiError('instance_mismatch', 'Server identity changed', 409),
-  new ApiError('invalid_binding', 'Project binding ended', 400),
-])('keeps editorial refresh failures isolated without swallowing session failure: $code', async failure => {
-  const f = fixture();
-  const mapEntry = f.add(['map-entry', 'entry_one']);
-  const workstream = f.add(['job-workstream', 'job_one']);
-  const job = f.add(['job', 'job_one']);
-  const queryKey = [...key, 'map-editorial'];
-  const terminal = ['forbidden', 'instance_mismatch', 'invalid_binding'].includes(failure.code);
-  let reads = 0;
-  let available = false;
-  f.client.setQueryData(queryKey, { pages: ['cached editorial'], pageParams: [undefined] });
-  const editorial = new InfiniteQueryObserver(f.client, { queryKey, initialPageParam: undefined, getNextPageParam: () => undefined, queryFn: async () => {
-    reads++;
-    if (!available) throw failure;
-    return 'fresh editorial';
-  } });
-  const unsubscribe = editorial.subscribe(() => {});
-  try {
-    const signal = new AbortController().signal;
-    const mapPage = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), signal);
-    if (terminal) {
-      await expect(mapPage).rejects.toBe(failure);
-      expect(mapEntry.reads()).toBe(1);
-      expect(workstream.reads()).toBe(1);
-    } else {
-      await expect(mapPage).resolves.toBeUndefined();
-      expect(mapEntry.reads()).toBe(1);
-      expect(workstream.reads()).toBe(1);
-    }
-    expect(f.client.getQueryState(queryKey)).toMatchObject({ isInvalidated: true, error: failure, data: { pages: ['cached editorial'], pageParams: [undefined] } });
-    expect(reads).toBe(1);
-    if (!terminal) {
-      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_one' }]), signal);
-      expect(job.reads()).toBe(1);
-      expect(reads).toBe(1);
-      available = true;
-      const retry = await editorial.refetch({ cancelRefetch: false });
-      expect(retry.data?.pages).toEqual(['fresh editorial']);
-      expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(false);
-      expect(reads).toBe(2);
-    }
-  } finally { unsubscribe(); f.close(); }
-});
-
-it('notifies a mounted subscriber while the already-invalidated editorial query is idle', async () => {
-  const f = fixture();
-  const queryKey = [...key, 'map-editorial'];
-  const mapKey = [...key, 'map', 'catalogue'];
-  const cached = { pages: [{ cursor: 'old-next' }], pageParams: [undefined] };
-  f.client.setQueryData(queryKey, cached);
-  f.client.setQueryData(mapKey, 'Previous catalogue');
-  const editor = new InfiniteQueryObserver(f.client, {
-    queryKey, initialPageParam: undefined as string | undefined, getNextPageParam: (row: { cursor: string }) => row.cursor,
-    queryFn: async ({ pageParam }) => {
-      if (pageParam) throw new ApiError('connection_failed', 'Continuation unavailable', 503);
-      return { cursor: 'new-next' };
-    },
-  });
-  const stopEditor = editor.subscribe(() => {});
-  let finishCatalogue!: () => void;
-  const catalogueHeld = new Promise<void>(resolve => { finishCatalogue = resolve; });
-  const stopCatalogue = new QueryObserver(f.client, { queryKey: mapKey, queryFn: async () => { await catalogueHeld; return 'Current catalogue'; } }).subscribe(() => {});
-  let observedInvalidation = false;
-  const unsubscribe = subscribeEditorialInvalidation(f.client, () => {
-    if (isEditorialChainInvalidated(f.client, queryKey) && f.client.getQueryState(mapKey)?.fetchStatus === 'idle') {
-      observedInvalidation = true;
-    }
-  });
-  try {
-    await editor.fetchNextPage();
-    expect(editor.getCurrentResult().isFetchNextPageError).toBe(true);
-    expect(f.client.getQueryState(queryKey)).toMatchObject({ fetchStatus: 'idle', isInvalidated: true });
-    expect(observedInvalidation).toBe(false);
-    const refresh = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), new AbortController().signal);
-    // The refresh marks the existing chain synchronously and must tell the
-    // subscriber before the sibling read can emit another cache notification.
-    expect(observedInvalidation).toBe(true);
-    expect(f.client.getQueryData(queryKey)).toEqual(cached);
-    finishCatalogue();
-    await refresh;
-    expect(isEditorialChainInvalidated(f.client, queryKey)).toBe(false);
-    expect(f.client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'new-next' }], pageParams: [undefined] });
-  } finally { finishCatalogue(); unsubscribe(); stopCatalogue(); stopEditor(); f.close(); }
-});
-
-it.each([
-  new ApiError('forbidden', 'Project access ended', 403),
-  new ApiError('instance_mismatch', 'Server identity changed', 409),
-  new ApiError('invalid_binding', 'Project binding ended', 400),
-])('propagates terminal sibling failure before a further editorial read: $code', async failure => {
-  const f = fixture();
-  const mapKey = [...key, 'map', '', false, ''];
-  const queryKey = [...key, 'map-editorial'];
-  f.client.setQueryData(mapKey, 'Previous catalogue');
-  f.client.setQueryData(queryKey, { pages: ['Previous editorial'], pageParams: [undefined] });
-  const sibling = new QueryObserver(f.client, { queryKey: mapKey, queryFn: async () => { throw failure; } });
-  let editorialReads = 0;
-  const editorial = new InfiniteQueryObserver(f.client, { queryKey, initialPageParam: undefined, getNextPageParam: () => undefined, queryFn: async () => {
-    editorialReads++;
-    return 'Fresh editorial';
-  } });
-  const stopSibling = sibling.subscribe(() => {});
-  const stopEditorial = editorial.subscribe(() => {});
-  try {
-    await expect(refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), new AbortController().signal)).rejects.toBe(failure);
-    expect(editorialReads).toBe(0);
-    expect(f.client.getQueryState(queryKey)).toMatchObject({ isInvalidated: true });
-  } finally { stopEditorial(); stopSibling(); f.close(); }
-});
-
-it.each(['route left without data', 'route left with cache', 'owning project aborted', 'editorial still active'] as const)(
-  'distinguishes editorial observer cancellation from owner/active cancellation: %s', async mode => {
-    const f = fixture();
-    const mapEntry = f.add(['map-entry', 'entry_one']);
-    const workstream = f.add(['job-workstream', 'job_one']);
-    const job = f.add(['job', 'job_one']);
-    const queryKey = [...key, 'map-editorial'];
-    const owning = new AbortController();
-    const failure = new ApiError('cancelled', 'Read was cancelled');
-    let activeSignal: AbortSignal | undefined;
-    let markStarted!: () => void;
-    const started = new Promise<void>(resolve => { markStarted = resolve; });
-    const cold = mode === 'route left without data';
-    if (!cold) f.client.setQueryData(queryKey, { pages: ['previous editorial'], pageParams: [undefined] });
-    let reads = 0;
-    const editorial = new InfiniteQueryObserver(f.client, { queryKey, initialPageParam: undefined, getNextPageParam: () => undefined, queryFn: ({ signal }) => {
-      activeSignal = signal;
-      if (++reads === (cold ? 2 : 1)) markStarted();
-      return new Promise((_resolve, reject) => {
-        activeSignal!.addEventListener('abort', () => reject(failure), { once: true });
-      });
-    } });
-    const unsubscribe = editorial.subscribe(() => {});
-    try {
-      const refreshing = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), owning.signal);
-      // Attach the rejection handler before canceling the in-flight observer.
-      const settled = refreshing.then(() => ({ completed: true }), error => ({ completed: false, error }));
-      await started;
-      expect(activeSignal?.aborted).toBe(false);
-      if (mode === 'owning project aborted') owning.abort();
-      else if (mode.startsWith('route left')) unsubscribe();
-      else await f.client.cancelQueries({ queryKey, exact: true }, { revert: false });
-      expect(activeSignal?.aborted).toBe(true);
-      if (mode.startsWith('route left')) {
-        expect(owning.signal.aborted).toBe(false);
-        await expect(settled).resolves.toEqual({ completed: true });
-        expect(f.client.getQueryState(queryKey)).toMatchObject({ data: cold ? undefined : { pages: ['previous editorial'], pageParams: [undefined] }, isInvalidated: true });
-        expect(mapEntry.reads()).toBe(1);
-        expect(workstream.reads()).toBe(1);
-        await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_one' }]), owning.signal);
-        expect(job.reads()).toBe(1);
-      } else {
-        const result = await settled;
-        expect(result.completed).toBe(false);
-        if ('error' in result && mode === 'owning project aborted') expect(result.error).toMatchObject({ code: 'cancelled' });
-        expect(mapEntry.reads()).toBe(1);
-        expect(workstream.reads()).toBe(1);
-      }
-    } finally { unsubscribe(); f.close(); }
-  },
-);
-
-it('replaces an ordinary editorial chain started while a sibling was refreshing', async () => {
-  const f = fixture();
-  const queryKey = [...key, 'map-editorial'];
-  const mapKey = [...key, 'map', 'catalogue'];
-  f.client.setQueryData(queryKey, { pages: [{ cursor: 'continuation' }, {}], pageParams: [undefined, 'continuation'] });
-  f.client.setQueryData(mapKey, 'old');
-  let releaseCatalogue!: () => void;
-  const heldCatalogue = new Promise<void>(resolve => { releaseCatalogue = resolve; });
-  let releaseOrdinary!: () => void;
-  const heldOrdinary = new Promise<void>(resolve => { releaseOrdinary = resolve; });
-  let firstPages = 0;
-  let ordinarySignal: AbortSignal | undefined;
-  let continuations = 0;
-  const editor = new InfiniteQueryObserver(f.client, {
-    queryKey, initialPageParam: undefined as string | undefined,
-    getNextPageParam: (value: { cursor?: string }) => value.cursor,
-    queryFn: async ({ pageParam, signal }) => {
-      if (pageParam) { continuations++; return {}; }
-      if (++firstPages === 1) { ordinarySignal = signal; await heldOrdinary; }
-      return { cursor: 'continuation' };
-    },
-  });
-  const stopEditor = editor.subscribe(() => {});
-  const stopCatalogue = new QueryObserver(f.client, { queryKey: mapKey, queryFn: async () => {
-    await heldCatalogue;
-    return 'new';
-  } }).subscribe(() => {});
-  try {
-    const refresh = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), new AbortController().signal);
-    await vi.waitFor(() => expect(f.client.getQueryState(mapKey)?.fetchStatus).toBe('fetching'));
-    const ordinary = editor.refetch();
-    await vi.waitFor(() => expect(ordinarySignal).toBeDefined());
-    releaseCatalogue();
-    await vi.waitFor(() => expect(ordinarySignal?.aborted).toBe(true));
-    await refresh;
-    expect(f.client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'continuation' }], pageParams: [undefined] });
-    releaseOrdinary();
-    await ordinary;
-    expect(firstPages).toBe(2);
-    expect(continuations).toBe(0);
-  } finally { releaseCatalogue(); releaseOrdinary(); stopCatalogue(); stopEditor(); f.close(); }
 });

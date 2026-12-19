@@ -6,8 +6,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // errAllowanceObservationAbsent marks only the missing top-level preflight
@@ -26,7 +27,6 @@ const (
 	storedHostedObservation
 	storedReviewAdmission
 	storedConfigurationHistory
-	storedOperationIdentity
 )
 
 type storedUnavailableError struct {
@@ -74,29 +74,22 @@ func readCLIAllowanceRecord(ctx context.Context, q EvidenceQuery, o Operation, a
 	if !body.Valid {
 		return record, allowanceUnavailable()
 	}
+	var historicalBusy bool
 	if o.AttemptID != a.ID {
-		historical, unused, err := historicalCLICapacityBusyOperation(ctx, q, o, a)
-		if err == nil && !unused {
-			historical, unused, err = historicalCLIDraftOperation(ctx, q, o, a)
-		}
-		if err == nil && !unused {
-			historical, unused, err = historicalUnusedPreparationOperation(ctx, q, o, a)
-		}
-		if err == nil {
-			if unused {
-				o = historical
-			} else {
-				o, err = historicalCLIExhaustionOperation(ctx, q, o, a)
-			}
+		historical, busy, err := historicalCLICapacityBusyOperation(ctx, q, o, a)
+		historicalBusy = busy
+		if err == nil && !busy {
+			historical, err = historicalCLIExhaustionOperation(ctx, q, o, a)
 		}
 		if err != nil {
 			return record, allowanceDependencyError(err)
 		}
+		o = historical
 	}
 	if !validAllowanceOwners(o, a) {
 		return record, allowanceUnavailable()
 	}
-	if strictjson.Decode([]byte(body.String), &record) != nil || encoded(record) != body.String || !validCLIAllowanceObservation(record.Observation) || project != o.ProjectID || attempt != a.ID || record.ProjectID != project || record.AttemptID != attempt || record.OperationID != o.ID || a.OperationID != o.ID || a.ProjectID != project || o.AttemptID != a.ID || o.Channel != "cli" || record.ActorID != o.ActorID || record.WorkerID != o.WorkerID || record.ConfigurationRevision != o.ConfigurationRevision || record.PolicyRevision != o.PolicyRevision || record.CapabilityFingerprint != o.CapabilityFingerprint || !hash.MatchString(record.CapabilityFingerprint) || record.Provider != a.Provider || record.Account != a.Account || !identifier.MatchString(record.Provider) || !identifier.MatchString(record.Account) || record.AttemptRevision != 1 || record.AttemptRevision > a.Revision || record.Observation.Anchor.PullNumber != o.PullNumber || record.Observation.Anchor.CandidateSHA != o.HeadSHA {
+	if strictjson.Decode([]byte(body.String), &record) != nil || encoded(record) != body.String || !validCLIAllowanceObservation(record.Observation) || historicalBusy && record.Observation.Remaining <= 0 || project != o.ProjectID || attempt != a.ID || record.ProjectID != project || record.AttemptID != attempt || record.OperationID != o.ID || a.OperationID != o.ID || a.ProjectID != project || o.AttemptID != a.ID || o.Channel != "cli" || record.ActorID != o.ActorID || record.WorkerID != o.WorkerID || record.ConfigurationRevision != o.ConfigurationRevision || record.PolicyRevision != o.PolicyRevision || record.CapabilityFingerprint != o.CapabilityFingerprint || !hash.MatchString(record.CapabilityFingerprint) || record.Provider != a.Provider || record.Account != a.Account || !identifier.MatchString(record.Provider) || !identifier.MatchString(record.Account) || record.AttemptRevision != 1 || record.AttemptRevision > a.Revision || record.Observation.Anchor.PullNumber != o.PullNumber || record.Observation.Anchor.CandidateSHA != o.HeadSHA {
 		return record, allowanceUnavailable()
 	}
 	var repo int64
@@ -151,9 +144,6 @@ func readHostedAllowanceRecord(ctx context.Context, q EvidenceQuery, o Operation
 	return record, nil
 }
 
-// A retained allowance depends on its related domain rows. A missing row or
-// an unavailable/missing hosted query is corrupt retained evidence, while
-// other database and context errors must retain their original classification.
 func allowanceDependencyError(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return allowanceUnavailable()
@@ -202,12 +192,12 @@ func validateCooldownReference(ctx context.Context, q EvidenceQuery, a Attempt, 
 // readHeldAllowance projects only original held observations, never current
 // account capacity. All queries use the caller's authorized read transaction.
 func readHeldAllowance(ctx context.Context, q EvidenceQuery, o Operation) (*AllowanceObservation, error) {
-	if o.State != "held" || o.AttemptID == "" || !(o.Channel == "cli" && o.Reason == "allowance_exhausted" || o.Channel == "hosted" && o.Reason == "hosted_allowance_cooldown") {
+	if o.State != "held" || o.AttemptID == "" || !(o.Channel == "cli" && o.Reason == "allowance_exhausted" || o.Channel == "hosted" && (o.Reason == "hosted_allowance_cooldown" || o.Reason == "hosted_chat_cooldown")) {
 		return nil, nil
 	}
 	a, err := readAttempt(ctx, q, o.ProjectID, o.AttemptID)
 	if err != nil {
-		return nil, allowanceDependencyError(err)
+		return nil, err
 	}
 	if a.OperationID != o.ID || a.State != o.State {
 		return nil, allowanceUnavailable()
@@ -239,43 +229,18 @@ func readHeldAllowance(ctx context.Context, q EvidenceQuery, o Operation) (*Allo
 	if record.Input.Observation.State != "cooldown_observed" {
 		return nil, nil
 	}
-	return &AllowanceObservation{Kind: "hosted_cooldown", ObservedAt: record.Input.ObservedAt, RetryNotBefore: record.Input.Observation.RetryNotBefore.Format("2006-01-02T15:04:05.999999999Z07:00")}, nil
-}
-
-// Validate only archival ownership here. Keep dispatch, live query and
-// cooldown callers on the normal current-attempt/cooldown path.
-func validateHostedAllowanceSnapshotRecord(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) error {
-	if o.Channel == "hosted" && o.AttemptID != a.ID && a.State == "held" && a.Revision == 2 {
-		var reason string
-		err := q.QueryRowContext(ctx, `SELECT reason FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&reason)
-		if err != nil {
-			return allowanceDependencyError(err)
-		}
-		if reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" {
-			archived, unused, err := historicalUnusedPreparationOperation(ctx, q, o, a)
-			if err != nil {
-				return allowanceDependencyError(err)
-			}
-			if !unused {
-				return allowanceUnavailable()
-			}
-			record, err := readHostedAllowanceRecord(ctx, q, archived, a)
-			if err != nil {
-				return err
-			}
-			if !validHostedAllowanceInput(record.Input) {
-				return allowanceUnavailable()
-			}
-			return nil
-		}
+	kind := "hosted_cooldown"
+	if record.Input.Observation.Reason == reviewprovider.HostedChatCooldownReason {
+		kind = "hosted_chat_cooldown"
 	}
-	_, err := readHostedAllowanceRecord(ctx, q, o, a)
-	return err
+	return &AllowanceObservation{Kind: kind, ObservedAt: record.Input.ObservedAt, RetryNotBefore: record.Input.Observation.RetryNotBefore.Format("2006-01-02T15:04:05.999999999Z07:00")}, nil
 }
 
 // ValidateAllowanceSnapshot checks retained facts without applying ingestion
 // freshness. It opens no connection, filesystem artifact or provider request.
 func ValidateAllowanceSnapshot(ctx context.Context, q EvidenceQuery) error {
+	q, closeQueries := snapshotQueries(q)
+	defer closeQueries()
 	for _, table := range []string{"review_cli_preflight", "review_hosted_preflight"} {
 		rows, err := q.QueryContext(ctx, `SELECT p.project_id,p.attempt_id FROM `+table+` p
 			LEFT JOIN review_execution_attempts a ON a.id=p.attempt_id
@@ -316,7 +281,7 @@ func ValidateAllowanceSnapshot(ctx context.Context, q EvidenceQuery) error {
 			if table == "review_cli_preflight" {
 				_, err = readCLIAllowanceRecord(ctx, q, o, a)
 			} else {
-				err = validateHostedAllowanceSnapshotRecord(ctx, q, o, a)
+				_, err = readHostedAllowanceRecord(ctx, q, o, a)
 			}
 			if err != nil {
 				return err

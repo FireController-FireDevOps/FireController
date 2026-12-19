@@ -77,7 +77,7 @@ func (c *Client) ReviewDeferred(ctx context.Context, options ReviewDeferredOptio
 		return ReviewDeferredFindings{}, invalidResponse()
 	}
 	for _, row := range result.Items {
-		if !validPullNumber(row.PullNumber) || !validReviewRunID(row.RunID) ||
+		if !validPullNumber(row.PullNumber) || !(validReviewRunID(row.RunID) || row.Source == "route_entry" && ValidateReviewRouteID(row.RunID) == nil) ||
 			options.PullNumber != 0 && row.PullNumber != options.PullNumber && row.TargetPullNumber != options.PullNumber {
 			return ReviewDeferredFindings{}, invalidResponse()
 		}

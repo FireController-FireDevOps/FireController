@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cimodel"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 // NamedWaitRegistration is a sealed, single-use witness that a named current
@@ -104,7 +104,7 @@ func (g *GitHub) QualifyNamedWatchRegistration(ctx context.Context, target CITar
 			}
 		}
 		if !matchingCIWorkflowAttempt(run, attempt) {
-			attempt, err = g.CurrentActionsAttempt(ctx, first.Actions.Repository, first.Actions.HeadSHA, run.CheckSuiteID)
+			attempt, err = g.currentActionsAttempt(ctx, first.Actions.Repository, first.Actions.HeadSHA, run.CheckSuiteID, &run)
 			if err != nil {
 				return zero, denied, err
 			}

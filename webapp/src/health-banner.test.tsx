@@ -1,59 +1,40 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { HealthBanner, healthIssueLabel } from './health-banner';
+import { HealthBannerView, healthIssueLabel } from './health-banner';
 import type { HealthIssue, HealthIssueList } from './api';
+import type { Session } from './workspace';
 
 describe('health banner', () => {
-  it('announces grouped critical review severity and labels the linked primary row', () => {
-    const since = '2026-01-01T00:00:00Z';
-    for (const projected of [false, true]) {
-      for (const severity of ['warning', 'critical'] as const) {
-        const list: HealthIssueList = {
-          visible: true,
-          operations_home_project_id: 'project_home',
-          operators_configured: true,
-          issues: [{ id: 'review_severity', kind: 'stuck_review_operation', state: 'open',
-            severity, first_seen_at: since, last_seen_at: since, occurrences: 1,
-            reminders: 0, detail: 'Primary stuck review.' }],
-          stuck_work: projected ? [{ kind: 'stuck_review_operation', issue_id: 'review_severity',
-            project_id: 'project_home', project_name: 'Home', channel: 'hosted',
-            operation_id: 'review_operation_severity', pull_number: 210,
-            since, reminders: 0, detail: 'Primary stuck review.' }] : [],
-        };
-        const html = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" />);
-        const critical = severity === 'critical';
-        const summary = '1 stuck work item' + (critical ? ' (critical)' : '');
-        expect(html).toContain('aria-atomic="true">' + summary + '</p>');
-        expect(html).toContain('<summary>' + summary + '</summary>');
-        expect(html).toContain('<strong>' + (critical ? 'Critical: ' : '') +
-          '<a href="/projects/project_home/health/review_severity">Review needs attention</a>');
-        expect(html.match(/Primary stuck review[.]/g)).toHaveLength(1);
-        expect(html).not.toContain('instance health issue');
-      }
-    }
-  });
-
   it('keeps the missing-operator warning on exactly one available summary', () => {
     const stamp = '2026-01-01T00:00:00Z';
     const stuck: HealthIssue = {
-      id: 'stuck', kind: 'stuck_review_operation', state: 'open', severity: 'warning',
-      first_seen_at: stamp, last_seen_at: stamp, occurrences: 1, reminders: 0, detail: 'Review.',
+      id: 'stuck',
+      kind: 'stuck_review_operation',
+      state: 'open',
+      severity: 'warning',
+      first_seen_at: stamp,
+      last_seen_at: stamp,
+      occurrences: 1,
+      reminders: 0,
+      detail: 'Review.',
     };
     const list: HealthIssueList = {
-      visible: true, operations_home_project_id: 'project_home', operators_configured: false,
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: false,
       issues: [stuck],
     };
     const render = (value: HealthIssueList) =>
-      renderToStaticMarkup(<HealthBanner list={value} projectID="project_home" />);
+      renderToStaticMarkup(<HealthBannerView list={value} projectID="project_home" />);
     const grouped = render(list);
-    expect(grouped).toContain('<summary>1 stuck work item · No operator assigned</summary>');
-    expect(grouped.match(/No operator assigned/g)).toHaveLength(1);
+    expect(grouped).toContain('<summary>1 stuck work item - no operator assigned</summary>');
+    expect(grouped.match(/no operator assigned/g)).toHaveLength(1);
 
     const mixed = render({ ...list, issues: [stuck, { ...stuck, id: 'disk', kind: 'disk_low' }] });
-    expect(mixed).toContain('<summary>1 instance health issue is open · No operator assigned</summary>');
+    expect(mixed).toContain('<summary>1 instance health issue is open - no operator assigned</summary>');
     expect(mixed).toContain('<summary>1 stuck work item</summary>');
-    expect(mixed.match(/No operator assigned/g)).toHaveLength(1);
-    expect(render({ ...list, operators_configured: true })).not.toContain('No operator assigned');
+    expect(mixed.match(/no operator assigned/g)).toHaveLength(1);
+    expect(render({ ...list, operators_configured: true })).not.toContain('no operator assigned');
   });
 
   it('shows plain labels and relative times, never raw kinds, IDs or timestamps', () => {
@@ -77,113 +58,270 @@ describe('health banner', () => {
         },
       ],
     } as unknown as HealthIssueList;
-    const html = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" />);
+    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
     const text = html.replace(/<[^>]+>/g, '');
     expect(text).toContain('Review needs attention.');
-    expect(html).toContain('<a href="/projects/project_home/health/issue_1">Review needs attention</a>');
+    expect(html).toContain('stuck-work');
+    expect(text).not.toContain('instance health issue');
     expect(text).not.toContain('review_operation_');
     expect(text).not.toContain('stuck_review_operation');
     expect(text).not.toContain(firstSeen);
     expect(text).toContain('3h 0m ago');
   });
 
-  it('keeps critical severity and count outside the loaded rows', () => {
-    const list: HealthIssueList = {
-      visible: true, operations_home_project_id: 'project_home', operators_configured: false,
-      open_count: 101, open_critical_count: 1, issues: [],
+  it('announces and labels an open critical review without duplicating its grouped row', () => {
+    const since = '2026-01-01T00:00:00Z';
+    const issue = {
+      id: 'health_issue_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      kind: 'stuck_review_operation',
+      state: 'open' as const,
+      first_seen_at: since,
+      last_seen_at: since,
+      occurrences: 1,
+      detail: 'Primary review issue.',
+      reminders: 0,
     };
-    const html = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" />);
-    expect(html).toContain('health-banner-critical');
-    expect(html).toContain('101 instance health issues are open');
-    expect(html).toContain('No operator assigned');
+    const work = {
+      kind: 'stuck_review_operation' as const,
+      channel: 'hosted' as const,
+      operation_id: 'review_operation_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      project_id: 'project_x',
+      project_name: 'FireMUD',
+      pull_number: 3525,
+      issue_id: issue.id,
+      since,
+      reminders: 0,
+      detail: issue.detail,
+    };
+    for (const projected of [false, true]) {
+      for (const severity of ['warning', 'critical'] as const) {
+        const list: HealthIssueList = {
+          visible: true,
+          operations_home_project_id: 'home',
+          operators_configured: true,
+          issues: [{ ...issue, severity }],
+          stuck_work: projected ? [work] : [],
+        };
+        const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="home" />);
+        expect(html).toContain(
+          'role="status"><summary>1 stuck work item' + (severity === 'critical' ? ' (critical)' : '') + '</summary>',
+        );
+        expect(html).toContain(
+          '<strong>' + (severity === 'critical' ? 'Critical: ' : '') + 'Review needs attention.</strong>',
+        );
+        expect(html.match(/Primary review issue[.]/g)).toHaveLength(1);
+        expect(html).not.toContain('instance health issue');
+      }
+    }
   });
 
-  it('groups only exact reported faults and retains unseen health counts', () => {
-    const since = '2026-12-18T10:00:00Z';
-    const issue = (id: string, kind: string, detail: string): HealthIssue => ({
-      id, kind, detail, state: 'open', severity: 'warning',
-      first_seen_at: since, last_seen_at: since, occurrences: 1, reminders: 0,
-    });
+  it('keeps a canonical review operation in Stuck Work once, alongside real Health issues', () => {
+    const since = new Date(Date.now() - 2 * 3600000).toISOString();
+    const review = {
+      id: 'health_issue_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      kind: 'stuck_review_operation',
+      severity: 'warning' as const,
+      state: 'open' as const,
+      first_seen_at: since,
+      last_seen_at: since,
+      occurrences: 1,
+      detail: 'Old review copy.',
+      reminders: 0,
+    };
     const list: HealthIssueList = {
-      visible: true, operations_home_project_id: 'project_home', operators_configured: true,
-      open_count: 5, open_critical_count: 0,
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
       issues: [
-        issue('detector', 'stuck_review_operation', 'Detector text'),
-        issue('related', 'controller_fault', 'Exact attempt report'),
-        issue('independent', 'controller_fault', 'Independent report'),
+        review,
+        { ...review, id: 'backup_issue', kind: 'backup_local', detail: 'Snapshot failed.' },
+        {
+          ...review,
+          id: 'health_issue_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          kind: 'controller_fault',
+          detail: 'Exact related report detail.',
+        },
+        {
+          ...review,
+          id: 'health_issue_cccccccccccccccccccccccccccccccc',
+          kind: 'controller_fault',
+          detail: 'Unrelated fault stays in Health.',
+        },
       ],
-      stuck_work: [{
-        kind: 'stuck_review_operation', project_id: 'project_home', project_name: 'Home',
-        pull_number: 12, since, reminders: 0, detail: 'Detector text', channel: 'hosted',
-        operation_id: 'exact', issue_id: 'detector', related_issue_ids: ['related'],
-      }],
+      stuck_work: [
+        {
+          kind: 'stuck_review_operation',
+          channel: 'hosted',
+          operation_id: 'review_operation_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          project_id: 'project_x',
+          project_name: 'FireMUD',
+          pull_number: 3525,
+          issue_id: review.id,
+          related_issue_ids: ['health_issue_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+          since,
+          reminders: 0,
+          detail: 'FireMUD PR #3525 Hosted review stopped.',
+        },
+      ],
     };
-    const html = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" />);
-    expect(html).toContain('3 instance health issues are open');
+    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    expect(html).toContain('2 instance health issues are open');
+    expect(html).toContain('Unrelated fault stays in Health.');
+    expect(html.match(/Exact related report detail[.]/g)).toHaveLength(1);
+    const stuck = html.indexOf('stuck-work');
+    expect(html.indexOf('Exact related report detail.')).toBeGreaterThan(stuck);
+    const legacy = renderToStaticMarkup(
+      <HealthBannerView list={{ ...list, stuck_work: [] }} projectID="project_home" />,
+    );
+    expect(legacy).toContain('3 instance health issues are open');
+    expect(legacy.indexOf('Exact related report detail.')).toBeLessThan(legacy.indexOf('stuck-work'));
+    expect(html).toContain('Local backup.');
     expect(html).toContain('1 stuck work item');
-    expect(html.match(/Detector text/g)).toHaveLength(1);
-    expect(html.match(/Exact attempt report/g)).toHaveLength(1);
-    expect(html).toContain('href="/projects/project_home/health/related"');
-    expect(html).toContain('<a href="/projects/project_home/health/detector">Review needs attention</a>');
-    for (const healthStatus of ['all', 'resolved'] as const) {
-      const filtered = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" healthStatus={healthStatus} />);
-      expect(filtered).toContain(`href="/projects/project_home/health/detector?status=${healthStatus}"`);
-      expect(filtered).toContain(`href="/projects/project_home/health/related?status=${healthStatus}"`);
-      expect(filtered.match(/Exact attempt report/g)).toHaveLength(1);
+    expect(html).toContain('FireMUD PR #3525 Hosted review stopped.');
+    expect(html).not.toContain('Old review copy.');
+    for (const placement of ['badges', 'menu'] as const) {
+      const header = renderToStaticMarkup(
+        <HealthBannerView list={list} projectID="project_home" placement={placement} />,
+      );
+      expect(header.match(/FireMUD PR #3525 Hosted review stopped[.]/g)).toHaveLength(1);
+      expect(header.match(/Exact related report detail[.]/g)).toHaveLength(1);
+      expect(header).not.toContain('Old review copy.');
     }
-    const withoutRelated: HealthIssueList = {
-      ...list,
+  });
+
+  it('puts both notices in the header as exclusive badges, or one Notices button on phones', () => {
+    const at = new Date(Date.now() - 3600000).toISOString();
+    const list = {
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
+      issues: [{ id: 'i1', kind: 'wake_failed', severity: 'critical', state: 'open', first_seen_at: at, detail: '' }],
+      stuck_work: [{ project_id: 'p', pull_number: 7, detail: 'PR #7 needs attention.', since: at, reminders: 1 }],
+    } as unknown as HealthIssueList;
+    const render = (placement: 'bars' | 'badges' | 'menu') =>
+      renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" placement={placement} />);
+    const badges = render('badges');
+    expect(badges).toContain('class="mast-notices" role="group" aria-label="Health and stuck work"');
+    expect(badges.match(/<details name="header-popover" class="[^"]*mast-notice"/gu)).toHaveLength(2);
+    const menu = render('menu');
+    expect(menu).toContain('class="header-menu mobile-notices mobile-notices-critical"');
+    expect(menu).toContain('<summary class="header-icon-button">Notices</summary>');
+    expect(menu.match(/name="header-popover"/gu)).toHaveLength(1);
+    const bars = render('bars');
+    expect(bars).not.toMatch(/header-popover|mast-notice|Notices/u);
+    expect(bars.match(/<details class="health-banner/gu)).toHaveLength(2);
+  });
+
+  it('shows front-of-queue stuck work as its own non-critical line, without health issues', () => {
+    const since = new Date(Date.now() - 10 * 3600000).toISOString();
+    const list = {
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
       issues: [],
-      stuck_work: list.stuck_work?.map(work => ({ ...work, related_issue_ids: [] })),
-    };
-    expect(renderToStaticMarkup(<HealthBanner list={withoutRelated} projectID="project_home" />))
-      .toContain('<a href="/projects/project_home/health/detector">Review needs attention</a>');
-    expect(html.match(/Independent report/g)).toHaveLength(1);
-    expect(renderToStaticMarkup(<HealthBanner list={list} projectID="other" />)).not.toContain('Detector text');
+      stuck_work: [
+        {
+          project_id: 'project_x',
+          project_name: 'FireMUD',
+          pull_number: 7,
+          detail: 'FireMUD PR #7 at aaaaaaaaaaaa still needs attention: decide findings.',
+          since,
+          reminders: 3,
+        },
+      ],
+    } as unknown as HealthIssueList;
+    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    const text = html.replace(/<[^>]+>/g, '');
+    expect(html).toContain('stuck-work');
+    expect(html).not.toContain('health-banner-critical');
+    expect(text).toContain('1 PR has stuck work');
+    expect(text).toContain('owner reminded 3+ times');
+    expect(text).not.toContain('instance health issue');
+    expect(text).toContain('10h 0m ago');
   });
 
-  it('counts projected open issues outside the ordinary page without inventing independent issues', () => {
-    const since = '2026-12-18T10:00:00Z';
-    const primary = (i: number): HealthIssue => ({
-      id: `review_${i}`, kind: 'stuck_review_operation', detail: 'Stuck review.',
-      state: 'open', severity: 'warning', first_seen_at: since, last_seen_at: since,
-      occurrences: 1, reminders: 0,
-    });
-    const issues = Array.from({ length: 100 }, (_, i) => primary(i));
+  it('shows quiet jobs and startup checks in stuck work without a fault banner', () => {
+    const since = new Date(Date.now() - 2 * 3600000).toISOString();
     const list: HealthIssueList = {
-      visible: true, operations_home_project_id: 'project_home', operators_configured: true,
-      issues,
-      stuck_work: [0, 100].map(i => ({
-        kind: 'stuck_review_operation', issue_id: primary(i).id,
-        project_id: 'project_home', project_name: 'Home', channel: 'hosted',
-        operation_id: `review_operation_${i}`, pull_number: i + 1,
-        since, reminders: 0, detail: 'Stuck review.',
-      })),
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
+      issues: [],
+      stuck_work: [
+        {
+          project_id: 'project_x',
+          project_name: 'Demo',
+          job_id: 'job_one',
+          kind: 'job_quiet',
+          detail: 'Demo · Ready daily report: No recent progress.',
+          since,
+          reminders: 1,
+        },
+        {
+          project_id: 'project_x',
+          project_name: 'Demo',
+          job_id: 'job_two',
+          kind: 'worker_startup_missing',
+          detail: 'Demo · Update help: Startup receipt missing.',
+          since,
+          reminders: 0,
+        },
+      ],
     };
-    const render = (value: HealthIssueList) =>
-      renderToStaticMarkup(<HealthBanner list={value} projectID="project_home" />);
-
-    for (const open_count of [101, undefined]) {
-      const html = render({ ...list, open_count });
-      expect(html).toContain('<summary>101 stuck work items</summary>');
-      expect(html).not.toContain('instance health issue');
-    }
-    expect(render({ ...list, open_count: 102 })).toContain('<summary>1 instance health issue is open</summary>');
-    const mixed = {
-      ...list,
-      issues: [...issues.slice(0, 99), { ...primary(99), id: 'disk', kind: 'disk_low', detail: 'Disk low.' }],
-    };
-    for (const open_count of [101, undefined]) {
-      const html = render({ ...mixed, open_count });
-      expect(html).toContain('<summary>100 stuck work items</summary>');
-      expect(html).toContain('<summary>1 instance health issue is open</summary>');
-      expect(html).toContain('Disk low.');
-    }
+    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    expect(html).toContain('2 stuck work items');
+    expect(html).toContain('No recent progress.');
+    expect(html).toContain('Startup receipt missing.');
+    expect(html).not.toContain('instance health issue');
+    expect(html).not.toContain('job_one');
   });
 
-  it('labels issue kinds without using their subject', () => {
-    expect(healthIssueLabel({ kind: 'backup_offsite' })).toBe('Offsite backup');
-    expect(healthIssueLabel({ kind: 'wake_failed' })).toBe('Worker wake failed');
-    expect(healthIssueLabel({ kind: 'something_new' })).toBe('Instance issue');
+  it('keeps only an offsite backup label as subject', () => {
+    expect(healthIssueLabel({ kind: 'backup_offsite', subject: 'b2' })).toBe('Offsite backup (b2)');
+    expect(healthIssueLabel({ kind: 'wake_failed', subject: 'project_x/worker_y' })).toBe('Worker wake failed');
+    expect(healthIssueLabel({ kind: 'something_new', subject: '' })).toBe('Instance issue');
+  });
+
+  it('keeps the Health filter in view on grouped stuck-work detail links', () => {
+    const stamp = '2026-01-01T00:00:00Z';
+    const issue = (id: string, kind: string): HealthIssue => ({
+      id,
+      kind,
+      state: 'open',
+      severity: 'warning',
+      first_seen_at: stamp,
+      last_seen_at: stamp,
+      occurrences: 1,
+      reminders: 0,
+      detail: `${id} detail.`,
+    });
+    const list = {
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
+      issues: [issue('detector', 'stuck_review_operation'), issue('related', 'controller_fault')],
+      stuck_work: [
+        {
+          kind: 'stuck_review_operation',
+          issue_id: 'detector',
+          related_issue_ids: ['related'],
+          project_id: 'project_x',
+          pull_number: 7,
+          since: stamp,
+          reminders: 0,
+          detail: 'PR #7 review stopped.',
+        },
+      ],
+    } as unknown as HealthIssueList;
+    const session = { project: { id: 'project_home' } } as unknown as Session;
+    const plain = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" session={session} />);
+    expect(plain).toContain('href="/projects/project_home/health/related"');
+    for (const healthStatus of ['all', 'resolved'] as const) {
+      const filtered = renderToStaticMarkup(
+        <HealthBannerView list={list} projectID="project_home" session={session} healthStatus={healthStatus} />,
+      );
+      expect(filtered).toContain(`href="/projects/project_home/health/related?status=${healthStatus}"`);
+      expect(filtered.match(/related detail[.]/g)).toHaveLength(1);
+    }
   });
 });

@@ -4,7 +4,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cimodel"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 // A proof is only a short-lived witness, not stored or transferable authority.

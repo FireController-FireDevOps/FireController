@@ -1,7 +1,5 @@
 import copy
-from contextlib import redirect_stderr, redirect_stdout
 import importlib
-from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -92,27 +90,6 @@ class ExactCIProofTests(unittest.TestCase):
         self.assertEqual(self.evaluate(), (True, True))
         self.assertEqual(self.calls, [RUNS, ARTIFACTS, JOBS, PRIOR])
 
-    def test_tip_delegation_requires_the_latest_exact_successful_full_run(self):
-        self.assertTrue(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
-        self.extra[RUNS] = complete("workflow_runs", [])
-        self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
-        newer = {**self.run, "id": 91, "status": "queued", "conclusion": None}
-        self.extra[RUNS] = complete("workflow_runs", [newer, self.run])
-        self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
-        del self.extra[RUNS]
-        self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, "d" * 40, self.read))
-        self.job(proof.MACOS)["conclusion"] = "skipped"
-        self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
-
-    def test_direct_tip_evidence_is_rechecked_when_the_same_run_starts_a_rerun(self):
-        repository = REPOSITORY["full_name"]
-        self.assertTrue(proof.has_exact_full_tip_ci(repository, PULL, MERGE, self.read))
-        self.assertTrue(proof.has_exact_full_tip_ci(repository, PULL, MERGE, self.read))
-        # The inventory still shows attempt one while the run itself advances.
-        self.extra[PRIOR] = {**self.run, "run_attempt": 2, "status": "in_progress", "conclusion": None}
-        self.assertFalse(proof.has_exact_full_tip_ci(repository, PULL, MERGE, self.read))
-        self.assertEqual(self.calls, [RUNS, ARTIFACTS, JOBS, PRIOR] * 3)
-
     def test_macos_only_when_another_family_failed(self):
         self.run["conclusion"] = "failure"
         self.job("Packaged qualification")["conclusion"] = "failure"
@@ -122,9 +99,9 @@ class ExactCIProofTests(unittest.TestCase):
         for name, value in (("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_EVENT_NAME", "push")):
             with self.subTest(name=name), patch.dict(self.env, {name: value}):
                 self.assertEqual(self.evaluate(), (False, False))
-        for base in ("develop", "DeVeLoP", "Main"):
-            with self.subTest(base=base):
-                self.event["pull_request"]["base"]["ref"] = base
+        for ref in ("main", "develop", "Main", "DEVELOP", "DeVeLoP"):
+            with self.subTest(ref=ref):
+                self.event["pull_request"]["base"]["ref"] = ref
                 self.assertEqual(self.evaluate(), (False, False))
         self.event["pull_request"]["base"]["ref"] = "stack/parent"
         self.event["pull_request"]["head"]["repo"] = {"id": 102, "full_name": "example/fork"}
@@ -192,26 +169,38 @@ class ExactCIProofTests(unittest.TestCase):
 
     def test_cli_fails_closed_on_malformed_truncated_and_unavailable_provider_evidence(self):
         self.event_file.write_text(json.dumps(self.event), encoding="utf-8")
-        cases = [
+        errors = [
             ({"total_count": 2, "workflow_runs": [self.run]}, "ValueError"),
             (complete("workflow_runs", [{**self.run, "pull_requests": [{**PULL, "base": {}}]}]), "KeyError"),
-            (complete("workflow_runs", []), ""),
-            (subprocess.TimeoutExpired("private provider detail", 8), "TimeoutExpired"),
+            (subprocess.TimeoutExpired("gh", 8, output="private provider diagnostic"), "TimeoutExpired"),
         ]
-        for result, expected_error in cases:
-            with self.subTest(expected_error=expected_error), patch.dict(proof.os.environ, self.env, clear=True):
-                stdout, stderr = StringIO(), StringIO()
-                with patch.object(proof.subprocess, "run") as process, redirect_stdout(stdout), redirect_stderr(stderr):
+        for result, name in errors:
+            with self.subTest(result=result), patch.dict(proof.os.environ, self.env, clear=True):
+                with patch.object(proof.subprocess, "run") as process, patch("builtins.print") as output:
                     if isinstance(result, Exception):
                         process.side_effect = result
                     else:
                         process.return_value = subprocess.CompletedProcess([], 0, json.dumps(result).encode())
                     proof.main()
-                self.assertEqual(stdout.getvalue(), "heavy=false\nmacos=false\n")
-                self.assertEqual(stderr.getvalue(), (
-                    f"Exact CI proof lookup failed: {expected_error}; running normal checks.\n" if expected_error else ""
-                ))
+                self.assertEqual([call.args for call in output.call_args_list], [
+                    (f"Exact CI proof lookup failed: {name}; running normal checks.",),
+                    ("heavy=false",), ("macos=false",),
+                ])
+                self.assertEqual(output.call_args_list[0].kwargs, {"file": proof.sys.stderr})
+                self.assertEqual(output.call_args_list[1].kwargs, {})
+                self.assertEqual(output.call_args_list[2].kwargs, {})
                 self.assertEqual(process.call_args.args[0], ["gh", "api", "--method", "GET", RUNS])
+
+    def test_cli_exact_comparison_mismatch_silently_returns_no_proof(self):
+        self.event_file.write_text(json.dumps(self.event), encoding="utf-8")
+        mismatch = {**self.run, "path": ".github/workflows/other.yml"}
+        payload = json.dumps(complete("workflow_runs", [mismatch])).encode()
+        with patch.dict(proof.os.environ, self.env, clear=True):
+            with patch.object(proof.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, payload)):
+                with patch("builtins.print") as output:
+                    proof.main()
+        self.assertEqual([call.args for call in output.call_args_list], [("heavy=false",), ("macos=false",)])
+        self.assertTrue(all(not call.kwargs for call in output.call_args_list))
 
 
 if __name__ == "__main__":

@@ -1,120 +1,64 @@
+"""Preview gate ownership without invoking the actual lock or any workload."""
+
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-from pathlib import Path
+
 
 MAKEFILE = Path(__file__).resolve().parents[2] / "Makefile"
 
-BUDGET_PACKAGE = "github.com/benhook1013/FireController/internal/reviewruntime"
-BUDGET_TEST = "TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart"
-BUDGET_STEPS = (
-    "go list ./...",
-    f"go test -race=false -list ^{BUDGET_TEST}$ {BUDGET_PACKAGE}",
-    f"go test -race=false -v -count=1 -timeout=20m -run ^{BUDGET_TEST}$ {BUDGET_PACKAGE}",
-)
-
 
 @unittest.skipUnless(shutil.which("make") and os.name == "posix", "requires GNU Make on POSIX")
-class MakeCheckTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        shutil.copyfile(MAKEFILE, self.root / "Makefile")
-        (self.root / "tools/ci").mkdir(parents=True)
-        (self.root / "tools/ci/machine_lock.py").write_text(
-            "import subprocess, sys\n"
-            "from pathlib import Path\n"
-            "with Path('calls').open('a') as calls:\n"
-            "    calls.write('lock\\n')\n"
-            "sys.exit(subprocess.call(sys.argv[sys.argv.index('--') + 1:]))\n"
-        )
-        for suite, marker in (("ci", "ci-selection"), ("deploy", "deploy-selection")):
-            directory = self.root / "tools" / suite
-            directory.mkdir(exist_ok=True)
-            verify_deploy_environment = (
-                "        self.assertTrue(Path(os.environ['TMPDIR']).is_symlink())\n"
-                "        self.assertNotEqual(Path(os.environ['TMPDIR']), Path(os.environ['TMPDIR']).resolve())\n"
-                "        previous = os.umask(0o022)\n"
-                "        os.umask(previous)\n"
-                "        self.assertEqual(previous, 0o022)\n"
-            ) if suite == "deploy" else ""
-            (directory / "test_marker.py").write_text(
-                "import os\n"
-                "import unittest\n"
-                "from pathlib import Path\n"
-                "class MarkerTest(unittest.TestCase):\n"
-                "    def test_discovery(self):\n"
-                + verify_deploy_environment
-                + "        with Path('calls').open('a') as calls:\n"
-                f"            calls.write({(marker + chr(10))!r})\n"
+class MakeGatePreviewTest(unittest.TestCase):
+    def preview(self, mode, *goals):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copyfile(MAKEFILE, root / "Makefile")
+            env = dict(os.environ)
+            for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS"):
+                env.pop(name, None)
+            # If make attempts any real command instead of showing the preview,
+            # record it and fail; the recursive make process itself is real.
+            for name in ("python3", "go", "gofmt", "npm", "actionlint", "fixture-lock"):
+                command = root / name
+                command.write_text("#!/bin/sh\nprintf '%s\\n' \"$0\" >> calls\nexit 99\n")
+                command.chmod(0o755)
+            env["PATH"] = str(root) + os.pathsep + env["PATH"]
+            run = subprocess.run(
+                ["make", mode, "--no-print-directory", "-j2", "MACHINE_LOCK=fixture-lock", "ACTIONLINT=actionlint",
+                 "GO=go", "GOFMT=gofmt", *goals],
+                cwd=root, env=env, capture_output=True, text=True, check=True, timeout=15,
             )
-        for name in ("go", "gofmt", "actionlint", "npm"):
-            command = self.root / name
-            script = f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> calls\n'
-            if name == "go":
-                script += (
-                    f'if [ "$1" = list ]; then printf "%s\\n" "{BUDGET_PACKAGE}";\n'
-                    f'elif [ "$1 $2 $3" = "test -race=false -list" ]; then printf "%s\\n" "{BUDGET_TEST}"; fi\n'
-                )
-            command.write_text(script)
-            command.chmod(0o755)
+            self.assertFalse((root / "calls").exists())
+            self.assertNotIn("fixture-lock", run.stdout)
+            return run.stdout
 
-    def make(self, *args):
-        env = {k: v for k, v in os.environ.items() if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES"}}
-        env["PATH"] = str(self.root) + os.pathsep + env["PATH"]
-        return subprocess.run(
-            ["make", "--no-print-directory", "GO=go", "GOFMT=gofmt", "ACTIONLINT=actionlint", *args],
-            cwd=self.root,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
+    def test_locked_check_previews_each_explicit_owned_step_once(self):
+        for goals in (("check",), ("check", "test-race", "test-budgets", "vet", "browser-snapshot"),
+                      ("test-race", "browser-snapshot", "check-steps", "check")):
+            with self.subTest(goals=goals):
+                output = self.preview("-n", *goals)
+                for step in (
+                    "tools/ci/go-tests.py run --race --jobs",
+                    "go list ./...",
+                    "go vet ./...",
+                    "npm --prefix webapp run snapshot",
+                    "npm run docs:check",
+                ):
+                    self.assertEqual(output.count(step), 1, msg=step)
 
-    def test_check_dry_run_prints_steps_without_running_lock_or_workloads(self):
-        output = self.make("-n", "check").stdout
-        self.assertIn("go test -race", output)
-        self.assertIn("go vet", output)
-        self.assertIn("npm run docs:check", output)
-        self.assertFalse((self.root / "calls").exists())
+    def test_standalone_race_and_unrelated_build_keep_recipes(self):
+        self.assertIn("tools/ci/go-tests.py run --race --jobs", self.preview("-n", "test-race"))
+        output = self.preview("-n", "check", "build")
+        self.assertEqual(output.count("go build -trimpath"), 3)
 
-    def read_steps(self, *args):
-        calls = self.root / "calls"
-        calls.unlink(missing_ok=True)
-        self.make(*args)
-        steps = calls.read_text().splitlines()
-        return sorted(s.split(" -", 1)[0].rstrip() if s.startswith(("go test -race ", "actionlint -")) else s.rstrip() for s in steps)
-
-    def test_check_shares_all_explicit_check_steps(self):
-        goals = ("check-steps", "workflow-check", "ci-selection-check", "browser-check", "fmt-check", "test", "docs-check", "test-race", "test-budgets", "vet")
-        expected = sorted(("lock", "actionlint", "ci-selection", "deploy-selection", "npm --prefix webapp run check", "gofmt -l cmd internal tools", "go test", "go vet ./...", "npm run docs:check", *BUDGET_STEPS))
-        for args in (("check",), ("-j2", "check", "test-race"), ("-j2", "test-race", "check"), ("-j4", "check", *goals), ("-j4", *goals, "check")):
-            with self.subTest(args=args):
-                self.assertEqual(self.read_steps(*args), expected)
-
-    def test_check_steps_still_work_without_check(self):
-        expected = {
-            "workflow-check": ["actionlint"],
-            "ci-selection-check": ["ci-selection", "deploy-selection"],
-            "browser-check": ["npm --prefix webapp run check"],
-            "fmt-check": ["gofmt -l cmd internal tools"],
-            "test": ["go test", "go vet ./...", *BUDGET_STEPS],
-            "test-budgets": BUDGET_STEPS,
-            "test-race": ["go test"],
-            "vet": ["go vet ./..."],
-            "docs-check": ["npm run docs:check"],
-        }
-        for goal, steps in expected.items():
-            with self.subTest(goal=goal):
-                self.assertEqual(self.read_steps(goal), sorted(steps))
-        self.assertEqual(self.read_steps("check-steps"), sorted(s for goal, steps in expected.items() if goal not in {"test-race", "test-budgets", "vet"} for s in steps))
-
-    def test_check_does_not_swallow_an_unrelated_goal(self):
-        steps = self.read_steps("-j2", "check", "build")
-        self.assertEqual(steps.count("lock"), 1)
-        self.assertEqual(steps.count("npm --prefix webapp run build"), 1)
-        self.assertEqual(sum(s.startswith("go build ") for s in steps), 3)
+    def test_predeploy_keeps_balanced_work_and_omits_browser_snapshot(self):
+        output = self.preview("--dry-run", "check-predeploy")
+        self.assertIn("tools/ci/go-tests.py run --no-race --cache", output)
+        self.assertIn("tools/ci/go-tests.py run --race --cache", output)
+        self.assertEqual(output.count("--predeploy-base 'origin/develop'"), 2)
+        self.assertEqual(output.count("--slow-seconds 3"), 2)
+        self.assertNotIn("npm --prefix webapp run snapshot", output)

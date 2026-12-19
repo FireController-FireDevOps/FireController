@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // CapturedHosted reports retained source facts only. Complete means a supported
@@ -22,6 +22,7 @@ type CapturedHosted struct {
 
 	// Internal attribution fact, never final evidence or completion credit.
 	publicationFinished bool
+	commandFinished     bool
 	rejectionState      string
 }
 
@@ -34,6 +35,18 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	if err != nil || result.Reason != "capture_retained" {
 		return result, err
 	}
+	return deriveHostedEvidenceWithOptionalArchitecture(ctx, captures, engine, attempt, retained, result, true, func(input reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error) {
+		return engine.RecordReviewEvidence(ctx, attempt.ProjectID, attempt.ID, input)
+	})
+}
+
+// deriveHostedEvidence shares the full decoder and original baseline checks.
+// The terminal-repair path supplies an in-memory sink, never a journal write.
+func deriveHostedEvidence(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, retained HostedCaptureRecord, result CapturedHosted, recordEvidence func(reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error)) (CapturedHosted, error) {
+	return deriveHostedEvidenceWithOptionalArchitecture(ctx, captures, engine, attempt, retained, result, false, recordEvidence)
+}
+
+func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, retained HostedCaptureRecord, result CapturedHosted, optionalArchitecture bool, recordEvidence func(reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error)) (CapturedHosted, error) {
 	anchor := *attempt.Anchor
 	ref := result.Capture
 	inventory, err := reviewprovider.ExtractHostedFindings(retained.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
@@ -41,6 +54,7 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 		result.Reason = "capture_invalid"
 		return result, nil
 	}
+	result.commandFinished = inventory.Publication.CommandFinished
 	var baseline HostedCaptureRecord
 	var baselineReason string
 	var baselineErr error
@@ -74,13 +88,45 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 			return result, baselineErr
 		}
 		if baselineReason == "" {
-			fallback, err := reviewprovider.ExtractHostedFindingsWithBaseline(retained.Snapshot, baseline.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
+			projected, err := engine.ProjectHostedCheckpointFileEdits(ctx, attempt.ProjectID, attempt.ID, baseline.Snapshot, retained.Snapshot)
+			if err != nil {
+				return result, err
+			}
+			fallback, err := reviewprovider.ExtractHostedFindingsWithBaseline(projected, baseline.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
+			if err == nil && !fallback.Complete && fallback.Reason == "publication_not_proven" {
+				// CodeRabbit no longer replies "Full review finished" and may
+				// omit its publication marker: its retained finished check run
+				// on the exact head then proves the submitted review finished.
+				if check, ok := hostedFinishedCheck(ctx, engine, attempt); ok {
+					if checked, checkErr := reviewprovider.ExtractHostedFindingsWithBaselineAndCheck(projected, baseline.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting, check); checkErr == nil && checked.Complete {
+						fallback = checked
+					}
+				}
+			}
 			if err == nil && (fallback.Complete || fallback.Reason == "hosted_finished_inventory_unproven" || fallback.Publication.State == "rate_limited" || fallback.Publication.State == "failed" || fallback.Publication.State == "ambiguous" || fallback.Publication.State == "active" && (fallback.Reason == "publication_not_proven" || fallback.Reason == "missing_publication_batches")) {
 				inventory = fallback
 			}
 		}
 	}
+	// Strict decoders failed: import what can be read, with each gap named as a
+	// coverage limit on the card. Attribution and clean-review proof stay strict.
+	if !inventory.Complete && inventory.Publication.Trigger.State == "adopted" {
+		if lenient, err := reviewprovider.ExtractHostedFindingsLenient(retained.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting); err == nil && lenient.Complete && lenient.Publication.State == "attributed" && lenient.Publication.StandingZero == nil && len(lenient.Findings) > 0 {
+			inventory = lenient
+		}
+	}
+	// CodeRabbit no longer replies "Full review finished" and sometimes omits
+	// its publication marker. Its own finished check run on the exact head,
+	// retained for this attempt, then proves the submitted review finished.
+	if !inventory.Complete && inventory.Reason == "publication_not_proven" && inventory.Publication.Trigger.State == "adopted" {
+		if check, ok := hostedFinishedCheck(ctx, engine, attempt); ok {
+			if checked, err := reviewprovider.ExtractHostedFindingsWithCheck(retained.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting, check); err == nil && checked.Complete && checked.Publication.State == "attributed" {
+				inventory = checked
+			}
+		}
+	}
 	if !inventory.Complete || inventory.Publication.State != "attributed" {
+		result.commandFinished = result.commandFinished || reviewprovider.HostedCheckOnlyFinished(inventory.Publication, anchor.CandidateSHA, anchor.ParentSHA, anchor.MergeBaseSHA)
 		if inventory.Publication.State == "rate_limited" || inventory.Publication.State == "failed" {
 			result.rejectionState = inventory.Publication.State
 		}
@@ -127,39 +173,23 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 		metadata.StandingSummary = &reviewexec.HostedStandingSummaryMetadata{CommentID: standing.Summary.ID, ProviderRunID: standing.ProviderRunID, UpdatedAt: standing.Summary.UpdatedAt.Format(time.RFC3339Nano)}
 	}
 	if submitted := publication.SubmittedReview; submitted != nil {
-		metadata.SubmittedReview = &reviewexec.HostedSubmittedReviewMetadata{ProviderRunID: submitted.ProviderRunID, AcknowledgementCommentID: submitted.Acknowledgement.ID}
+		metadata.SubmittedReview = &reviewexec.HostedSubmittedReviewMetadata{ProviderRunID: submitted.ProviderRunID, AcknowledgementCommentID: submitted.Acknowledgement.ID, CheckRunID: submitted.CheckRunID}
 	}
-	finishedAt := publication.FinishedAt
-	seenReviewIDs := make(map[int64]bool, len(publication.Batches))
 	for _, batch := range publication.Batches {
 		metadata.ReviewIDs = append(metadata.ReviewIDs, batch.ID)
-		seenReviewIDs[batch.ID] = true
 	}
-	// The marked publication still owns comparison proof. Only retain extra
-	// provider/head/trigger-window eligible reviews that supplied decoded
-	// architecture findings, not every review observed in that window.
-	if publication.PublicationID != "" && publication.ProviderAttemptID != "" {
-		contributors := make(map[int64]bool)
-		for _, finding := range inventory.Findings {
-			if finding.Kind == "architecture" {
-				contributors[finding.ReviewID] = true
-			}
-		}
-		for _, eligible := range publication.EligibleReviews {
-			if contributors[eligible.ID] && !seenReviewIDs[eligible.ID] {
-				if !reviewprovider.HostedContributorComparisonCompatible(eligible.Body, anchor.CandidateSHA, base) {
-					result.Reason = "comparison_unproven"
-					return result, nil
-				}
-				metadata.ReviewIDs = append(metadata.ReviewIDs, eligible.ID)
-				seenReviewIDs[eligible.ID] = true
-				if eligible.SubmittedAt.After(finishedAt) {
-					finishedAt = eligible.SubmittedAt
-				}
-			}
+	finishedAt := publication.FinishedAt
+	findings := inventory.Findings
+	if optionalArchitecture && attempt.State == "active" {
+		extra := reviewprovider.SameComparisonHostedArchitecture(inventory, anchor.CandidateSHA, base)
+		if len(extra.Findings) > 0 {
+			findings = append(append([]reviewprovider.HostedFinding{}, findings...), extra.Findings...)
+			metadata.ReviewIDs = append(metadata.ReviewIDs, extra.ReviewIDs...)
+			review.ReportedFindings = int64(len(findings))
+			finishedAt = extra.FinishedAt
 		}
 	}
-	for _, finding := range inventory.Findings {
+	for _, finding := range findings {
 		plain := reviewprovider.ParsedFinding{Title: finding.Title, Detail: finding.Detail, Severity: finding.Severity, Path: finding.Path}
 		if finding.StartLine != nil {
 			plain.StartLine = *finding.StartLine
@@ -179,11 +209,25 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	// Source-level finding bounds do not bound canonical JSON: HTML characters
 	// expand when encoded. Keep the raw journaled observation inspectable while
 	// leaving the unique final-evidence slot free if the ledger cannot hold it.
+	if len(findings) > len(inventory.Findings) && (len(canonical) > reviewexec.MaxEvidenceInputBytes || reviewexec.ValidateRetainedReviewCapture(input) != nil) {
+		// Supplementary rows must not make a previously valid primary
+		// result violate its canonical size or immutable ledger contract.
+		input.Review.Findings = input.Review.Findings[:len(inventory.Findings)]
+		input.Review.ReportedFindings = int64(len(inventory.Findings))
+		input.Hosted.Sources = input.Hosted.Sources[:len(inventory.Findings)]
+		input.Hosted.ReviewIDs = input.Hosted.ReviewIDs[:len(publication.Batches)]
+		input.FinishedAt = publication.FinishedAt.Format(time.RFC3339Nano)
+		canonical, err = json.Marshal(input)
+		if err != nil {
+			result.Reason = "evidence_unavailable"
+			return result, core.Fail("validation_failed", "The parsed review capture could not be encoded.", 400)
+		}
+	}
 	if len(canonical) > reviewexec.MaxEvidenceInputBytes {
 		result.Reason = "finding_inventory_limit"
 		return result, nil
 	}
-	result.Receipt, err = engine.RecordReviewEvidence(ctx, attempt.ProjectID, attempt.ID, input)
+	result.Receipt, err = recordEvidence(input)
 	if err != nil {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "validation_failed" {
@@ -330,4 +374,23 @@ func hostedProcessingCandidate(snapshot reviewprovider.HostedPublicationSnapshot
 		}
 	}
 	return false
+}
+
+// hostedFinishedCheck returns CodeRabbit's finished, unstopped check run that
+// the observer already retained for this attempt's trigger and exact head. A
+// processing-comment observation keeps the check fields merged beside it.
+func hostedFinishedCheck(ctx context.Context, engine *reviewexec.Engine, attempt reviewexec.Attempt) (reviewprovider.HostedProviderCheck, bool) {
+	activity, err := engine.ReadHostedAttemptActivity(ctx, attempt.ProjectID, attempt)
+	if err != nil || activity == nil || !reviewexec.HostedActivityKind(activity.Kind) || activity.CheckRunID <= 0 || activity.CheckStopped || activity.CheckFinishedAt == "" {
+		return reviewprovider.HostedProviderCheck{}, false
+	}
+	started, err := time.Parse(time.RFC3339Nano, activity.CheckStartedAt)
+	if err != nil {
+		return reviewprovider.HostedProviderCheck{}, false
+	}
+	finished, err := time.Parse(time.RFC3339Nano, activity.CheckFinishedAt)
+	if err != nil || finished.Before(started) {
+		return reviewprovider.HostedProviderCheck{}, false
+	}
+	return reviewprovider.HostedProviderCheck{ID: activity.CheckRunID, StartedAt: started, FinishedAt: finished}, true
 }

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/githubhook"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestLifecycleHintClaimRechecksCooldownAfterSourceRead(t *testing.T) {
@@ -66,7 +66,7 @@ func TestLifecycleHintClaimRechecksCooldownAfterSourceRead(t *testing.T) {
 				t.Fatal("claim did not pass its initial account check and block on source selection")
 			}
 			s.mu.Lock()
-			s.finishAccountLocked(lifecycleTarget{account: binding.account, project: binding.project, lane: lifecycleMetadata}, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 60}, clock.Now())
+			s.finishAccountLocked(lifecycleTarget{account: binding.account, project: binding.project, lane: lifecycleMetadata}, &reviewprovider.Error{Code: "provider_rate_limited", Status: 429, RetryAfterSeconds: 60}, clock.Now())
 			until := s.accounts[binding.account].until
 			s.mu.Unlock()
 			if expired {

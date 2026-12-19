@@ -14,12 +14,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const noteTimeFormat = "2006-01-02T15:04:05.000000000Z"
-const maxNoteBodyBytes = 16 << 10
 const maxNoteResponse = 128 << 10
 const maxNotePageResponse = 512 << 10
 const noteColumns = "id,project_id,COALESCE(worker_id,''),COALESCE(job_id,''),phase,kind,body,status,status_reason,revision,created_at,updated_at"
@@ -116,10 +116,10 @@ func noteText(value string, limit int, nonblank, multiline bool) bool {
 func validNoteState(n note) bool {
 	created, cErr := time.Parse(time.RFC3339Nano, n.CreatedAt)
 	updated, uErr := time.Parse(time.RFC3339Nano, n.UpdatedAt)
-	return validPrimaryID(n.ID) && validStoredJobProjectID(n.ProjectID) && validNoteContent(n) && n.Revision >= 1 && cErr == nil && uErr == nil && !created.IsZero() && !updated.IsZero() && len(n.CreatedAt) <= 64 && len(n.UpdatedAt) <= 64
+	return validPrimaryID(n.ID) && validPrimaryID(n.ProjectID) && validNoteContent(n) && n.Revision >= 1 && cErr == nil && uErr == nil && !created.IsZero() && !updated.IsZero() && len(n.CreatedAt) <= 64 && len(n.UpdatedAt) <= 64
 }
 func validNoteContent(n note) bool {
-	return (n.WorkerID != "" || n.JobID != "" || n.Phase != "") && (n.WorkerID == "" || validPrimaryID(n.WorkerID)) && (n.JobID == "" || validPrimaryID(n.JobID)) && noteText(n.Phase, 200, n.Phase != "", false) && (n.Kind == "reminder" || n.Kind == "source") && noteText(n.Body, maxNoteBodyBytes, true, true) && noteText(n.StatusReason, 1024, n.Status == "dismissed", true) && ((n.Status == "pending" || n.Status == "consumed") && n.StatusReason == "" || n.Status == "dismissed")
+	return (n.WorkerID != "" || n.JobID != "" || n.Phase != "") && (n.WorkerID == "" || validPrimaryID(n.WorkerID)) && (n.JobID == "" || validPrimaryID(n.JobID)) && noteText(n.Phase, 200, n.Phase != "", false) && (n.Kind == "reminder" || n.Kind == "source") && noteText(n.Body, 16<<10, true, true) && noteText(n.StatusReason, 1024, n.Status == "dismissed", true) && ((n.Status == "pending" || n.Status == "consumed") && n.StatusReason == "" || n.Status == "dismissed")
 }
 func validNoteRevision(n noteRevision) bool {
 	return validNoteState(n.note) && validPrimaryID(n.ActorID) && (n.ActorWorkerID == "" || validPrimaryID(n.ActorWorkerID)) && n.RecordedAt == n.UpdatedAt
@@ -192,7 +192,7 @@ func appendNoteRevision(ctx context.Context, tx *sql.Tx, scope core.Scope, n not
 }
 func createNote(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -253,7 +253,7 @@ func createNote(store *core.Store) http.HandlerFunc {
 }
 func patchNote(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -277,7 +277,7 @@ func patchNote(store *core.Store) http.HandlerFunc {
 			return
 		}
 		// Validate supplied text before fingerprinting (JSON cannot preserve bad UTF-8).
-		if req.WorkerID != nil && *req.WorkerID != "" && !validPrimaryID(*req.WorkerID) || req.JobID != nil && *req.JobID != "" && !validPrimaryID(*req.JobID) || req.Phase != nil && !noteText(*req.Phase, 200, *req.Phase != "", false) || req.Kind != nil && *req.Kind != "reminder" && *req.Kind != "source" || req.Body != nil && !noteText(*req.Body, maxNoteBodyBytes, true, true) || req.Status != nil && *req.Status != "pending" && *req.Status != "consumed" && *req.Status != "dismissed" || req.StatusReason != nil && !noteText(*req.StatusReason, 1024, false, true) || req.Status != nil && *req.Status == "dismissed" && (req.StatusReason == nil || strings.TrimSpace(*req.StatusReason) == "") {
+		if req.WorkerID != nil && *req.WorkerID != "" && !validPrimaryID(*req.WorkerID) || req.JobID != nil && *req.JobID != "" && !validPrimaryID(*req.JobID) || req.Phase != nil && !noteText(*req.Phase, 200, *req.Phase != "", false) || req.Kind != nil && *req.Kind != "reminder" && *req.Kind != "source" || req.Body != nil && !noteText(*req.Body, 16<<10, true, true) || req.Status != nil && *req.Status != "pending" && *req.Status != "consumed" && *req.Status != "dismissed" || req.StatusReason != nil && !noteText(*req.StatusReason, 1024, false, true) || req.Status != nil && *req.Status == "dismissed" && (req.StatusReason == nil || strings.TrimSpace(*req.StatusReason) == "") {
 			core.WriteError(w, noteValidation())
 			return
 		}
@@ -342,7 +342,7 @@ func patchNote(store *core.Store) http.HandlerFunc {
 	}
 }
 func noteReadScope(store *core.Store, w http.ResponseWriter, r *http.Request) (core.Scope, string, bool) {
-	scope, err := store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "invalid_query")
 	}
@@ -449,7 +449,7 @@ type notePosition struct {
 
 func listNotes(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -479,22 +479,15 @@ func listNotes(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, core.Fail("invalid_query", "Use valid exact note filters; assignment expansion requires a worker.", 400))
 			return
 		}
-		requestedFilter := filter
 		filter = filter.canonical()
 		limit, err := core.PageLimit(r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		cursor := q.Get("cursor")
-		after, err := parseNoteCursor(store, scope, filter, cursor)
-		if err != nil && requestedFilter != filter {
-			// Older cursors signed the requested worker filter. Follow
-			// that same narrower query for the entire continuation.
-			if legacyAfter, legacyErr := parseNoteCursor(store, scope, requestedFilter, cursor); legacyErr == nil {
-				after, err, filter = legacyAfter, nil, requestedFilter
-			}
-		}
+		filterBytes, _ := json.Marshal(filter)
+		filterKey := string(filterBytes)
+		after, err := store.ParseCursor(scope, filterKey, q.Get("cursor"))
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -517,7 +510,7 @@ func listNotes(store *core.Store) http.HandlerFunc {
 			if after != "" {
 				selected = &position
 			}
-			result, err = readNotePage(ctx, tx, store, scope, filter, limit, selected, maxNotePageResponse)
+			result, err = readNotePage(ctx, tx, store, scope, filter, limit, selected)
 			return err
 		})
 		if err != nil {
@@ -528,38 +521,15 @@ func listNotes(store *core.Store) http.HandlerFunc {
 	}
 }
 
-func noteCursorBinding(scope core.Scope, filter string) (core.Scope, string) {
-	bounded := boundedJobsCursorScope(scope)
-	if bounded.ProjectID != scope.ProjectID {
-		return bounded, "notes-current-compact:" + filter
-	}
-	return scope, filter
-}
-
-func parseNoteCursor(store *core.Store, scope core.Scope, filter noteListFilter, token string) (string, error) {
+// readNotePage uses the caller's authorized snapshot and ordinary list cursor
+// identity. Resume context and explicit notes reads share this bounded selection.
+func readNotePage(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, filter noteListFilter, limit int, position *notePosition) (notePage, error) {
+	filter = filter.canonical()
 	filterBytes, _ := json.Marshal(filter)
 	filterKey := string(filterBytes)
-	cursorScope, cursorKey := noteCursorBinding(scope, filterKey)
-	after, err := store.ParseCursor(cursorScope, cursorKey, token)
-	if err != nil && cursorKey != filterKey {
-		return store.ParseCursor(scope, filterKey, token)
-	}
-	return after, err
-}
-
-// readNotePage uses the caller's authorized snapshot and the exact filter that
-// was bound to this traversal. Resume context and explicit list reads share it.
-func readNotePage(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, filter noteListFilter, limit int, position *notePosition, budget int) (notePage, error) {
-	filterBytes, _ := json.Marshal(filter)
-	cursorScope, cursorKey := noteCursorBinding(scope, string(filterBytes))
 	result := notePage{Items: make([]noteSummary, 0, limit)}
-	// Only materialize bodies within the decoded budget's storage envelope.
-	// An invalid projection is blank, which the existing scanner refuses;
-	// valid payloads still face exact UTF-8 validation after scanning.
-	query := `SELECT id,project_id,COALESCE(worker_id,''),COALESCE(job_id,''),phase,kind,
-		CASE WHEN typeof(body)='text' AND octet_length(body)<=?*octet_length('a') THEN body ELSE '' END,
-		status,status_reason,revision,created_at,updated_at FROM notes WHERE project_id=?`
-	args := []any{maxNoteBodyBytes, scope.ProjectID}
+	query := `SELECT ` + noteColumns + ` FROM notes WHERE project_id=?`
+	args := []any{scope.ProjectID}
 	if filter.WorkerID != "" {
 		if filter.IncludeAssignedJobs {
 			query += ` AND (worker_id=? OR EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=notes.project_id AND j.id=notes.job_id AND j.worker_id=?))`
@@ -585,54 +555,38 @@ func readNotePage(ctx context.Context, tx *sql.Tx, store *core.Store, scope core
 	if err != nil {
 		return result, err
 	}
-	var last notePosition
-	// Reserve the maximum accepted cursor and the enclosing page fields.
-	used := 4096 + 64
+	values := make([]note, 0, limit)
 	for rows.Next() {
-		// The extra row only reports continuation; its state is not part of
-		// this page and is validated only when requested.
-		if len(result.Items) == limit {
-			result.HasMore = true
-			break
-		}
 		n, err := scanNote(rows)
 		if err != nil {
 			rows.Close()
 			return result, err
 		}
-		item := compactNote(n)
-		encoded, err := json.Marshal(item)
-		if err != nil {
-			rows.Close()
-			return result, err
-		}
-		if used+len(encoded)+1 > budget {
-			if len(result.Items) == 0 {
-				rows.Close()
-				return result, core.Fail("response_too_large", "One note exceeds the encoded response budget.", http.StatusRequestEntityTooLarge)
-			}
+		if len(values) == limit {
 			result.HasMore = true
 			break
 		}
-		used += len(encoded) + 1
-		result.Items = append(result.Items, item)
-		last = notePosition{CreatedAt: n.CreatedAt, ID: n.ID}
+		values = append(values, n)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return result, err
 	}
+	for _, n := range values {
+		result.Items = append(result.Items, compactNote(n))
+	}
 	if result.HasMore {
-		data, _ := json.Marshal(last)
-		result.Cursor = store.Cursor(cursorScope, cursorKey, string(data))
+		last := values[len(values)-1]
+		data, _ := json.Marshal(notePosition{CreatedAt: last.CreatedAt, ID: last.ID})
+		result.Cursor = store.Cursor(scope, filterKey, string(data))
 	}
 	return result, nil
 }
 
 func noteHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

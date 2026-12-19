@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/fixturestore"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 // Synthetic drivers exercise ownership without invoking a provider or executor.
@@ -110,7 +110,7 @@ func newObserverTestFixture(t *testing.T) *observerTestFixture {
 		if _, err := f.engine.Configure(t.Context(), scope, "configure", reviewexec.Configuration{ExpectedRevision: &zero, CapabilityID: project, Mode: "independent", Queue: []int64{1}, Channels: []string{"hosted"}}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.engine.ConfigurePolicy(t.Context(), scope, "policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"hosted"}, PausedChannels: []string{}}); err != nil {
+		if _, err := f.engine.ConfigurePolicy(t.Context(), scope, "policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"hosted"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -213,6 +213,23 @@ func (f *observerTestFixture) coordination(t *testing.T, project string) {
 	}
 }
 
+// Review diagnostics tests check startup and worker failures. The restack
+// pause notice is informational and must not signal that a failure arrived.
+type reviewTestDiagnostics struct {
+	output
+}
+
+func newReviewTestDiagnostics() *reviewTestDiagnostics {
+	return &reviewTestDiagnostics{output: output{ready: make(chan struct{})}}
+}
+
+func (d *reviewTestDiagnostics) Write(p []byte) (int, error) {
+	if string(p) == "Auto-restack is paused; no restack will push.\n" {
+		return len(p), nil
+	}
+	return d.output.Write(p)
+}
+
 func TestReviewWorkersObserverExitDoesNotStopCoordinationOrSupervisor(t *testing.T) {
 	for _, terminal := range []struct {
 		name string
@@ -230,7 +247,7 @@ func TestReviewWorkersObserverExitDoesNotStopCoordinationOrSupervisor(t *testing
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			defer release()
-			diagnostics := &output{ready: make(chan struct{})}
+			diagnostics := newReviewTestDiagnostics()
 			done, err := startReviewWorkers(ctx, f.engine, map[string]reviewexec.Driver{"failed": failed, "sibling": sibling}, diagnostics)
 			if err != nil {
 				t.Fatal(err)
@@ -297,7 +314,7 @@ func TestReviewWorkersObserverStartupFailureRemainsFatal(t *testing.T) {
 	failed, sibling := newObserverTestDriver(), newObserverTestDriver()
 	startupFailure := core.Fail("configuration_invalid", "Synthetic observer binding rejected.", 500)
 	failed.startError = startupFailure
-	diagnostics := &output{ready: make(chan struct{})}
+	diagnostics := newReviewTestDiagnostics()
 	done, err := startReviewWorkers(t.Context(), f.engine, map[string]reviewexec.Driver{"failed": failed, "sibling": sibling}, diagnostics)
 	if !errors.Is(err, startupFailure) || done == nil {
 		t.Fatalf("observer startup failure lost fatal ownership: %v", err)
@@ -325,7 +342,7 @@ func TestReviewWorkersObserverStartupFailureRemainsFatal(t *testing.T) {
 func TestReviewWorkersSupervisorFailureRemainsFatalAndJoinsObservers(t *testing.T) {
 	f := newObserverTestFixture(t)
 	first, second := newObserverTestDriver(), newObserverTestDriver()
-	diagnostics := &output{ready: make(chan struct{})}
+	diagnostics := newReviewTestDiagnostics()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done, err := startReviewWorkers(ctx, f.engine, map[string]reviewexec.Driver{"failed": first, "sibling": second}, diagnostics)
@@ -345,7 +362,9 @@ func TestReviewWorkersSupervisorFailureRemainsFatalAndJoinsObservers(t *testing.
 		if !errors.As(err, &failure) || failure.Code != "review_persistence_failed" {
 			t.Fatalf("supervisor storage failure was hidden: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	// An idle supervisor rescans every 5 s (reviewexec supervisorIdleRescan)
+	// and a schema rename wakes nothing, so allow one idle interval.
+	case <-time.After(10 * time.Second):
 		t.Fatal("supervisor failure did not terminate owner")
 	}
 	for _, driver := range []*observerTestDriver{first, second} {
@@ -357,8 +376,6 @@ func TestReviewWorkersSupervisorFailureRemainsFatalAndJoinsObservers(t *testing.
 	}
 }
 
-// Selection acquisition is owned by the same daemon cancellation/join boundary
-// as supervisor and recovery observers. It cannot leave provider reads behind.
 type selectionOwnedDriver struct {
 	*observerTestDriver
 	reader *selectionOwnedReader
@@ -439,5 +456,65 @@ func TestReviewWorkersSelectionAcquisitionCancellationJoins(t *testing.T) {
 	}
 	if err := f.store.DB().QueryRow(`SELECT state FROM review_selections WHERE id=?`, receipt.ID).Scan(&state); err != nil || state != "queued" {
 		t.Fatal("restart could not recover the canceled selection", state, err)
+	}
+}
+
+func shortWorkerRestarts(t *testing.T, limit int) {
+	t.Helper()
+	delay, ceiling, healthy, restarts := workerRestartDelay, workerRestartLimit, workerHealthyAfter, maxWorkerRestarts
+	workerRestartDelay, workerRestartLimit, workerHealthyAfter, maxWorkerRestarts = time.Millisecond, time.Millisecond, time.Hour, limit
+	t.Cleanup(func() {
+		workerRestartDelay, workerRestartLimit, workerHealthyAfter, maxWorkerRestarts = delay, ceiling, healthy, restarts
+	})
+}
+
+// A transient coordination-worker failure restarts that worker only; the
+// caller (and with it the supervisor and in-flight CLI reviews) keeps running.
+func TestCoordinationWorkerRestartsWithoutStoppingSiblings(t *testing.T) {
+	shortWorkerRestarts(t, 3)
+	var starts atomic.Int64
+	var reports []string
+	start := func(ctx context.Context) (<-chan error, error) {
+		done := make(chan error, 1)
+		if starts.Add(1) < 3 {
+			done <- core.Fail("review_selection_persistence_failed", "transient", 503)
+		} else {
+			go func() { <-ctx.Done(); done <- nil }()
+		}
+		return done, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() {
+		result <- superviseRestarts(ctx, "review selection", start, core.Fail("review_selection_persistence_failed", "first", 503), func(code, message string) {
+			reports = append(reports, code+": "+message)
+		})
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for starts.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case err := <-result:
+		t.Fatal("transient failures stopped the worker owner", err)
+	default:
+	}
+	cancel()
+	if err := <-result; err != nil || starts.Load() != 3 || len(reports) != 3 || !strings.Contains(reports[0], "review_selection_persistence_failed") {
+		t.Fatal("restart supervision", err, starts.Load(), reports)
+	}
+
+	// A worker that keeps failing returns its error once the budget is spent.
+	starts.Store(0)
+	failing := func(context.Context) (<-chan error, error) {
+		starts.Add(1)
+		done := make(chan error, 1)
+		done <- core.Fail("source_refresh_persistence_failed", "persistent", 503)
+		return done, nil
+	}
+	err := superviseRestarts(t.Context(), "source refresh", failing, core.Fail("source_refresh_persistence_failed", "first", 503), func(string, string) {})
+	var failure *core.Error
+	if !errors.As(err, &failure) || failure.Code != "source_refresh_persistence_failed" || starts.Load() != 3 {
+		t.Fatal("persistent failure was not fatal after its budget", err, starts.Load())
 	}
 }

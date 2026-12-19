@@ -3,10 +3,12 @@ package reviewexec
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/roundadoptionmodel"
-	"github.com/benhook1013/FireController/internal/strictjson"
 	"net/http"
+
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/roundadoptionmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 func decodeRoundAdoption(raw json.RawMessage) (roundadoptionmodel.Prepared, error) {
@@ -54,7 +56,7 @@ func decodeRoundAdoption(raw json.RawMessage) (roundadoptionmodel.Prepared, erro
 	return p, nil
 }
 func (e *Engine) previewRoundAdoptionHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -81,7 +83,7 @@ func (e *Engine) previewRoundAdoptionHTTP(w http.ResponseWriter, r *http.Request
 	core.WriteJSON(w, 200, value)
 }
 func (e *Engine) applyRoundAdoptionHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

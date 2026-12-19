@@ -11,17 +11,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-func evidenceFixture(t *testing.T, channel string, admit bool) (*attemptFixture, Attempt, ReviewEvidenceInput) {
+func evidenceFixture(t *testing.T, channel string, admit bool, rounds ...int64) (*attemptFixture, Attempt, ReviewEvidenceInput) {
 	t.Helper()
 	f := newAttemptFixture(t)
 	if err := EnsureEvidenceSchema(context.Background(), f.store); err != nil {
 		t.Fatal(err)
 	}
 	f.configure(t, attemptProject, "test-capability", 0, false)
+	if len(rounds) != 0 {
+		roundGrant(t, f, 2, channel, 0, 0, rounds[0], "capture-rounds")
+	}
 	a := f.start(t, attemptProject, f.enqueue(t, attemptProject, "capture-operation", channel, 2, 1))
 	anchor := attemptAnchor(attemptProject, 2)
 	if admit {

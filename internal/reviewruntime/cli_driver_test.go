@@ -2,6 +2,7 @@ package reviewruntime
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprocess"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/reviewworkspace"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewworkspace"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type cliDriverReader struct {
@@ -133,7 +136,8 @@ printf '%s\n' '{"type":"complete","status":"review_completed","outcome":"complet
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.runner, err = reviewprocess.New(f.manager, executable, f.capability.AuthenticationEnvironment)
+	// The real 60 s default would slow every allowance-timeout case.
+	f.runner, err = reviewprocess.New(f.manager, executable, f.capability.AuthenticationEnvironment, reviewprocess.WithUsageTimeout(15*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +344,7 @@ WHERE (project_id,source,source_attempt_id,version_revision) IN (
 func (f *cliDriverFixture) readerToken() string { return f.cliEvidenceFixture.reader }
 
 func TestCLIDriverFinalGuardsPreventProcessStart(t *testing.T) {
-	for _, mode := range []string{"source-head", "policy", "revocation", "workspace", "expired-context"} {
+	for _, mode := range []string{"source-head", "policy", "revocation", "workspace", "expired-context", "dispatch-hold"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCLIDriverFixture(t)
 			op, a := f.prepareAdmit(t, 2, 1, "guarded-driver")
@@ -350,11 +354,13 @@ func TestCLIDriverFinalGuardsPreventProcessStart(t *testing.T) {
 				return reviewprocess.Capture{}, nil
 			}
 			switch mode {
+			case "dispatch-hold":
+				setRuntimeDispatchHold(t, f.cliEvidenceFixture, settingsmodel.CLIDispatch)
 			case "source-head":
 				f.reader.pulls[2] = func() reviewprovider.Pull { p := f.reader.pulls[2]; p.HeadSHA = strings.Repeat("f", 40); return p }()
 			case "policy":
 				previous := int64(1)
-				if _, err := f.engine.ConfigurePolicy(context.Background(), f.scope(t, f.admin, true), "changed-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &previous, RequiredChannels: []string{"cli"}, PausedChannels: []string{}, MaxReviewFiles: 1}); err != nil {
+				if _, err := f.engine.ConfigurePolicy(context.Background(), f.scope(t, f.admin, true), "changed-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &previous, RequiredChannels: []string{"cli"}, MaxReviewFiles: 1}); err != nil {
 					t.Fatal(err)
 				}
 			case "revocation":
@@ -377,10 +383,50 @@ func TestCLIDriverFinalGuardsPreventProcessStart(t *testing.T) {
 			if err != nil || result.State != "failed" || runs.Load() != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 0 {
 				t.Fatal("final guard allowed an external action", result, err)
 			}
+			if mode == "dispatch-hold" && result.Reason != reviewexec.DispatchHeldReason {
+				t.Fatal("expected dispatch hold", result)
+			}
 			if _, ok := f.driver.prepared[a.ID]; ok {
 				t.Fatal("failed recheck retained reusable context")
 			}
 		})
+	}
+}
+
+func setRuntimeDispatchHold(t *testing.T, f *cliEvidenceFixture, key string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	opvars.Register(mux, f.store)
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+f.project+"/settings/"+key,
+		strings.NewReader(`{"scope":"project","value":"hold","expected_revision":0}`))
+	request.Header.Set("Authorization", "Bearer "+f.admin)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Idempotency-Key", "synthetic-dispatch-hold")
+	result := httptest.NewRecorder()
+	mux.ServeHTTP(result, request)
+	if result.Code != http.StatusOK {
+		t.Fatalf("write dispatch hold: %d %s", result.Code, result.Body)
+	}
+}
+
+func TestCLIDispatchHoldStopsPreparingBeforeAllowanceProcess(t *testing.T) {
+	f := newCLIDriverFixture(t)
+	op, attempt, configuration := f.start(t, 2, 1, "stop-before-cli-allowance")
+	verify := f.driver.verify
+	f.driver.verify = func(ctx context.Context, workspace reviewworkspace.Workspace) error {
+		if err := verify(ctx, workspace); err != nil {
+			return err
+		}
+		setRuntimeDispatchHold(t, f.cliEvidenceFixture, settingsmodel.CLIDispatch)
+		return nil
+	}
+	_, err := f.driver.Prepare(t.Context(), op, configuration, attempt)
+	var refusal *core.Error
+	if !errors.As(err, &refusal) || refusal.Code != reviewexec.DispatchHeldReason {
+		t.Fatalf("expected dispatch hold before allowance process, got %v", err)
+	}
+	if _, err := os.Stat(f.log); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("provider process ran under hold: %v", err)
 	}
 }
 
@@ -393,7 +439,7 @@ func TestCLIDriverGitFileCeilingAndPreparationBinding(t *testing.T) {
 				if mode == "two-files" {
 					limit = 2
 				}
-				if _, err := f.store.DB().Exec(`UPDATE review_policy_config SET body_json=? WHERE project_id=?`, fmt.Sprintf(`{"required_channels":["cli"],"paused_channels":[],"max_review_files":%d}`, limit), f.project); err != nil {
+				if _, err := f.store.DB().Exec(`UPDATE review_policy_config SET body_json=? WHERE project_id=?`, fmt.Sprintf(`{"required_channels":["cli"],"max_review_files":%d}`, limit), f.project); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -421,6 +467,19 @@ func TestCLIDriverGitFileCeilingAndPreparationBinding(t *testing.T) {
 	}
 }
 
+func cliDriverChildCommit(t *testing.T, f *cliDriverFixture) string {
+	t.Helper()
+	source := filepath.Join(filepath.Dir(f.storeDir), "fixture-source")
+	if err := os.WriteFile(filepath.Join(source, "third.txt"), []byte("child review comparison\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTestRun(t, source, "add", "third.txt")
+	gitTestRun(t, source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "child review")
+	head := gitTestOutput(t, source, "rev-parse", "HEAD")
+	gitTestRun(t, source, "push", "cache", "HEAD:refs/heads/child-review")
+	return head
+}
+
 func TestCLIDriverStackChecksFreshScopedPredecessors(t *testing.T) {
 	for _, mode := range []string{"independent", "merged-prefix", "actual-parent-uncovered", "closed-parent"} {
 		t.Run(mode, func(t *testing.T) {
@@ -443,6 +502,7 @@ func TestCLIDriverStackChecksFreshScopedPredecessors(t *testing.T) {
 				parent.HeadRef = "feature-parent"
 				f.reader.pulls[2] = parent
 				p := f.reader.pulls[4]
+				p.HeadSHA = cliDriverChildCommit(t, f)
 				p.BaseSHA = f.headSHA
 				p.BaseRef = "feature-parent"
 				f.reader.pulls[4] = p
@@ -457,12 +517,12 @@ func TestCLIDriverStackChecksFreshScopedPredecessors(t *testing.T) {
 			}
 			op, a, c := f.start(t, 4, 2, "stack-driver")
 			_, err := f.driver.Prepare(context.Background(), op, c, a)
-			if mode == "independent" || mode == "merged-prefix" {
+			if mode != "closed-parent" {
 				if err != nil {
-					t.Fatal(err)
+					t.Fatal("valid child comparison was held by ancestor review work", err)
 				}
 			} else if err == nil {
-				t.Fatal("unfinished stack advanced")
+				t.Fatal("closed source parent advanced")
 			}
 			if f.reader.repositoryCalls != 1 {
 				t.Fatal("repository was fetched repeatedly within phase")
@@ -485,20 +545,19 @@ func TestCLIDriverStackChecksFreshScopedPredecessors(t *testing.T) {
 func seedCLIDriverNativeCoverage(t *testing.T, f *cliDriverFixture, number int64) {
 	t.Helper()
 	a, w := f.startAdmitted(t, number)
-	contextOnly := makeIncompleteCLICapture(t, w)
-	terminal, err := json.Marshal(map[string]any{"type": "complete", "status": "review_completed", "outcome": "completed", "findings": 0, "reviewedFiles": mustChangedFiles(t, f.manager, w)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	contextOnly.Stdout = append(contextOnly.Stdout, append(terminal, '\n')...)
-	result, err := RetainCLI(context.Background(), f.captures, f.engine, f.manager, a, w, contextOnly, time.Now().Add(-time.Second).UTC(), time.Now().UTC())
+	capture := makeCompleteCLICapture(t, w, mustChangedFiles(t, f.manager, w))
+	result, err := RetainCLI(context.Background(), f.captures, f.engine, f.manager, a, w, capture, time.Now().Add(-time.Second).UTC(), time.Now().UTC())
 	if err != nil || !result.Complete {
 		t.Fatal("synthetic complete source seed failed", err)
 	}
 	if _, err := f.engine.Advance(context.Background(), f.project, a.ID, a.Revision, "completed", "fixture_capture_retained", ""); err != nil {
 		t.Fatal(err)
 	}
-	revision := int64(0)
+	zero := int64(0)
+	if _, err := f.engine.DecideReviewFinding(context.Background(), f.scope(t, f.writer, false), "fixture-source-reject", result.Receipt.ID, reviewexec.FindingDecisionRequest{ExpectedRevision: &zero, Finding: 0, Disposition: "rejected", Reason: "Synthetic fixture finding is deliberately not accepted"}); err != nil {
+		t.Fatal(err)
+	}
+	revision := int64(1)
 	if _, err := f.engine.FinalizeReviewEvidence(context.Background(), f.scope(t, f.writer, false), "fixture-source-finalized", result.Receipt.ID, reviewexec.FinalizeReviewRequest{ExpectedRevision: &revision}); err != nil {
 		t.Fatal(err)
 	}
@@ -511,9 +570,27 @@ func TestCLIDriverNativeCoverageHoldsTargetButImportCannot(t *testing.T) {
 			if native {
 				seedCLIDriverNativeCoverage(t, f, 2)
 			} else {
-				zero := int64(0)
+				// The configured queue owns membership: publish it, then import
+				// observations that keep exactly that membership.
+				queue := make([]int64, 0, 8)
+				for number := int64(2); number <= 9; number++ {
+					queue = append(queue, number)
+				}
+				if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+					_, err := reviews.PublishExecutionQueue(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "fixture"}, nil, queue, 0)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var zero int64
+				if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, f.project).Scan(&zero); err != nil {
+					t.Fatal(err)
+				}
 				run := reviews.RunInput{SourceRunID: "imported-completed-cli", Channel: "cli", HeadSHA: f.headSHA, Reviewer: "Synthetic imported reviewer", Scope: "synthetic import", Outcome: "completed", Attributable: true, Complete: true, Finalized: true, StartedAt: "2026-01-01T00:00:00Z", FinishedAt: "2026-01-01T00:01:00Z"}
 				input := reviews.ObservationRequest{ExpectedRevision: &zero, RepositoryID: 901, Source: "synthetic-import", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: []reviews.PullInput{{Number: 2, Title: "Imported PR metadata", State: "open", HeadSHA: f.headSHA, BaseRef: "main", BaseSHA: f.baseSHA, CIState: "unknown", Mergeability: "unknown", Complete: true, Runs: []reviews.RunInput{run}}}}
+				for _, number := range queue[1:] {
+					input.Queue = append(input.Queue, reviews.PullInput{Number: number, Title: fmt.Sprintf("PR %d", number), State: "open", HeadSHA: f.headSHA, BaseRef: "main", BaseSHA: f.baseSHA, CIState: "unknown", Mergeability: "unknown", Complete: true})
+				}
 				body, err := json.Marshal(input)
 				if err != nil {
 					t.Fatal(err)
@@ -578,7 +655,7 @@ func TestCLIDriverStackAcceptsActualNativePredecessorCoverage(t *testing.T) {
 }
 
 func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T) {
-	for _, mode := range []string{"partial", "cancelled", "no-start", "rate-limit"} {
+	for _, mode := range []string{"partial", "cancelled", "cancelled-exited", "no-start", "rate-limit"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCLIDriverFixture(t)
 			op, a := f.prepareAdmit(t, 2, 1, "retained-driver")
@@ -593,7 +670,11 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 				capture := makeIncompleteCLICapture(t, w)
 				if mode == "cancelled" {
 					<-ctx.Done()
-					capture := makeCompleteCLICapture(t, w, mustChangedFiles(t, f.manager, w))
+					return capture, &reviewprocess.Error{Code: "process_failed", OutcomeUnknown: true}
+				}
+				if mode == "cancelled-exited" {
+					<-ctx.Done()
+					capture.ExitCode, capture.Exited = -1, true
 					return capture, &reviewprocess.Error{Code: "process_failed", OutcomeUnknown: true}
 				}
 				if mode == "rate-limit" {
@@ -614,7 +695,7 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 			case <-time.After(3 * time.Second):
 				t.Fatal("review seam not reached")
 			}
-			if mode == "cancelled" {
+			if mode == "cancelled" || mode == "cancelled-exited" {
 				cancel()
 			}
 			var got outcome
@@ -633,16 +714,18 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 			if got.err != nil || got.result.State != want || runs.Load() != 1 {
 				t.Fatal("execution outcome was overclaimed", mode, got)
 			}
+			// Only a self-cancelled run with a proven process exit may take the
+			// automatic supervisor-interrupted settlement path.
+			wantReason := map[string]string{"cancelled": "execution_interrupted", "cancelled-exited": "supervisor_interrupted"}[mode]
+			if wantReason != "" && got.result.Reason != wantReason {
+				t.Fatal("interrupted run took the wrong recovery class", mode, got)
+			}
 			if cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, a.ID) != 1 {
 				t.Fatal("cancellation/partial capture was lost")
 			}
 			record, _, err := f.captures.Read(context.Background(), a.ID)
 			if err != nil || record.StartedAt.IsZero() || record.FinishedAt.Before(record.StartedAt) {
 				t.Fatal("measured private capture window missing", err)
-			}
-			if mode == "cancelled" && (!record.Capture.Started || !record.Capture.Exited ||
-				!record.Capture.Interrupted || got.result.Reason != "execution_interrupted") {
-				t.Fatal("interrupted complete-looking output was not retained as interrupted")
 			}
 			var complete int
 			if err := f.store.DB().QueryRow(`SELECT complete FROM review_runs r JOIN review_workspace w ON w.project_id=r.project_id AND w.snapshot_id=r.snapshot_id WHERE r.source='native-executor' AND r.channel='cli'`).Scan(&complete); err != nil || complete != 0 {
@@ -703,26 +786,26 @@ func TestCLIDriverPendingEvidenceBlocksRepeatSpendAcrossHeads(t *testing.T) {
 				f.configure(t, "stacked", []int64{2, 4})
 				number, revision = 4, 2
 				p := f.reader.pulls[4]
-				p.BaseSHA, p.BaseRef = f.headSHA, "parent"
+				p.HeadSHA, p.BaseSHA, p.BaseRef = cliDriverChildCommit(t, f), f.headSHA, "parent"
 				f.reader.pulls[4] = p
 			}
 			before, _ := os.ReadFile(f.log)
 			fetches := f.fetches.Load()
 			op, a, c := f.start(t, number, revision, "new-explicit-intent")
 			_, err := f.driver.Prepare(t.Context(), op, c, a)
-			var failure *core.Error
-			want := "review_evidence_pending"
 			if phase == "stacked-predecessor" {
-				want = "review_held"
-			}
-			if !errors.As(err, &failure) || failure.Code != want {
-				t.Fatal("pending source did not hold", phase, err)
-			}
-			if phase == "stacked-predecessor" {
-				details, ok := failure.Details.(map[string]string)
-				if !ok || details["reason"] != "predecessor_unfinished" {
-					t.Fatal(failure)
+				if err != nil || f.fetches.Load() <= fetches {
+					t.Fatal("ancestor evidence blocked child preparation", err)
 				}
+				after, _ := os.ReadFile(f.log)
+				if strings.Contains(string(after[len(before):]), "review --") {
+					t.Fatal("preparation dispatched a provider review")
+				}
+				return
+			}
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "review_evidence_pending" {
+				t.Fatal("pending target source did not hold", phase, err)
 			}
 			after, _ := os.ReadFile(f.log)
 			if string(after) != string(before) || f.fetches.Load() != fetches {
@@ -740,16 +823,42 @@ func TestCLIDriverLatePreparationCorrectionNeverRunsReview(t *testing.T) {
 	if _, err := f.engine.FinalizeReviewEvidence(t.Context(), f.scope(t, f.writer, false), "finalize-source", id, reviewexec.FinalizeReviewRequest{ExpectedRevision: &revision}); err != nil {
 		t.Fatal(err)
 	}
-	// Review a genuine child of the completed parent. Its own channel has no
-	// credit; the older parent's later correction must stop Dispatch after Prepare.
-	source := filepath.Join(filepath.Dir(f.storeDir), "fixture-source")
-	if err := os.WriteFile(filepath.Join(source, "third.txt"), []byte("child comparison\n"), 0600); err != nil {
+	// Deliberately grant another round; comparison movement does not reopen
+	// earned completion. Correct an older closed finding after Prepare's first
+	// comparison read; Dispatch must still refuse before invoking review.
+	runtimeRoundGrant(t, f, 2, "cli", 1)
+	f.reader.repository.DefaultBranch = "new-main"
+	p := f.reader.pulls[2]
+	p.BaseRef = "new-main"
+	f.reader.pulls[2] = p
+	usage := f.driver.usage
+	f.driver.usage = func(ctx context.Context, w reviewworkspace.Workspace, repo, org string) (reviewprocess.Usage, error) {
+		cliDriverDecision(t, f, id, "late-accept", 1, "accepted")
+		return usage(ctx, w, repo, org)
+	}
+	op, a := f.prepareAdmit(t, 2, 1, "changed-comparison")
+	before, _ := os.ReadFile(f.log)
+	result, err := f.driver.Dispatch(t.Context(), op, a, nil)
+	if err != nil || result.State != "failed" || result.Reason != "review_evidence_pending" {
+		t.Fatal("late pending evidence did not refuse action", result, err)
+	}
+	after, _ := os.ReadFile(f.log)
+	if string(before) != string(after) {
+		t.Fatal("late correction spent another review")
+	}
+}
+
+func TestCLIDriverLateAncestorCorrectionStillReviewsChild(t *testing.T) {
+	f := newCLIDriverFixture(t)
+	_, id := cliDriverCompletedFinding(t, f)
+	cliDriverDecision(t, f, id, "reject-source", 0, "rejected")
+	revision := int64(1)
+	if _, err := f.engine.FinalizeReviewEvidence(t.Context(), f.scope(t, f.writer, false), "finalize-source", id, reviewexec.FinalizeReviewRequest{ExpectedRevision: &revision}); err != nil {
 		t.Fatal(err)
 	}
-	gitTestRun(t, source, "add", "third.txt")
-	gitTestRun(t, source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "child")
-	third := gitTestOutput(t, source, "rev-parse", "HEAD")
-	gitTestRun(t, source, "push", "cache", "HEAD:refs/heads/third")
+	// Review a genuine child of the completed parent. Its own channel has no
+	// credit; the older parent's later correction must not stop child review.
+	third := cliDriverChildCommit(t, f)
 	parent := f.reader.pulls[2]
 	parent.HeadRef = "covered-parent"
 	f.reader.pulls[2] = parent
@@ -759,22 +868,27 @@ func TestCLIDriverLatePreparationCorrectionNeverRunsReview(t *testing.T) {
 	f.configure(t, "stacked", []int64{2, 4})
 	usage := f.driver.usage
 	f.driver.usage = func(ctx context.Context, w reviewworkspace.Workspace, repo, org string) (reviewprocess.Usage, error) {
-		cliDriverDecision(t, f, id, "late-accept", 2, "accepted")
+		cliDriverDecision(t, f, id, "late-accept", 1, "accepted")
 		return usage(ctx, w, repo, org)
 	}
 	op, a := f.prepareAdmit(t, 4, 2, "child-after-covered-parent")
-	before, _ := os.ReadFile(f.log)
-	result, err := f.driver.Dispatch(t.Context(), op, a, nil)
-	if err != nil || result.State != "failed" || result.Reason != "source_admission_changed" {
-		t.Fatal("late pending evidence did not refuse action", result, err)
+	var reviews atomic.Int64
+	f.driver.review = func(context.Context, reviewworkspace.Workspace) (reviewprocess.Capture, error) {
+		reviews.Add(1)
+		return reviewprocess.Capture{ExitCode: -1}, &reviewprocess.Error{Code: "process_failed"}
 	}
-	after, _ := os.ReadFile(f.log)
-	if string(before) != string(after) {
-		t.Fatal("late correction spent another review")
+	result, err := f.driver.Dispatch(t.Context(), op, a, nil)
+	if err != nil || result.State != "failed" || result.Reason != "process_not_started" || reviews.Load() != 1 {
+		t.Fatal("ancestor correction blocked the distinct child review", result, reviews.Load(), err)
+	}
+	// Prepared dispatch remains one-use even when an ancestor's findings change.
+	_, _ = f.driver.Dispatch(t.Context(), op, a, nil)
+	if reviews.Load() != 1 {
+		t.Fatal("child review dispatched twice")
 	}
 }
 
-func TestCLIDriverPredecessorCorrectionAfterGitVerificationStopsReview(t *testing.T) {
+func TestCLIDriverAncestorCorrectionAfterGitVerificationKeepsChildReview(t *testing.T) {
 	for _, correct := range []bool{false, true} {
 		t.Run(fmt.Sprint(correct), func(t *testing.T) {
 			f := newCLIDriverFixture(t)
@@ -784,14 +898,7 @@ func TestCLIDriverPredecessorCorrectionAfterGitVerificationStopsReview(t *testin
 			if _, err := f.engine.FinalizeReviewEvidence(t.Context(), f.scope(t, f.writer, false), "finalize-parent", id, reviewexec.FinalizeReviewRequest{ExpectedRevision: &revision}); err != nil {
 				t.Fatal(err)
 			}
-			source := filepath.Join(filepath.Dir(f.storeDir), "fixture-source")
-			if err := os.WriteFile(filepath.Join(source, "third.txt"), []byte("child comparison\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			gitTestRun(t, source, "add", "third.txt")
-			gitTestRun(t, source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "child")
-			third := gitTestOutput(t, source, "rev-parse", "HEAD")
-			gitTestRun(t, source, "push", "cache", "HEAD:refs/heads/third")
+			third := cliDriverChildCommit(t, f)
 			merged := f.reader.pulls[3]
 			merged.Merged, merged.State = true, "closed"
 			f.reader.pulls[3] = merged
@@ -810,7 +917,7 @@ func TestCLIDriverPredecessorCorrectionAfterGitVerificationStopsReview(t *testin
 				}
 				verifications.Add(1)
 				if correct {
-					cliDriverDecision(t, f, id, "correct-parent-after-git", 2, "accepted")
+					cliDriverDecision(t, f, id, "correct-parent-after-git", 1, "accepted")
 				}
 				return nil
 			}
@@ -824,11 +931,8 @@ func TestCLIDriverPredecessorCorrectionAfterGitVerificationStopsReview(t *testin
 				t.Fatal("dispatch failed before real final Git verification", result, err)
 			}
 			wantReviews, wantReason := int64(1), "process_not_started"
-			if correct {
-				wantReviews, wantReason = 0, "admission_changed"
-			}
 			if result.State != "failed" || result.Reason != wantReason || reviews.Load() != wantReviews {
-				t.Fatal("late predecessor correction crossed final spend boundary", result, reviews.Load())
+				t.Fatal("ancestor correction changed child review admission", result, reviews.Load())
 			}
 			after, _ := os.ReadFile(f.log)
 			if string(before) != string(after) {
@@ -849,150 +953,117 @@ func TestCLIDriverPredecessorCorrectionAfterGitVerificationStopsReview(t *testin
 	}
 }
 
-func TestCLIDriverRetainedEvidenceSurvivesMissingCurrentProjection(t *testing.T) {
-	for _, mode := range []string{"missing_current_pull", "publication_storage_failure"} {
+func TestCLIDriverKnownEndedIncompleteScopeFailsPreservingFindingsWithoutCredit(t *testing.T) {
+	f := newCLIDriverFixture(t)
+	zero, minimum, maximum := int64(0), int64(1), int64(2)
+	if _, err := f.engine.ConfigureRoundControl(t.Context(), f.scope(t, f.admin, true), "scope-failure-grant", 2, "cli", reviewexec.RoundControlRequest{ExpectedRevision: &zero, Action: "grant", Minimum: &minimum, Maximum: &maximum}); err != nil {
+		t.Fatal(err)
+	}
+	op, a := f.prepareAdmit(t, 2, 1, "ended-scope-driver")
+	calls := 0
+	f.driver.review = func(_ context.Context, w reviewworkspace.Workspace) (reviewprocess.Capture, error) {
+		calls++
+		return makeCompleteCLICapture(t, w, []string{"reviewed.txt"}), nil
+	}
+	result, err := f.driver.Dispatch(t.Context(), op, a, nil)
+	if err != nil || result.State != "failed" || result.Reason != "coverage_incomplete" || calls != 1 {
+		t.Fatal("ended incomplete coverage remained uncertain or gained credit", result, err)
+	}
+	if _, err := f.engine.Advance(t.Context(), f.project, a.ID, a.Revision, result.State, result.Reason, ""); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := f.store.DB().QueryRow(`SELECT id FROM review_execution_evidence WHERE attempt_id=?`, a.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	scope := f.scopeWithAccess(t, f.readerToken(), false, "read")
+	evidence, err := f.engine.ReadReviewEvidence(t.Context(), scope, id)
+	if err != nil || evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "failed" || len(evidence.Capture.Review.Findings) != 1 || evidence.Capture.Review.Findings[0].Title != "Synthetic finding" || len(evidence.Capture.Review.ReviewedFiles) != 1 {
+		t.Fatal("partial findings or original scope lost", err)
+	}
+	if cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, a.ID) != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_round_completions`) != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_comparison_proofs WHERE operation_id=?`, op.ID) != 0 {
+		t.Fatal("failed capture retained reservation or gained native credit")
+	}
+	control, err := f.engine.ReadRoundControl(t.Context(), scope, 2, "cli")
+	if err != nil || control.Used != 0 || control.Dry != 0 {
+		t.Fatal("failed scope consumed round", control, err)
+	}
+	progress, err := f.engine.ReadRoundProgress(t.Context(), scope, []int64{2})
+	if err != nil || len(progress.Items) != 1 {
+		t.Fatal(progress, err)
+	}
+	for _, channel := range progress.Items[0].Channels {
+		if channel.Pending != 0 {
+			t.Fatal("failed capture retained round occupancy")
+		}
+	}
+	_, err = f.engine.FinalizeReviewEvidence(t.Context(), f.scope(t, f.writer, false), "cannot-finalize-failed-scope", id, reviewexec.FinalizeReviewRequest{ExpectedRevision: &zero})
+	assertCoreErrorCode(t, err, "review_conflict")
+	capture, _, err := f.captures.Read(t.Context(), a.ID)
+	if err != nil || !capture.Capture.Started || capture.Capture.ExitCode != 0 {
+		t.Fatal("raw ended execution lost", err)
+	}
+}
+
+func TestPublicRepositoryCLIDriverRechecksVisibilityBeforeUsageAndReview(t *testing.T) {
+	for _, mode := range []string{"wrong repo", "private before preparation", "private before usage", "private before dispatch", "public"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCLIDriverFixture(t)
-			review := f.driver.review
-			hookResult := make(chan error, 1)
-			f.driver.review = func(ctx context.Context, w reviewworkspace.Workspace) (reviewprocess.Capture, error) {
-				capture, err := review(ctx, w)
-				if err != nil {
-					return capture, err
-				}
-				if mode == "missing_current_pull" {
-					// Replace only the current browser observation using the public importer;
-					// historical preparation metadata and the authoritative ledger survive.
-					var revision int64
-					err = f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, f.project).Scan(&revision)
-					if err == nil {
-						input := reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 901, Source: "synthetic-current-retirement", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: []reviews.PullInput{}, Retired: []reviews.RetiredPull{{Number: 2, Reason: "superseded"}}}
-						body, marshalErr := json.Marshal(input)
-						err = marshalErr
-						if err == nil {
-							mux := http.NewServeMux()
-							reviews.Register(mux, f.store)
-							request := httptest.NewRequest("POST", "/api/v1/projects/"+f.project+"/reviews/observations", strings.NewReader(string(body)))
-							request.Header.Set("Authorization", "Bearer "+f.admin)
-							request.Header.Set("Idempotency-Key", "retire-current-during-review")
-							response := httptest.NewRecorder()
-							mux.ServeHTTP(response, request)
-							if response.Code != http.StatusCreated {
-								err = fmt.Errorf("synthetic retirement status%d", response.Code)
-							}
-						}
-					}
-				}
-				hookResult <- err
-				return capture, err
+			f.driver.capability.PublicRepositoryID = 901
+			f.reader.repository.Public = true
+			if mode == "wrong repo" {
+				f.driver.capability.PublicRepositoryID = 902
 			}
-			request := reviewexec.Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: f.headSHA}
-			raw, err := f.engine.Enqueue(t.Context(), f.scope(t, f.writer, false), "ledger-only-supervised-review", request)
+			if mode == "private before preparation" {
+				f.reader.repository.Public = false
+			}
+			var fetches int
+			f.driver.fetch = func(_ context.Context, id int64, repo, _, _, token string) error {
+				fetches++
+				if id != 901 || repo != "owner/repo" || token != "" {
+					t.Fatal("public-only path used a credential or a different repository")
+				}
+				if mode == "private before usage" {
+					f.reader.repository.Public = false
+				}
+				return nil
+			}
+			op, a, c := f.start(t, 2, 1, "public-review-driver")
+			p, err := f.driver.Prepare(t.Context(), op, c, a)
+			if mode == "wrong repo" || mode == "private before preparation" || mode == "private before usage" {
+				wantFetches := 0
+				if mode == "private before usage" {
+					wantFetches = 1
+				}
+				if fetches != wantFetches || err == nil || !strings.Contains(fmt.Sprintf("%#v", err), "public_repository_not_verified") {
+					t.Fatalf("blocked mode %q: fetches=%d err=%#v", mode, fetches, err)
+				}
+				if _, err := os.Stat(f.log); !os.IsNotExist(err) {
+					t.Fatal("blocked mode invoked the CodeRabbit CLI")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			var receipt reviewexec.Receipt
-			if err = json.Unmarshal(raw, &receipt); err != nil {
-				t.Fatal(err)
-			}
-			if mode == "publication_storage_failure" {
-				// Install the publication-only trigger before supervisor writers start.
-				if _, err := f.store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_cli_native_publication BEFORE INSERT ON review_run_versions WHEN NEW.source='native-executor' BEGIN SELECT RAISE(ABORT,'synthetic publication storage failure'); END`); err != nil {
-					t.Fatal("install publication failure trigger", err)
-				}
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			done, err := f.engine.Start(ctx, map[string]reviewexec.Driver{f.capability.ID: f.driver})
+			a, err = f.engine.Admit(t.Context(), f.project, a.ID, a.Revision, p.Anchor, p.Intent)
 			if err != nil {
-				cancel()
 				t.Fatal(err)
 			}
-			var stopOnce sync.Once
-			stop := func() {
-				stopOnce.Do(func() {
-					cancel()
-					select {
-					case err := <-done:
-						if err != nil {
-							t.Error("supervisor stop", err)
-						}
-					case <-time.After(3 * time.Second):
-						t.Error("supervisor did not stop")
-					}
-				})
+			if mode == "private before dispatch" {
+				f.reader.repository.Public = false
 			}
-			defer stop()
-			var operation reviewexec.Operation
-			deadline := time.NewTimer(5 * time.Second)
-			defer deadline.Stop()
-			tick := time.NewTicker(5 * time.Millisecond)
-			defer tick.Stop()
-		settled:
-			for {
-				operation, err = f.engine.ReadOperation(t.Context(), f.scope(t, f.writer, false), receipt.ID)
-				if err != nil {
-					t.Fatal(err)
+			result, err := f.driver.Dispatch(t.Context(), op, a, nil)
+			log, readErr := os.ReadFile(f.log)
+			if err != nil || readErr != nil {
+				t.Fatal(err, readErr)
+			}
+			if mode == "private before dispatch" {
+				if result.State != "failed" || string(log) != "usage --agent\n" {
+					t.Fatal("visibility loss did not prevent CodeRabbit review", result, string(log))
 				}
-				switch operation.State {
-				case "completed", "uncertain", "failed", "held", "cancelled":
-					break settled
-				}
-				select {
-				case <-deadline.C:
-					t.Fatal("supervisor did not settle retained source")
-				case <-tick.C:
-				}
-			}
-			stop()
-			select {
-			case err := <-hookResult:
-				if err != nil {
-					t.Fatal("deterministic publication fixture failed", err)
-				}
-			default:
-				t.Fatal("real review hook never ran")
-			}
-			want, reservations := "completed", 0
-			if mode == "publication_storage_failure" {
-				want, reservations = "uncertain", 1
-			}
-			if operation.State != want || mode == "missing_current_pull" && operation.Reason != "capture_retained" || mode == "publication_storage_failure" && operation.Reason != "capture_retention_failed" {
-				t.Fatal("publication error changed retained execution outcome", operation.State, operation.Reason)
-			}
-			if cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, operation.AttemptID) != reservations || cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, operation.AttemptID) != 1 {
-				t.Fatal("settlement lost ledger or reservation policy")
-			}
-			var evidenceID string
-			if err = f.store.DB().QueryRow(`SELECT id FROM review_execution_evidence WHERE attempt_id=?`, operation.AttemptID).Scan(&evidenceID); err != nil {
-				t.Fatal(err)
-			}
-			evidence, err := f.engine.ReadReviewEvidence(t.Context(), f.scopeWithAccess(t, f.readerToken(), false, "read"), evidenceID)
-			if err != nil || !evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed" {
-				t.Fatal("authoritative capture lost", err)
-			}
-			adjudication, err := f.engine.ReadReviewAdjudication(t.Context(), f.scopeWithAccess(t, f.readerToken(), false, "read"), evidenceID)
-			if err != nil || adjudication.Finalized || len(adjudication.Findings) != 1 || adjudication.Findings[0].Disposition != "unadjudicated" {
-				t.Fatal("publication failure fabricated finding disposition/coverage", err)
-			}
-			if cliCount(t, f.store, `SELECT count(*) FROM review_runs WHERE project_id=? AND source='native-executor' AND source_run_id=?`, f.project, evidenceID) != 0 {
-				t.Fatal("driver invented a native browser row")
-			}
-			if mode == "missing_current_pull" {
-				if cliCount(t, f.store, `SELECT count(*) FROM review_workspace w JOIN review_pulls p ON p.project_id=w.project_id AND p.snapshot_id=w.snapshot_id WHERE w.project_id=? AND p.number=2`, f.project) != 0 {
-					t.Fatal("driver recreated retired current metadata")
-				}
-				comparison, err := f.engine.Comparison(t.Context(), f.project, reviewexec.SourcePlan{Repository: f.reader.repository, Pull: f.reader.pulls[2], ParentSHA: f.baseSHA, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}, "cli")
-				if err != nil || !comparison.Pending || comparison.Covered {
-					t.Fatal("completed ledger-only evidence escaped pending coverage", comparison, err)
-				}
-			}
-			log, err := os.ReadFile(f.log)
-			if err != nil || strings.Count(string(log), "usage --agent\n") != 1 || strings.Count(string(log), "review --agent --committed ") != 1 {
-				t.Fatal("review work was duplicated", err)
-			}
-			replay, err := f.engine.Enqueue(t.Context(), f.scope(t, f.writer, false), "ledger-only-supervised-review", request)
-			if err != nil || string(replay) != string(raw) || cliCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 {
-				t.Fatal("original request replay changed effect", err)
+			} else if result.State != "completed" || !strings.Contains(string(log), "review --agent") {
+				t.Fatal("valid public review did not finish", result, string(log))
 			}
 		})
 	}

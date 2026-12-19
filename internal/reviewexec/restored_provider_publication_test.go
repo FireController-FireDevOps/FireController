@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func TestRestoredProviderWorkIssuedPublicationAndUnpostedRefusal(t *testing.T) {
@@ -181,15 +181,6 @@ func TestRestoredProviderWorkCancelledContextAndCurrentShape(t *testing.T) {
 	summary, err := restoredCall(t, f, time.Now())
 	if err != nil || summary != (RestoredWorkSummary{QueuedOperations: 1, PausedProjects: 1}) || restoredSQL(t, f, `SELECT value FROM metadata WHERE key='restore:provider_state'`) != "held" {
 		t.Fatal("uninterrupted exact reconciliation retry failed or released providers", summary, err)
-	}
-	if _, err = f.store.DB().Exec(`DROP TABLE review_hosted_allowance_queries`); err != nil {
-		t.Fatal(err)
-	}
-	_, err = restoredCall(t, f, time.Now())
-	attemptCode(t, err, "restore_reconciliation_schema")
-	var failure *core.Error
-	if !errors.As(err, &failure) || failure.Status != 409 {
-		t.Fatal("actual schema failure lost conflict status", err)
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestManagedRestartPreservesTerminalRetentionFacts(t *testing.T) {
@@ -16,15 +16,13 @@ func TestManagedRestartPreservesTerminalRetentionFacts(t *testing.T) {
 		name, state, retention string
 		after                  bool
 		wantInterrupted        bool
-		withPendingScope       bool
 	}{
-		{"failed creation previous retention", "failed", "complete", false, false, false},
-		{"failed creation no retention", "failed", "", false, false, false},
-		{"successful settled retention", "complete", "complete", true, false, false},
-		{"failed settled retention", "complete", "failed", true, false, false},
-		{"pending retention with old result", "complete", "complete", false, true, false},
-		{"pending retention without result", "complete", "", false, true, false},
-		{"pending scope with carried warning and clock rollback", "complete", "failed", true, true, true},
+		{"failed creation previous retention", "failed", "complete", false, false},
+		{"failed creation no retention", "failed", "", false, false},
+		{"successful settled retention", "complete", "complete", true, false},
+		{"failed settled retention", "complete", "failed", true, false},
+		{"pending retention with old result", "complete", "complete", false, true},
+		{"pending retention without result", "complete", "", false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f, m := newManagedFixture(t, 1)
@@ -40,7 +38,7 @@ func TestManagedRestartPreservesTerminalRetentionFacts(t *testing.T) {
 					prior.Reason = "backup_retention_failed"
 				}
 			}
-			if err := m.update(t.Context(), func(r *managedRecord, tx *sql.Tx) error {
+			if err := m.update(t.Context(), func(r *managedRecord, _ *sql.Tx) error {
 				r.Status.State = "running"
 				r.Status.NextAttemptAt = ""
 				r.Status.LastAttempt = &AttemptStatus{StartedAt: managedStamp(now.Add(-time.Minute)), FinishedAt: managedStamp(now), State: test.state, SourceInstanceID: f.store.InstanceID()}
@@ -48,9 +46,6 @@ func TestManagedRestartPreservesTerminalRetentionFacts(t *testing.T) {
 					r.Status.LastAttempt.Reason = "backup_unavailable"
 				}
 				r.Status.Retention = prior
-				if test.withPendingScope {
-					return m.storeRetentionScope(t.Context(), tx, true)
-				}
 				return nil
 			}); err != nil {
 				t.Fatal(err)

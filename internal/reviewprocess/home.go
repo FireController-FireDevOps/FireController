@@ -2,7 +2,6 @@ package reviewprocess
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -23,48 +22,24 @@ const maxHomeFile = 1 << 20
 
 // WithIsolatedHomes gives every CLI run its own HOME and XDG directories under
 // root, so parallel runs never share caches, logs or statistics. Only the login
-// files are copied from the configured HOME. Linked login inputs are read-only:
-// a refresh in a private run is not carried to the next run through that link.
-// Use managed regular login files for unattended refresh writeback, or refresh
-// linked input explicitly through its owner. Managed snapshots and writeback
-// require space and exclusive-rename support to publish the private lease
-// file. Snapshots with only linked inputs do not need that lease. First-time
-// writeback of a new login file also requires
-// hard-link support within the configured HOME to publish without replacing a
-// concurrently created file. Use a compatible HOME for managed writeback.
-// A runner releases its own home
+// files are copied from the configured HOME. A runner releases its own home
 // only if no child started or owned-process cleanup succeeded. Startup does
 // not sweep leftover names: neither a name nor an absent creator proves its
 // provider group has stopped. An authorized operator may inspect and remove
 // crash leftovers offline after verifying no process can still use them.
 func WithIsolatedHomes(root string) Option {
 	return func(r *Runner) error {
-		if !supportsIsolatedHomes || !filepath.IsAbs(root) || r.home == "" {
+		if !filepath.IsAbs(root) || r.home == "" {
 			return processError("configuration_invalid", false)
 		}
-		// Reject parent traversal before lexical cleaning: a symlinked
-		// component could give the configured path different OS semantics.
-		for _, path := range []string{root, r.home} {
-			for _, part := range strings.Split(path, string(filepath.Separator)) {
-				if part == ".." {
-					return processError("configuration_invalid", false)
-				}
-			}
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return processError("configuration_invalid", false)
 		}
-		// Lstat must inspect the directory entry, including when the
-		// configured spelling has a trailing separator.
-		cleanRoot := filepath.Clean(root)
-		info, err := os.Lstat(cleanRoot)
-		if errors.Is(err, fs.ErrNotExist) {
-			if err = ensurePrivateHomePath(cleanRoot); err == nil {
-				info, err = os.Lstat(cleanRoot)
-			}
-		}
-		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 || !ownedRunHomeRoot(info) {
+		if err := os.Chmod(root, 0o700); err != nil {
 			return processError("configuration_invalid", false)
 		}
 
-		r.homeRoot, r.homeRootIdentity = cleanRoot, info
+		r.homeRoot = root
 		return nil
 	}
 }
@@ -72,75 +47,56 @@ func WithIsolatedHomes(root string) Option {
 type runHome struct {
 	dir    string
 	shared string
-	copied map[string]homeLoginSnapshot
+	copied map[string][]byte
 	absent map[string]bool
 	linked map[string]bool
 }
 
-// Keep the copied regular file open until release. Each cooperating refresh
-// atomically replaces the directory entry with a new file; keeping the old
-// object live prevents inode reuse, even after an identical-content refresh.
-type homeLoginSnapshot struct {
-	data []byte
-	file *os.File
-}
-
 // prepareHome returns the child environment for one run and its release.
 // Release keeps a changed login only after a clean exit.
-func (r *Runner) prepareHome(ctx context.Context) ([]string, func(clean, removable bool), error) {
+func (r *Runner) prepareHome() ([]string, func(clean, removable bool), error) {
 	env := append([]string(nil), r.env...)
 	if r.homeRoot == "" {
 		return env, func(bool, bool) {}, nil
-	}
-	currentRoot, err := os.Lstat(r.homeRoot)
-	if err != nil || !currentRoot.IsDir() || currentRoot.Mode().Perm() != 0o700 ||
-		r.homeRootIdentity == nil || !os.SameFile(r.homeRootIdentity, currentRoot) {
-		return nil, nil, processError("configuration_invalid", false)
 	}
 	suffix := make([]byte, 12)
 	if _, err := rand.Read(suffix); err != nil {
 		return nil, nil, err
 	}
-	h := runHome{dir: filepath.Join(r.homeRoot, "run-"+hex.EncodeToString(suffix)), shared: r.home, copied: map[string]homeLoginSnapshot{}, absent: map[string]bool{}, linked: map[string]bool{}}
-	if err := makePrivateRunDirectory(h.dir); err != nil {
+	h := runHome{dir: filepath.Join(r.homeRoot, "run-"+hex.EncodeToString(suffix)), shared: r.home, copied: map[string][]byte{}, absent: map[string]bool{}, linked: map[string]bool{}}
+	if err := os.Mkdir(h.dir, 0o700); err != nil {
 		return nil, nil, err
-	}
-	runIdentity, err := os.Lstat(h.dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	closeSnapshots := func() {
-		for _, snapshot := range h.copied {
-			if snapshot.file != nil {
-				_ = snapshot.file.Close()
-			}
-		}
 	}
 	cleanup := func() {
-		if err := removePrivateRunHome(h.dir, runIdentity); err != nil {
+		if err := os.RemoveAll(h.dir); err != nil {
 			slog.Warn("Isolated review home cleanup failed", "reason", "run_cleanup_failed")
 		}
 	}
-	if err := h.snapshotSharedLogin(ctx); err != nil {
-		closeSnapshots()
-		cleanup()
-		return nil, nil, err
-	}
-	if len(h.copied) != 0 {
-		if err := makePrivateRunDirectory(filepath.Join(h.dir, ".coderabbit")); err != nil {
-			closeSnapshots()
+	for _, name := range sharedHomeFiles {
+		// Operator-configured login links can supply input, but they do
+		// not confer permission to replace the link or write its target.
+		target := filepath.Join(h.shared, name)
+		linked, err := sharedLoginLink(target)
+		if err != nil {
 			cleanup()
 			return nil, nil, err
 		}
-	}
-	for _, name := range sharedHomeFiles {
-		if snapshot, ok := h.copied[name]; ok {
-			if err := writeAtomic(filepath.Join(h.dir, name), snapshot.data); err != nil {
-				closeSnapshots()
-				cleanup()
-				return nil, nil, err
-			}
+		h.linked[name] = linked
+		data, err := readShared(target)
+		if errors.Is(err, fs.ErrNotExist) {
+			// Distinguish absence from an existing, dangling operator link.
+			_, entryErr := os.Lstat(target)
+			h.absent[name] = errors.Is(entryErr, fs.ErrNotExist)
+			continue
 		}
+		if err == nil {
+			err = writeAtomic(filepath.Join(h.dir, name), data)
+		}
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		h.copied[name] = data
 	}
 	overrides := map[string]string{"HOME": h.dir, "XDG_CACHE_HOME": filepath.Join(h.dir, ".cache"), "XDG_CONFIG_HOME": filepath.Join(h.dir, ".config"), "XDG_DATA_HOME": filepath.Join(h.dir, ".local", "share")}
 	out := env[:0]
@@ -154,7 +110,6 @@ func (r *Runner) prepareHome(ctx context.Context) ([]string, func(clean, removab
 		out = append(out, key+"="+value)
 	}
 	return out, func(clean, removable bool) {
-		defer closeSnapshots()
 		if !removable {
 			slog.Warn("Isolated review home retained after uncertain process exit", "reason", "run_cleanup_unproven")
 			return
@@ -176,8 +131,9 @@ func (r *Runner) prepareHome(ctx context.Context) ([]string, func(clean, removab
 				slog.Warn("Isolated review home login refresh cannot update a read-only link", "reason", "login_writeback_link_read_only")
 			}
 		}()
+		r.homeMu.Lock()
+		defer r.homeMu.Unlock()
 		var releaseLease func()
-		var leaseFailed bool
 		defer func() {
 			if releaseLease != nil {
 				releaseLease()
@@ -185,28 +141,12 @@ func (r *Runner) prepareHome(ctx context.Context) ([]string, func(clean, removab
 		}()
 		for _, name := range sharedHomeFiles {
 			data, err := readSmall(filepath.Join(h.dir, name))
-			if err != nil {
-				if !errors.Is(err, fs.ErrNotExist) {
-					persistenceFailed = true
-				}
-				continue
-			}
-			copied, hasCopy := h.copied[name]
-			if len(data) == 0 || bytes.Equal(data, copied.data) {
-				continue
-			}
-			if strings.HasSuffix(name, ".json") && !json.Valid(data) {
-				persistenceFailed = true
+			if err != nil || len(data) == 0 || bytes.Equal(data, h.copied[name]) || strings.HasSuffix(name, ".json") && !json.Valid(data) {
 				continue
 			}
 			target := filepath.Join(h.shared, name)
 			if h.linked[name] {
 				linkedRefresh = true
-				continue
-			}
-			// An unresolved initial observation is neither a copied file
-			// (including an empty one) nor permission to publish on absence.
-			if !hasCopy && !h.absent[name] {
 				continue
 			}
 			linked, err := sharedLoginLink(target)
@@ -220,17 +160,11 @@ func (r *Runner) prepareHome(ctx context.Context) ([]string, func(clean, removab
 			}
 			// Protect the check-and-publish together across cooperating
 			// processes, including runners using separate isolated roots.
-			if leaseFailed {
-				continue
-			}
 			if releaseLease == nil {
-				// Cleanup owns a separate short lease wait after a clean
-				// exit. A command deadline after completion must not
-				// discard its only refreshed login copy.
-				releaseLease, err = acquireSharedLoginLease(context.WithoutCancel(ctx), h.shared)
+				releaseLease, err = acquireSharedLoginLease(h.shared)
 				if err != nil {
-					persistenceFailed, leaseFailed = true, true
-					continue
+					persistenceFailed = true
+					return
 				}
 			}
 			linked, err = sharedLoginLink(target)
@@ -250,20 +184,14 @@ func (r *Runner) prepareHome(ctx context.Context) ([]string, func(clean, removab
 				}
 				continue
 			}
-			current, err := openHomeSnapshot(target, os.Lstat, false)
+			current, err := readShared(target)
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
 					persistenceFailed = true
 				}
 				continue
 			}
-			sameRevision, checkErr := sameHomeLoginRevision(copied.file, current.file)
-			_ = current.file.Close()
-			if checkErr != nil {
-				persistenceFailed = true
-				continue
-			}
-			if !sameRevision || !bytes.Equal(current.data, copied.data) {
+			if !bytes.Equal(current, h.copied[name]) {
 				continue
 			}
 			if err := writeAtomic(target, data); err != nil {
@@ -273,341 +201,68 @@ func (r *Runner) prepareHome(ctx context.Context) ([]string, func(clean, removab
 	}, nil
 }
 
-// Sample managed inputs under the same bounded-admission lease used by
-// cooperating publishers. When no regular input was observed and at least one
-// was linked, read only those linked inputs without requiring a writable HOME.
-// External editing and partial updates after failed publication are not covered.
-func (h *runHome) snapshotSharedLogin(ctx context.Context) error {
-	type entry struct{ linked, present bool }
-	initial := make(map[string]entry, len(sharedHomeFiles))
-	hasManaged, hasLinked := false, false
-	for _, name := range sharedHomeFiles {
-		linked, present, err := observeSharedLoginEntry(filepath.Join(h.shared, name))
-		if err != nil {
-			return err
-		}
-		initial[name] = entry{linked, present}
-		hasLinked = hasLinked || linked
-		hasManaged = hasManaged || present && !linked
-	}
-	leased := hasManaged || !hasLinked
-	if leased {
-		release, err := acquireSharedLoginLease(ctx, h.shared)
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
-	for _, name := range sharedHomeFiles {
-		target := filepath.Join(h.shared, name)
-		first := initial[name]
-		current := first
-		if leased {
-			linked, present, err := observeSharedLoginEntry(target)
-			if err != nil {
-				return err
-			}
-			current = entry{linked, present}
-		}
-		linked := first.linked || current.linked
-		h.linked[name] = linked
-		if !current.present {
-			// A disappearance after the first observation cannot be
-			// reinterpreted as permission to create a managed file.
-			h.absent[name] = !first.present
-			continue
-		}
-		snapshot, err := readSharedSnapshot(target, os.Stat)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if linked {
-			// An observed link is never a writable destination for this run.
-			_ = snapshot.file.Close()
-			snapshot.file = nil
-		}
-		h.copied[name] = snapshot
-	}
-	return nil
-}
-
 // Treat the login name and its immediate application directory as read-only
 // when linked. HOME itself remains the trusted operator-selected location.
 // These checks detect observed links; they are not an atomic pathname fence
 // against concurrent external renames between a check and an ordinary write.
 func sharedLoginLink(path string) (bool, error) {
-	linked, _, err := observeSharedLoginEntry(path)
-	return linked, err
-}
-
-func observeSharedLoginEntry(path string) (linked, present bool, err error) {
 	for _, name := range []string{filepath.Dir(path), path} {
 		info, err := os.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) {
-			return false, false, nil
+			return false, nil
 		}
 		if err != nil {
-			return false, false, err
+			return false, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return true, true, nil
+			return true, nil
 		}
 	}
-	return false, true, nil
+	return false, nil
 }
 
 func readShared(path string) ([]byte, error) {
-	return readHomeFile(path, os.Stat, true)
-}
-
-func readSmall(path string) ([]byte, error) {
-	return readHomeFile(path, os.Lstat, false)
-}
-
-func readHomeFile(path string, stat func(string) (fs.FileInfo, error), followLinks bool) ([]byte, error) {
-	snapshot, err := openHomeSnapshot(path, stat, followLinks)
+	// Preserve readable operator-configured login links. The existing path
+	// precheck rejects ordinary non-regular inputs; verify the opened object
+	// too, then enforce the bound even if it grows during the read.
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	_ = snapshot.file.Close()
-	return snapshot.data, nil
-}
-
-func sameHomeLoginRevision(original, current *os.File) (bool, error) {
-	before, err := original.Stat()
+	if !info.Mode().IsRegular() || info.Size() > maxHomeFile {
+		return nil, errors.New("home file is not a small regular file")
+	}
+	f, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	after, err := current.Stat()
-	return err == nil && os.SameFile(before, after), err
-}
-
-var errInvalidHomeFile = errors.New("home file is not a stable small regular file")
-var errHomeFileReplaced = errors.New("home file was replaced while reading")
-
-// A cooperating publisher can replace an input atomically while we copy it.
-// Retry only when a regular file was observed and then replaced. A recheck
-// of such a name must not turn its disappearance into initial absence.
-func readSharedSnapshot(path string, stat func(string) (fs.FileInfo, error)) (homeLoginSnapshot, error) {
-	for attempt := 0; attempt < 3; attempt++ {
-		snapshot, err := openHomeSnapshot(path, stat, true)
-		if attempt > 0 && errors.Is(err, fs.ErrNotExist) {
-			return homeLoginSnapshot{}, errHomeFileReplaced
-		}
-		if !errors.Is(err, errHomeFileReplaced) {
-			return snapshot, err
-		}
-	}
-	return homeLoginSnapshot{}, errHomeFileReplaced
-}
-
-func openHomeSnapshot(path string, stat func(string) (fs.FileInfo, error), followLinks bool) (snapshot homeLoginSnapshot, err error) {
-	before, err := stat(path)
+	defer f.Close()
+	info, err = f.Stat()
 	if err != nil {
-		return homeLoginSnapshot{}, err
+		return nil, err
 	}
-	valid := func(info fs.FileInfo) bool {
-		return info.Mode().IsRegular() && info.Size() <= maxHomeFile
-	}
-	if !valid(before) {
-		return homeLoginSnapshot{}, errInvalidHomeFile
-	}
-	f, err := openHomeFile(path, followLinks)
-	if err != nil {
-		// The initial observation was not absence; never reinterpret a
-		// disappearing entry as permission to publish a new shared file.
-		if errors.Is(err, fs.ErrNotExist) {
-			return homeLoginSnapshot{}, errHomeFileReplaced
-		}
-		// openHomeFile returns a path-free OS cause. Keep access failures
-		// distinct from file validation failures.
-		return homeLoginSnapshot{}, err
-	}
-	defer func() {
-		if snapshot.file == nil {
-			_ = f.Close()
-		}
-	}()
-	opened, err := f.Stat()
-	if err != nil || !valid(opened) {
-		return homeLoginSnapshot{}, errInvalidHomeFile
-	}
-	if !os.SameFile(before, opened) {
-		return homeLoginSnapshot{}, errHomeFileReplaced
+	if !info.Mode().IsRegular() || info.Size() > maxHomeFile {
+		return nil, errors.New("home file is not a small regular file")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxHomeFile+1))
 	if err != nil {
-		return homeLoginSnapshot{}, err
+		return nil, err
 	}
-	after, err := stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return homeLoginSnapshot{}, errHomeFileReplaced
+	if len(data) > maxHomeFile {
+		return nil, errors.New("home file is not a small regular file")
 	}
-	if err != nil || !valid(after) || len(data) > maxHomeFile {
-		return homeLoginSnapshot{}, errInvalidHomeFile
-	}
-	if !os.SameFile(opened, after) {
-		return homeLoginSnapshot{}, errHomeFileReplaced
-	}
-	return homeLoginSnapshot{data: data, file: f}, nil
+	return data, nil
 }
 
-// Retry only inside the original run directory, and only for the known
-// private login subtree. Use the opened directory handle to change its mode;
-// a replaced or symlinked entry is never chmod'ed.
-func removePrivateRunHome(path string, identity fs.FileInfo) error {
-	current, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil || !current.IsDir() || !os.SameFile(identity, current) {
-		return fs.ErrInvalid
-	}
-	err = os.RemoveAll(path)
-	if !errors.Is(err, fs.ErrPermission) {
-		return err
-	}
-	parent, openErr := os.OpenRoot(filepath.Dir(path))
-	if openErr != nil {
-		return err
-	}
-	// Acquire the top-level entry from its parent before requiring
-	// search permission inside the run directory itself.
-	repairErr := repairPrivateRunDirectory(parent, filepath.Base(path), identity, 0)
-	_ = parent.Close()
-	if repairErr != nil {
-		return err
-	}
-	latest, statErr := os.Lstat(path)
-	if errors.Is(statErr, fs.ErrNotExist) {
-		return nil
-	}
-	if statErr != nil || !latest.IsDir() || !os.SameFile(identity, latest) {
-		return fs.ErrInvalid
-	}
-	return os.RemoveAll(path)
-}
-
-// Walk only directories in the pinned run tree. Files and symlinks are
-// removed by RemoveAll, without changing their mode or following their targets.
-func repairPrivateRunChildren(parent *os.Root, depth int) error {
-	if depth >= 32 {
-		// This directory was repaired before entering this call. Bound
-		// deeper traversal but keep repairing siblings and retry removal.
-		return nil
-	}
-	entries, err := parent.Open(".")
+func readSmall(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer entries.Close()
-	for {
-		page, readErr := entries.ReadDir(32)
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return readErr
-		}
-		for _, entry := range page {
-			if !entry.IsDir() {
-				continue
-			}
-			if err := repairPrivateRunChild(parent, entry.Name(), depth+1); err != nil {
-				return err
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return nil
-		}
+	if !info.Mode().IsRegular() || info.Size() > maxHomeFile {
+		return nil, errors.New("home file is not a small regular file")
 	}
-}
-
-func repairPrivateRunChild(parent *os.Root, name string, depth int) error {
-	before, err := parent.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil || !before.IsDir() {
-		return fs.ErrInvalid
-	}
-	return repairPrivateRunDirectory(parent, name, before, depth)
-}
-
-func repairPrivateRunDirectory(parent *os.Root, name string, before fs.FileInfo, depth int) error {
-	dir, err := parent.Open(name)
-	if errors.Is(err, fs.ErrPermission) {
-		if err := repairUnreadableRunDirectory(parent, name, before); err != nil {
-			return err
-		}
-		dir, err = parent.Open(name)
-	}
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	opened, err := dir.Stat()
-	if err != nil || !os.SameFile(before, opened) {
-		return fs.ErrInvalid
-	}
-	if opened.Mode().Perm() != 0o700 {
-		if err := dir.Chmod(0o700); err != nil {
-			return err
-		}
-	}
-	child, err := parent.OpenRoot(name)
-	if err != nil {
-		return err
-	}
-	defer child.Close()
-	pinned, err := child.Stat(".")
-	if err != nil || !os.SameFile(before, pinned) {
-		return fs.ErrInvalid
-	}
-	return repairPrivateRunChildren(child, depth)
-}
-
-// Apply an explicit private mode only to a directory this run just created.
-func makePrivateRunDirectory(path string) error {
-	if err := os.Mkdir(path, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o700); err != nil {
-		_ = os.Remove(path)
-		return err
-	}
-	return nil
-}
-
-// Like MkdirAll, but apply the required private mode only to directories
-// created by this invocation. An existing operator directory keeps its mode.
-func ensurePrivateHomePath(path string) error {
-	info, err := os.Stat(path)
-	if err == nil {
-		if !info.IsDir() {
-			return fs.ErrInvalid
-		}
-		return nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	parent := filepath.Dir(path)
-	if parent == path {
-		return err
-	}
-	if err := ensurePrivateHomePath(parent); err != nil {
-		return err
-	}
-	if err := makePrivateRunDirectory(path); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			if existing, statErr := os.Stat(path); statErr == nil && existing.IsDir() {
-				return nil
-			}
-		}
-		return err
-	}
-	return nil
+	return os.ReadFile(path)
 }
 
 func writeAtomic(path string, data []byte) error {
@@ -615,7 +270,7 @@ func writeAtomic(path string, data []byte) error {
 }
 
 func writeHomeFile(path string, data []byte, replace bool) error {
-	if err := ensurePrivateHomePath(filepath.Dir(path)); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	temp, err := os.CreateTemp(filepath.Dir(path), ".fc-home-*")

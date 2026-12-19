@@ -62,6 +62,12 @@ func TestCollectionWorkerCanceledClaimReleasesContendedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	running := collectionWorkerRead(t, e, scope, receipt.ID)
+	if _, err := e.Change(t.Context(), scope, receipt.ID, "cancel-old-revision", "cancel", receipt.Revision); err == nil {
+		t.Fatal("stale cancellation unexpectedly changed the claim")
+	}
+	if got := collectionWorkerRead(t, e, scope, receipt.ID); got.State != "running" || got.Revision != running.Revision {
+		t.Fatalf("stale cancellation changed the running claim: %+v", got)
+	}
 	if _, err := e.Change(t.Context(), scope, receipt.ID, "cancel-contended-commit", "cancel", running.Revision); err != nil {
 		t.Fatal(err)
 	}
@@ -82,5 +88,27 @@ func TestCollectionWorkerCanceledClaimReleasesContendedCommit(t *testing.T) {
 	canceled := collectionWorkerRead(t, e, scope, receipt.ID)
 	if canceled.State != "canceled" || canceled.Revision != running.Revision+1 || canceled.PageCount != 0 {
 		t.Fatalf("canceled claim changed or wrote its in-flight page: %+v", canceled)
+	}
+}
+
+func TestCollectionWorkerRegistryKeepsReplacementAndExactScope(t *testing.T) {
+	e := new(Engine)
+	id := stepIdentity{project: "project_one", id: "collection_one", revision: 2}
+	oldCanceled, currentCanceled := false, false
+	old := e.registerActiveStep(id, func() { oldCanceled = true })
+	current := e.registerActiveStep(id, func() { currentCanceled = true })
+	e.clearActiveStep(old)
+	e.cancelActiveStep(stepIdentity{project: "project_two", id: id.id, revision: id.revision})
+	e.cancelActiveStep(stepIdentity{project: id.project, id: id.id, revision: 1})
+	if oldCanceled || currentCanceled {
+		t.Fatal("cancel matched the wrong registration")
+	}
+	e.cancelActiveStep(id)
+	if oldCanceled || !currentCanceled {
+		t.Fatal("exact cancel did not reach the replacement registration")
+	}
+	e.clearActiveStep(current)
+	if len(e.activeSteps) != 0 {
+		t.Fatal("finished registration not removed")
 	}
 }

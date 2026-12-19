@@ -2,7 +2,7 @@
 // administrator-imported review observations.
 package reviews
 
-import "github.com/benhook1013/FireController/internal/reviewsize"
+import "github.com/FireController-FireDevOps/FireController/internal/reviewsize"
 
 // ObservationRequest replaces the current immutable review observation for a
 // project. ExpectedRevision is a pointer so the required zero initial revision
@@ -17,23 +17,28 @@ type ObservationRequest struct {
 }
 
 type PullInput struct {
-	Branches         *PullBranches `json:"-"`
-	MergeStateStatus string        `json:"merge_state_status,omitempty"`
-	Diff             *PullDiff     `json:"diff,omitempty"`
-	IsDraft          *bool         `json:"is_draft,omitempty"`
-	MergedAt         string        `json:"merged_at,omitempty"`
-	closedAt         string
-	Number           int64      `json:"number"`
-	Title            string     `json:"title"`
-	State            string     `json:"state"`
-	HeadSHA          string     `json:"head_sha"`
-	BaseRef          string     `json:"base_ref"`
-	BaseSHA          string     `json:"base_sha"`
-	CIState          string     `json:"ci_state"`
-	Mergeability     string     `json:"mergeability"`
-	Complete         bool       `json:"complete"`
-	Runs             []RunInput `json:"runs"`
-	Attempts         []Attempt  `json:"attempts"`
+	// Auto-merge comes only from provider status publications, never from callers.
+	autoMerge         *PullAutoMerge
+	autoMergeObserved bool
+	Branches          *PullBranches `json:"-"`
+	MergeStateStatus  string        `json:"merge_state_status,omitempty"`
+	Diff              *PullDiff     `json:"diff,omitempty"`
+	IsDraft           *bool         `json:"is_draft,omitempty"`
+	MergedAt          string        `json:"merged_at,omitempty"`
+	ClosedAt          string        `json:"-"` // provider observations only
+	Number            int64         `json:"number"`
+	Title             string        `json:"title"`
+	State             string        `json:"state"`
+	HeadSHA           string        `json:"head_sha"`
+	BaseRef           string        `json:"base_ref"`
+	BaseSHA           string        `json:"base_sha"`
+	CIState           string        `json:"ci_state"`
+	Mergeability      string        `json:"mergeability"`
+	Complete          bool          `json:"complete"`
+	Runs              []RunInput    `json:"runs"`
+	Attempts          []Attempt     `json:"attempts"`
+
+	unavailableMergeAction string
 }
 
 type RetiredPull struct {
@@ -127,11 +132,8 @@ type AttemptSummary struct {
 }
 
 // AcceptedSeverity is a read-only breakdown of the authoritative accepted scalar.
-// Complete means the accepted severity buckets reconcile to the accepted scalar
-// and the complete finding inventory is retained. Native CLI runs with a partial
-// failed, cancelled, or rate-limited result are an exception when they have
-// recorded findings or were finalized: the breakdown covers retained accepted
-// findings only. Zero buckets with Complete false do not assert observed zeros.
+// Complete means the accepted severity buckets reconcile to the accepted scalar.
+// A partial review can have a complete breakdown of its recorded accepted findings.
 type AcceptedSeverity struct {
 	Critical int64 `json:"critical"`
 	Major    int64 `json:"major"`
@@ -148,50 +150,59 @@ type FindingView struct {
 }
 
 type RunSummary struct {
-	CurrentAccepted     *int64            `json:"current_accepted,omitempty"`
-	CurrentPendingFixes *int64            `json:"current_pending_fixes,omitempty"`
-	DisplayStartAt      string            `json:"display_start_at,omitempty"`
-	DisplayRequestAt    string            `json:"display_request_at,omitempty"`
-	RetainedUndecided   *int64            `json:"retained_undecided,omitempty"`
-	AcceptedSeverity    *AcceptedSeverity `json:"accepted_severity,omitempty"`
-	Source              string            `json:"source"`
-	ID                  string            `json:"id"`
-	PullNumber          int64             `json:"pull_number"`
-	SourceRunID         string            `json:"source_run_id"`
-	Channel             string            `json:"channel"`
-	HeadSHA             string            `json:"head_sha"`
-	Reviewer            string            `json:"reviewer"`
-	Scope               string            `json:"scope"`
-	Outcome             string            `json:"outcome"`
-	Attributable        bool              `json:"attributable"`
-	Complete            bool              `json:"complete"`
-	StartedAt           string            `json:"started_at"`
-	FinishedAt          string            `json:"finished_at"`
-	Found               int64             `json:"found"`
-	Accepted            int64             `json:"accepted"`
-	Routed              int64             `json:"routed"`
-	Finalized           bool              `json:"finalized"`
-	Fixed               int64             `json:"fixed"`
-	CoverageLimits      []string          `json:"coverage_limits"`
+	CurrentAccepted     *int64 `json:"current_accepted,omitempty"`
+	CurrentPendingFixes *int64 `json:"current_pending_fixes,omitempty"`
+	// CurrentRouted and CurrentAcceptedSeverity describe the same current
+	// decisions as CurrentAccepted; Routed and AcceptedSeverity stay capture-time.
+	CurrentRouted           *int64            `json:"current_routed,omitempty"`
+	CurrentAcceptedSeverity *AcceptedSeverity `json:"current_accepted_severity,omitempty"`
+	DisplayStartAt          string            `json:"display_start_at,omitempty"`
+	DisplayRequestAt        string            `json:"display_request_at,omitempty"`
+	RetainedUndecided       *int64            `json:"retained_undecided,omitempty"`
+	// Files is the count the round's PR checkpoint comment states.
+	Files            *int64            `json:"files,omitempty"`
+	AcceptedSeverity *AcceptedSeverity `json:"accepted_severity,omitempty"`
+	Source           string            `json:"source"`
+	ID               string            `json:"id"`
+	PullNumber       int64             `json:"pull_number"`
+	SourceRunID      string            `json:"source_run_id"`
+	Channel          string            `json:"channel"`
+	HeadSHA          string            `json:"head_sha"`
+	Reviewer         string            `json:"reviewer"`
+	Scope            string            `json:"scope"`
+	Outcome          string            `json:"outcome"`
+	Attributable     bool              `json:"attributable"`
+	Complete         bool              `json:"complete"`
+	StartedAt        string            `json:"started_at"`
+	FinishedAt       string            `json:"finished_at"`
+	Found            int64             `json:"found"`
+	Accepted         int64             `json:"accepted"`
+	Routed           int64             `json:"routed"`
+	Finalized        bool              `json:"finalized"`
+	Fixed            int64             `json:"fixed"`
+	CoverageLimits   []string          `json:"coverage_limits"`
 }
 
 type PullSummary struct {
-	Priority         bool                   `json:"priority,omitempty"`
-	ParentPullNumber int64                  `json:"parent_pull_number,omitempty"`
-	ParentBaseMoved  bool                   `json:"parent_base_moved,omitempty"`
+	Priority         bool  `json:"priority,omitempty"`
+	ParentPullNumber int64 `json:"parent_pull_number,omitempty"`
+	ParentBaseMoved  bool  `json:"parent_base_moved,omitempty"`
+	// StackWaits is opt-in with merge status: the lanes held behind an
+	// earlier PR in the stack, from the scheduler's latest walk.
+	StackWaits       []PullStackWait        `json:"stack_waits,omitempty"`
 	ReviewSize       *reviewsize.Assessment `json:"review_size,omitempty"`
 	mergeStateStatus string
+	autoMerge        *PullAutoMerge
 	MergeStatus      *MergeStatus           `json:"merge_status,omitempty"`
 	Observation      *PullObservationHealth `json:"observation,omitempty"`
-	// QueuePosition is set only on queue window views. Plain recent views
-	// use the saved zero-based position; topology-aware recent views use
-	// the zero-based projected display order. Merged history uses the
-	// projected history position, counting down as rows are returned.
-	QueuePosition  *int             `json:"queue_position,omitempty"`
-	Diff           *PullDiff        `json:"diff,omitempty"`
-	IsDraft        *bool            `json:"is_draft,omitempty"`
-	MergedAt       string           `json:"merged_at,omitempty"`
-	ClosedAt       string           `json:"closed_at,omitempty"`
+	// QueuePosition is the original zero-based position, only on selected views.
+	QueuePosition *int      `json:"queue_position,omitempty"`
+	Diff          *PullDiff `json:"diff,omitempty"`
+	IsDraft       *bool     `json:"is_draft,omitempty"`
+	MergedAt      string    `json:"merged_at,omitempty"`
+	// ClosedAt is opt-in with merge status: strict older clients reject it.
+	ClosedAt       string `json:"closed_at,omitempty"`
+	closedAt       string
 	Number         int64            `json:"number"`
 	Title          string           `json:"title"`
 	State          string           `json:"state"`
@@ -206,6 +217,8 @@ type PullSummary struct {
 	AttemptCount   int64            `json:"attempt_count"`
 	RecentRuns     []RunSummary     `json:"recent_runs"`
 	LatestAttempts []AttemptSummary `json:"latest_attempts"`
+
+	unavailableMergeAction string
 }
 
 type QueueResponse struct {

@@ -11,20 +11,14 @@ function label(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export function CompactReviewFinding({
-  finding,
-  originalSource,
-}: {
-  finding: ReviewFinding;
-  originalSource?: object;
-}) {
+export function CompactReviewFinding({ finding, originalSource }: { finding: ReviewFinding; originalSource?: object }) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session } = useWorkspace();
   const repository = githubRepositoryURL(session.project.repository);
   const text = reviewProviderText(finding.detail, finding.title);
   const rationale = reviewTextExcerpt(text.rationale, 600);
   const decision = reviewTextExcerpt(reviewProviderText(finding.decision_reason, '').rationale, 320);
-  const severity = finding.severity;
+  const severity = finding.display_severity ?? finding.severity;
   const severityLabel = {
     critical: 'Critical',
     high: 'Major',
@@ -50,13 +44,13 @@ export function CompactReviewFinding({
         </span>
       </div>
       {rationale.text && (
-        <EditorialMarkdown passiveLinks headingBase={4} className="review-finding-compact-rationale">
+        <EditorialMarkdown compact className="review-finding-compact-rationale">
           {rationale.text}
         </EditorialMarkdown>
       )}
       <div className="review-finding-compact-decision">
         <strong>{decisionLabel}</strong>
-        <EditorialMarkdown passiveLinks headingBase={4}>
+        <EditorialMarkdown compact>
           {decision.text ||
             (finding.decision_reason.trim() ? 'Decision details recorded below.' : 'No decision reason recorded.')}
         </EditorialMarkdown>
@@ -64,7 +58,7 @@ export function CompactReviewFinding({
       {!!finding.detail && (
         <details className="review-finding-disclosure">
           <summary>Full finding detail{rationale.truncated ? ' · continued' : ''}</summary>
-          <EditorialMarkdown passiveLinks headingBase={4}>
+          <EditorialMarkdown compact>
             {text.full ||
               'No issue prose remains after provider presentation cleanup. Original source is available below.'}
           </EditorialMarkdown>
@@ -72,7 +66,7 @@ export function CompactReviewFinding({
       )}
       <details className="review-finding-disclosure review-finding-technical">
         <summary>{decisionLabel} and fix details</summary>
-        <EditorialMarkdown passiveLinks headingBase={4}>{finding.decision_reason || 'No decision reason recorded.'}</EditorialMarkdown>
+        <EditorialMarkdown compact>{finding.decision_reason || 'No decision reason recorded.'}</EditorialMarkdown>
         <dl>
           <div>
             <dt>Decision actor</dt>
@@ -99,7 +93,7 @@ export function CompactReviewFinding({
             <p>
               {label(route.disposition)} · {label(route.state)}
             </p>
-            <EditorialMarkdown passiveLinks headingBase={4}>{route.reason || 'Awaiting receiving decision.'}</EditorialMarkdown>
+            <EditorialMarkdown compact>{route.reason || 'Awaiting receiving decision.'}</EditorialMarkdown>
             <dl>
               <div>
                 <dt>Receiving actor</dt>
@@ -155,7 +149,7 @@ export function CompactReviewFinding({
                     : 'No fix commit recorded.'}
               </p>
             )}
-            <EditorialMarkdown passiveLinks headingBase={4}>{proof || 'No proof note recorded.'}</EditorialMarkdown>
+            <EditorialMarkdown compact>{proof || 'No proof note recorded.'}</EditorialMarkdown>
             <p>
               {resolved ? (
                 <>

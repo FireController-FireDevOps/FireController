@@ -2,48 +2,49 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func parseReview(call invocation, args []string) (invocation, bool) {
-	switch call.subcommand {
-	case "deferred":
-		var ok bool
-		call.reviewDeferred, ok = parseReviewDeferred(args)
-		return call, ok
-	case "actions-job-log":
+	if call.subcommand == "actions-job-log" {
 		var ok bool
 		call.actionsJobLog, ok = parseActionsJobLog(args)
 		return call, ok
-	case "actions-liveness":
-		var ok bool
-		call.actionsDiagnostic, ok = parseActionsDiagnostic(args)
-		return call, ok
-	case "actions-run":
+	}
+	if call.subcommand == "actions-run" {
 		var ok bool
 		call.actionsRunDiagnostic, ok = parseActionsRunDiagnostic(args)
 		return call, ok
 	}
-	if call.subcommand == "hosted-unread" {
-		if len(args) != 1 || client.ValidateHostedUnreadAttempt(args[0]) != nil {
-			return call, false
-		}
-		call.position = args
-		return call, true
-	}
-	if call.subcommand == "hosted-release" {
+	if call.subcommand == "actions-liveness" {
 		var ok bool
-		call.hostedUnreadRelease, ok = parseHostedUnreadRelease(args)
+		call.actionsDiagnostic, ok = parseActionsDiagnostic(args)
 		return call, ok
 	}
-	if call.subcommand == "operation-control" {
+	if call.subcommand == "watch" {
 		var ok bool
-		call.reviewOperationControl, ok = parseReviewOperationControl(args)
+		call.reviewWatch, ok = parseReviewWatch(args)
+		return call, ok
+	}
+	if call.subcommand == "scheduling" {
+		var ok bool
+		call.reviewScheduling, ok = parseReviewScheduling(args)
+		return call, ok
+	}
+	if call.subcommand == "deferred" {
+		var ok bool
+		call.reviewDeferred, ok = parseReviewDeferred(args)
+		return call, ok
+	}
+	if call.subcommand == "activity" {
+		var ok bool
+		call.reviewActivity, ok = parseReviewActivity(args)
 		return call, ok
 	}
 	if call.subcommand == "ci-wait" {
@@ -51,11 +52,10 @@ func parseReview(call invocation, args []string) (invocation, bool) {
 		call.ciWatch, ok = parseCIWatch(args)
 		return call, ok
 	}
-	if call.subcommand == "start" || call.subcommand == "run-read" {
-		return parseReviewRun(call, args)
-	}
-	if call.subcommand == "operations" {
-		return parseOperationList(call, args)
+	if call.subcommand == "queue" && hasActiveQueueFlag(args) {
+		options, ok := parseReviewActiveQueue(args)
+		call.reviewActiveQueue, call.limit, call.cursor = true, options.Limit, options.Cursor
+		return call, ok
 	}
 	if call.subcommand == "operation" {
 		var ok bool
@@ -64,6 +64,12 @@ func parseReview(call invocation, args []string) (invocation, bool) {
 			call.waitSeconds = call.reviewOperationStatus.WaitSeconds
 		}
 		return call, ok
+	}
+	if call.subcommand == "operations" {
+		return parseOperationList(call, args)
+	}
+	if call.subcommand == "start" || call.subcommand == "run-read" {
+		return parseReviewRun(call, args)
 	}
 	if call.subcommand == "source-assess" || call.subcommand == "ci-assess" || call.subcommand == "readiness" {
 		if call.subcommand == "ci-assess" {
@@ -90,7 +96,7 @@ func parseReview(call invocation, args []string) (invocation, bool) {
 	}
 	list := call.subcommand == "queue" || call.subcommand == "runs" || call.subcommand == "attempts" || call.subcommand == "routes"
 	switch call.subcommand {
-	case "queue", "pull", "runs", "attempts", "run", "evidence", "adjudication", "assess", "source-operation", "route", "routes", "publication":
+	case "queue", "pull", "runs", "attempts", "run", "evidence", "adjudication", "operation", "assess", "source-operation", "route", "routes", "publication", "hosted-unread":
 	case "execution":
 		return call, len(args) == 0
 	default:
@@ -107,7 +113,7 @@ func parseReview(call invocation, args []string) (invocation, bool) {
 			continue
 		}
 		flag, value, assigned := strings.Cut(argument, "=")
-		if seen[flag] || !(list && (flag == "--limit" || flag == "--cursor") || call.subcommand == "routes" && flag == "--pr" || (call.subcommand == "pull" || call.subcommand == "runs" || call.subcommand == "attempts" || call.subcommand == "run") && flag == "--snapshot") {
+		if seen[flag] || !(list && (flag == "--limit" || flag == "--cursor") || call.subcommand == "routes" && flag == "--pr" || call.subcommand == "operation" && flag == "--wait-seconds" || (call.subcommand == "pull" || call.subcommand == "runs" || call.subcommand == "attempts" || call.subcommand == "run") && flag == "--snapshot") {
 			return call, false
 		}
 		seen[flag] = true
@@ -119,6 +125,12 @@ func parseReview(call invocation, args []string) (invocation, bool) {
 			value = args[i]
 		}
 		switch flag {
+		case "--wait-seconds":
+			seconds, err := strconv.Atoi(value)
+			if err != nil || strconv.Itoa(seconds) != value || client.ValidateReviewOperationWait(seconds) != nil {
+				return call, false
+			}
+			call.waitSeconds = seconds
 		case "--pr":
 			number, err := strconv.ParseInt(value, 10, 64)
 			if err != nil || number < 1 || number > 2147483647 || strconv.FormatInt(number, 10) != value {
@@ -155,11 +167,24 @@ func parseReview(call invocation, args []string) (invocation, bool) {
 	if call.subcommand == "publication" {
 		return call, client.ValidateReviewCheckpointID(call.position[0]) == nil
 	}
+	if call.subcommand == "hosted-unread" {
+		return call, client.ValidateHostedUnreadAttempt(call.position[0]) == nil
+	}
 	if call.subcommand == "route" {
 		return call, client.ValidateReviewRouteID(call.position[0]) == nil
 	}
+	if call.subcommand == "operation" {
+		return call, client.ValidateReviewOperationID(call.position[0]) == nil
+	}
 	if call.subcommand == "source-operation" {
-		return call, client.ValidateReviewSourceRefreshID(call.position[0]) == nil
+		if err := client.ValidateReviewSourceRefreshID(call.position[0]); err != nil {
+			var field *client.Error
+			if errors.As(err, &field) {
+				call.argumentDiagnostic = &diagnostic{Code: "invalid_arguments", Message: field.Message, Action: field.Action, Details: field.Details}
+			}
+			return call, false
+		}
+		return call, true
 	}
 	if call.subcommand == "run" {
 		return call, reviewID(call.position[0], "review_run_")
@@ -188,70 +213,91 @@ func reviewID(value, prefix string) bool {
 }
 
 func executeReview(ctx context.Context, service *client.Client, call invocation) (any, error) {
-	if call.ciWatch != nil {
-		value, err := service.WatchCI(ctx, call.ciWatch.targets, call.ciWatch.seconds)
-		return client.AgentCIWatch(value), err
-	}
 	switch call.subcommand {
-	case "deferred":
-		return service.ReviewDeferred(ctx, call.reviewDeferred)
 	case "actions-job-log":
 		return service.ActionsJobLog(ctx, *call.actionsJobLog)
-	case "actions-liveness":
-		return service.ActionsLiveness(ctx, *call.actionsDiagnostic)
 	case "actions-run":
 		return service.ActionsRun(ctx, *call.actionsRunDiagnostic)
-	case "hosted-unread":
-		return service.HostedUnreadComments(ctx, call.position[0])
-	case "hosted-release":
-		in := call.hostedUnreadRelease
-		return service.ReleaseUnreadHosted(ctx, in.key, in.attempt, in.request)
-	case "operation-control":
-		in := call.reviewOperationControl
-		return service.ControlReviewOperation(ctx, in.key, in.id, in.control)
+	case "actions-liveness":
+		return service.ActionsLiveness(ctx, *call.actionsDiagnostic)
+	case "scheduling":
+		return executeReviewScheduling(ctx, service, call.reviewScheduling)
+	case "activity":
+		return service.ReviewActivity(ctx, call.reviewActivity)
+	case "deferred":
+		return service.ReviewDeferred(ctx, call.reviewDeferred)
+	case "operations":
+		return service.ReviewOperations(ctx, call.reviewOperations)
+	case "ci-wait":
+		value, err := service.WatchCIWithFailedTests(ctx, call.ciWatch.targets, call.ciWatch.seconds)
+		out := client.AgentCIWatch(value)
+		if err == nil && !call.ciWatch.noSuccessNotice {
+			service.EnrollCISuccessNotices(ctx, call.ciWatch.targets, &out)
+		}
+		return out, err
 	case "publication":
 		return service.ReviewCheckpointPublication(ctx, call.position[0])
+	case "hosted-unread":
+		return service.HostedUnreadComments(ctx, call.position[0])
 	case "route":
 		return service.ReviewFindingRoute(ctx, call.position[0])
 	case "routes":
 		return service.ReviewFindingRoutes(ctx, call.pullNumber, client.PageOptions{Limit: call.limit, Cursor: call.cursor})
 	case "execution":
-		return service.ReviewExecution(ctx)
-	case "operations":
-		return service.ReviewOperations(ctx, call.reviewOperations)
+		return service.ReviewExecutionWithScheduling(ctx)
+	case "watch":
+		return service.WatchReviews(ctx, call.reviewWatch.options, call.reviewWatch.seconds)
 	case "operation":
 		return executeReviewOperationStatus(ctx, service, call.reviewOperationStatus)
 	case "source-operation":
-		return service.ReviewSourceOperation(ctx, call.position[0])
+		value, err := service.ReviewSourceOperation(ctx, call.position[0])
+		return client.AgentReviewSourceOperation(value), err
 	case "source-assess":
-		return service.ReviewSourcePolicyAssessment(ctx, call.pullNumber)
+		value, err := service.ReviewSourcePolicyAssessment(ctx, call.pullNumber)
+		return client.AgentReviewSourcePolicy(value), err
 	case "readiness":
-		return service.ReviewSourceReadiness(ctx, call.pullNumber)
+		value, err := service.ReviewSourceReadiness(ctx, call.pullNumber)
+		return client.AgentReviewReadiness(value), err
 	case "ci-assess":
+		var value client.ReviewSourceCIAssessment
+		var err error
 		if call.reviewCIDiagnostics {
-			return service.ReviewSourceCIDiagnostics(ctx, call.pullNumber)
+			value, err = service.ReviewSourceCIDiagnostics(ctx, call.pullNumber)
+		} else {
+			value, err = service.ReviewSourceCIAssessment(ctx, call.pullNumber)
 		}
-		return service.ReviewSourceCIAssessment(ctx, call.pullNumber)
+		return client.AgentReviewCI(value), err
 	case "queue":
+		if call.reviewActiveQueue {
+			return runReviewActiveQueue(ctx, service, client.PageOptions{Limit: call.limit, Cursor: call.cursor})
+		}
 		return service.ReviewQueue(ctx, client.PageOptions{Limit: call.limit, Cursor: call.cursor})
 	case "pull":
 		return service.ReviewPull(ctx, call.pullNumber, call.snapshot)
 	case "attempts":
 		return service.ReviewAttempts(ctx, call.pullNumber, client.ReviewAttemptOptions{PageOptions: client.PageOptions{Limit: call.limit, Cursor: call.cursor}, Snapshot: call.snapshot})
 	case "runs":
-		return service.ReviewRuns(ctx, call.pullNumber, client.ReviewRunOptions{PageOptions: client.PageOptions{Limit: call.limit, Cursor: call.cursor}, Snapshot: call.snapshot})
+		value, err := service.ReviewRuns(ctx, call.pullNumber, client.ReviewRunOptions{PageOptions: client.PageOptions{Limit: call.limit, Cursor: call.cursor}, Snapshot: call.snapshot})
+		return client.AgentReviewRuns(value), err
 	case "evidence":
 		return service.ReviewEvidence(ctx, call.position[0])
 	case "adjudication":
 		return service.ReviewAdjudication(ctx, call.position[0])
 	case "assess":
-		return service.ReviewPolicyAssessment(ctx, call.position[0])
+		value, err := service.ReviewPolicyAssessment(ctx, call.position[0])
+		return client.AgentReviewPolicy(value), err
 	default: // parseReview admits only the explicit run-detail command here.
 		return service.ReviewRun(ctx, call.position[0], call.snapshot)
 	}
 }
 
 func parseReviewControl(operation string, args []string) (*mutationInvocation, bool) {
+	if operation == "settle-hosted" {
+		return parseExternalHostedSettlement(args)
+	}
+	if operation == "decide-batch" || operation == "fix-batch" {
+		return parseReviewBatch(operation, args)
+	}
 	if operation == "publish" || operation == "publication-recover" {
 		return parseReviewPublication(operation, args)
 	}
@@ -316,6 +362,9 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 	if operation == "request" {
 		return parseReviewRequest(args)
 	}
+	if operation == "route-add" {
+		return parseRouteAdd(args)
+	}
 	call := &mutationInvocation{operation: "reviews " + operation}
 	allowed := map[string]bool{"--key": true, "--expect-revision": true}
 	switch operation {
@@ -324,12 +373,20 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 		for _, flag := range []string{"--finding", "--disposition", "--reason"} {
 			allowed[flag] = true
 		}
+	case "operational-fix":
+		for _, flag := range []string{"--finding", "--expect-digest", "--proof"} {
+			allowed[flag] = true
+		}
 	case "fix":
 		for _, flag := range []string{"--finding", "--expect-sha", "--fix-sha", "--proof"} {
 			allowed[flag] = true
 		}
+	case "correct-fix":
+		for _, flag := range []string{"--finding", "--expect-sha", "--reason"} {
+			allowed[flag] = true
+		}
 	case "route-create":
-		for _, flag := range []string{"--finding", "--target-pr", "--reason", "--expect-route-revision"} {
+		for _, flag := range []string{"--finding", "--target-pr", "--unassigned", "--reason", "--expect-route-revision"} {
 			allowed[flag] = true
 		}
 	case "route-decide":
@@ -354,6 +411,13 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 		if _, exists := values[flag]; exists {
 			return nil, false
 		}
+		if operation == "route-create" && flag == "--unassigned" {
+			if assigned {
+				return nil, false
+			}
+			values[flag] = "true"
+			continue
+		}
 		if !assigned {
 			i++
 			if i >= len(args) || strings.HasPrefix(args[i], "--") {
@@ -376,7 +440,7 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 	// Presence is independent of value: index zero and an empty prior SHA are
 	// legitimate explicit assertions, never implicit defaults.
 	for flag := range allowed {
-		if flag == "--expect-route-revision" {
+		if flag == "--expect-route-revision" || operation == "route-create" && (flag == "--target-pr" || flag == "--unassigned") {
 			continue
 		}
 		if _, present := values[flag]; !present {
@@ -395,7 +459,7 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 		}
 	}
 	var finding int64
-	if operation == "decide" || operation == "fix" || operation == "route-create" {
+	if operation == "decide" || operation == "fix" || operation == "correct-fix" || operation == "operational-fix" || operation == "route-create" {
 		finding, err = strconv.ParseInt(values["--finding"], 10, 64)
 		if err != nil || finding < 0 || finding >= 100 || strconv.FormatInt(finding, 10) != values["--finding"] {
 			return nil, false
@@ -408,17 +472,37 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 		if client.ValidateReviewDecisionRequest(call.reviewDecision) != nil {
 			return nil, false
 		}
+	case "operational-fix":
+		call.reviewOperationalFix = client.ReviewOperationalFixRequest{ExpectedRevision: revision, Finding: finding, ExpectedDigest: values["--expect-digest"], ProofNote: values["--proof"]}
+		if client.ValidateReviewOperationalFixRequest(call.reviewOperationalFix) != nil {
+			return nil, false
+		}
 	case "fix":
 		call.reviewFix = client.ReviewFixRequest{ExpectedRevision: revision, Finding: finding, ExpectedSHA: values["--expect-sha"], FixSHA: values["--fix-sha"], ProofNote: values["--proof"]}
-		if client.ValidateReviewFixRequest(call.reviewFix) != nil {
-			return nil, false
+		if err := client.ValidateReviewFixRequest(call.reviewFix); err != nil {
+			call.argumentDiagnostic = reviewFieldArgumentDiagnostic(err)
+			return call, false
+		}
+	case "correct-fix":
+		call.reviewFixCorrection = client.ReviewFixCorrectionRequest{ExpectedRevision: revision, Finding: finding, ExpectedSHA: values["--expect-sha"], Reason: values["--reason"]}
+		if err := client.ValidateReviewFixCorrectionRequest(call.reviewFixCorrection); err != nil {
+			call.argumentDiagnostic = reviewFieldArgumentDiagnostic(err)
+			return call, false
 		}
 	case "route-create":
-		target, err := strconv.ParseInt(values["--target-pr"], 10, 64)
-		if err != nil || strconv.FormatInt(target, 10) != values["--target-pr"] {
+		_, unassigned := values["--unassigned"]
+		_, hasTarget := values["--target-pr"]
+		if unassigned == hasTarget {
 			return nil, false
 		}
-		call.reviewRoute = client.ReviewRouteRequest{ExpectedRevision: revision, ExpectedRouteRevision: routeRevision, Finding: finding, TargetPullNumber: target, Reason: values["--reason"]}
+		var target int64
+		if hasTarget {
+			target, err = strconv.ParseInt(values["--target-pr"], 10, 64)
+			if err != nil || target <= 0 || strconv.FormatInt(target, 10) != values["--target-pr"] {
+				return nil, false
+			}
+		}
+		call.reviewRoute = client.ReviewRouteRequest{Unassigned: unassigned, ExpectedRevision: revision, ExpectedRouteRevision: routeRevision, Finding: finding, TargetPullNumber: target, Reason: values["--reason"]}
 		if client.ValidateReviewRouteRequest(call.reviewRoute) != nil {
 			return nil, false
 		}
@@ -429,8 +513,9 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 		}
 	case "route-fix":
 		call.reviewRouteFix = client.ReviewRouteFixRequest{ExpectedRevision: revision, ExpectedSHA: values["--expect-sha"], FixSHA: values["--fix-sha"], ProofNote: values["--proof"]}
-		if client.ValidateReviewRouteFixRequest(call.reviewRouteFix) != nil {
-			return nil, false
+		if err := client.ValidateReviewRouteFixRequest(call.reviewRouteFix); err != nil {
+			call.argumentDiagnostic = reviewFieldArgumentDiagnostic(err)
+			return call, false
 		}
 	case "finalize":
 		call.reviewFinalize = client.ReviewFinalizeRequest{ExpectedRevision: revision}
@@ -468,7 +553,7 @@ func reviewSourceFlags(args []string, flags ...string) (map[string]string, bool)
 }
 
 func parseReviewRequest(args []string) (*mutationInvocation, bool) {
-	allowed := map[string]bool{"--key": true, "--expect-config": true, "--channel": true, "--head": true, "--wait-seconds": true}
+	allowed := map[string]bool{"--key": true, "--expect-config": true, "--channel": true, "--head": true, "--wait-seconds": true, "--out-of-order": true, "--override-file-limit": true}
 	values := map[string]string{}
 	var positions []string
 	for i := 0; i < len(args); i++ {
@@ -483,6 +568,16 @@ func parseReviewRequest(args []string) (*mutationInvocation, bool) {
 		if _, duplicate := values[flag]; duplicate {
 			return nil, false
 		}
+		if flag == "--out-of-order" || flag == "--override-file-limit" {
+			if !assigned {
+				value = "true"
+			}
+			if value != "true" && value != "false" {
+				return nil, false
+			}
+			values[flag] = value
+			continue
+		}
 		if !assigned {
 			i++
 			if i >= len(args) {
@@ -492,7 +587,7 @@ func parseReviewRequest(args []string) (*mutationInvocation, bool) {
 		}
 		values[flag] = value
 	}
-	if len(positions) != 1 || len(values) < 4 || len(values) > 5 || !validMutationKey(values["--key"]) {
+	if len(positions) != 1 || len(values) < 4 || len(values) > 7 || !validMutationKey(values["--key"]) {
 		return nil, false
 	}
 	number, err := strconv.ParseInt(positions[0], 10, 64)
@@ -511,7 +606,7 @@ func parseReviewRequest(args []string) (*mutationInvocation, bool) {
 		}
 		seconds = parsed
 	}
-	request := client.ReviewRequest{ExpectedConfigurationRevision: revision, PullNumber: number, Channel: values["--channel"], HeadSHA: values["--head"]}
+	request := client.ReviewRequest{ExpectedConfigurationRevision: revision, PullNumber: number, Channel: values["--channel"], HeadSHA: values["--head"], AllowOutOfOrder: values["--out-of-order"] == "true", OverrideFileLimit: values["--override-file-limit"] == "true"}
 	if client.ValidateReviewRequest(request) != nil {
 		return nil, false
 	}
@@ -572,4 +667,68 @@ func parseReviewPublication(operation string, args []string) (*mutationInvocatio
 	}
 	call.reviewCheckpoint = client.ReviewCheckpointRequest{EvidenceID: id, ExpectedRevision: revision}
 	return call, client.ValidateReviewCheckpointRequest(call.reviewCheckpoint) == nil
+}
+
+func hasActiveQueueFlag(args []string) bool {
+	for _, value := range args {
+		if value == "--active" || strings.HasPrefix(value, "--active=") {
+			return true
+		}
+	}
+	return false
+}
+
+// parseRouteAdd reads reviews route-add: a new route entry with --title, or a
+// retarget of an existing entry with --route and --expect-revision.
+func parseRouteAdd(args []string) (*mutationInvocation, bool) {
+	allowed := map[string]bool{"--key": true, "--title": true, "--detail": true, "--origin-pr": true, "--target-pr": true, "--unassigned": true, "--reason": true, "--route": true, "--expect-revision": true}
+	values := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		flag, value, assigned := strings.Cut(args[i], "=")
+		if !allowed[flag] {
+			return nil, false
+		}
+		if _, exists := values[flag]; exists {
+			return nil, false
+		}
+		if flag == "--unassigned" {
+			if assigned {
+				return nil, false
+			}
+			values[flag] = "true"
+			continue
+		}
+		if !assigned {
+			i++
+			if i >= len(args) || strings.HasPrefix(args[i], "--") {
+				return nil, false
+			}
+			value = args[i]
+		}
+		values[flag] = value
+	}
+	_, unassigned := values["--unassigned"]
+	_, hasTarget := values["--target-pr"]
+	if unassigned == hasTarget || !validMutationKey(values["--key"]) {
+		return nil, false
+	}
+	number := func(flag string) (int64, bool) {
+		raw, present := values[flag]
+		if !present {
+			return 0, true
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		return n, err == nil && n > 0 && strconv.FormatInt(n, 10) == raw
+	}
+	target, ok1 := number("--target-pr")
+	origin, ok2 := number("--origin-pr")
+	revision, ok3 := number("--expect-revision")
+	if !ok1 || !ok2 || !ok3 {
+		return nil, false
+	}
+	request := client.ReviewRouteEntryRequest{Unassigned: unassigned, RouteID: values["--route"], ExpectedRevision: revision, Title: values["--title"], Detail: values["--detail"], OriginPullNumber: origin, TargetPullNumber: target, Reason: values["--reason"]}
+	if client.ValidateReviewRouteEntryRequest(request) != nil {
+		return nil, false
+	}
+	return &mutationInvocation{operation: "reviews route-add", key: values["--key"], reviewRouteEntry: request}, true
 }

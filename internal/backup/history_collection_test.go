@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,9 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/historycollect"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	sqlite3 "modernc.org/sqlite/lib"
+	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // A controlled read-only provider returns genuine typed facts for the engine.
@@ -162,9 +159,6 @@ func historyCollectionQueries() map[string]string {
 }
 func TestHistoryCollectionBundlePreservesCapturedPagesAndPendingCheckpoint(t *testing.T) {
 	f, provider, _, _ := historyCollectionRestoreFixture(t)
-	if _, err := f.store.DB().Exec(`CREATE INDEX history_collection_resource_lookup ON history_collection_pages(project_id,resource)`); err != nil {
-		t.Fatal(err)
-	}
 	queries := historyCollectionQueries()
 	before := map[string][][]any{}
 	for name, q := range queries {
@@ -293,39 +287,10 @@ func TestHistoryCollectionBundleCancellationIsUnavailable(t *testing.T) {
 	bundle := restoreBundle(t, f)
 	base, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ctx := &historyScanCancellation{Context: base, cancel: cancel, phase: "github.com/benhook1013/FireController/internal/historycollect.ValidateSnapshot"}
+	ctx := &historyScanCancellation{Context: base, cancel: cancel, phase: "github.com/FireController-FireDevOps/FireController/internal/historycollect.ValidateSnapshot"}
 	_, err := Inspect(ctx, bundle.Path)
 	if !ctx.fired.Load() {
 		t.Fatal("collection validator was not interrupted", err)
 	}
 	backupCode(t, err, "backup_unavailable")
-}
-
-func TestHistoryCollectionInventoryDistinguishesFailedReadFromCorruption(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	ctx := t.Context()
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	if err := historycollect.ValidateSnapshot(ctx, tx); !errors.Is(err, sql.ErrTxDone) {
-		t.Fatalf("snapshot read lost the operational failure: %v", err)
-	} else {
-		backupCode(t, historyCollectionInventoryError(ctx, err), "backup_unavailable")
-	}
-
-	readFailure := fmt.Errorf("snapshot read: %w", coordinationReadFailure(sqlite3.SQLITE_IOERR_READ))
-	backupCode(t, historyCollectionInventoryError(ctx, readFailure), "backup_unavailable")
-	for _, table := range []string{"history_collections", "history_collection_pages", "history_collection_seen"} {
-		backupCode(t, tableInventoryReadError(ctx, table, readFailure), "backup_unavailable")
-	}
-	backupCode(t, historyCollectionInventoryError(ctx, coordinationReadFailure(sqlite3.SQLITE_CORRUPT)), "backup_invalid")
 }

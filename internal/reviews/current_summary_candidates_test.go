@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
 func TestCurrentSummaryStagedChannelReplacementsRemovalAndTies(t *testing.T) {

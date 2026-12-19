@@ -9,11 +9,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func projectManagerGrant(t *testing.T, f *fixture, project, token string) string {
@@ -40,10 +39,18 @@ func TestProjectManagerDelegatesOnlyItsProjectAndCannotCreateInstanceAuthority(t
 		t.Fatal("delegation created global administration", err)
 	}
 	require(t, request(f.handler, "POST", "/api/v1/projects/"+two+"/credentials", manager, "not-other-project", "", body), 403)
-	require(t, request(f.handler, "POST", "/api/v1/projects", manager, "not-global-create", "", `{"name":"Other","repository":"owner/three"}`), 403)
-	require(t, request(f.handler, "GET", "/api/v1/projects", manager, "", "", ""), 403)
+	// A manager may register a project and manages only that new project; it
+	// gains no instance authority and still sees only its own projects.
+	created := require(t, request(f.handler, "POST", "/api/v1/projects", manager, "own-create", "", `{"name":"Other","repository":"owner/three"}`), 200)
+	if err := f.store.DB().QueryRow(`SELECT is_admin FROM credentials WHERE id=?`, id).Scan(&admin); err != nil || admin != 0 {
+		t.Fatal("project registration created global administration", err)
+	}
+	if items := require(t, request(f.handler, "GET", "/api/v1/projects", manager, "", "", ""), 200)["items"].([]any); len(items) != 2 || items[0].(map[string]any)["id"] == two || items[1].(map[string]any)["id"] == two {
+		t.Fatalf("manager listed projects outside its grants: %v (created %v)", items, created["id"])
+	}
 	writer := "synthetic-ordinary-project-writer"
 	f.grant(t, one, writer, true)
+	require(t, request(f.handler, "POST", "/api/v1/projects", writer, "writer-cannot-create", "", `{"name":"Four","repository":"owner/four"}`), 403)
 	require(t, request(f.handler, "POST", "/api/v1/projects/"+one+"/credentials", writer, "writer-cannot-delegate", "", body), 403)
 	// Same-key replay must be reauthorized after management is withdrawn.
 	if _, err := f.store.DB().Exec(`UPDATE grants SET can_manage=0 WHERE credential_id=?`, id); err != nil {
@@ -139,7 +146,9 @@ func TestProjectManagerChangesExistingGrantWithExactPermissionCAS(t *testing.T) 
 	// The retained credential now administers this project's grants itself.
 	sum := sha256.Sum256([]byte("synthetic-delegation-after-promotion"))
 	require(t, request(f.handler, "POST", "/api/v1/projects/"+one+"/credentials", token, "promoted-client-own-project", "", `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","permissions":["read"]}`), 200)
-	require(t, request(f.handler, "GET", "/api/v1/projects", token, "", "", ""), 403)
+	if items := require(t, request(f.handler, "GET", "/api/v1/projects", token, "", "", ""), 200)["items"].([]any); len(items) != 1 {
+		t.Fatalf("client listed projects outside its grants: %v", items)
+	}
 	require(t, request(f.handler, "PUT", path, manager, "stale-permission-guard", "", body), 409)
 	stale := request(f.handler, "PUT", path, manager, "another-stale-permission-guard", "", body)
 	if !strings.Contains(stale.Body.String(), "current_permissions") || strings.Contains(stale.Body.String(), hash) {
@@ -224,161 +233,4 @@ func TestProjectManagerPermissionEditRollbackAndReplayAuthorization(t *testing.T
 		t.Fatal("captured manager scope bypassed replay reauthorization", err, string(replay), calls)
 	}
 
-}
-
-func TestCredentialLabelExplicitClearAndFreshKeyNoOp(t *testing.T) {
-	f := setup(t)
-	project := f.project(t, "owner/labels")
-	id := f.grant(t, project, "synthetic-label-subject", true)
-	path := "/api/v1/projects/" + project + "/credentials/" + id + "/label"
-	label := strings.Repeat("é", 40) // 80 UTF-8 bytes.
-	set := `{"label":"` + label + `"}`
-	clear := `{"label":""}`
-	put := func(key, body string) map[string]any {
-		t.Helper()
-		return require(t, request(f.handler, http.MethodPut, path, f.admin, key, "", body), http.StatusOK)
-	}
-	var updated, actor string
-	metadata := func() (string, string) {
-		t.Helper()
-		var stamp, owner string
-		if err := f.store.DB().QueryRowContext(t.Context(), "SELECT updated_at,actor_id FROM credential_labels WHERE credential_id=?", id).Scan(&stamp, &owner); err != nil {
-			t.Fatal(err)
-		}
-		return stamp, owner
-	}
-	if first := put("label-set", set); first["outcome"] != "labeled" || first["label"] != label {
-		t.Fatalf("label assignment: %v", first)
-	}
-	updated, actor = metadata()
-	if got := put("label-unchanged", set); got["outcome"] != "unchanged" || got["label"] != label {
-		t.Fatalf("fresh key with equal label: %v", got)
-	}
-	if sameTime, sameActor := metadata(); sameTime != updated || sameActor != actor {
-		t.Fatal("equal label rewrote its attribution")
-	}
-	if got := put("label-clear", clear); got["outcome"] != "cleared" || got["label"] != nil {
-		t.Fatalf("explicit clear: %v", got)
-	}
-	if got := put("label-clear-again", clear); got["outcome"] != "unchanged" || got["label"] != nil {
-		t.Fatalf("fresh key clear of absent label: %v", got)
-	}
-	if got := put("label-set", set); got["outcome"] != "labeled" || got["label"] != label {
-		t.Fatalf("exact-key replay lost original receipt: %v", got)
-	}
-	var rows, events int
-	err := f.store.DB().QueryRowContext(t.Context(), `SELECT
-		(SELECT count(*) FROM credential_labels WHERE credential_id=?),
-		(SELECT count(*) FROM events WHERE project_id=? AND event_type='credentials.labeled')`, id, project).Scan(&rows, &events)
-	if err != nil || rows != 0 || events != 2 {
-		t.Fatalf("expected only the real set and clear to emit events: rows=%d events=%d err=%v", rows, events, err)
-	}
-}
-
-func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T) {
-	f := setup(t)
-	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	one := f.project(t, "owner/one")
-	two := require(t, request(f.handler, "POST", "/api/v1/projects", f.admin, "setup-watch", "", `{"name":"Watched","repository":"owner/two","watched_branches":["main","release/one"]}`), 200)["id"].(string)
-	manager := "synthetic-shared-management-token"
-	managerID := projectManagerGrant(t, f, one, manager)
-	require(t, request(f.handler, "POST", "/api/v1/projects/"+two+"/credentials/"+managerID, f.admin, "extend-manager-test", "", `{"permissions":["manage"]}`), 200)
-
-	shared := "synthetic-shared-access-token"
-	sharedID := f.grant(t, one, shared, true)
-	project := "/api/v1/projects/" + two
-	require(t, request(f.handler, "POST", project+"/credentials/"+sharedID, manager, "share-writer", "", `{"permissions":["read","write"]}`), 200)
-	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", shared, "writer-label", "", `{"label":"Shared"}`), 403)
-	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", manager, "manager-label", "", `{"label":"Shared"}`), 200)
-	assertSharedLabel := func() {
-		t.Helper()
-		listed := require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/credentials", manager, "", "", ""), http.StatusOK)["items"].([]any)
-		for _, item := range listed {
-			row := item.(map[string]any)
-			if row["id"] == sharedID && row["label"] == "Shared" && row["kind"] == "personal" {
-				return
-			}
-		}
-		t.Fatal("shared credential label was unavailable in its original project")
-	}
-	assertSharedLabel()
-	watch := project + "/watched-branches"
-	initial := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
-	if branches := initial["branches"].([]any); initial["revision"] != float64(1) || len(branches) != 2 || branches[0] != "main" || branches[1] != "release/one" {
-		t.Fatal("setup watch list not retained")
-	}
-	body := `{"expected_revision":1,"branches":[]}`
-	require(t, request(f.handler, "PUT", watch, shared, "watch-empty", "", body), 200)
-	require(t, request(f.handler, "PUT", watch, shared, "watch-empty", "", body), 200)
-	require(t, request(f.handler, "PUT", watch, shared, "watch-stale", "", body), 409)
-	require(t, request(f.handler, "POST", project+"/archive", manager, "archive-watch", "", `{}`), 200)
-	archived := require(t, request(f.handler, "GET", project, shared, "", "", ""), 200)
-	if archived["archived_at"] == "" || archived["archived_at"] == nil {
-		t.Fatal("archive state not reported")
-	}
-	require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
-	require(t, request(f.handler, "PUT", watch, shared, "archived-write", "", `{"expected_revision":2,"branches":["develop"]}`), 409)
-	require(t, request(f.handler, "POST", project+"/restore", shared, "writer-restore", "", `{}`), 403)
-	require(t, request(f.handler, "POST", project+"/restore", manager, "restore-watch", "", `{}`), 200)
-	assertSharedLabel()
-	after := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
-	if after["revision"] != float64(2) || len(after["branches"].([]any)) != 0 {
-		t.Fatal("archive cycle changed the retained watch list")
-	}
-}
-
-func TestProjectCredentialsContinueFromExactLastID(t *testing.T) {
-	f := setup(t)
-	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	project := f.project(t, "owner/credentials-page")
-	// These are list rows only, not credentials used to authenticate a request.
-	if _, err := f.store.DB().ExecContext(t.Context(), `
-		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
-		INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked)
-		SELECT printf('credential_page_%03d',i), printf('principal_page_%03d',i), printf('%064x',i),0,0 FROM n;
-		INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage)
-		SELECT id,?,1,0,0 FROM credentials WHERE id GLOB 'credential_page_*'`, project); err != nil {
-		t.Fatal(err)
-	}
-	path := "/api/v1/projects/" + project + "/credentials"
-	first := require(t, request(f.handler, http.MethodGet, path, f.admin, "", "", ""), http.StatusOK)
-	items, ok := first["items"].([]any)
-	cursor, hasCursor := first["cursor"].(string)
-	if !ok || len(items) != 200 || first["has_more"] != true || !hasCursor || cursor == "" {
-		t.Fatal("first page did not return its bounded continuation")
-	}
-	if items[0].(map[string]any)["id"] != "credential_page_001" ||
-		items[199].(map[string]any)["id"] != "credential_page_200" {
-		t.Fatal("first page used the wrong ordering")
-	}
-	second := require(t, request(f.handler, http.MethodGet, path+"?cursor="+url.QueryEscape(cursor), f.admin, "", "", ""), http.StatusOK)
-	items, ok = second["items"].([]any)
-	if !ok || len(items) != 1 || second["has_more"] != false || second["cursor"] != nil ||
-		items[0].(map[string]any)["id"] != "credential_page_201" {
-		t.Fatal("continuation skipped, duplicated or overran the final grant")
-	}
-}
-
-func TestArchivedCredentialListKeepsCurrentManagerView(t *testing.T) {
-	f := setup(t)
-	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	project := f.project(t, "owner/archived-creds")
-	manager := "synthetic-archive-list-manager-token"
-	projectManagerGrant(t, f, project, manager)
-	member := f.grant(t, project, "synthetic-archive-list-member-token", true)
-	path := "/api/v1/projects/" + project
-	require(t, request(f.handler, "POST", path+"/archive", manager, "archive-list", "", `{}`), 200)
-	rows := require(t, request(f.handler, "GET", path+"/credentials", manager, "", "", ""), 200)["items"].([]any)
-	for _, row := range rows {
-		if row.(map[string]any)["id"] == member {
-			return
-		}
-	}
-	t.Fatal("current manager did not receive the retained credential roster")
 }

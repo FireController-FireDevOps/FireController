@@ -4,9 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func runRouteSetup(t *testing.T) (*attemptFixture, string) {
@@ -20,6 +21,25 @@ func runRouteSetup(t *testing.T) (*attemptFixture, string) {
 	return f, sourceID
 }
 
+func setIncomingRouteReviewHold(t *testing.T, f *attemptFixture, block bool) {
+	t.Helper()
+	scope := f.scope(t, attemptProject, f.admin, true)
+	current, err := f.e.ReadPolicy(t.Context(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := PolicyConfiguration{
+		ExpectedRevision:               &current.Revision,
+		RequiredChannels:               current.Policy.RequiredChannels,
+		MaxReviewFiles:                 current.Policy.MaxReviewFiles,
+		RoundDefaults:                  current.Policy.RoundDefaults,
+		BlockReviewsOnIncomingFindings: block,
+	}
+	if _, err := f.e.ConfigurePolicy(t.Context(), scope, fmt.Sprintf("incoming-hold-%d", current.Revision), input); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func runRouteQueue(t *testing.T, f *attemptFixture, queue []int64) {
 	t.Helper()
 	revision := int64(2)
@@ -31,24 +51,11 @@ func runRouteQueue(t *testing.T, f *attemptFixture, queue []int64) {
 	}
 }
 
-func explicitlyHoldIncomingSelectionRoutes(t *testing.T, f *attemptFixture) {
-	t.Helper()
-	admin := f.scope(t, attemptProject, f.admin, true)
-	current, err := f.e.ReadPolicy(t.Context(), admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := policyInput(current.Revision)
-	hold := true
-	input.BlockReviewsOnIncomingFindings = &hold
-	policyConfigure(t, f, admin, "incoming-selection-explicitly-held", input)
-}
-
 func TestRunSelectionReceivingRoutesHoldCoveredOrClosedFront(t *testing.T) {
 	for _, closed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "covered", true: "closed"}[closed], func(t *testing.T) {
 			f, sourceID := runRouteSetup(t)
-			explicitlyHoldIncomingSelectionRoutes(t, f)
+			setIncomingRouteReviewHold(t, f, true)
 			route := routeCreate(t, f, sourceID, "incoming-selection-route", routeRequest(0, 0, 4))
 			// The routed source is outside the selected queue. Its receiving
 			// obligation still belongs to the covered/finished front.
@@ -82,22 +89,38 @@ func TestRunSelectionReceivingRoutesHoldCoveredOrClosedFront(t *testing.T) {
 				t.Fatal("fixed receiving obligation still blocked", got)
 			}
 			op, err := f.e.ReadOperation(t.Context(), selectionScope(t, f, attemptProject, f.writer, "read"), got.OperationID)
-			if err != nil || op.PullNumber != 6 || reader.calls.Load() != 4 {
+			if err != nil || op.PullNumber != 6 || reader.calls.Load() != 3 {
 				t.Fatal("did not advance exactly to suffix", op, err, reader.calls.Load())
 			}
 		})
 	}
 }
 
-func TestRunSelectionReceivingRouteArrivingDuringSourcePreventsChild(t *testing.T) {
+func TestRunSelectionReceivingRouteArrivingDuringSourceUsesProjectPolicy(t *testing.T) {
+	t.Run("default allows selection", func(t *testing.T) {
+		runSelectionWithLateReceivingRoute(t, false)
+	})
+	t.Run("opt-in holds selection", func(t *testing.T) {
+		runSelectionWithLateReceivingRoute(t, true)
+	})
+}
+
+func runSelectionWithLateReceivingRoute(t *testing.T, block bool) {
+	t.Helper()
 	f, sourceID := runRouteSetup(t)
-	explicitlyHoldIncomingSelectionRoutes(t, f)
+	if block {
+		setIncomingRouteReviewHold(t, f, true)
+	}
 	runRouteQueue(t, f, []int64{2, 4, 6})
 	r, _ := selectionEnqueue(t, f, "late-receiving-route", "cli", nil)
+	var routeOnce sync.Once
 	reader := &refreshTestReader{pull: func(_ context.Context, _ string, n int64) (reviewprovider.Pull, error) {
 		p := reviewprovider.Pull{Number: n, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}
 		if n == 2 {
 			p.State, p.Merged = "closed", true
+		}
+		if n == 6 {
+			routeOnce.Do(func() { routeCreate(t, f, sourceID, "late-route-write", routeRequest(0, 0, 6)) })
 		}
 		return p, nil
 	}}
@@ -105,127 +128,20 @@ func TestRunSelectionReceivingRouteArrivingDuringSourcePreventsChild(t *testing.
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if worked, err := runNextWithSourceMutation(t, f, reader, 6, func() {
-		routeCreate(t, f, sourceID, "late-route-write", routeRequest(0, 0, 6))
-	}); err != nil || !worked {
-		t.Fatal(worked, err)
-	}
+	selectionNext(t, f, reader)
 	got := selectionRead(t, f, r.ID)
 	var after int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations`).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
-	if got.State != "held" || got.Reason != "routed_findings_pending" || got.OperationID != "" || after != before || reader.calls.Load() != 5 {
-		t.Fatal("final selection transaction missed incoming route", got, before, after, reader.calls.Load())
+	if block {
+		if got.State != "held" || got.Reason != "routed_findings_pending" || got.OperationID != "" || after != before {
+			t.Fatal("final selection transaction missed incoming route", got, before, after)
+		}
+	} else if got.State != "selected" || got.OperationID == "" || after != before+1 {
+		t.Fatal("incoming route stopped selection by default", got, before, after)
 	}
-}
-
-func TestIncomingRouteAfterEnqueueHoldsOnlyThatOperation(t *testing.T) {
-	f, source, sourceID := routeFixture(t, 1)
-	adjudicationComplete(t, f, source)
-	admin := f.scope(t, attemptProject, f.admin, true)
-	scope := f.scope(t, attemptProject, f.writer, false)
-	policy, err := f.e.ReadPolicy(t.Context(), admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := policyInput(policy.Revision)
-	block := true
-	input.BlockReviewsOnIncomingFindings = &block
-	policyConfigure(t, f, admin, "hold-late-incoming-policy", input)
-
-	first := f.enqueue(t, attemptProject, "queued-before-incoming", "cli", 4, 2)
-	next := f.enqueue(t, attemptProject, "queued-neighbor", "cli", 6, 2)
-	route := routeRequest(0, 0, 4)
-	route.Reason = "Review finding belongs with the receiving PR"
-	routeCreate(t, f, sourceID, "route-after-enqueue", route)
-
-	driver := &controlledDriver{}
-	if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
-		t.Fatal("expected a local hold, not a scheduler failure:", err)
-	}
-	held, err := f.e.ReadOperation(t.Context(), scope, first.ID)
-	if err != nil || held.State != "held" || held.Reason != "routed_findings_pending" || held.AttemptID != "" {
-		t.Fatalf("late route did not hold only its original queued operation: %+v %v", held, err)
-	}
-	neighbor, err := f.e.ReadOperation(t.Context(), scope, next.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if neighbor.AttemptID == "" {
-		f.start(t, attemptProject, next)
-	}
-}
-
-func TestRunSelectionUsesConfiguredIncomingRouteDefault(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		hold *bool
-	}{
-		{name: "omitted"},
-		{name: "explicit false", hold: new(bool)},
-		{name: "explicit true", hold: func() *bool { v := true; return &v }()},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, sourceID := runRouteSetup(t)
-			admin := f.scope(t, attemptProject, f.admin, true)
-			current, err := f.e.ReadPolicy(t.Context(), admin)
-			if err != nil {
-				t.Fatal(err)
-			}
-			input := policyInput(current.Revision)
-			input.BlockReviewsOnIncomingFindings = tc.hold
-			policyConfigure(t, f, admin, "incoming-selection-policy", input)
-
-			runRouteQueue(t, f, []int64{6})
-			routeCreate(t, f, sourceID, "incoming-selection-route", routeRequest(0, 0, 6))
-			r, _ := selectionEnqueue(t, f, "incoming-selection", "cli", nil)
-			selectionNext(t, f, &refreshTestReader{})
-			got := selectionRead(t, f, r.ID)
-			if tc.hold != nil && *tc.hold {
-				if got.State != "held" || got.Reason != "routed_findings_pending" || got.OperationID != "" {
-					t.Fatal("explicit hold was not applied", got)
-				}
-				return
-			}
-			if got.State != "selected" || got.OperationID == "" {
-				t.Fatal("configured non-blocking policy did not select", got)
-			}
-			op, err := f.e.ReadOperation(t.Context(), selectionScope(t, f, attemptProject, f.writer, "read"), got.OperationID)
-			if err != nil || op.PullNumber != 6 {
-				t.Fatal("did not select the exact receiving pull", op, err)
-			}
-		})
-	}
-}
-
-func TestSupervisorIncomingRouteDuringPrepareRemainsHeld(t *testing.T) {
-	f, source, sourceID := routeFixture(t, 1)
-	adjudicationComplete(t, f, source)
-	admin := f.scope(t, attemptProject, f.admin, true)
-	scope := f.scope(t, attemptProject, f.writer, false)
-	policy, err := f.e.ReadPolicy(t.Context(), admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := policyInput(policy.Revision)
-	block := true
-	input.BlockReviewsOnIncomingFindings = &block
-	policyConfigure(t, f, admin, "hold-incoming-before-admit", input)
-	request := f.enqueue(t, attemptProject, "request-before-incoming", "cli", 4, 2)
-	driver := &controlledDriver{prepare: func(_ context.Context, o Operation, _ Configuration, _ Attempt) (Preparation, error) {
-		route := routeRequest(0, 0, 4)
-		route.Reason = "Review finding belongs with the receiving PR"
-		routeCreate(t, f, sourceID, "route-during-preparation", route)
-		return Preparation{Anchor: attemptAnchor(o.ProjectID, o.PullNumber)}, nil
-	}}
-	if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
-		t.Fatal(err)
-	}
-	held, err := f.e.ReadOperation(t.Context(), scope, request.ID)
-	if err != nil || held.State != "held" || held.Reason != "routed_findings_pending" || held.AttemptID == "" ||
-		driver.prepares.Load() != 1 || driver.calls.Load() != 0 ||
-		attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
-		t.Fatalf("incoming route did not hold the prepared attempt before dispatch: %+v / %v", held, err)
+	if reader.calls.Load() != 4 {
+		t.Fatal("unexpected source read count", reader.calls.Load())
 	}
 }

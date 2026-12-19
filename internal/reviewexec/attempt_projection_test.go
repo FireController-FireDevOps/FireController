@@ -7,14 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func attemptProjectionFixture(t *testing.T, initial bool) *attemptFixture {
@@ -34,7 +33,6 @@ func attemptProjectionFixture(t *testing.T, initial bool) *attemptFixture {
 	f.e.Register(mux)
 	reviews.Register(mux, f.store)
 	f.handler = mux
-	f.configure(t, attemptProject, "test-capability", 0, false)
 	if initial {
 		merged := projectionPull(1)
 		merged.State = "merged"
@@ -45,6 +43,9 @@ func attemptProjectionFixture(t *testing.T, initial bool) *attemptFixture {
 			t.Fatal("initial history", w.Code, w.Body.String())
 		}
 	}
+	// Imported history may precede enrollment; once configured, the execution
+	// queue owns membership and observations must keep it unchanged.
+	f.configure(t, attemptProject, "test-capability", 0, false)
 	return f
 }
 
@@ -52,13 +53,45 @@ func projectedAttempt(t *testing.T, f *attemptFixture, a Attempt) (reviews.PullR
 	t.Helper()
 	var pull reviews.PullResponse
 	projectionRead(t, f, "/pulls/2", &pull)
-	for _, value := range projectionAttempts(t, f, pull) {
+	for _, value := range projectionAttempts(t, f, 2, pull.SnapshotID) {
 		if value.SourceAttemptID == a.ID {
-			return pull, reviews.Attempt(value)
+			return pull, reviews.Attempt(value.AttemptSummary)
 		}
 	}
 	t.Fatal("journal attempt absent from browser", a.ID)
 	return pull, reviews.Attempt{}
+}
+
+// Follow only explicit pinned archive pages; retained growth is independent of
+// each response's one-hundred-item transfer bound.
+func projectionAttempts(t *testing.T, f *attemptFixture, number int64, snapshot string) []reviews.AttemptHistoryItem {
+	t.Helper()
+	var items []reviews.AttemptHistoryItem
+	cursor := ""
+	seen := map[string]bool{}
+	for {
+		var page reviews.AttemptsResponse
+		route := fmt.Sprintf("/pulls/%d/attempts?limit=100&snapshot=%s", number, snapshot)
+		if cursor != "" {
+			route += "&cursor=" + cursor
+		}
+		projectionRead(t, f, route, &page)
+		if page.SnapshotID != snapshot || len(page.Items) > 100 {
+			t.Fatal("projection fixture archive escaped pinned page")
+		}
+		items = append(items, page.Items...)
+		if !page.HasMore {
+			if page.Cursor != "" {
+				t.Fatal("final fixture page retained cursor")
+			}
+			return items
+		}
+		if len(page.Items) == 0 || page.Cursor == "" || seen[page.Cursor] {
+			t.Fatal("projection fixture continuation failed")
+		}
+		seen[page.Cursor] = true
+		cursor = page.Cursor
+	}
 }
 
 func assertProjectedTimes(t *testing.T, f *attemptFixture, a Attempt, value reviews.Attempt, terminal bool) {
@@ -139,6 +172,9 @@ func TestAttemptProjectionTransitionsPreserveCurrentFactsAndHistory(t *testing.T
 	moved.Title = "Current moved title"
 	moved.CIState = "pending"
 	moved.Mergeability = "conflicting"
+	movedDraft := false
+	moved.Diff = &reviews.PullDiff{Files: 2, Additions: 0, Deletions: 13}
+	moved.IsDraft = &movedDraft
 	marker := reviews.Attempt{SourceAttemptID: "fresh-metadata-observation", Channel: "hosted", HeadSHA: moved.HeadSHA, State: "prepared"}
 	projectionPublish(t, f, reviews.NativePublication{Pull: moved, Attempt: &marker})
 	var err error
@@ -148,7 +184,7 @@ func TestAttemptProjectionTransitionsPreserveCurrentFactsAndHistory(t *testing.T
 	}
 	pull, active := projectedAttempt(t, f, a)
 	assertProjectedTimes(t, f, a, active, false)
-	if pull.Pull.Title != moved.Title || pull.Pull.HeadSHA != moved.HeadSHA || pull.Pull.CIState != moved.CIState || pull.Pull.Mergeability != moved.Mergeability || active.HeadSHA != strings.Repeat("a", 40) || pull.ObservedAt != merged.ObservedAt {
+	if pull.Pull.Title != moved.Title || pull.Pull.HeadSHA != moved.HeadSHA || pull.Pull.CIState != moved.CIState || pull.Pull.Mergeability != moved.Mergeability || !reflect.DeepEqual(pull.Pull.Diff, moved.Diff) || !reflect.DeepEqual(pull.Pull.IsDraft, moved.IsDraft) || active.HeadSHA != strings.Repeat("a", 40) || pull.ObservedAt != merged.ObservedAt {
 		t.Fatal("attempt transition overwrote current PR facts or freshness", pull)
 	}
 	a, err = f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "completed", "captured", "")
@@ -159,7 +195,7 @@ func TestAttemptProjectionTransitionsPreserveCurrentFactsAndHistory(t *testing.T
 	assertProjectedTimes(t, f, a, completed, true)
 	var afterMerged reviews.PullResponse
 	projectionRead(t, f, "/pulls/1", &afterMerged)
-	if !reflect.DeepEqual(merged.Pull, afterMerged.Pull) || !reflect.DeepEqual(projectionAttempts(t, f, merged), projectionAttempts(t, f, afterMerged)) || originalDigest != projectionDigest(t, f, merged.SnapshotID) {
+	if !reflect.DeepEqual(merged.Pull, afterMerged.Pull) || !reflect.DeepEqual(projectionAttempts(t, f, 1, merged.SnapshotID), projectionAttempts(t, f, 1, afterMerged.SnapshotID)) || originalDigest != projectionDigest(t, f, merged.SnapshotID) {
 		t.Fatal("native journal projection changed imported/merged or historical evidence")
 	}
 	var actor string
@@ -189,7 +225,7 @@ func TestAttemptProjectionTerminalAndUncertainStates(t *testing.T) {
 			if state == "held" {
 				// The owning trusted publisher also refuses to reopen a held projection.
 				value.State = "preparing"
-				value.Reason = ""
+				value.Reason = "" // Reopening guard, independently of diagnostic-state validation.
 				pull := projectionPull(2)
 				err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 					_, err := reviews.PublishNative(ctx, tx, core.Scope{ProjectID: attemptProject, PrincipalID: "test"}, reviews.NativePublication{Pull: pull, Attempt: &value})
@@ -258,6 +294,46 @@ func TestAttemptProjectionRecoveryAndHostedTrigger(t *testing.T) {
 				t.Fatal("recovery lost known trigger")
 			}
 		})
+	}
+}
+
+func TestAttemptPublicationRetriesTransientWriterContention(t *testing.T) {
+	f := attemptProjectionFixture(t, false)
+	a := f.start(t, attemptProject, f.enqueue(t, attemptProject, "attempt-publication-contention", "hosted", 2, 1))
+	pull := projectionPull(2)
+	before := attemptCount(t, f.store, `SELECT count(*) FROM events`)
+	writerEntered, writerRelease := make(chan struct{}), make(chan struct{})
+	writerDone := make(chan error, 1)
+	go func() {
+		writerDone <- f.store.BackgroundWrite(t.Context(), func(ctx context.Context, _ *sql.Tx) error {
+			close(writerEntered)
+			<-writerRelease
+			return ctx.Err()
+		})
+	}()
+	select {
+	case <-writerEntered:
+	case err := <-writerDone:
+		t.Fatalf("writer did not reach the fixture transaction: %v", err)
+	}
+	// Keep admission occupied past the first two-second write budget.
+	release := time.AfterFunc(2250*time.Millisecond, func() { close(writerRelease) })
+	defer release.Stop()
+	first, err := f.e.PublishAttempt(t.Context(), attemptProject, a.ID, &pull)
+	<-writerDone
+	if err != nil || first.ID == "" {
+		t.Fatalf("same-attempt publication did not recover: %+v %v", first, err)
+	}
+	if attempts := attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`); attempts != 1 {
+		t.Fatalf("publication created %d attempts", attempts)
+	}
+	_, projected := projectedAttempt(t, f, a)
+	if projected.State != "preparing" || projected.TriggerID != "" {
+		t.Fatalf("publication changed review state: %+v", projected)
+	}
+	if replay, err := f.e.PublishAttempt(t.Context(), attemptProject, a.ID, &pull); err != nil || replay != first ||
+		attemptCount(t, f.store, `SELECT count(*) FROM events`) != before+1 {
+		t.Fatalf("publication did not retain exactly one projection: %+v %v", replay, err)
 	}
 }
 
@@ -338,13 +414,14 @@ func TestAttemptProjectionInitialFallbackPreservesInterveningCurrentObservation(
 	if after.Pull.Title != current.Title || after.Pull.State != current.State || after.Pull.HeadSHA != current.HeadSHA || after.Pull.BaseRef != current.BaseRef || after.Pull.BaseSHA != current.BaseSHA || after.Pull.CIState != current.CIState || after.Pull.Mergeability != current.Mergeability || after.Pull.Complete != current.Complete || projected.HeadSHA != strings.Repeat("a", 40) || after.ObservedAt != initial.ObservedAt {
 		t.Fatal("initial fallback overwrote intervening current PR facts", after.Pull)
 	}
-	if len(projectionAttempts(t, f, after)) != len(projectionAttempts(t, f, initial))+1 || history != projectionDigest(t, f, initial.SnapshotID) {
+	initialAttempts, afterAttempts := projectionAttempts(t, f, 2, initial.SnapshotID), projectionAttempts(t, f, 2, after.SnapshotID)
+	if len(afterAttempts) != len(initialAttempts)+1 || history != projectionDigest(t, f, initial.SnapshotID) {
 		t.Fatal("fallback lost imported attempts or changed historical snapshot")
 	}
 	foundImported := false
-	for _, value := range projectionAttempts(t, f, after) {
+	for _, value := range afterAttempts {
 		if value.SourceAttemptID == "intervening-imported-attempt" {
-			foundImported = reflect.DeepEqual(value, projectionAttempts(t, f, initial)[0])
+			foundImported = reflect.DeepEqual(value, initialAttempts[0])
 		}
 	}
 	var afterMerged reviews.PullResponse
@@ -437,50 +514,34 @@ func TestAttemptProjectionFaultRollsBackJournalAndReservation(t *testing.T) {
 	}
 }
 
-func TestAttemptProjectionRetainedHistoryDoesNotPreventDriver(t *testing.T) {
+func TestAttemptProjectionRetainedGrowthReachesDriverExactlyOnce(t *testing.T) {
 	for _, total := range []bool{false, true} {
 		t.Run(fmt.Sprint("total-", total), func(t *testing.T) {
 			f := attemptProjectionFixture(t, true)
 			replaceAttemptCapacity(t, f, total, 0)
-			r := f.enqueue(t, attemptProject, "history-request", "cli", 2, 1)
+			r := f.enqueue(t, attemptProject, "growth-request", "cli", 2, 1)
 			driver := &controlledDriver{}
 			if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
 				t.Fatal(err)
 			}
 			operation, err := f.e.ReadOperation(t.Context(), f.scope(t, attemptProject, f.writer, false), r.ID)
-			if err != nil || operation.State != "completed" || driver.prepares.Load() != 1 || driver.calls.Load() != 1 {
-				t.Fatal("history prevented execution", operation, err)
+			if err != nil || operation.State != "completed" || operation.AttemptID == "" || driver.prepares.Load() != 1 || driver.calls.Load() != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+				t.Fatal("retained growth blocked real journal/driver completion", operation, err)
+			}
+			_, projected := projectedAttempt(t, f, Attempt{ID: operation.AttemptID})
+			if projected.State != "completed" {
+				t.Fatal("completed growth attempt absent from projection")
 			}
 			before := projectionDigest(t, f, "")
 			events := attemptCount(t, f.store, `SELECT count(*) FROM events`)
-			if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil || projectionDigest(t, f, "") != before || attemptCount(t, f.store, `SELECT count(*) FROM events`) != events || driver.calls.Load() != 1 {
-				t.Fatal("completed work dispatched twice", err)
+			if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
+				t.Fatal(err)
+			}
+			again, err := f.e.ReadOperation(t.Context(), f.scope(t, attemptProject, f.writer, false), r.ID)
+			if err != nil || !reflect.DeepEqual(operation, again) || projectionDigest(t, f, "") != before || attemptCount(t, f.store, `SELECT count(*) FROM events`) != events || driver.prepares.Load() != 1 || driver.calls.Load() != 1 {
+				t.Fatal("completed growth work repeated projection/provider effects", err)
 			}
 		})
-	}
-}
-
-func projectionAttempts(t *testing.T, f *attemptFixture, pull reviews.PullResponse) []reviews.Attempt {
-	t.Helper()
-	out := []reviews.Attempt{}
-	cursor := ""
-	for {
-		var page reviews.AttemptsResponse
-		route := fmt.Sprintf("/pulls/%d/attempts?snapshot=%s&limit=100", pull.Pull.Number, pull.SnapshotID)
-		if cursor != "" {
-			route += "&cursor=" + url.QueryEscape(cursor)
-		}
-		projectionRead(t, f, route, &page)
-		for _, item := range page.Items {
-			out = append(out, reviews.Attempt(item.AttemptSummary))
-		}
-		if !page.HasMore {
-			return out
-		}
-		if page.Cursor == "" || page.Cursor == cursor {
-			t.Fatal("fixture archive cursor failed to advance")
-		}
-		cursor = page.Cursor
 	}
 }
 
@@ -502,7 +563,7 @@ func TestExecutionConfigurationModesRoundTripThroughRecentTopologyQueue(t *testi
 		w := httptest.NewRecorder()
 		f.handler.ServeHTTP(w, r)
 		var page reviews.QueueResponse
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || !page.Configured || len(page.Items) != 3 || page.Items[1].Number != 2 || page.Items[2].Number != 4 {
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || !page.Configured || len(page.Items) != 2 || page.Items[0].Number != 2 || page.Items[1].Number != 4 {
 			t.Fatalf("%s recent topology queue: %d %s", mode, w.Code, w.Body.String())
 		}
 	}

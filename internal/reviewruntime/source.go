@@ -5,12 +5,13 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/reviewworkspace"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewworkspace"
 )
 
 // Keep optional parent lookup available through both concrete production readers.
@@ -37,40 +38,57 @@ func (d *HostedDriver) SourceReader() reviewexec.TargetReader {
 	return d.provider
 }
 
-// Keep the dedicated Hosted observer's optional terminal proof on the
-// original provider read, not a second request.
-func (r *hostedArchiveSource) PullWithTerminalTime(ctx context.Context, repository string, number int64) (reviewprovider.Pull, string, error) {
-	if reader, ok := r.provider.(interface {
-		PullWithTerminalTime(context.Context, string, int64) (reviewprovider.Pull, string, error)
-	}); ok {
-		return reader.PullWithTerminalTime(ctx, repository, number)
-	}
-	pull, err := r.provider.Pull(ctx, repository, number)
-	if !pull.Merged {
-		return pull, "", err
-	}
-	return pull, pull.MergedAt, err
-}
-
 func reviewHold(reason string) error {
 	return &core.Error{Code: "review_held", Message: "The selected native review is held before execution.", Status: 409, Details: map[string]string{"reason": reason}}
 }
 
 func sameOperation(left, right reviewexec.Operation) bool {
-	return left.ID == right.ID && left.ProjectID == right.ProjectID && left.ActorID == right.ActorID && left.WorkerID == right.WorkerID && left.ConfigurationRevision == right.ConfigurationRevision && left.PolicyRevision == right.PolicyRevision && left.CapabilityFingerprint == right.CapabilityFingerprint && left.PullNumber == right.PullNumber && left.HeadSHA == right.HeadSHA && left.Channel == right.Channel
+	return left.ID == right.ID && left.ProjectID == right.ProjectID && left.ActorID == right.ActorID && left.WorkerID == right.WorkerID && left.ConfigurationRevision == right.ConfigurationRevision && left.PolicyRevision == right.PolicyRevision && left.CapabilityFingerprint == right.CapabilityFingerprint && left.PullNumber == right.PullNumber && left.HeadSHA == right.HeadSHA && left.Channel == right.Channel && left.AllowOutOfOrder == right.AllowOutOfOrder && left.OverrideFileLimit == right.OverrideFileLimit
 }
 
 func operationRequest(operation reviewexec.Operation) reviewexec.Request {
-	return reviewexec.Request{ExpectedConfigurationRevision: operation.ConfigurationRevision, PullNumber: operation.PullNumber, HeadSHA: operation.HeadSHA, Channel: operation.Channel}
+	return reviewexec.Request{ExpectedConfigurationRevision: operation.ConfigurationRevision, PullNumber: operation.PullNumber, HeadSHA: operation.HeadSHA, Channel: operation.Channel, AllowOutOfOrder: operation.AllowOutOfOrder, OverrideFileLimit: operation.OverrideFileLimit}
+}
+
+func samePreparedSource(left, right reviewexec.SourcePlan) bool {
+	return left.Repository == right.Repository && left.Pull.Number == right.Pull.Number && left.Pull.RepositoryID == right.Pull.RepositoryID && left.Pull.HeadSHA == right.Pull.HeadSHA && left.Pull.BaseSHA == right.Pull.BaseSHA && left.Pull.BaseRef == right.Pull.BaseRef && left.ParentSHA == right.ParentSHA && left.ParentPullNumber == right.ParentPullNumber
+}
+
+// Slow cold materialization must not turn an aged observation into fresh facts.
+// Read the provider again and require the exact comparison we materialized.
+func refreshMaterializedSource(ctx context.Context, reader reviewexec.TargetReader, repositoryID int64, configuration reviewexec.Configuration, operation reviewexec.Operation, prepared reviewexec.SourcePlan) (reviewexec.SourcePlan, error) {
+	current, err := reviewexec.ResolveSource(ctx, newSourceReads(reader), repositoryID, configuration, operationRequest(operation))
+	if err != nil {
+		return reviewexec.SourcePlan{}, err
+	}
+	if !samePreparedSource(current, prepared) {
+		return reviewexec.SourcePlan{}, reviewHold("source_changed")
+	}
+	return current, nil
+}
+
+// Slow preparation may age the source beyond the admission window. Fresh
+// comparisons need no extra provider reads; aged ones must be verified again.
+func refreshAgedMaterializedSource(ctx context.Context, reader reviewexec.TargetReader, repositoryID int64, configuration reviewexec.Configuration, operation reviewexec.Operation, prepared reviewexec.SourcePlan, now time.Time) (reviewexec.SourcePlan, error) {
+	observed, err := time.Parse(time.RFC3339Nano, prepared.ObservedAt)
+	if err != nil {
+		return reviewexec.SourcePlan{}, reviewHold("source_unavailable")
+	}
+	if !observed.Before(now.Add(-30 * time.Second)) {
+		return prepared, nil
+	}
+	return refreshMaterializedSource(ctx, reader, repositoryID, configuration, operation, prepared)
 }
 
 // Each phase has its own memoizer. Repeated stack-resolution reads within one
 // phase share facts, while Dispatch cannot reuse Prepare's provider observation.
 type sourceReads struct {
-	reader       reviewexec.TargetReader
-	repositories map[int64]reviewprovider.Repository
-	pulls        map[sourcePullKey]reviewprovider.Pull
-	parents      map[string]reviewprovider.Pull
+	reader             reviewexec.TargetReader
+	repositories       map[int64]reviewprovider.Repository
+	pulls              map[sourcePullKey]reviewprovider.Pull
+	parents            map[string]reviewprovider.Pull
+	parentMismatchRead bool
+	preparing          bool
 }
 type sourcePullKey struct {
 	repository string
@@ -80,6 +98,18 @@ type sourcePullKey struct {
 func newSourceReads(reader reviewexec.TargetReader) *sourceReads {
 	return &sourceReads{reader: reader, repositories: map[int64]reviewprovider.Repository{}, pulls: map[sourcePullKey]reviewprovider.Pull{}, parents: map[string]reviewprovider.Pull{}}
 }
+func (r *sourceReads) RefreshParentMismatch(ctx context.Context, old reviewexec.SourcePlan) (reviewexec.SourcePlan, bool, error) {
+	if !r.preparing || r.parentMismatchRead {
+		return old, false, nil
+	}
+	r.parentMismatchRead = true
+	fresh, verified, err := reviewexec.ReadParentMismatchRefresh(ctx, r.reader, old)
+	if verified {
+		r.pulls[sourcePullKey{old.Repository.FullName, old.Pull.Number}] = fresh.Pull
+	}
+	return fresh, verified, err
+}
+
 func (r *sourceReads) Repository(ctx context.Context, id int64) (reviewprovider.Repository, error) {
 	if value, ok := r.repositories[id]; ok {
 		return value, nil
@@ -121,47 +151,55 @@ func (r *sourceReads) ParentPull(ctx context.Context, repository, branch string)
 	return value, err
 }
 
-// resolvePreparationSource can retain the same intent generation's identity
-// when a trusted provider observation establishes a new open comparison. It is
-// intentionally not used by dispatch, which never changes its prepared source.
-func resolvePreparationSource(ctx context.Context, engine *reviewexec.Engine, reads *sourceReads, repositoryID int64, configuration reviewexec.Configuration, operation reviewexec.Operation, automaticLineage func(context.Context, reviewexec.Operation) (bool, error)) (reviewexec.SourcePlan, []reviewexec.SourcePlan, error) {
-	plan, predecessors, err := resolveReviewSource(ctx, engine, reads, repositoryID, configuration, operation)
-	var refusal *core.Error
-	if !errors.As(err, &refusal) || refusal.Code != "review_held" {
-		return plan, predecessors, err
-	}
-	details, _ := refusal.Details.(map[string]string)
-	if details["reason"] != "target_changed" {
-		return plan, predecessors, err
-	}
-	repo := reads.repositories[repositoryID]
-	pull := reads.pulls[sourcePullKey{repo.FullName, operation.PullNumber}]
-	if pull.HeadSHA == "" || pull.HeadSHA == operation.HeadSHA {
-		return plan, predecessors, err
-	}
-	automatic, lineageErr := automaticLineage(ctx, operation)
-	if lineageErr != nil {
-		return plan, predecessors, lineageErr
-	}
-	if !automatic {
-		return plan, predecessors, err
-	}
+// resolvePreparingIntentSource uses the same memoized source phase as normal
+// preparation. A moved comparison is handed back before any allowance query or
+// provider write, never during Dispatch where exact run anchors remain strict.
+func resolvePreparingIntentSource(ctx context.Context, engine *reviewexec.Engine, reads *sourceReads, repositoryID int64, configuration reviewexec.Configuration, operation reviewexec.Operation) (reviewexec.SourcePlan, []reviewexec.SourcePlan, error) {
+	reads.preparing = true
+	defer func() { reads.preparing = false }()
+	ctx = engine.WithBaseRepair(ctx, operation.ProjectID)
 	request := operationRequest(operation)
-	request.HeadSHA = pull.HeadSHA
-	verified, replacementErr := reviewexec.ResolveSource(ctx, reads, repositoryID, configuration, request)
-	if replacementErr != nil {
-		var provider *reviewprovider.Error
-		if errors.As(replacementErr, &provider) && ((provider.Code == "provider_rate_limited" && !provider.OutcomeUnknown) || (operation.Channel == "cli" && provider.RetryableSourceRead())) {
-			return plan, predecessors, replacementErr
+	plan, err := reviewexec.ResolveSource(ctx, reads, repositoryID, configuration, request)
+	if err != nil {
+		var refusal *core.Error
+		if !errors.As(err, &refusal) || refusal.Code != "review_held" {
+			return plan, nil, err
 		}
-		return plan, predecessors, err
+		details, ok := refusal.Details.(map[string]string)
+		if !ok || details["reason"] != "target_changed" || details["stop_reason"] != "target_superseded" {
+			return plan, nil, err
+		}
+		// The original resolver has validated repository/PR identity. Reuse its
+		// cached reads; never follow an unvalidated repository name to another API.
+		repo, readErr := reads.Repository(ctx, repositoryID)
+		if readErr != nil {
+			return plan, nil, readErr
+		}
+		pull, readErr := reads.Pull(ctx, repo.FullName, operation.PullNumber)
+		if readErr != nil {
+			return plan, nil, readErr
+		}
+		request.HeadSHA = pull.HeadSHA
+		plan, err = reviewexec.ResolveSource(ctx, reads, repositoryID, configuration, request)
+		if err != nil {
+			return plan, nil, err
+		}
 	}
-	return plan, predecessors, &reviewexec.IntentSourceChanged{Source: reviewexec.SourceObservation{
-		RepositoryID: verified.Repository.ID, RepositoryName: verified.Repository.FullName,
-		PullNumber: verified.Pull.Number, HeadSHA: verified.Pull.HeadSHA, BaseSHA: verified.Pull.BaseSHA,
-		BaseRef: verified.Pull.BaseRef, ParentPullNumber: verified.ParentPullNumber,
-		ParentSHA: verified.ParentSHA, ObservedAt: verified.ObservedAt,
-	}}
+	changed := plan.Pull.HeadSHA != operation.HeadSHA
+	if !changed {
+		baseline, err := engine.RetryBaseline(ctx, operation.ProjectID, operation.ID)
+		if err != nil {
+			if retryableHostedRetention(err) || ctx.Err() != nil {
+				return plan, nil, &reviewexec.PreparationRecoveryError{Err: err}
+			}
+			return plan, nil, err
+		}
+		changed = baseline != nil && (baseline.RepositoryID != plan.Repository.ID || baseline.CandidateSHA != plan.Pull.HeadSHA || baseline.BaseSHA != plan.Pull.BaseSHA || baseline.BaseRef != plan.Pull.BaseRef || baseline.ParentSHA != plan.ParentSHA || baseline.ParentPullNumber != plan.ParentPullNumber)
+	}
+	if changed {
+		return plan, nil, &reviewexec.IntentSourceChanged{Source: reviewexec.SourceObservation{RepositoryID: plan.Repository.ID, RepositoryName: plan.Repository.FullName, PullNumber: plan.Pull.Number, HeadSHA: plan.Pull.HeadSHA, BaseSHA: plan.Pull.BaseSHA, BaseRef: plan.Pull.BaseRef, ParentPullNumber: plan.ParentPullNumber, ParentSHA: plan.ParentSHA, ObservedAt: plan.ObservedAt}}
+	}
+	return resolveReviewSource(ctx, engine, reads, repositoryID, configuration, operation)
 }
 
 func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *sourceReads, repositoryID int64, configuration reviewexec.Configuration, operation reviewexec.Operation) (reviewexec.SourcePlan, []reviewexec.SourcePlan, error) {
@@ -172,6 +210,12 @@ func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *
 	comparison, err := engine.Comparison(ctx, operation.ProjectID, plan, operation.Channel)
 	if err != nil {
 		return plan, nil, err
+	}
+	if comparison.ExternalPending {
+		return plan, nil, core.Fail("external_hosted_pending", "Settle the pending manual Hosted results before starting another Hosted review for this PR.", 409)
+	}
+	if comparison.CaptureAttention {
+		return plan, nil, reviewHold("hosted_capture_needs_attention")
 	}
 	if comparison.Pending {
 		return plan, nil, core.Fail("review_evidence_pending", "Resolve retained native evidence in the selected channel before starting another review.", 409)
@@ -186,7 +230,7 @@ func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *
 	if comparison.Covered && !rounds {
 		return plan, nil, reviewHold("target_already_covered")
 	}
-	if configuration.Mode != "stacked" {
+	if configuration.Mode != "stacked" || operation.AllowOutOfOrder {
 		return plan, nil, nil
 	}
 
@@ -194,7 +238,7 @@ func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *
 	seen := map[int64]bool{operation.PullNumber: true}
 	number := plan.ParentPullNumber
 	for number != 0 {
-		if seen[number] || len(predecessors) >= 100 {
+		if seen[number] {
 			return plan, nil, reviewHold("predecessor_identity_changed")
 		}
 		seen[number] = true
@@ -232,13 +276,8 @@ func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *
 			}
 			return plan, nil, err
 		}
-		covered, err := engine.DiscoveryComplete(ctx, operation.ProjectID, preceding, operation.Channel)
-		if err != nil {
-			return plan, nil, err
-		}
-		if !covered {
-			return plan, nil, reviewPredecessorHold(number, "discovery_incomplete")
-		}
+		// Both channels retain every source witness without requiring an ancestor's
+		// findings or review rounds to finish. Target-local guards remain above.
 		predecessors = append(predecessors, preceding)
 		number = preceding.ParentPullNumber
 	}
@@ -250,13 +289,12 @@ func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *
 // reading provider metadata or obtaining any channel's allowance.
 func prepareReviewWorkspace(ctx context.Context, fetch func(context.Context, int64, string, string, string, string) error, verify func(context.Context, reviewworkspace.Workspace) error, manager *reviewworkspace.Manager, credential string, current reviewexec.ExecutionContext, plan reviewexec.SourcePlan, attemptID string) (reviewworkspace.Workspace, int64, error) {
 	if err := fetch(ctx, current.RepositoryID, plan.Repository.FullName, plan.Pull.HeadSHA, plan.Pull.BaseSHA, credential); err != nil {
-		reason := "source_unavailable"
-		if reviewworkspace.IsRetainedUnindexedPackLimit(err) {
-			reason = "source_cache_pack_limit"
+		if errors.Is(err, context.DeadlineExceeded) {
+			return reviewworkspace.Workspace{}, 0, reviewHold("source_fetch_timeout")
 		}
-		return reviewworkspace.Workspace{}, 0, reviewHold(reason)
+		return reviewworkspace.Workspace{}, 0, reviewHold("source_unavailable")
 	}
-	workspace, err := manager.PrepareJournalAttempt(ctx, current.RepositoryID, attemptID, plan.Pull.HeadSHA, plan.Pull.BaseSHA)
+	workspace, err := manager.Prepare(ctx, current.RepositoryID, attemptID, plan.Pull.HeadSHA, plan.Pull.BaseSHA)
 	if err != nil {
 		return reviewworkspace.Workspace{}, 0, reviewHold("workspace_unavailable")
 	}
@@ -268,10 +306,10 @@ func prepareReviewWorkspace(ctx context.Context, fetch func(context.Context, int
 		return reviewworkspace.Workspace{}, 0, reviewHold("workspace_changed")
 	}
 	count, err := manager.ReviewFileCount(ctx, workspace)
-	if err != nil || count <= 0 {
+	if err != nil || count == 0 {
 		return reviewworkspace.Workspace{}, 0, reviewHold("comparison_unavailable")
 	}
-	if ceiling := current.Policy.Policy.MaxReviewFiles; ceiling > 0 && count > ceiling {
+	if ceiling := current.Policy.Policy.MaxReviewFiles; !current.Operation.OverrideFileLimit && ceiling > 0 && count > ceiling {
 		return reviewworkspace.Workspace{}, 0, reviewHold("project_file_limit")
 	}
 	return workspace, count, nil
@@ -280,39 +318,41 @@ func prepareReviewWorkspace(ctx context.Context, fetch func(context.Context, int
 // publishPreparedAttempt preserves current PR facts. Only an absent projection
 // permits initial display metadata from this phase's verified source plan.
 func publishPreparedAttempt(ctx context.Context, engine *reviewexec.Engine, project, attemptID string, plan reviewexec.SourcePlan) error {
-	_, err := engine.PublishAttempt(ctx, project, attemptID, nil)
-	if err == nil {
-		return nil
-	}
-	var missing *core.Error
-	if !errors.As(err, &missing) || missing.Code != "review_projection_missing" {
-		return err
-	}
 	metadata := reviews.PullInput{Number: plan.Pull.Number, Title: pullDisplayTitle(plan.Pull.Title), State: plan.Pull.State, HeadSHA: plan.Pull.HeadSHA, BaseRef: plan.Pull.BaseRef, BaseSHA: plan.Pull.BaseSHA, CIState: "unknown", Mergeability: "unknown", Complete: false}
-	_, err = engine.PublishAttempt(ctx, project, attemptID, &metadata)
+	_, err := engine.PublishAttempt(ctx, project, attemptID, &metadata)
 	return err
 }
 
 func reviewPredecessorHold(number int64, cause string) error {
-	return &core.Error{Code: "review_held", Message: "An ancestor has not completed discovery in the selected channel.", Status: 409, Details: map[string]string{"reason": "predecessor_unfinished", "pull_number": strconv.FormatInt(number, 10), "cause": cause}}
+	return &core.Error{Code: "review_held", Message: "An ancestor does not establish the selected source comparison.", Status: 409, Details: map[string]string{"reason": "predecessor_unfinished", "pull_number": strconv.FormatInt(number, 10), "cause": cause}}
 }
 
-// Attribute a qualified read-only source rate refusal. Other errors retain
-// their exact type and diagnostics.
-func sourceResolutionError(err error) error {
-	var provider *reviewprovider.Error
-	if errors.As(err, &provider) && provider.Code == "provider_rate_limited" && !provider.OutcomeUnknown {
-		return reviewexec.PreparationFailureAt("source_resolution", err)
+// Keep quiet, proven stop classes through final dispatch admission. No arbitrary
+// error code or detail becomes a persisted result reason.
+func actionRefusalReason(err error, fallback string) string {
+	var failure *core.Error
+	if errors.As(err, &failure) {
+		switch failure.Code {
+		case reviewexec.DispatchHeldReason, "review_evidence_pending", "review_round_closed", "review_round_complete", "review_round_capacity", "review_round_changed":
+			return failure.Code
+		case "review_held":
+			if details, ok := failure.Details.(map[string]string); ok {
+				switch reason := details["reason"]; reason {
+				case "pull_draft", "target_already_covered", "hosted_chat_cooldown", "cli_partial_comparison_already_reviewed", "hosted_capture_needs_attention":
+					return reason
+				}
+				if details["reason"] == "target_changed" {
+					switch reason := details["stop_reason"]; reason {
+					case "target_merged", "target_closed", "target_superseded":
+						return reason
+					}
+				}
+			}
+		}
 	}
-	return err
-}
-
-// Automatic CLI preparation may reconsider a narrowly classified temporary
-// source read failure once. Hosted diagnostics and admission are unchanged.
-func cliSourceResolutionError(err error) error {
 	var provider *reviewprovider.Error
-	if errors.As(err, &provider) && provider.RetryableSourceRead() {
-		return reviewexec.PreparationFailureAt("source_resolution", err)
+	if errors.As(err, &provider) && provider.Code == "provider_rate_limited" {
+		return provider.Code
 	}
-	return sourceResolutionError(err)
+	return fallback
 }

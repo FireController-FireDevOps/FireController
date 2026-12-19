@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestReviewCheckpointCLIInvalidBeforeCredentials(t *testing.T) {
@@ -34,7 +34,7 @@ func TestReviewCheckpointCLIInvalidBeforeCredentials(t *testing.T) {
 			cases = append(cases, args)
 		}
 	}
-	for _, suffix := range [][]string{{"--wait-seconds", "61"}, {"--wait-seconds", "01"}, {"--wait-seconds", "0", "--wait-seconds", "1"}, {"--retry-unposted=true"}, {"--retry-unposted", "--retry-unposted"}, {"--project", "other"}} {
+	for _, suffix := range [][]string{{"--wait-seconds", "901"}, {"--wait-seconds", "01"}, {"--wait-seconds", "0", "--wait-seconds", "1"}, {"--retry-unposted=true"}, {"--retry-unposted", "--retry-unposted"}, {"--project", "other"}} {
 		cases = append(cases, append([]string{"reviews", "publication-recover", id, "--expect-revision", "1", "--key", "k"}, suffix...))
 	}
 	for _, args := range cases {

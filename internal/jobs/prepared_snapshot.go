@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type PreparedSnapshotReader interface {
@@ -41,12 +43,23 @@ func ValidatePreparedSnapshot(ctx context.Context, db PreparedSnapshotReader, pr
 	}
 	rawProgress, provided := fields["progress"]
 	delete(fields, "progress")
+	var blockers []jobblocker.Entry
+	if raw, ok := fields["blockers"]; ok {
+		if strictjson.Decode(raw, &blockers) != nil || len(blockers) != 1 || blockers[0].Kind != jobblocker.Text {
+			return preparedJobInvalid()
+		}
+		delete(fields, "blockers")
+	}
+	expectedStatus := item.Status
+	if expectedStatus == "active" && len(blockers) > 0 {
+		expectedStatus = "blocked"
+	}
 	baseBody, err := json.Marshal(fields)
 	if err != nil {
 		return preparedJobInvalid()
 	}
 	var original job
-	if strictjson.Decode(baseBody, &original) != nil || originalEntry.ActorID != "imported-history" || originalEntry.CreatedAt != item.UpdatedAt || original != (job{ID: id, ProjectID: project, Title: item.Title, Brief: item.Brief, WorkerID: item.WorkerID, Status: item.Status, Revision: 1, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt}) {
+	if strictjson.Decode(baseBody, &original) != nil || originalEntry.ActorID != "imported-history" || originalEntry.CreatedAt != item.UpdatedAt || original != (job{ID: id, ProjectID: project, Title: item.Title, Brief: item.Brief, WorkerID: item.WorkerID, Status: expectedStatus, Revision: 1, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt}) {
 		return preparedJobInvalid()
 	}
 	var importedProgress progress
@@ -70,6 +83,14 @@ func ValidatePreparedSnapshot(ctx context.Context, db PreparedSnapshotReader, pr
 		if len(indices) > 0 {
 			last := item.Checkpoints[indices[len(indices)-1]]
 			expected = progress{Summary: last.Done, Next: last.Next, Blocker: last.Blocker, Evidence: last.Evidence}
+		}
+		if len(blockers) > 0 {
+			if blockers[0].Text != expected.Blocker || strings.TrimSpace(expected.Blocker) == "" || item.Status == "completed" {
+				return preparedJobInvalid()
+			}
+			expected.Blocker = ""
+		} else if item.Status == "completed" && importedProgress.Blocker == "" {
+			expected.Blocker = ""
 		}
 		if !validProgress(importedProgress) || !reflect.DeepEqual(importedProgress, expected) {
 			return preparedJobInvalid()

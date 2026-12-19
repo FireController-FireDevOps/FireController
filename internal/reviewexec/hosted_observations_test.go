@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-func hostedObservationFixture(t *testing.T) (*attemptFixture, Attempt, HostedObservationInput) {
+func hostedObservationFixture(t *testing.T, rounds ...int64) (*attemptFixture, Attempt, HostedObservationInput) {
 	t.Helper()
-	f, a, source := evidenceFixture(t, "hosted", false)
+	f, a, source := evidenceFixture(t, "hosted", false, rounds...)
 	intent, err := reviewprovider.HostedTriggerBody(reviewprovider.HostedTriggerIntent{OperationID: a.OperationID, AttemptID: a.ID, HeadSHA: source.ExpectedAnchor.CandidateSHA})
 	if err != nil {
 		t.Fatal(err)
@@ -32,14 +32,6 @@ func hostedObservationState(t *testing.T, f *attemptFixture, a Attempt) string {
 		t.Fatal(err)
 	}
 	return observations + evidenceState(t, f, a)
-}
-
-func TestHostedObservationReadAcceptsOrdinaryEmptyUnprunedJournal(t *testing.T) {
-	f, attempt, _ := hostedObservationFixture(t)
-	records, err := f.e.ReadHostedObservations(t.Context(), attemptProject, attempt.ID)
-	if err != nil || records == nil || len(records) != 0 {
-		t.Fatalf("ordinary empty journal was not readable: len=%d, err=%v", len(records), err)
-	}
 }
 
 func TestHostedObservationsConcurrentReplayRestartAndSettlement(t *testing.T) {

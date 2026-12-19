@@ -5,6 +5,8 @@ package opvarsmodel
 
 import (
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"unicode"
 	"unicode/utf8"
 )
@@ -47,3 +49,8 @@ func ValidValue(value string) bool {
 
 // ValidScope admits the two storage scopes.
 func ValidScope(scope string) bool { return scope == ScopeInstance || scope == ScopeProject }
+
+// ValidOpaqueKey excludes names reserved for typed settings.
+func ValidOpaqueKey(key string) bool {
+	return ValidKey(key) && !strings.HasPrefix(key, settingsmodel.Prefix)
+}

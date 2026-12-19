@@ -1,15 +1,17 @@
 package reviewruntime
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // holdReplyPending runs preparation with no CodeRabbit reply in the bounded
@@ -182,7 +184,20 @@ func TestHostedReplyWaitEndsOnHeadChangeDeadlineAndAbandon(t *testing.T) {
 		if state, _, replacement, outcome := replyWaitRow(t, f, op.ID); state != "expired" || outcome != "no_reply" || replacement != "" {
 			t.Fatal("second unanswered wait re-asked again instead of alerting", state, outcome, replacement)
 		}
-
+		// The ended chain is an owned blocked-review condition, not an operator fault.
+		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		pulls, err := reviewexec.BlockedPulls(t.Context(), tx, time.Now())
+		if err != nil || len(pulls) != 1 || pulls[0].PullNumber != 2 || pulls[0].Reason != reviewexec.HostedReplyWaitReason || pulls[0].Head != f.headSHA {
+			t.Fatal("ended reply-wait chain is not a blocked review", pulls, err)
+		}
+		var faults int
+		if err := tx.QueryRowContext(t.Context(), `SELECT count(*) FROM review_operations o WHERE o.id=? AND `+reviewexec.FaultStopSQL("o"), op.ID).Scan(&faults); err != nil || faults != 0 {
+			t.Fatal("ended reply-wait chain still counts as an operator fault", faults, err)
+		}
 	})
 	t.Run("abandon", func(t *testing.T) {
 		f := newHostedDriverFixture(t)
@@ -263,179 +278,119 @@ func TestHostedReplyWaitIgnoresReplyAfterNewerCommand(t *testing.T) {
 		CreatedAt: query.CreatedAt.Add(time.Second), UpdatedAt: query.CreatedAt.Add(time.Second)}
 	at := query.CreatedAt.Add(2 * time.Second)
 	reply := reviewprovider.IssueComment{ID: 101, Body: f.provider.reply, Author: f.provider.bot, CreatedAt: at, UpdatedAt: at}
+	f.provider.comments = append(f.provider.comments, command, reply)
 	makeReplyCheckDue(t, f, op.ID)
-	checks, err := f.engine.DueHostedReplyChecks(t.Context(), f.hosted.capability.ID)
-	if err != nil || len(checks) != 1 || checks[0].OperationID != op.ID {
-		t.Fatalf("expected the original due wait: checks=%d error=%v", len(checks), err)
-	}
-	check := checks[0]
-	observedAt := at.Add(time.Second)
-	initial := reviewexec.HostedReplyObservation{CurrentHeadSHA: check.HeadSHA, Open: true}
-	control, err := attributeHostedReply(initial, check.Query, []reviewprovider.IssueComment{query, reply}, observedAt)
-	if err != nil || !control.Replied {
-		t.Fatalf("same query and reply without competing command did not attribute: %+v error=%v", control, err)
-	}
-	blocked, err := attributeHostedReply(initial, check.Query, []reviewprovider.IssueComment{query, command, reply}, observedAt)
-	if err != nil || blocked.Replied {
-		t.Fatalf("competing command did not block attribution: %+v error=%v", blocked, err)
-	}
-	if _, err := f.engine.RecordHostedReplyCheck(t.Context(), check, blocked); err != nil {
-		t.Fatal(err)
-	}
+	f.hosted.checkReplyWaits(t.Context())
 	if state, checks, replacement, _ := replyWaitRow(t, f, op.ID); state != "waiting" || checks != 1 || replacement != "" {
 		t.Fatal("unattributable reply drove the wait", state, checks, replacement)
 	}
 }
 
-func TestHostedReplyWaitCanAbandonBeforeAdoption(t *testing.T) {
+type hostedReadFailureFixture struct {
+	HostedProvider
+	failure error
+	reads   int
+}
+
+func (p *hostedReadFailureFixture) IssueComments(ctx context.Context, repo string, pull int64) ([]reviewprovider.IssueComment, error) {
+	p.reads++
+	if p.failure != nil {
+		return nil, p.failure
+	}
+	return p.HostedProvider.IssueComments(ctx, repo, pull)
+}
+
+func TestHostedReplyWaitReadFailureKeepsHoldAndHonorsProvenFloor(t *testing.T) {
 	f := newHostedDriverFixture(t)
 	op := holdReplyPending(t, f)
+	queries := f.provider.queries
+	f.hosted.checkReplyWaits(t.Context())
+	now := time.Now().UTC()
+	floor := now.Add(8 * time.Minute)
+	provider := &hostedReadFailureFixture{HostedProvider: f.provider, failure: &reviewprovider.Error{
+		Code: "provider_rate_limited", Status: 429,
+		RetryTiming: reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: now, NotBefore: floor},
+	}}
+	f.hosted.provider = provider
+	makeReplyCheckDue(t, f, op.ID)
+	f.hosted.checkReplyWaits(t.Context())
+	var due string
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT next_check_at FROM review_hosted_reply_waits WHERE operation_id=?", op.ID).Scan(&due); err != nil || due != floor.Format(time.RFC3339Nano) {
+		t.Fatalf("proof floor was not retained exactly: %s %v", due, err)
+	}
+	f.hosted.checkReplyWaits(t.Context())
+	if state, count, replacement, _ := replyWaitRow(t, f, op.ID); state != "waiting" || count != 1 || replacement != "" || provider.reads != 1 || f.provider.queries != queries {
+		t.Fatalf("early read/repost or changed wait: state=%s count=%d replacement=%q reads=%d", state, count, replacement, provider.reads)
+	}
+	// Fixture time advances to due while the original query now has a reply.
+	provider.failure = nil
+	f.provider.delay = 0
+	makeReplyCheckDue(t, f, op.ID)
+	f.hosted.checkReplyWaits(t.Context())
+	if state, _, replacement, _ := replyWaitRow(t, f, op.ID); state != "replied" || replacement == "" || provider.reads != 2 || f.provider.queries != queries {
+		t.Fatalf("genuine recovery did not resume original query: %s %q", state, replacement)
+	}
+}
+
+func TestHostedReplyWaitUnknownAtDeadlineCannotReaskOrUnlockSameHead(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	op := holdReplyPending(t, f)
+	queries := f.provider.queries
+	f.hosted.checkReplyWaits(t.Context())
+	p := &hostedReadFailureFixture{HostedProvider: f.provider, failure: errors.New("synthetic comments unavailable")}
+	f.hosted.provider = p
+	if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE review_hosted_reply_waits SET deadline_at=? WHERE operation_id=?", time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano), op.ID); err != nil {
+		t.Fatal(err)
+	}
+	makeReplyCheckDue(t, f, op.ID)
+	f.hosted.checkReplyWaits(t.Context())
+	f.hosted.checkReplyWaits(t.Context())
+	if state, _, replacement, outcome := replyWaitRow(t, f, op.ID); state != "expired" || outcome != "source_read_failed" || replacement != "" || p.reads != 1 || f.provider.queries != queries {
+		t.Fatalf("read error authorized a re-ask or continuing poll: %s %s %q reads=%d", state, outcome, replacement, p.reads)
+	}
 	scope := f.scope(t, f.writer, false)
+	req := reviewexec.Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: f.headSHA}
+	_, err := f.engine.Enqueue(t.Context(), scope, "before-explicit-abandon", req)
+	var refused *core.Error
+	if !errors.As(err, &refused) || refused.Code != "hosted_allowance_reply_waiting" || refused.Details.(map[string]string)["reason"] != "source_read_failed" {
+		t.Fatalf("expired unknown did not hold same head: %v", err)
+	}
 	held, err := f.engine.ReadOperation(t.Context(), scope, op.ID)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || held.State != "held" || held.AttemptID == "" {
+		t.Fatalf("read failure changed operation/attempt custody: %+v %v", held, err)
 	}
-	queries := f.provider.queries
-	if _, err := f.engine.ControlOperation(t.Context(), scope, "abandon-before-adoption", op.ID, reviewexec.OperationControl{ExpectedRevision: held.Revision, Action: "abandon_reply_wait"}); err != nil {
-		t.Fatal(err)
+	if _, err := f.engine.ControlOperation(t.Context(), scope, "explicit-abandon-unknown", op.ID, reviewexec.OperationControl{ExpectedRevision: held.Revision, Action: "abandon_reply_wait"}); err != nil {
+		t.Fatalf("supported explicit abandonment was unreachable: %v", err)
 	}
-	f.hosted.checkReplyWaits(t.Context())
-	state, _, replacement, outcome := replyWaitRow(t, f, op.ID)
-	if state != "abandoned" || outcome != "agent_abandoned" || replacement != "" || f.provider.queries != queries {
-		t.Fatalf("abandoned wait was adopted or re-asked: %s/%s/%s", state, outcome, replacement)
+	if state, _, _, outcome := replyWaitRow(t, f, op.ID); state != "abandoned" || outcome != "agent_abandoned" {
+		t.Fatalf("abandonment did not retire the exact unknown hold: %s %s", state, outcome)
 	}
-}
-
-func TestHostedReplyWaitRoundRefusalLeavesNoQueuedReplacement(t *testing.T) {
-	f := newHostedDriverFixture(t)
-	op := holdReplyPending(t, f)
-	f.hosted.checkReplyWaits(t.Context())
-	zero := int64(0)
-	if _, err := f.engine.ConfigureRoundControl(t.Context(), f.scope(t, f.admin, true), "close-waiting-round", 2, "hosted", reviewexec.RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
-		t.Fatal(err)
-	}
-	queries := f.provider.queries
-	f.provider.delay = 0
-	makeReplyCheckDue(t, f, op.ID)
-	f.hosted.checkReplyWaits(t.Context())
-	state, _, replacement, outcome := replyWaitRow(t, f, op.ID)
-	var operations int
-	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM review_operations WHERE pull_number=2 AND channel='hosted'`).Scan(&operations); err != nil {
-		t.Fatal(err)
-	}
-	if state != "replied" || outcome != "review_round_closed" || replacement != "" || operations != 1 || f.provider.queries != queries {
-		t.Fatalf("ordinary refusal left work or re-asked the provider: %s/%s/%s/%d", state, outcome, replacement, operations)
+	if _, err := f.engine.Enqueue(t.Context(), scope, "after-explicit-abandon", req); err != nil {
+		t.Fatalf("authorized abandonment did not release same-head guard: %v", err)
 	}
 }
 
-func TestHostedReplyReplacementWaitsForAcceptedAutomaticSelection(t *testing.T) {
-	f := newHostedDriverFixture(t)
-	op := holdReplyPending(t, f)
-	f.hosted.checkReplyWaits(t.Context())
-	scope := f.scope(t, f.writer, false)
-	selection := seedAcceptedHostedReplySelection(t, f, scope)
-	f.provider.delay = 0
-	makeReplyCheckDue(t, f, op.ID)
-	f.hosted.checkReplyWaits(t.Context())
-	if state, checks, replacement, outcome := replyWaitRow(t, f, op.ID); state != "waiting" || checks != 1 || replacement != "" || outcome != "" {
-		t.Fatalf("priority waiting state=%s checks=%d replacement=%q outcome=%q", state, checks, replacement, outcome)
-	}
-	selected, err := f.engine.ReadRun(t.Context(), scope, selection)
-	if err != nil || selected.State != "queued" {
-		t.Fatalf("accepted selector disturbed: %+v, %v", selected, err)
-	}
-	if n := cliCount(t, f.store, `SELECT count(*) FROM review_operations WHERE pull_number=2 AND channel='hosted'`); n != 1 {
-		t.Fatalf("replacement spent a round or queued an operation: %d", n)
-	}
-
-	// Model the accepted selection settling; the same live reply remains eligible.
-	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_selections SET state='empty',reason='queue_complete',revision=revision+1 WHERE id=?`, selection); err != nil {
-		t.Fatal(err)
-	}
-	makeReplyCheckDue(t, f, op.ID)
-	f.hosted.checkReplyWaits(t.Context())
-	if state, _, replacement, outcome := replyWaitRow(t, f, op.ID); state != "replied" || replacement == "" || outcome != "" {
-		t.Fatalf("settled selector: state=%s replacement=%q outcome=%q", state, replacement, outcome)
-	}
-	if f.provider.queries != 1 || f.provider.reviews != 0 {
-		t.Fatal("reply recheck posted or dispatched provider work")
-	}
-}
-
-func seedAcceptedHostedReplySelection(t *testing.T, f *hostedDriverFixture, scope core.Scope) string {
-	t.Helper()
-	selection := core.NewID("review_selection")
-	selectionWorker := core.NewID("worker")
-	at := time.Now().UTC().Format(time.RFC3339Nano)
-	// Model one already accepted automatic selection in the local store.
-	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_selections
-		(id,project_id,actor_id,worker_id,channel,configuration_revision,policy_revision,
-		capability_fingerprint,expected_pull_number,state,reason,revision,created_at,updated_at)
-		VALUES (?,?,?,?,'hosted',1,1,?,0,'queued','',1,?,?)`,
-		selection, scope.ProjectID, scope.PrincipalID, selectionWorker, f.capability.Fingerprint, at, at); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_automatic_selections
-		(selection_id,project_id,scheduling_revision,basis_sha256,actor_id,worker_id,credential_id)
-		VALUES (?,?,1,?,?,?,(SELECT id FROM credentials WHERE principal_id=? AND revoked=0 ORDER BY id LIMIT 1))`,
-		selection, scope.ProjectID, strings.Repeat("a", 64), scope.PrincipalID, selectionWorker, scope.PrincipalID); err != nil {
-		t.Fatal(err)
-	}
-	return selection
-}
-
-func TestHostedReplyFinalSilenceGrantsOneBoundedSelectorGrace(t *testing.T) {
-	for _, settled := range []bool{true, false} {
-		name := "selection_still_pending"
-		if settled {
-			name = "selection_settled"
-		}
+func TestHostedReplyReadFailureOnlyAcceptsProvenBoundedProviderTiming(t *testing.T) {
+	now := time.Now().UTC()
+	for _, name := range []string{"ordinary", "unknown", "too_long", "uncertain", "proven"} {
 		t.Run(name, func(t *testing.T) {
-			f := newHostedDriverFixture(t)
-			op := holdReplyPending(t, f)
-			f.hosted.checkReplyWaits(t.Context())
-			scope := f.scope(t, f.writer, false)
-			selection := seedAcceptedHostedReplySelection(t, f, scope)
-			finalDue := func() {
-				t.Helper()
-				prior := time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
-				if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_hosted_reply_waits SET deadline_at=?,next_check_at=? WHERE operation_id=?`, prior, prior, op.ID); err != nil {
-					t.Fatal(err)
-				}
+			p := &reviewprovider.Error{Code: "provider_rate_limited", Status: 403,
+				RetryTiming: reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: now, NotBefore: now.Add(time.Hour)}}
+			var err error = p
+			switch name {
+			case "ordinary":
+				err = errors.New("ordinary transient error")
+			case "unknown":
+				p.RetryTiming.State = "unknown"
+			case "too_long":
+				p.RetryTiming.NotBefore = now.Add(25 * time.Hour)
+			case "uncertain":
+				p.OutcomeUnknown = true
 			}
-			finalDue()
-			f.hosted.checkReplyWaits(t.Context())
-			if state, checks, replacement, outcome := replyWaitRow(t, f, op.ID); state != "waiting" || checks != 1 || replacement != "" || outcome != "reask_waiting_for_selection" {
-				t.Fatalf("first final check did not retain one grace: state=%s checks=%d replacement=%s outcome=%s", state, checks, replacement, outcome)
-			}
-			var next, deadline string
-			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT next_check_at,deadline_at FROM review_hosted_reply_waits WHERE operation_id=?`, op.ID).Scan(&next, &deadline); err != nil {
-				t.Fatal(err)
-			}
-			due, err := time.Parse(time.RFC3339Nano, next)
-			if err != nil || deadline != next || !due.After(time.Now()) || time.Until(due) > 2*time.Minute {
-				t.Fatalf("invalid bounded persisted grace: %s %s, %v", next, deadline, err)
-			}
-			if settled {
-				if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_selections SET state='empty',reason='queue_complete',revision=revision+1 WHERE id=?`, selection); err != nil {
-					t.Fatal(err)
-				}
-			}
-			finalDue()
-			f.hosted.checkReplyWaits(t.Context())
-			state, _, replacement, outcome := replyWaitRow(t, f, op.ID)
-			if state != "expired" || settled && (replacement == "" || outcome != "no_reply_reasked") ||
-				!settled && (replacement != "" || outcome != "review_selection_inflight") {
-				t.Fatalf("bounded final result: state=%s replacement=%s outcome=%s", state, replacement, outcome)
-			}
-			f.hosted.checkReplyWaits(t.Context())
-			want := 1
-			if settled {
-				want++
-			}
-			if got := cliCount(t, f.store, `SELECT count(*) FROM review_operations WHERE pull_number=2 AND channel='hosted'`); got != want ||
-				f.provider.queries != 1 || f.provider.reviews != 0 {
-				t.Fatalf("local final retry duplicated or dispatched provider work: operations=%d queries=%d reviews=%d", got, f.provider.queries, f.provider.reviews)
+			got := hostedReplyReadFailure(err)
+			if !got.SourceReadFailed || got.Open || got.CurrentHeadSHA != "" || got.Replied ||
+				(got.SourceRetryNotBefore.Equal(now.Add(time.Hour)) != (name == "proven")) {
+				t.Fatalf("read error supplied unproven facts: %+v", got)
 			}
 		})
 	}

@@ -1,0 +1,204 @@
+package reviewexec
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+)
+
+// seedOpenPull records an open PR in the project's current review snapshot.
+func seedOpenPull(t *testing.T, f *attemptFixture, project string, pull int64, head, base string) {
+	t.Helper()
+	snapshot := fmt.Sprintf("review_snapshot_integration_%d_%s", pull, head[:6])
+	for _, stmt := range []string{
+		`DELETE FROM review_current_pulls WHERE project_id=?1 AND number=?2`,
+		`INSERT INTO review_snapshots(project_id,snapshot_id,revision,repository_id,source,observed_at,recorded_at,payload_sha256) VALUES(?1,?5,(SELECT coalesce(max(revision),0)+1 FROM review_snapshots WHERE project_id=?1),1,'native-executor','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','` + strings.Repeat("a", 64) + `')`,
+		`UPDATE review_pull_memberships SET end_revision=(SELECT revision FROM review_snapshots WHERE project_id=?1 AND snapshot_id=?5) WHERE project_id=?1 AND number=?2 AND end_revision IS NULL`,
+		`INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json) VALUES(?1,?2,(SELECT revision FROM review_snapshots WHERE project_id=?1 AND snapshot_id=?5),'Stacked','open',?3,?4,'` + strings.Repeat("b", 40) + `','success','mergeable',1,0,0,'[]','[]')`,
+		`INSERT INTO review_pull_memberships(project_id,number,start_revision,end_revision,version_revision,position) SELECT ?1,?2,revision,NULL,revision,?2 FROM review_snapshots WHERE project_id=?1 AND snapshot_id=?5`,
+		`INSERT INTO review_current_pulls(project_id,number,start_revision,position) SELECT ?1,?2,revision,?2 FROM review_snapshots WHERE project_id=?1 AND snapshot_id=?5`,
+	} {
+		if _, err := f.store.DB().Exec(stmt, project, pull, head, base, snapshot); err != nil {
+			t.Fatal(stmt, err)
+		}
+	}
+}
+
+// A queued PR head the integration branch lacks is merged into it; a head
+// already there, a PR into that branch and a project without the setting are
+// left alone. A conflict reaches the owner and is retried only once the
+// branch moves; a new PR head clears it.
+func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	admissionSQL(t, f, `UPDATE projects SET github_repository_id=1 WHERE id=?`, attemptProject)
+	t.Cleanup(func() {
+		restacks.mu.Lock()
+		clear(restacks.last)
+		clear(integrations.last)
+		clear(restacks.push)
+		restacks.mu.Unlock()
+	})
+	stacked, other := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	seedOpenPull(t, f, attemptProject, 2, stacked, "main")
+	seedOpenPull(t, f, attemptProject, 3, other, "develop")
+	mux := http.NewServeMux()
+	opvars.Register(mux, f.store)
+	set := func(key, value string, revision int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"scope":"project","value":%q,"expected_revision":%d}`, value, revision)
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+key, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+f.admin)
+		req.Header.Set("Idempotency-Key", fmt.Sprintf("integration-%s-%d", key, revision))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("set %s %s: %d %s", key, value, w.Code, w.Body.String())
+		}
+	}
+	var tried []IntegrationTarget
+	result := IntegrationOutcome{Outcome: "conflict", Tip: strings.Repeat("d", 40), Conflicts: []string{"go.mod"}}
+	f.e.SetRestacker("test-capability", func(context.Context, RestackTarget) (RestackOutcome, error) { return RestackOutcome{}, nil })
+	f.e.SetRestackPermission("test-capability", func(context.Context, int64) (bool, error) { return true, nil })
+	f.e.SetIntegrator("test-capability", func(_ context.Context, target IntegrationTarget) (IntegrationOutcome, error) {
+		tried = append(tried, target)
+		if target.UnchangedTip != "" && target.UnchangedTip == result.Tip {
+			return IntegrationOutcome{Outcome: "unchanged", Tip: result.Tip}, nil
+		}
+		return result, nil
+	})
+	blocked := func() []BlockedPull {
+		t.Helper()
+		var out []BlockedPull
+		if err := readOnly(t.Context(), f.e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			out, err = BlockedPulls(ctx, tx, time.Now().Add(-time.Hour))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	set(settingsmodel.AutoRestack, "on", 0)
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != 0 {
+		t.Fatal("integrated without an integration branch", tried)
+	}
+	set(settingsmodel.IntegrationBranch, "develop", 0)
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != 1 || tried[0].PullNumber != 2 || tried[0].Head != stacked || tried[0].Branch != "develop" || tried[0].RepositoryID != 1 {
+		t.Fatal("integration target", tried)
+	}
+	got := blocked()
+	if len(got) != 1 || got[0].PullNumber != 2 || got[0].Reason != "integration_blocked" || !strings.Contains(got[0].RestackConflict, "conflicts in go.mod") {
+		t.Fatal("a conflict must reach the owner", got)
+	}
+	if got[0].Recipient != "" {
+		t.Fatal("no integrator role: the review owner resolves it", got[0].Recipient)
+	}
+	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'integrator-worker','Integrator')`, attemptProject)
+	admissionSQL(t, f, `INSERT INTO project_roles VALUES(?,'integrator','integrator-worker',1,'principal','2026-12-19T07:00:00Z')`, attemptProject)
+	if got = blocked(); len(got) != 1 || got[0].Recipient != "integrator-worker" {
+		t.Fatal("the integrator role holder resolves integration conflicts", got)
+	}
+	admissionSQL(t, f, `DELETE FROM project_roles WHERE project_id=? AND role='integrator'`, attemptProject)
+	// Same tip: asked again, the integrator reports nothing new and the
+	// notice stays.
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != 2 || tried[1].UnchangedTip != result.Tip || len(blocked()) != 1 {
+		t.Fatal("an unchanged tip was retried or cleared the notice", tried, blocked())
+	}
+	// The branch moved and now contains the head (resolved by hand).
+	result = IntegrationOutcome{Outcome: "contained", Tip: strings.Repeat("e", 40)}
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != 3 || len(blocked()) != 0 {
+		t.Fatal("a resolved conflict kept blocking", blocked())
+	}
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != 3 {
+		t.Fatal("a contained head was tried again")
+	}
+	// A new head is integrated; the old head's conflict never outlives it.
+	result = IntegrationOutcome{Outcome: "conflict", Tip: strings.Repeat("f", 40), Conflicts: []string{"a.go"}}
+	moved := strings.Repeat("9", 40)
+	seedOpenPull(t, f, attemptProject, 2, moved, "main")
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != 4 || tried[3].Head != moved || len(blocked()) != 1 {
+		t.Fatal("new head", tried, blocked())
+	}
+	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("8", 40), "main")
+	result = IntegrationOutcome{Outcome: "pushed", NewTip: strings.Repeat("7", 40)}
+	f.e.restackPass(t.Context(), io.Discard)
+	if got := blocked(); len(got) != 0 {
+		t.Fatal("a superseded head's conflict still blocks", got)
+	}
+	// A stacked head whose parent the branch lacks waits quietly: no notice,
+	// and it is looked at again on the short CI-pending schedule.
+	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("5", 40), "main")
+	result = IntegrationOutcome{Outcome: "parent_pending", Tip: strings.Repeat("7", 40)}
+	before := len(tried)
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != before+1 || len(blocked()) != 0 {
+		t.Fatal("parent_pending", tried, blocked())
+	}
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != before+1 {
+		t.Fatal("a parent_pending head was retried before the short retry")
+	}
+	// Auto-restack off stops integration too.
+	set(settingsmodel.AutoRestack, "off", 1)
+	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("6", 40), "main")
+	before = len(tried)
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != before {
+		t.Fatal("integrated with auto-restack off")
+	}
+}
+
+func TestIntegrationBranchSettingNeedsABranchName(t *testing.T) {
+	desc, ok := settingsmodel.Lookup(settingsmodel.IntegrationBranch)
+	if !ok {
+		t.Fatal("setting not registered")
+	}
+	for value, want := range map[string]bool{"": true, "develop": true, "release/1.0": true, "refs/heads/develop": false, "a..b": false, "has space": false} {
+		if desc.ValidValue(value) != want {
+			t.Errorf("ValidValue(%q) = %v", value, !want)
+		}
+	}
+}
+
+// Only a head whose own latest Actions runs all passed is integrated.
+func TestIntegrationHeadCI(t *testing.T) {
+	at := time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
+	run := func(id, workflow int64, event, status, conclusion string, minute int) reviewprovider.ActionsHeadRun {
+		return reviewprovider.ActionsHeadRun{ID: id, WorkflowID: workflow, Event: event, Status: status, Conclusion: conclusion, CreatedAt: at.Add(time.Duration(minute) * time.Minute)}
+	}
+	for _, tc := range []struct {
+		name string
+		runs []reviewprovider.ActionsHeadRun
+		want string
+	}{
+		{"no runs yet", nil, "pending"},
+		{"all passed", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "success", 0), run(2, 2, "pull_request", "completed", "skipped", 0)}, "green"},
+		{"one still running", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "success", 0), run(2, 2, "pull_request", "queued", "", 0)}, "pending"},
+		{"one failed while another runs", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "failure", 0), run(2, 2, "pull_request", "in_progress", "", 0)}, "failed"},
+		{"cancelled is not green", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "cancelled", 0)}, "failed"},
+		{"newer run replaces a failed one", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "failure", 0), run(2, 1, "pull_request", "completed", "success", 5)}, "green"},
+		{"each event counts", []reviewprovider.ActionsHeadRun{run(1, 1, "pull_request", "completed", "success", 5), run(2, 1, "push", "completed", "failure", 0)}, "failed"},
+	} {
+		if got := IntegrationHeadCI(tc.runs); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}

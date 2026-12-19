@@ -1,14 +1,16 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 func validIdempotencyKey(value string) bool {
@@ -54,14 +56,37 @@ func ReadJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 // ReadJSONLimit preserves strict decoding while allowing a route's explicitly
 // bounded combined fields to fit after ordinary JSON escaping.
 func ReadJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	return readJSONLimit(w, r, dst, limit, false)
+}
+
+// ReadJSONLimitWithTimeout is the diagnostic-route variant that distinguishes
+// a request body read timeout from invalid JSON without exposing its cause.
+func ReadJSONLimitWithTimeout(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	return readJSONLimit(w, r, dst, limit, true)
+}
+
+type requestBodyTimeout struct {
+	failure *Error
+	cause   error
+}
+
+func (e requestBodyTimeout) Error() string   { return e.failure.Error() }
+func (e requestBodyTimeout) Unwrap() []error { return []error{e.failure, e.cause} }
+
+func readJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64, distinguishTimeout bool) error {
 	r.Body = http.MaxBytesReader(bodyLimitResponseWriter(w), r.Body, limit)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
-		label := fmt.Sprintf("%d bytes", limit)
-		if limit%1024 == 0 {
-			label = fmt.Sprintf("%d KiB", limit/1024)
+		var timeout net.Error
+		if distinguishTimeout && errors.As(err, &timeout) && timeout.Timeout() {
+			return requestBodyTimeout{
+				failure: &Error{
+					Code: "request_timeout", Message: "The request body did not arrive before the read deadline.", Status: http.StatusRequestTimeout,
+				},
+				cause: err,
+			}
 		}
-		return Fail("validation_failed", "The request body is unavailable or exceeds "+label+".", 400)
+		return Fail("validation_failed", fmt.Sprintf("The request body is unavailable or exceeds %d KiB.", limit>>10), 400)
 	}
 	if strictjson.Decode(data, dst) != nil {
 		return Fail("validation_failed", "Use one strict JSON object with declared fields, unique keys and valid Unicode.", 400)

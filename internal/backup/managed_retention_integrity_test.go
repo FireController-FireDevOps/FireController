@@ -1,13 +1,14 @@
 package backup
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func retainedIntegrityBundles(t *testing.T, m *Manager) []ownedBundle {
@@ -31,31 +32,14 @@ func retainedIntegrityBundles(t *testing.T, m *Manager) []ownedBundle {
 	return bundles
 }
 
-func TestManagedRetentionRequiresKeeperCurrentRestoreValidation(t *testing.T) {
-	_, m := newManagedFixture(t, 2)
-	if reports := runManaged(t, m, 2); len(reports) != 0 {
-		t.Fatal(reports)
-	}
-	bundles := retainedIntegrityBundles(t, m)
-	candidate := filepath.Join(bundles[1].destination, bundles[1].id)
-	registerLegacyKeeperForRetention(t, m, bundles[0])
-	before := restoreTree(t, m.config.Destination)
-	m.config.Keep = 1
-	backupCode(t, m.retain(t.Context()), "backup_invalid")
-	if !reflect.DeepEqual(before, restoreTree(t, m.config.Destination)) ||
-		retentionBundleState(t, m, bundles[1]) != "retained" {
-		t.Fatal("invalid keeper changed managed history or the fallback copy")
-	}
-	if _, err := Restore(t.Context(), candidate, filepath.Join(t.TempDir(), "fallback")); err != nil {
-		t.Fatal("older fallback was not restorable", err)
-	}
-}
-
-func registerLegacyKeeperForRetention(t *testing.T, m *Manager, bundle ownedBundle) {
+// Model an unchanged registered bundle from before retention report semantics
+// were validated, rather than a replaced bundle: bytes match the ledger, but
+// current restore validation refuses it.
+func registerLegacySemanticKeeper(t *testing.T, m *Manager, b ownedBundle) string {
 	t.Helper()
-	keeper := filepath.Join(bundle.destination, bundle.id)
-	mutateBundleSQL(t, keeper, `INSERT INTO metadata(key,value) VALUES('retention:last_pass','not a retained report')`)
-	manifest, err := inspectBundleIntegrity(t.Context(), keeper)
+	path := filepath.Join(b.destination, b.id)
+	mutateBundleSQL(t, path, `INSERT INTO metadata(key,value) VALUES('retention:last_pass','not a retained report')`)
+	manifest, err := inspectBundleIntegrity(t.Context(), path)
 	if err != nil {
 		t.Fatal("legacy keeper fixture must have valid physical integrity", err)
 	}
@@ -63,35 +47,57 @@ func registerLegacyKeeperForRetention(t *testing.T, m *Manager, bundle ownedBund
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Model an unchanged registered bundle from before retention report
-	// semantics were validated, rather than a replaced bundle.
-	if _, err := m.store.DB().Exec(`UPDATE managed_backup_bundles SET manifest_sha256=? WHERE id=?`, hash, bundle.id); err != nil {
+	if _, err := m.store.DB().Exec(`UPDATE managed_backup_bundles SET manifest_sha256=? WHERE id=?`, hash, b.id); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Inspect(t.Context(), keeper)
+	_, err = Inspect(t.Context(), path)
 	backupCode(t, err, "backup_invalid")
+	return path
 }
 
-func TestManagedRetentionAllowsRegisteredHistoricalOlderKeeper(t *testing.T) {
+// Only the newest keeper repeats current restore validation. Older keepers are
+// not rechecked, so many large keepers cannot exhaust the phase budget forever.
+func TestManagedRetentionValidatesOnlyNewestKeeperSemantics(t *testing.T) {
 	_, m := newManagedFixture(t, 3)
 	if reports := runManaged(t, m, 3); len(reports) != 0 {
 		t.Fatal(reports)
 	}
 	bundles := retainedIntegrityBundles(t, m)
-	registerLegacyKeeperForRetention(t, m, bundles[1])
-	older := filepath.Join(bundles[1].destination, bundles[1].id)
-	before := restoreTree(t, older)
+	registerLegacySemanticKeeper(t, m, bundles[1])
 	m.config.Keep = 2
 	if err := m.retain(t.Context()); err != nil {
-		t.Fatal("registered older keeper need not satisfy current restore semantics", err)
+		t.Fatal("older keeper semantics blocked pruning", err)
 	}
-	if retentionBundleState(t, m, bundles[2]) != "deleted" ||
-		retentionBundleState(t, m, bundles[1]) != "retained" ||
-		!reflect.DeepEqual(before, restoreTree(t, older)) {
-		t.Fatal("historical validation changed protected history or did not prune the candidate")
+	if retentionBundleState(t, m, bundles[2]) != "deleted" || retentionBundleState(t, m, bundles[1]) != "retained" {
+		t.Fatal("pruning did not remove only the candidate")
 	}
-	if _, err := Inspect(t.Context(), filepath.Join(bundles[0].destination, bundles[0].id)); err != nil {
-		t.Fatal("newest keeper must still satisfy current restore semantics", err)
+}
+
+func TestManagedRetentionRequiresKeeperCurrentRestoreValidation(t *testing.T) {
+	_, m := newManagedFixture(t, 2)
+	if reports := runManaged(t, m, 2); len(reports) != 0 {
+		t.Fatal(reports)
+	}
+	bundles := retainedIntegrityBundles(t, m)
+	candidate := filepath.Join(bundles[1].destination, bundles[1].id)
+	registerLegacySemanticKeeper(t, m, bundles[0])
+	before := restoreTree(t, m.config.Destination)
+	m.config.Keep = 1
+	// The invalid newest keeper is set aside, never deleted, and the older
+	// valid copy becomes the protected keeper instead of a deletion candidate.
+	if err := m.retain(t.Context()); !errors.Is(err, errManagedRetentionKeeperDropped) {
+		t.Fatal("invalid keeper not set aside", err)
+	}
+	var reason string
+	if err := m.store.DB().QueryRow(`SELECT reason FROM managed_backup_unusable WHERE bundle_id=?`, bundles[0].id).Scan(&reason); err != nil || reason != "corrupt" {
+		t.Fatal("invalid keeper not recorded", reason, err)
+	}
+	if !reflect.DeepEqual(before, restoreTree(t, m.config.Destination)) ||
+		retentionBundleState(t, m, bundles[1]) != "retained" || retentionBundleState(t, m, bundles[0]) != "retained" {
+		t.Fatal("invalid keeper changed managed history or the fallback copy")
+	}
+	if _, err := Restore(t.Context(), candidate, filepath.Join(t.TempDir(), "fallback")); err != nil {
+		t.Fatal("older fallback was not restorable", err)
 	}
 }
 
@@ -102,7 +108,7 @@ func copyManagedIntegrityFixtureAt(t *testing.T, pristine, destination string) {
 	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
 		t.Fatal("managed fixture path is already in use", err)
 	}
-	casePath := copyBackupFixtureTree(t, pristine)
+	casePath := copyFixtureTree(t, pristine)
 	if err := os.Rename(casePath, destination); err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +218,13 @@ func TestManagedRetentionChangedBytesCannotReplaceRegisteredBundle(t *testing.T)
 				if err := m.store.DB().QueryRow(`SELECT count(*) FROM managed_backup_bundles WHERE state='deleted'`).Scan(&deleted); err != nil || deleted != 0 {
 					t.Fatal("damaged keeper or candidate permitted pruning", deleted, err)
 				}
+				wantState := "retained"
+				if position == "deletion candidate" {
+					wantState = "cleanup_failed"
+				}
+				if state := retentionBundleState(t, m, selected); state != wantState {
+					t.Fatalf("damaged bundle state is %q, want %q", state, wantState)
+				}
 				if _, err := Inspect(t.Context(), filepath.Join(bundles[0].destination, bundles[0].id)); position == "deletion candidate" && err != nil {
 					t.Fatal("newest verified backup was lost", err)
 				}
@@ -242,19 +255,9 @@ func TestManagedRetentionIntegrityBoundedWorkload(t *testing.T) {
 		}
 	}
 	fullElapsed := time.Since(fullStarted)
-	// A same-length mutation makes a rehash-all regression observable
-	// without asserting on local timing. The newest keeper is unchanged.
-	older := filepath.Join(bundles[1].destination, bundles[1].id, "firecontroller.sqlite")
-	body, err := os.ReadFile(older)
-	if err != nil || len(body) == 0 {
-		t.Fatalf("older keeper fixture: bytes=%d err=%v", len(body), err)
-	}
-	body[len(body)-1] ^= 1
-	if err := os.WriteFile(older, body, 0600); err != nil {
-		t.Fatal(err)
-	}
 	cfg := m.config
 	cfg.Keep = keep
+	var err error
 	m, err = NewManager(m.store, m.dataDir, cfg)
 	if err != nil {
 		t.Fatal(err)

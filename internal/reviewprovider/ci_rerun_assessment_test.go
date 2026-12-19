@@ -77,61 +77,57 @@ func TestAssessRequiredCISameSuiteRerunCannotGuessMissingOrAmbiguousCurrentness(
 	}
 }
 
-// The parent reducer conservatively retained both same-suite attempts. Reading
-// that exact original result must not re-credit it under newer collection rules.
-func TestValidRetainedRequiredCISameSuiteAmbiguity(t *testing.T) {
-	f := requiredCIFixture()
-	addRetainedAttemptCheck(&f, "failure")
-	current, err := f.assess()
-	if err != nil || current.State != "satisfied" {
-		t.Fatal(current, err)
-	}
-	original := RequiredCIAssessment{Repository: f.Inventory.Repository, HeadSHA: f.Inventory.HeadSHA, State: "unproven", Reason: "ci_required_checks_unproven", Checks: []RequiredCIAssessmentCheck{{Context: "build", AppID: 400, State: "unproven", Reason: "ci_check_ambiguous"}}}
-	before := string(fixtureJSON(t, f))
-	if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, original) {
-		t.Fatal("exact parent same-suite ambiguity rejected")
-	}
-	if string(fixtureJSON(t, f)) != before {
-		t.Fatal("original inventory rewritten")
-	}
-	for _, edit := range []func(*RequiredCIAssessment){
-		func(v *RequiredCIAssessment) { v.Checks[0].CheckRunID = 300 },
-		func(v *RequiredCIAssessment) { v.Checks[0].Reason = "ci_unknown" },
-		func(v *RequiredCIAssessment) { v.HeadSHA = f.Inventory.HeadSHA[:39] + "b" },
+// Both runs belong to the same exact observed commit. The API's pull_request
+// event cannot tell whether the current successful check ran source validation
+// or only preserved a result from a metadata edit.
+func TestAssessRequiredCIAmbiguousLateCrossRunRerun(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		editOlder  func(*ActionsHeadRun)
+		editNewest func(*ciAssessmentFixture)
+		want       string
+	}{
+		{"pending rerun", func(r *ActionsHeadRun) { r.Status, r.Conclusion = "queued", "" }, nil, "unproven"},
+		{"failed rerun", func(r *ActionsHeadRun) { r.Conclusion = "failure" }, nil, "unproven"},
+		{"second precision tie", func(r *ActionsHeadRun) {
+			r.Conclusion = "failure"
+			r.UpdatedAt = requiredCIFixture().Actions.Runs[0].CreatedAt
+		}, nil, "unproven"},
+		{"older first attempt", func(r *ActionsHeadRun) { r.RunAttempt, r.Conclusion = 1, "failure" }, nil, "satisfied"},
+		{"different workflow", func(r *ActionsHeadRun) { r.WorkflowID++; r.Conclusion = "failure" }, nil, "satisfied"},
+		{"non-PR event", func(r *ActionsHeadRun) { r.Event, r.Conclusion = "push", "failure" }, nil, "satisfied"},
+		{"settled before later run", func(r *ActionsHeadRun) {
+			r.Conclusion = "failure"
+			r.UpdatedAt = requiredCIFixture().Actions.Runs[0].CreatedAt.Add(-time.Second)
+		}, nil, "satisfied"},
+		{"older successful rerun", func(*ActionsHeadRun) {}, nil, "satisfied"},
+		{"newest gate already failed", func(r *ActionsHeadRun) { r.Conclusion = "failure" }, func(f *ciAssessmentFixture) {
+			setCIJobState(f, "completed", "failure")
+		}, "failed"},
+		{"newest gate already pending", func(r *ActionsHeadRun) { r.Conclusion = "failure" }, func(f *ciAssessmentFixture) {
+			setCIJobState(f, "queued", "")
+		}, "pending"},
+		{"legacy successful status cannot override", func(r *ActionsHeadRun) { r.Conclusion = "failure" }, func(f *ciAssessmentFixture) {
+			addCIStatus(f, 60, "success")
+		}, "unproven"},
 	} {
-		changed := original
-		changed.Checks = append([]RequiredCIAssessmentCheck(nil), original.Checks...)
-		edit(&changed)
-		if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, changed) {
-			t.Fatal("changed parent facts accepted", changed)
-		}
-	}
-	// Reversed skipped intervals are newly supported facts, not facts that the
-	// original reducer could have admitted with its older conservative result.
-	f.Inventory.Checks[1].Conclusion = "skipped"
-	f.Inventory.Checks[1].StartedAt = f.Inventory.Checks[1].CompletedAt.Add(time.Second)
-	if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, original) {
-		t.Fatal("parent-only assessment accepted newly admitted timestamps")
-	}
-}
-
-func TestValidRetainedRequiredCIOriginHoldWithCurrentRerunReduction(t *testing.T) {
-	f := requiredCIFixture()
-	addRetainedAttemptCheck(&f, "failure")
-	addCIStatus(&f, 201, "success")
-	current, err := f.assess()
-	if err != nil || current.State != "satisfied" {
-		t.Fatal(current, err)
-	}
-	original := current
-	original.Checks = append([]RequiredCIAssessmentCheck(nil), current.Checks...)
-	original.State, original.Reason = "unproven", "ci_required_checks_unproven"
-	original.Checks[0].State, original.Checks[0].Reason = "unproven", "ci_status_origin_unproven"
-	if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, original) {
-		t.Fatal("previously accepted origin-only hold rejected with retained same-suite checks")
-	}
-	original.Checks[0].CheckRunID = 301
-	if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, original) {
-		t.Fatal("historical check substituted for original current check")
+		t.Run(tc.name, func(t *testing.T) {
+			f := requiredCIFixture()
+			older := f.Actions.Runs[0]
+			older.ID, older.CheckSuiteID, older.RunNumber, older.RunAttempt = 70, 89, 11, 2
+			older.CreatedAt = older.CreatedAt.Add(-time.Hour)
+			tc.editOlder(&older)
+			f.Actions.Runs = append(f.Actions.Runs, older)
+			if tc.editNewest != nil {
+				tc.editNewest(&f)
+			}
+			got, err := f.assess()
+			if err != nil || got.State != tc.want || len(got.Checks) != 1 || got.Checks[0].RunID != 80 || got.Checks[0].RunAttempt != 2 {
+				t.Fatalf("assess = %+v, %v, want %s and unchanged latest run identity", got, err, tc.want)
+			}
+			if tc.want == "unproven" && got.Checks[0].Reason != "ci_later_rerun_unproven" {
+				t.Fatalf("check reason = %q", got.Checks[0].Reason)
+			}
+		})
 	}
 }

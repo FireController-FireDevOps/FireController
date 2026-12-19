@@ -7,11 +7,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"math"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 func validTime(value string) bool {
@@ -79,8 +78,6 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	defer rows.Close()
-	pending := 0
-	projectPending := make(map[string]int)
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -90,28 +87,12 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		r, err := readOperation(ctx, tx, project, id)
-		if err != nil {
-			return err
-		}
-		if !operationPattern.MatchString(id) || !validRepositoryID(r.RepositoryID) || r.actor == "" || r.worker == "" || !validTime(r.CreatedAt) || !validTime(r.UpdatedAt) {
+		if err != nil || !operationPattern.MatchString(id) || r.RepositoryID < 1 || r.actor == "" || r.worker == "" || !validTime(r.CreatedAt) || !validTime(r.UpdatedAt) {
 			return storageError()
 		}
 		var repositoryID int64
-		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repositoryID); err != nil {
-			return err
-		}
-		if repositoryID != r.RepositoryID {
+		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repositoryID); err != nil || repositoryID != r.RepositoryID {
 			return storageError()
-		}
-		if (r.Revision == math.MaxInt64 && !terminalCollectionState(r.State)) || !collectionRevisionRecoverable(r.Revision, r.State, r.Position.Page) {
-			return storageError()
-		}
-		if r.State == "queued" || r.State == "running" {
-			pending++
-			projectPending[project]++
-			if pending > maxPendingCollections || projectPending[project] > maxPendingPerProject {
-				return storageError()
-			}
 		}
 		if r.State == "paused" {
 			switch r.Reason {
@@ -140,7 +121,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 }
 
 func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,sequence,pass_number,reader_fingerprint,pull_number,resource,page_number,record_count,body_sha256,`+boundedCaptureBodySQL+`,created_at FROM history_collection_pages WHERE project_id=? AND collection_id=? ORDER BY sequence`, maxCaptureBytes, r.ProjectID, r.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT id,sequence,pass_number,reader_fingerprint,pull_number,resource,page_number,record_count,body_sha256,CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END,created_at FROM history_collection_pages WHERE project_id=? AND collection_id=? ORDER BY sequence`, maxCaptureBytes, r.ProjectID, r.ID)
 	if err != nil {
 		return err
 	}
@@ -152,7 +133,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return err
 	}
 	defer seen.Close()
-	var pages, records, pass, capturedPassAdvances, queuedRecoveries int64
+	var pages, records, pass int64
 	var previous *Capture
 	var previousPosition Position
 	var previousReader string
@@ -166,7 +147,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		if err := rows.Scan(&item.ID, &item.Sequence, &item.PassNumber, &reader, &item.PullNumber, &item.Resource, &item.Page, &item.Count, &item.SHA256, &stored, &item.CreatedAt); err != nil {
 			return err
 		}
-		if !stored.Valid || len(stored.String) > maxCaptureBytes {
+		if !stored.Valid {
 			return storageError()
 		}
 		body := []byte(stored.String)
@@ -197,17 +178,8 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 					return storageError()
 				}
 			} else {
-				// Startup can reset an already queued later page in one
-				// revision, without a separate claim or pause. A changed reader
-				// needs a different pass for its explicit resume.
-				if expected.Page > 1 && (reader == previousReader || item.PassNumber-pass > 1) {
-					queuedRecoveries++
-				}
-				// A captured resource advance spends one pass itself.
-				// Only a separate resume can change the reader.
-				automatic := expected.Resource != previousPosition.Resource || expected.PullIndex != previousPosition.PullIndex
 				expected.Page = 1
-				if position != expected || automatic && item.PassNumber-pass == 1 && reader != previousReader {
+				if position != expected {
 					return storageError()
 				}
 			}
@@ -222,9 +194,6 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 				return storageError()
 			}
 		}
-		if c.Next != nil && (c.Next.Resource != position.Resource || c.Next.PullIndex != position.PullIndex) {
-			capturedPassAdvances++
-		}
 		pages, records, pass = pages+1, records+item.Count, item.PassNumber
 		previous, previousPosition, previousReader = &c, position, reader
 	}
@@ -235,42 +204,11 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM history_collection_seen WHERE project_id=? AND collection_id=?`, r.ProjectID, r.ID).Scan(&seenCount); err != nil {
 		return err
 	}
-	// Enqueue starts at revision and pass 1. Each committed page takes a
-	// claim and capture revision, including its exact next-resource advance.
-	if pages != r.PageCount || pages > (r.Revision-1)/2 || records != r.RecordCount || seenCount != records || r.PassNumber < pass {
-		return storageError()
-	}
-	// Other pass advances need separate revisions for resume or restart.
-	// A running checkpoint needs its own outstanding claim, and a paused
-	// or canceled checkpoint needs its state transition. A binding change
-	// can pause a queued collection before any claim, so do not require
-	// a separate claim for pause or cancellation.
-	remaining := r.Revision - 1 - 2*pages
-	switch r.State {
-	case "running", "paused", "canceled":
-		remaining--
-	}
-	if r.State == "paused" {
-		switch r.Reason {
-		case "rate_limited", "source_invalid", "source_changed", "source_unavailable":
-			remaining-- // A source-induced pause follows an outstanding claim.
-		}
-	}
-	if r.PassNumber > pass && previous != nil && previous.Next != nil && previous.Next.Page > 1 && (r.fingerprint == previousReader || r.PassNumber-pass > 1) {
-		queuedRecoveries++
-	}
-	otherPassAdvances := r.PassNumber - 1 - capturedPassAdvances
-	if otherPassAdvances < 0 || otherPassAdvances > remaining {
-		return storageError()
-	}
-	// Charge the extra claim or pause when no queued continuation could
-	// explain the restart. Compare the remainder to avoid overflow.
-	if otherPassAdvances-min(otherPassAdvances, queuedRecoveries) > remaining-otherPassAdvances {
+	if pages != r.PageCount || records != r.RecordCount || seenCount != records || r.PassNumber < pass {
 		return storageError()
 	}
 	if previous == nil {
-		// Without pages, the first pass can only be enqueued or claimed once.
-		if r.Position != Start() || r.State == "completed" || (r.PassNumber == 1 && (r.State == "queued" && r.Revision != 1 || r.State == "running" && r.Revision != 2)) {
+		if r.Position != Start() || r.State == "completed" {
 			return storageError()
 		}
 		return nil
@@ -285,13 +223,9 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return storageError()
 	}
 	expected := *previous.Next
-	automatic := expected.Resource != previousPosition.Resource || expected.PullIndex != previousPosition.PullIndex
 	if r.PassNumber > pass {
-		if automatic && r.PassNumber-pass == 1 && r.fingerprint != previousReader {
-			return storageError()
-		}
 		expected.Page = 1
-	} else if automatic || r.fingerprint != previousReader {
+	} else if expected.Resource != previousPosition.Resource || expected.PullIndex != previousPosition.PullIndex || r.fingerprint != previousReader {
 		return storageError()
 	}
 	if r.Position != expected {

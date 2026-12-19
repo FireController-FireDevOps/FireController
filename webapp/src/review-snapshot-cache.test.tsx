@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
-import { ReviewPullView } from './App';
+import { ReviewPullView } from './review-workspace';
 
 type CapturedQuery = { queryKey: QueryKey; queryFn: (context: { signal: AbortSignal }) => unknown };
 
@@ -12,15 +12,16 @@ const state = vi.hoisted(() => ({
   query: undefined as CapturedQuery | undefined,
 }));
 
-vi.mock('@tanstack/react-query', async load => ({
-  ...await load<object>(),
+vi.mock('@tanstack/react-query', async (load) => ({
+  ...(await load<object>()),
   useQuery: (query: CapturedQuery) => {
-    state.query = query;
+    // The pull view also reads progress and fronts; capture only the pull read.
+    if (query.queryKey.includes('pull')) state.query = query;
     return { isPending: true };
   },
 }));
-vi.mock('./workspace', async load => ({
-  ...await load<object>(),
+vi.mock('./workspace', async (load) => ({
+  ...(await load<object>()),
   useWorkspace: () => ({
     session: { controller: new AbortController(), api: { reviewPull: state.reviewPull } },
     key: ['test-workspace', 'test-source'],
@@ -46,9 +47,13 @@ describe('review pull snapshot cache identity', () => {
 
     const load = (suffix: string) => {
       state.query = undefined;
-      renderToStaticMarkup(<MemoryRouter initialEntries={['/pull/3251' + suffix]}>
-        <Routes><Route path="/pull/:number" element={<ReviewPullView />} /></Routes>
-      </MemoryRouter>);
+      renderToStaticMarkup(
+        <MemoryRouter initialEntries={['/pull/3251' + suffix]}>
+          <Routes>
+            <Route path="/pull/:number" element={<ReviewPullView />} />
+          </Routes>
+        </MemoryRouter>,
+      );
       const query = state.query as CapturedQuery | undefined;
       if (!query) throw new Error('ReviewPullView did not register a query');
       return client.fetchQuery({ ...query, staleTime: Infinity });
@@ -61,7 +66,9 @@ describe('review pull snapshot cache identity', () => {
       await expect(load('')).resolves.toBe(current);
       await expect(load('?snapshot=archived')).resolves.toBe(archived);
       expect(state.reviewPull.mock.calls.map(([number, selection]) => [number, selection])).toEqual([
-        [3251, undefined], [3251, 'current'], [3251, 'archived'],
+        [3251, undefined],
+        [3251, 'current'],
+        [3251, 'archived'],
       ]);
     } finally {
       client.clear();

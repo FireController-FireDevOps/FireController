@@ -6,8 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // ValidateSelectionSnapshot checks retained finite-run bindings without current
@@ -17,10 +18,8 @@ func ValidateSelectionSnapshot(ctx context.Context, q EvidenceQuery) error {
 	if err := validateSelectionPhysical(ctx, q); err != nil {
 		return err
 	}
-	invalidChildQuery := `SELECT EXISTS(SELECT 1 FROM review_operations WHERE id=(SELECT operation_id FROM review_selections WHERE id=?) AND (typeof(id)!='text' OR typeof(project_id)!='text' OR typeof(actor_id)!='text' OR typeof(worker_id)!='text' OR typeof(configuration_revision)!='integer' OR typeof(policy_revision)!='integer' OR typeof(pull_number)!='integer' OR typeof(revision)!='integer' OR typeof(capability_fingerprint)!='text' OR typeof(channel)!='text' OR typeof(head_sha)!='text' OR typeof(state)!='text' OR typeof(reason)!='text' OR typeof(attempt_id)!='text' OR typeof(created_at)!='text' OR typeof(updated_at)!='text' OR length(CAST(id AS BLOB))>128 OR length(CAST(project_id AS BLOB))>128 OR length(CAST(actor_id AS BLOB))>128 OR length(CAST(worker_id AS BLOB))>128 OR length(CAST(capability_fingerprint AS BLOB))>64 OR length(CAST(channel AS BLOB))>128 OR length(CAST(head_sha AS BLOB))>40 OR length(CAST(state AS BLOB))>128 OR length(CAST(reason AS BLOB))>128 OR length(CAST(attempt_id AS BLOB))>128 OR length(CAST(created_at AS BLOB))>64 OR length(CAST(updated_at AS BLOB))>64`
-	invalidChildQuery += ` OR typeof(allow_out_of_order)!='integer' OR allow_out_of_order!=0
- OR typeof(override_file_limit)!='integer' OR override_file_limit!=0))`
-
+	q, closeQueries := snapshotQueries(q)
+	defer closeQueries()
 	var bad bool
 	// Storage classes and empty keys are checked before scanned string keysets.
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections s LEFT JOIN projects p ON p.id=s.project_id LEFT JOIN workers w ON w.project_id=s.project_id AND w.id=s.worker_id WHERE p.id IS NULL OR w.id IS NULL OR NOT EXISTS(SELECT 1 FROM credentials c WHERE c.principal_id=s.actor_id))`).Scan(&bad); err != nil {
@@ -53,7 +52,19 @@ func ValidateSelectionSnapshot(ctx context.Context, q EvidenceQuery) error {
 		}
 		for _, k := range page {
 			var invalidChild bool
-			if err = q.QueryRowContext(ctx, invalidChildQuery, k.id).Scan(&invalidChild); err != nil {
+			if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE id=(SELECT operation_id FROM review_selections WHERE id=?) AND (typeof(id)!='text' OR typeof(project_id)!='text' OR typeof(actor_id)!='text' OR typeof(worker_id)!='text' OR typeof(configuration_revision)!='integer' OR typeof(policy_revision)!='integer' OR typeof(pull_number)!='integer' OR typeof(revision)!='integer' OR typeof(capability_fingerprint)!='text' OR typeof(channel)!='text' OR typeof(head_sha)!='text' OR typeof(state)!='text' OR typeof(reason)!='text' OR typeof(attempt_id)!='text' OR typeof(created_at)!='text' OR typeof(updated_at)!='text' OR length(CAST(id AS BLOB))>128 OR length(CAST(project_id AS BLOB))>128 OR length(CAST(actor_id AS BLOB))>128 OR length(CAST(worker_id AS BLOB))>128 OR length(CAST(capability_fingerprint AS BLOB))>64 OR length(CAST(channel AS BLOB))>128 OR length(CAST(head_sha AS BLOB))>40 OR length(CAST(state AS BLOB))>128 OR length(CAST(reason AS BLOB))>128 OR length(CAST(attempt_id AS BLOB))>128 OR length(CAST(created_at AS BLOB))>64 OR length(CAST(updated_at AS BLOB))>64))`, k.id).Scan(&invalidChild); err != nil {
+				return err
+			}
+			if invalidChild {
+				return runUnavailable()
+			}
+			if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE id=(SELECT operation_id FROM review_selections WHERE id=?) AND (typeof(allow_out_of_order)!='integer' OR allow_out_of_order!=0))`, k.id).Scan(&invalidChild); err != nil {
+				return err
+			}
+			if invalidChild {
+				return runUnavailable()
+			}
+			if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE id=(SELECT operation_id FROM review_selections WHERE id=?) AND (typeof(override_file_limit)!='integer' OR override_file_limit!=0))`, k.id).Scan(&invalidChild); err != nil {
 				return err
 			}
 			if invalidChild {
@@ -64,22 +75,22 @@ func ValidateSelectionSnapshot(ctx context.Context, q EvidenceQuery) error {
 				return err
 			}
 			var configurationBody, policyBody string
-			if err = q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=16384 THEN body_json END FROM review_execution_config WHERE project_id=? AND revision=?`, r.ProjectID, r.ConfigurationRevision).Scan(&configurationBody); err != nil {
+			if err = q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' THEN body_json END FROM review_execution_config WHERE project_id=? AND revision=?`, r.ProjectID, r.ConfigurationRevision).Scan(&configurationBody); err != nil {
 				return runUnavailable()
 			}
 			configurationBody, err = reviews.ResolveQueueConfiguration(ctx, q, r.ProjectID, configurationBody)
 			if err != nil {
-				return runUnavailable()
+				return err
 			}
 			var c Configuration
-			if len(configurationBody) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(configurationBody), &c) != nil || validateConfigurationShape(c) != nil || *c.ExpectedRevision != r.ConfigurationRevision-1 || c.Paused || !slices.Contains(c.Channels, r.Channel) {
+			if strictjson.Decode([]byte(configurationBody), &c) != nil || validateConfigurationShape(c) != nil || *c.ExpectedRevision != r.ConfigurationRevision-1 || c.Paused || !slices.Contains(c.Channels, r.Channel) {
 				return runUnavailable()
 			}
 			if err = q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=1024 THEN body_json END FROM review_policy_config WHERE project_id=? AND revision=?`, r.ProjectID, r.PolicyRevision).Scan(&policyBody); err != nil {
 				return runUnavailable()
 			}
-			var p Policy
-			if strictjson.Decode([]byte(policyBody), &p) != nil || !validPolicy(p) || slices.Contains(p.PausedChannels, r.Channel) {
+			_, legacyPauses, policyErr := decodeRetainedPolicy(policyBody)
+			if policyErr != nil || slices.Contains(legacyPauses, r.Channel) {
 				return runUnavailable()
 			}
 			if r.State == "selected" {

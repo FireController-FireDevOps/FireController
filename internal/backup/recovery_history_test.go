@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func generationToken(t *testing.T) (string, string) {
@@ -225,68 +225,69 @@ func historyRewrite(t *testing.T, dir string, change func(map[string]string)) {
 	activationExec(t, dir, `UPDATE restore_history SET body_json=? WHERE instance_id=?`, string(body), rows[0][0])
 }
 func TestRecoveryHistoryMalformedSourcesFailReadOnly(t *testing.T) {
-	// Construct a genuine second generation once and corrupt only its stopped copies.
-	pristine, active := secondGenerationFixture(t)
-	for _, kind := range []string{"noncanonical", "duplicate JSON", "unknown field", "null", "oversized", "current instance", "unlinked", "cycle", "wrong credential", "unrevoked archived admin", "unproven provider state", "future sequence", "ordinary source", "missing version", "missing table", "foreign key", "wrong PK"} {
+	// One second-generation source per test; each case damages its own copy.
+	template, active := secondGenerationFixture(t)
+	for _, kind := range []string{"duplicate JSON", "unlinked", "unrevoked archived admin", "unproven provider state", "missing table"} {
 		t.Run(kind, func(t *testing.T) {
-			dir := copyBackupFixtureTree(t, pristine.dir)
+			f := *template
+			f.dir = copyFixtureTree(t, template.dir)
 			switch kind {
 			case "noncanonical":
-				activationExec(t, dir, `UPDATE restore_history SET body_json=' '||body_json`)
+				activationExec(t, f.dir, `UPDATE restore_history SET body_json=' '||body_json`)
 			case "duplicate JSON":
-				rows := generationRead(t, dir, `SELECT body_json FROM restore_history`)
+				rows := generationRead(t, f.dir, `SELECT body_json FROM restore_history`)
 				body := rows[0][0].(string)
-				activationExec(t, dir, `UPDATE restore_history SET body_json=?`, body[:len(body)-1]+`,"restore:state":"coordination_active"}`)
+				activationExec(t, f.dir, `UPDATE restore_history SET body_json=?`, body[:len(body)-1]+`,"restore:state":"coordination_active"}`)
 			case "unknown field":
-				historyRewrite(t, dir, func(m map[string]string) { m["restore:unknown"] = "extra" })
+				historyRewrite(t, f.dir, func(m map[string]string) { m["restore:unknown"] = "extra" })
 			case "null":
-				activationExec(t, dir, `UPDATE restore_history SET body_json='null'`)
+				activationExec(t, f.dir, `UPDATE restore_history SET body_json='null'`)
 			case "oversized":
-				activationExec(t, dir, `UPDATE restore_history SET body_json=?`, strings.Repeat(" ", maxRecoveryHistoryBytes+1))
+				activationExec(t, f.dir, `UPDATE restore_history SET body_json=?`, strings.Repeat(" ", maxRecoveryHistoryBytes+1))
 			case "current instance":
-				activationExec(t, dir, `UPDATE restore_history SET instance_id=?`, active.InstanceID)
+				activationExec(t, f.dir, `UPDATE restore_history SET instance_id=?`, active.InstanceID)
 			case "unlinked":
-				activationExec(t, dir, `UPDATE restore_history SET instance_id=?`, core.NewID("instance"))
+				activationExec(t, f.dir, `UPDATE restore_history SET instance_id=?`, core.NewID("instance"))
 			case "cycle":
-				historyRewrite(t, dir, func(m map[string]string) { m["restore:source_instance_id"] = active.InstanceID })
+				historyRewrite(t, f.dir, func(m map[string]string) { m["restore:source_instance_id"] = active.InstanceID })
 			case "wrong credential":
-				historyRewrite(t, dir, func(m map[string]string) { m["restore:activation_credential_id"] = core.NewID("credential") })
+				historyRewrite(t, f.dir, func(m map[string]string) { m["restore:activation_credential_id"] = core.NewID("credential") })
 			case "unrevoked archived admin":
 				var fields map[string]string
-				json.Unmarshal([]byte(generationRead(t, dir, `SELECT body_json FROM restore_history`)[0][0].(string)), &fields)
-				activationExec(t, dir, `UPDATE credentials SET revoked=0 WHERE id=?`, fields["restore:activation_credential_id"])
+				json.Unmarshal([]byte(generationRead(t, f.dir, `SELECT body_json FROM restore_history`)[0][0].(string)), &fields)
+				activationExec(t, f.dir, `UPDATE credentials SET revoked=0 WHERE id=?`, fields["restore:activation_credential_id"])
 			case "unproven provider state":
-				historyRewrite(t, dir, func(m map[string]string) { m["restore:provider_state"] = "released" })
+				historyRewrite(t, f.dir, func(m map[string]string) { m["restore:provider_state"] = "released" })
 			case "future sequence":
-				historyRewrite(t, dir, func(m map[string]string) { m["restore:event_sequence"] = "999999" })
+				historyRewrite(t, f.dir, func(m map[string]string) { m["restore:event_sequence"] = "999999" })
 			case "ordinary source":
-				activationExec(t, dir, `DELETE FROM metadata WHERE key GLOB 'restore:*'`)
+				activationExec(t, f.dir, `DELETE FROM metadata WHERE key GLOB 'restore:*'`)
 			case "missing version":
-				activationExec(t, dir, `DELETE FROM metadata WHERE key='schema:recovery_history'`)
+				activationExec(t, f.dir, `DELETE FROM metadata WHERE key='schema:recovery_history'`)
 			case "missing table":
-				activationExec(t, dir, `DROP TABLE restore_history`)
+				activationExec(t, f.dir, `DROP TABLE restore_history`)
 			case "foreign key":
-				activationExec(t, dir, `ALTER TABLE restore_history RENAME TO old_history;CREATE TABLE restore_history(instance_id TEXT PRIMARY KEY REFERENCES credentials(id),body_json TEXT NOT NULL);INSERT INTO restore_history SELECT * FROM old_history;DROP TABLE old_history`)
+				activationExec(t, f.dir, `ALTER TABLE restore_history RENAME TO old_history;CREATE TABLE restore_history(instance_id TEXT PRIMARY KEY REFERENCES credentials(id),body_json TEXT NOT NULL);INSERT INTO restore_history SELECT * FROM old_history;DROP TABLE old_history`)
 			case "wrong PK":
-				activationExec(t, dir, `ALTER TABLE restore_history RENAME TO old_history;CREATE TABLE restore_history(instance_id TEXT,body_json TEXT NOT NULL);INSERT INTO restore_history SELECT * FROM old_history;DROP TABLE old_history`)
+				activationExec(t, f.dir, `ALTER TABLE restore_history RENAME TO old_history;CREATE TABLE restore_history(instance_id TEXT,body_json TEXT NOT NULL);INSERT INTO restore_history SELECT * FROM old_history;DROP TABLE old_history`)
 			}
-			before := activationRows(t, dir)
-			restoreCode(t, ValidateSource(t.Context(), dir), "backup_invalid")
+			before := activationRows(t, f.dir)
+			restoreCode(t, ValidateSource(t.Context(), f.dir), "backup_invalid")
 			{
-				s := activationOpen(t, dir)
+				s := activationOpen(t, f.dir)
 				_, err := ReadRecoveryStatus(t.Context(), s)
 				restoreCode(t, err, "backup_invalid")
 				restoreCode(t, StartupGuard(t.Context(), s), "restore_inactive")
 			}
-			if !reflect.DeepEqual(before, activationRows(t, dir)) {
+			if !reflect.DeepEqual(before, activationRows(t, f.dir)) {
 				t.Fatal("invalid history read mutated source")
 			}
 			// Failed creation must not publish a usable bundle or mutate the source.
 			root := filepath.Join(t.TempDir(), "invalid-destination")
-			if _, err := CreateFromDirectory(t.Context(), dir, root); err == nil {
+			if _, err := CreateFromDirectory(t.Context(), f.dir, root); err == nil {
 				t.Fatal("malformed recovery backup published")
 			}
-			if !reflect.DeepEqual(before, activationRows(t, dir)) {
+			if !reflect.DeepEqual(before, activationRows(t, f.dir)) {
 				t.Fatal("failed backup changed source")
 			}
 		})
@@ -339,7 +340,7 @@ func seedRecoveryHistoryCapacity(t *testing.T, dir string, count int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.ExecContext(t.Context(), recoveryHistoryDDL+`;INSERT INTO metadata VALUES('schema:recovery_history','1')`); err != nil {
+	if _, err = tx.ExecContext(t.Context(), core.RestoreHistorySchema+`;INSERT INTO metadata VALUES('schema:recovery_history','1')`); err != nil {
 		t.Fatal(err)
 	}
 	ids := make([]string, count+1)

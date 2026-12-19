@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { FindingView } from './App';
+import { ReviewFindingView } from './review-workspace';
 import { CompactReviewFinding } from './review-finding-display';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
@@ -42,8 +42,8 @@ function renderFinding(value: ReviewFinding, repository = 'example/project'): st
 }
 
 describe('compact review finding', () => {
-  it('puts title, retained severity, disposition, rationale and concise decision ahead of closed disclosures', () => {
-    const html = renderFinding({ ...finding, severity: 'low' });
+  it('puts title, display severity, disposition, rationale and concise decision ahead of closed disclosures', () => {
+    const html = renderFinding({ ...finding, display_severity: 'low' });
     expect(initial(html)).toContain('review-severity-low');
     expect(initial(html)).toContain('Minor');
     expect(initial(html)).toContain('Preserve original bytes');
@@ -61,7 +61,7 @@ describe('compact review finding', () => {
     expect(html).toContain('dateTime="2026-10-24T00:00:00Z"');
     expect(html).toContain('Resolved: <time dateTime="2026-10-24T01:00:00Z"');
     expect(html).toContain(`href="https://github.com/example/project/commit/${'a'.repeat(40)}"`);
-    expect(html).toContain('&quot;severity&quot;: &quot;low&quot;');
+    expect(html).toContain('&quot;severity&quot;: &quot;unknown&quot;');
     expect(html).toContain('&lt;details&gt;&lt;summary&gt;Prompt for AI Agents');
   });
 
@@ -173,46 +173,38 @@ describe('compact review finding', () => {
   });
 });
 
-
 describe('retained run finding receiver', () => {
-  it('displays retained source and receiver timestamps with Go-compatible offsets and spelling', () => {
+  it.each([0, 37])('renders receiver %d without inventing a target', (target) => {
     const session = { project: { repository: 'example/project' } } as Session;
-    const value: ReviewFinding = { ...finding, disposition: 'routed',
-      decided_at: '2026-11-02T01:00:00+24:00',
+    const value: ReviewFinding = {
+      ...finding,
+      disposition: 'routed',
       route: {
-        id: 'route', target_pull_number: 37, revision: 1, state: 'active',
-        disposition: 'accepted', reason: 'Fixed', actor: 'receiver',
-        decided_at: '2026-11-02T2:00:00,125-24:00', fix_sha: 'b'.repeat(40),
-        proof_note: 'Proof', fixed_at: '2026-11-04T03:00:00Z',
+        id: 'route',
+        target_pull_number: target,
+        revision: 1,
+        state: 'active',
+        disposition: 'unadjudicated',
+        reason: 'Keep this obligation',
+        actor: '',
+        decided_at: '',
+        fix_sha: '',
+        proof_note: '',
+        fixed_at: '',
       },
     };
     const html = renderToStaticMarkup(
-      <WorkspaceContext.Provider value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}>
-        <FindingView finding={value} />
-      </WorkspaceContext.Provider>,
-    );
-    for (const iso of ['2026-11-01T01:00:00Z', '2026-11-03T02:00:00.125Z', '2026-11-04T03:00:00Z']) {
-      expect(html).toContain(new Date(iso).toLocaleString());
-    }
-    expect(html).not.toContain('Invalid Date');
-  });
-
-  it.each([0, 37])('renders receiver %d without inventing a target', target => {
-    const session = { project: { repository: 'example/project' } } as Session;
-    const value: ReviewFinding = { ...finding, disposition: 'routed', route: {
-      id: 'route', target_pull_number: target, revision: 1, state: 'active',
-      disposition: 'unadjudicated', reason: 'Keep this obligation', actor: '',
-      decided_at: '', fix_sha: '', proof_note: '', fixed_at: '',
-    }};
-    const html = renderToStaticMarkup(
-      <WorkspaceContext.Provider value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}>
-        <FindingView finding={value} />
+      <WorkspaceContext.Provider
+        value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}
+      >
+        <ReviewFindingView finding={value} />
       </WorkspaceContext.Provider>,
     );
     expect(html).toContain('Keep this obligation');
-    expect(html).toContain('Receiving obligation remains pending.');
+    expect(html).toContain('Unadjudicated');
+    expect(html).toContain('Active');
     expect(html).not.toContain('/pull/0');
-    if (target === 0) expect(html).toContain('Unassigned receiver');
+    if (target === 0) expect(html).toContain('Unassigned finding');
     else {
       expect(html).toContain('href="https://github.com/example/project/pull/37"');
       expect(html).toContain('PR #37');

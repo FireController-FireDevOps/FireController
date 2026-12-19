@@ -12,13 +12,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const MaxConfigBytes = 16 << 10
-
-// MaxWorkerOrderEntries bounds explicit worker-order overrides.
-const MaxWorkerOrderEntries = 100
 
 // Config retains explicit overrides only; missing map keys use reference defaults.
 type Config struct {
@@ -88,7 +85,7 @@ func Normalize(in Config) (Config, error) {
 		return Config{}, invalid()
 	}
 	out.SuggestedMaxPRFiles = in.SuggestedMaxPRFiles
-	if len(in.WorkerOrder) > MaxWorkerOrderEntries {
+	if len(in.WorkerOrder) > 100 {
 		return Config{}, invalid()
 	}
 	seenWorkers := map[string]bool{}
@@ -107,7 +104,7 @@ func Normalize(in Config) (Config, error) {
 	titles, pulls := map[string]bool{}, map[int64]bool{}
 	for _, group := range in.ReviewGroups {
 		title := strings.TrimSpace(group.Title)
-		if !named(title, 160) || titles[title] || len(group.PullNumbers) == 0 || len(group.PullNumbers) > 1000-len(pulls) {
+		if !named(title, 160) || titles[title] || len(group.PullNumbers) == 0 {
 			return Config{}, invalid()
 		}
 		titles[title] = true
@@ -117,6 +114,9 @@ func Normalize(in Config) (Config, error) {
 				return Config{}, invalid()
 			}
 			pulls[number] = true
+			if len(pulls) > 1000 {
+				return Config{}, invalid()
+			}
 		}
 		out.ReviewGroups = append(out.ReviewGroups, copy)
 	}

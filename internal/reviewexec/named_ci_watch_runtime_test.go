@@ -4,52 +4,50 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cimodel"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 type syntheticNamedCIReader struct {
-	registrations, observations     int
-	observationErr, registrationErr error
-	observed                        []cimodel.NamedWatchIdentity
-	onRegister                      func()
-	exact                           cimodel.NamedWatchIdentity
+	registrations, observations int
+	observationErr              error
+	registrationErr             error
+	onRegister                  func()
+	exact                       core.NamedCIWatchIdentity
+	actor                       reviewprovider.Author
+	actorErr                    error
+	actorReads                  int
+	observed                    []core.NamedCIWatchIdentity
 }
 
-func (r *syntheticNamedCIReader) QualifyNamedWatchRegistration(context.Context, reviewprovider.CITarget, reviewprovider.CIMainJobSelector, int64) (cimodel.NamedWatchIdentity, reviewprovider.NamedWaitRegistration, error) {
+func (r *syntheticNamedCIReader) CurrentActor(context.Context) (reviewprovider.Author, error) {
+	r.actorReads++
+	return r.actor, r.actorErr
+}
+
+func (r *syntheticNamedCIReader) QualifyNamedWatchRegistration(context.Context, reviewprovider.CITarget, reviewprovider.CIMainJobSelector, int64) (core.NamedCIWatchIdentity, reviewprovider.NamedWaitRegistration, error) {
 	r.registrations++
 	if r.onRegister != nil {
 		r.onRegister()
 	}
 	return r.exact, reviewprovider.NamedWaitRegistration{}, r.registrationErr
 }
-func (r *syntheticNamedCIReader) QualifyNamedWatchSuccess(_ context.Context, identity cimodel.NamedWatchIdentity, _ int64) (reviewprovider.NamedWaitSuccess, bool, error) {
+func (r *syntheticNamedCIReader) QualifyNamedWatchSuccess(_ context.Context, identity core.NamedCIWatchIdentity, _ int64) (reviewprovider.NamedWaitSuccess, bool, error) {
 	r.observations++
 	r.observed = append(r.observed, identity)
 	return reviewprovider.NamedWaitSuccess{}, false, r.observationErr
 }
 
 func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
-	f := newAttemptFixtureWithPolicy(t, false)
-	f.configure(t, attemptProject, "test-capability", 0, false)
-	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := core.EnsureNamedCIWatchSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-
+	f := attemptProjectionFixture(t, false)
 	const worker = "named-fixture-worker"
 	exec := func(q string, args ...any) {
 		t.Helper()
@@ -65,7 +63,7 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	capability := f.e.capabilities["test-capability"]
 	capability.Fingerprint = strings.Repeat("c", 64)
 	f.e.capabilities[capability.ID] = capability
-	exact := cimodel.NamedWatchIdentity{Repository: "owner/repo", RepositoryID: 801, HeadSHA: head, BaseSHA: base, MergeSHA: strings.Repeat("d", 40),
+	exact := core.NamedCIWatchIdentity{Repository: "owner/repo", RepositoryID: 801, HeadSHA: head, BaseSHA: base, MergeSHA: strings.Repeat("d", 40),
 		BaseRef: "develop", GateRef: "main", PullNumber: 42, WorkflowID: 10, RunID: 11, Attempt: 1, JobID: 12, JobName: "Lint", CheckName: "lint", CheckRunID: 13,
 		CheckSuiteID: 14, CheckAppID: 15, AccountID: 16}
 	fake := &syntheticNamedCIReader{exact: exact}
@@ -78,17 +76,13 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		req.Header.Set("X-FC-Worker", worker)
 		req.Header.Set("Idempotency-Key", "fixture-enrollment")
 		w := httptest.NewRecorder()
-		mux := http.NewServeMux()
-		f.e.Register(mux)
-		mux.ServeHTTP(w, req)
+		f.serveReview(w, req)
 		return w
 	}
 	if r := request(f.writer, true); r.Code != 404 {
 		t.Fatalf("default-off route exists: %d %s", r.Code, r.Body.String())
 	}
-	if f.e.StartNamedCIWatchSweep(t.Context(), nil) != nil {
-		t.Fatal("default-off sweep started")
-	}
+	<-f.e.StartNamedCIWatchSweep(t.Context(), nil)
 	restart := func(reader namedCIWatchReader) {
 		f.e.namedCIWatches = &namedCIWatchRuntime{readers: map[string]namedCIWatchReader{capability.ID: reader}, flight: make(chan struct{}, 1)}
 	}
@@ -107,11 +101,7 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	if fake.registrations != 0 {
 		t.Fatal("provider observed before authorized static opt-in")
 	}
-	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		return core.BindConnectorCredential(ctx, tx, "exec-writer-cred", attemptProject, worker)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	exec(`INSERT INTO connector_credentials(credential_id,project_id,worker_id) VALUES('exec-writer-cred',?,?)`, attemptProject, worker)
 	fake.onRegister = func() { exec(`UPDATE grants SET can_write=0 WHERE credential_id='exec-writer-cred'`) }
 	if r := request(f.writer, true); r.Code != 403 {
 		t.Fatalf("write changed while provider ran: %d %s", r.Code, r.Body.String())
@@ -131,15 +121,18 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatalf("unsealed fixture created a watch: %d %s", r.Code, r.Body.String())
 	}
 
-	fake.registrationErr = &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120}
-	if r := request(f.writer, true); r.Code != 429 || !strings.Contains(r.Body.String(), "provider_rate_limited") {
-		t.Fatalf("first provider throttle was not retryable: %d %s", r.Code, r.Body.String())
+	fake.registrationErr = fmt.Errorf("qualification: %w", &reviewprovider.Error{
+		Code: "provider_rate_limited", Status: http.StatusForbidden, RetryAfterSeconds: 120,
+	})
+	if r := request(f.writer, true); r.Code != http.StatusTooManyRequests ||
+		!strings.Contains(r.Body.String(), `"code":"provider_rate_limited"`) || fake.registrations != 3 {
+		t.Fatalf("provider throttle did not become typed HTTP 429: %d %s", r.Code, r.Body.String())
 	}
-	if r := request(f.writer, true); r.Code != 429 || fake.registrations != 3 {
-		t.Fatalf("cooldown retried the provider: %d, calls=%d", r.Code, fake.registrations)
+	if r := request(f.writer, true); r.Code != http.StatusTooManyRequests || fake.registrations != 3 {
+		t.Fatalf("same enrollment retried provider during cooldown: %d %s", r.Code, r.Body.String())
 	}
 	fake.registrationErr = nil
-	f.e.namedCIWatches.cooldown = time.Time{}
+	f.e.namedCIWatches.cooldown = time.Time{} // end the throttle cooldown for the next cases
 
 	observed := time.Now()
 	for _, tc := range []struct {
@@ -168,9 +161,9 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := core.NamedCIWatchReaderPin{Capability: capability.ID, Fingerprint: capability.Fingerprint, Revision: revision, Account: exact.AccountID}
-	insert := func(instance string, expiry time.Time, pauseRevision int64, identity cimodel.NamedWatchIdentity) {
+	insert := func(instance string, expiry time.Time, pauseRevision int64, identity core.NamedCIWatchIdentity) {
 		data, _ := json.Marshal(struct {
-			cimodel.NamedWatchIdentity
+			core.NamedCIWatchIdentity
 			Pin                     core.NamedCIWatchReaderPin `json:"reader_pin"`
 			EnrollmentPauseRevision int64                      `json:"enrollment_pause_revision"`
 		}{identity, pin, pauseRevision})
@@ -196,6 +189,12 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatal("changed reader binding polled")
 	}
 	restart(reader)
+	f.e.deploymentDrain("begin")
+	step()
+	if fake.observations != 0 {
+		t.Fatal("draining runtime polled")
+	}
+	f.e.deploymentDrain("cancel")
 	step()
 	if len(fake.observed) != 1 || fake.observed[0] != exact {
 		t.Fatalf("same instance restart must poll only the eligible row: %#v", fake.observed)
@@ -266,6 +265,64 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	step()
 	if fake.observations != 4 {
 		t.Fatal("project configuration changed; retained watch must not poll")
+	}
+}
+
+func TestNamedCIWatchProviderObservationDiagnostics(t *testing.T) {
+	now := time.Now()
+	watch := &namedCIWatchRuntime{now: func() time.Time { return now }}
+	err := watch.namedCIWatchObservationError(t.Context(), fmt.Errorf("read: %w", &reviewprovider.Error{
+		Code: "provider_not_found", Status: http.StatusNotFound,
+	}))
+	if err != nil {
+		t.Fatalf("stale or removed provider object is not a terminal result: %v", err)
+	}
+	err = watch.namedCIWatchObservationError(t.Context(), fmt.Errorf("read: %w", &reviewprovider.Error{
+		Code: "provider_rate_limited", Status: http.StatusForbidden, RetryAfterSeconds: 120,
+	}))
+	if err != nil || !watch.cooldown.Equal(now.Add(2*time.Minute)) {
+		t.Fatalf("rate limit should retain provider cooldown, err=%v cooldown=%v", err, watch.cooldown)
+	}
+	const private = "fixture private backend detail"
+	err = watch.namedCIWatchObservationError(t.Context(), errors.New(private))
+	var diagnostic *core.Error
+	if !errors.As(err, &diagnostic) || diagnostic.Code != "named_ci_watch_observation_failed" ||
+		strings.Contains(diagnostic.Message, private) {
+		t.Fatalf("unexpected observation did not become a safe diagnostic: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = watch.namedCIWatchObservationError(ctx, context.Canceled); err != nil {
+		t.Fatalf("normal sweep cancellation should not emit diagnostics: %v", err)
+	}
+}
+
+func TestNamedCIWatchUnpinnedReaderAdoptsCredentialUserOnce(t *testing.T) {
+	fake := &syntheticNamedCIReader{actorErr: context.DeadlineExceeded}
+	n := &namedCIWatchRuntime{readers: map[string]namedCIWatchReader{"cap": {fake, "fp", 0}}, flight: make(chan struct{}, 1)}
+	if _, ok := n.reader(t.Context(), "cap"); ok {
+		t.Fatal("failed actor read enabled the reader")
+	}
+	fake.actorErr, fake.actor = nil, reviewprovider.Author{ID: 77, Login: "bot", Kind: "Bot"}
+	if _, ok := n.reader(t.Context(), "cap"); ok {
+		t.Fatal("a non-user credential became a reader")
+	}
+	fake.actor = reviewprovider.Author{ID: 88, Login: "person", Kind: "User"}
+	for range 2 {
+		if r, ok := n.reader(t.Context(), "cap"); !ok || r.account != 88 {
+			t.Fatalf("user credential not adopted: %+v %v", r, ok)
+		}
+	}
+	if fake.actorReads != 3 {
+		t.Fatalf("adopted account should be read once after success; reads=%d", fake.actorReads)
+	}
+	pinned := &syntheticNamedCIReader{}
+	n.readers["pinned"] = namedCIWatchReader{pinned, "fp", 5}
+	if r, ok := n.reader(t.Context(), "pinned"); !ok || r.account != 5 || pinned.actorReads != 0 {
+		t.Fatal("an operator pin must not be replaced or reread")
+	}
+	if _, ok := n.reader(t.Context(), "missing"); ok {
+		t.Fatal("unknown capability became a reader")
 	}
 }
 

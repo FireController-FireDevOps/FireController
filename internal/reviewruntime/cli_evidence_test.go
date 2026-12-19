@@ -13,17 +13,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprocess"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/reviewworkspace"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewworkspace"
 )
 
 type cliEvidenceFixture struct {
@@ -40,6 +42,32 @@ type cliEvidenceFixture struct {
 	headSHA  string
 }
 
+func newRuntimeEvidenceFixture(t *testing.T, root string) *cliEvidenceFixture {
+	t.Helper()
+	storeDir := filepath.Join(root, "private-store")
+	store := fixturestore.Open(t, storeDir, "reviewruntime-evidence", reviews.EnsureSchema, reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema)
+	adminData, err := os.ReadFile(filepath.Join(storeDir, "bootstrap-admin.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &cliEvidenceFixture{storeDir: storeDir, store: store, admin: strings.TrimSpace(string(adminData)), writer: "runtime-evidence-writer-test-token-000000", reader: "runtime-evidence-reader-test-token-000000", project: "runtime-evidence-project"}
+	if _, err := store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?)`, f.project, f.project, 901, "owner/repo"); err != nil {
+		t.Fatal(err)
+	}
+	f.addCredential(t, "runtime-evidence-writer", "runtime-evidence-writer-principal", f.writer, true)
+	f.addCredential(t, "runtime-evidence-reader", "runtime-evidence-reader-principal", f.reader, false)
+	// This capture fixture starts with an explicit synthetic administrator policy;
+	// policy configuration events and receipts belong to their dedicated tests.
+	if _, err := store.DB().Exec(`INSERT INTO review_policy_config(project_id,revision,body_json,actor_id,created_at) VALUES(?,1,?,'synthetic-runtime-admin',?)`, f.project, `{"required_channels":["cli","hosted"],"max_review_files":0}`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	f.engine, err = reviewexec.New(store, []reviewexec.Capability{{ID: "runtime-capability", Provider: "coderabbit", Account: "runtime-account", Channels: []string{"cli", "hosted"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func newCLIEvidenceFixture(t *testing.T) *cliEvidenceFixture {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -47,42 +75,7 @@ func newCLIEvidenceFixture(t *testing.T) *cliEvidenceFixture {
 		t.Skip("git is required for the isolated workspace proof")
 	}
 	root := t.TempDir()
-	storeDir := filepath.Join(root, "private-store")
-	store, err := core.Open(context.Background(), storeDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	// Hosted enqueue/admission consults canonical upstream review history.
-	// Install it before constructing shared CLI/Hosted evidence fixtures.
-	if err := reviews.EnsureSchema(context.Background(), store); err != nil {
-		t.Fatal(err)
-	}
-	if err := reviewexec.EnsureSchema(context.Background(), store); err != nil {
-		t.Fatal(err)
-	}
-	if err := reviewexec.EnsureEvidenceSchema(context.Background(), store); err != nil {
-		t.Fatal(err)
-	}
-	adminData, err := os.ReadFile(filepath.Join(storeDir, "bootstrap-admin.token"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &cliEvidenceFixture{storeDir: storeDir, store: store, admin: strings.TrimSpace(string(adminData)), writer: "runtime-evidence-writer-test-token-000000", reader: "runtime-evidence-reader-test-token-000000", project: "runtime-evidence-project"}
-	if _, err := store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?); INSERT INTO project_handles(project_id,handle) VALUES(?,?)`, f.project, f.project, 901, "owner/repo", f.project, f.project); err != nil {
-		t.Fatal(err)
-	}
-	f.addCredential(t, "runtime-evidence-writer", "runtime-evidence-writer-principal", f.writer, true)
-	f.addCredential(t, "runtime-evidence-reader", "runtime-evidence-reader-principal", f.reader, false)
-	// This capture fixture starts with an explicit synthetic administrator policy;
-	// policy configuration events and receipts belong to their dedicated tests.
-	if _, err := store.DB().Exec(`INSERT INTO review_policy_config(project_id,revision,body_json,actor_id,created_at) VALUES(?,1,?,'synthetic-runtime-admin',?)`, f.project, `{"required_channels":["cli","hosted"],"paused_channels":[],"max_review_files":0}`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatal(err)
-	}
-	f.engine, err = reviewexec.New(store, []reviewexec.Capability{{ID: "runtime-capability", Provider: "coderabbit", Account: "runtime-account", Channels: []string{"cli", "hosted"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := newRuntimeEvidenceFixture(t, root)
 	f.captures, err = NewCaptureStore(filepath.Join(root, "capture-artifacts"))
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +95,7 @@ func newCLIEvidenceFixture(t *testing.T) *cliEvidenceFixture {
 	}
 	gitTestRun(t, filepath.Join(root, "fixture-source"), "remote", "add", "cache", cache)
 	gitTestRun(t, filepath.Join(root, "fixture-source"), "push", "cache", "main", "candidate")
-	f.seedConfiguration(t)
+	f.seedLegacyConfiguration(t)
 	return f
 }
 
@@ -121,7 +114,9 @@ func (f *cliEvidenceFixture) addCredential(t *testing.T, id, principal, token st
 	}
 }
 
-func (f *cliEvidenceFixture) seedConfiguration(t *testing.T) {
+// Capture/credit fixtures represent a predecessor installation without implicit
+// round grants. Product enrollment defaults have separate real-Configure proof.
+func (f *cliEvidenceFixture) seedLegacyConfiguration(t *testing.T) {
 	t.Helper()
 	queue := make([]int64, 0, 8)
 	for number := int64(2); number <= 9; number++ {
@@ -129,15 +124,17 @@ func (f *cliEvidenceFixture) seedConfiguration(t *testing.T) {
 	}
 	previous := int64(0)
 	configuration := reviewexec.Configuration{ExpectedRevision: &previous, CapabilityID: "runtime-capability", Mode: "independent", Queue: queue, Channels: []string{"cli", "hosted"}}
-	// Preserve the authentic pre-round predecessor configuration for shared
-	// capture fixtures. Product enrollment defaults are tested through Configure.
 	scope := f.scope(t, f.admin, true)
 	body, err := json.Marshal(configuration)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.store.Mutate(t.Context(), scope, core.Mutation{Operation: "reviews.configure", Target: "configuration", Key: "runtime-config-key", Request: configuration}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,1,?)`, f.project, string(body)); err != nil {
+		stored, err := reviews.StoredQueueConfiguration(ctx, tx, f.project, string(body), queue)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,1,?)`, f.project, stored); err != nil {
 			return nil, err
 		}
 		if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", f.project, 1, map[string]any{"revision": int64(1), "paused": false}); err != nil {
@@ -266,6 +263,24 @@ func makeCompleteCLICapture(t *testing.T, workspace reviewworkspace.Workspace, r
 		stdout.Write(encoded)
 		stdout.WriteByte('\n')
 	}
+	return reviewprocess.Capture{Stdout: []byte(stdout.String()), ExitCode: 0, Started: true}
+}
+
+func makeCompleteCLIEmptyFindingCapture(t *testing.T, workspace reviewworkspace.Workspace, reviewed []string) reviewprocess.Capture {
+	t.Helper()
+	lines := []map[string]any{
+		{"type": "review_context", "reviewType": "committed", "currentBranch": "HEAD", "baseBranch": workspace.ComparisonRef, "workingDirectory": workspace.Directory},
+		{"type": "complete", "status": "review_completed", "outcome": "completed", "findings": 0, "reviewedFiles": reviewed},
+	}
+	var stdout strings.Builder
+	for _, line := range lines {
+		encoded, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout.Write(encoded)
+		stdout.WriteByte('\n')
+	}
 	return reviewprocess.Capture{Stdout: []byte(stdout.String()), ExitCode: 0, Started: true, Exited: true}
 }
 
@@ -275,7 +290,7 @@ func makeIncompleteCLICapture(t *testing.T, workspace reviewworkspace.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return reviewprocess.Capture{Stdout: append(encoded, '\n'), ExitCode: 0, Started: true, Exited: true}
+	return reviewprocess.Capture{Stdout: append(encoded, '\n'), ExitCode: 0, Started: true}
 }
 
 func mustChangedFiles(t *testing.T, manager *reviewworkspace.Manager, workspace reviewworkspace.Workspace) []string {
@@ -292,38 +307,6 @@ func assertCoreErrorCode(t *testing.T, err error, code string) {
 	var failure *core.Error
 	if !errors.As(err, &failure) || failure.Code != code {
 		t.Fatalf("expected error %q, got %v", code, err)
-	}
-}
-
-func TestRetainCLICompleteOrdinaryRenameCoverage(t *testing.T) {
-	f := newCLIEvidenceFixture(t)
-	source := filepath.Join(filepath.Dir(f.storeDir), "fixture-source")
-	gitTestRun(t, source, "checkout", "--detach", f.baseSHA)
-	gitTestRun(t, source, "mv", "reviewed.txt", "renamed.txt")
-	gitTestRun(t, source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "rename")
-	f.headSHA = gitTestOutput(t, source, "rev-parse", "HEAD")
-	cache, err := f.manager.CachePath(901)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gitTestRun(t, cache, "fetch", "--no-tags", source, f.headSHA)
-	attempt, workspace := f.startAdmitted(t, 2)
-	if raw := mustChangedFiles(t, f.manager, workspace); len(raw) != 2 || raw[0] != "renamed.txt" || raw[1] != "reviewed.txt" {
-		t.Fatal("original raw comparison did not preserve both rename paths", raw)
-	}
-	if count, err := f.manager.ReviewFileCount(t.Context(), workspace); err != nil || count != 1 {
-		t.Fatal("a rename must count as one logical review path", count, err)
-	}
-	capture := makeCompleteCLICapture(t, workspace, []string{"renamed.txt"})
-	started, finished := time.Now().Add(-time.Second).UTC(), time.Now().UTC()
-	result, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, attempt, workspace, capture, started, finished)
-	if err != nil || !result.Complete || result.Outcome != "completed" || result.Reason != "capture_retained" {
-		t.Fatalf("complete logical rename coverage was not retained: %+v %v", result, err)
-	}
-	stored, err := f.engine.ReadReviewEvidence(t.Context(), f.scopeWithAccess(t, f.reader, false, "read"), result.Receipt.ID)
-	if err != nil || stored.Anchor != *attempt.Anchor || !stored.Capture.Review.Complete ||
-		len(stored.Capture.Review.ReviewedFiles) != 1 || stored.Capture.Review.ReviewedFiles[0] != "renamed.txt" {
-		t.Fatalf("retained rename coverage lost exact identity: %+v %v", stored.Anchor, err)
 	}
 }
 
@@ -386,7 +369,7 @@ func TestRetainCLIWorkspaceCaptureAndImmutableEvidence(t *testing.T) {
 		}
 	}
 	loadedCapture, captureReference, err := f.captures.Read(context.Background(), attempt.ID)
-	if err != nil || captureReference.ID != stored.Capture.CaptureID || captureReference.SHA256 != stored.Capture.CaptureSHA256 || !loadedCapture.Capture.Exited || string(loadedCapture.Capture.Stdout) != string(capture.Stdout) {
+	if err != nil || captureReference.ID != stored.Capture.CaptureID || captureReference.SHA256 != stored.Capture.CaptureSHA256 || string(loadedCapture.Capture.Stdout) != string(capture.Stdout) {
 		t.Fatal("private artifact does not match its journal reference", err)
 	}
 
@@ -405,8 +388,54 @@ func TestRetainCLIWorkspaceCaptureAndImmutableEvidence(t *testing.T) {
 	assertCoreErrorCode(t, err, "capture_conflict")
 }
 
-func TestRetainCLIWithholdsCompleteCoverageOnCaptureOrWorkspaceMismatch(t *testing.T) {
+func TestRetainCLIQualifiesTrustedPositivePartialCoverageWithZeroFindings(t *testing.T) {
 	f := newCLIEvidenceFixture(t)
+	attempt, workspace := f.startAdmitted(t, 2)
+	changed := mustChangedFiles(t, f.manager, workspace)
+	if len(changed) != 2 || changed[0] != "reviewed.txt" || changed[1] != "second.txt" {
+		t.Fatalf("fixture does not have the expected complete source comparison: %v", changed)
+	}
+	claims := []string{"reviewed.txt"}
+	capture := makeCompleteCLIEmptyFindingCapture(t, workspace, claims)
+	if capture.ExitCode != 0 || !capture.Started || !capture.Exited {
+		t.Fatal("partial-coverage fixture lacks confirmed successful process completion")
+	}
+	started, finished := time.Now().Add(-time.Second).UTC(), time.Now().UTC()
+	result, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, attempt, workspace, capture, started, finished)
+	if err != nil || result.Outcome != "failed" || result.Complete || result.Reason != reviewexec.CLIUsablePartialReason || result.Receipt.State != "captured" {
+		t.Fatalf("trusted partial CLI result was not retained: %+v %v", result, err)
+	}
+	evidence, err := f.engine.ReadReviewEvidence(t.Context(), f.scopeWithAccess(t, f.reader, false, "read"), result.Receipt.ID)
+	if err != nil || evidence.Anchor != *attempt.Anchor || evidence.Capture.ExpectedAnchor != *attempt.Anchor || evidence.Capture.Review.Outcome != "failed" || evidence.Capture.Review.Complete || evidence.Capture.Review.ReportedFindings != 0 || len(evidence.Capture.Review.Findings) != 0 || !reflect.DeepEqual(evidence.Capture.Review.ReviewedFiles, claims) || !reflect.DeepEqual(evidence.Capture.Review.CoverageLimits, []string{cliPartialCoverageLimit}) {
+		t.Fatalf("partial comparison or valid zero-finding result was not retained honestly: %+v %v", evidence.Capture.Review, err)
+	}
+	if strings.Contains(evidence.Capture.Review.CoverageLimits[0], "reviewed.txt") || strings.Contains(evidence.Capture.Review.CoverageLimits[0], "second.txt") {
+		t.Fatal("partial coverage explanation disclosed provider path claims")
+	}
+	loaded, _, err := f.captures.Read(t.Context(), attempt.ID)
+	if err != nil || !bytes.Equal(loaded.Capture.Stdout, capture.Stdout) || loaded.Capture.ExitCode != 0 || !loaded.Capture.Started || !loaded.Capture.Exited {
+		t.Fatal("retaining the derived partial result changed its immutable raw capture", err)
+	}
+}
+
+func TestRetainCLIQualifiesTrustedPositivePartialCoverageWithFindings(t *testing.T) {
+	f := newCLIEvidenceFixture(t)
+	attempt, workspace := f.startAdmitted(t, 2)
+	claims := []string{"reviewed.txt"}
+	capture := makeCompleteCLICapture(t, workspace, claims)
+	capture.Exited = true
+	started, finished := time.Now().Add(-time.Second).UTC(), time.Now().UTC()
+	result, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, attempt, workspace, capture, started, finished)
+	if err != nil || result.Outcome != "failed" || result.Complete || result.Reason != reviewexec.CLIUsablePartialReason {
+		t.Fatalf("trusted partial CLI result with findings was not retained: %+v %v", result, err)
+	}
+	evidence, err := f.engine.ReadReviewEvidence(t.Context(), f.scopeWithAccess(t, f.reader, false, "read"), result.Receipt.ID)
+	if err != nil || evidence.Capture.Review.ReportedFindings != 1 || len(evidence.Capture.Review.Findings) != 1 || evidence.Capture.Review.Findings[0].Title != "Synthetic finding" || !reflect.DeepEqual(evidence.Capture.Review.ReviewedFiles, claims) || !reflect.DeepEqual(evidence.Capture.Review.CoverageLimits, []string{cliPartialCoverageLimit}) {
+		t.Fatalf("partial comparison discarded findings, source claims or limitation: %+v %v", evidence.Capture.Review, err)
+	}
+}
+
+func TestRetainCLIWithholdsCompleteCoverageOnCaptureOrWorkspaceMismatch(t *testing.T) {
 	tests := []struct {
 		name    string
 		prepare func(t *testing.T, attempt reviewexec.Attempt, workspace reviewworkspace.Workspace) (reviewworkspace.Workspace, reviewprocess.Capture)
@@ -414,16 +443,28 @@ func TestRetainCLIWithholdsCompleteCoverageOnCaptureOrWorkspaceMismatch(t *testi
 		reason  string
 	}{
 		{
-			name: "missing-reviewed-file",
+			name: "partial-without-confirmed-exit",
 			prepare: func(t *testing.T, _ reviewexec.Attempt, workspace reviewworkspace.Workspace) (reviewworkspace.Workspace, reviewprocess.Capture) {
 				return workspace, makeCompleteCLICapture(t, workspace, []string{"reviewed.txt"})
-			}, outcome: "uncertain", reason: "coverage_incomplete",
+			}, outcome: "failed", reason: "coverage_incomplete",
 		},
 		{
-			name: "extra-reviewed-file",
+			name: "empty-reviewed-files",
 			prepare: func(t *testing.T, _ reviewexec.Attempt, workspace reviewworkspace.Workspace) (reviewworkspace.Workspace, reviewprocess.Capture) {
-				return workspace, makeCompleteCLICapture(t, workspace, []string{"reviewed.txt", "second.txt", "invented.txt"})
-			}, outcome: "uncertain", reason: "coverage_incomplete",
+				return workspace, makeCompleteCLICapture(t, workspace, []string{})
+			}, outcome: "failed", reason: "coverage_incomplete",
+		},
+		{
+			name: "foreign-reviewed-file",
+			prepare: func(t *testing.T, _ reviewexec.Attempt, workspace reviewworkspace.Workspace) (reviewworkspace.Workspace, reviewprocess.Capture) {
+				return workspace, makeCompleteCLICapture(t, workspace, []string{"invented.txt"})
+			}, outcome: "failed", reason: "coverage_incomplete",
+		},
+		{
+			name: "duplicate-reviewed-file",
+			prepare: func(t *testing.T, _ reviewexec.Attempt, workspace reviewworkspace.Workspace) (reviewworkspace.Workspace, reviewprocess.Capture) {
+				return workspace, makeCompleteCLICapture(t, workspace, []string{"reviewed.txt", "reviewed.txt"})
+			}, outcome: "uncertain", reason: "capture_invalid",
 		},
 		{
 			name: "malformed-structured-output",
@@ -458,9 +499,10 @@ func TestRetainCLIWithholdsCompleteCoverageOnCaptureOrWorkspaceMismatch(t *testi
 			}, outcome: "uncertain", reason: "source_changed",
 		},
 	}
-	for i, tc := range tests {
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			attempt, workspace := f.startAdmitted(t, int64(3+i))
+			f := newCLIEvidenceFixture(t)
+			attempt, workspace := f.startAdmitted(t, 2)
 			usedWorkspace, capture := tc.prepare(t, attempt, workspace)
 			started, finished := time.Now().Add(-time.Second).UTC(), time.Now().UTC()
 			before := cliAttemptState(t, f.store, attempt.ID)
@@ -475,6 +517,12 @@ func TestRetainCLIWithholdsCompleteCoverageOnCaptureOrWorkspaceMismatch(t *testi
 			if err != nil || stored.Capture.Review.Outcome != tc.outcome || stored.Capture.Review.Complete || stored.Capture.CaptureBytes < 1 {
 				t.Fatalf("incomplete evidence was not retained honestly: %+v %v", stored, err)
 			}
+			if tc.name == "duplicate-reviewed-file" {
+				loaded, _, readErr := f.captures.Read(t.Context(), attempt.ID)
+				if readErr != nil || !bytes.Contains(loaded.Capture.Stdout, []byte(`"reviewedFiles":["reviewed.txt","reviewed.txt"]`)) || len(stored.Capture.Review.ReviewedFiles) != 0 {
+					t.Fatal("duplicate claims were trusted or the original invalid capture was not retained", readErr)
+				}
+			}
 			if cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, attempt.ID) != 1 || cliCount(t, f.store, `SELECT count(*) FROM events WHERE resource_id=? AND event_type='review.captured'`, result.Receipt.ID) != 1 {
 				t.Fatal("retained incomplete evidence did not have exactly one ledger row and event")
 			}
@@ -482,65 +530,6 @@ func TestRetainCLIWithholdsCompleteCoverageOnCaptureOrWorkspaceMismatch(t *testi
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestRetainCLIWithholdsCompletionWithoutExitProof(t *testing.T) {
-	f := newCLIEvidenceFixture(t)
-	attempt, workspace := f.startAdmitted(t, 2)
-	capture := makeCompleteCLICapture(t, workspace, mustChangedFiles(t, f.manager, workspace))
-	capture.Exited = false
-	started, finished := time.Now().Add(-time.Second).UTC(), time.Now().UTC()
-	result, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, attempt, workspace, capture, started, finished)
-	if err != nil || result.Outcome != "uncertain" || result.Complete || result.Reason != "process_exit_unproven" {
-		t.Fatal("complete output without exit proof earned coverage", result, err)
-	}
-	stored, err := f.engine.ReadReviewEvidence(t.Context(), f.scopeWithAccess(t, f.reader, false, "read"), result.Receipt.ID)
-	if err != nil || stored.Capture.Review.Complete || len(stored.Capture.Review.Findings) != 1 {
-		t.Fatal("uncredited evidence lost its finding or gained coverage", stored, err)
-	}
-	raw, err := os.ReadFile(filepath.Join(f.captures.root, attempt.ID+".json"))
-	if err != nil || !bytes.Contains(raw, []byte(`"version":2`)) || bytes.Contains(raw, []byte(`"exited"`)) {
-		t.Fatal("unproven capture did not retain the compatible v2 shape", err)
-	}
-	retained, reference, err := f.captures.Read(t.Context(), attempt.ID)
-	if err != nil || retained.Capture.Exited || reference.ID != stored.Capture.CaptureID || !bytes.Equal(retained.Capture.Stdout, capture.Stdout) {
-		t.Fatal("retained predecessor-shaped capture gained exit proof or lost output", err)
-	}
-	replayed, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, attempt, workspace, retained.Capture, retained.StartedAt, retained.FinishedAt)
-	if err != nil || replayed != result {
-		t.Fatal("replaying unproven evidence changed the result", replayed, err)
-	}
-}
-
-func TestRetainCLIReplaysExistingLegacyV2Completion(t *testing.T) {
-	f := newCLIEvidenceFixture(t)
-	attempt, workspace := f.startAdmitted(t, 2)
-	capture := makeCompleteCLICapture(t, workspace, mustChangedFiles(t, f.manager, workspace))
-	capture.Exited = false
-	started, finished := time.Now().Add(-time.Second).UTC(), time.Now().UTC()
-	ref, err := f.captures.Save(t.Context(), attempt.ID, CaptureRecord{Capture: capture, StartedAt: started, FinishedAt: finished})
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := reviewprovider.ParseCLIReview(capture.Stdout, capture.ExitCode, reviewprovider.CLIContext{BaseBranch: workspace.ComparisonRef, WorkingDirectory: workspace.Directory})
-	if err != nil || !parsed.Complete {
-		t.Fatal("fixture is not a completed predecessor projection", err)
-	}
-	old, err := f.engine.RecordReviewEvidence(t.Context(), attempt.ProjectID, attempt.ID, reviewexec.ReviewEvidenceInput{
-		CaptureID: ref.ID, CaptureSHA256: ref.SHA256, CaptureBytes: ref.Bytes,
-		StartedAt: started.Format(time.RFC3339Nano), FinishedAt: finished.Format(time.RFC3339Nano),
-		ExpectedAnchor: *attempt.Anchor, Review: parsed,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, attempt, workspace, capture, started, finished)
-	if err != nil || got.Receipt != old || got.Outcome != "completed" || !got.Complete || got.Reason != "capture_retained" {
-		t.Fatalf("legacy receipt did not replay unchanged: %+v (%v)", got, err)
-	}
-	if count := cliCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.captured'`); count != 1 {
-		t.Fatal("replay recorded another capture", count)
 	}
 }
 
@@ -820,6 +809,42 @@ func TestRetainCLIDoesNotMaskLedgerConflictOrStorageFailure(t *testing.T) {
 	}
 }
 
+func TestRetainCLIRenameAwareCoveragePreservesExactClaimsAndPatch(t *testing.T) {
+	f := newCLIEvidenceFixture(t)
+	source := filepath.Join(filepath.Dir(f.storeDir), "fixture-source")
+	gitTestRun(t, source, "switch", "candidate")
+	gitTestRun(t, source, "mv", "reviewed.txt", "renamed.txt")
+	if err := os.WriteFile(filepath.Join(source, "renamed.txt"), []byte("base\n#x\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTestRun(t, source, "add", "--all")
+	gitTestRun(t, source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "synthetic similar rename")
+	f.headSHA = gitTestOutput(t, source, "rev-parse", "HEAD")
+	gitTestRun(t, source, "push", "cache", "candidate")
+	a, w := f.startAdmitted(t, 2)
+	if raw := mustChangedFiles(t, f.manager, w); len(raw) != 3 {
+		t.Fatal("fixture lost old/new raw paths", raw)
+	}
+	if count, err := f.manager.ReviewFileCount(t.Context(), w); err != nil || count != 2 {
+		t.Fatal("fixture rename not detected", count, err)
+	}
+	claims := []string{"renamed.txt", "second.txt"}
+	capture := makeCompleteCLICapture(t, w, claims)
+	start, finish := time.Now().Add(-time.Second).UTC(), time.Now().UTC()
+	got, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, a, w, capture, start, finish)
+	if err != nil || !got.Complete || got.Outcome != "completed" {
+		t.Fatal("proven rename old path blocked complete capture", got, err)
+	}
+	evidence, err := f.engine.ReadReviewEvidence(t.Context(), f.scopeWithAccess(t, f.reader, false, "read"), got.Receipt.ID)
+	if err != nil || !reflect.DeepEqual(evidence.Capture.Review.ReviewedFiles, claims) || len(evidence.Capture.Review.Findings) != 1 || evidence.Anchor.PatchSHA256 != w.PatchSHA256 || f.manager.Verify(t.Context(), w) != nil {
+		t.Fatal("rename proof changed capture claims, finding or patch", err)
+	}
+	again, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, a, w, capture, start, finish)
+	if err != nil || again != got {
+		t.Fatal("rename-aware exact replay changed receipt", again, err)
+	}
+}
+
 func TestRawCLIRecoverySkipsAbsentButRefusesMalformedCapture(t *testing.T) {
 	captures, err := NewCaptureStore(filepath.Join(t.TempDir(), "captures"))
 	if err != nil {
@@ -835,62 +860,5 @@ func TestRawCLIRecoverySkipsAbsentButRefusesMalformedCapture(t *testing.T) {
 	}
 	if err := d.recoverOneRawCLI(t.Context(), a); err == nil {
 		t.Fatal("malformed capture was treated as absent")
-	}
-}
-
-func TestRetainedCLICustodyRemedyAndNormalRecovery(t *testing.T) {
-	f := newCLIEvidenceFixture(t)
-	attempt, workspace := f.startAdmitted(t, 2)
-	ctx := t.Context()
-	record := CaptureRecord{
-		Capture:    makeCompleteCLICapture(t, workspace, mustChangedFiles(t, f.manager, workspace)),
-		StartedAt:  time.Now().UTC().Add(-time.Second),
-		FinishedAt: time.Now().UTC(),
-	}
-	ref, err := f.captures.Save(ctx, attempt.ID, record)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Exercise the diagnostic mapping without altering the actual retained artifact.
-	var diagnostic *retainedCLICustodyError
-	if err := retainedCLICustodyFailure(ctx, attempt.ID, captureError("capture_unavailable")); !errors.As(err, &diagnostic) ||
-		diagnostic.attemptID != attempt.ID ||
-		!strings.Contains(err.Error(), "Restore read access or restore the original capture from backup") ||
-		!strings.Contains(err.Error(), "recovery will retry automatically") {
-		t.Fatal("retained custody diagnostic lacks the operator remedy", err)
-	}
-
-	d := &CLIDriver{engine: f.engine, captures: f.captures, manager: f.manager}
-	if err := d.recoverOneRawCLI(ctx, attempt); err != nil {
-		t.Fatal("ordinary capture recovery failed", err)
-	}
-	if n := cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, attempt.ID); n != 1 {
-		t.Fatalf("recovery recorded %d evidence rows, want 1", n)
-	}
-	_, recoveredRef, err := f.captures.Read(ctx, attempt.ID)
-	if err != nil || recoveredRef != ref {
-		t.Fatal("normal recovery did not preserve the original capture", err)
-	}
-}
-
-func TestInterruptedCLIWithProvenExitStaysIncompleteOnReplay(t *testing.T) {
-	f := newCLIEvidenceFixture(t)
-	attempt, workspace := f.startAdmitted(t, 2)
-	capture := makeCompleteCLICapture(t, workspace, mustChangedFiles(t, f.manager, workspace))
-	capture.Exited = true
-	capture.Interrupted = true
-	started, finished := time.Now().Add(-time.Second).UTC(), time.Now().UTC()
-	first, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, attempt, workspace, capture, started, finished)
-	if err != nil || first.Outcome != "uncertain" || first.Complete || first.Reason != "execution_interrupted" {
-		t.Fatal("interrupted result earned completed coverage", first, err)
-	}
-	retained, _, err := f.captures.Read(t.Context(), attempt.ID)
-	if err != nil || !retained.Capture.Started || !retained.Capture.Exited || !retained.Capture.Interrupted || !bytes.Equal(retained.Capture.Stdout, capture.Stdout) {
-		t.Fatal("durable capture lost original output, process proof, or interruption", err)
-	}
-	replayed, err := RetainCLI(t.Context(), f.captures, f.engine, f.manager, attempt, workspace, retained.Capture, retained.StartedAt, retained.FinishedAt)
-	if err != nil || replayed != first {
-		t.Fatal("replay changed interrupted capture", replayed, err)
 	}
 }

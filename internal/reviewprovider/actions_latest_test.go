@@ -166,8 +166,8 @@ func TestLatestActionsRunsNewerSkippedRunSupersedesExecutedRun(t *testing.T) {
 		in := latestActionsFixture()
 		in.Runs = runs
 		got, err := LatestActionsRuns(in)
-		if err != nil || len(got.Runs) != 1 || got.Runs[0].RunNumber != 2 || got.Runs[0].Conclusion != "skipped" {
-			t.Fatal("newer skipped run did not supersede the executed run with its original conclusion", got.Runs, err)
+		if err != nil || len(got.Runs) != 1 || got.Runs[0].RunNumber != 2 {
+			t.Fatal("newer skipped run did not supersede the executed run", got.Runs, err)
 		}
 	}
 }

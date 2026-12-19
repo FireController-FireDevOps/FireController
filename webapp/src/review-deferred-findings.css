@@ -2,6 +2,13 @@
   background: var(--fc-parked_background, #e5e0d4);
   color: var(--fc-parked_text, #685637);
 }
-.review-deferred-findings > summary {
+/* The Deferred count doubles as the filter that shows deferred findings. */
+button.review-routed-filter {
+  font: inherit;
+  min-height: 0;
   cursor: pointer;
+}
+button.review-routed-filter[aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
 }

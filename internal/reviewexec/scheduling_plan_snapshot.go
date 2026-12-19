@@ -4,7 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/benhook1013/FireController/internal/core"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // A validated source frame is invariant inside one planning transaction. The
@@ -12,28 +13,16 @@ import (
 type automaticFrameKey struct{}
 type automaticFrameSnapshot struct {
 	project, channel string
-	byNumber         map[int64]frontPull
+	frame            frontFrame
 	found            bool
 	err              error
 }
 
-func indexAutomaticDependencyFrame(frame frontFrame) map[int64]frontPull {
-	byNumber := make(map[int64]frontPull, len(frame.prefix))
-	for _, p := range frame.prefix {
-		byNumber[p.Number] = p
-	}
-	return byNumber
-}
-
-func automaticDependencyFrame(ctx context.Context, tx *sql.Tx, project, channel string) (map[int64]frontPull, bool, error) {
+func automaticDependencyFrame(ctx context.Context, tx *sql.Tx, project, channel string) (frontFrame, bool, error) {
 	if memo, ok := ctx.Value(automaticFrameKey{}).(automaticFrameSnapshot); ok && memo.project == project && memo.channel == channel {
-		return memo.byNumber, memo.found, memo.err
+		return memo.frame, memo.found, memo.err
 	}
-	frame, found, err := readFrontFrame(ctx, tx, project, channel)
-	if err != nil || !found {
-		return nil, found, err
-	}
-	return indexAutomaticDependencyFrame(frame), true, nil
+	return readFrontFrame(ctx, tx, project, channel)
 }
 
 // Automatic planning reads local retained state, not GitHub. In particular,

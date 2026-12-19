@@ -6,22 +6,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 func TestCumulativeRoundInventoryPreservesHistoryAndCompletions(t *testing.T) {
 	f := roundInventoryFixture(t, false)
-	const version = 6
-	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}, {ID: "bundle-cli", Provider: "coderabbit", Account: "cli-account", Channels: []string{"cli"}}})
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}, {ID: "bundle-cli", Provider: "coderabbit", Account: "cli-account", Channels: []string{"cli"}}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous, minimum, maximum := int64(2), int64(0), int64(1000)
-	if _, err := e.ConfigureRoundControl(t.Context(), routePolicyInventoryScope(t, f), "cumulative-extra-thousand", 4, "cli", reviewexec.RoundControlRequest{ExpectedRevision: &previous, Action: "grant", Minimum: &minimum, Maximum: &maximum}); err != nil {
+	minimum, maximum := int64(0), int64(1000)
+	if _, err := e.ConfigureRoundControl(t.Context(), routePolicyInventoryScope(t, f), "cumulative-extra-thousand", 4, "cli", reviewexec.RoundControlRequest{ExpectedRevision: currentControlRevision(t, e, routePolicyInventoryScope(t, f), 4, "cli"), Action: "grant", Minimum: &minimum, Maximum: &maximum}); err != nil {
 		t.Fatal(err)
 	}
 	control, err := e.ReadRoundControl(t.Context(), routePolicyInventoryScope(t, f), 4, "cli")
-	if err != nil || control.Epoch != 1 || control.Used != 1 || control.Dry != 1 || control.Maximum != 1001 {
+	if err != nil || control.Epoch != 1 || control.Used != 2 || control.Dry != 2 || control.Maximum != 1002 {
 		t.Fatal("fixture lost cumulative thresholds or completion credit", control, err)
 	}
 	if err := reviewexec.ValidateRoundSnapshot(t.Context(), f.store.DB()); err != nil {
@@ -46,10 +45,10 @@ func TestCumulativeRoundInventoryPreservesHistoryAndCompletions(t *testing.T) {
 		t.Fatal("restored round history/completions invalid", err)
 	}
 	var restoredVersion, completions int
-	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:review_rounds'`).Scan(&restoredVersion); err != nil || restoredVersion != version {
+	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:review_rounds'`).Scan(&restoredVersion); err != nil || restoredVersion != 6 {
 		t.Fatal("inactive restore changed round schema version", restoredVersion, err)
 	}
-	if err := db.QueryRow(`SELECT count(*) FROM review_round_completions`).Scan(&completions); err != nil || completions != 1 {
+	if err := db.QueryRow(`SELECT count(*) FROM review_round_completions`).Scan(&completions); err != nil || completions != 2 {
 		t.Fatal("native completion missing after recovery", completions, err)
 	}
 	after := backupRows(t, db)

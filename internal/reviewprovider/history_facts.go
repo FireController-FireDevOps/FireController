@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // ValidateHistoryFacts validates one retained page of normalized adapter facts,
@@ -163,6 +163,14 @@ func validPullDisplayMetadata(p Pull) bool {
 			return false
 		}
 		if _, err := time.Parse(time.RFC3339Nano, p.MergedAt); err != nil {
+			return false
+		}
+	}
+	if p.ClosedAt != "" {
+		if p.Merged || p.State != "closed" || len(p.ClosedAt) > 64 {
+			return false
+		}
+		if _, err := time.Parse(time.RFC3339Nano, p.ClosedAt); err != nil {
 			return false
 		}
 	}

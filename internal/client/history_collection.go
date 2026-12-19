@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"net/http"
 	"net/url"
@@ -12,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // HistorySelection selects explicit PRs, including closed and merged history.
@@ -126,19 +125,16 @@ func ValidateHistoryCollectionWait(seconds int) error {
 	}
 	return nil
 }
-
-// HistoryCollectionBudget covers the 2s scope admission and the daemon's
-// wait+5s write budget, with 1s reserved for transport.
 func HistoryCollectionBudget(seconds int) time.Duration {
+	return time.Duration(seconds+5) * time.Second
+}
+
+// HistoryCollectionReadBudget covers two seconds of scope admission,
+// the daemon's wait-plus-five-second response budget, and transport margin.
+func HistoryCollectionReadBudget(seconds int) time.Duration {
 	return time.Duration(seconds+8) * time.Second
 }
 
-// HistoryCollectionEnqueueBudget covers the two writer phases before the
-// selected wait and the final authorization/read. Leave transport headroom
-// beyond the daemon's wait+9s write deadline.
-func HistoryCollectionEnqueueBudget(seconds int) time.Duration {
-	return time.Duration(seconds+10) * time.Second
-}
 func historyPositionValid(p HistoryPosition, pulls int) bool {
 	return p.PullIndex >= 0 && p.PullIndex < pulls && p.Page >= 1 && p.Page <= 2147483647 && oneReviewOf(p.Resource, "pull", "reviews", "review_comments", "issue_comments") && (p.Resource != "pull" || p.Page == 1)
 }
@@ -181,7 +177,7 @@ func (c *Client) CollectHistory(ctx context.Context, key string, selection Histo
 		result.Receipt = &HistoryCollectionReceipt{}
 		return decodeResponse(data, result.Receipt)
 	}
-	err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("history", "collections"), nil, true, key, body, http.StatusAccepted, true, &result, maxResponseBytes, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionEnqueueBudget, mutationHeadroom: HistoryCollectionEnqueueBudget(0)})
+	err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("history", "collections"), nil, true, key, body, http.StatusAccepted, true, &result, maxResponseBytes, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionBudget(waitSeconds)})
 	if err != nil {
 		return HistoryCollectionResult{}, err
 	}
@@ -203,7 +199,7 @@ func (c *Client) HistoryCollection(ctx context.Context, id string, waitSeconds i
 	}
 	var v HistoryCollection
 	var status int
-	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("history", "collections", id), nil, true, "", nil, http.StatusOK, false, &v, maxResponseBytes, decodeResponse, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionBudget}); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("history", "collections", id), nil, true, "", nil, http.StatusOK, false, &v, maxResponseBytes, decodeResponse, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionReadBudget(waitSeconds)}); err != nil {
 		return HistoryCollection{}, err
 	}
 	if v.ID != id || !c.validHistoryCollection(v) {
@@ -211,11 +207,6 @@ func (c *Client) HistoryCollection(ctx context.Context, id string, waitSeconds i
 	}
 	return v, nil
 }
-func setHistoryAcquisitionHint(failure *Error) {
-	failure.Message = "History acquisition is unavailable: it may be disabled or held by recovery."
-	failure.Action = "Check the daemon's History acquisition setting and any active recovery hold."
-}
-
 func (c *Client) ChangeHistoryCollection(ctx context.Context, id, action, key string, expectedRevision int64) (HistoryCollectionReceipt, error) {
 	if ValidateHistoryCollectionID(id) != nil || !oneReviewOf(action, "resume", "cancel") || !validMutationKey(key) || expectedRevision < 1 || expectedRevision == math.MaxInt64 {
 		return HistoryCollectionReceipt{}, mutationValidation()
@@ -225,17 +216,6 @@ func (c *Client) ChangeHistoryCollection(ctx context.Context, id, action, key st
 	}{expectedRevision})
 	var v HistoryCollectionReceipt
 	if err := c.request(ctx, http.MethodPost, c.projectPath("history", "collections", id, action), nil, true, key, body, http.StatusOK, true, &v); err != nil {
-		var failure *Error
-		if action == "resume" && errors.As(err, &failure) && failure.Status == http.StatusConflict && failure.Code == "collection_unavailable" && !failure.OutcomeUnknown {
-			hint := *failure
-			setHistoryAcquisitionHint(&hint)
-			return HistoryCollectionReceipt{}, &hint
-		}
-		if errors.As(err, &failure) && failure.Status == http.StatusConflict && failure.Code == "revision_conflict" && !failure.OutcomeUnknown {
-			hint := *failure
-			hint.Action = "Read the current state and revision of this collection, then decide whether the action is still appropriate."
-			return HistoryCollectionReceipt{}, &hint
-		}
 		return HistoryCollectionReceipt{}, err
 	}
 	want := "canceled"
@@ -276,18 +256,6 @@ func (c *Client) HistoryPages(ctx context.Context, id string, limit int, cursor 
 	}
 	return v, nil
 }
-
-// Preserve the capture setup ceiling and reserve up to another ten seconds
-// for its capped body. An earlier caller deadline still bounds both phases.
-const historyCaptureSetupTimeout = 10 * time.Second
-const historyCaptureBodyTimeout = 10 * time.Second
-
-// HistoryCaptureCommandBudget includes identity bootstrap and both bounded
-// capture phases for one command. Callers may supply an earlier deadline.
-func HistoryCaptureCommandBudget() time.Duration {
-	return bootstrapTimeout + historyCaptureSetupTimeout + historyCaptureBodyTimeout
-}
-
 func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (HistoryCapture, error) {
 	if ValidateHistoryCollectionID(id) != nil || ValidateHistoryPageID(pageID) != nil {
 		return HistoryCapture{}, validation()
@@ -314,14 +282,7 @@ func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (History
 		}
 		return nil
 	}
-	if err := c.requestWithTimeout(ctx, http.MethodGet, c.projectPath("history", "collections", id, "pages", pageID), nil, true, "", nil, http.StatusOK, false, &v, (8<<20)+16384, decode, nil, historyCaptureSetupTimeout, historyCaptureBodyTimeout); err != nil {
-		var refusal *Error
-		if errors.As(err, &refusal) && refusal.Status == http.StatusServiceUnavailable && refusal.Code == "capture_busy" && !refusal.OutcomeUnknown {
-			hint := *refusal
-			hint.Message = "History capture transfers are busy."
-			hint.Action = "Wait briefly, then retry the same capture read or export once."
-			return HistoryCapture{}, &hint
-		}
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("history", "collections", id, "pages", pageID), nil, true, "", nil, http.StatusOK, false, &v, (8<<20)+16384, decode); err != nil {
 		return HistoryCapture{}, err
 	}
 	if !c.validHistoryCapture(v) {

@@ -7,7 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // CLIContext identifies the comparison and owned detached workspace selected by
@@ -33,6 +33,22 @@ type ParsedReview struct {
 	CoverageLimits   []string `json:"coverage_limits,omitempty"`
 }
 
+// Retained diagnostics for incomplete CodeRabbit CLI reviews.
+const (
+	CLIUnreviewedFilesLimit    = "CodeRabbit reported unreviewed files."
+	CLIUnverifiedFindingsLimit = "CodeRabbit reported unverified findings."
+	CLIIdentityTimeoutLimit    = "CodeRabbit provider identity verification timed out."
+)
+
+// MaxFindingTitleBytes retains full provider titles under a bounded shared budget.
+const MaxFindingTitleBytes = 4 << 10
+
+// MaxFindingDetailBytes bounds one finding's retained text. It is generous so
+// no provider finding is cut or refused for length alone (a CodeRabbit comment
+// with attached CI logs reached 26 KB); the 2 MiB evidence budget per review
+// remains the aggregate guard and fails visibly instead of dropping text.
+const MaxFindingDetailBytes = 1 << 20
+
 const (
 	cliCaptureMax       = 16 << 20
 	cliLineMax          = 256 << 10
@@ -41,36 +57,20 @@ const (
 	cliReviewedFilesMax = 10000
 )
 
-// MaxFindingTitleBytes bounds provider titles retained from artifacts and
-// carried observations. The live parser uses the evidence ledger's lower limit.
-const MaxFindingTitleBytes = 4 << 10
-
-// MaxFindingDetailBytes is the per-finding limit in the retained capture format.
-const MaxFindingDetailBytes = 1 << 20
-
-const cliLiveFindingTitleBytes = 500
-
 // ParseCLIReview parses bounded structured JSONL without running commands or
 // consulting configuration, the filesystem, credentials or provider state.
 func ParseCLIReview(capture []byte, exitCode int, expected CLIContext) (ParsedReview, error) {
-	return parseCLIReview(capture, exitCode, expected, true, cliLiveFindingTitleBytes)
+	return parseCLIReview(capture, exitCode, expected, true)
 }
 
-// ParseCLIReviewRecovery verifies an already-retained capture against its
-// reopened owned workspace without reapplying the live output title ceiling.
-func ParseCLIReviewRecovery(capture []byte, exitCode int, expected CLIContext) (ParsedReview, error) {
-	return parseCLIReview(capture, exitCode, expected, true, MaxFindingTitleBytes)
-}
-
-// ParseCLIReviewArtifact checks the retained artifact's structure and, for a
-// completed review, binds it to the expected comparison ref. Failed captures
-// are diagnostic only. Unlike ParseCLIReview, it has no independent workspace
-// path; its reported working directory is shape-checked, not bound.
+// ParseCLIReviewArtifact verifies the structure and expected comparison ref
+// of an already-retained artifact. Unlike ParseCLIReview, it has no independent
+// workspace path; its reported working directory is shape-checked, not bound.
 func ParseCLIReviewArtifact(capture []byte, exitCode int, comparisonRef string) (ParsedReview, error) {
-	return parseCLIReview(capture, exitCode, CLIContext{BaseBranch: comparisonRef}, false, MaxFindingTitleBytes)
+	return parseCLIReview(capture, exitCode, CLIContext{BaseBranch: comparisonRef}, false)
 }
 
-func parseCLIReview(capture []byte, exitCode int, expected CLIContext, bindWorkspace bool, titleLimit int) (ParsedReview, error) {
+func parseCLIReview(capture []byte, exitCode int, expected CLIContext, bindWorkspace bool) (ParsedReview, error) {
 	result := ParsedReview{Outcome: "uncertain", Findings: []ParsedFinding{}, ReviewedFiles: []string{}}
 	if exitCode != 0 {
 		result.Outcome = "failed"
@@ -150,7 +150,8 @@ func parseCLIReview(capture []byte, exitCode int, expected CLIContext, bindWorks
 				return invalid()
 			}
 			contextValid = cliProse(expected.BaseBranch, cliLineMax, true) &&
-				cliWorkspaceMatches(text["workingDirectory"], expected.WorkingDirectory, bindWorkspace) &&
+				cliProse(text["workingDirectory"], cliLineMax, true) &&
+				(!bindWorkspace || text["workingDirectory"] == expected.WorkingDirectory) &&
 				text["reviewType"] == "committed" && text["currentBranch"] == "HEAD" && text["baseBranch"] == expected.BaseBranch
 		case "finding":
 			if terminals != 0 || len(result.Findings) == cliFindingMax {
@@ -159,7 +160,7 @@ func parseCLIReview(capture []byte, exitCode int, expected CLIContext, bindWorks
 			if contexts == 0 {
 				findingsBeforeContext = true
 			}
-			if _, exists := fields["comment"]; !exists || !cliProse(text["title"], titleLimit, true) || !cliProse(text["comment"], 16<<10, false) || !cliProse(text["severity"], cliLineMax, false) || !cliPortablePath(text["fileName"], true) || numbers["endLine"] != 0 && numbers["startLine"] > numbers["endLine"] {
+			if _, exists := fields["comment"]; !exists || !cliProse(text["title"], MaxFindingTitleBytes, true) || !cliProse(text["comment"], MaxFindingDetailBytes, false) || !cliProse(text["severity"], cliLineMax, false) || !cliPortablePath(text["fileName"], true) || numbers["endLine"] != 0 && numbers["startLine"] > numbers["endLine"] {
 				return invalid()
 			}
 			result.Findings = append(result.Findings, ParsedFinding{Title: text["title"], Detail: text["comment"], Severity: cliSeverity(text["severity"]), Path: text["fileName"], StartLine: numbers["startLine"], EndLine: numbers["endLine"]})
@@ -172,6 +173,30 @@ func parseCLIReview(capture []byte, exitCode int, expected CLIContext, bindWorks
 			terminal, valid = cliTerminal(text)
 			if !valid {
 				return invalid()
+			}
+			if terminal == "failed" && exitCode != 0 && contexts == 1 && contextValid && !findingsBeforeContext &&
+				text["type"] == "error" && text["errorType"] == "connection" &&
+				text["message"] == "Connection failed: Provider identity verification timed out. Please try again." {
+				result.CoverageLimits = []string{CLIIdentityTimeoutLimit}
+			}
+			if text["outcome"] == "completed_with_warnings" {
+				_, countPresent := fields["findings"]
+				if contexts != 1 || !contextValid || findingsBeforeContext ||
+					!countPresent || numbers["findings"] != int64(len(result.Findings)) {
+					return invalid()
+				}
+				if raw, present := fields["unreviewedFileCount"]; present {
+					var unreviewed int64
+					if json.Unmarshal(raw, &unreviewed) != nil || unreviewed < 1 {
+						return invalid()
+					}
+					result.CoverageLimits = []string{CLIUnreviewedFilesLimit}
+				} else if text["message"] == "Review completed with unverified findings" && len(files) > 0 {
+					result.CoverageLimits = []string{CLIUnverifiedFindingsLimit}
+				} else {
+					return invalid()
+				}
+				result.ReportedFindings, result.ReviewedFiles = numbers["findings"], files
 			}
 			if terminal == "completed" {
 				_, countPresent := fields["findings"]
@@ -195,6 +220,13 @@ func parseCLIReview(capture []byte, exitCode int, expected CLIContext, bindWorks
 }
 
 func cliTerminal(fields map[string]string) (string, bool) {
+	if fields["outcome"] == "completed_with_warnings" {
+		if fields["type"] != "complete" || fields["status"] != "review_completed" ||
+			fields["state"] != "" || fields["errorType"] != "" {
+			return "", false
+		}
+		return "failed", true
+	}
 	var outcome string
 	switch fields["type"] {
 	case "rate_limit", "rate_limited":
@@ -238,15 +270,6 @@ func cliTerminalState(value string) string {
 		return "uncertain"
 	}
 	return ""
-}
-
-// The live workspace is chosen by the operator and matched exactly; its
-// path is never projected as prose. Unbound captures still need a shape check.
-func cliWorkspaceMatches(reported, expected string, bound bool) bool {
-	if !bound {
-		return cliProse(reported, cliLineMax, true)
-	}
-	return reported != "" && len(reported) <= cliLineMax && utf8.ValidString(reported) && reported == expected
 }
 
 func cliProse(value string, max int, required bool) bool {

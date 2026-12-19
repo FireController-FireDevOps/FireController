@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func TestReviewAttemptReasonNativeJournalBackupRetainsPinnedProjection(t *testing.T) {
@@ -59,7 +59,7 @@ func TestReviewAttemptReasonNativeJournalBackupRetainsPinnedProjection(t *testin
 	}
 }
 
-func TestReviewAttemptReasonBackupRoundTrip(t *testing.T) {
+func TestReviewAttemptReasonBackupPreservesNonwinningHistory(t *testing.T) {
 	f := historyInventoryAPIFixture(t)
 	revision := int64(0)
 	p := reviews.PullInput{Number: 1, Title: "Retained attempts", State: "open", CIState: "unknown", Mergeability: "unknown", Attempts: []reviews.Attempt{{SourceAttemptID: "older", Channel: "hosted", State: "uncertain", StartedAt: "2026-01-01T00:00:00Z"}, {SourceAttemptID: "latest", Channel: "hosted", State: "held", StartedAt: "2026-01-01T00:01:00Z"}}}
@@ -70,7 +70,7 @@ func TestReviewAttemptReasonBackupRoundTrip(t *testing.T) {
 	bundle := restoreBundle(t, f)
 	immutable := restoreTree(t, bundle.Path)
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("canonical predecessor/current inspect", err)
+		t.Fatal("canonical attempt reason inspection", err)
 	}
 	dest := filepath.Join(t.TempDir(), "inactive")
 	if _, err := Restore(t.Context(), bundle.Path, dest); err != nil {

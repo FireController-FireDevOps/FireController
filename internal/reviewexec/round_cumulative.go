@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type cumulativeRoundHistory struct {
@@ -69,13 +69,11 @@ func decodeRoundHistory(body string) (RoundControl, bool, error) {
 	return record.Control, true, nil
 }
 
-// initializeRoundControl installs only an absent first rule inside the caller's
-// transaction. Existing controls and accepted work are untouched.
-func initializeRoundControl(ctx context.Context, tx *sql.Tx, scope core.Scope, pull int64, channel string, minimum, maximum int64) error {
+func initializeRoundControlQueries(ctx context.Context, tx *sql.Tx, q enrollmentQuery, scope core.Scope, pull int64, channel string, minimum, maximum int64) error {
 	if !roundScope(scope.ProjectID, pull, channel) || minimum < 0 || maximum < 1 || maximum > 1000 || minimum > maximum {
 		return invalid()
 	}
-	previous, err := readRoundRecord(ctx, tx, scope.ProjectID, pull, channel)
+	previous, err := readRoundRecord(ctx, q, scope.ProjectID, pull, channel)
 	if err != nil {
 		return err
 	}
@@ -87,10 +85,10 @@ func initializeRoundControl(ctx context.Context, tx *sql.Tx, scope core.Scope, p
 	if !validRoundControl(c.RoundControl) {
 		return invalid()
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO review_round_changes(project_id,pull_number,channel,revision,epoch,action,body_json,worker_id) VALUES(?,?,?,1,1,'grant',?,?)`, scope.ProjectID, pull, channel, encodeRoundHistory(c.RoundControl, true), scope.WorkerID); err != nil {
+	if _, err = q.ExecContext(ctx, `INSERT INTO review_round_changes(project_id,pull_number,channel,revision,epoch,action,body_json,worker_id) VALUES(?,?,?,1,1,'grant',?,?)`, scope.ProjectID, pull, channel, encodeRoundHistory(c.RoundControl, true), scope.WorkerID); err != nil {
 		return err
 	}
-	if err = storeRoundRecord(ctx, tx, c); err != nil {
+	if err = storeRoundRecord(ctx, q, c); err != nil {
 		return err
 	}
 	return core.AppendEvent(ctx, tx, scope, "reviews.rounds_configured", fmt.Sprintf("%d/%s", pull, channel), 1, map[string]any{"pull_number": pull, "channel": channel, "revision": 1})
@@ -112,45 +110,31 @@ AND NOT EXISTS(SELECT 1 FROM review_round_completions done WHERE done.operation_
 AND (p.state='dirty' OR (json_extract(e.body_json,'$.capture.review.Complete')=1 AND json_extract(e.body_json,'$.capture.review.Outcome')='completed' AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0))
 ORDER BY p.operation_id LIMIT 64`
 
-// Usable partial CLI captures intentionally have no comparison-proof row.
-// Their original round binding still reserves capacity until finalization.
-// Drive from the failed lane's existing scope index, not from all round
-// bindings in the epoch. Completed operation history is outside that range.
-const roundUnfinalizedPartialSQL = `SELECT o.id
-FROM review_operations o INDEXED BY review_round_operations_scope
-CROSS JOIN review_round_operation_bindings b ON b.operation_id=o.id AND b.project_id=o.project_id AND b.pull_number=o.pull_number AND b.channel=o.channel
-JOIN review_execution_evidence e ON e.operation_id=o.id AND e.project_id=o.project_id AND e.attempt_id=o.attempt_id
-LEFT JOIN review_adjudication_state s ON s.evidence_id=e.id AND s.project_id=e.project_id
-WHERE o.project_id=? AND o.pull_number=? AND o.channel='cli' AND b.epoch=?
-AND o.id!=? AND o.id>? AND o.state='failed' AND o.reason='coverage_partial'
-AND json_extract(e.body_json,'$.capture.review.Complete')=0
-AND json_extract(e.body_json,'$.capture.review.Outcome')='failed'
-AND json_array_length(e.body_json,'$.capture.review.ReviewedFiles')>0
-AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0
-AND NOT EXISTS(SELECT 1 FROM review_round_completions done WHERE done.operation_id=b.operation_id)
-ORDER BY o.id LIMIT 64`
-
 // Preserve full capture validation for terminal-but-unfinalized reservations.
 // No raw provider or review text is returned by this local read.
 func roundUnfinalizedOccupancy(ctx context.Context, tx *sql.Tx, c roundRecord, excluding string) (int64, error) {
 	q := newOccupancyQueries(tx)
 	defer q.close()
 	var count int64
-	// Separate state ranges retain index ordering without sorting retained history.
-	states := []string{"dirty", "pending"}
 	if c.Channel == "cli" {
-		states = append(states, "partial")
+		// The terminal transition validates the original positive subset before
+		// this reason is committed. Keep its bound slot until adjudication.
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM review_round_operation_bindings b
+JOIN review_operations o ON o.id=b.operation_id AND o.project_id=b.project_id
+JOIN review_execution_evidence e ON e.attempt_id=o.attempt_id AND e.operation_id=o.id AND e.project_id=o.project_id
+LEFT JOIN review_adjudication_state s ON s.evidence_id=e.id AND s.project_id=e.project_id
+WHERE b.project_id=? AND b.pull_number=? AND b.channel=? AND b.epoch=? AND b.operation_id<>?
+AND o.state='failed' AND o.reason=? AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0`,
+			c.ProjectID, c.PullNumber, c.Channel, c.Epoch, excluding, CLIUsablePartialReason).Scan(&count)
+		if err != nil {
+			return 0, err
+		}
 	}
-	for _, state := range states {
+	// Separate state ranges retain index ordering without sorting retained history.
+	for _, state := range []string{"dirty", "pending"} {
 		after := ""
 		for {
-			var rows *sql.Rows
-			var err error
-			if state == "partial" {
-				rows, err = tx.QueryContext(ctx, roundUnfinalizedPartialSQL, c.ProjectID, c.PullNumber, c.Epoch, excluding, after)
-			} else {
-				rows, err = tx.QueryContext(ctx, roundUnfinalizedSQL, c.ProjectID, c.PullNumber, c.Channel, state, c.Epoch, excluding, after)
-			}
+			rows, err := tx.QueryContext(ctx, roundUnfinalizedSQL, c.ProjectID, c.PullNumber, c.Channel, state, c.Epoch, excluding, after)
 			if err != nil {
 				return 0, err
 			}
@@ -177,11 +161,10 @@ func roundUnfinalizedOccupancy(ctx context.Context, tx *sql.Tx, c roundRecord, e
 				if _, err := deriveComparisonProofWithOccupancy(ctx, q, c.ProjectID, id, &occupied); err != nil {
 					return 0, err
 				}
-				if occupied {
-					count++
-				} else if state != "partial" {
+				if !occupied {
 					return 0, roundUnavailable()
 				}
+				count++
 				after = id
 			}
 			if len(ids) < 64 {
@@ -192,8 +175,14 @@ func roundUnfinalizedOccupancy(ctx context.Context, tx *sql.Tx, c roundRecord, e
 	return count, nil
 }
 
-// An explicit grant asks for another completion before the preserved streak
-// may stop discovery again. Historical baseline fields remain decode-only.
+// Original adoption carries earned progress; only a later explicit grant asks
+// for another completion before the preserved streak may stop discovery again.
 func roundTaperBoundary(bound RoundControl, used int64) bool {
 	return bound.Tapered || used > bound.Used || bound.Revision == 1 && hasRoundOrigin(bound)
+}
+
+// initializeRoundControl installs only an absent first rule inside the caller's
+// transaction. Existing explicit/adopted controls and accepted work are untouched.
+func initializeRoundControl(ctx context.Context, tx *sql.Tx, scope core.Scope, pull int64, channel string, minimum, maximum int64) error {
+	return initializeRoundControlQueries(ctx, tx, tx, scope, pull, channel, minimum, maximum)
 }

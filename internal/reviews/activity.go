@@ -5,13 +5,13 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 const activityRowLimit = 10000
@@ -65,71 +65,17 @@ type activityWindow struct {
 	pull         int64
 }
 
-// Go's shared parser also accepts some non-RFC3339 spellings. Restrict
-// request bounds without changing the spelling accepted for retained facts.
-var activityBoundSyntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$`)
-
-func parseActivityBound(raw string) (time.Time, error) {
-	if !activityBoundSyntax.MatchString(raw) || !validActivityOffset(raw) {
-		return time.Time{}, validationError("Activity bound must be an exact RFC3339 timestamp.")
-	}
-	normalized, exact := normalizeActivityFraction(raw)
-	if !exact {
-		return time.Time{}, validationError("Activity bound must be an exact RFC3339 timestamp.")
-	}
-	return parseTimestamp(normalized, true)
-}
-
-// The shared parser intentionally accepts historic source offsets. Request
-// bounds retain the narrower RFC3339 offset range. Call after syntax validation.
-func validActivityOffset(value string) bool {
-	if strings.HasSuffix(value, "Z") {
-		return true
-	}
-	if len(value) < 6 {
-		return false
-	}
-	zone := value[len(value)-6:]
-	return zone[1:3] <= "23" && zone[4:6] <= "59"
-}
-
-// The RFC3339 parser truncates fractions beyond Go's nanosecond precision.
-// Discard only insignificant zeroes before applying the shared retained
-// timestamp limit. Call after validating the request syntax.
-func normalizeActivityFraction(value string) (string, bool) {
-	start := strings.IndexByte(value, '.')
-	if start < 0 {
-		return value, true
-	}
-	fraction := value[start+1:]
-	end := strings.IndexAny(fraction, "Z+-")
-	if end < 0 {
-		return "", false
-	}
-	significant := strings.TrimRight(fraction[:end], "0")
-	if len(significant) > 9 {
-		return "", false
-	}
-	if len(significant) == end {
-		return value, true
-	}
-	if significant == "" {
-		return value[:start] + fraction[end:], true
-	}
-	return value[:start+1] + significant + fraction[end:], true
-}
-
 func activityQuery(r *http.Request, asOf time.Time) (activityWindow, error) {
 	var selected activityWindow
-	invalid := func() (activityWindow, error) {
-		return selected, validationError("Use hours from 1 to 168, or both since/until RFC3339 timestamps representable to nanosecond precision and at most seven days apart, a valid IANA timezone and an optional positive pull_number.")
-	}
-	if len(r.URL.RawQuery) > 4096 {
-		return invalid()
-	}
 	q, err := core.QueryKeys(r, "validation_failed", "hours", "since", "until", "timezone", "pull_number")
 	if err != nil {
 		return selected, err
+	}
+	invalid := func() (activityWindow, error) {
+		return selected, validationError("Use hours from 1 to 168, or both since/until RFC3339 timestamps at most seven days apart, a valid IANA timezone and an optional positive pull_number.")
+	}
+	if len(r.URL.RawQuery) > 4096 {
+		return invalid()
 	}
 	selected.zone = "UTC"
 	if _, ok := q["timezone"]; ok {
@@ -137,20 +83,6 @@ func activityQuery(r *http.Request, asOf time.Time) (activityWindow, error) {
 	}
 	if !validText(selected.zone, 128, true) || strings.TrimSpace(selected.zone) != selected.zone || selected.zone == "Local" {
 		return invalid()
-	}
-	// Linux distributions may install TZif data for compatibility names
-	// that are not IANA zone IDs. Do not accept those host-only aliases.
-	root, _, _ := strings.Cut(selected.zone, "/")
-	switch root {
-	case "localtime", "posix", "posixrules", "right":
-		return invalid()
-	}
-	// Zone names consist of named components, not filesystem path aliases.
-	// Leave actual zone and link resolution to the installed/embedded tzdata.
-	for component := range strings.SplitSeq(selected.zone, "/") {
-		if component == "" || component == "." || component == ".." {
-			return invalid()
-		}
 	}
 	selected.location, err = time.LoadLocation(selected.zone)
 	if err != nil {
@@ -169,11 +101,11 @@ func activityQuery(r *http.Request, asOf time.Time) (activityWindow, error) {
 		if !hasSince || !hasUntil || hasHours {
 			return invalid()
 		}
-		selected.since, err = parseActivityBound(q.Get("since"))
+		selected.since, err = parseTimestamp(q.Get("since"), true)
 		if err != nil {
 			return invalid()
 		}
-		selected.until, err = parseActivityBound(q.Get("until"))
+		selected.until, err = parseTimestamp(q.Get("until"), true)
 		if err != nil {
 			return invalid()
 		}
@@ -189,7 +121,7 @@ func activityQuery(r *http.Request, asOf time.Time) (activityWindow, error) {
 		selected.since = asOf.Add(-time.Duration(hours) * time.Hour)
 	}
 	selected.since, selected.until = selected.since.UTC(), selected.until.UTC()
-	if selected.since.Year() < 0 || selected.until.Year() > 9999 || !selected.since.Before(selected.until) || selected.until.Sub(selected.since) > 7*24*time.Hour || selected.until.After(asOf.Add(5*time.Second)) {
+	if selected.since.IsZero() || selected.until.IsZero() || selected.since.Year() < 0 || selected.until.Year() > 9999 || !selected.since.Before(selected.until) || selected.until.Sub(selected.since) > 7*24*time.Hour || selected.until.After(asOf.Add(5*time.Second)) {
 		return invalid()
 	}
 	return selected, nil
@@ -219,6 +151,8 @@ func newActivity(project string, asOf time.Time, w activityWindow) ActivityRespo
 func activityBucketLabel(at time.Time) string {
 	_, offset := at.Zone()
 	if offset%60 != 0 {
+		// time.Format derives the sign from whole minutes. Use the full
+		// offset so historical negative subminute offsets remain signed.
 		sign := "+"
 		if offset < 0 {
 			sign, offset = "-", -offset
@@ -231,7 +165,7 @@ func activityBucketLabel(at time.Time) string {
 func activity(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		asOf := time.Now().UTC()
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -283,9 +217,9 @@ func activityRange(project, kind string, w activityWindow) (string, []any) {
 		filter += " AND pull_number=?"
 		args = append(args, w.pull)
 	}
-	args = append(args, w.since.Unix(), w.since.Nanosecond(), w.until.Unix(), w.until.Nanosecond(), activityRowLimit+1)
+	args = append(args, w.since.Unix(), w.since.Nanosecond(), w.until.Unix(), w.until.Nanosecond())
 	return " FROM " + table + filter + ` AND finish_seconds IS NOT NULL
- AND (finish_seconds,finish_nanos)>=(?,?) AND (finish_seconds,finish_nanos)<(?,?) LIMIT ?`, args
+ AND (finish_seconds,finish_nanos)>=(?,?) AND (finish_seconds,finish_nanos)<(?,?) LIMIT 10001`, args
 }
 func activityLimit() error {
 	return core.Fail("review_activity_limit", "This activity window contains too many retained result or attempt candidates. Narrow the time window or select pull_number.", http.StatusConflict)

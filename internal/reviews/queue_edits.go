@@ -10,13 +10,13 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"slices"
 	"sort"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/publicsite"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // QueueEditRequest changes only selected queue metadata, visibility and order. It is
@@ -91,6 +91,14 @@ func readQueueEditJSON(w http.ResponseWriter, r *http.Request, dst *QueueEditReq
 }
 
 func validateQueueEdit(req *QueueEditRequest) error {
+	return validateQueueEditSelection(req, true)
+}
+
+const maxQueueEditBatch = 100
+
+// The public patch route caps each batch. The execution publisher already
+// owns the validated configuration and can project a larger saved order.
+func validateQueueEditSelection(req *QueueEditRequest, bounded bool) error {
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
@@ -100,7 +108,7 @@ func validateQueueEdit(req *QueueEditRequest) error {
 	if req.Retired == nil {
 		req.Retired = []RetiredPull{}
 	}
-	if (len(req.Queue)+len(req.Retired) < 1 && req.Order == nil) || len(req.Queue)+len(req.Retired) > maxQueuePulls {
+	if (len(req.Queue)+len(req.Retired) < 1 && req.Order == nil) || bounded && len(req.Queue)+len(req.Retired) > maxQueueEditBatch {
 		return validationError("Select between one and 100 queue entries and retirements.")
 	}
 	seen := make(map[int64]struct{}, len(req.Queue)+len(req.Retired))
@@ -130,7 +138,7 @@ func validateQueueEdit(req *QueueEditRequest) error {
 		seen[retired.Number] = struct{}{}
 	}
 	if req.Order != nil {
-		if len(req.Order) < 1 || len(req.Order) > maxQueuePulls {
+		if len(req.Order) < 1 || bounded && len(req.Order) > maxQueueEditBatch {
 			return validationError("Order must select between one and 100 visible pull requests.")
 		}
 		ordered := make(map[int64]bool, len(req.Order))
@@ -151,7 +159,7 @@ func validateQueueEdit(req *QueueEditRequest) error {
 
 func editQueue(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.AdminScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -191,10 +199,10 @@ func editQueue(store *core.Store) http.HandlerFunc {
 }
 
 func publishQueueEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, req QueueEditRequest, body []byte) (Receipt, error) {
-	return publishQueueEditWithRetirementOwner(ctx, tx, scope, req, body, true)
+	return publishQueueEditMode(ctx, tx, scope, req, body, false, 0)
 }
 
-func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope core.Scope, req QueueEditRequest, body []byte, deliveryOwned bool) (Receipt, error) {
+func publishQueueEditMode(ctx context.Context, tx *sql.Tx, scope core.Scope, req QueueEditRequest, body []byte, execution bool, restore int64) (Receipt, error) {
 	var repository int64
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&repository); err != nil {
 		return Receipt{}, err
@@ -217,18 +225,34 @@ func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope 
 	if revision == math.MaxInt64 {
 		return Receipt{}, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", http.StatusConflict)
 	}
-	configured, err := configuredExecutionMembership(ctx, tx, scope.ProjectID)
-	if err != nil {
-		return Receipt{}, err
-	}
-	if configured != nil {
-		if len(req.Order)+len(req.Retired) != 0 {
-			return Receipt{}, executionOwnsQueue()
+	write := newHistorySnapshotWrite(scope.ProjectID, revision+1)
+	if !execution {
+		version, err := currentExecutionQueueVersion(ctx, tx, scope.ProjectID)
+		if err != nil {
+			return Receipt{}, err
 		}
-		for _, pull := range req.Queue {
-			if !slices.Contains(configured, pull.Number) {
+		queue, err := snapshotQueue(ctx, tx, scope.ProjectID, previousID)
+		if err != nil {
+			return Receipt{}, err
+		}
+		if previousID != "" && queue == nil {
+			return Receipt{}, historyInconsistent()
+		}
+		if version != "" {
+			if len(req.Order)+len(req.Retired) > 0 {
 				return Receipt{}, executionOwnsQueue()
 			}
+			members := make(map[int64]bool, len(queue))
+			for _, number := range queue {
+				members[number] = true
+			}
+			for _, pull := range req.Queue {
+				if !members[pull.Number] {
+					return Receipt{}, executionOwnsQueue()
+				}
+			}
+		} else if write.queueOverride, err = editStandaloneQueue(queue, req); err != nil {
+			return Receipt{}, err
 		}
 	}
 	next := revision + 1
@@ -241,7 +265,6 @@ func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO review_snapshots(project_id,snapshot_id,revision,repository_id,source,observed_at,recorded_at,payload_sha256) VALUES(?,?,?,?,?,?,?,?)`, scope.ProjectID, id, next, req.RepositoryID, req.Source, observed, recorded, hex.EncodeToString(digest[:])); err != nil {
 		return Receipt{}, err
 	}
-	write := newHistorySnapshotWrite(scope.ProjectID, next)
 	type selectedPull struct {
 		body     []any
 		position int
@@ -281,10 +304,12 @@ func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope 
 			return Receipt{}, err
 		}
 	}
-	positions := make([]int, 0, len(req.Order))
+	order := req.Order
+	order = nil
+	positions := make([]int, 0, len(order))
 	// Resolve only the bounded selection after metadata upserts. Publish each
 	// pull once so its new body and position share one historical membership.
-	for _, number := range req.Order {
+	for _, number := range order {
 		pull, upserted := pulls[number]
 		if !upserted {
 			var retired bool
@@ -311,7 +336,7 @@ func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope 
 		positions = append(positions, pull.position)
 	}
 	sort.Ints(positions)
-	for i, number := range req.Order {
+	for i, number := range order {
 		pull := pulls[number]
 		pull.position = positions[i]
 		pulls[number] = pull
@@ -328,8 +353,7 @@ func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope 
 	}
 	for _, selected := range req.Retired {
 		var exists, alreadyRetired bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_pulls c
- WHERE c.project_id=?1 AND c.number=?2 AND `+deliverySelectedAtRevision+`)`, scope.ProjectID, selected.Number, revision).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_pulls WHERE project_id=? AND number=?)`, scope.ProjectID, selected.Number).Scan(&exists); err != nil {
 			return Receipt{}, err
 		}
 		if !exists {
@@ -341,10 +365,15 @@ func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope 
 		if alreadyRetired {
 			return Receipt{}, validationError("A retirement must target a currently visible pull request.")
 		}
-		if err := write.retired(ctx, tx, selected.Number, nextRetired, selected.Reason, deliveryOwned); err != nil {
+		if err := write.retired(ctx, tx, selected.Number, nextRetired, selected.Reason); err != nil {
 			return Receipt{}, err
 		}
 		nextRetired++
+	}
+	if restore != 0 {
+		if err := write.remove(ctx, tx, historyRetiredRecord, []any{restore}); err != nil {
+			return Receipt{}, err
+		}
 	}
 	if err := write.applyCurrent(ctx, tx, id, revision); err != nil {
 		return Receipt{}, err
@@ -356,4 +385,48 @@ func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope 
 		return Receipt{}, err
 	}
 	return Receipt{ID: id, Revision: next, Outcome: "queue_edited"}, nil
+}
+
+func editStandaloneQueue(queue []int64, req QueueEditRequest) ([]int64, error) {
+	members := make(map[int64]bool, len(queue)+len(req.Queue))
+	for _, number := range queue {
+		members[number] = true
+	}
+	for _, item := range req.Retired {
+		if !members[item.Number] {
+			return nil, validationError("A retirement must target a currently visible pull request.")
+		}
+		delete(members, item.Number)
+	}
+	ordered := make([]int64, 0, len(members)+len(req.Queue))
+	for _, number := range queue {
+		if members[number] {
+			ordered = append(ordered, number)
+		}
+	}
+	for _, pull := range req.Queue {
+		if !members[pull.Number] {
+			ordered = append(ordered, pull.Number)
+			members[pull.Number] = true
+		}
+	}
+	for _, number := range req.Order {
+		if !members[number] {
+			return nil, validationError("Order must select currently visible pull requests.")
+		}
+	}
+	if len(req.Order) != 0 {
+		selected := make(map[int64]bool, len(req.Order))
+		for _, number := range req.Order {
+			selected[number] = true
+		}
+		next := 0
+		for i, number := range ordered {
+			if selected[number] {
+				ordered[i] = req.Order[next]
+				next++
+			}
+		}
+	}
+	return ordered, nil
 }

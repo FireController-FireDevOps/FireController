@@ -1,6 +1,6 @@
 // Package opvars owns operator variables: short opaque key/value strings set
 // by an administrator and read by any project credential. The service stores,
-// resolves and returns them; it never interprets a value.
+// resolves and returns them. It also stores typed settings in a separate key namespace.
 package opvars
 
 import (
@@ -17,40 +17,18 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/opvarsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvarsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
-
-// Domain identifies the append-only operator-variable history.
-const Domain = "operator_variables"
 
 // EnsureSchema creates the single append-only history table. The current
 // value of a variable is its highest retained revision; a NULL value records
 // an unset. Instance-wide rows use the empty project identity.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, 1, currentSchema, matchSchemaDDL, nil)
-}
-
-var currentSchema = []core.SchemaObject{
-	{Type: "table", Name: "operator_variable_history", Table: "operator_variable_history", SQL: `CREATE TABLE operator_variable_history (
- project_id TEXT NOT NULL,
- key TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>=1),
- value TEXT,
- actor_id TEXT NOT NULL,
- created_at TEXT NOT NULL,
- PRIMARY KEY(project_id,key,revision)
- )`},
-}
-
-func matchSchemaDDL(actual, expected string) bool {
-	return actual == expected
-}
-
-// SchemaSQL returns the exact storage layout used by startup and backup.
-func SchemaSQL() []string {
-	return []string{currentSchema[0].SQL}
+	return store.EnsureSchema(ctx, "operator_variables")
 }
 
 // Variable is one effective value after resolving a project override over the
@@ -148,12 +126,18 @@ func storageProject(scope, project string) string {
 // Register mounts the project-scoped routes. Reads use ordinary project read
 // permission; writes use administrative scope, and instance-wide writes also
 // require an instance administrator.
-func Register(mux apiroutes.Registrar, store *core.Store) {
+// Setting stores serve the registry settings kept in their own records.
+func Register(mux apiroutes.Registrar, store *core.Store, settingStores ...Store) {
 	base := "/api/v1/projects/{project_id}/vars"
 	apiroutes.Client(mux).HandleFunc("GET "+base, list(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}", read(store))
 	apiroutes.Private(mux).HandleFunc("PUT "+base+"/{key}", write(store))
-	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store))
+	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store, false))
+	kept := stores{}
+	for _, s := range settingStores {
+		kept[s.Name] = s
+	}
+	registerSettings(mux, store, kept)
 }
 
 func respond(w http.ResponseWriter, v any, err error) {
@@ -165,7 +149,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 }
 
 func readScope(store *core.Store, w http.ResponseWriter, r *http.Request, keys ...string) (core.Scope, queryValues, bool) {
-	scope, err := store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(store, r)
 	var q queryValues
 	if err == nil {
 		q.values, err = core.QueryKeys(r, "invalid_query", keys...)
@@ -201,11 +185,9 @@ func scanEntry(value sql.NullString, rev int64, actor, at string) (Entry, error)
 	return e, nil
 }
 
-// SQLite stores TEXT as UTF-8 or UTF-16. Bound the raw read at twice the
-// UTF-8 contract; scanEntry and the write comparison validate decoded bytes.
-var storedValue = `CASE WHEN typeof(value)='text' AND length(CAST(value AS BLOB))<=` + strconv.Itoa(2*opvarsmodel.MaxValueBytes) + ` THEN value END, value IS NULL`
+var storedValue = `CASE WHEN typeof(value)='text' AND length(CAST(value AS BLOB))<=` + strconv.Itoa(opvarsmodel.MaxValueBytes) + ` THEN value END, value IS NULL`
 
-var currentQuery = `SELECT h.project_id,h.key,typeof(h.key)='text',h.revision,` + storedValue + `,h.actor_id,h.created_at FROM operator_variable_history h
+var currentQuery = `SELECT h.project_id,h.key,h.revision,` + storedValue + `,h.actor_id,h.created_at FROM operator_variable_history h
  WHERE h.project_id IN ('',?) AND h.revision=(SELECT max(revision) FROM operator_variable_history m WHERE m.project_id=h.project_id AND m.key=h.key)`
 
 // current returns the latest entry per key for the instance and the project.
@@ -215,7 +197,7 @@ func current(ctx context.Context, tx *sql.Tx, project, key string, setOnly bool)
 		q += ` AND h.key=?`
 		args = append(args, key)
 	} else {
-		q += ` AND h.key NOT GLOB 'settings.:*'`
+		q += ` AND h.key NOT GLOB 'settings.*'`
 	}
 	if setOnly {
 		q += ` AND h.value IS NOT NULL`
@@ -230,11 +212,11 @@ func current(ctx context.Context, tx *sql.Tx, project, key string, setOnly bool)
 		var p, k, actor, at string
 		var rev int64
 		var value sql.NullString
-		var unset, textKey bool
-		if err = rows.Scan(&p, &k, &textKey, &rev, &value, &unset, &actor, &at); err != nil {
+		var unset bool
+		if err = rows.Scan(&p, &k, &rev, &value, &unset, &actor, &at); err != nil {
 			return nil, nil, err
 		}
-		if !textKey || !opvarsmodel.ValidKey(k) || !value.Valid && !unset {
+		if !validStoredKey(k) || !value.Valid && !unset {
 			return nil, nil, unavailable()
 		}
 		e, err := scanEntry(value, rev, actor, at)
@@ -322,7 +304,7 @@ func read(store *core.Store) http.HandlerFunc {
 			return
 		}
 		key := r.PathValue("key")
-		if !opvarsmodel.ValidKey(key) {
+		if !opvarsmodel.ValidOpaqueKey(key) {
 			core.WriteError(w, invalid())
 			return
 		}
@@ -353,7 +335,7 @@ type writeRequest struct {
 
 func write(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.AdminScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err == nil {
 			_, err = core.QueryKeys(r, "invalid_query")
 		}
@@ -380,7 +362,7 @@ func write(store *core.Store) http.HandlerFunc {
 			}
 			value = &v
 		}
-		if !opvarsmodel.ValidKey(key) || !opvarsmodel.ValidScope(body.Scope) || value != nil && !opvarsmodel.ValidValue(*value) || body.ExpectedRevision != nil && (*body.ExpectedRevision < 0 || *body.ExpectedRevision == math.MaxInt64) {
+		if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(body.Scope) || value != nil && !opvarsmodel.ValidValue(*value) || body.ExpectedRevision != nil && (*body.ExpectedRevision < 0 || *body.ExpectedRevision == math.MaxInt64) {
 			core.WriteError(w, invalid())
 			return
 		}
@@ -393,7 +375,7 @@ func write(store *core.Store) http.HandlerFunc {
 		target := storageProject(body.Scope, scope.ProjectID)
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "operator.variable.write", Target: body.Scope + ":" + key, Key: idempotency, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if body.Scope == opvarsmodel.ScopeInstance {
-				admin, err := core.IsInstanceAdministrator(ctx, tx, scope)
+				admin, err := apiroutes.InstanceCondition(ctx, tx, scope, permissions.InstanceVariable)
 				if err != nil {
 					return nil, err
 				}
@@ -401,49 +383,53 @@ func write(store *core.Store) http.HandlerFunc {
 					return nil, instanceAdminRequired()
 				}
 			}
-			var rev int64
-			var value sql.NullString
-			var unset bool
-			err := tx.QueryRowContext(ctx, `SELECT revision,`+storedValue+` FROM operator_variable_history WHERE project_id=? AND key=? ORDER BY revision DESC LIMIT 1`, target, key).Scan(&rev, &value, &unset)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, err
-			}
-			if err == nil && ((!value.Valid && !unset) || (value.Valid && !opvarsmodel.ValidValue(value.String))) {
-				return nil, unavailable()
-			}
-			if req.ExpectedRevision != nil && *req.ExpectedRevision != rev {
-				return nil, conflict(rev)
-			}
-			if req.Value == nil && !value.Valid || req.Value != nil && value.Valid && value.String == *req.Value {
-				return Receipt{key, body.Scope, rev, "unchanged"}, nil
-			}
-			if req.Value != nil && !value.Valid {
-				var set int
-				if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM operator_variable_history h WHERE h.project_id=? AND h.value IS NOT NULL AND h.revision=(SELECT max(revision) FROM operator_variable_history m WHERE m.project_id=h.project_id AND m.key=h.key)`, target).Scan(&set); err != nil {
-					return nil, err
-				}
-				if set >= opvarsmodel.MaxKeys {
-					return nil, tooMany()
-				}
-			}
-			at := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
-			var stored any
-			if req.Value != nil {
-				stored = *req.Value
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES(?,?,?,?,?,?)`, target, key, rev+1, stored, scope.PrincipalID, at); err != nil {
-				return nil, err
-			}
-			// Backup ordering observes the event allocator before timestamps.
-			// Mark real changes atomically without storing an opaque value in
-			// the event stream. No-op/idempotent retries do not append events.
-			if err := core.AppendEvent(ctx, tx, scope, "operator.variable.updated", key, rev+1, struct{}{}); err != nil {
-				return nil, err
-			}
-			return Receipt{key, body.Scope, rev + 1, "updated"}, nil
+			return writeValue(ctx, tx, target, key, scope.PrincipalID, req)
 		})
 		respond(w, json.RawMessage(result), err)
 	}
+}
+
+func writeValue(ctx context.Context, tx *sql.Tx, target, storageKey, actor string, req writeRequest) (Receipt, error) {
+	var rev int64
+	var value sql.NullString
+	var unset bool
+	err := tx.QueryRowContext(ctx, `SELECT revision,`+storedValue+` FROM operator_variable_history WHERE project_id=? AND key=? ORDER BY revision DESC LIMIT 1`, target, storageKey).Scan(&rev, &value, &unset)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, err
+	}
+	if err == nil && ((!value.Valid && !unset) || (value.Valid && !opvarsmodel.ValidValue(value.String))) {
+		return Receipt{}, unavailable()
+	}
+	if descriptor, typed := settingsmodel.StoredDescriptor(storageKey); typed && value.Valid && !descriptor.ValidValue(value.String) {
+		return Receipt{}, unavailable()
+	}
+	if req.ExpectedRevision != nil && *req.ExpectedRevision != rev {
+		if storageKey != req.Key {
+			return Receipt{}, &core.Error{Code: "setting_revision_conflict", Message: "Reload the setting before replacing it.", Status: 409, Details: map[string]int64{"current_revision": rev}}
+		}
+		return Receipt{}, conflict(rev)
+	}
+	if req.Value == nil && !value.Valid || req.Value != nil && value.Valid && value.String == *req.Value {
+		return Receipt{req.Key, req.Scope, rev, "unchanged"}, nil
+	}
+	if req.Value != nil && !value.Valid && storageKey == req.Key {
+		var set int
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM operator_variable_history h WHERE h.project_id=? AND h.key NOT GLOB 'settings.:*' AND h.value IS NOT NULL AND h.revision=(SELECT max(revision) FROM operator_variable_history m WHERE m.project_id=h.project_id AND m.key=h.key)`, target).Scan(&set); err != nil {
+			return Receipt{}, err
+		}
+		if set >= opvarsmodel.MaxKeys {
+			return Receipt{}, tooMany()
+		}
+	}
+	at := core.ReceiptTimestamp(time.Now())
+	var stored any
+	if req.Value != nil {
+		stored = *req.Value
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES(?,?,?,?,?,?)`, target, storageKey, rev+1, stored, actor, at); err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{req.Key, req.Scope, rev + 1, "updated"}, nil
 }
 
 func selectedRevision(v string) (int64, error) {
@@ -454,7 +440,7 @@ func selectedRevision(v string) (int64, error) {
 	return n, nil
 }
 
-func history(store *core.Store) http.HandlerFunc {
+func history(store *core.Store, typed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, q, ok := readScope(store, w, r, "scope", "limit", "cursor")
 		if !ok {
@@ -465,7 +451,25 @@ func history(store *core.Store) http.HandlerFunc {
 		if !present {
 			selected = opvarsmodel.ScopeInstance
 		}
-		if !opvarsmodel.ValidKey(key) || !opvarsmodel.ValidScope(selected) {
+		stored := key
+		var descriptor settingsmodel.Descriptor
+		if typed {
+			var registered bool
+			descriptor, registered = settingsmodel.Lookup(key)
+			if !registered {
+				core.WriteError(w, core.Fail("unknown_setting", "No setting is registered for this key.", 400))
+				return
+			}
+			if !descriptor.ValidScope(selected) {
+				core.WriteError(w, invalid())
+				return
+			}
+			if descriptor.Store != "" {
+				core.WriteError(w, core.Fail("setting_history_unavailable", "This setting is kept in its own revisioned record; read that record's history instead.", 409))
+				return
+			}
+			stored = descriptor.StorageKey()
+		} else if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(selected) {
 			core.WriteError(w, invalid())
 			return
 		}
@@ -478,7 +482,7 @@ func history(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		filter := "operator-variable-history:" + selected + ":" + key
+		filter := "operator-variable-history:" + selected + ":" + stored
 		cursor, _ := q.get("cursor")
 		after, err := store.ParseCursor(scope, filter, cursor)
 		var before int64
@@ -492,7 +496,17 @@ func history(store *core.Store) http.HandlerFunc {
 		target := storageProject(selected, scope.ProjectID)
 		out := Page{Items: make([]HistoryItem, 0, limit)}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			query, args := `SELECT revision,`+storedValue+`,actor_id,created_at FROM operator_variable_history WHERE project_id=? AND key=?`, []any{target, key}
+			if typed {
+				if err := settingCollision(ctx, tx, scope.ProjectID, key); err != nil {
+					return err
+				}
+				if descriptor.WorkerID != "" {
+					if err := core.CheckWorker(ctx, tx, scope.ProjectID, descriptor.WorkerID); err != nil {
+						return err
+					}
+				}
+			}
+			query, args := `SELECT revision,`+storedValue+`,actor_id,created_at FROM operator_variable_history WHERE project_id=? AND key=?`, []any{target, stored}
 			if before > 0 {
 				query += ` AND revision<?`
 				args = append(args, before)
@@ -510,7 +524,7 @@ func history(store *core.Store) http.HandlerFunc {
 				if err = rows.Scan(&rev, &value, &unset, &actor, &at); err != nil {
 					return err
 				}
-				if !value.Valid && !unset {
+				if !value.Valid && !unset || typed && value.Valid && !descriptor.ValidValue(value.String) {
 					return unavailable()
 				}
 				e, err := scanEntry(value, rev, actor, at)

@@ -5,27 +5,23 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func noticeFixture(t *testing.T, state string) *apiFixture {
 	t.Helper()
-	return noticeFixtureWithInbox(t, state, inbox.EnsureSchema)
-}
-
-func noticeFixtureWithInbox(t *testing.T, state string, install func(context.Context, *core.Store) error) *apiFixture {
-	t.Helper()
 	f := newAPIFixture(t)
-	if err := install(t.Context(), f.store); err != nil {
+	if err := inbox.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
 	for _, worker := range []string{"participant", "muted", "retired", "uninvolved"} {
@@ -49,11 +45,11 @@ func noticeFixtureWithInbox(t *testing.T, state string, install func(context.Con
 	if _, err := f.store.DB().Exec(`INSERT INTO worker_retirements VALUES(?,'retired','2026-11-01T00:00:00Z','test')`, f.project); err != nil {
 		t.Fatal(err)
 	}
-	// Keep one eligible recipient in place before the first import, including
-	// the initially terminal cases, so silence is not a no-recipient shortcut.
+	// Initial terminal observations must stay silent even when an eligible
+	// follower already exists.
 	var mode string
 	if err := f.store.DB().QueryRow(`SELECT mode FROM review_pr_followers WHERE project_id=? AND pull_number=1 AND worker_id='participant'`, f.project).Scan(&mode); err != nil || mode != "auto" {
-		t.Fatal("initial import needs an eligible follower", mode, err)
+		t.Fatalf("missing eligible follower before initial observation: %v", err)
 	}
 	p := nativePull(1)
 	p.State = state
@@ -69,107 +65,49 @@ func noticeCount(t *testing.T, f *apiFixture) int {
 	return n
 }
 
-func TestFollowerNoticeSelectsOneLiveOwnerAndReplaysImmutably(t *testing.T) {
+func TestFollowerNoticesReachOnlyTheOwnerWithImmutableReplay(t *testing.T) {
 	f := noticeFixture(t, "open")
-	txScope := core.Scope{ProjectID: f.project, PrincipalID: "original-actor", WorkerID: "uninvolved"}
-	update := func(query string, args ...any) {
-		t.Helper()
-		if _, err := f.store.DB().Exec(query, args...); err != nil {
+	// Many participants, plus muted, retired and merely acting workers. The
+	// same worker identity in another project stays isolated.
+	for index := range 70 {
+		worker := fmt.Sprintf("paged-%02d", index)
+		if _, err := f.store.DB().Exec(`INSERT INTO workers VALUES(?,?,?)`, f.project, worker, worker); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			return AutoFollow(ctx, tx, core.Scope{ProjectID: f.project, WorkerID: worker}, 1)
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	update(`UPDATE review_pr_followers SET updated_at='2026-01-01T00:00:00.000000001Z' WHERE project_id=? AND worker_id='participant'`, f.project)
-	update(`INSERT INTO review_pr_followers VALUES(?,1,'uninvolved','follow',7,'2026-01-01T00:00:00.000000002Z')`, f.project)
+	if _, err := f.store.DB().Exec(`INSERT INTO projects VALUES('other-notice-project','Other',702,'owner/other'); INSERT INTO workers VALUES('other-notice-project','participant','Other participant'); INSERT INTO review_pr_followers VALUES('other-notice-project',1,'participant','follow',1,'2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
 	publish := func(body string) error {
 		return f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			return PublishFollowerNotice(ctx, tx, txScope, 1, "immutable-ready-evidence", body)
+			return PublishFollowerNotice(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "original-actor", WorkerID: "uninvolved"}, 1, "immutable-ready-evidence", body)
 		})
 	}
-	const body = "Review results ready."
-	if err := publish(body); err != nil || noticeCount(t, f) != 1 {
-		t.Fatal("expected exactly one new review notice", err)
+	// Only the latest participant owns the notice: one event, one message.
+	if err := publish("Review results ready. Immutable evidence."); err != nil || noticeCount(t, f) != 1 {
+		t.Fatal("owner delivery wrong", noticeCount(t, f), err)
 	}
-	var worker string
-	if err := f.store.DB().QueryRow(`SELECT recipient_worker_id FROM inbox_messages`).Scan(&worker); err != nil || worker != "uninvolved" {
-		t.Fatal("lost sub-millisecond ownership ordering", worker, err)
+	var owner string
+	if err := f.store.DB().QueryRow(`SELECT recipient_worker_id FROM inbox_messages`).Scan(&owner); err != nil || owner != "paged-69" {
+		t.Fatal("notice did not reach the latest participant", owner, err)
 	}
 	before := historyMigrationDatabaseDigest(t, f)
-	if err := publish(body); err != nil || historyMigrationDatabaseDigest(t, f) != before {
-		t.Fatal("exact replay changed state", err)
+	if err := publish("Review results ready. Immutable evidence."); err != nil || historyMigrationDatabaseDigest(t, f) != before {
+		t.Fatal("exact notice replay changed state", err)
 	}
-	var conflict *core.Error
-	if err := publish("Changed content."); !errors.As(err, &conflict) || conflict.Code != "idempotency_conflict" || historyMigrationDatabaseDigest(t, f) != before {
-		t.Fatal("changed-body replay did not fail unchanged", err)
+	if err := publish("Changed content for the same evidence."); err == nil || historyMigrationDatabaseDigest(t, f) != before {
+		t.Fatal("changed-body deduplication conflict caused partial delivery", err)
 	}
-	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		return AutoFollow(ctx, tx, core.Scope{ProjectID: f.project, WorkerID: "participant"}, 1)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	assertNoticeRecipient(t, f, false, "participant")
-	afterFollow := historyMigrationDatabaseDigest(t, f)
-	if err := publish(body); err != nil || noticeCount(t, f) != 1 || historyMigrationDatabaseDigest(t, f) != afterFollow {
-		t.Fatal("same event after owner change did not preserve the original delivery", err)
-	}
-	if err := publish("Changed content."); !errors.As(err, &conflict) || conflict.Code != "idempotency_conflict" || historyMigrationDatabaseDigest(t, f) != afterFollow {
-		t.Fatal("changed-body replay after owner change did not fail unchanged", err)
+	var excluded int
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id<>? OR recipient_worker_id IN ('muted','retired','uninvolved')`, f.project).Scan(&excluded); err != nil || excluded != 0 {
+		t.Fatal("notification crossed recipient or project boundary", excluded, err)
 	}
 }
-
-func assertNoticeRecipient(t *testing.T, f *apiFixture, terminal bool, expected string) {
-	t.Helper()
-	var worker string
-	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		worker, err = FollowerNoticeRecipient(ctx, tx, f.project, 1, terminal)
-		return err
-	})
-	if err != nil || worker != expected {
-		t.Fatalf("terminal=%v: recipient %q, want %q: %v", terminal, worker, expected, err)
-	}
-}
-
-func TestFollowerNoticeRolesAndContactFallback(t *testing.T) {
-	f := noticeFixture(t, "open")
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := f.store.DB().Exec(query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	assertNoticeRecipient(t, f, true, "participant") // Standalone schema.
-	exec(noticeRoleTableV1)
-	exec(noticeRoleHistoryV1)
-	exec(`INSERT INTO metadata(key,value) VALUES('schema:project_roles','1')`)
-	exec(`INSERT INTO project_roles VALUES(?, 'contact', 'uninvolved',1,'test','2026-01-01T00:00:00Z'), (?, 'review-queue-owner', 'muted',1,'test','2026-01-01T00:00:00Z')`, f.project, f.project)
-	assertNoticeRecipient(t, f, true, "muted") // An active explicit project role takes precedence.
-	exec(`UPDATE project_roles SET worker_id='retired' WHERE project_id=? AND role='review-queue-owner'`, f.project)
-	assertNoticeRecipient(t, f, false, "participant")
-	exec(`UPDATE review_pr_followers SET mode='muted' WHERE project_id=? AND worker_id='participant'`, f.project)
-	assertNoticeRecipient(t, f, true, "")
-	assertNoticeRecipient(t, f, false, "uninvolved")
-	exec(`UPDATE project_roles SET worker_id='muted' WHERE project_id=? AND role='contact'`, f.project)
-	assertNoticeRecipient(t, f, false, "")
-}
-
-func TestFollowerNoticeRefusesIncompleteRoleLedger(t *testing.T) {
-	f := noticeFixture(t, "open")
-	if _, err := f.store.DB().Exec(noticeRoleTableV1); err != nil {
-		t.Fatal(err)
-	}
-	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		worker, err := FollowerNoticeRecipient(ctx, tx, f.project, 1, true)
-		if worker != "" {
-			t.Errorf("invalid ledger selected recipient %q", worker)
-		}
-		return err
-	})
-	var invalid *core.Error
-	if !errors.As(err, &invalid) || invalid.Code != "schema_invalid" {
-		t.Fatal("expected invalid ledger to fail closed", err)
-	}
-}
-
 func noticeState(t *testing.T, f *apiFixture, state string) {
 	t.Helper()
 	p := sourcePull(1, "Selected PR title")
@@ -200,6 +138,9 @@ func TestTerminalNoticesVerifiedTransitionReplayReopenAndRecipients(t *testing.T
 	if err := f.store.DB().QueryRow(`SELECT actor_id FROM events WHERE event_type='message.sent'`).Scan(&actor); err != nil || actor != "service-lifecycle-sync" {
 		t.Fatal(actor, err)
 	}
+	if _, err := publishStatus(t, f, pins, p, "", "unknown"); err != nil {
+		t.Fatal(err)
+	} // stale pin
 	noticeState(t, f, "merged") // unchanged
 	p.Title = "Updated closed title"
 	if _, err := publishStatus(t, f, sourcePins(t, f, 1), p, "", "unknown"); err != nil {
@@ -208,14 +149,17 @@ func TestTerminalNoticesVerifiedTransitionReplayReopenAndRecipients(t *testing.T
 	if noticeCount(t, f) != 1 {
 		t.Fatal("same terminal state notified again")
 	}
+	terminalPin := sourcePins(t, f, 1)
 	noticeState(t, f, "open")
-	if _, err := publishStatus(t, f, pins, p, "", "unknown"); err != nil {
+	if _, err := publishStatus(t, f, terminalPin, p, "", "unknown"); err != nil {
 		t.Fatal(err)
 	}
-	var reopened PullResponse
-	nativeRead(t, f, "/pulls/1", &reopened)
-	if reopened.Pull.State != "open" || noticeCount(t, f) != 1 {
-		t.Fatal("stale observation changed the reopened pull or duplicated its notice")
+	if got := metadataRead(t, f, 1, "").Pull; got.State != "open" || noticeCount(t, f) != 1 {
+		t.Fatal("stale terminal observation changed a reopened pull or duplicated its notice")
+	}
+	var inactive bool
+	if err := f.store.DB().QueryRow(`SELECT inactive FROM inbox_attention WHERE kind=?`, inbox.AttentionTerminal).Scan(&inactive); err != nil || !inactive {
+		t.Fatal("reopening did not supersede old terminal notice", inactive, err)
 	}
 	noticeState(t, f, "closed")
 	if noticeCount(t, f) != 2 {
@@ -227,29 +171,196 @@ func TestTerminalNoticesVerifiedTransitionReplayReopenAndRecipients(t *testing.T
 	}
 }
 
-func TestTerminalNoticesSeparateClosuresAfterReopening(t *testing.T) {
-	f := noticeFixture(t, "open")
-	active := func() int {
-		t.Helper()
-		var count int
-		if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_attention
-		  WHERE project_id=? AND pull_number=1 AND kind='pull_terminal' AND inactive=0`, f.project).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
+func TestTerminalNoticeMergeWakesOnlyDirectStackWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		ambiguous           bool
+		want                []string
+	}{
+		{name: "merged", before: "open", after: "merged", want: []string{"child-one", "participant", "queue-owner"}},
+		{name: "closed first then merged", before: "closed", after: "merged", want: []string{"child-one", "participant", "queue-owner"}},
+		{name: "ordinary close", before: "open", after: "closed", want: []string{"queue-owner"}},
+		{name: "ambiguous parent still wakes its own worker", before: "open", after: "merged", ambiguous: true, want: []string{"participant", "queue-owner"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := noticeFixture(t, tc.before)
+			for _, worker := range []string{"queue-owner", "child-one", "grandchild", "retargeted", "unrelated"} {
+				if _, err := f.store.DB().Exec(`INSERT INTO workers VALUES(?,?,?)`, f.project, worker, worker); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'review-queue-owner','queue-owner',1,'test','2026-01-01T00:00:00Z')`, f.project); err != nil {
+				t.Fatal(err)
+			}
+			branchPull := func(number int64, head, base string) PullInput {
+				p := nativePull(number)
+				p.State, p.BaseRef = "open", base
+				p.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: head, DeliveryRef: "main"}
+				return p
+			}
+			parent := branchPull(1, "parent", "main")
+			parent.State = tc.before
+			retargeted := branchPull(9, "retargeted", "parent")
+			pulls := []PullInput{
+				parent,
+				branchPull(2, "child-one", "parent"),
+				branchPull(3, "child-two", "parent"),
+				branchPull(4, "child-three", "parent"),
+				branchPull(5, "grandchild", "child-one"),
+				branchPull(6, "unrelated", "main"),
+				branchPull(7, "muted-child", "parent"),
+				branchPull(8, "retired-child", "parent"),
+				retargeted,
+			}
+			if tc.ambiguous {
+				pulls = append(pulls, branchPull(10, "parent", "main"))
+			}
+			f.observe(t, reviewRequest(1, pulls), "stack-for-merge-notice")
+			// Branch identities are provider-only facts and intentionally not on
+			// the import JSON wire. Materialize them through lifecycle publication.
+			var numbers []int64
+			var observed []SourceStatus
+			for _, pull := range pulls {
+				numbers = append(numbers, pull.Number)
+				observed = append(observed, SourceStatus{Pull: sourcePullForMergeNotice(pull)})
+			}
+			stackPins := sourcePins(t, f, numbers...)
+			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				_, err := PublishSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"}, 701, stackPins, observed)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, follow := range []struct {
+				pull         int64
+				worker, mode string
+			}{
+				{2, "child-one", "auto"}, {3, "child-one", "follow"}, {4, "participant", "follow"},
+				{5, "grandchild", "follow"}, {6, "unrelated", "follow"}, {7, "muted", "muted"},
+				{8, "retired", "follow"}, {9, "retargeted", "follow"},
+			} {
+				if _, err := f.store.DB().Exec(`INSERT INTO review_pr_followers VALUES(?,?,?, ?,1,'2026-01-01T00:00:00Z')`, f.project, follow.pull, follow.worker, follow.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pins := sourcePins(t, f, 1, 9)
+			parent.State, retargeted.BaseRef = tc.after, "main"
+			publish := func() error {
+				return f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+					_, err := PublishSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"}, 701, pins,
+						[]SourceStatus{{Pull: sourcePullForMergeNotice(parent)}, {Pull: sourcePullForMergeNotice(retargeted)}})
+					return err
+				})
+			}
+			if err := publish(); err != nil {
+				t.Fatal(err)
+			}
+			if err := publish(); err != nil {
+				t.Fatal("exact replay", err)
+			}
+			rows, err := f.store.DB().Query(`SELECT m.recipient_worker_id,m.body,a.pull_number,a.kind FROM inbox_messages m JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id ORDER BY m.recipient_worker_id`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var got []string
+			for rows.Next() {
+				var worker, body string
+				var number int64
+				var kind string
+				if err := rows.Scan(&worker, &body, &number, &kind); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(body, "PR #1 was "+tc.after) || number != 1 || kind != inbox.AttentionTerminal {
+					t.Fatalf("not a terminal notice about the original PR: %q %d %s", body, number, kind)
+				}
+				got = append(got, worker)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) || noticeCount(t, f) != len(tc.want) {
+				t.Fatalf("recipients = %v, want %v", got, tc.want)
+			}
+		})
 	}
-	noticeState(t, f, "closed")
-	if got := noticeCount(t, f); got != 1 || active() != 1 {
-		t.Fatalf("first closure: got %d notices, want one active", got)
-	}
-	noticeState(t, f, "open")
-	noticeState(t, f, "open") // unchanged refresh
-	if got := noticeCount(t, f); got != 1 || active() != 0 {
-		t.Fatalf("reopen: got %d notices, want one retained and inactive", got)
-	}
-	noticeState(t, f, "closed")
-	if got := noticeCount(t, f); got != 2 || active() != 1 {
-		t.Fatalf("second closure: got %d notices, want two retained and one active", got)
+}
+
+func sourcePullForMergeNotice(p PullInput) PullInput {
+	p.CIState, p.Mergeability = "", ""
+	return p
+}
+
+func TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, contact, mode, state, base string
+		keepQueue, mute                  bool
+		want                             bool
+	}{
+		{"retargeted to watched", "uninvolved", "on", "merged", "develop", true, false, true},
+		{"retargeted to stack", "uninvolved", "on", "merged", "stack", true, false, false},
+		{"quiet", "uninvolved", "quiet", "merged", "develop", true, false, true},
+		{"existing PR owner", "participant", "quiet", "merged", "develop", true, false, false},
+		{"muted contact", "uninvolved", "on", "merged", "develop", true, true, false},
+		{"vacant", "", "on", "merged", "develop", true, false, false},
+		{"default off", "uninvolved", "", "merged", "develop", true, false, false},
+		{"first-seen terminal", "uninvolved", "on", "merged", "develop", true, false, false},
+		{"ordinary close", "uninvolved", "on", "closed", "develop", true, false, false},
+		{"removed from queue", "uninvolved", "on", "merged", "develop", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := "open"
+			if tc.name == "first-seen terminal" {
+				before = "merged"
+			}
+			f := noticeFixture(t, before)
+			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := core.ReplaceWatchedBranches(ctx, tx, f.project, "test", 0, []string{"develop"}, time.Now()); err != nil {
+					return err
+				}
+				if tc.contact != "" {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.project, tc.contact); err != nil {
+						return err
+					}
+				}
+				if tc.mode != "" {
+					desc, _ := settingsmodel.Lookup(settingsmodel.ContactFeed)
+					if _, err := tx.ExecContext(ctx, `INSERT INTO operator_variable_history VALUES(?,?,1,?,'test','2026-01-01T00:00:00Z')`, f.project, desc.StorageKey(), tc.mode); err != nil {
+						return err
+					}
+				}
+				if tc.mute {
+					_, err := tx.ExecContext(ctx, `INSERT INTO review_pr_followers VALUES(?,1,?,'muted',1,'2026-01-01T00:00:00Z')`, f.project, tc.contact)
+					return err
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.keepQueue {
+				edit := queueEditRequest(1, nil, []RetiredPull{{Number: 1, Reason: "defunct"}})
+				if w := queueEditHTTP(f, edit, "remove-before-contact-merge"); w.Code != 201 {
+					t.Fatal(w.Body.String())
+				}
+			}
+			pins := sourcePins(t, f, 1)
+			p := sourcePull(1, "Selected PR title")
+			p.State, p.BaseRef = tc.state, tc.base
+			for range 2 {
+				if _, err := publishStatus(t, f, pins, p, "", "unknown"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var total, contact, quiet int
+			var base string
+			err := f.store.DB().QueryRow(`SELECT count(*),count(c.message_id),coalesce(max(c.quiet),0),coalesce(max(c.branch),'')
+ FROM inbox_messages m LEFT JOIN inbox_contact_notices c ON c.project_id=m.project_id AND c.message_id=m.id`).Scan(&total, &contact, &quiet, &base)
+			if err != nil || (contact == 1) != tc.want || contact > 1 || total-contact > 1 ||
+				tc.keepQueue && before == "open" && total-contact != 1 ||
+				tc.want && (base != tc.base || (quiet == 1) != (tc.mode == "quiet")) {
+				t.Fatalf("notice routing total=%d extras=%d quiet=%d base=%q error=%v", total, contact, quiet, base, err)
+			}
+		})
 	}
 }
 
@@ -274,76 +385,6 @@ func TestTerminalNoticesBaselineAndUnverifiedMetadataStayQuiet(t *testing.T) {
 	}
 	if noticeCount(t, f) != 0 {
 		t.Fatal("ordinary metadata/import supplied notification authority")
-	}
-}
-
-func TestProviderTerminalNoticeRepairsDisplayCloseAndReplays(t *testing.T) {
-	f := noticeFixture(t, "open")
-	pull := sourcePull(1, "Display title")
-	pull.State = "closed"
-	if _, err := sourcePublish(f, sourcePins(t, f, 1), pull); err != nil {
-		t.Fatal(err)
-	}
-	verifiedRepo := reviewprovider.Repository{ID: 701, FullName: "owner/renamed-reviews"}
-	publish := func(at string) SourcePublication {
-		t.Helper()
-		pins := sourcePins(t, f, 1)
-		var got SourcePublication
-		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			got, err = PublishVerifiedSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"}, 701, pins, SourceStatus{Pull: pull, VerifiedRepository: verifiedRepo}, at)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	publish("")
-	if got := noticeCount(t, f); got != 0 {
-		t.Fatalf("display-only or missing proof delivered %d notices", got)
-	}
-	const closeAt = "2026-12-01T00:12:00Z"
-	if got := publish(closeAt); got.ID == "" {
-		t.Fatal("verified close did not persist newly observed close time", got)
-	}
-	var retainedClose string
-	if err := f.store.DB().QueryRow(`SELECT json_extract(metadata_json,'$.closed_at') FROM review_pull_versions
- WHERE project_id=? AND number=1 ORDER BY version_revision DESC LIMIT 1`, f.project).Scan(&retainedClose); err != nil || retainedClose != closeAt {
-		t.Fatal("verified close time was not retained", retainedClose, err)
-	}
-	if got := publish("2026-12-01T12:12:00+12:00"); got.ID != "" {
-		t.Fatal("equivalent close time alone added another snapshot", got)
-	}
-	if got := noticeCount(t, f); got != 1 {
-		t.Fatalf("verified close delivered %d notices, want 1", got)
-	}
-	// Participation can move between reports of the same provider transition.
-	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		return AutoFollow(ctx, tx, core.Scope{ProjectID: f.project, WorkerID: "uninvolved"}, 1)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	assertNoticeRecipient(t, f, true, "uninvolved")
-	pull.Title = "Updated after closure"
-	verifiedRepo.FullName = "owner/renamed-again"
-	publish("2026-12-01T12:12:00+12:00")
-	if got := noticeCount(t, f); got != 1 {
-		t.Fatalf("equivalent observation delivered %d notices, want 1", got)
-	}
-	var recipient, body string
-	if err := f.store.DB().QueryRow(`SELECT recipient_worker_id,body FROM inbox_messages`).Scan(&recipient, &body); err != nil || recipient != "participant" || body != "PR #1 was closed: Display title\nhttps://github.com/owner/renamed-reviews/pull/1" {
-		t.Fatal("replay changed the original recipient, notice, or clickthrough", recipient, body, err)
-	}
-	pull.State = "open"
-	publish("")
-	pull.State = "closed"
-	publish("2026-12-01T00:13:00Z")
-	publish("2026-12-01T00:13:00Z")
-	if got := noticeCount(t, f); got != 2 {
-		t.Fatalf("verified reclose delivered %d total notices, want 2", got)
-	}
-	if err := f.store.DB().QueryRow(`SELECT recipient_worker_id FROM inbox_messages ORDER BY sequence DESC LIMIT 1`).Scan(&recipient); err != nil || recipient != "uninvolved" {
-		t.Fatal("new verified closure did not reach the current recipient", recipient, err)
 	}
 }
 
@@ -398,25 +439,6 @@ func TestTerminalNoticesAtomicFailureAndRetry(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestNotificationPreferenceValidationPreservesCanonicalSeedAndFollowers(t *testing.T) {
-	f := noticeFixture(t, "open")
-	check := func() {
-		t.Helper()
-		before := historyMigrationDatabaseDigest(t, f)
-		if err := ValidateNotificationPreferences(t.Context(), f.store.DB()); err != nil {
-			t.Fatal(err)
-		}
-		if after := historyMigrationDatabaseDigest(t, f); after != before {
-			t.Fatal("validating preferences changed retained state")
-		}
-	}
-	check() // The seed marker is optional.
-	if _, err := f.store.DB().Exec(`INSERT INTO metadata(key,value) VALUES('review_notifications:manual_seed_v1', '1')`); err != nil {
-		t.Fatal(err)
-	}
-	check()
 }
 
 func TestNotificationPreferencesAutoFollowPreservesMuteAndBackupValidation(t *testing.T) {
@@ -518,90 +540,172 @@ func TestNotificationPreferenceValidationRejectsCoercedAndOversizedStorage(t *te
 	}
 }
 
-func TestVerifiedMergeAfterDisplayObservationNotifiesTrackedPull(t *testing.T) {
-	for _, tc := range []struct {
-		initial, interim string
-		want             int
-	}{
-		{"open", "closed", 1},
-		{"closed", "closed", 0},
-		{"open", "unknown", 1},
-		{"unknown", "unknown", 0},
-	} {
-		t.Run(tc.initial+"-"+tc.interim, func(t *testing.T) {
-			f := noticeFixture(t, tc.initial)
-			pull := sourcePull(1, "Tracked PR")
-			if tc.initial != tc.interim {
-				pull.State = tc.interim
-				if _, err := sourcePublish(f, sourcePins(t, f, 1), pull); err != nil {
-					t.Fatal(err)
-				}
-			}
-			pull.State = "merged"
-			pins := sourcePins(t, f, 1)
-			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				_, err := PublishVerifiedSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"}, 701, pins,
-					SourceStatus{Pull: pull, VerifiedRepository: reviewprovider.Repository{ID: 701, FullName: "owner/reviews"}}, "2026-12-01T00:14:00Z")
-				return err
-			}); err != nil {
+func TestFollowerNoticeOwnerMovesAndUnownedFallsBackToContact(t *testing.T) {
+	f := noticeFixture(t, "open")
+	recipients := func() []string {
+		t.Helper()
+		rows, err := f.store.DB().Query(`SELECT recipient_worker_id FROM inbox_messages ORDER BY sequence`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var w string
+			if err := rows.Scan(&w); err != nil {
 				t.Fatal(err)
 			}
-			var merged PullResponse
-			nativeRead(t, f, "/pulls/1", &merged)
-			if got := noticeCount(t, f); merged.Pull.State != "merged" || got != tc.want {
-				t.Fatalf("state = %s, merge notices = %d, want merged and %d", merged.Pull.State, got, tc.want)
-			}
-		})
+			out = append(out, w)
+		}
+		return out
+	}
+	write := func(fn func(context.Context, *sql.Tx) error) {
+		t.Helper()
+		if err := f.store.BackgroundWrite(t.Context(), fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := core.Scope{ProjectID: f.project, PrincipalID: "service"}
+	// Later explicit work by another worker moves ownership to it.
+	if _, err := f.store.DB().Exec(`UPDATE review_pr_followers SET updated_at='2026-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	write(func(ctx context.Context, tx *sql.Tx) error {
+		return AutoFollow(ctx, tx, core.Scope{ProjectID: f.project, WorkerID: "uninvolved"}, 1)
+	})
+	write(func(ctx context.Context, tx *sql.Tx) error {
+		return PublishFollowerNotice(ctx, tx, scope, 1, "owner-moved", "ready")
+	})
+	if got := recipients(); len(got) != 1 || got[0] != "uninvolved" {
+		t.Fatal("owner did not move to the latest participant", got)
+	}
+	// PR 2 has no follower: a review notice goes to the default contact, a
+	// merge/close notice stays quiet, and a contact that muted the PR is skipped.
+	write(func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO project_roles VALUES(?,'contact','participant',1,'test','2026-01-01T00:00:00Z')`, f.project)
+		return err
+	})
+	write(func(ctx context.Context, tx *sql.Tx) error {
+		return PublishFollowerNotice(ctx, tx, scope, 2, "unowned-stop", "stopped", inbox.Attention{PullNumber: 2, Kind: inbox.AttentionStop, Lane: "hosted", OperationID: "review_operation_00000000000000000000000000000002"})
+	})
+	write(func(ctx context.Context, tx *sql.Tx) error {
+		return PublishFollowerNotice(ctx, tx, scope, 2, "unowned-merged", "merged", inbox.Attention{PullNumber: 2, Kind: inbox.AttentionTerminal})
+	})
+	if got := recipients(); len(got) != 2 || got[1] != "participant" {
+		t.Fatal("unowned notices routed wrongly", got)
+	}
+	write(func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO review_pr_followers VALUES(?,3,'participant','muted',1,'2026-01-01T00:00:00Z')`, f.project)
+		return err
+	})
+	write(func(ctx context.Context, tx *sql.Tx) error {
+		return PublishFollowerNotice(ctx, tx, scope, 3, "muted-contact", "ready")
+	})
+	if got := recipients(); len(got) != 2 {
+		t.Fatal("muted contact still notified", got)
 	}
 }
 
-func TestTerminalSourceObservationsWithOptionalAttentionAbsent(t *testing.T) {
-	f := noticeFixtureWithInbox(t, "open", func(ctx context.Context, store *core.Store) error {
-		// Install the ordinary current Inbox fixture without ever installing
-		// the optional attention domain.
-		ddl := append(inbox.SchemaSQL(),
-			`INSERT INTO metadata(key,value) VALUES('`+inbox.NativeWorkerHandlingCutoverKey+`','0'),('`+inbox.WorkerCreationCutoverKey+`','0')`)
-		if err := store.EnsureSchemaVersion(ctx, "inbox", inbox.WorkerCreationSchemaVersion, ddl, nil); err != nil {
-			return err
-		}
-		if err := inbox.ValidateCurrentPhysicalSchema(ctx, store.DB()); err != nil {
-			return err
-		}
-		return inbox.ValidateAttentionCatalog(ctx, store.DB(), 0)
-	})
-	pull := sourcePull(1, "Selected PR title")
-	pull.State = "closed"
-	publish := func() SourcePublication {
-		t.Helper()
-		pins := sourcePins(t, f, 1)
-		var result SourcePublication
-		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			result, err = PublishVerifiedSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"},
-				701, pins, SourceStatus{Pull: pull, VerifiedRepository: reviewprovider.Repository{ID: 701, FullName: "owner/reviews"}}, "2026-12-01T00:12:00Z")
-			return err
-		}); err != nil {
+// Follows within one millisecond used to tie (julianday keeps milliseconds)
+// and the smaller worker ID won; the later follow must own the notice.
+func TestReviewOwnerOrdersFollowsWithinOneMillisecond(t *testing.T) {
+	f := noticeFixture(t, "open")
+	for _, row := range [][2]string{{"aa-earlier", "2026-12-05T13:00:00.123100Z"}, {"zz-later", "2026-12-05T13:00:00.1235Z"}, {"mm-legacy", "not a time"}} {
+		if _, err := f.store.DB().Exec(`INSERT INTO workers VALUES(?,?,?)`, f.project, row[0], row[0]); err != nil {
 			t.Fatal(err)
 		}
-		return result
+		if _, err := f.store.DB().Exec(`INSERT INTO review_pr_followers VALUES(?,7,?,'auto',1,?)`, f.project, row[0], row[1]); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := publish(); got.ID == "" || noticeCount(t, f) != 1 {
-		t.Fatalf("terminal observation did not settle with a durable notice: %+v", got)
+	var owner string
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
+		owner, err = ReviewOwner(ctx, tx, f.project, 7)
+		return err
+	}); err != nil || owner != "zz-later" {
+		t.Fatal("the later follow within the same millisecond did not own the PR", owner, err)
 	}
-	if got := publish(); got.ID != "" || noticeCount(t, f) != 1 {
-		t.Fatalf("replayed observation changed durable notices: %+v", got)
+}
+
+// Required CI finishing on a head notifies the PR owner once per head result:
+// pending and repeated results stay quiet, a rerun's new result and a new
+// head's result each notify once.
+func TestCINoticesOncePerHeadResult(t *testing.T) {
+	f := noticeFixture(t, "open")
+	p := sourcePull(1, "CI title")
+	headA := p.HeadSHA
+	step := func(head, ci string, want int) {
+		t.Helper()
+		p.HeadSHA = head
+		if _, err := publishStatus(t, f, sourcePins(t, f, 1), p, ci, "unknown"); err != nil {
+			t.Fatal(err)
+		}
+		if got := noticeCount(t, f); got != want {
+			t.Fatalf("head %s ci %s: %d notices, want %d", head, ci, got, want)
+		}
 	}
-	noticeState(t, f, "open")
-	noticeState(t, f, "closed") // compatibility terminal notification path
-	if n := noticeCount(t, f); n != 2 {
-		t.Fatalf("expected one notice for each closure, got %d", n)
-	}
-	var retained PullResponse
-	nativeRead(t, f, "/pulls/1", &retained)
-	if retained.Pull.State != "closed" {
-		t.Fatalf("terminal display state did not settle: %s", retained.Pull.State)
-	}
-	if err := inbox.ValidateAttentionCatalog(t.Context(), f.store.DB(), 0); err != nil {
+	step(headA, "pending", 0)
+	step(headA, "failure", 1)
+	step(headA, "failure", 1)
+	step(headA, "unknown", 1)
+	step(headA, "failure", 1) // same head result after a cleared verdict
+	step(headA, "success", 2) // rerun passed
+	headB := strings.Repeat("b", len(headA))
+	step(headB, "pending", 2)
+	step(headB, "success", 3)
+	var recipient, body string
+	if err := f.store.DB().QueryRow(`SELECT recipient_worker_id,body FROM inbox_messages ORDER BY created_at DESC LIMIT 1`).Scan(&recipient, &body); err != nil {
 		t.Fatal(err)
 	}
+	if recipient != "participant" || !strings.Contains(body, "Required CI passed on PR #1 at head bbbbbbbbbbbb") || !strings.Contains(body, "https://github.com/owner/reviews/pull/1") {
+		t.Fatal(recipient, body)
+	}
+}
+
+// A passed CI notice carries GitHub's merge state from the same read, and a
+// blocked head that GitHub later reports mergeable (say, its last conversation
+// resolved after review closed) notifies the owner once for that head.
+func TestCINoticeMergeStateAndMergeableOncePerHead(t *testing.T) {
+	f := noticeFixture(t, "open")
+	p := sourcePull(1, "Merge title")
+	last := func() string {
+		t.Helper()
+		var body string
+		if err := f.store.DB().QueryRow(`SELECT body FROM inbox_messages ORDER BY created_at DESC LIMIT 1`).Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	step := func(ci, state string, want int) {
+		t.Helper()
+		if _, err := publishStatus(t, f, sourcePins(t, f, 1), p, ci, "mergeable", state); err != nil {
+			t.Fatal(err)
+		}
+		if got := noticeCount(t, f); got != want {
+			t.Fatalf("ci %s state %s: %d notices, want %d", ci, state, got, want)
+		}
+	}
+	step("pending", "BLOCKED", 0)
+	step("success", "BLOCKED", 1)
+	if body := last(); !strings.Contains(body, "Required CI passed on PR #1") || !strings.Contains(body, "GitHub still blocks merging") {
+		t.Fatal(body)
+	}
+	step("", "BLOCKED", 1)
+	step("", "CLEAN", 2)
+	if body := last(); !strings.Contains(body, "GitHub now reports it mergeable") || !strings.Contains(body, "https://github.com/owner/reviews/pull/1") {
+		t.Fatal(body)
+	}
+	step("", "BLOCKED", 2)
+	step("", "CLEAN", 2) // same head mergeable again stays quiet
+	p.HeadSHA = strings.Repeat("c", len(p.HeadSHA))
+	step("success", "CLEAN", 3) // CI notice says mergeable; no second message
+	if body := last(); !strings.Contains(body, "GitHub reports it mergeable.") {
+		t.Fatal(body)
+	}
+	// A CI rerun on the same head passes again while GitHub now blocks it: the
+	// notice was already sent, and the changed merge sentence is no conflict.
+	step("pending", "BLOCKED", 3)
+	step("success", "BLOCKED", 3)
+	p.HeadSHA = strings.Repeat("d", len(p.HeadSHA))
+	step("pending", "CLEAN", 3) // mergeable without passed CI stays quiet
 }

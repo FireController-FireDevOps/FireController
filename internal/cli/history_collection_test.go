@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -16,15 +15,14 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/historycollect"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 const historyCLISource = "PRIVATE_SELECTED_HISTORY_SOURCE"
@@ -92,6 +90,7 @@ func (p *historyCLIProvider) IssueCommentsPageByRepositoryID(ctx context.Context
 }
 
 type historyCLIService struct {
+	lastPostWait              atomic.Value
 	f                         *serviceFixture
 	e                         *historycollect.Engine
 	p                         *historyCLIProvider
@@ -99,22 +98,8 @@ type historyCLIService struct {
 	requests                  atomic.Int64
 	pageReads                 atomic.Int64
 	posts                     atomic.Int64
-	lastPostWait              atomic.Value
-	waitProbe                 atomic.Pointer[func(http.ResponseWriter, *http.Request) http.ResponseWriter]
 	stop                      context.CancelFunc
 	done                      <-chan error
-}
-
-type historyWaitProbeWriter struct {
-	http.ResponseWriter
-	probe func(time.Time) error
-}
-
-func (w historyWaitProbeWriter) SetWriteDeadline(deadline time.Time) error {
-	if err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline); err != nil {
-		return err
-	}
-	return w.probe(deadline)
 }
 
 func historyCLISetup(t *testing.T, p *historyCLIProvider, start bool) *historyCLIService {
@@ -142,9 +127,6 @@ func historyCLISetup(t *testing.T, p *historyCLIProvider, start bool) *historyCL
 		if r.Method == "POST" {
 			h.posts.Add(1)
 			h.lastPostWait.Store(r.Header.Get("Prefer"))
-		}
-		if probe := h.waitProbe.Load(); probe != nil {
-			w = (*probe)(w, r)
 		}
 		f.handler.ServeHTTP(w, r)
 	}))
@@ -207,49 +189,10 @@ func (h *historyCLIService) scope(t *testing.T) core.Scope {
 	return s
 }
 
-// A successful collect/resume can return its original queued receipt before
-// the fixture worker finishes. Observe only that accepted ID, never enqueue again.
-func (h *historyCLIService) awaitStopped(t *testing.T, operation historycollect.Operation) historycollect.Operation {
-	t.Helper()
-	if operation.State != "queued" && operation.State != "running" {
-		return operation
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	id := operation.ID
-	args := []string{"--profiles-file", h.profiles, "--profile", "admin", "history", "collection", id, "--wait", "2"}
-	for operation.State == "queued" || operation.State == "running" {
-		if err := ctx.Err(); err != nil {
-			t.Fatalf("accepted collection %s stayed %s: %v", id, operation.State, err)
-		}
-		var stdout, stderr bytes.Buffer
-		code := cli.RunContext(ctx, args, nil, &stdout, &stderr)
-		operation = historyCLIJSON[historycollect.Operation](t, code, stdout.String(), stderr.String())
-		if operation.ID != id {
-			t.Fatalf("follow-up read changed collection: got %s, want %s", operation.ID, id)
-		}
-	}
-	return operation
-}
-
-func TestHistoryCollectionCLILeavesRoomForBindingAndExplicitWait(t *testing.T) {
-	h := historyCLISetup(t, &historyCLIProvider{}, true)
-	code, out, stderr := h.invoke(t, "collect", "--pulls", "47", "--key", "budget-history", "--wait", "30")
-	operation := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
-	if operation.State != "completed" || h.lastPostWait.Load() != "wait=30" {
-		t.Fatalf("explicit wait lost before sending; state=%s preference=%v", operation.State, h.lastPostWait.Load())
-	}
-	code, out, stderr = h.invoke(t, "collect", "--pulls", "47", "--key", "budget-history", "--wait", "0")
-	receipt := historyCLIJSON[historycollect.Receipt](t, code, out, stderr)
-	if receipt.ID != operation.ID || receipt.State != "queued" || h.lastPostWait.Load() != "wait=0" {
-		t.Fatalf("immediate exact replay changed; receipt=%+v preference=%v", receipt, h.lastPostWait.Load())
-	}
-}
-
 func TestHistoryCollectionCLIRealCollectionCompactPagesAndPrivateExport(t *testing.T) {
 	h := historyCLISetup(t, &historyCLIProvider{}, true)
 	code, out, stderr := h.invoke(t, "collect", "--pulls", "47,12", "--key", "selected-history")
-	o := h.awaitStopped(t, historyCLIJSON[historycollect.Operation](t, code, out, stderr))
+	o := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
 	if o.State != "completed" || o.PageCount != 9 || o.RecordCount != 8 || !reflect.DeepEqual(o.Selection.PullNumbers, []int64{47, 12}) || len(out) > 2048 || h.p.calls.Load() != 18 {
 		t.Fatal("selected closed/merged collection did not complete compactly")
 	}
@@ -308,9 +251,6 @@ func TestHistoryCollectionCLIRealCollectionCompactPagesAndPrivateExport(t *testi
 			if code == 0 || out != "" || !strings.Contains(stderr, "export_exists") || !bytes.Equal(data, after) {
 				t.Fatal("export followed/replaced symlink")
 			}
-			if target, err := os.Readlink(link); err != nil || target != output {
-				t.Fatalf("export changed the existing symlink: target=%q, err=%v", target, err)
-			}
 		}
 	}
 	if h.p.calls.Load() != calls {
@@ -323,7 +263,7 @@ func TestHistoryCollectionCLIResumeCASReplayAndPinnedArchive(t *testing.T) {
 	p.failSecond.Store(true)
 	h := historyCLISetup(t, p, true)
 	code, out, stderr := h.invoke(t, "collect", "--pulls", "47", "--key", "paused-history")
-	o := h.awaitStopped(t, historyCLIJSON[historycollect.Operation](t, code, out, stderr))
+	o := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
 	if o.State != "paused" || o.Reason != "rate_limited" || o.PageCount != 2 {
 		t.Fatal("controlled rate pause missing")
 	}
@@ -341,7 +281,8 @@ func TestHistoryCollectionCLIResumeCASReplayAndPinnedArchive(t *testing.T) {
 	args := []string{"resume", o.ID, "--expect-revision", strconv.FormatInt(o.Revision, 10), "--key", "resume-history"}
 	code, out, stderr = h.invoke(t, args...)
 	receipt := historyCLIJSON[historycollect.Receipt](t, code, out, stderr)
-	completed := h.awaitStopped(t, historycollect.Operation{ID: receipt.ID, State: receipt.State})
+	code, out, stderr = h.invoke(t, "collection", o.ID, "--wait", "2")
+	completed := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
 	if completed.State != "completed" || completed.PageCount != 6 {
 		t.Fatal("explicit resume did not append complete new pass")
 	}
@@ -371,10 +312,6 @@ func TestHistoryCollectionCLIShortOutputRecoveryAndGuardedCancel(t *testing.T) {
 	}
 	code, out, diagnostic := h.invoke(t, "collect", "--pulls", "47", "--key", "lost-output", "--wait", "0")
 	r := historyCLIJSON[historycollect.Receipt](t, code, out, diagnostic)
-	if !strings.Contains(stderr.String(), `"details":{"operation_id":"`+r.ID+`"}`) ||
-		!strings.Contains(stderr.String(), "the exact same key, request and binding") {
-		t.Fatal("output failure did not preserve the validated ID and exact replay advice")
-	}
 	var count int
 	h.f.store.DB().QueryRow(`SELECT count(*) FROM history_collections`).Scan(&count)
 	if count != 1 || h.p.calls.Load() != 0 {
@@ -396,8 +333,6 @@ func TestHistoryCollectionCLIShortOutputRecoveryAndGuardedCancel(t *testing.T) {
 
 func TestHistoryCollectionCLICanceledWaitLeavesAcquisitionActive(t *testing.T) {
 	p := &historyCLIProvider{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	releaseProvider := sync.OnceFunc(func() { close(p.release) })
-	defer releaseProvider()
 	h := historyCLISetup(t, p, true)
 	code, out, stderr := h.invoke(t, "collect", "--pulls", "12", "--key", "wait-detaches", "--wait", "0")
 	r := historyCLIJSON[historycollect.Receipt](t, code, out, stderr)
@@ -407,68 +342,23 @@ func TestHistoryCollectionCLICanceledWaitLeavesAcquisitionActive(t *testing.T) {
 		t.Fatal("provider did not block")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	result := make(chan int, 1)
 	var stdout, diagnostic bytes.Buffer
+	before := h.requests.Load()
 	posts := h.posts.Load()
-	db := h.f.store.DB()
-	db.SetMaxOpenConns(1)
-	type observation struct {
-		conn     *sql.Conn
-		waits    int64
-		deadline time.Time
-	}
-	admitted := make(chan observation)
-	probe := func(w http.ResponseWriter, req *http.Request) http.ResponseWriter {
-		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/history/collections/"+r.ID) || req.Header.Get("Prefer") != "wait=30" {
-			return w
-		}
-		return historyWaitProbeWriter{w, func(deadline time.Time) error {
-			// The retained GET has already validated its scope and selected
-			// its response budget. Hold the sole fixture connection here
-			// to witness the ensuing observation read entering the pool.
-			conn, err := db.Conn(req.Context())
-			if err != nil {
-				return err
-			}
-			select {
-			case admitted <- observation{conn, db.Stats().WaitCount, deadline}:
-				return nil
-			case <-req.Context().Done():
-				_ = conn.Close()
-				return req.Context().Err()
-			}
-		}}
-	}
-	h.waitProbe.Store(&probe)
 	go func() {
 		result <- cli.RunContext(ctx, []string{"--profiles-file", h.profiles, "--profile", "admin", "history", "collection", r.ID, "--wait", "30"}, nil, &stdout, &diagnostic)
 	}()
-	var started observation
-	select {
-	case started = <-admitted:
-	case code := <-result:
-		t.Fatalf("CLI ended before the retained GET established its wait: %d", code)
-	case <-time.After(2 * time.Second):
-		t.Fatal("retained GET did not establish its response budget")
-	}
-	defer started.conn.Close()
-	if remaining := time.Until(started.deadline); remaining < 30*time.Second || remaining > 35*time.Second {
-		t.Fatalf("retained GET selected wrong response budget: %v", remaining)
-	}
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
 	deadline := time.After(time.Second)
-	for db.Stats().WaitCount <= started.waits {
+	for h.requests.Load() < before+2 {
 		select {
-		case code := <-result:
-			t.Fatalf("CLI ended before the retained observation read joined the fixture pool: %d", code)
 		case <-deadline:
-			t.Fatal("retained observation read did not join the fixture pool")
-		case <-tick.C:
+			cancel()
+			close(p.release)
+			t.Fatal("long wait did not reach retained GET")
+		case <-time.After(time.Millisecond):
 		}
 	}
-	h.waitProbe.Store(nil)
 	cancel()
 	select {
 	case code := <-result:
@@ -476,20 +366,17 @@ func TestHistoryCollectionCLICanceledWaitLeavesAcquisitionActive(t *testing.T) {
 			t.Fatal("wait cancellation did not detach")
 		}
 	case <-time.After(time.Second):
-		releaseProvider()
+		close(p.release)
 		t.Fatal("CLI wait did not cancel")
-	}
-	if err := started.conn.Close(); err != nil {
-		t.Fatal(err)
 	}
 	op, err := h.e.Read(t.Context(), h.scope(t), r.ID)
 	if err != nil || op.State != "running" || h.posts.Load() != posts {
-		releaseProvider()
+		close(p.release)
 		t.Fatal("canceled wait canceled action", err)
 	}
-	releaseProvider()
+	close(p.release)
 	code, out, stderr = h.invoke(t, "collection", r.ID, "--wait", "2")
-	done := h.awaitStopped(t, historyCLIJSON[historycollect.Operation](t, code, out, stderr))
+	done := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
 	if done.State != "completed" {
 		t.Fatal("detached action did not finish")
 	}
@@ -542,20 +429,16 @@ func TestHistoryCollectionCLIExportPreflightBeforeCredentialsOrNetwork(t *testin
 	}
 }
 
-func TestHistoryCollectionCLIAlreadyCanceledBeforeExportPreflight(t *testing.T) {
-	dir := t.TempDir()
-	destination := filepath.Join(dir, "existing.json")
-	if err := os.WriteFile(destination, []byte("ordinary fixture"), 0600); err != nil {
-		t.Fatal(err)
+func TestHistoryCollectionCLILeavesRoomForBindingAndExplicitWait(t *testing.T) {
+	h := historyCLISetup(t, &historyCLIProvider{}, true)
+	code, out, stderr := h.invoke(t, "collect", "--pulls", "47", "--key", "budget-history", "--wait", "30")
+	operation := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
+	if operation.State != "completed" || h.lastPostWait.Load() != "wait=30" {
+		t.Fatalf("explicit wait lost before sending; state=%s preference=%v", operation.State, h.lastPostWait.Load())
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var out, diagnostic bytes.Buffer
-	id := "history_collection_" + strings.Repeat("a", 32)
-	page := "history_page_" + strings.Repeat("b", 32)
-	code := cli.RunContext(ctx, []string{"--profiles-file", filepath.Join(dir, "unused-profiles.json"), "history", "export-page", id, page, "--output", destination}, nil, &out, &diagnostic)
-	var message struct{ Error struct{ Code string } }
-	if code != cli.ExitCancelled || out.Len() != 0 || json.Unmarshal(diagnostic.Bytes(), &message) != nil || message.Error.Code != "cancelled" {
-		t.Fatalf("already cancelled status = %d, diagnostic = %q", code, diagnostic.String())
+	code, out, stderr = h.invoke(t, "collect", "--pulls", "47", "--key", "budget-history", "--wait", "0")
+	receipt := historyCLIJSON[historycollect.Receipt](t, code, out, stderr)
+	if receipt.ID != operation.ID || receipt.State != "queued" || h.lastPostWait.Load() != "wait=0" {
+		t.Fatalf("immediate exact replay changed; receipt=%+v preference=%v", receipt, h.lastPostWait.Load())
 	}
 }

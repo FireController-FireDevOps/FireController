@@ -9,18 +9,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/cimodel"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 const namedCIWatchInterval = core.NamedCIWatchSweepInterval
 const namedCIWatchEnrollmentPath = "POST /api/v1/projects/{project_id}/reviews/ci/named-watch"
 
 type namedCIWatchProvider interface {
-	QualifyNamedWatchRegistration(context.Context, reviewprovider.CITarget, reviewprovider.CIMainJobSelector, int64) (cimodel.NamedWatchIdentity, reviewprovider.NamedWaitRegistration, error)
-	QualifyNamedWatchSuccess(context.Context, cimodel.NamedWatchIdentity, int64) (reviewprovider.NamedWaitSuccess, bool, error)
+	QualifyNamedWatchRegistration(context.Context, reviewprovider.CITarget, reviewprovider.CIMainJobSelector, int64) (core.NamedCIWatchIdentity, reviewprovider.NamedWaitRegistration, error)
+	QualifyNamedWatchSuccess(context.Context, core.NamedCIWatchIdentity, int64) (reviewprovider.NamedWaitSuccess, bool, error)
+	CurrentActor(context.Context) (reviewprovider.Author, error)
 }
 type namedCIWatchReader struct {
 	provider    namedCIWatchProvider
@@ -28,6 +28,7 @@ type namedCIWatchReader struct {
 	account     int64
 }
 type namedCIWatchRuntime struct {
+	mu           sync.Mutex // guards readers: an unpinned reader learns its account on first use
 	readers      map[string]namedCIWatchReader
 	flight       chan struct{}
 	permitMu     sync.Mutex
@@ -38,16 +39,11 @@ type namedCIWatchRuntime struct {
 	now          func() time.Time        // optional deterministic clock, set before use
 }
 
-// SetNamedCIWatchReader is boot-only. Only the explicitly enabled existing
-// capability may be used, with the exact server-configured reader account.
+// SetNamedCIWatchReader is boot-only and on by default for every GitHub
+// capability. An operator pin fixes the reader account; account 0 adopts the
+// capability credential's own GitHub user on first use (see reader).
 func (e *Engine) SetNamedCIWatchReader(capability string, account int64, provider *reviewprovider.GitHub) {
-	if provider != nil {
-		e.setNamedCIWatchReader(capability, account, provider)
-	}
-}
-
-func (e *Engine) setNamedCIWatchReader(capability string, account int64, provider namedCIWatchProvider) {
-	if provider == nil || account < 1 {
+	if provider == nil || account < 0 {
 		return
 	}
 	existing, ok := e.capabilities[capability]
@@ -60,9 +56,24 @@ func (e *Engine) setNamedCIWatchReader(capability string, account int64, provide
 	e.namedCIWatches.readers[capability] = namedCIWatchReader{provider, existing.Fingerprint, account}
 }
 
-// NamedCIWatchEnabled reports whether any operator-selected reader was installed.
-func (e *Engine) NamedCIWatchEnabled() bool { return e.namedCIWatches != nil }
-
+// reader returns the capability's reader with a known account. An unpinned
+// reader reads its credential's actor once; only a GitHub user qualifies, and
+// a failed read leaves it unpinned for a later attempt.
+func (n *namedCIWatchRuntime) reader(ctx context.Context, capability string) (namedCIWatchReader, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	r, ok := n.readers[capability]
+	if !ok || r.account > 0 {
+		return r, ok
+	}
+	actor, err := r.provider.CurrentActor(ctx)
+	if err != nil || actor.Kind != "User" || actor.ID < 1 {
+		return namedCIWatchReader{}, false
+	}
+	r.account = actor.ID
+	n.readers[capability] = r
+	return r, true
+}
 func unavailableNamedCIWatch() error {
 	return core.Fail("named_ci_watch_unavailable", "Durable named CI watches are not enabled for this reader.", 409)
 }
@@ -146,7 +157,7 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -186,19 +197,24 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
-		capability, ok := e.capabilities[config.CapabilityID]
-		reader, exists := e.namedCIWatches.readers[config.CapabilityID]
-		if config.Paused || !ok || !exists || reader.fingerprint != capability.Fingerprint {
+		if config.Paused {
 			return unavailableNamedCIWatch()
 		}
-		pin = core.NamedCIWatchReaderPin{Capability: config.CapabilityID, Fingerprint: reader.fingerprint, Revision: revision, Account: reader.account}
+		pin = core.NamedCIWatchReaderPin{Capability: config.CapabilityID, Revision: revision}
 		return nil
 	})
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	reader := e.namedCIWatches.readers[pin.Capability]
+	// Outside the read transaction: an unpinned reader may read its actor.
+	capability, known := e.capabilities[pin.Capability]
+	reader, exists := e.namedCIWatches.reader(ctx, pin.Capability)
+	if !known || !exists || reader.fingerprint != capability.Fingerprint {
+		core.WriteError(w, unavailableNamedCIWatch())
+		return
+	}
+	pin.Fingerprint, pin.Account = reader.fingerprint, reader.account
 	owner, err := e.store.PreflightNamedCIWatchEnrollment(ctx, scope, pin)
 	if err != nil {
 		core.WriteError(w, err)
@@ -231,6 +247,11 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, core.Fail("overloaded", "The named CI reader is cooling down; retry the same enrollment later.", 429))
 		return
 	}
+	if !e.beginDispatchWork() {
+		core.WriteError(w, unavailableNamedCIWatch())
+		return
+	}
+	defer e.endDispatchWork()
 	identity, proof, err := reader.provider.QualifyNamedWatchRegistration(ctx, reviewprovider.CITarget{Repository: owner.Repository,
 		RepositoryID: owner.RepositoryID, PullNumber: input.PullNumber, HeadSHA: input.HeadSHA, BaseSHA: input.BaseSHA}, selector, reader.account)
 	if err != nil || !identity.Valid() {
@@ -270,7 +291,8 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 func (e *Engine) StartNamedCIWatchSweep(ctx context.Context, report func(error)) <-chan struct{} {
 	done := make(chan struct{})
 	if e.namedCIWatches == nil {
-		return nil
+		close(done)
+		return done
 	}
 	started := false
 	e.namedCIWatches.start.Do(func() {
@@ -319,28 +341,34 @@ func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {
 	if n.clock().Before(n.cooldown) {
 		return nil
 	}
-	candidate, next, err := e.store.NextNamedCIWatch(ctx, n.cursor)
-	n.cursor = next
+	if !e.beginDispatchWork() {
+		return nil
+	}
+	defer e.endDispatchWork()
+	ids, next, err := e.store.PendingNamedCIWatchPage(ctx, n.cursor, 1)
+	if err != nil {
+		return err
+	}
+	n.cursor = next // advance across refused and nonterminal candidates
+	if len(ids) == 0 {
+		return nil
+	}
+	candidate, err := e.store.ReadNamedCIWatchCandidate(ctx, ids[0])
 	if err != nil {
 		return namedCIWatchSweepError(err)
 	}
-	if !candidate.Present() {
-		return nil
-	}
-	reader, ok := n.readers[candidate.ReaderPin.Capability]
+	reader, ok := n.reader(ctx, candidate.ReaderPin.Capability)
 	if !ok || reader.fingerprint != candidate.ReaderPin.Fingerprint || reader.account != candidate.ReaderPin.Account {
 		return nil
 	}
-	readCtx, cancel := context.WithTimeout(ctx, reviewprovider.CIObservationTimeout)
-	defer cancel()
-	proof, ok, err := reader.provider.QualifyNamedWatchSuccess(readCtx, candidate.Identity, reader.account)
+	proof, ok, err := reader.provider.QualifyNamedWatchSuccess(ctx, candidate.Identity, reader.account)
 	if err != nil {
 		return n.namedCIWatchObservationError(ctx, err)
 	}
 	if !ok {
 		return nil
 	} // provider does its own budget/backoff; never retry inline
-	_, err = e.store.SettleNamedCIWatchCandidate(ctx, candidate, proof, publishNamedCIWatchCompletion)
+	_, err = e.store.SettleNamedCIWatchCandidate(ctx, candidate, proof)
 	return namedCIWatchSweepError(err)
 }
 
@@ -368,7 +396,7 @@ func (n *namedCIWatchRuntime) namedCIWatchObservationError(ctx context.Context, 
 
 func namedCIWatchSweepError(err error) error {
 	var denied *core.Error
-	if errors.As(err, &denied) && (denied.Status == 404 || denied.Status == 409 || denied.Status == 403 || denied.Status == 401) {
+	if errors.As(err, &denied) && (denied.Status == 404 || denied.Status == 409 || denied.Status == 403) {
 		return nil
 	}
 	return err

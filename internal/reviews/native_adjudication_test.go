@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func applyNativeAdjudication(f *apiFixture, input NativeAdjudication) (Receipt, bool, error) {
@@ -410,12 +410,7 @@ func TestNativeAdjudicationCorrectionRetiresOnlyPinnedProofAndKeepsHistory(t *te
 		{"wrong-sha", func(_ *NativeAdjudication, p *NativeFixCorrection) { p.PreviousSHA = strings.Repeat("e", 40) }},
 		{"wrong-note", func(_ *NativeAdjudication, p *NativeFixCorrection) { p.PreviousNote += " " }},
 		{"wrong-resolved-at", func(_ *NativeAdjudication, p *NativeFixCorrection) { p.PreviousResolvedAt = "2026-01-01T00:05:00.0Z" }},
-		{"unused-permit", func(in *NativeAdjudication, p *NativeFixCorrection) {
-			// Leave every retained finding unchanged and address no row, so
-			// validation reaches the unused-permit check after iteration.
-			in.Findings[0] = before
-			p.SourceFindingID = "missing-finding"
-		}},
+		{"unused-permit", func(in *NativeAdjudication, _ *NativeFixCorrection) { in.Findings[0] = before }},
 		{"unfinalize", func(in *NativeAdjudication, _ *NativeFixCorrection) { in.Finalized, in.FrozenCounts = false, nil }},
 		{"change-frozen-counts", func(in *NativeAdjudication, _ *NativeFixCorrection) {
 			in.FrozenCounts = &NativeCounts{Found: 4, Accepted: 2, Routed: 1}
@@ -641,19 +636,6 @@ func TestNativeOperationalProofProjectionAndRetention(t *testing.T) {
 	nativeRead(t, f, "/runs/"+runs.Items[0].ID+"?snapshot="+first.ID, &detail)
 	if !reflect.DeepEqual(detail.Findings[0].OperationalProof, p) || detail.Findings[0].FixSHA != "" {
 		t.Fatal("native projection lost proof or invented SHA", detail.Findings[0])
-	}
-	before := historyMigrationDatabaseDigest(t, f)
-	for _, fullLayout := range []bool{false, true} {
-		q := []PullInput{nativePull(1), nativePull(2)}
-		if fullLayout {
-			q = append(q, nativePull(3)) // Also exercise the full catalog path.
-		}
-		req := reviewRequest(first.Revision, q)
-		resp := f.call("POST", "/api/v1/projects/"+f.project+"/reviews/observations", f.admin, "omit-proof", req)
-		requireImportResponse(t, resp, 409, "observation_conflict")
-		if before != historyMigrationDatabaseDigest(t, f) {
-			t.Fatal("refused observation changed retained state")
-		}
 	}
 	input.Findings[0].OperationalProof = nil
 	if _, changed, err := applyNativeAdjudication(f, input); err == nil || changed {

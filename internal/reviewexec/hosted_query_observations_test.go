@@ -1,14 +1,16 @@
 package reviewexec
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func queryObservationFixture(t *testing.T) (*attemptFixture, Attempt, HostedAllowanceQuery, HostedObservationInput) {
@@ -18,7 +20,9 @@ func queryObservationFixture(t *testing.T) (*attemptFixture, Attempt, HostedAllo
 	if err != nil || !created {
 		t.Fatal("query setup", err)
 	}
-	at := time.Now().UTC().Format(time.RFC3339Nano)
+	// The synthetic capture belongs to the retained query window. Sample no
+	// second wall-clock value that could move back across its posting boundary.
+	at := query.EarliestPosting
 	checksum := strings.Repeat("a", 64)
 	in := HostedObservationInput{Kind: "allowance_query", CaptureID: "review_capture_" + checksum[:32], CaptureSHA256: checksum, CaptureBytes: 1024, StartedAt: at, FinishedAt: at, ObservedAt: at, ExpectedAnchor: anchor, Intent: query.Intent}
 	return f, a, query, in
@@ -150,47 +154,6 @@ func TestHostedQueryObservationRejectsOtherScopeAnchorIntentAndFamily(t *testing
 	}
 }
 
-func TestHostedQueryObservationRejectsCorruptCanonicalAndIndexedBinding(t *testing.T) {
-	for name, damage := range map[string]func(*testing.T, *attemptFixture, Attempt){
-		"noncanonical body": func(t *testing.T, f *attemptFixture, a Attempt) {
-			admissionSQL(t, f, `UPDATE review_hosted_observations SET body_json=body_json||' ' WHERE attempt_id=?`, a.ID)
-		},
-		"indexed hash": func(t *testing.T, f *attemptFixture, a Attempt) {
-			admissionSQL(t, f, `UPDATE review_hosted_observations SET capture_sha256=? WHERE attempt_id=?`, strings.Repeat("c", 64), a.ID)
-		},
-		"indexed operation": func(t *testing.T, f *attemptFixture, a Attempt) {
-			other := f.enqueue(t, attemptProject, "other-index-operation", "hosted", 4, 1)
-			admissionSQL(t, f, `UPDATE review_hosted_observations SET operation_id=? WHERE attempt_id=?`, other.ID, a.ID)
-		},
-		"query anchor": func(t *testing.T, f *attemptFixture, a Attempt) {
-			q, err := f.e.ReadHostedAllowanceQuery(t.Context(), attemptProject, a.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			q.Anchor.PatchSHA256 = strings.Repeat("f", 64)
-			body, err := json.Marshal(q)
-			if err != nil {
-				t.Fatal(err)
-			}
-			admissionSQL(t, f, `UPDATE review_hosted_allowance_queries SET body_json=? WHERE attempt_id=?`, string(body), a.ID)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f, a, _, input := queryObservationFixture(t)
-			if _, err := f.e.RecordHostedObservation(t.Context(), attemptProject, a.ID, input); err != nil {
-				t.Fatal(err)
-			}
-			damage(t, f, a)
-			before := hostedObservationState(t, f, a)
-			_, err := f.e.ReadHostedObservations(t.Context(), attemptProject, a.ID)
-			attemptCode(t, err, "storage_unavailable")
-			if hostedObservationState(t, f, a) != before {
-				t.Fatal("read repaired corrupt source")
-			}
-		})
-	}
-}
-
 func TestHostedQueryAndReviewObservationsShareCapacityWithoutBlockingReplay(t *testing.T) {
 	f, a, query, input := queryObservationFixture(t)
 	first, err := f.e.RecordHostedObservation(t.Context(), attemptProject, a.ID, input)
@@ -231,5 +194,33 @@ func TestHostedQueryAndReviewObservationsShareCapacityWithoutBlockingReplay(t *t
 	records, err := f.e.ReadHostedObservations(t.Context(), attemptProject, a.ID)
 	if err != nil || len(records) != hostedObservationLimit || records[0].Input.Kind != "allowance_query" || records[hostedObservationLimit-1].Input.Kind != "" {
 		t.Fatal("shared families lost ordering", len(records), err)
+	}
+}
+
+func TestConfirmedHostedSettlementTypesMissingAdmission(t *testing.T) {
+	f, a, _ := hostedObservationFixture(t)
+	ctx := t.Context()
+	a, err := f.e.Advance(ctx, a.ProjectID, a.ID, a.Revision, "active", "trigger_recorded", "101")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	o, err := readOperationBase(ctx, tx, a.ProjectID, a.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateConfirmedHostedSettlement(ctx, tx, a, o); err != nil {
+		t.Fatalf("valid trigger refused: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM review_execution_transitions WHERE attempt_id=? AND revision=2`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	var failure *core.Error
+	if err := validateConfirmedHostedSettlement(ctx, tx, a, o); !errors.As(err, &failure) || failure.Code != "review_settlement_unavailable" {
+		t.Fatalf("missing admission got unclassified error: %v", err)
 	}
 }

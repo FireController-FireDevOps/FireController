@@ -5,7 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func (e *Engine) actionsDiagnosticHTTP(w http.ResponseWriter, r *http.Request) {
@@ -19,7 +20,7 @@ func (e *Engine) actionsDiagnosticHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithDeadline(lifetime, started.Add(actionsDiagnosticBudget))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -32,7 +33,12 @@ func (e *Engine) actionsDiagnosticHTTP(w http.ResponseWriter, r *http.Request) {
 		AgeHours *int `json:"age_hours"`
 		Limit    *int `json:"limit"`
 	}
-	err = readActionsDiagnosticJSON(w, r, &input)
+	finished := make(chan struct{})
+	stop := context.AfterFunc(r.Context(), func() { defer close(finished); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
+	err = core.ReadJSONLimitWithTimeout(w, r, &input, 4096)
+	if !stop() {
+		<-finished
+	}
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -47,22 +53,4 @@ func (e *Engine) actionsDiagnosticHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, result)
-}
-
-// readActionsDiagnosticJSON fences the body read and joins its deadline
-// callback before the handler can return. A canceled read is not malformed JSON.
-func readActionsDiagnosticJSON(w http.ResponseWriter, r *http.Request, input any) error {
-	finished := make(chan struct{})
-	stop := context.AfterFunc(r.Context(), func() {
-		defer close(finished)
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
-	})
-	err := core.ReadJSONLimit(w, r, input, 4096)
-	if !stop() {
-		<-finished
-	}
-	if r.Context().Err() != nil {
-		return actionsDiagnosticUnavailable()
-	}
-	return err
 }

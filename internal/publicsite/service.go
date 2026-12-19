@@ -8,14 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/publicsitemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 )
 
 type SourceReader func(context.Context, *sql.Tx, string, Manifest, string) ([]ReviewFacts, error)
@@ -302,7 +301,7 @@ func (s *Service) Apply(ctx context.Context, scope core.Scope, key string, input
 			return Receipt{r.revision, "unchanged"}, nil
 		}
 		var owner string
-		err = tx.QueryRowContext(ctx, `SELECT project_id FROM project_publications WHERE slug=?1 AND project_id<>?2 UNION ALL SELECT project_id FROM project_handles WHERE handle=?1 AND project_id<>?2 UNION ALL SELECT id FROM projects WHERE id=?1 AND id<>?2 LIMIT 1`, input.Manifest.Slug, scope.ProjectID).Scan(&owner)
+		err = tx.QueryRowContext(ctx, `SELECT project_id FROM project_publications WHERE slug=? AND project_id<>? UNION ALL SELECT project_id FROM project_handles WHERE handle=? AND project_id<>? LIMIT 1`, input.Manifest.Slug, scope.ProjectID, input.Manifest.Slug, scope.ProjectID).Scan(&owner)
 		if err == nil {
 			return nil, core.Fail("publication_slug_conflict", "The public slug is unavailable.", 409)
 		}
@@ -415,10 +414,10 @@ func publishContent(ctx context.Context, tx *sql.Tx, r record, content string) e
 	return nil
 }
 
-// RefreshForJobs runs once for all assignment/status changes in one job
-// transaction. Unselected changes do not rebuild the publication, and a
-// failed final projection keeps the pre-mutation public snapshot.
-func RefreshForJobs(ctx context.Context, tx *sql.Tx, project string, jobs []string, reader SourceReader) error {
+// RefreshForJob avoids rebuilding a publication for an unselected job. It runs
+// inside the assignment/status transaction and retains Refresh's optional
+// projection failure boundary. Private prose edits do not invoke this hook.
+func RefreshForJob(ctx context.Context, tx *sql.Tx, project, job string, reader SourceReader) error {
 	r, found, err := readRecord(ctx, tx, project)
 	if err != nil {
 		return Refresh(ctx, tx, project, reader)
@@ -431,7 +430,7 @@ func RefreshForJobs(ctx context.Context, tx *sql.Tx, project string, jobs []stri
 		return Refresh(ctx, tx, project, reader)
 	}
 	for _, selected := range m.JobRefs {
-		if slices.Contains(jobs, selected.JobID) {
+		if selected.JobID == job {
 			return Refresh(ctx, tx, project, reader)
 		}
 	}
@@ -442,14 +441,6 @@ func RefreshForJobs(ctx context.Context, tx *sql.Tx, project string, jobs []stri
 // failed projection is contained and reported privately, preserving both the
 // authoritative review write and the last successfully published snapshot.
 func Refresh(ctx context.Context, tx *sql.Tx, project string, reader SourceReader) error {
-	var version string
-	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:public_site'`).Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil || version != "1" {
-		return unavailable()
-	}
 	r, found, err := readRecord(ctx, tx, project)
 	if err != nil {
 		// A malformed optional projection has made no writes yet. Contain that

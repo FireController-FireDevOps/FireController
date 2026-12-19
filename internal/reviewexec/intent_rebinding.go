@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // IntentLineage keeps PR-level intent separate from immutable execution generations.
@@ -27,38 +27,14 @@ type IntentLineage struct {
 
 func IntentRebindingSchemaStatements() []string {
 	return []string{
+		`ALTER TABLE review_operations ADD COLUMN intent_predecessor_id TEXT REFERENCES review_operations(id)`,
 		`CREATE TABLE review_intent_rebindings(successor_operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),predecessor_operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),root_operation_id TEXT NOT NULL REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),intent_created_at TEXT NOT NULL,not_before TEXT NOT NULL,cli_exhaustions INTEGER NOT NULL CHECK(cli_exhaustions BETWEEN 0 AND 3),source_retries INTEGER NOT NULL CHECK(source_retries BETWEEN 0 AND 3),depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 1000),rebound_at TEXT NOT NULL,source_json TEXT NOT NULL CHECK(length(CAST(source_json AS BLOB))<=4096),CHECK(successor_operation_id<>predecessor_operation_id))`,
 		`CREATE INDEX review_intent_root ON review_intent_rebindings(root_operation_id,depth)`,
 	}
 }
 
-func ensureIntentRebindingSchema(ctx context.Context, s *core.Store) error {
-	return s.EnsureSchema(ctx, "review_intent_rebindings", IntentRebindingSchemaStatements())
-}
-
 func readIntentLineage(ctx context.Context, q EvidenceQuery, project, successor string) (*IntentLineage, error) {
-	var domain string
-	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_intent_rebindings'`).Scan(&domain)
-	if errors.Is(err, sql.ErrNoRows) {
-		var table bool
-		if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_intent_rebindings')`).Scan(&table); err != nil {
-			return nil, err
-		}
-		var markerColumn bool
-		if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('review_operations') WHERE name='intent_predecessor_id')`).Scan(&markerColumn); err != nil {
-			return nil, err
-		}
-		if table || markerColumn {
-			return nil, waitUnavailable()
-		}
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if domain != "1" {
-		return nil, waitUnavailable()
-	}
+	var err error
 	var marker sql.NullString
 	if err = q.QueryRowContext(ctx, `SELECT intent_predecessor_id FROM review_operations WHERE project_id=? AND id=?`, project, successor).Scan(&marker); err != nil {
 		return nil, err
@@ -116,7 +92,7 @@ func readIntentLineage(ctx context.Context, q EvidenceQuery, project, successor 
 		return nil, waitUnavailable()
 	}
 	// Derive inherited negative budgets from retained predecessor facts. A copied
-	// lineage value cannot change a retry floor or reset provider probe backoff.
+	// lineage value cannot lower a retry floor or reset provider probe backoff.
 	var exhausted, retries int
 	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM review_execution_attempts a JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision WHERE a.operation_id=? AND t.reason='allowance_exhausted' LIMIT 3)`, v.PredecessorID).Scan(&exhausted); err != nil {
 		return nil, err
@@ -134,25 +110,15 @@ func readIntentLineage(ctx context.Context, q EvidenceQuery, project, successor 
 	if err = q.QueryRowContext(ctx, `SELECT COALESCE((SELECT retry_not_before FROM review_source_retries WHERE operation_id=? ORDER BY sequence DESC LIMIT 1),'')`, v.PredecessorID).Scan(&sourceFloor); err != nil {
 		return nil, err
 	}
-	var expectedFloor time.Time
 	for _, floor := range []string{parentFloor, retainedFloor, sourceFloor} {
 		if floor == "" {
 			continue
 		}
 		due, valid := attemptRecordedTime(floor)
-		if !valid {
+		actual, actualValid := attemptRecordedTime(v.NotBefore)
+		if !valid || !actualValid || actual.Before(due) {
 			return nil, waitUnavailable()
 		}
-		if due.After(expectedFloor) {
-			expectedFloor = due
-		}
-	}
-	expected := ""
-	if !expectedFloor.IsZero() {
-		expected = expectedFloor.UTC().Format(time.RFC3339Nano)
-	}
-	if v.NotBefore != expected {
-		return nil, waitUnavailable()
 	}
 	return &v, nil
 }
@@ -203,31 +169,6 @@ func intentWaitElapsed(ctx context.Context, q EvidenceQuery, o Operation, now ti
 	return !now.Before(due), nil
 }
 
-// rebindQueuedIntent atomically retires one proven-unused generation and creates
-// its replacement. Its caller supplies fresh trusted source reads, never a user
-// supplied SHA update. Failure rolls back retirement, accounting and successor.
-func (e *Engine) rebindQueuedIntent(ctx context.Context, expected Operation, source SourceObservation) (Operation, error) {
-	var result Operation
-	if !validSourceObservation(source) || source.PullNumber != expected.PullNumber {
-		return result, invalid()
-	}
-	observed, ok := attemptRecordedTime(source.ObservedAt)
-	now := e.sampleExecutionTime()
-	if !ok || observed.After(now) || now.Sub(observed) > time.Minute {
-		return result, sourceHold("observation_incomplete")
-	}
-	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		result, err = e.rebindQueuedIntentTx(ctx, tx, expected, source)
-		return err
-	})
-	if err == nil {
-		e.notifyOperation(expected.ID)
-		e.notifyOperation(result.ID)
-	}
-	return result, err
-}
-
 func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected Operation, source SourceObservation) (Operation, error) {
 	var result Operation
 	err := func() error {
@@ -264,53 +205,14 @@ func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected 
 
 		// A queued projection is not sufficient proof that prior external work is absent.
 		var unsafe bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_attempts a LEFT JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision WHERE a.operation_id=? AND (a.anchor_json<>'null' OR a.intent<>'' OR a.external_id<>'' OR NOT COALESCE(
- ((a.state='held' AND t.state='held' AND t.reason IN ('allowance_exhausted','hosted_allowance_cooldown','source_rate_limit_wait','source_retained_gate','intent_source_changed',?,?,?,?,?))
- OR (a.state='cancelled' AND t.state='cancelled' AND t.reason='supervisor_stopping')),0)))
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_attempts a LEFT JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision WHERE a.operation_id=? AND (a.state<>'held' OR a.anchor_json<>'null' OR a.intent<>'' OR a.external_id<>'' OR t.state IS NULL OR t.state<>'held' OR t.reason NOT IN ('allowance_exhausted','hosted_allowance_cooldown','source_rate_limit_wait','intent_source_changed')))
  OR EXISTS(SELECT 1 FROM review_execution_reservations r JOIN review_execution_attempts a ON a.id=r.attempt_id WHERE a.operation_id=?)
- OR EXISTS(SELECT 1 FROM review_execution_evidence WHERE operation_id=?)`, o.ID, CLICapacityBusyReason, transientCLISourceHold, legacyCLISourceHold, "pull_scheduling_paused", "automation_authorization_changed", o.ID, o.ID).Scan(&unsafe)
+ OR EXISTS(SELECT 1 FROM review_execution_evidence WHERE operation_id=?)`, o.ID, o.ID, o.ID).Scan(&unsafe)
 		if err != nil {
 			return err
 		}
 		if unsafe {
 			return core.Fail("review_operation_started", "An operation with possible external work cannot be rebound.", 409)
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT a.id,t.reason FROM review_execution_attempts a JOIN review_execution_transitions t ON a.id=t.attempt_id AND a.revision=t.revision WHERE a.operation_id=? AND t.reason IN (?,?,'supervisor_stopping',?,?,'pull_scheduling_paused','automation_authorization_changed')`, o.ID, sourceGateReason, CLICapacityBusyReason, transientCLISourceHold, legacyCLISourceHold)
-		if err != nil {
-			return err
-		}
-		type heldAttempt struct{ id, reason string }
-		var held []heldAttempt
-		for rows.Next() {
-			var a heldAttempt
-			if err := rows.Scan(&a.id, &a.reason); err != nil {
-				rows.Close()
-				return err
-			}
-			held = append(held, a)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		for _, h := range held {
-			a, err := readAttempt(ctx, tx, o.ProjectID, h.id)
-			if err != nil {
-				return err
-			}
-			var unused bool
-			if h.reason == CLICapacityBusyReason {
-				_, unused, err = historicalCLICapacityBusyOperation(ctx, tx, o, a)
-			} else {
-				_, unused, err = historicalUnusedPreparationOperation(ctx, tx, o, a)
-			}
-			if err != nil {
-				return err
-			}
-			if !unused {
-				return waitUnavailable()
-			}
 		}
 		prior, err := readIntentLineage(ctx, tx, o.ProjectID, o.ID)
 		if err != nil {
@@ -374,11 +276,7 @@ func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected 
 		}
 		observed, valid := attemptRecordedTime(source.ObservedAt)
 		recorded, recordedValid := attemptRecordedTime(at)
-		intentCreated, createdValid := attemptRecordedTime(v.IntentCreatedAt)
-		if !createdValid {
-			return waitUnavailable()
-		}
-		if !valid || !recordedValid || recorded.Before(intentCreated) || observed.After(recorded) || recorded.Sub(observed) > time.Minute {
+		if !valid || !recordedValid || observed.After(recorded) || recorded.Sub(observed) > time.Minute {
 			return sourceHold("observation_incomplete")
 		}
 		v.ReboundAt = at
@@ -397,7 +295,7 @@ func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected 
 		if n != 1 {
 			return conflict()
 		}
-		receipt, err := e.enqueueRequestTx(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, Request{ExpectedConfigurationRevision: revision, PullNumber: o.PullNumber, Channel: o.Channel, HeadSHA: source.HeadSHA, AllowOutOfOrder: o.AllowOutOfOrder, OverrideFileLimit: o.OverrideFileLimit})
+		receipt, err := e.enqueueRequestTx(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, Request{ExpectedConfigurationRevision: revision, PullNumber: o.PullNumber, Channel: o.Channel, HeadSHA: source.HeadSHA, AllowOutOfOrder: o.AllowOutOfOrder, OverrideFileLimit: o.OverrideFileLimit}, o.CapabilityFingerprint)
 		if err != nil {
 			return err
 		}
@@ -431,7 +329,7 @@ func (*IntentSourceChanged) Error() string {
 	return "review intent comparison changed before external action"
 }
 
-func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Operation, attempt Attempt, source SourceObservation, retryableRollback, transactionEntered *bool) (Operation, error) {
+func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Operation, attempt Attempt, source SourceObservation, retryableRollback *bool) (Operation, error) {
 	var result Operation
 	observed, valid := attemptRecordedTime(source.ObservedAt)
 	now := e.sampleExecutionTime()
@@ -441,7 +339,6 @@ func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Opera
 	entered, callbackFailed := false, false
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) (writeErr error) {
 		entered = true
-		*transactionEntered = true
 		defer func() { callbackFailed = writeErr != nil }()
 		o, err := readOperation(ctx, tx, operation.ProjectID, operation.ID)
 		if err != nil {
@@ -505,7 +402,7 @@ func historicalIntentReplacement(ctx context.Context, q EvidenceQuery, o Operati
 	if reason != "intent_source_changed" {
 		return false, nil
 	}
-	if o.State != "cancelled" || o.Reason != "source_superseded" || a.State != "held" || a.Revision != 2 || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" || a.OperationID != o.ID || a.ProjectID != o.ProjectID {
+	if o.State != "cancelled" || o.Reason != "source_superseded" || a.State != "held" || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" || a.OperationID != o.ID || a.ProjectID != o.ProjectID {
 		return false, waitUnavailable()
 	}
 	var successor string
@@ -516,10 +413,7 @@ func historicalIntentReplacement(ctx context.Context, q EvidenceQuery, o Operati
 		return false, err
 	}
 	var occupied bool
-	if err := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM review_execution_transitions WHERE attempt_id=?1 AND revision=1 AND state='preparing' AND reason='preparing' AND external_id='')
-		OR NOT EXISTS(SELECT 1 FROM review_execution_transitions WHERE attempt_id=?1 AND revision=2 AND state='held' AND reason='intent_source_changed' AND external_id='')
-		OR EXISTS(SELECT 1 FROM review_execution_transitions WHERE attempt_id=?1 AND revision NOT IN (1,2))
-		OR EXISTS(SELECT 1 FROM review_execution_reservations WHERE attempt_id=?1) OR EXISTS(SELECT 1 FROM review_execution_evidence WHERE attempt_id=?1) OR EXISTS(SELECT 1 FROM review_hosted_allowance_queries WHERE attempt_id=?1)`, a.ID).Scan(&occupied); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_reservations WHERE attempt_id=?) OR EXISTS(SELECT 1 FROM review_execution_evidence WHERE attempt_id=?) OR EXISTS(SELECT 1 FROM review_hosted_allowance_queries WHERE attempt_id=?)`, a.ID, a.ID, a.ID).Scan(&occupied); err != nil {
 		return false, err
 	}
 	if occupied {
@@ -570,10 +464,9 @@ func (e *Engine) replacePreparingIntent(ctx context.Context, operation Operation
 	local, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var result Operation
-	transactionEntered := false
 	err := retryRunSelectionLocal(local, func() error {
 		safeRetry := false
-		next, err := e.replacePreparingIntentOnce(local, operation, attempt, source, &safeRetry, &transactionEntered)
+		next, err := e.replacePreparingIntentOnce(local, operation, attempt, source, &safeRetry)
 		if err == nil {
 			result = next
 			return nil
@@ -582,8 +475,6 @@ func (e *Engine) replacePreparingIntent(ctx context.Context, operation Operation
 		// Recover only the exact durable source/attempt handoff with a fresh read.
 		if recorded, ok := e.recordedIntentReplacement(local, operation, attempt, source); ok {
 			result = recorded
-			e.notifyOperation(operation.ID)
-			e.notifyOperation(result.ID)
 			return nil
 		}
 		var failure *core.Error
@@ -595,9 +486,6 @@ func (e *Engine) replacePreparingIntent(ctx context.Context, operation Operation
 		}
 		return err
 	})
-	if err != nil && !transactionEntered && ctx.Err() != nil {
-		return Operation{}, &unusedSourceRetryShutdown{ctx.Err()}
-	}
 	return result, err
 }
 
@@ -641,51 +529,27 @@ func (e *Engine) recordedIntentReplacement(ctx context.Context, operation Operat
 	return result, err == nil
 }
 
-// HasAutomaticPreparationLineage is a read-only early source-lookup check.
-// Replacement still requires the supervisor and transaction admission checks.
-func (e *Engine) HasAutomaticPreparationLineage(ctx context.Context, operation Operation) (bool, error) {
-	selected, err := e.readAutomaticPreparationSelection(ctx, operation)
-	return err == nil && selected != "", err
-}
-
-func (e *Engine) readAutomaticPreparationSelection(ctx context.Context, operation Operation) (string, error) {
-	var selected string
-	var readErr error
-	err := retryRunSelectionRead(ctx, func() error {
-		readErr = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			selected, err = automaticOperationSelection(ctx, tx, operation)
-			return err
-		})
-		return readErr
+// rebindQueuedIntent atomically retires one proven-unused generation and creates
+// its replacement. Its caller supplies fresh trusted source reads, never a user
+// supplied SHA update. Failure rolls back retirement, accounting and successor.
+func (e *Engine) rebindQueuedIntent(ctx context.Context, expected Operation, source SourceObservation) (Operation, error) {
+	var result Operation
+	if !validSourceObservation(source) || source.PullNumber != expected.PullNumber {
+		return result, invalid()
+	}
+	observed, ok := attemptRecordedTime(source.ObservedAt)
+	now := e.sampleExecutionTime()
+	if !ok || observed.After(now) || now.Sub(observed) > time.Minute {
+		return result, sourceHold("observation_incomplete")
+	}
+	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		result, err = e.rebindQueuedIntentTx(ctx, tx, expected, source)
+		return err
 	})
-	if err != nil {
-		var retryFailure, original *core.Error
-		if errors.As(err, &retryFailure) && retryFailure.Code == "local_read_unavailable" &&
-			errors.As(readErr, &original) && original.Code == "overloaded" {
-			// Keep this preparation check's existing persistence/error contract.
-			err = readErr
-		}
-		return "", err
+	if err == nil {
+		e.notifyOperation(expected.ID)
+		e.notifyOperation(result.ID)
 	}
-	return selected, nil
-}
-
-func automaticOperationSelection(ctx context.Context, tx *sql.Tx, o Operation) (string, error) {
-	lineage, lineageErr := readIntentLineage(ctx, tx, o.ProjectID, o.ID)
-	if lineageErr != nil {
-		return "", lineageErr
-	}
-	if lineage != nil {
-		o.ID = lineage.RootOperationID
-	}
-	var selection string
-	err := tx.QueryRowContext(ctx, `SELECT s.id FROM review_selections s JOIN review_automatic_selections a ON a.selection_id=s.id AND a.project_id=s.project_id WHERE s.project_id=? AND s.operation_id=?`, o.ProjectID, o.ID).Scan(&selection)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return selection, err
-}
-func ensureDecisionHistorySchema(ctx context.Context, s *core.Store) error {
-	return s.EnsureSchema(ctx, "review_selection_decision_history", DecisionHistorySchemaStatements())
+	return result, err
 }

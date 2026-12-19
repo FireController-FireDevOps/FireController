@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"testing"
 	"time"
 )
@@ -17,6 +16,10 @@ func leaseRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The lease needs a private directory; TempDir's mode follows the umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -36,8 +39,6 @@ func TestLeaseCancellationAndRelease(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	release = sync.OnceFunc(release)
-	defer release()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
 	if r, e := Acquire(ctx, p); e == nil {
@@ -47,9 +48,7 @@ func TestLeaseCancellationAndRelease(t *testing.T) {
 		t.Fatal(e)
 	}
 	release()
-	reacquireCtx, stopReacquire := context.WithTimeout(t.Context(), time.Second)
-	defer stopReacquire()
-	r, e := Acquire(reacquireCtx, p)
+	r, e := Acquire(t.Context(), p)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -86,9 +85,7 @@ func TestLeaseProcessDeath(t *testing.T) {
 		return
 	}
 	p := leaseFile(t)
-	startup, cancelStartup := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancelStartup()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLeaseProcessDeath$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLeaseProcessDeath$")
 	cmd.Env = append(os.Environ(), "FC_PHASE_TEST_CHILD="+p)
 	out, e := cmd.StdoutPipe()
 	if e != nil {
@@ -98,23 +95,9 @@ func TestLeaseProcessDeath(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer func() { cmd.Process.Kill(); cmd.Wait() }()
-	type readiness struct {
-		text string
-		err  error
-	}
-	ready := make(chan readiness, 1)
-	go func() {
-		buf := make([]byte, 6)
-		_, err := io.ReadFull(out, buf)
-		ready <- readiness{string(buf), err}
-	}()
-	select {
-	case result := <-ready:
-		if result.err != nil || result.text != "ready\n" {
-			t.Fatalf("lease owner readiness response %q: %v", result.text, result.err)
-		}
-	case <-startup.Done():
-		t.Fatalf("lease owner readiness: %v", startup.Err())
+	buf := make([]byte, 6)
+	if _, e = io.ReadFull(out, buf); e != nil || string(buf) != "ready\n" {
+		t.Fatal(e)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
@@ -177,5 +160,40 @@ func TestValidatePathMatchesLeaseConfigurationSyntax(t *testing.T) {
 		if err := ValidatePath(bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("invalid lease path: %q: %v", bad, err)
 		}
+	}
+}
+
+// The serving container (uid 65532) owns the shared lease directory and file;
+// the root offsite helper must still acquire it. Simulate that foreign owner
+// for exactly the lease directory and file: one private co-owner is accepted,
+// a directory others can write is not.
+func TestLeaseSharedWithOneCooperatingOwner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix directory custody")
+	}
+	dir := filepath.Join(leaseRoot(t), "shared")
+	if e := os.Mkdir(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	p := filepath.Join(dir, "phase.lock")
+	if e := os.WriteFile(p, nil, 0600); e != nil {
+		t.Fatal(e)
+	}
+	previous := ownerTrusted
+	t.Cleanup(func() { ownerTrusted = previous })
+	ownerTrusted = func(info os.FileInfo) bool {
+		return info.Name() != "shared" && info.Name() != "phase.lock" && previous(info)
+	}
+	r, e := Acquire(t.Context(), p)
+	if e != nil {
+		t.Fatal("cooperating owner refused", e)
+	}
+	r()
+	if e := os.Chmod(dir, 0770); e != nil {
+		t.Fatal(e)
+	}
+	if r, e := Acquire(t.Context(), p); e == nil {
+		r()
+		t.Fatal("group-writable co-owned directory admitted")
 	}
 }

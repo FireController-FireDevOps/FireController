@@ -5,7 +5,12 @@ import { relativeAge } from './relative-time';
 afterEach(() => vi.unstubAllGlobals());
 
 it('accepts retained Go timestamp spellings without rewriting deferred findings', async () => {
-  const project = { id: 'project_one', name: 'Deferred findings', github_repository_id: 17, repository: 'owner/project' };
+  const project = {
+    id: 'project_one',
+    name: 'Deferred findings',
+    github_repository_id: 17,
+    repository: 'owner/project',
+  };
   const timestamps = [
     '0001-01-01T00:00:00Z',
     '0001-01-01T01:00:00+01:00',
@@ -20,23 +25,50 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     '2026-11-02T02:00:00+24:60',
   ];
   const items = timestamps.map((decided_at, finding) => ({
-    pull_number: 27, run_id: `review_run_${'a'.repeat(32)}`, source_run_id: 'run-one',
-    source: 'native', channel: 'hosted', source_finding_id: `finding-${finding}`, severity: 'low',
-    title: 'Deferred', reason: 'Reason', finding, actor: 'principal_one', decided_at,
+    pull_number: 27,
+    run_id: `review_run_${'a'.repeat(32)}`,
+    source_run_id: 'run-one',
+    source: 'native',
+    channel: 'hosted',
+    source_finding_id: `finding-${finding}`,
+    severity: 'low',
+    title: 'Deferred',
+    reason: 'Reason',
+    finding,
+    actor: 'principal_one',
+    decided_at,
   }));
   const body = { project_id: project.id, pull_number: 27, total: items.length, items, has_more: false };
-  const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+  const json = (value: unknown) =>
+    new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
   vi.stubGlobal('location', { origin: 'https://service.example' });
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
-    String(input).endsWith('/instance') ? json({ instance_id: 'instance_one' }) : json(project),
-  ));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith('/instance') ? json({ instance_id: 'instance_one' }) : json(project),
+    ),
+  );
   const api = new Api('synthetic-private-token', project.id);
   try {
     await api.connect();
-    vi.stubGlobal('fetch', vi.fn(async () => json(body)));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(body)),
+    );
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(body);
-    for (const decided_at of ['2026-11-01T1:00:00,' + '1'.repeat(45) + 'Z', '2026-02-30T1:00:00,1Z', '2026-11-01T24:00:00,1Z', '2026-11-01T1:00:00,1', '2026-02-30T01:00:00+24:00', '2026-11-01T01:00:00+25:00', '2026-11-01T01:00:00+24:61']) {
-      vi.stubGlobal('fetch', vi.fn(async () => json({ ...body, total: 1, items: [{ ...items[0], decided_at }] })));
+    for (const decided_at of [
+      '2026-11-01T1:00:00,' + '1'.repeat(45) + 'Z',
+      '2026-02-30T1:00:00,1Z',
+      '2026-11-01T24:00:00,1Z',
+      '2026-11-01T1:00:00,1',
+      '2026-02-30T01:00:00+24:00',
+      '2026-11-01T01:00:00+25:00',
+      '2026-11-01T01:00:00+24:61',
+    ]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json({ ...body, total: 1, items: [{ ...items[0], decided_at }] })),
+      );
       await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
     }
   } finally {

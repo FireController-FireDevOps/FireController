@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func TestLifecycleWorkersOwnedByDaemonAndEmptyEnrollmentStaysLocal(t *testing.T) {
@@ -50,7 +50,7 @@ func TestLifecycleCombinedDriverRetainsHostedObservationIdentity(t *testing.T) {
 		t.Run(strings.Join(channels, "+"), func(t *testing.T) {
 			store, _ := sourceWorkersFixture(t)
 			_, catalog := privateTestCatalog(t, channels)
-			_, drivers, err := buildReviewExecution(store, t.TempDir(), catalog)
+			_, drivers, _, err := buildReviewExecution(store, t.TempDir(), catalog)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -3,12 +3,10 @@
 import os
 from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
 import unittest
 
 
 GATE = Path(__file__).with_name("validate-ci.sh")
-SELECTOR = GATE.with_name("select-stack-qualification.sh")
 
 
 class ValidateCiTests(unittest.TestCase):
@@ -29,10 +27,7 @@ class ValidateCiTests(unittest.TestCase):
                 "SAME_REPOSITORY": "true",
                 "BASE_REF": "main",
                 "SOURCE_REF": "refs/pull/42/merge",
-                "IS_DRAFT": "false",
                 "RACE_MODE": "full",
-                "RACE_PACKAGES": "",
-                "RACE_SHARDS": "",
                 "NATIVE_OS": '["windows-latest","macos-latest"]',
                 "HEAVY_REUSE": "false",
                 "MACOS_REUSE": "false",
@@ -64,88 +59,8 @@ class ValidateCiTests(unittest.TestCase):
             0,
         )
 
-    def test_docs_only_is_valid_for_a_stack_event_but_refused_on_protected_bases(self):
-        docs = {
-            "DOCS_ONLY": "true",
-            "LINUX_RESULT": "skipped",
-            "QUALIFICATION_RESULT": "skipped",
-            "NATIVE_RESULT": "skipped",
-        }
-        result = self.gate(**docs, BASE_REF="feature/stack")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_rejected(**docs, BASE_REF="Main")
-        self.assert_rejected(**docs, BASE_REF="DeVeLoP")
-
-    def test_selector_selects_light_without_provider_reads_for_same_repo_stack(self):
-        with TemporaryDirectory() as path:
-            directory = Path(path)
-            provider = directory / "gh"
-            provider.write_text('#!/bin/sh\ntouch "$PROVIDER_READS"\nexit 1\n', encoding="utf-8")
-            provider.chmod(0o700)
-            output = directory / "output"
-            reads = directory / "provider-reads"
-            for base, draft in (("Main", "true"), ("DEVELOP", "true"), ("feature/stack", "false"), ("feature/stack", ""), ("feature/stack", "true")):
-                with self.subTest(base=base, draft=draft):
-                    output.write_text("", encoding="utf-8")
-                    result = subprocess.run(
-                        ["bash", str(SELECTOR), "topology"], capture_output=True, text=True, env={
-                            "PATH": f"{directory}:{os.defpath}",
-                            "GITHUB_EVENT_NAME": "pull_request",
-                            "SAME_REPOSITORY": "true",
-                            "BASE_REF": base,
-                            "IS_DRAFT": draft,
-                            "GITHUB_OUTPUT": str(output),
-                            "GITHUB_REPOSITORY": "example/unit",
-                            "RUNNER_TEMP": path,
-                            "PROVIDER_READS": str(reads),
-                        },
-                    )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    expected = "light" if base == "feature/stack" else "full"
-                    self.assertEqual(output.read_text(encoding="utf-8"), f"policy={expected}\n")
-                    self.assertFalse(reads.exists())
-
-    def test_light_mode_keeps_protected_and_exact_required_jobs(self):
-        light = {
-            "BASE_REF": "feature/stack",
-            "RACE_MODE": "light",
-            "LINUX_RESULT": "skipped",
-            "NATIVE_OS": '["windows-latest"]',
-        }
-        for draft in ("true", "false"):
-            with self.subTest(draft=draft):
-                self.assertEqual(self.gate(**light, IS_DRAFT=draft).returncode, 0)
-        for overrides in (
-            {"BASE_REF": "main"}, {"BASE_REF": "MAIN"}, {"BASE_REF": "DeVeLoP"},
-            {"BASE_REF": ""}, {"SAME_REPOSITORY": "false"}, {"EVENT_NAME": "push"},
-            {"EVENT_NAME": "workflow_dispatch"}, {"RACE_PACKAGES": "example/pkg"},
-            {"LINUX_RESULT": "success"}, {"QUALIFICATION_RESULT": "failure"},
-            {"NATIVE_RESULT": "skipped"}, {"STATIC_RESULT": "failure"},
-        ):
-            with self.subTest(overrides=overrides):
-                self.assert_rejected(**{**light, **overrides})
-
     def test_full_protected_run_cannot_skip_macos_without_reuse_proof(self):
         self.assert_rejected(NATIVE_OS='["windows-latest"]')
-
-    def test_full_macos_reuse_requires_same_repository_stack_pr(self):
-        reuse = {
-            "BASE_REF": "feature/stack",
-            "MACOS_REUSE": "true",
-            "NATIVE_OS": '["windows-latest"]',
-        }
-        result = self.gate(**reuse)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for case, overrides in {
-            "main": {"BASE_REF": "main"},
-            "develop": {"BASE_REF": "develop"},
-            "mixed main": {"BASE_REF": "Main"},
-            "mixed develop": {"BASE_REF": "DeVeLoP"},
-            "fork": {"SAME_REPOSITORY": "false"},
-            "push": {"EVENT_NAME": "push", "BASE_REF": ""},
-        }.items():
-            with self.subTest(case=case):
-                self.assert_rejected(**{**reuse, **overrides})
 
     def test_docs_only_branch_preserves_required_linux_proof(self):
         docs = {
@@ -170,52 +85,25 @@ class ValidateCiTests(unittest.TestCase):
             "WEBSITE_ONLY": "true",
             "NATIVE_RESULT": "skipped",
             "NATIVE_OS": '["windows-latest"]',
-        }
-        self.assertEqual(self.gate(**website).returncode, 0)
-        self.assert_rejected(**{**website, "RACE_MODE": "draft"})
-
-    def test_scoped_race_is_rejected_for_protected_base_or_fork(self):
-        scoped = {
-            "RACE_MODE": "scoped",
-            "RACE_PACKAGES": "example/pkg",
-            "RACE_SHARDS": "[0]",
-            "NATIVE_OS": '["windows-latest"]',
             "BASE_REF": "feature/stack",
         }
-        self.assertEqual(self.gate(**scoped).returncode, 0)
-        for base in ("main", "MAIN", "DeVeLoP"):
-            with self.subTest(base=base):
-                self.assert_rejected(**{**scoped, "BASE_REF": base})
-        self.assert_rejected(**{**scoped, "SAME_REPOSITORY": "false"})
+        self.assertEqual(self.gate(**website).returncode, 0)
+        self.assert_rejected(**{**website, "RACE_MODE": "light"})
 
-    def test_draft_mode_is_limited_to_verified_stack_pr_shape(self):
-        draft = {
-            "RACE_MODE": "draft",
-            "RACE_PACKAGES": "",
-            "RACE_SHARDS": "",
+    def test_light_mode_is_limited_to_verified_stack_pr_shape(self):
+        light = {
+            "RACE_MODE": "light",
             "LINUX_RESULT": "skipped",
             "NATIVE_OS": '["windows-latest"]',
             "BASE_REF": "feature/stack",
-            "IS_DRAFT": "true",
         }
-        self.assertEqual(self.gate(**draft).returncode, 0)
-        self.assert_rejected(**{**draft, "IS_DRAFT": "false"})
-        self.assert_rejected(**{**draft, "SAME_REPOSITORY": "false"})
-        self.assert_rejected(**{**draft, "BASE_REF": "develop"})
-        self.assert_rejected(**{**draft, "EVENT_NAME": "push"})
-
-    def test_scoped_race_requires_windows_only_native_job(self):
-        scoped = {
-            "RACE_MODE": "scoped",
-            "RACE_PACKAGES": "example/pkg",
-            "RACE_SHARDS": "[0]",
-            "NATIVE_OS": '["windows-latest"]',
-            "BASE_REF": "feature/stack",
-        }
-        self.assert_rejected(**{**scoped, "NATIVE_OS": '["macos-latest"]'})
-        self.assert_rejected(
-            **{**scoped, "NATIVE_OS": '["windows-latest","macos-latest"]'}
-        )
+        self.assertEqual(self.gate(**light).returncode, 0)
+        self.assert_rejected(**{**light, "SAME_REPOSITORY": "false"})
+        self.assert_rejected(**{**light, "BASE_REF": "main"})
+        self.assert_rejected(**{**light, "BASE_REF": "develop"})
+        self.assert_rejected(**{**light, "EVENT_NAME": "push"})
+        self.assert_rejected(**{**light, "LINUX_RESULT": "success"})
+        self.assert_rejected(**{**light, "NATIVE_OS": '["windows-latest","macos-latest"]'})
 
     def test_heavy_reuse_requires_exact_prior_proof_shape(self):
         reuse = {
@@ -228,7 +116,7 @@ class ValidateCiTests(unittest.TestCase):
             "BASE_REF": "feature/stack",
         }
         self.assertEqual(self.gate(**reuse).returncode, 0)
-        self.assert_rejected(**{**reuse, "RACE_MODE": "scoped"})
+        self.assert_rejected(**{**reuse, "RACE_MODE": "light"})
         self.assert_rejected(**{**reuse, "BASE_REF": "main"})
         self.assert_rejected(**{**reuse, "BASE_REF": "develop"})
         self.assert_rejected(**{**reuse, "MACOS_REUSE": "false"})

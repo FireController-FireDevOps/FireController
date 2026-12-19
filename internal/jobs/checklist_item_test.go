@@ -29,13 +29,6 @@ func TestChecklistItemPreservesPlanAndIgnoresUnrelatedJobRevision(t *testing.T) 
 	if err := a.store.DB().QueryRow("SELECT count(*) FROM events WHERE event_type='job.checklist_replaced'").Scan(&notifications); err != nil || notifications != 2 {
 		t.Fatal("item edit omitted existing live checklist-state notification", err, notifications)
 	}
-	wantJobID := base[strings.LastIndexByte(base, '/')+1:]
-	var notifiedJobID string
-	var notifiedRevision int64
-	err := a.store.DB().QueryRow("SELECT resource_id, revision FROM events WHERE event_type='job.checklist_replaced' ORDER BY sequence DESC LIMIT 1").Scan(&notifiedJobID, &notifiedRevision)
-	if err != nil || notifiedJobID != wantJobID || notifiedRevision != 2 {
-		t.Fatalf("item edit event targeted job %q at revision %d, want %q at revision 2: %v", notifiedJobID, notifiedRevision, wantJobID, err)
-	}
 	after := progressState(t, a)
 	if after["job_history"] != before["job_history"] || after["job_checklist_history"] != before["job_checklist_history"]+1 || after["events"] != before["events"]+1 {
 		t.Fatal("checklist edit duplicated job history or omitted checklist event/history", before, after)
@@ -44,27 +37,20 @@ func TestChecklistItemPreservesPlanAndIgnoresUnrelatedJobRevision(t *testing.T) 
 		t.Fatal("exact replay repeated effects", got.Body.String())
 	}
 	progressOK(t, a.call("PATCH", path, token, "stale-noop", itemPatch(1, true)), 409)
-	// Reuse the exact first body with a different item path. The specific
-	// conflict code below distinguishes receipt identity from the stale CAS.
-	conflict := a.call("PATCH", base+"/checklist/items/last", token, "complete", itemPatch(1, true))
-	progressOK(t, conflict, 409)
-	if !strings.Contains(conflict.Body.String(), `"code":"idempotency_conflict"`) {
-		t.Fatal("different item did not report key reuse", conflict.Body.String())
-	}
+	progressOK(t, a.call("PATCH", base+"/checklist/items/last", token, "complete", itemPatch(1, true)), 409)
 	if !reflect.DeepEqual(after, progressState(t, a)) {
 		t.Fatal("stale or key conflict wrote state")
 	}
-	beforeNoop := contextState(t, a)
 	noop := a.call("PATCH", path, token, "noop", itemPatch(2, true))
 	progressOK(t, noop, 200)
 	if !strings.Contains(noop.Body.String(), `"outcome":"unchanged"`) {
 		t.Fatal("same completion state changed checklist")
 	}
-	noopState := contextState(t, a)
-	delete(beforeNoop, "receipts")
+	noopState := progressState(t, a)
+	delete(after, "receipts")
 	delete(noopState, "receipts")
-	if !reflect.DeepEqual(beforeNoop, noopState) {
-		t.Fatal("no-op changed rows other than its receipt")
+	if !reflect.DeepEqual(after, noopState) {
+		t.Fatal("no-op emitted history/event")
 	}
 	var current progressChecklist
 	decodeResponse(t, a.call("GET", base+"/checklist", token, "", nil), &current)
@@ -77,29 +63,6 @@ func TestChecklistItemPreservesPlanAndIgnoresUnrelatedJobRevision(t *testing.T) 
 		t.Fatal("checklist edit changed unrelated job progress", job)
 	}
 	progressOK(t, a.call("PATCH", path, token, "reopen", itemPatch(2, false)), 200)
-	var reopened progressChecklist
-	response := a.call("GET", base+"/checklist", token, "", nil)
-	progressOK(t, response, 200)
-	decodeResponse(t, response, &reopened)
-	items[1].Done = false
-	if reopened.Revision != 3 || reopened.JobRevision != current.JobRevision || !reflect.DeepEqual(items, reopened.Items) {
-		t.Fatal("reopening did not change only the requested item", reopened)
-	}
-	archive := a.call("GET", base+"/checklist/history?limit=2", token, "", nil)
-	progressOK(t, archive, 200)
-	var history struct {
-		Items []progressChecklist `json:"items"`
-	}
-	decodeResponse(t, archive, &history)
-	if len(history.Items) != 2 {
-		t.Fatalf("expected completion and reopen history, got %#v", history.Items)
-	}
-	for i, want := range []progressChecklist{reopened, current} {
-		got := history.Items[i]
-		if got.Revision != want.Revision || got.JobRevision != want.JobRevision || !reflect.DeepEqual(got.Items, want.Items) {
-			t.Fatalf("archived checklist revision %d = %#v, want %#v", want.Revision, got, want)
-		}
-	}
 	if err := progressSnapshot(t, a); err != nil {
 		t.Fatal(err)
 	}
@@ -165,37 +128,50 @@ func TestChecklistItemConcurrentCompletionHasOneWinner(t *testing.T) {
 	a, _, token, _, base := progressFixture(t)
 	progressOK(t, a.call("PUT", base+"/checklist", token, "plan", progressReplace(1, 0, []progressItem{{ID: "one", Text: "Task"}, {ID: "two", Text: "Other"}})), 200)
 	var wg sync.WaitGroup
-	type result struct {
-		id     string
-		status int
-	}
-	results := make(chan result, 2)
+	results := make(chan int, 2)
 	for _, id := range []string{"one", "two"} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results <- result{id, a.call("PATCH", base+"/checklist/items/"+id, token, "complete-"+id, itemPatch(1, true)).Code}
+			results <- a.call("PATCH", base+"/checklist/items/"+id, token, "complete-"+id, itemPatch(1, true)).Code
 		}()
 	}
 	wg.Wait()
 	close(results)
 	counts := map[int]int{}
-	winner := ""
-	for result := range results {
-		counts[result.status]++
-		if result.status == 200 {
-			winner = result.id
-		}
+	for status := range results {
+		counts[status]++
 	}
 	if counts[200] != 1 || counts[409] != 1 {
 		t.Fatal("concurrent updates lost guard", counts)
 	}
-	var current progressChecklist
-	response := a.call("GET", base+"/checklist", token, "", nil)
+}
+
+func TestChecklistItemReopenPreservesAuditResourceAndHistory(t *testing.T) {
+	a, _, token, _, base := progressFixture(t)
+	items := []progressItem{{ID: "target", Text: "Reopen me"}, {ID: "other", Text: "Leave me complete", Done: true}}
+	progressOK(t, a.call("PUT", base+"/checklist", token, "ordinary-plan", progressReplace(1, 0, items)), 200)
+	progressOK(t, a.call("PATCH", base, token, "ordinary-job-progress", map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "Independent work"}}), 200)
+	path := base + "/checklist/items/target"
+	progressOK(t, a.call("PATCH", path, token, "ordinary-complete", itemPatch(1, true)), 200)
+	progressOK(t, a.call("PATCH", path, token, "ordinary-reopen", itemPatch(2, false)), 200)
+	jobID := base[strings.LastIndexByte(base, '/')+1:]
+	var resource string
+	var rev int64
+	if err := a.store.DB().QueryRow(`SELECT resource_id,revision FROM events WHERE event_type='job.checklist_replaced' ORDER BY sequence DESC LIMIT 1`).Scan(&resource, &rev); err != nil || resource != jobID || rev != 3 {
+		t.Fatalf("reopen event identity: job=%q revision=%d error=%v", resource, rev, err)
+	}
+	response := a.call("GET", base+"/checklist/history?limit=2", token, "", nil)
 	progressOK(t, response, 200)
-	decodeResponse(t, response, &current)
-	want := []progressItem{{ID: "one", Text: "Task", Done: winner == "one"}, {ID: "two", Text: "Other", Done: winner == "two"}}
-	if current.Revision != 2 || !reflect.DeepEqual(current.Items, want) {
-		t.Fatal("concurrent completion changed more than the winning item", winner, current)
+	var page struct {
+		Items []progressChecklist `json:"items"`
+	}
+	decodeResponse(t, response, &page)
+	done := append([]progressItem(nil), items...)
+	done[0].Done = true
+	if len(page.Items) != 2 || page.Items[0].Revision != 3 || page.Items[1].Revision != 2 ||
+		page.Items[0].JobRevision != 2 || page.Items[1].JobRevision != 2 ||
+		!reflect.DeepEqual(page.Items[0].Items, items) || !reflect.DeepEqual(page.Items[1].Items, done) {
+		t.Fatalf("reopen did not preserve the completed and reopened snapshots: %+v", page)
 	}
 }

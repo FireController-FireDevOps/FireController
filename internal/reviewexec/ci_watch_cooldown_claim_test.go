@@ -1,11 +1,12 @@
 package reviewexec
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestCIWatchClaimRechecksCooldownAfterAuthorization(t *testing.T) {
@@ -42,7 +43,7 @@ func TestCIWatchClaimRechecksCooldownAfterAuthorization(t *testing.T) {
 			}
 			// A different lane completes with Retry-After while authorization is blocked.
 			s.mu.Lock()
-			s.finishAccountLocked(lifecycleTarget{account: binding.account, project: binding.project, lane: lifecycleMetadata}, &reviewprovider.Error{RetryAfterSeconds: 60}, clock.Now())
+			s.finishAccountLocked(lifecycleTarget{account: binding.account, project: binding.project, lane: lifecycleMetadata}, &reviewprovider.Error{Code: "provider_rate_limited", Status: http.StatusTooManyRequests, RetryAfterSeconds: 60}, clock.Now())
 			until := s.accounts[binding.account].until
 			s.mu.Unlock()
 			if expired {

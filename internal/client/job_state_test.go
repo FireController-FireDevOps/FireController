@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
-func TestUnifiedJobClientNilBlockerSliceClearsAndOmissionPreserves(t *testing.T) {
+func TestUnifiedJobClientTypedBlockerClearsAndOmissionPreserves(t *testing.T) {
 	f := newMutationFixture(t)
 	s := httptest.NewServer(f.handler)
 	defer s.Close()
@@ -26,15 +27,15 @@ func TestUnifiedJobClientNilBlockerSliceClearsAndOmissionPreserves(t *testing.T)
 		t.Fatal(err)
 	}
 	empty, err := c.Job(t.Context(), job.ID)
-	if err != nil || empty.Progress.Evidence == nil || empty.Checklist.Remaining == nil || empty.Notes.Items == nil || empty.BlockedBy == nil {
+	if err != nil || empty.Progress.Evidence == nil || empty.Checklist.Remaining == nil || empty.Notes.Items == nil || empty.Blockers == nil {
 		t.Fatal("fresh native job omitted an empty context collection", empty, err)
 	}
 	blocker, err := c.CreateJob(t.Context(), "blocker", client.CreateJobRequest{Title: "Blocker"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{blocker.ID}
-	bound, err := c.UpdateJob(t.Context(), "set", job.ID, client.UpdateJobRequest{ExpectedRevision: 1, BlockedBy: &ids})
+	input := jobblocker.Input{Kind: jobblocker.Job, JobID: blocker.ID}
+	bound, err := c.UpdateJob(t.Context(), "set", job.ID, client.UpdateJobRequest{ExpectedRevision: 1, AddBlocker: &input})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,17 +45,17 @@ func TestUnifiedJobClientNilBlockerSliceClearsAndOmissionPreserves(t *testing.T)
 		t.Fatal(err)
 	}
 	current, err := c.Job(t.Context(), job.ID)
-	if err != nil || current.Title != title || !reflect.DeepEqual(current.BlockedBy, ids) {
-		t.Fatal("omission did not preserve blocker", current.BlockedBy, err)
+	if err != nil || current.Title != title || len(current.Blockers) != 1 || current.Blockers[0].Target() != input {
+		t.Fatal("omission did not preserve blocker", current.Blockers, err)
 	}
-	var clear []string
-	done, err := c.UpdateJob(t.Context(), "clear", job.ID, client.UpdateJobRequest{ExpectedRevision: renamed.Revision, BlockedBy: &clear})
-	if err != nil || done.Revision != renamed.Revision+1 || clear != nil {
-		t.Fatal("nil slice did not clear without modifying caller", done, err)
+	clear := jobblocker.Clear{ID: current.Blockers[0].ID, Reason: "No longer required"}
+	done, err := c.UpdateJob(t.Context(), "clear", job.ID, client.UpdateJobRequest{ExpectedRevision: renamed.Revision, ClearBlocker: &clear})
+	if err != nil || done.Revision != renamed.Revision+1 {
+		t.Fatal("explicit clear failed", done, err)
 	}
 	current, err = c.Job(t.Context(), job.ID)
-	if err != nil || current.BlockedBy == nil || len(current.BlockedBy) != 0 {
-		t.Fatal("expected empty blocker array", current.BlockedBy, err)
+	if err != nil || current.Blockers == nil || len(current.Blockers) != 0 {
+		t.Fatal("expected empty blocker array", current.Blockers, err)
 	}
 }
 
@@ -87,7 +88,7 @@ func TestUnifiedJobClientSnapshotPartialProgressNoopAndReplay(t *testing.T) {
 	}
 	summary, next, blocker := "<literal>\n"+strings.Repeat("雪", 100), "Next", "Blocked"
 	evidence := []string{"proof:one"}
-	patch := client.UpdateJobRequest{ExpectedRevision: 1, Progress: &client.ProgressPatch{Summary: &summary, Next: &next, Blocker: &blocker, Evidence: &evidence}}
+	patch := client.UpdateJobRequest{ExpectedRevision: 1, Progress: &client.ProgressPatch{Summary: &summary, Next: &next, Evidence: &evidence}, AddBlocker: &jobblocker.Input{Kind: jobblocker.Text, Text: blocker}}
 	first, err := c.UpdateJob(t.Context(), "once", job.ID, patch)
 	if err != nil || first.Revision != 2 {
 		t.Fatal(first, err)
@@ -114,7 +115,7 @@ func TestUnifiedJobClientSnapshotPartialProgressNoopAndReplay(t *testing.T) {
 		t.Fatal(second, err)
 	}
 	current, err = c.Job(t.Context(), job.ID)
-	if err != nil || current.Progress.Summary != "" || current.Progress.Next != "Next" || current.Progress.Blocker != "Blocked" || len(current.Progress.Evidence) != 0 {
+	if err != nil || current.Progress.Summary != "" || current.Progress.Next != "Next" || len(current.Blockers) != 1 || current.Blockers[0].Text != "Blocked" || len(current.Progress.Evidence) != 0 {
 		t.Fatal("partial replacement changed omitted fields", err)
 	}
 	before = f.eventCount(t)
@@ -145,7 +146,7 @@ func TestUnifiedJobClientSnapshotPartialProgressNoopAndReplay(t *testing.T) {
 	}
 }
 func validCurrentJob() client.Job {
-	return client.Job{ID: "job-one", ProjectID: "project-one", Title: "Job", Brief: "Full brief", Status: "active", Revision: 1, CreatedAt: "2026-10-21T00:00:00Z", UpdatedAt: "2026-10-20T00:00:00Z", Progress: client.Progress{Evidence: []string{}}, Checklist: client.JobChecklistSummary{Remaining: []client.ChecklistItem{}}, Notes: client.Page[client.NoteSummary]{Items: []client.NoteSummary{}}}
+	return client.Job{ID: "job-one", ProjectID: "project-one", Title: "Job", Brief: "Full brief", Status: "active", Revision: 1, CreatedAt: "2026-10-21T00:00:00Z", UpdatedAt: "2026-10-20T00:00:00Z", Progress: client.Progress{Evidence: []string{}}, Blockers: []jobblocker.Entry{}, Checklist: client.JobChecklistSummary{Remaining: []client.ChecklistItem{}}, Notes: client.Page[client.NoteSummary]{Items: []client.NoteSummary{}}}
 }
 func TestUnifiedJobClientStrictResponsesAndReadOnlyArchive(t *testing.T) {
 	good := validCurrentJob()
@@ -172,7 +173,7 @@ func TestUnifiedJobClientStrictResponsesAndReadOnlyArchive(t *testing.T) {
 	if _, err = c.JobHistory(t.Context(), "job-one", client.PageOptions{}); err != nil {
 		t.Fatal("legacy archive absence refused", err)
 	}
-	missing := strings.Replace(encoded, `"progress":{"summary":"","next":"","blocker":"","evidence":[]},`, "", 1)
+	missing := strings.Replace(encoded, `"progress":{"summary":"","next":"","evidence":[]},`, "", 1)
 	c, _ = progressResponseClient(t, missing)
 	_, err = c.Job(t.Context(), "job-one")
 	checkError(t, err, "invalid_response")
@@ -212,12 +213,12 @@ func TestUnifiedJobClientLocalPatchAndCancellation(t *testing.T) {
 	if client.ValidateJobPatch(valid) != nil {
 		t.Fatal("exact aggregate refused")
 	}
-	blocker := "x"
-	valid.Progress.Blocker = &blocker
+	overflow := []string{"x"}
+	valid.Progress.Evidence = &overflow
 	if client.ValidateJobPatch(valid) == nil {
 		t.Fatal("aggregate overflow accepted")
 	}
-	valid.Progress.Blocker = nil
+	valid.Progress.Evidence = nil
 	valid.Progress.Next = nil
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -278,8 +279,9 @@ func TestJobPartialProgressChecksMergedBudgetAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	summary, blocker, next := strings.Repeat("s", 8<<10), strings.Repeat("b", 4<<10), strings.Repeat("n", 8<<10)
-	_, err = c.UpdateJob(t.Context(), "budget-base", job.ID, client.UpdateJobRequest{ExpectedRevision: 1, Progress: &client.ProgressPatch{Summary: &summary, Blocker: &blocker}})
+	summary, next := strings.Repeat("s", 8<<10), strings.Repeat("n", 8<<10)
+	evidence := []string{"present"}
+	_, err = c.UpdateJob(t.Context(), "budget-base", job.ID, client.UpdateJobRequest{ExpectedRevision: 1, Progress: &client.ProgressPatch{Summary: &summary, Evidence: &evidence}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,20 +293,20 @@ func TestJobPartialProgressChecksMergedBudgetAtomically(t *testing.T) {
 	_, err = c.UpdateJob(t.Context(), "budget-over", job.ID, client.UpdateJobRequest{ExpectedRevision: 2, Progress: &client.ProgressPatch{Next: &next}})
 	checkError(t, err, "validation_failed")
 	current, err := c.Job(t.Context(), job.ID)
-	if err != nil || current.Revision != 2 || current.Progress.Summary != summary || current.Progress.Blocker != blocker || current.Progress.Next != "" {
+	if err != nil || current.Revision != 2 || current.Progress.Summary != summary || !reflect.DeepEqual(current.Progress.Evidence, evidence) || current.Progress.Next != "" {
 		t.Fatal("rejected update changed current job", err)
 	}
 	history, err := c.JobProgressHistory(t.Context(), job.ID, client.PageOptions{})
 	if err != nil || !reflect.DeepEqual(history, beforeHistory) || f.eventCount(t) != beforeEvents {
 		t.Fatal("rejected update changed history or events", err)
 	}
-	clear := ""
-	good, err := c.UpdateJob(t.Context(), "budget-corrected", job.ID, client.UpdateJobRequest{ExpectedRevision: 2, Progress: &client.ProgressPatch{Next: &next, Blocker: &clear}})
+	clear := []string{}
+	good, err := c.UpdateJob(t.Context(), "budget-corrected", job.ID, client.UpdateJobRequest{ExpectedRevision: 2, Progress: &client.ProgressPatch{Next: &next, Evidence: &clear}})
 	if err != nil || good.Revision != 3 {
 		t.Fatal("corrected boundary update refused", good, err)
 	}
 	current, err = c.Job(t.Context(), job.ID)
-	if err != nil || current.Progress.Summary != summary || current.Progress.Next != next || current.Progress.Blocker != "" {
+	if err != nil || current.Progress.Summary != summary || current.Progress.Next != next || len(current.Progress.Evidence) != 0 {
 		t.Fatal("corrected update changed omitted progress", err)
 	}
 }

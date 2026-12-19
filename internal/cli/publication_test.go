@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/privateartifact"
-	"github.com/benhook1013/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/privateartifact"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
 const publicationCLIInput = `{"expected_revision":0,"enabled":true,"manifest":{"slug":"public-cli","presentation":{"name":"Approved CLI <literal>"},"description":"Approved project description"}}`
@@ -44,12 +44,10 @@ func publicationCLIFile(t *testing.T, body string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
-	if _, err := file.WriteString(body); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
+	_, err = io.WriteString(file, body)
+	closeErr := file.Close()
+	if err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
 	}
 	return file.Name()
 }

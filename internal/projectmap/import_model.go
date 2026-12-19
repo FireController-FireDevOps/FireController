@@ -13,8 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const MaxImportBytes = 256 << 10
@@ -58,11 +58,6 @@ type ImportPlanItem struct {
 	EntryID         string `json:"entry_id"`
 	CurrentRevision int64  `json:"current_revision"`
 	Reason          string `json:"reason"`
-
-	// Derived by rechecking the retained approval in the owner transaction.
-	// Preview wire format and request fingerprints do not include it.
-	priorEntryRevision  int64
-	priorSourceRevision int64
 }
 type ImportPreview struct {
 	Document      ImportDocument   `json:"document"`
@@ -141,14 +136,6 @@ func (p *ImportProvenance) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(data, &fields) != nil || fields["inferred"] == nil {
 		return invalid()
-	}
-	// Check wire names exactly before Go's case-insensitive field matching.
-	for name := range fields {
-		switch name {
-		case "inferred", "confidence", "references", "uncertainty":
-		default:
-			return invalid()
-		}
 	}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
@@ -279,30 +266,4 @@ func sameImportDocument(a, b ImportDocument) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return bytes.Equal(x, y)
-}
-
-func legacyImportFingerprint(instance string, scope core.Scope, doc ImportDocument) (string, error) {
-	body, err := json.Marshal(struct {
-		Domain    string         `json:"domain"`
-		Instance  string         `json:"instance"`
-		Project   string         `json:"project"`
-		Principal string         `json:"principal"`
-		Worker    string         `json:"worker"`
-		Document  ImportDocument `json:"document"`
-	}{"firecontroller.map-import.preview/v1", instance, scope.ProjectID, scope.PrincipalID, scope.WorkerID, doc})
-	if err != nil {
-		return "", invalid()
-	}
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-// Normalize only for a receipt lookup. New applies still require exact input.
-func normalizeLegacyImportLookup(doc ImportDocument) (ImportDocument, error) {
-	at, err := time.Parse(time.RFC3339Nano, doc.Source.CollectedAt)
-	if err != nil || len(doc.Source.CollectedAt) > 64 || at.IsZero() || at.UTC().Year() < 1 || at.UTC().Year() > 9999 {
-		return ImportDocument{}, invalid()
-	}
-	doc.Source.CollectedAt = at.UTC().Format(time.RFC3339Nano)
-	return NormalizeImportDocument(doc)
 }

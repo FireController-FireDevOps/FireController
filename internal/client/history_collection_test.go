@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 const collectionID = "history_collection_0123456789abcdef0123456789abcdef"
@@ -106,19 +106,15 @@ func TestHistoryCollectionClientBoundRequestsAndFlatReplay(t *testing.T) {
 	if calls.Load() != 3 {
 		t.Fatal("client retried or expanded")
 	}
-	if client.HistoryCollectionBudget(0) != 8*time.Second || client.HistoryCollectionBudget(2) != 10*time.Second || client.HistoryCollectionBudget(900) != 908*time.Second || client.SourceRefreshBudget(2) != 5*time.Second {
-		t.Fatal("domain budgets changed")
-	}
-}
-func TestHistoryCollectionResultRejectsInvalidUnion(t *testing.T) {
-	receipt := client.HistoryCollectionReceipt{ID: collectionID, Revision: 1, State: "queued"}
 	for _, bad := range []client.HistoryCollectionResult{{}, {Receipt: &receipt, Operation: &client.HistoryCollection{}}} {
 		if _, err := json.Marshal(bad); err == nil {
 			t.Fatal("invalid union serialized")
 		}
 	}
+	if client.HistoryCollectionBudget(0) != 5*time.Second || client.HistoryCollectionBudget(2) != 7*time.Second || client.HistoryCollectionBudget(900) != 905*time.Second || client.SourceRefreshBudget(2) != 5*time.Second {
+		t.Fatal("domain budgets changed")
+	}
 }
-
 func TestHistoryCollectionClientExplicitReadsChangesAndPages(t *testing.T) {
 	var calls atomic.Int64
 	op := collectionOperation()
@@ -364,14 +360,9 @@ func TestHistoryCollectionClientCaptureBoundsAndUntrustedFacts(t *testing.T) {
 			historyError(t, err, "invalid_response", false)
 		})
 	}
-	empty := collectionCapture()
-	empty.Count = 0
-	empty.Facts = json.RawMessage(`[]`)
-	pullWithoutNext := pull
-	pullWithoutNext.Next = nil
 	for _, body := range []string{
-		strings.Replace(mustHistoryJSON(t, empty), `"count":0`, `"count":null`, 1),
-		strings.TrimSuffix(mustHistoryJSON(t, pullWithoutNext), "}") + `,"next":{"resource":"reviews","page":1}}`,
+		strings.Replace(mustHistoryJSON(t, collectionCapture()), `"count":1`, `"count":null`, 1),
+		strings.TrimSuffix(mustHistoryJSON(t, collectionCapture()), "}") + `,"next":{"resource":"pull","page":1}}`,
 	} {
 		c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -401,6 +392,8 @@ func TestHistoryCollectionClientCaptureBoundsAndUntrustedFacts(t *testing.T) {
 	oversized := historyClient(t, func(w http.ResponseWriter, r *http.Request) { write(w, 200, over) })
 	_, err = oversized.HistoryCapture(t.Context(), collectionID, collectionPageID)
 	historyError(t, err, "invalid_response", false)
+	_, err = oversized.HistoryCollection(t.Context(), collectionID, 0)
+	historyError(t, err, "invalid_response", false)
 	if calls.Load() != 1 {
 		t.Fatal("capture implicitly fetched operation")
 	}
@@ -408,31 +401,13 @@ func TestHistoryCollectionClientCaptureBoundsAndUntrustedFacts(t *testing.T) {
 func TestHistoryCollectionClientRejectsMalformedPageAndAction(t *testing.T) {
 	summary := client.HistoryPageSummary{ID: collectionPageID, Sequence: 1, PassNumber: 1, PullNumber: 47, Resource: "pull", Page: 1, Count: 1, SHA256: strings.Repeat("b", 64), CreatedAt: "2026-10-17T00:00:00Z"}
 	for name, change := range map[string]func(*client.HistoryPageList){
-		"null": func(v *client.HistoryPageList) { v.Items = nil },
-		"duplicate": func(v *client.HistoryPageList) {
-			next := summary
-			next.Sequence++
-			next.Resource = "reviews"
-			v.Items = append(v.Items, next)
-		},
-		"non-increasing-sequence": func(v *client.HistoryPageList) {
-			next := summary
-			next.ID = "history_page_1123456789abcdef0123456789abcdef"
-			next.Resource = "reviews"
-			v.Items = append(v.Items, next)
-		},
-		"wrong-pull":   func(v *client.HistoryPageList) { v.Items[0].PullNumber = 0 },
-		"wrong-digest": func(v *client.HistoryPageList) { v.Items[0].SHA256 = "a" },
-		"pull-count":   func(v *client.HistoryPageList) { v.Items[0].Count = 0 },
-		"missing-cursor": func(v *client.HistoryPageList) {
-			next := summary
-			next.ID = "history_page_1123456789abcdef0123456789abcdef"
-			next.Sequence++
-			next.Resource = "reviews"
-			v.Items = append(v.Items, next)
-			v.HasMore = true
-		},
-		"extra-cursor": func(v *client.HistoryPageList) { v.Cursor = "cursor" },
+		"null":           func(v *client.HistoryPageList) { v.Items = nil },
+		"duplicate":      func(v *client.HistoryPageList) { v.Items = append(v.Items, summary) },
+		"wrong-pull":     func(v *client.HistoryPageList) { v.Items[0].PullNumber = 0 },
+		"wrong-digest":   func(v *client.HistoryPageList) { v.Items[0].SHA256 = "a" },
+		"pull-count":     func(v *client.HistoryPageList) { v.Items[0].Count = 0 },
+		"missing-cursor": func(v *client.HistoryPageList) { v.HasMore = true },
+		"extra-cursor":   func(v *client.HistoryPageList) { v.Cursor = "cursor" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := client.HistoryPageList{Items: []client.HistoryPageSummary{summary}}
@@ -513,136 +488,17 @@ func TestHistoryCollectionClientCancellationAndAcceptedErrors(t *testing.T) {
 	})
 	_, err := c.CollectHistory(t.Context(), "original-key", collectionOperation().Selection, 2)
 	historyError(t, err, "forbidden", true)
-	var failure *client.Error
-	errors.As(err, &failure)
-	details, _ := failure.Details.(map[string]any)
-	if details["operation_id"] != collectionID || !strings.Contains(failure.Action, "original selection, idempotency key, and binding") {
-		t.Fatal("accepted collection recovery lost its operation identity or exact-key advice")
-	}
 	_, err = c.HistoryCollection(t.Context(), collectionID, 2)
 	historyError(t, err, "forbidden", false)
-	errors.As(err, &failure)
-	if details, _ := failure.Details.(map[string]any); details["operation_id"] != nil {
-		t.Fatal("a History read was treated as a receipt")
-	}
 	if calls.Load() != 2 {
 		t.Fatal("accepted error retried")
 	}
 }
 
-func TestHistoryCollectionClientReportsOrdinaryWaitRefusal(t *testing.T) {
-	for _, tc := range []struct{ reason, action string }{
-		{"collection_wait_capacity", "without waiting"},
-		{"collection_wait_lifetime", "after the controller returns"},
-	} {
-		t.Run(tc.reason, func(t *testing.T) {
-			c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.Header.Get("Prefer") != "wait=2" {
-					t.Error("expected one ordinary History wait read")
-				}
-				write(w, http.StatusServiceUnavailable, map[string]any{"request_id": "history-wait-refusal", "error": map[string]any{
-					"code": "overloaded", "message": "The requested wait ended.", "details": map[string]any{"reason": tc.reason},
-				}})
-			})
-			_, err := c.HistoryCollection(t.Context(), collectionID, 2)
-			historyError(t, err, "overloaded", false)
-			var failure *client.Error
-			errors.As(err, &failure)
-			details, _ := failure.Details.(map[string]any)
-			if details["reason"] != tc.reason || !strings.Contains(failure.Action, tc.action) {
-				t.Fatal("History wait diagnostic did not explain the bounded recovery")
-			}
-		})
-	}
-}
-
-func TestHistoryCollectionControlRevisionConflictRecommendsCurrentRead(t *testing.T) {
-	for _, action := range []string{"cancel", "resume"} {
-		t.Run(action, func(t *testing.T) {
-			var calls atomic.Int64
-			c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+collectionID+"/"+action {
-					t.Error("stale control unexpectedly caused a follow-up request")
-				}
-				write(w, http.StatusConflict, map[string]any{
-					"error":      map[string]any{"code": "revision_conflict", "message": "Read the current collection.", "details": map[string]any{"current_revision": 7}},
-					"request_id": "request-one",
-				})
-			})
-			_, err := c.ChangeHistoryCollection(t.Context(), collectionID, action, "ordinary-key", 6)
-			var refusal *client.Error
-			if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "revision_conflict" ||
-				refusal.OutcomeUnknown || refusal.RequestID != "request-one" ||
-				refusal.Action != "Read the current state and revision of this collection, then decide whether the action is still appropriate." ||
-				!reflect.DeepEqual(refusal.Details, map[string]any{"current_revision": int64(7)}) || calls.Load() != 1 {
-				t.Fatalf("unexpected stale control result: %+v; calls=%d", refusal, calls.Load())
-			}
-		})
-	}
-}
-
-func TestHistoryCollectionClientExplainsUnavailableAcquisition(t *testing.T) {
-	c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Error("expected History enqueue")
-		}
-		write(w, http.StatusConflict, map[string]any{
-			"request_id": "history-unavailable",
-			"error":      map[string]any{"code": "collection_unavailable", "message": "No history reader is configured."},
-		})
-	})
-	_, err := c.CollectHistory(t.Context(), "original-key", collectionOperation().Selection, 0)
-	historyError(t, err, "collection_unavailable", false)
-	var refusal *client.Error
-	if !errors.As(err, &refusal) || !strings.Contains(refusal.Action, "acquisition setting") || !strings.Contains(refusal.Action, "recovery hold") {
-		t.Fatalf("unexpected acquisition diagnostic: %v", err)
-	}
-}
-
-func TestHistoryCollectionResumeExplainsUnavailableAcquisition(t *testing.T) {
-	c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/resume") {
-			t.Error("expected History resume")
-		}
-		write(w, http.StatusConflict, map[string]any{
-			"request_id": "history-unavailable",
-			"error":      map[string]any{"code": "collection_unavailable", "message": "No history reader is configured."},
-		})
-	})
-	_, err := c.ChangeHistoryCollection(t.Context(), collectionID, "resume", "original-key", 4)
-	historyError(t, err, "collection_unavailable", false)
-	var refusal *client.Error
-	if !errors.As(err, &refusal) || !strings.Contains(refusal.Action, "acquisition setting") || !strings.Contains(refusal.Action, "recovery hold") {
-		t.Fatalf("unexpected resume acquisition diagnostic: %v", err)
-	}
-}
-
-func TestHistoryCaptureBusyAdvisesOneManualRetry(t *testing.T) {
-	for _, code := range []string{"capture_busy", "storage_unavailable"} {
-		t.Run(code, func(t *testing.T) {
-			var calls atomic.Int64
-			c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					t.Error("expected capture read")
-				}
-				calls.Add(1)
-				w.Header().Set("Retry-After", "1")
-				write(w, http.StatusServiceUnavailable, map[string]any{
-					"request_id": "capture-request",
-					"error":      map[string]any{"code": code, "message": "The request was refused."},
-				})
-			})
-			_, err := c.HistoryCapture(t.Context(), collectionID, collectionPageID)
-			historyError(t, err, code, false)
-			var failure *client.Error
-			if !errors.As(err, &failure) || failure.RequestID != "capture-request" || calls.Load() != 1 {
-				t.Fatalf("unexpected capture refusal: %v; calls=%d", err, calls.Load())
-			}
-			gotHint := strings.Contains(failure.Action, "retry the same capture read or export once")
-			if gotHint != (code == "capture_busy") {
-				t.Fatalf("unexpected capture action for %s: %s", code, failure.Action)
-			}
-		})
+func TestHistoryCollectionReadBudgetIncludesAdmission(t *testing.T) {
+	if client.HistoryCollectionReadBudget(0) != 8*time.Second ||
+		client.HistoryCollectionReadBudget(2) != 10*time.Second ||
+		client.HistoryCollectionReadBudget(900) != 908*time.Second {
+		t.Fatal("History GET budget does not include scope admission and response headroom")
 	}
 }

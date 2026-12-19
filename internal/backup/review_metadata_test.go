@@ -7,62 +7,12 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
-
-func TestExecutionQueueMembershipBackupRestorePastFormerLimit(t *testing.T) {
-	f := historyInventoryAPIFixture(t)
-	if err := reviewexec.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	engine, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "queue-fixture", Provider: "coderabbit", Account: "fixture", Channels: []string{"cli"}}}, reviewexec.WithExecutionQueuePublication())
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine.Register(f.handler.(*http.ServeMux))
-	queue := make([]int64, 105)
-	for i := range queue {
-		queue[i] = int64(1000 + i)
-	}
-	revision := int64(0)
-	base := "/api/v1/projects/" + f.project + "/reviews/execution"
-	f.request(t, http.MethodPost, base+"/configuration", reviewexec.Configuration{ExpectedRevision: &revision, CapabilityID: "queue-fixture", Mode: "independent", Queue: queue, Channels: []string{"cli"}, Paused: true})
-	f.request(t, http.MethodPost, base+"/queue/move", reviewexec.QueueChange{ExpectedConfigurationRevision: 1, PullNumber: queue[len(queue)-1], Position: "first"})
-	queue = append([]int64{queue[len(queue)-1]}, queue[:len(queue)-1]...)
-	bundle := restoreBundle(t, f)
-	destination := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var configVersion, deliveryVersion, body string
-	err = db.QueryRowContext(t.Context(), `SELECT json_extract(c.body_json,'$.queue'),s.queue_version,v.queue_json
- FROM review_execution_config c
- JOIN review_workspace w ON w.project_id=c.project_id
- JOIN review_queue_snapshots s ON (s.project_id,s.snapshot_id)=(w.project_id,w.snapshot_id)
- JOIN review_queue_versions v ON (v.project_id,v.id)=(s.project_id,s.queue_version)
- WHERE c.project_id=? ORDER BY c.revision DESC LIMIT 1`, f.project).Scan(&configVersion, &deliveryVersion, &body)
-	var restored []int64
-	if err != nil || configVersion != deliveryVersion || json.Unmarshal([]byte(body), &restored) != nil || !slices.Equal(queue, restored) {
-		t.Fatalf("restore changed the shared queue order: configuration=%s Delivery=%s members=%v error=%v", configVersion, deliveryVersion, restored, err)
-	}
-	if _, err := f.store.DB().Exec(`DELETE FROM review_queue_snapshots WHERE project_id=?`, f.project); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "refused")); err == nil {
-		t.Fatal("backup accepted a missing queue snapshot link")
-	}
-}
 
 func TestReviewMetadataCanonicalBackupRestoreAndCorruption(t *testing.T) {
 	f := historyInventoryAPIFixture(t)

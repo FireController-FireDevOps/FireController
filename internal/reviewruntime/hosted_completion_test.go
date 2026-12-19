@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestHostedCompletionUnchangedPollingAndRestart(t *testing.T) {
@@ -45,11 +45,9 @@ func checkHostedCompletionUnchangedPollingAndRestart(t *testing.T, polls int) {
 		t.Fatal(err)
 	}
 	files := hostedCapacityArtifacts(t, f.hostedCaptures)
-	backoff := hostedRecoveryBackoffMinimum
 	for range polls {
 		gate.resume(t)
-		backoff = min(backoff*2, hostedRecoveryBackoffMaximum)
-		gate.interval(t, backoff)
+		gate.interval(t, 30*time.Second)
 	}
 	after, err := f.engine.ReadHostedObservations(t.Context(), f.project, a.ID)
 	if err != nil || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(files, hostedCapacityArtifacts(t, f.hostedCaptures)) {
@@ -72,7 +70,7 @@ func checkHostedCompletionUnchangedPollingAndRestart(t *testing.T, polls int) {
 	// A provider timestamp change alone is a genuine source change.
 	providerTime = providerTime.Add(time.Nanosecond)
 	gate.resume(t)
-	gate.interval(t, 2*hostedRecoveryBackoffMinimum)
+	gate.interval(t, 30*time.Second)
 	after, err = f.engine.ReadHostedObservations(t.Context(), f.project, a.ID)
 	if err != nil || len(after) != len(before)+1 {
 		t.Fatal("provider timestamp change was discarded", err)

@@ -136,18 +136,6 @@ func TestActionsRunsForHeadEmptyAndEveryLifecycleRemainInventories(t *testing.T)
 	}
 }
 
-func TestActionsRunsForHeadRetainsPlainBranchNamesExactly(t *testing.T) {
-	for _, branch := range []string{"Release/2026.12", "entwicklúng/next", ""} {
-		row := headRunFixture(1)
-		row["head_branch"] = branch
-		g, _ := headRunServer(t, headRunJSON(headRunEnvelope([]map[string]any{row}, 1)))
-		got, err := g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
-		if err != nil || len(got.Runs) != 1 || got.Runs[0].HeadBranch != branch {
-			t.Fatalf("plain branch changed: %q, %+v, %v", branch, got, err)
-		}
-	}
-}
-
 func TestActionsRunsForHeadRequiredFieldsAndBindingsFailClosed(t *testing.T) {
 	for _, field := range []string{"id", "check_suite_id", "workflow_id", "run_number", "run_attempt", "head_sha", "event", "status", "conclusion", "created_at", "updated_at", "repository"} {
 		for _, mode := range []string{"missing", "null", "wrongtype", "case"} {
@@ -190,7 +178,6 @@ func TestActionsRunsForHeadRequiredFieldsAndBindingsFailClosed(t *testing.T) {
 		"repo_name":               func(r map[string]any) { r["repository"] = map[string]any{"id": 20, "full_name": "other/repo"} },
 		"repo_missing_id":         func(r map[string]any) { r["repository"] = map[string]any{"full_name": "owner/repo"} },
 		"repo_null_name":          func(r map[string]any) { r["repository"] = map[string]any{"id": 20, "full_name": nil} },
-		"branch_non_plain":        func(r map[string]any) { r["head_branch"] = "release notes" },
 		"event_empty":             func(r map[string]any) { r["event"] = "" },
 		"event_control":           func(r map[string]any) { r["event"] = "pull_request\n" },
 		"status_unknown":          func(r map[string]any) { r["status"] = "future" },
@@ -218,7 +205,7 @@ func TestActionsRunsForHeadRequiredFieldsAndBindingsFailClosed(t *testing.T) {
 }
 
 func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.T) {
-	for _, mode := range []string{"total_drift", "overlap_drift", "same_page_drift", "conflicting_overlap_drift", "impossible_drift", "contradictory_next", "drift_bad_identity", "missing_rows", "empty_next", "duplicate_id", "conflicting_id", "workflow_number", "missing_head", "changed_head", "suite_filter", "extra_event", "duplicate_head", "loop", "foreign", "encoded_path", "null_second", "partial_forbidden"} {
+	for _, mode := range []string{"total_drift", "missing_rows", "empty_next", "duplicate_id", "conflicting_id", "workflow_number", "missing_head", "changed_head", "suite_filter", "extra_event", "duplicate_head", "loop", "foreign", "encoded_path", "null_second", "partial_forbidden"} {
 		t.Run(mode, func(t *testing.T) {
 			var origin string
 			var calls atomic.Int64
@@ -269,20 +256,6 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 					switch mode {
 					case "total_drift":
 						total = 3
-					case "overlap_drift", "same_page_drift", "conflicting_overlap_drift":
-						total = 3
-						row = headRunFixture(1)
-						if mode == "conflicting_overlap_drift" {
-							row["run_attempt"] = 3
-						}
-					case "impossible_drift":
-						total = 0
-					case "contradictory_next":
-						total = 1
-						w.Header().Set("Link", "<"+origin+headRunsPath+"?page=3&per_page=100&head_sha="+headRunsSHA+">; rel=next")
-					case "drift_bad_identity":
-						total = 3
-						row["repository"] = map[string]any{"id": 99, "full_name": "Owner/Repo"}
 					case "duplicate_id":
 						row = headRunFixture(1)
 					case "conflicting_id":
@@ -295,9 +268,6 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 					}
 				}
 				rows := []map[string]any{row}
-				if page == "2" && mode == "same_page_drift" {
-					rows = append(rows, row)
-				}
 				if mode == "empty_next" {
 					rows = []map[string]any{}
 				}
@@ -307,16 +277,6 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 			origin = server.URL
 			got, err := testGitHub(server, "").ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
 			assertNoHeadRuns(t, got, err)
-			if mode == "overlap_drift" || mode == "same_page_drift" || mode == "conflicting_overlap_drift" || mode == "total_drift" || mode == "drift_bad_identity" || mode == "impossible_drift" || mode == "contradictory_next" {
-				got, ok := err.(*Error)
-				want := "provider_invalid_response"
-				if mode == "total_drift" || mode == "overlap_drift" {
-					want = "provider_inventory_incomplete"
-				}
-				if !ok || got.Code != want {
-					t.Fatalf("count classification for %s: %v", mode, err)
-				}
-			}
 			if calls.Load() > 2 {
 				t.Fatal("failure retried or followed unrelated scope", calls.Load())
 			}
@@ -567,22 +527,18 @@ func TestActionsRunsForHeadQueryIsExactlyHeadOnly(t *testing.T) {
 	}
 }
 
-func TestActionsRunsForHeadRetainsOnlyExplicitBranchAttribution(t *testing.T) {
-	absent, unknown, known := headRunFixture(1), headRunFixture(2), headRunFixture(3)
-	absent["event"], unknown["event"], known["event"] = "push", "push", "push"
-	unknown["head_branch"] = nil
-	known["head_branch"] = "release/Current"
-	g, _ := headRunServer(t, headRunJSON(headRunEnvelope([]map[string]any{absent, unknown, known}, 3)))
+func TestActionsRunsForHeadBranchAttributionMemoryOnly(t *testing.T) {
+	withBranch, omitted := headRunFixture(1), headRunFixture(2)
+	withBranch["head_branch"] = "release/Exact"
+	g, calls := headRunServer(t, headRunJSON(headRunEnvelope([]map[string]any{withBranch, omitted}, 2)))
 	got, err := g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
-	if err != nil || len(got.Runs) != 3 || got.Runs[0].ID != 1 || got.Runs[1].ID != 2 || got.Runs[2].ID != 3 ||
-		got.Runs[0].HeadBranch != "" || got.Runs[1].HeadBranch != "" || got.Runs[2].HeadBranch != "release/Current" {
-		t.Fatalf("branch attribution=%+v err=%v", got.Runs, err)
+	if err != nil || calls.Load() != 1 || len(got.Runs) != 2 || got.Runs[0].HeadBranch != "release/Exact" || got.Runs[1].HeadBranch != "" {
+		t.Fatalf("wrong bounded branch attribution: %v", err)
 	}
-
-	known["head_branch"] = 42
-	g, _ = headRunServer(t, headRunJSON(headRunEnvelope([]map[string]any{known}, 1)))
-	got, err = g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
-	assertNoHeadRuns(t, got, err)
+	wire := headRunJSON(got)
+	if strings.Contains(wire, "release/Exact") || strings.Contains(wire, "HeadBranch") {
+		t.Fatal("in-memory branch attribution changed the serialized provider contract")
+	}
 }
 
 func TestActionsRunsForHeadAssociationOnlyOverlapDoesNotCorruptCountDrift(t *testing.T) {
@@ -614,10 +570,9 @@ func TestActionsRunsForHeadAssociationOnlyOverlapDoesNotCorruptCountDrift(t *tes
 			})}}
 			got, err := g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
 			assertNoHeadRuns(t, got, err)
+			// Develop rejects any duplicated run, so the association-only
+			// difference changes nothing either way.
 			want := "provider_invalid_response"
-			if mode == "optional drift" {
-				want = "provider_inventory_incomplete"
-			}
 			if typed, ok := err.(*Error); !ok || typed.Code != want {
 				t.Fatalf("got %v; want %s", err, want)
 			}

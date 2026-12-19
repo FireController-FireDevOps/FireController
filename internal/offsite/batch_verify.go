@@ -11,17 +11,38 @@ import (
 	"strings"
 )
 
-func (p *batchPreparation) admit(dir string, additional int64) error {
+const archiveMetadataMargin int64 = 16 << 20
+
+func (p *batchPreparation) spaceProbe() func(string) (uint64, error) {
 	probe := p.space
 	if probe == nil {
 		probe = availableBytes
 	}
-	return checkBatchHeadroom(probe, dir, p.floor, additional)
+	return probe
 }
 
-// Trust is process-local and exact-receipt only. Every destination still
-// downloads and hashes its own bytes. Equal bytes need not repeat extraction
-// and database inspection that already succeeded in this same batch.
+func (p *batchPreparation) admit(dir string, additional int64) error {
+	return checkBatchHeadroom(p.spaceProbe(), dir, p.floor, additional)
+}
+
+func (p *batchPreparation) packBudget(dir string, maxBytes int64) (int64, error) {
+	available, err := p.spaceProbe()(dir)
+	if err != nil {
+		return 0, failure("offsite_storage_unavailable")
+	}
+	// Leave room for allocation rounding and filesystem metadata in addition
+	// to the operator's reserve. The compressed writer enforces the result.
+	reserve := uint64(p.floor) + uint64(archiveMetadataMargin)
+	if available <= reserve {
+		return 0, failure("offsite_storage_headroom")
+	}
+	return int64(min(uint64(maxBytes), available-reserve)), nil
+}
+
+// Trust is exact-receipt only. Every destination still downloads and hashes
+// its own bytes. Equal bytes need not repeat extraction and database
+// inspection that already succeeded in this same batch, or that succeeded
+// before a persisted pending archive with those bytes was recorded.
 func (p *batchPreparation) validateArchive(ctx context.Context, archive, stage string, r Receipt, c Config) error {
 	f, err := openReceiptArchive(ctx, archive, r, c)
 	if err != nil {
@@ -42,11 +63,15 @@ func (p *batchPreparation) validateVerifiedArchive(ctx context.Context, f *os.Fi
 	if _, err = unpackVerifiedArchive(ctx, f, stage, r, c); err != nil {
 		return err
 	}
+	p.markVerified(r)
+	return nil
+}
+
+func (p *batchPreparation) markVerified(r Receipt) {
 	if p.verified == nil {
 		p.verified = make(map[Receipt]bool)
 	}
 	p.verified[r] = true
-	return nil
 }
 
 // Measure the hash-bound archive before creating its expanded files. Budget
@@ -66,7 +91,6 @@ func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config
 	limited := &io.LimitedReader{R: &contextReader{ctx: ctx, r: gz}, N: c.MaxBundleBytes + 1}
 	tr := tar.NewReader(limited)
 	const unit int64 = 64 << 10
-	const metadataMargin int64 = 16 << 20
 	var bytes int64
 	count := 0
 	dirs := map[string]bool{}
@@ -86,10 +110,6 @@ func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config
 		seen[hdr.Name] = true
 		bytes += ((hdr.Size + unit - 1) / unit) * unit
 		for d := path.Dir(hdr.Name); d != "."; d = path.Dir(d) {
-			// A counted directory already contributed all its ancestors.
-			if dirs[d] {
-				break
-			}
 			dirs[d] = true
 			if len(dirs) > 800024 {
 				return 0, failure("offsite_size_limit")
@@ -102,5 +122,5 @@ func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config
 	if _, err = io.Copy(io.Discard, limited); err != nil || limited.N <= 0 {
 		return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
 	}
-	return bytes + int64(len(dirs))*unit + metadataMargin, nil
+	return bytes + int64(len(dirs))*unit + archiveMetadataMargin, nil
 }

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func validRepository(value string) bool {
@@ -59,7 +59,7 @@ func loadGitHubCredential(tokenFile string) (string, error) {
 			return "", core.Fail("configuration_invalid", "The GitHub credential file is unavailable.", 500)
 		}
 		opened, err := f.Stat()
-		if err != nil || !opened.Mode().IsRegular() {
+		if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || (runtime.GOOS != "windows" && opened.Mode().Perm()&0077 != 0) {
 			_ = f.Close()
 			return "", core.Fail("configuration_invalid", "The GitHub credential must be a private regular file.", 500)
 		}
@@ -68,6 +68,11 @@ func loadGitHubCredential(tokenFile string) (string, error) {
 		token = strings.TrimSpace(string(data))
 		if err != nil || closeErr != nil || len(data) > 4096 || token == "" || strings.ContainsAny(token, " \t\r\n") {
 			return "", core.Fail("configuration_invalid", "The GitHub credential file is invalid.", 500)
+		}
+		for i := 0; i < len(token); i++ {
+			if token[i] < 0x21 || token[i] > 0x7e {
+				return "", core.Fail("configuration_invalid", "The GitHub credential file is invalid.", 500)
+			}
 		}
 	}
 	return token, nil

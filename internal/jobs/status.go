@@ -8,13 +8,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
-
-// At worst JSON uses six bytes per byte of the ID, title and 2,048 preview
-// bytes. Those total 14,496 bytes; the owner's encoded assignment envelope
-// adds at most 4,096 bytes, leaving room for all fixed fields under 20 KiB.
-const maxJobStatusResponseBytes = 20 << 10
 
 // jobStatus is a bounded status aid, not the complete working context.
 type jobStatus struct {
@@ -45,7 +41,7 @@ func statusPrefix(value string, limit int) (string, bool) {
 
 func getJobStatus(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -62,7 +58,7 @@ func getJobStatus(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		writeProgressJSON(w, out, maxJobStatusResponseBytes)
+		writeProgressJSON(w, out, 16<<10)
 	}
 }
 
@@ -75,7 +71,7 @@ func readJobStatusSnapshot(ctx context.Context, db queryer, project, id string, 
 	if err != nil {
 		return err
 	}
-	if !validPrimaryID(out.ID) || !validRetainedJobOwner(out.WorkerID) || out.Revision < 1 || out.Title != strings.TrimSpace(out.Title) || !utf8.ValidString(out.Title) || validateContent(out.Title, "", out.Status) != nil || !contextTime(out.UpdatedAt) {
+	if !validPrimaryID(out.ID) || out.WorkerID != "" && !validPrimaryID(out.WorkerID) || out.Revision < 1 || out.Title != strings.TrimSpace(out.Title) || !utf8.ValidString(out.Title) || validateContent(out.Title, "", out.Status) != nil || !contextTime(out.UpdatedAt) {
 		return contextUnavailable()
 	}
 	p, _, err := readProgress(ctx, db, project, out.ID, out.Revision)
@@ -84,7 +80,11 @@ func readJobStatusSnapshot(ctx context.Context, db queryer, project, id string, 
 	}
 	out.ProgressSummary, out.ProgressTruncated = statusPrefix(p.Summary, 1024)
 	out.Next, out.NextTruncated = statusPrefix(p.Next, 512)
-	out.Blocker, out.BlockerTruncated = statusPrefix(p.Blocker, 512)
+	var blocker string
+	if err = db.QueryRowContext(ctx, `SELECT `+blockerPreviewSQL("?1", "?2"), project, id).Scan(&blocker); err != nil {
+		return err
+	}
+	out.Blocker, out.BlockerTruncated = statusPrefix(blocker, 512)
 	out.EvidenceCount = len(p.Evidence)
 	return nil
 }

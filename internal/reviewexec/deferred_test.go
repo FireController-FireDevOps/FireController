@@ -1,12 +1,51 @@
 package reviewexec
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
+
+// A deferred finding is a closed decision: it finalizes the source like a
+// rejection, carries no fix, and is listed until it is re-decided.
+func TestDeferredFindingClosesAndIsListedUntilRedecided(t *testing.T) {
+	f, a, evidence := projectionFixture(t)
+	adjudicationComplete(t, f, a)
+	run := projectionRun(evidence)
+	projectionPublish(t, f, reviews.NativePublication{Pull: projectionPull(2), Run: &run})
+
+	// A high finding still needs fixing, so it is routed or fixed, never deferred.
+	_, err := f.e.DecideReviewFinding(context.Background(), f.scope(t, attemptProject, f.writer, false), "defer-high", evidence.ID, FindingDecisionRequest{ExpectedRevision: adjudicationRevision(0), Finding: 0, Disposition: "deferred", Reason: "Not now"})
+	attemptCode(t, err, "defer_refused")
+	adjudicationDecide(t, f, evidence.ID, "defer-1", 0, 1, "deferred")
+	adjudicationDecide(t, f, evidence.ID, "reject-0", 1, 0, "rejected")
+	got := adjudicationRead(t, f, evidence.ID)
+	if !got.Finalized || *got.FrozenCounts != (FindingCounts{Found: 2}) || got.Findings[1].Disposition != "deferred" {
+		t.Fatal("deferred decision did not close the source like a rejection", got)
+	}
+	scope := f.scope(t, attemptProject, f.writer, false)
+	_, err = f.e.RecordFindingFix(context.Background(), scope, "fix-deferred", evidence.ID, FindingFixRequest{ExpectedRevision: adjudicationRevision(got.Revision), Finding: 1, ExpectedSHA: adjudicationSHA(""), FixSHA: "0123456789abcdef0123456789abcdef01234567", ProofNote: "proof"})
+	attemptCode(t, err, "review_conflict")
+
+	var list reviews.DeferredFindings
+	projectionRead(t, f, "/deferred", &list)
+	if list.Total != 1 || len(list.Items) != 1 || list.Items[0].PullNumber != 2 || list.Items[0].Finding != 1 || list.Items[0].SourceRunID != evidence.ID || list.Items[0].Reason == "" {
+		t.Fatal("deferred finding not listed", list)
+	}
+	projectionRead(t, f, "/deferred?pull_number=3", &list)
+	if list.Total != 0 || len(list.Items) != 0 {
+		t.Fatal("PR filter leaked another PR's deferred finding", list)
+	}
+
+	adjudicationDecide(t, f, evidence.ID, "collect-1", got.Revision, 1, "accepted")
+	projectionRead(t, f, "/deferred", &list)
+	if list.Total != 0 || len(list.Items) != 0 {
+		t.Fatal("a re-decided finding stayed in the deferred list", list)
+	}
+}
 
 // Retained imported decisions can be read without changing the local writer's
 // supported decision vocabulary or triggering a new provider operation.
@@ -63,4 +102,14 @@ func TestDeferredFindingReadUsesCurrentVersionAndProjectPull(t *testing.T) {
 			t.Fatalf("superseded routed deferral visible on %s: %+v", path, list)
 		}
 	}
+}
+
+// A receiving PR cannot defer a routed high finding either; a low one it can.
+func TestRoutedHighFindingCannotBeDeferred(t *testing.T) {
+	f, _, evidence := routeFixture(t, 2)
+	high := routeCreate(t, f, evidence, "route-high", FindingRouteRequest{ExpectedRevision: adjudicationRevision(0), Finding: 0, TargetPullNumber: 4, Reason: "PR 4 owns it"})
+	low := routeCreate(t, f, evidence, "route-low", FindingRouteRequest{ExpectedRevision: adjudicationRevision(1), Finding: 1, Unassigned: true, Reason: "Someone later"})
+	_, err := f.e.DecideFindingRoute(t.Context(), f.scope(t, attemptProject, f.writer, false), "defer-high", high.ID, FindingRouteDecisionRequest{ExpectedRevision: adjudicationRevision(1), Disposition: "deferred", Reason: "Not now"})
+	attemptCode(t, err, "defer_refused")
+	routeDecision(t, f, low.ID, "defer-low", 1, "deferred")
 }

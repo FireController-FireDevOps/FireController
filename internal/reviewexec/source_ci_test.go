@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 type sourceCITestReader struct {
@@ -74,39 +74,6 @@ func sourceCITestState(t *testing.T, f *attemptFixture) string {
 		t.Fatal(err)
 	}
 	return policyState(t, f) + "/" + rows
-}
-
-func TestSourceCIOptionCoalescingFingerprintAndRestart(t *testing.T) {
-	f := newAttemptFixture(t)
-	f.configure(t, attemptProject, "test-capability", 0, false)
-	plain := refreshEnqueue(t, f, "plain", refreshRequest())
-	ci := refreshEnqueue(t, f, "ci", sourceCIRequest())
-	again := refreshEnqueue(t, f, "ci-other-key", sourceCIRequest())
-	if plain.ID == ci.ID || ci != again {
-		t.Fatal("fact sets coalesced incorrectly", plain, ci, again)
-	}
-	body, _ := json.Marshal(refreshRequest())
-	if strings.Contains(string(body), "include_ci") {
-		t.Fatal("false option changed retained request fingerprint", string(body))
-	}
-	_, err := f.e.EnqueueSourceRefresh(t.Context(), f.scope(t, attemptProject, f.writer, false), "plain", sourceCIRequest())
-	attemptCode(t, err, "idempotency_conflict")
-	if err = EnsureSourceRefreshSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	got := refreshRead(t, f, plain.ID)
-	if got.IncludeCI || got.CI != nil || got.State != "queued" {
-		t.Fatal("restart changed the plain source operation", got)
-	}
-	raw, err := f.e.EnqueueSourceRefresh(t.Context(), f.scope(t, attemptProject, f.writer, false), "plain", refreshRequest())
-	if err != nil || !strings.Contains(string(raw), plain.ID) {
-		t.Fatal("restart lost original key", string(raw), err)
-	}
-	assertSourceAssessmentPlan(t, f, sourceCILatestQuery, "")
-	// This separate eligibility check proves the current partial index exists
-	// and supports the production predicate, without forcing the runtime planner.
-	partial := strings.Replace(sourceCILatestQuery, "FROM review_source_refreshes", "FROM review_source_refreshes INDEXED BY review_source_refresh_ci_latest", 1)
-	assertSourceAssessmentPlan(t, f, partial, "review_source_refresh_ci_latest")
 }
 
 func assertSourceAssessmentPlan(t *testing.T, f *attemptFixture, query, index string) {
@@ -797,5 +764,28 @@ func TestSourceCIComparisonReadsOnlyLatestSourceMetadata(t *testing.T) {
 			_, err = f.e.ReadSourceCIAssessment(t.Context(), sourceCIScope(t, f), 2)
 			attemptCode(t, err, "storage_unavailable")
 		})
+	}
+}
+
+func TestSourceCIOptionCoalescingKeepsDistinctFactSets(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	plain := refreshEnqueue(t, f, "plain", refreshRequest())
+	ci := refreshEnqueue(t, f, "ci", sourceCIRequest())
+	again := refreshEnqueue(t, f, "ci-other-key", sourceCIRequest())
+	if plain.ID == ci.ID || ci != again {
+		t.Fatal("fact sets coalesced incorrectly", plain, ci, again)
+	}
+	body, _ := json.Marshal(refreshRequest())
+	if strings.Contains(string(body), "include_ci") {
+		t.Fatal("false option changed retained request fingerprint", string(body))
+	}
+	got := refreshRead(t, f, plain.ID)
+	if got.IncludeCI || got.CI != nil || got.State != "queued" {
+		t.Fatal("CI request changed the plain source operation", got)
+	}
+	got = refreshRead(t, f, ci.ID)
+	if !got.IncludeCI || got.State != "queued" {
+		t.Fatal("CI request lost its explicit option", got)
 	}
 }

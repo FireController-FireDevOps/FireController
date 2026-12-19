@@ -8,12 +8,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // A gate publishes the completed pass before the test inspects/mutates fixture
 // facts. No real 15-second timer or unbounded busy loop is needed.
+func singleRuntimeRecovery(t *testing.T, e *reviewexec.Engine, ctx context.Context, capability string) (*reviewexec.HostedRecoveryCandidate, error) {
+	t.Helper()
+	targets, err := e.PendingHostedRecoveries(ctx, capability)
+	if err != nil || len(targets) == 0 {
+		return nil, err
+	}
+	if len(targets) != 1 {
+		t.Fatal("single-target fixture returned multiple candidates", len(targets))
+	}
+	return &targets[0], nil
+}
+
 type schedulerGate struct {
 	calls chan time.Duration
 	next  chan struct{}
@@ -38,13 +50,21 @@ func newSchedulerGate(d *HostedDriver) *schedulerGate {
 }
 func (g *schedulerGate) interval(t *testing.T, want time.Duration) {
 	t.Helper()
-	select {
-	case delay := <-g.calls:
-		if delay != want {
+	for {
+		select {
+		case delay := <-g.calls:
+			if delay == want {
+				return
+			}
+			if delay > 0 && delay < want && delay <= hostedRecoveryInterval {
+				want -= delay
+				g.resume(t)
+				continue
+			}
 			t.Fatalf("recovery interval: got %v want %v", delay, want)
+		case <-time.After(3 * time.Second):
+			t.Fatal("recovery did not reach bounded wait")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("recovery did not reach bounded wait")
 	}
 }
 func (g *schedulerGate) resume(t *testing.T) {
@@ -78,7 +98,6 @@ func schedulerDone(t *testing.T, done <-chan error, wantError bool) {
 type schedulerProvider struct {
 	*driverHostedProvider
 	repositoryError   error
-	activityError     error
 	alterSnapshot     func(*reviewprovider.HostedPublicationSnapshot)
 	repositoryStarted chan struct{}
 	repositories      atomic.Int64
@@ -103,12 +122,6 @@ func (p *schedulerProvider) ObserveHosted(ctx context.Context, repo string, numb
 		p.alterSnapshot(&snapshot)
 	}
 	return snapshot, err
-}
-func (p *schedulerProvider) ObserveHostedActivity(ctx context.Context, repo, head string, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
-	if p.activityError != nil {
-		return reviewprovider.HostedActivity{}, p.activityError
-	}
-	return p.driverHostedProvider.ObserveHostedActivity(ctx, repo, head, selector)
 }
 func (p *schedulerProvider) CurrentActor(context.Context) (reviewprovider.Author, error) {
 	p.currentActors.Add(1)
@@ -141,7 +154,7 @@ func TestHostedSchedulerAdoptsPendingThenCompletesWithOriginalActor(t *testing.T
 	// A paused/reconfigured project and revoked initiating actor cannot erase an
 	// already issued review. Recovery must use original query identity, not /user.
 	one := int64(1)
-	if _, err := f.engine.ConfigurePolicy(t.Context(), f.scope(t, f.admin, true), "scheduler-pause-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &one, RequiredChannels: []string{"hosted"}, PausedChannels: []string{"hosted"}}); err != nil {
+	if _, err := f.engine.ConfigurePolicy(t.Context(), f.scope(t, f.admin, true), "scheduler-pause-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &one, RequiredChannels: []string{"hosted"}, MaxReviewFiles: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.engine.Configure(t.Context(), f.scope(t, f.admin, true), "scheduler-pause-config", reviewexec.Configuration{ExpectedRevision: &one, CapabilityID: f.capability.ID, Mode: "independent", Queue: []int64{2}, Channels: []string{"hosted"}, Paused: true}); err != nil {
@@ -167,7 +180,7 @@ func TestHostedSchedulerAdoptsPendingThenCompletesWithOriginalActor(t *testing.T
 	if hostedDriverJournal(t, f, a.ID) != "active" || f.provider.observations != 1 || p.currentActors.Load() != 0 || p.repositories.Load() != 1 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 {
 		t.Fatal("pending adoption lost observation ownership/reservation")
 	}
-	candidate, err := f.engine.PendingHostedRecovery(t.Context(), f.capability.ID)
+	candidate, err := singleRuntimeRecovery(t, f.engine, t.Context(), f.capability.ID)
 	if err != nil || candidate == nil || candidate.AttemptID != a.ID {
 		t.Fatal("adopted active work disappeared from recovery candidates", err)
 	}
@@ -279,6 +292,8 @@ func TestHostedSchedulerMissingQueryOrChangedProviderIdentityBacksOffWithoutIO(t
 			gate.interval(t, 30*time.Second)
 			gate.resume(t)
 			gate.interval(t, 60*time.Second)
+			gate.resume(t)
+			gate.interval(t, 120*time.Second)
 			if p.repositories.Load() != 0 || p.currentActors.Load() != 0 || f.provider.observations != 0 || hostedDriverJournal(t, f, a.ID) != "uncertain" || cliCount(t, f.store, `SELECT count(*) FROM events`) != events || f.provider.queries != 1 || f.provider.reviews != 1 {
 				t.Fatal("unsafe recovery binding caused provider work or journal change")
 			}
@@ -298,7 +313,7 @@ func TestHostedSchedulerProviderBackoffCapsAndHonorsRetryAfter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, seconds := range []int{30, 60, 120, 240, 300, 300} {
+	for i, seconds := range []int{30, 60, 60, 60, 60, 60} {
 		if i > 0 {
 			gate.resume(t)
 		}
@@ -310,17 +325,23 @@ func TestHostedSchedulerProviderBackoffCapsAndHonorsRetryAfter(t *testing.T) {
 	p.repositoryError = &reviewprovider.Error{Code: "provider_rate_limited", Message: "synthetic shorter retry", RetryAfterSeconds: 1}
 	gate.resume(t)
 	gate.interval(t, 5*time.Minute)
+	p.repositoryError = &reviewprovider.Error{Code: "provider_unavailable", Status: 429, Message: "synthetic rate limit without retry header"}
+	gate.resume(t)
+	gate.interval(t, 5*time.Minute)
+	p.repositoryError = &reviewprovider.Error{Code: "provider_unavailable", Message: "synthetic retry hint", RetryAfterSeconds: 180}
+	gate.resume(t)
+	gate.interval(t, 180*time.Second)
 	p.repositoryError = nil
 	f.provider.partial = true
 	gate.resume(t)
-	// A successful but pending capture does not reset the accumulated backoff.
-	gate.interval(t, 5*time.Minute)
+	// A healthy pending result resets failure backoff without losing the attempt.
+	gate.interval(t, 30*time.Second)
 	p.repositoryError = &reviewprovider.Error{Code: "provider_rate_limited", Message: "synthetic shorter retry after pending", RetryAfterSeconds: 120}
 	gate.resume(t)
-	gate.interval(t, 5*time.Minute)
+	gate.interval(t, 120*time.Second)
 	p.repositoryError = &reviewprovider.Error{Code: "provider_unavailable", Message: "synthetic continued failure"}
 	gate.resume(t)
-	gate.interval(t, 5*time.Minute)
+	gate.interval(t, 60*time.Second)
 	if f.provider.queries != 1 || f.provider.reviews != 1 || p.currentActors.Load() != 0 {
 		t.Fatal("provider backoff invoked another action")
 	}
@@ -328,53 +349,51 @@ func TestHostedSchedulerProviderBackoffCapsAndHonorsRetryAfter(t *testing.T) {
 	schedulerDone(t, done, false)
 }
 
-type hostedDispatchActivityProvider struct {
-	*driverHostedProvider
-	originalChecks int
-}
-
-func (p *hostedDispatchActivityProvider) ObserveHostedActivity(ctx context.Context, repo, head string, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
-	if !selector.TriggerAt.IsZero() {
-		p.originalChecks++
-		return reviewprovider.HostedActivity{}, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 3600}
+func TestHostedSchedulerRetainedCapturePublicationAndSettlementRetryCap(t *testing.T) {
+	for _, stage := range []string{"publication", "settlement"} {
+		t.Run(stage, func(t *testing.T) {
+			f, a, p := schedulerUncertainFixture(t)
+			trigger := `CREATE TRIGGER fail_hosted_recovery BEFORE INSERT ON review_run_versions WHEN NEW.source='native-executor' BEGIN SELECT RAISE(ABORT,'synthetic publication failure'); END`
+			if stage == "settlement" {
+				trigger = `CREATE TRIGGER fail_hosted_recovery BEFORE UPDATE ON review_execution_attempts WHEN NEW.state='completed' BEGIN SELECT RAISE(ABORT,'synthetic settlement failure'); END`
+			}
+			if _, err := f.store.DB().Exec(trigger); err != nil {
+				t.Fatal(err)
+			}
+			gate := newSchedulerGate(f.hosted)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done, err := f.hosted.StartRecovery(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, seconds := range []int{30, 60, 60, 60, 60, 60} {
+				if i > 0 {
+					// After capture, even failed publication/settlement must stay offline.
+					p.repositoryError = errors.New("synthetic forbidden provider read after capture")
+					gate.resume(t)
+				}
+				gate.interval(t, time.Duration(seconds)*time.Second)
+				if hostedDriverJournal(t, f, a.ID) != "active" || cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 1 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 || p.repositories.Load() != 1 || f.provider.observations != 1 || f.provider.queries != 1 || f.provider.reviews != 1 {
+					t.Fatal("pending captured result retried provider work or gained completion", stage)
+				}
+			}
+			if _, err := f.store.DB().Exec(`DROP TRIGGER fail_hosted_recovery`); err != nil {
+				t.Fatal(err)
+			}
+			gate.resume(t)
+			gate.interval(t, 15*time.Second)
+			if hostedDriverJournal(t, f, a.ID) != "completed" || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 || p.repositories.Load() != 1 || f.provider.observations != 1 || f.provider.queries != 1 || f.provider.reviews != 1 {
+				t.Fatal("captured result failed to settle offline exactly once", stage)
+			}
+			var complete, finalized int
+			if err := f.store.DB().QueryRow(`SELECT r.complete,r.finalized FROM review_runs r JOIN review_workspace w ON w.project_id=r.project_id AND w.snapshot_id=r.snapshot_id WHERE r.source='native-executor'`).Scan(&complete, &finalized); err != nil || complete != 1 || finalized != 0 {
+				t.Fatal("recovery changed explicit source finalization", stage, err)
+			}
+			cancel()
+			schedulerDone(t, done, false)
+		})
 	}
-	return p.driverHostedProvider.ObserveHostedActivity(ctx, repo, head, selector)
-}
-
-func TestHostedDispatchLeavesOptionalActivityToRecovery(t *testing.T) {
-	f := newHostedDriverFixture(t)
-	op, attempt := f.prepareHosted(t)
-	f.hosted.capability.Hosted.ProgressMode = "check_run"
-	f.hosted.capability.Hosted.ProgressAppID = 17
-	f.provider.partial = true
-	provider := &hostedDispatchActivityProvider{driverHostedProvider: f.provider}
-	f.hosted.provider = provider
-	result, err := f.hosted.Dispatch(t.Context(), op, attempt, f.callback(t, &attempt))
-	if err != nil || result.State != "uncertain" || f.provider.observations != 1 || f.provider.reviews != 1 || provider.originalChecks != 0 {
-		t.Fatalf("dispatch states or reads changed: result=%+v err=%v observations=%d reviews=%d original checks=%d", result, err, f.provider.observations, f.provider.reviews, provider.originalChecks)
-	}
-}
-
-func TestHostedSchedulerRetainsOptionalActivityRetryFloor(t *testing.T) {
-	f, attempt, provider := schedulerUncertainFixture(t)
-	f.hosted.capability.Hosted.ProgressMode = "check_run"
-	f.hosted.capability.Hosted.ProgressAppID = 17
-	f.provider.partial = true
-	provider.activityError = &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 3600}
-	gate := newSchedulerGate(f.hosted)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done, err := f.hosted.StartRecovery(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gate.interval(t, time.Hour)
-	if hostedDriverJournal(t, f, attempt.ID) != "active" || f.provider.observations != 1 ||
-		f.provider.reviews != 1 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 {
-		t.Fatal("optional retry timing changed attempt settlement, reservation, or trigger")
-	}
-	cancel()
-	schedulerDone(t, done, false)
 }
 
 func TestHostedSchedulerAmbiguousAndScopeUnprovenUseFailureBackoff(t *testing.T) {
@@ -404,6 +423,8 @@ func TestHostedSchedulerAmbiguousAndScopeUnprovenUseFailureBackoff(t *testing.T)
 			gate.interval(t, 30*time.Second)
 			gate.resume(t)
 			gate.interval(t, 60*time.Second)
+			gate.resume(t)
+			gate.interval(t, 120*time.Second)
 			state := hostedDriverJournal(t, f, a.ID)
 			if scope && state != "active" || !scope && state != "uncertain" || cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 || f.provider.queries != 1 || f.provider.reviews != 1 || p.currentActors.Load() != 0 {
 				t.Fatal("unproven recovery created evidence/action or lost reservation", state)

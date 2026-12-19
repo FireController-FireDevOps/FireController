@@ -1,392 +1,358 @@
 import contextlib
 import importlib.util
 import io
+import shutil
+import sys
 import json
 import os
-import re
-import shutil
 import subprocess
-import sys
+import time
+from unittest import mock
+import re
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = Path(__file__).with_name("go-tests.py")
 SPEC = importlib.util.spec_from_file_location("go_tests", SCRIPT)
 GO = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = GO
 SPEC.loader.exec_module(GO)
+P = GO.PREFIX
 
 
-class SelectionTests(unittest.TestCase):
-    def test_pr_race_uses_direct_owners_in_both_trees_and_falls_back_when_unknown(self):
-        prefix = GO.MODULE + "/"
-        core, client, daemon, tool = (prefix + part for part in ("internal/core", "internal/client", "cmd/fcd", "cmd/tool"))
-        before = ({core, client, daemon, tool}, {
-            "internal/core/service.go": {core},
-            "internal/core/schema.sql": {core, daemon},
-            "cmd/tool/remove.go": {tool},
-        })
-        after = ({core, client, daemon}, {
-            "internal/core/service.go": {core},
-            "internal/core/schema.sql": {core, client},
-            "cmd/fcd/new_test.go": {daemon},
-        })
-        for status, path, expected in [
-            ("M", "internal/core/service.go", {core}),
-            ("M", "internal/core/schema.sql", {core, client, daemon}),
-            ("A", "cmd/fcd/new_test.go", {daemon}),
-        ]:
-            with self.subTest(path=path):
-                self.assertEqual(GO.affected_packages([(status, path)], before, after, lambda _: False), sorted(expected))
-        for change in [[], [("M", "go.mod")], [("M", "tools/ci/README.md")],
-                       [("M", "cmd/fcd/unknown.json")], [("T", "internal/core/service.go")],
-                       [("D", "cmd/tool/remove.go")], [("M", "cmd/fcd/new_test.go")]]:
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                GO.affected_packages(change, before, after, lambda _: False)
+def durations():
+    big = {f"TestBig{i:03}": float(i % 7 + 1) for i in range(60)}
+    return {
+        P + "internal/big": {"seconds": sum(big.values()), "tests": big},
+        P + "internal/small": {"seconds": 5.0, "tests": {"TestSmall": 5.0}},
+        P + "cmd/fc": {"seconds": 20.0, "tests": {"TestA": 10.0, "TestB": 10.0}},
+    }
 
-    def test_owned_non_go_paths_keep_their_required_witness(self):
-        browser = GO.MODULE + "/internal/webui"
-        mcp = GO.MODULE + "/internal/mcpadapter"
-        daemon = GO.MODULE + "/cmd/fcd"
-        unrelated = GO.MODULE + "/internal/backup"
-        wake = GO.MODULE + "/tools/wake"
-        core = GO.MODULE + "/internal/core"
-        inventory = (
-            {browser, mcp, daemon, unrelated, wake, core},
-            {"tools/wake/codexresume.go": {wake}},
-        )
-        cases = [
-            ([("M", "webapp/src/App.tsx")], {browser}),
-            ([("D", "webapp/src/old.ts")], {browser}),
-            ([("M", "webapp/src/project-event-types.ts")], {browser, core}),
-            ([("M", "docs/mcp.md")], {mcp}),
-            ([("M", "tools/wake/codexresume.go")], {wake}),
-            ([("M", "tools/wake/codexresume_socket_other.go")], {wake}),
-            ([("M", "tools/packagedsmoke/browser.mjs"), ("M", "docs/mcp.md")], {mcp}),
-        ]
-        for changes, expected in cases:
-            with self.subTest(changes=changes):
-                self.assertEqual(GO.affected_packages(changes, inventory, inventory, lambda _: False), sorted(expected))
-        for path in ("webapp/package-lock.json", ".github/workflows/ci.yml", "tools/packagedsmoke/other.mjs", "tools/wake/install.sh", "webapp/src/generated/api-types.ts"):
-            with self.subTest(path=path), self.assertRaises(ValueError):
-                GO.affected_packages([("M", path)], inventory, inventory, lambda _: False)
 
-    @unittest.skipUnless(shutil.which(os.environ.get("GO", "go")), "go is not installed")
-    def test_pr_race_scope_checks_actual_packages_and_merge_parents_in_shallow_checkout(self):
-        prefix = GO.MODULE + "/"
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source, shallow = root / "source", root / "shallow"
+def plan(packages, record, shards, jobs):
+    shard_units = GO.pack(GO.units_for(packages, record, shards * jobs), shards)
+    return [[GO.invocations(units, ["TestBudget"]) for units in GO.pack(units, jobs)] for units in shard_units]
 
-            def git(cwd, *args):
-                return subprocess.check_output(["git", "-C", str(cwd), *args], text=True).strip()
 
-            git(root, "init", "-q", str(source))
-            git(source, "config", "user.name", "CI fixture")
-            git(source, "config", "user.email", "ci@example.invalid")
-            daemon = source / "internal/daemon/daemon.go"
-            daemon.parent.mkdir(parents=True)
-            daemon.write_text("package daemon\n")
-            (source / "go.mod").write_text(f"module {GO.MODULE}\n\ngo 1.27\n")
-            client = source / "cmd/fc"
-            client.mkdir(parents=True)
-            (client / "main.go").write_text(f'package main\nimport _ "{prefix}internal/daemon"\nfunc main() {{}}\n')
-            git(source, "add", ".")
-            git(source, "commit", "-qm", "base")
-            base = git(source, "rev-parse", "HEAD")
-            daemon.write_text("package daemon\n\nfunc NewFunction() {}\n")
-            git(source, "commit", "-qam", "daemon")
-            head = git(source, "rev-parse", "HEAD")
-            tree = git(source, "rev-parse", "HEAD^{tree}")
-            merge = git(source, "commit-tree", tree, "-p", base, "-p", head, "-m", "merge")
-            git(source, "branch", "merge", merge)
-            git(root, "clone", "-q", "--depth=1", "--branch", "merge", source.as_uri(), str(shallow))
-            git(shallow, "fetch", "-q", "--depth=1", "origin", base)
-            daemon_pkg = prefix + "internal/daemon"
-            output = io.StringIO()
-            go = os.environ.get("GO", "go")
-            with (mock.patch.object(GO, "ROOT", shallow),
-                  mock.patch.object(GO, "load_durations", return_value={daemon_pkg: (3000, {})})):
-                with contextlib.redirect_stdout(output):
-                    GO.pr_race_scope(go, base, merge, head)
-                self.assertEqual(output.getvalue(), f"packages={daemon_pkg}\nshards=[0]\n")
-                with self.assertRaisesRegex(ValueError, "expected PR merge"):
-                    GO.pr_race_scope(go, base, merge, base)
+class PlanTests(unittest.TestCase):
+    packages = [P + "internal/big", P + "internal/small", P + "cmd/fc", P + "internal/new"]
 
-    def test_changed_local_files_select_reverse_imports_and_fall_back_for_shared_changes(self):
-        leaf = GO.MODULE + "/internal/leaf"
-        importer = GO.MODULE + "/internal/importer"
-        transitive = GO.MODULE + "/cmd/seam"
-        independent = GO.MODULE + "/internal/other"
-        packages = [leaf, importer, transitive, independent]
-        owners = GO.changed_packages(packages, ["internal/leaf/testdata/fixture.json"])
-        self.assertEqual(owners, {leaf})
-        imports = {leaf: set(), importer: {leaf}, transitive: {importer}, independent: set()}
-        self.assertEqual(GO.with_dependents(owners, (imports,)), {leaf, importer, transitive})
-        for path in ("go.mod", ".github/workflows/ci.yml", "internal/deleted/old.go"):
-            self.assertEqual(GO.changed_packages(packages, [path]), set(packages))
+    def selected(self, call, names):
+        run = re.compile(call["run"])
+        skip = re.compile(GO.anchored(call["skip"])) if call["skip"] else None
+        return {n for n in names if run.search(n) and not (skip and skip.fullmatch(n))}
 
-    def test_changed_files_match_testdata_as_a_directory_component(self):
-        parent = GO.MODULE + "/internal/leaf"
-        package = parent + "/testdatafoo"
-        for path in ("testdatafoo/leaf_test.go", "testdatafoo/testdata/nested/fixture.json"):
-            with self.subTest(path=path):
-                self.assertEqual(GO.changed_packages([parent, package], [f"internal/leaf/{path}"]), {package})
+    def test_every_recorded_and_new_test_runs_exactly_once(self):
+        record = durations()
+        actual = {p: set(r["tests"]) for p, r in record.items()}
+        actual[P + "internal/big"] |= {"TestBigNew", "ExampleBig", "FuzzBig"}
+        actual[P + "internal/new"] = {"TestNew"}
+        for shards, jobs in [(1, 1), (1, 8), (3, 4), (12, 3)]:
+            seen = {}
+            for workers in plan(self.packages, record, shards, jobs):
+                for calls in workers:
+                    for call in calls:
+                        for name in self.selected(call, actual[call["package"]]):
+                            key = (call["package"], name)
+                            seen[key] = seen.get(key, 0) + 1
+            expected = {(p, n) for p, names in actual.items() for n in names}
+            self.assertEqual(set(seen), expected, (shards, jobs))
+            self.assertEqual(set(seen.values()), {1}, (shards, jobs))
 
-    @unittest.skipUnless(sys.platform == "linux", "tmpfs shortcut is Linux-only")
-    def test_local_tmpfs_keeps_scoped_tests_and_cleans_its_own_directory(self):
-        leaf = GO.MODULE + "/internal/leaf"
-        other = GO.MODULE + "/internal/elsewhere"
-        with tempfile.TemporaryDirectory() as directory:
-            tmpfs = Path(directory)
-            with (mock.patch.object(GO, "TMPFS", tmpfs),
-                  mock.patch.object(GO.os, "statvfs") as stat,
-                  mock.patch.object(GO, "packages_from", return_value=[leaf, other]),
-                  mock.patch.object(GO, "import_graph", return_value={leaf: set(), other: set()}),
-                  mock.patch.object(GO.subprocess, "check_output", return_value="internal/leaf/leaf_test.go\0"),
-                  mock.patch.object(GO.subprocess, "run") as run,
-                  mock.patch.dict(os.environ, {"CI": "false", "GOTMPDIR": "/other"})):
-                def check_scratch(command, *, cwd, env):
-                    self.assertEqual(command[-1], leaf)
-                    path = Path(env["TMPDIR"])
-                    self.assertEqual(path.parent, tmpfs)
-                    self.assertTrue(path.is_dir())
-                    self.assertNotIn("GOTMPDIR", env)
-                    return subprocess.CompletedProcess(command, 7)
-
-                stat.return_value.f_flag = 0
-                stat.return_value.f_frsize = 4096
-                stat.return_value.f_bavail = GO.TMPFS_MIN_FREE // 4096
-                run.side_effect = check_scratch
-                self.assertEqual(GO.run_changed("go", "base", "1m", True), 7)
-                self.assertFalse(list(tmpfs.iterdir()))
-
-                run.side_effect = None
-                run.return_value.returncode = 0
-                for flags, blocks in [(os.ST_NOEXEC, GO.TMPFS_MIN_FREE // 4096), (0, 1)]:
-                    stat.return_value.f_flag = flags
-                    stat.return_value.f_bavail = blocks
-                    self.assertEqual(GO.run_changed("go", "base", "1m", True), 0)
-                    self.assertNotIn("env", run.call_args.kwargs)
-
-    def test_every_recorded_and_new_name_has_one_owner(self):
-        backup = GO.BACKUP
-        ordinary = GO.MODULE + "/internal/whole"
-        new = GO.MODULE + "/internal/new"
-        recorded = {f"TestCase{i:03}": float(i % 7 + 1) for i in range(60)}
-        durations = {backup: (200, recorded), ordinary: (50, {"TestWhole": 50})}
-        packages = [backup, ordinary, new]
-        plan = GO.pack(GO.units_for(packages, durations))
-        self.assertEqual(plan, GO.pack(GO.units_for(reversed(packages), durations)))
-        calls = [call for units in plan for call in GO.invocations(units, durations)]
-        names = {backup: [*recorded, "TestCase000", "TestCase000Suffix", "ExampleNew", "FuzzNew"],
-                 ordinary: ["TestWhole", "TestNewInWhole"], new: ["TestNew"]}
-        for package, inventory in names.items():
-            for name in inventory:
-                count = sum(c.package == package and re.search(c.run, name) is not None and
-                            not (c.skip and re.fullmatch(c.skip, name)) for c in calls)
-                self.assertEqual(count, 1, (package, name))
-        self.assertEqual(sum(c.remainder for c in calls), 1)
-
-    def test_declared_new_tests_spread_and_each_runs_once(self):
-        backup = GO.BACKUP
-        recorded = {f"TestCase{i:03}": 20.0 for i in range(60)}
-        added = {f"TestAdded{i:02}" for i in range(40)}
-        durations = GO.with_declared({backup: (1200, recorded)}, lambda package: set(recorded) | added)
-        self.assertEqual({n: durations[backup][1][n] for n in added}, {n: 20.0 for n in added})
-        self.assertEqual(durations[backup][0], 1200 + 40 * 20.0)
-        plan = GO.pack(GO.units_for([backup], durations))
-        calls = [call for units in plan for call in GO.invocations(units, durations)]
-        for name in [*recorded, *added, "TestUndeclared"]:
-            count = sum(re.search(c.run, name) is not None and not (c.skip and re.fullmatch(c.skip, name)) for c in calls)
-            self.assertEqual(count, 1, name)
-        # The forty new tests no longer share one call.
-        self.assertLess(max(c.seconds for c in calls), 40 * 20.0)
+    def test_declared_new_tests_spread_as_their_own_units(self):
+        # A slice adding many tests the record does not know (FireController
+        # #139): each is planned at the package mean, not lumped into one
+        # remainder, and every test still runs exactly once.
+        record = durations()
+        new = {f"TestBigAdded{i:02}" for i in range(30)}
+        declared = lambda package: set(record[package]["tests"]) | new if package == P + "internal/big" else set()
+        actual = {p: set(r["tests"]) for p, r in record.items()}
+        actual[P + "internal/big"] |= new | {"TestBigUndeclared"}
+        actual[P + "internal/new"] = {"TestNew"}
+        units = GO.units_for(self.packages, record, 12, declared)
+        mean = max(sum(record[P + "internal/big"]["tests"].values()) / 60, GO.UNKNOWN_TESTS_SECONDS)
+        self.assertEqual({u["test"]: u["seconds"] for u in units if u.get("test", "").startswith("TestBigAdded")}, {n: mean for n in new})
+        seen = {}
+        for units in GO.pack(units, 12):
+            for call in GO.invocations(units, []):
+                for name in self.selected(call, actual[call["package"]]):
+                    seen[(call["package"], name)] = seen.get((call["package"], name), 0) + 1
+        self.assertEqual(set(seen), {(p, n) for p, names in actual.items() for n in names})
+        self.assertEqual(set(seen.values()), {1})
 
     def test_declared_tests_reads_package_sources(self):
+        self.assertEqual(GO.declared_tests(P + "internal/no-such-package"), set())
         with tempfile.TemporaryDirectory() as root, mock.patch.object(GO, "ROOT", Path(root)):
             package = Path(root, "internal/pkg")
             package.mkdir(parents=True)
-            package.joinpath("a_test.go").write_text("func TestMain(m *testing.M) {}\nfunc TestOne(t *testing.T) {}\nfunc Testing(t *testing.T) {}\n  func TestIndented() {}\nfunc ExampleOne() {}\nfunc FuzzOne(f *testing.F) {}\n")
+            package.joinpath("a_test.go").write_text("func TestMain(m *testing.M) {}\nfunc TestOne(t *testing.T) {}\nfunc Testing(t *testing.T) {}\nfunc Testable() {}\n  func TestIndented() {}\nfunc ExampleOne() {}\nfunc FuzzOne(f *testing.F) {}\n")
             package.joinpath("a.go").write_text("func TestNotATestFile(t *testing.T) {}\n")
-            self.assertEqual(GO.declared_tests(GO.MODULE + "/internal/pkg"), {"TestOne", "ExampleOne", "FuzzOne"})
-            self.assertEqual(GO.declared_tests(GO.MODULE + "/internal/missing"), set())
+            self.assertEqual(GO.declared_tests(P + "internal/pkg"), {"TestOne", "ExampleOne", "FuzzOne"})
 
-    def test_remainder_and_its_recorded_names_share_one_invocation(self):
-        durations = {GO.BACKUP: (15, {"TestA": 1, "TestB": 4})}
-        units = list(GO.units_for([GO.BACKUP], durations))
-        call, = GO.invocations([units[0], units[2]], durations)
-        self.assertEqual(call.run, ".")
-        self.assertEqual(call.skip, "^(TestB)$")
-        self.assertEqual(call.timeout, "30m")
-        ordinary, = GO.invocations([GO.Unit(GO.MODULE + "/internal/reviews", 1)], {})
-        self.assertEqual(ordinary.timeout, "20m")
-        self.assertEqual(call.command("go")[:6], ["go", "test", "-race", "-p=1", "-count=1", "-json"])
+    def test_budget_tests_are_always_skipped(self):
+        for workers in plan(self.packages, durations(), 3, 4):
+            for calls in workers:
+                for call in calls:
+                    self.assertIn("TestBudget", call["skip"])
 
-    def test_ordinary_budget_exclusions_do_not_drop_other_race_tests(self):
-        budget = GO.ordinary_budget_tests()
-        self.assertIn("TestCurrentSummaryBulkObservationReplacementUsesOrdinaryWriteBudget", budget)
-        package = GO.MODULE + "/internal/reviews"
-        unsharded = GO.MODULE + "/internal/coordimport"
-        omitted = "TestCurrentSummaryBulkObservationReplacementUsesOrdinaryWriteBudget"
-        durations = {package: (20, {omitted: 15, "TestRegular": 1})}
-        units = list(GO.units_for([package, unsharded], durations, budget))
-        self.assertNotIn(omitted, [u.test for u in units])
-        calls = GO.invocations(units, durations, budget)
-        for name in (package, unsharded):
-            call, = [c for c in calls if c.package == name]
-            self.assertIsNotNone(re.fullmatch(call.skip, omitted))
-            self.assertIsNone(re.fullmatch(call.skip, omitted + "Other"))
-            self.assertIsNotNone(re.search(call.run, "TestRegular"))
+    def test_long_packages_split_and_bins_balance(self):
+        units = GO.units_for(self.packages, durations(), 8)
+        self.assertGreater(sum(u["package"] == P + "internal/big" for u in units), 1)
+        self.assertEqual(sum(u["package"] == P + "internal/small" for u in units), 1)
+        loads = [sum(u["seconds"] for u in b) for b in GO.pack(units, 8)]
+        self.assertLess(max(loads) - min(loads), 8)
 
-    def test_adoption_maximum_batch_uses_ordinary_budget_not_race_shards(self):
-        package = GO.MODULE + "/internal/adoptionholds"
-        witness = "TestAdoptionObligationsMaximumBatchUsesOrdinaryWriteBudget"
-        budget = GO.ordinary_budget_tests()
-        durations = {package: (20, {witness: 15, "TestConcurrentExactReplayAndSourceCAS": 1})}
-        units = list(GO.units_for([package], durations, budget))
-        call, = GO.invocations(units, durations, budget)
-        self.assertIsNotNone(re.fullmatch(call.skip, witness))
-        self.assertIsNone(re.fullmatch(call.skip, "TestConcurrentExactReplayAndSourceCAS"))
+    def test_one_bin_runs_whole_packages(self):
+        units = GO.units_for(self.packages, durations(), 1)
+        self.assertEqual(len(units), len(self.packages))
 
-    def test_package_inventory_refuses_empty_invalid_and_duplicate_inputs(self):
-        for raw in ["", "other.example/package\n", f"{GO.MODULE}/cmd/fcd\n{GO.MODULE}/cmd/fcd\n"]:
-            with self.subTest(inventory=raw), mock.patch.object(GO.subprocess, "check_output", return_value=raw):
-                with self.assertRaisesRegex(ValueError, "Go package inventory"):
-                    GO.packages_from("go")
+    def test_plan_is_deterministic(self):
+        self.assertEqual(plan(self.packages, durations(), 6, 4), plan(list(reversed(self.packages)), durations(), 6, 4))
 
-    def test_record_only_refreshes_from_complete_shard_evidence(self):
+    def test_record_keeps_top_level_tests_and_package_time(self):
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            output = source / "durations"
-            case = {"Package": GO.BACKUP, "Action": "pass", "Elapsed": 1, "Test": "TestSameName"}
-            package = {"Package": GO.BACKUP, "Action": "pass", "Elapsed": 2}
-            for shard in range(GO.SHARDS - 1):
-                (source / f"shard-{shard}.json").write_text(json.dumps(package) + "\n")
-            with self.assertRaisesRegex(ValueError, "timing files"):
-                GO.record(source, output, 1234)
-            last = source / f"shard-{GO.SHARDS - 1}.json"
-            last.write_text(json.dumps({**case, "Action": "fail"}) + "\n")
-            with self.assertRaisesRegex(ValueError, "failed timing evidence"):
-                GO.record(source, output, 1234)
-            self.assertFalse(output.exists())
-            last.write_text("\n".join(map(json.dumps, [case, case, package])) + "\n")
-            self.assertIsNone(GO.record(source, output, 1234))
-            self.assertEqual(GO.load_durations(output),
-                             {GO.BACKUP: (GO.SHARDS * 2, {"TestSameName": 2})})
+            logs = Path(directory) / "logs"
+            logs.mkdir()
+            events = [
+                {"Action": "pass", "Package": P + "internal/x", "Test": "TestOne", "Elapsed": 1.5},
+                {"Action": "pass", "Package": P + "internal/x", "Test": "TestOne/sub", "Elapsed": 1.0},
+                {"Action": "fail", "Package": P + "internal/x", "Test": "TestTwo", "Elapsed": 2.0},
+                {"Action": "pass", "Package": P + "internal/x", "Elapsed": 4.0},
+                {"Action": "output", "Package": P + "internal/x", "Output": "ok\n"},
+            ]
+            (logs / "0000.json").write_text("\n".join(map(json.dumps, events)) + "\nnot json\n")
+            path = Path(directory) / "durations.json"
+            GO.record(logs, path)
+            loaded = GO.load_durations(path)[P + "internal/x"]
+            self.assertEqual(loaded["tests"], {"TestOne": 1.5, "TestTwo": 2.0})
+            self.assertEqual(loaded["seconds"], 4.0)
 
-    @unittest.skipUnless(shutil.which(os.environ.get("GO", "go")), "go is not installed")
-    def test_go_runs_remainder_and_propagates_failure(self):
+    def test_remainder_calls_run_first_in_their_worker(self):
+        for workers in plan(self.packages, durations(), 1, 4):
+            for calls in workers:
+                flags = [bool(call.get("remainder")) for call in calls]
+                self.assertEqual(flags, sorted(flags, reverse=True))
+
+    def test_predeploy_split_runs_every_test_once_and_slow_tests_plain(self):
+        record = durations()
+        actual = {p: set(r["tests"]) for p, r in record.items()}
+        actual[P + "internal/big"] |= {"TestBigNew"}
+        actual[P + "internal/new"] = {"TestNew"}
+        changed = [P + "internal/big", P + "cmd/fc", P + "internal/new"]
+        slow = 6.0
+        for jobs in (1, 4, 8):
+            seen = {}
+            for race in (False, True):
+                packages, adjusted, package_skip, extra = GO.predeploy_split(self.packages, record, changed, slow, race)
+                for units in GO.pack(GO.units_for(packages, adjusted, jobs) + extra, jobs):
+                    for call in GO.invocations(units, ["TestBudget"], package_skip):
+                        for name in self.selected(call, actual[call["package"]]):
+                            seen.setdefault((call["package"], name), []).append(race)
+            expected = {(p, n) for p, names in actual.items() for n in names}
+            self.assertEqual(set(seen), expected, jobs)
+            for (package, name), runs in seen.items():
+                self.assertEqual(len(runs), 1, (package, name))
+                recorded = record.get(package, {}).get("tests", {}).get(name)
+                want_race = package in changed and not (recorded is not None and recorded >= slow)
+                self.assertEqual(runs[0], want_race, (package, name))
+
+    def test_temp_placement_uses_tmpfs_until_the_cap_then_disk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shm = Path(directory)
+            env = dict(os.environ)
+            env.pop("CI", None)
+            with mock.patch.dict(os.environ, env, clear=True):
+                placement = GO.TempPlacement(shm=shm, min_free=0, cap=1000)
+                try:
+                    first = placement.env()
+                    self.assertEqual(Path(first["TMPDIR"]).parent, shm)
+                    self.assertTrue(Path(first["TMPDIR"]).name.startswith(f"{GO.SHM_PREFIX}{os.getpid()}-"))
+                    self.assertNotIn("GOTMPDIR", first)
+                    (Path(first["TMPDIR"]) / "store.sqlite").write_bytes(b"x" * 1000)
+                    self.assertIsNone(placement.env())
+                finally:
+                    placement.close()
+                self.assertEqual(list(shm.iterdir()), [])
+                # Too little free tmpfs, or CI, keeps the default temp directory.
+                self.assertIsNone(GO.TempPlacement(shm=shm, min_free=1 << 62).env())
+            with mock.patch.dict(os.environ, {**env, "CI": "true"}, clear=True):
+                self.assertIsNone(GO.TempPlacement(shm=shm, min_free=0).env())
+            self.assertIsNone(GO.TempPlacement(enabled=False, shm=shm, min_free=0).env())
+
+    def test_stale_cleanup_removes_dead_runs_and_old_leftovers_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "go.mod").write_text(f"module {GO.MODULE}\n\ngo 1.27\n")
-            (root / "go_test.go").write_text("""package example
+            dead = subprocess.Popen(["true"])
+            dead.wait()
+            for name in (f"{GO.SHM_PREFIX}{dead.pid}-x", f"{GO.SHM_PREFIX}{os.getpid()}-y", "other"):
+                (root / name).mkdir()
+            GO.clean_stale_runs(root)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), sorted([f"{GO.SHM_PREFIX}{os.getpid()}-y", "other"]))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("TestOld1", "go-build1", "TestNew2", "keep-old"):
+                (root / name).mkdir()
+            old = time.time() - 2 * GO.STALE_SECONDS
+            for name in ("TestOld1", "go-build1", "keep-old"):
+                os.utime(root / name, (old, old))
+            self.assertEqual(GO.clean_stale_temp(root), 2)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["TestNew2", "keep-old"])
 
-import "testing"
-
-func TestKnown(t *testing.T) { t.Fatal("known case failure") }
-func TestNew(t *testing.T) { t.Log("remainder case passed") }
-""")
-            passed_logs = root / "passed"
-            failed_logs = root / "failed"
-            picked = GO.Call(GO.MODULE, "^(TestKnown)$", "", 1, False)
-            rest = GO.Call(GO.MODULE, ".", "^(TestKnown)$", 1, True)
-            output = io.StringIO()
-            go = os.environ.get("GO", "go")
-            with mock.patch.object(GO, "ROOT", root), contextlib.redirect_stdout(output):
-                self.assertEqual(GO.run_shard(go, [rest], passed_logs), 0)
-                self.assertEqual(GO.run_shard(go, [picked], failed_logs), 1)
-            self.assertIn("known case failure", output.getvalue())
-            for logs, test, action in ((passed_logs, "TestNew", "pass"), (failed_logs, "TestKnown", "fail")):
-                log, = logs.glob("*.json")
-                events = [json.loads(line) for line in log.read_text().splitlines()]
-                self.assertEqual([(e["Test"], e["Action"]) for e in events if "Test" in e], [(test, action)])
-
-    def test_workflow_has_every_slice_and_requires_each_independent_job(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        matrix = re.search(
-            r"^        shard: \$\{\{ fromJSON\(needs.changes.outputs.race_shards \|\| '(\[[0-9,]+\])'\) \}\}$",
-            workflow, re.MULTILINE,
-        )
-        self.assertIsNotNone(matrix, "Explicit full fallback matrix is required")
-        self.assertEqual(json.loads(matrix[1]), list(range(GO.SHARDS)))
-        jobs = set(re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1], re.MULTILINE))
-        self.assertEqual(jobs, {"changes", "static", "linux", "qualification", "native-smoke", "validate"})
-        gate = workflow.split("\n  validate:\n", 1)[1]
-        needs = re.search(r"^    needs: \[([^\]]+)\]$", gate, re.MULTILINE)
-        self.assertIsNotNone(needs)
-        required = {name.strip() for name in needs[1].split(",")}
-        self.assertEqual(required, jobs - {"validate"})
-        for job in required:
-            self.assertIn("needs." + job + ".result", gate)
-        self.assertIn("if: ${{ always() }}", gate)
-        self.assertIn("fail-fast: false", workflow)
-        static = workflow.split("\n  static:\n", 1)[1].split("\n  linux:\n", 1)[0]
-        linux = workflow.split("\n  linux:\n", 1)[1].split("\n  qualification:\n", 1)[0]
-        self.assertEqual(len(re.findall(r"^        run: make vet$", static, re.MULTILINE)), 1)
-        self.assertIn('python3 tools/ci/go-tests.py run --shard "$SHARD"', linux)
-        self.assertNotIn("vet", linux)
-        self.assertIn("run: make workflow-check ci-selection-check fmt-check docs-check browser-check", workflow)
-        for command in ["make build", "make smoke", "make browser-smoke", 'make offsite-smoke RCLONE="$RUNNER_TEMP/rclone"']:
-            self.assertIn("run: " + command, workflow)
-        makefile = (ROOT / "Makefile").read_text()
-        self.assertIn("test: test-race\n\t$(MAKE) vet", makefile)
-        self.assertIn("GO_TEST_TIMEOUT ?= 20m", makefile)
-        self.assertIn("test -race -p=2 -timeout='$(GO_TEST_TIMEOUT)' -run '$(GO_TEST_RUN)' $(GO_TEST_PACKAGES)", makefile)
-        self.assertIn("GO_TEST_PACKAGES ?= ./...", makefile)
-        self.assertIn("GO_TEST_RUN ?= .", makefile)
-        self.assertIn(" -skip '^($(ORDINARY_BUDGET_TESTS))$$'", makefile)
-        budget_target = makefile.split("\ntest-budgets:\n", 1)[1].split("\nvet:\n", 1)[0]
-        for test in re.search(r"(?m)^ORDINARY_BUDGET_TESTS := (.+)$", makefile)[1].split("|"):
-            self.assertRegex(test, r"^\$\([A-Z_]+\)$")
-            self.assertIn(test, budget_target)
-        qualification = workflow.split("\n  qualification:\n", 1)[1].split("\n  native-smoke:\n", 1)[0]
-        self.assertIn("run: make test-budgets", qualification)
-        self.assertEqual(workflow.count("cache: true"), 1)
-        self.assertIn("name: Isolate the race build cache", linux)
-        self.assertIn("cache: true\n          cache-dependency-path: go.sum", linux)
-        # Only the selector reads earlier Actions runs, and only that.
-        body = workflow.split("\n  changes:\n", 1)[1]
-        selector, checks = body.split("\n  static:\n", 1)
-        self.assertEqual(selector.count("permissions:"), 1)
-        self.assertIn("    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n    outputs:", selector)
-        self.assertNotIn("permissions:", checks)
-        self.assertNotIn("website_only", workflow)
-        self.assertNotIn("secrets.", workflow)
-
-    def test_validate_refuses_every_non_success_family_result(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        gate = workflow.split("\n  validate:\n", 1)[1]
-        self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
-        script = str(ROOT / "tools/ci/validate-ci.sh")
-        env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success", QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false", EVENT_NAME="pull_request", BASE_REF="main",
-                   SAME_REPOSITORY="true", RACE_PACKAGES="", RACE_SHARDS="", RACE_MODE="full",
-                   DEVELOPMENT="false", WEBSITE_ONLY="false", HEAVY_REUSE="false", MACOS_REUSE="false",
-                   NATIVE_OS='["windows-latest","macos-latest"]')
-        def accepted(values):
-            return subprocess.run(["bash", script], env=values, capture_output=True).returncode == 0
-        self.assertTrue(accepted(env))
-        for family in [name for name in env if name.endswith("_RESULT")]:
-            for outcome in ["failure", "cancelled", "skipped", "", "timed_out", "neutral"]:
-                with self.subTest(family=family, outcome=outcome):
-                    self.assertFalse(accepted(env | {family: outcome}))
-
-        scoped = {"RACE_PACKAGES": GO.MODULE + "/cmd/fc", "RACE_SHARDS": "[0]",
-                  "RACE_MODE": "scoped", "NATIVE_OS": '["windows-latest"]'}
-        self.assertTrue(accepted(env | scoped | {"BASE_REF": "reslice-stack"}))
-        for forbidden in [
-            {}, {"BASE_REF": "develop"}, {"BASE_REF": "reslice-stack", "EVENT_NAME": "push"},
-            {"BASE_REF": "reslice-stack", "SAME_REPOSITORY": "false"},
-            {"BASE_REF": "reslice-stack", "RACE_PACKAGES": ""},
-            {"BASE_REF": "reslice-stack", "RACE_SHARDS": ""},
-        ]:
-            with self.subTest(forbidden=forbidden):
-                self.assertFalse(accepted(env | scoped | forbidden))
-
+    def test_committed_durations_load(self):
+        record = GO.load_durations()
+        self.assertTrue(record)
+        self.assertTrue(all(r["seconds"] >= 0 for r in record.values()))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GO_BIN = shutil.which(os.environ.get("GO", "go"))
+FIXTURE_TEST = """package {name}
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func Test{title}(t *testing.T) {{
+	dir := t.TempDir()
+	if out := os.Getenv("FC_FIXTURE_TMP_OUT"); out != "" {{
+		if err := os.WriteFile(filepath.Join(out, "{name}"), []byte(filepath.Dir(dir)), 0o600); err != nil {{
+			t.Fatal(err)
+		}}
+	}}
+	if "{name}" == "fail" {{
+		t.Fatal("fixture failure marker")
+	}}
+}}
+"""
+
+
+@unittest.skipUnless(GO_BIN, "go is not installed")
+class RunEndToEndTests(unittest.TestCase):
+    """Run main() through `run` on a tiny Go module: build, tmpfs placement,
+    logged calls, failure output, --record, --keep-logs and cleanup."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.module = self.root / "module"
+        for name in ("pass", "fail"):
+            (self.module / name).mkdir(parents=True)
+            (self.module / name / "fixture_test.go").write_text(FIXTURE_TEST.format(name=name, title=name.title()))
+        (self.module / "go.mod").write_text("module example.com/fixture\n\ngo 1.22\n")
+        self.shm = self.root / "shm"
+        self.shm.mkdir()
+        self.out = self.root / "out"
+        self.out.mkdir()
+        env = {"FIRECONTROLLER_MACHINE_LOCK": "off", "FC_FIXTURE_TMP_OUT": str(self.out), "GO": GO_BIN, "GOFLAGS": "-mod=mod"}
+        env = {k: v for k, v in {**os.environ, **env}.items() if k != "CI"}
+        for patcher in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(GO, "ROOT", self.module),
+                        mock.patch.object(GO, "PREFIX", "example.com/fixture/"), mock.patch.object(GO, "SHM", self.shm),
+                        mock.patch.object(GO, "SHM_MIN_FREE", 0), mock.patch.object(GO, "clean_stale_temp", lambda *a, **k: 0)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def main(self, *argv):
+        output = io.StringIO()
+        with mock.patch.object(sys, "argv", ["go-tests.py", *argv]), contextlib.redirect_stdout(output):
+            code = GO.main()
+        return code, output.getvalue()
+
+    def test_passing_run_uses_tmpfs_records_and_cleans_up(self):
+        durations, logs = self.root / "durations.json", self.root / "logs"
+        code, output = self.main("run", "--no-race", "--jobs", "2", "--packages", "./pass/...",
+                                 "--durations", str(durations), "--record", "--keep-logs", str(logs))
+        self.assertEqual(code, 0, output)
+        self.assertIn("plain tests: 1 calls passed, 0 failed", output)
+        used = Path((self.out / "pass").read_text())
+        self.assertEqual(used.parent.parent, self.shm, "test temp files were not placed on the tmpfs directory")
+        self.assertEqual(list(self.shm.iterdir()), [], "the run's tmpfs directory was not removed")
+        self.assertIn("TestPass", GO.load_durations(durations)["example.com/fixture/pass"]["tests"])
+        self.assertTrue(list(logs.glob("*.json")), "--keep-logs directory was not kept")
+
+    def test_failing_run_reports_the_failure_on_disk_temp(self):
+        code, output = self.main("run", "--no-race", "--jobs", "2", "--packages", "./...", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL fail", output)
+        self.assertIn("fixture failure marker", output)
+        self.assertIn("1 calls passed, 1 failed", output)
+        self.assertNotEqual(Path((self.out / "pass").read_text()).parent.parent, self.shm)
+        self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_plan_lists_calls_without_running(self):
+        code, output = self.main("plan", "--no-race", "--jobs", "1", "--packages", "./...")
+        self.assertEqual(code, 0, output)
+        self.assertIn("pass run=.", output)
+        self.assertIn("fail run=.", output)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def git_fixture(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.module), *args], check=True, capture_output=True)
+        (self.module / "pass" / "pass.go").write_text("package pass\n")
+        (self.module / "user").mkdir()
+        (self.module / "user" / "fixture_test.go").write_text(FIXTURE_TEST.format(name="user", title="User"))
+        (self.module / "user" / "import_test.go").write_text('package user\n\nimport _ "example.com/fixture/pass"\n')
+        git("init", "-q")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        with (self.module / "pass" / "fixture_test.go").open("a") as f:
+            f.write("\n// changed\n")
+
+    def test_changed_since_and_predeploy_split_select_packages_from_git(self):
+        self.git_fixture()
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--changed-since", "HEAD", "--disk-temp")
+        # The changed package and the package whose tests import it, not the unrelated one.
+        self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (0, ["pass", "user"]), output)
+        for path in self.out.iterdir():
+            path.unlink()
+        # The plain half of check-predeploy runs only unchanged packages here
+        # (the changed one has no recorded slow tests).
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--predeploy-base", "HEAD", "--disk-temp")
+        self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (1, ["fail", "user"]), output)
+
+    def test_record_command_merges_kept_logs(self):
+        logs, durations = self.root / "logs", self.root / "durations.json"
+        self.assertEqual(self.main("run", "--no-race", "--jobs", "1", "--packages", "./pass/...", "--keep-logs", str(logs), "--disk-temp")[0], 0)
+        self.assertEqual(self.main("record", str(logs), "--durations", str(durations))[0], 0)
+        self.assertIn("TestPass", GO.load_durations(durations)["example.com/fixture/pass"]["tests"])
+
+    def test_retry_failed_reports_a_flaky_test_and_keeps_real_failures(self):
+        flaky = self.module / "flaky"
+        flaky.mkdir()
+        marker = self.root / "flaky-marker"
+        (flaky / "fixture_test.go").write_text(f"""package flaky
+
+import (
+	"os"
+	"testing"
+)
+
+func TestFlakyOnce(t *testing.T) {{
+	if _, err := os.Stat({str(marker)!r}); err != nil {{
+		_ = os.WriteFile({str(marker)!r}, nil, 0o600)
+		t.Fatal("first run fails")
+	}}
+}}
+""".replace("'", '"'))
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./flaky/...", "--retry-failed", "--disk-temp")
+        self.assertEqual(code, 0, output)
+        self.assertIn("flaky retry flaky TestFlakyOnce", output)
+        self.assertIn("--- flaky (failed, then passed on retry): example.com/fixture/flaky TestFlakyOnce", output)
+        self.assertIn("0 calls passed, 1 flaky (passed on retry), 0 failed", output)
+        # A test that fails again stays a failure; without the flag nothing retries.
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./fail/...", "--retry-failed", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL  retry fail TestFail", output)
+        self.assertIn("0 calls passed, 1 failed", output)
+        marker.unlink()
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./flaky/...", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertNotIn("retry", output)

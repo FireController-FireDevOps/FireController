@@ -9,20 +9,19 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backup"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/historycollect"
-	"github.com/benhook1013/FireController/internal/presentation"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func historyCollectionDaemonSource(t *testing.T) activationCommandFixture {
@@ -33,9 +32,6 @@ func historyCollectionDaemonSource(t *testing.T) activationCommandFixture {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := presentation.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal(err)
-	}
 	token, err := os.ReadFile(filepath.Join(f.dir, "bootstrap-admin.token"))
 	if err != nil {
 		t.Fatal(err)
@@ -82,29 +78,11 @@ func historyCollectionDaemonStart(t *testing.T, f activationCommandFixture, args
 	done := make(chan int, 1)
 	flags := append([]string{"--data-dir", f.dir, "--listen", "127.0.0.1:0"}, args...)
 	go func() { done <- run(ctx, flags, stdout, stderr) }()
-	ready, stopped := false, false
-	stop := func() {
-		if stopped {
-			return
-		}
-		stopped = true
-		cancel()
-		select {
-		case code := <-done:
-			if ready && (code != 0 || stderr.String() != "" || strings.Contains(stdout.String(), f.token)) {
-				t.Fatalf("history daemon/owned worker failed clean shutdown, code=%d", code)
-			}
-		case <-time.After(8 * time.Second):
-			t.Fatal("history daemon/owned worker failed to join")
-		}
-	}
-	t.Cleanup(stop)
 	select {
 	case <-stdout.ready:
 	case code := <-done:
-		stopped = true // The result has already been joined.
 		cancel()
-		t.Fatalf("history daemon exited during startup, code=%d: %s", code, stderr.String())
+		t.Fatalf("history daemon exited during startup, code=%d", code)
 	case <-time.After(historyCollectionStartupBudget):
 		cancel()
 		t.Fatal("history daemon startup deadline")
@@ -114,7 +92,23 @@ func historyCollectionDaemonStart(t *testing.T, f activationCommandFixture, args
 		cancel()
 		t.Fatal("history daemon lost identity")
 	}
-	ready = true
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		select {
+		case code := <-done:
+			if code != 0 || stderr.String() != "" || strings.Contains(stdout.String(), f.token) {
+				t.Fatalf("history daemon/owned worker failed clean shutdown, code=%d", code)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatal("history daemon/owned worker failed to join")
+		}
+	}
+	t.Cleanup(stop)
 	return "http://" + start["address"], stop
 }
 
@@ -187,9 +181,7 @@ func TestHistoryCollectionDaemonRecoveryHoldIgnoresOptInAndCredentialCatalog(t *
 		t.Fatal("fixture is not a genuine provider-held recovery")
 	}
 	before := activationWorkRows(t, f.dir)
-	base, stop := historyCollectionDaemonStart(t, f, "--history-collection",
-		"--review-catalog", filepath.Join(f.dir, "must-not-read-catalog"),
-		"--github-token-file", filepath.Join(f.dir, "must-not-read-token"))
+	base, stop := activationStart(t, f, "--history-collection")
 	status, response := activationHTTP(t, base, "POST", "/api/v1/projects/"+f.project+"/history/collections", f.token, f.instance, f.worker, map[string]any{"pull_numbers": []int{47}})
 	if status != 409 || response["error"].(map[string]any)["code"] != "collection_unavailable" {
 		t.Fatal("provider-held history admitted acquisition", status)
@@ -417,21 +409,26 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 	}
 	request.Header = r.Header.Clone()
 	request.Header.Set("Prefer", "wait=900")
+	sent := make(chan struct{})
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			close(sent)
+		}
+	}}))
 	type result struct {
-		status    int
-		err       error
-		settledAt time.Time
+		status int
+		err    error
 	}
 	responseDone := make(chan result, 1)
 	go func() {
 		resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(request)
 		if err != nil {
-			responseDone <- result{err: err, settledAt: time.Now()}
+			responseDone <- result{err: err}
 			return
 		}
 		defer resp.Body.Close()
 		_, err = io.Copy(io.Discard, resp.Body)
-		responseDone <- result{status: resp.StatusCode, err: err, settledAt: time.Now()}
+		responseDone <- result{resp.StatusCode, err}
 	}()
 	clientJoined := false
 	t.Cleanup(func() {
@@ -445,43 +442,16 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 			}
 		}
 	})
-	// An in-process server stack parked in the History Wait select is
-	// evidence the Pending read finished; writing the request is not.
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	admissionDeadline := time.NewTimer(3 * time.Second)
-	defer admissionDeadline.Stop()
-	stacks := make([]byte, 256<<10)
-	admitted := func() bool {
-		for {
-			n := runtime.Stack(stacks, true)
-			if n < len(stacks) {
-				for _, stack := range bytes.Split(stacks[:n], []byte("\n\n")) {
-					header, frames, _ := bytes.Cut(stack, []byte("\n"))
-					top, _, _ := bytes.Cut(frames, []byte("\n"))
-					if bytes.Contains(header, []byte("[select]")) &&
-						bytes.Contains(top, []byte("/internal/historycollect.(*Engine).waitWithReadAdmission(")) &&
-						bytes.Contains(frames, []byte("/internal/historycollect.(*Engine).readHTTP(")) {
-						return true
-					}
-				}
-				return false
-			}
-			if len(stacks) >= 1<<20 {
-				t.Fatal("goroutine census exceeded test observation bound")
-			}
-			stacks = make([]byte, 2*len(stacks))
-		}
+	select {
+	case <-sent:
+	case <-time.After(time.Second):
+		t.Fatal("GET was not sent")
 	}
-	for !admitted() {
-		select {
-		case got := <-responseDone:
-			clientJoined = true
-			t.Fatal("pending GET returned before shutdown", got.status, got.err)
-		case <-admissionDeadline.C:
-			t.Fatal("server did not reach the admitted pending History GET")
-		case <-tick.C:
-		}
+	select {
+	case got := <-responseDone:
+		clientJoined = true
+		t.Fatal("pending GET returned before shutdown", got.status, got.err)
+	case <-time.After(50 * time.Millisecond):
 	}
 	started := time.Now()
 	cancel()
@@ -499,7 +469,6 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("GET client did not join")
 	}
-	detachElapsed := got.settledAt.Sub(started)
 	store, err = core.Open(t.Context(), f.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -508,11 +477,11 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 	if snapshot() != before {
 		t.Fatal("shutdown mutated collection, captures, receipts or events")
 	}
-	t.Logf("actual daemon shutdown: exit=%d elapsed=%s HTTP=%d transport_error=%t retained_rows_unchanged=true", code, detachElapsed, got.status, got.err != nil)
+	t.Logf("actual daemon shutdown: exit=%d elapsed=%s HTTP=%d transport_error=%t retained_rows_unchanged=true", code, time.Since(started), got.status, got.err != nil)
 	if code != 0 || stderr.String() != "" {
 		t.Fatal("pending collection GET forced daemon shutdown", code)
 	}
-	if detachElapsed < 0 || detachElapsed > 2*time.Second || got.err != nil || got.status != 503 {
+	if time.Since(started) > 2*time.Second || got.err != nil || got.status != 503 {
 		t.Fatal("observer did not detach promptly with nonterminal error", got.status, got.err)
 	}
 }

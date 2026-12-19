@@ -1,190 +1,91 @@
-"""Contract checks and a bounded model, not a claim about hosted runner timing."""
+"""Contract checks and a bounded model, not hosted runner timing tests."""
 from collections import Counter
-import json
-from pathlib import Path
+import os
 import re
+import subprocess
+import tempfile
+from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
-WORKFLOW_SUPERSESSION = """concurrency:
+SUPERSESSION = """concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 """
-STACK_GATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
-PROTECTED_DOCS_ONLY = "      docs_only: ${{ (github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')) && 'false' || steps.select.outputs.docs_only }}"
-
-DOWNSTREAM_ADMISSION = "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'"
-PACKAGED_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.heavy_reuse != 'true'"
-RACE_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.race_mode != 'light' && needs.changes.outputs.heavy_reuse != 'true'"
-
-
-def job_admission(block):
-    """Read the single job-level condition, including a folded scalar."""
-    conditions = re.findall(r"(?m)^    if: (>-\n(?:      [^\n]+\n)+|[^\n]+)", block)
-    assert len(conditions) == 1, 'expected exactly one job-level if'
-    expression = conditions[0]
-    if expression.startswith('>-\n'):
-        return ' '.join(line.strip() for line in expression.splitlines()[1:])
-    return expression.removeprefix('${{ ').removesuffix(' }}')
+PUBLICATION = """    concurrency:
+      group: container-publication-${{ github.ref }}
+      queue: max
+      cancel-in-progress: false
+"""
+VALIDATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
 
 
-def structure(text):
-    """Drop comments and block-scalar bodies (step scripts), leaving YAML keys.
-
-    The checks below read keys as text, so a script line or a comment must not
-    look like a key, and a commented-out key must not satisfy a check.
-    """
-    kept, scalar = [], None
-    for line in text.split('\n'):
-        indent = len(line) - len(line.lstrip(' '))
-        if scalar is not None:
-            if not line.strip() or indent > scalar:
-                continue
-            scalar = None
-        if line.lstrip().startswith('#'):
-            continue
-        if re.search(r':[ \t]*[|>][-+0-9]*[ \t]*$', line):
-            scalar = indent
-        kept.append(line)
-    return '\n'.join(kept)
-
-
-def key(name, indent=r'\s*'):
-    """A YAML key at the given indent; YAML allows spaces before its colon."""
-    return re.compile(r'^' + indent + name + r'[ \t]*:', re.M)
+def validate_display(event, base, race_mode, docs_only):
+    if (event == 'pull_request' and base not in ('main', 'develop')
+            and (race_mode == 'light' or docs_only == 'true')):
+        return 'stack-validate'
+    return 'validate'
 
 
 def inventory(text):
-    """Read the deliberately explicit workflow shape; reject unmapped jobs."""
-    raw_jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text.split('\njobs:\n', 1)[1]))
-    for name, expected in (
-        ('changes', '!cancelled()'), ('static', '!cancelled()'),
-        ('linux', RACE_ADMISSION), ('qualification', PACKAGED_ADMISSION),
-        ('native-smoke', PACKAGED_ADMISSION),
-    ):
-        assert job_admission(raw_jobs[name]) == expected, f'{name} unexpected admission'
-    text = structure(text)
     header, body = text.split('\njobs:\n', 1)
-    assert WORKFLOW_SUPERSESSION in header
+    assert SUPERSESSION in header
+    assert '  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n' in header
     assert len(re.findall(r'^  group:', header, re.M)) == 1
     assert not re.search(r'^  queue:', header, re.M)
-    assert len(re.findall(r'^concurrency:', header, re.M)) == 1
-    assert re.search(r'^      - develop$', header, re.M)
-    assert re.search(r'^      - main$', header, re.M)
-    assert '  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n' in header
-    # Every job is a block mapping; a flow-style job ("extra: {...}") would
-    # hide from the split below, so any other line at job level is refused.
-    assert all(re.fullmatch(r'[\w-]+:', line) for line in re.findall(r'^  (\S.*)$', body, re.M)), 'jobs must be block mappings'
     blocks = re.split(r'^  ([\w-]+):\n', body, flags=re.M)
     jobs = dict(zip(blocks[1::2], blocks[2::2]))
+    expected = {'changes', 'static', 'linux', 'qualification', 'container', 'native-smoke', 'validate', 'publish'}
     assert 'workflow_dispatch' not in text
-    assert set(jobs) == {'changes', 'static', 'linux', 'qualification', 'native-smoke', 'validate'}
-    # Keys are read as text, so a quoted key could hide from these checks.
-    assert not re.search(r'''^\s*(- )?['"][^'"]+['"]\s*:''', text, re.M), 'workflow keys must be unquoted'
-    # Jobs share no repository-wide lanes; GitHub's account limit admits them.
-    assert 'firecontroller-ci-slot' not in text
-    assert not key('queue').search(text)
-    assert len(key('concurrency').findall(text)) == 1
-    expected_names = {
-        'changes': 'Select checks', 'static': 'Source and browser checks', 'linux': 'Go race (${{ matrix.shard }})',
-        'qualification': 'Packaged qualification',
-        'native-smoke': 'Native smoke (${{ matrix.os }})', 'validate': STACK_GATE_NAME,
+    assert set(jobs) == expected
+    names = {
+        'changes': 'Select development checks', 'static': 'Source and browser checks',
+        'linux': 'Go race (${{ matrix.shard }})', 'qualification': 'Packaged qualification',
+        'container': 'Container runtime', 'native-smoke': 'Native smoke (${{ matrix.os }})',
+        'validate': 'validate', 'publish': 'Publish tested container',
     }
     result = []
-    for job, block in jobs.items():
-        assert f'    name: {expected_names[job]}\n' in block
-        optional_step = {
-            'linux': 'Collate race timings',
-            'native-smoke': 'Write exact macOS proof',
-            'validate': 'Write exact full CI proof',
-        }.get(job)
-        mandatory = block.split(f'      - name: {optional_step}\n', 1)[0] if optional_step else block
-        if job == 'changes':
-            outputs = mandatory.split('    outputs:\n', 1)[1].split('    steps:', 1)[0]
-            assert key('docs_only', '      ').findall(outputs) == ['      docs_only:']
-            assert PROTECTED_DOCS_ONLY in outputs.splitlines(), 'protected PRs must emit docs_only=false'
-            topology = mandatory.split('        id: topology\n', 1)[1].split('      - ', 1)[0]
-            assert "          IS_DRAFT: ${{ github.event.pull_request.draft }}\n" in topology
-            optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
-            assert "if: steps.topology.outputs.policy == 'scoped' && steps.select.outputs.docs_only != 'true'" in optional_setup
-            assert optional_setup.count('continue-on-error: true') == 1
-            assert mandatory.count('continue-on-error:') == 1
-        else:
-            assert 'continue-on-error:' not in mandatory
-            if job in ('native-smoke', 'validate'):
-                assert block.removeprefix(mandatory).count('continue-on-error: true') == 1
-        if job == 'validate':
-            assert 'needs: [changes, static, linux, qualification, native-smoke]' in mandatory
-            assert 'if: ${{ always() }}' in mandatory
-            assert 'run: bash tools/ci/validate-ci.sh' in mandatory
-            assert '          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}\n' in mandatory
-        if job == 'linux':
-            timing = block.removeprefix(mandatory)
-            assert re.findall(r'^      - name: (.+)$', timing, re.M) == ['Collate race timings', 'Upload race timings']
-            assert timing.count('continue-on-error: true') == 2
-            assert timing.count("if: ${{ success() && needs.changes.outputs.race_packages == '' }}") == 2
-        refs = re.findall(r'^\s+ref[ \t]*:.*$', block, re.M)
+    for name, block in jobs.items():
+        expected_name = VALIDATE_NAME if name == 'validate' else names[name]
+        assert f'    name: {expected_name}\n' in block
+        refs = re.findall(r'^\s+ref:\s*(.*)$', block, re.M)
         assert len(refs) == block.count('uses: actions/checkout@')
-        expected_ref = ('github.sha'
-                        if job in ('changes', 'static') else 'needs.changes.outputs.comparison')
-        assert all(r.strip() == 'ref: ${{ ' + expected_ref + ' }}' for r in refs)
-        if job == 'changes':
-            outputs = re.search(r'(?m)^    outputs:\n((?:^      [^\n]+\n)+)', block)
-            assert outputs is not None, 'changes must declare job outputs'
-            assert re.findall(r'(?m)^      comparison: (.+)$', outputs[1]) == [
-                '${{ github.sha }}',
-            ], 'changes must export the verified comparison'
-        assert not key('max-parallel', r'\s+').search(block)
-        assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
-        assert len(key('runs-on', '    ').findall(block)) == 1
-        if job in ('linux', 'native-smoke'):
-            axis = 'shard' if job == 'linux' else 'os'
-            # Extra matrix dimensions/rows would invalidate the expanded inventory.
-            matrix = block.split('      matrix:\n', 1)[1].split('    steps:', 1)[0]
-            if job == 'native-smoke':
-                assert re.search(r'^    runs-on: \$\{\{ matrix\.os \}\}$', block, re.M), 'native smoke must run on its matrix OS'
-                matrix = matrix.split('    env:', 1)[0]
-            assert set(re.findall(r'^        ([\w-]+)[ \t]*:', matrix, re.M)) == {axis}
-            if job == 'linux':
-                full = re.search(
-                    r"^        shard: \$\{\{ fromJSON\(needs.changes.outputs.race_shards \|\| '(\[[0-9,]+\])'\) \}\}$",
-                    matrix, re.M,
-                )
-                assert full is not None
-                values = [str(index) for index in json.loads(full[1])]
-            else:
-                line = next(line.strip() for line in matrix.splitlines() if line.strip().startswith('os:'))
-                expression = 'os: ${{ fromJSON(needs.changes.outputs.native_os || \'["windows-latest","macos-latest"]\') }}'
-                assert line == expression, 'native OS selection must match the gate contract'
-                values = ['windows-latest', 'macos-latest']
-            assert len(values) == len(set(values))
-            for value in values:
-                result.append((expected_names[job].replace('${{ matrix.'+axis+' }}', value), job))
+        expected_ref = 'github.sha' if name == 'changes' else 'needs.changes.outputs.comparison'
+        assert all(ref == '${{ ' + expected_ref + ' }}' for ref in refs)
+        if name == 'publish':
+            assert PUBLICATION in block
         else:
-            result.append((expected_names[job], job))
-    assert len(result) == 18
-    assert len({name for name, _ in result}) == 18
+            assert 'concurrency:' not in block
+        if name == 'native-smoke':
+            assert 'runs-on: ${{ matrix.os }}' in block
+            assert "os: ${{ fromJSON(needs.changes.outputs.native_os || '[\"windows-latest\",\"macos-latest\"]') }}" in block
+            os_values = ['windows-latest', 'macos-latest']
+            result.extend((f'Native smoke ({os})', name) for os in os_values)
+        elif name == 'linux':
+            assert 'shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]' in block
+            result.extend((f'Go race ({i})', name) for i in range(12))
+        else:
+            result.append((names[name], name))
+    assert len(result) == 20
     assert Counter(family for _, family in result) == {
-        'linux': 12, 'native-smoke': 2, 'static': 1, 'qualification': 1, 'validate': 1, 'changes': 1,
+        'changes': 1, 'static': 1, 'linux': 12, 'qualification': 1,
+        'container': 1, 'native-smoke': 2, 'validate': 1, 'publish': 1,
     }
-    assert {name for name, family in result if family == 'linux'} == {f'Go race ({i})' for i in range(12)}
-    assert {name for name, family in result if family == 'native-smoke'} == {
-        'Native smoke (windows-latest)', 'Native smoke (macos-latest)'}
+    # Checkout declarations and result gates are tied to the immutable run.
+    assert 'event merge commit does not match the recorded PR base and head' in jobs['changes']
+    assert 'needs: [changes, static, linux, qualification, container, native-smoke]' in jobs['validate']
+    assert 'run: bash tools/ci/validate-ci.sh' in jobs['validate']
     return result
 
 
 class WorkflowAdmission:
-    """Model PR cancellation and one pending successor for each branch push."""
+    """PR cancellation, ready-event isolation, and latest pending branch push."""
     def __init__(self):
-        self.active = {}
-        self.pending = {}
-        self.cancelled = []
+        self.active, self.pending, self.cancelled = {}, {}, []
 
     def submit(self, run, event, ref, ready=False):
-        group = f'firecontroller-ci-{event}-{ref}'.lower()
-        if ready:
-            group += '-ready'
+        group = f'firecontroller-ci-{event}-{ref}'.lower() + ('-ready' if ready else '')
         if group not in self.active:
             self.active[group] = run
         elif event == 'push':
@@ -203,73 +104,129 @@ class WorkflowAdmission:
                     self.active[group] = self.pending.pop(group)
 
 
+class DevelopmentDag:
+    """Required jobs for ordinary, light, docs, website and reuse runs."""
+    def __init__(self, *, event='pull_request', base='feature/stack', mode='full', docs=False,
+                 website=False, heavy=False):
+        self.jobs = {'changes', 'static', 'validate'}
+        self.publish = event == 'push' and not docs
+        if docs:
+            if base == 'main' or (event == 'push' and base == 'develop'):
+                self.jobs.add('linux')
+            return
+        if website:
+            self.jobs |= {'linux', 'qualification', 'container', 'validate'}
+            return
+        if heavy:
+            return
+        self.jobs |= {'qualification', 'container', 'native-windows'}
+        if mode == 'full':
+            self.jobs |= {'linux', 'native-macos'}
+        elif mode != 'light':
+            raise ValueError(mode)
+        self.race_shards = 12 if mode == 'full' else 0
+
+
 class SchedulingTests(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text()
         self.jobs = inventory(self.text)
 
-    def test_real_inventory_includes_every_required_context(self):
-        self.assertEqual(len(self.jobs), 18)
-        self.assertIn(('Select checks', 'changes'), self.jobs)
-        self.assertIn((STACK_GATE_NAME, 'validate'), self.jobs)
+    def test_check_graph_follows_a_successful_selector(self):
+        jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))
+        for name, block in jobs.items():
+            if 'needs: [changes]' in block or name == 'publish':
+                with self.subTest(job=name):
+                    self.assertIn("!cancelled() && needs.changes.result == 'success'", block)
+        if 'publish' in jobs:
+            self.assertIn("needs.validate.result == 'success'", jobs['publish'])
 
-    def test_guards_refuse_lanes_extra_jobs_and_revision_changes(self):
-        mutations = [
-            self.text.replace('    runs-on: ubuntu-latest\n', '    concurrency:\n      group: firecontroller-ci-slot-0\n      queue: max\n      cancel-in-progress: false\n    runs-on: ubuntu-latest\n', 1),
-            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace('github.ref', 'github.run_id'), 1),
-            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace('github.event_name', 'github.run_id'), 1),
-            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace("  cancel-in-progress: ${{ github.event_name != 'push' }}", '  queue: max\n  cancel-in-progress: false'), 1),
-            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace("${{ github.event_name != 'push' }}", 'true'), 1),
-            self.text.replace('      - name: Run fresh race tests\n',
-                              '      - name: Run fresh race tests\n        continue-on-error: true\n', 1),
-            self.text.replace('      fail-fast: false\n      matrix:', '      fail-fast: false\n      max-parallel: 6\n      matrix:', 1),
-            self.text.replace('    steps:\n', '    steps:\n      - with:\n          ref: main\n', 1),
-            self.text.replace(STACK_GATE_NAME, 'renamed'),
-            self.text.replace(PROTECTED_DOCS_ONLY, "      docs_only: ${{ steps.select.outputs.docs_only }}"),
-            self.text.replace('on:\n', 'on:\n  workflow_dispatch:\n', 1),
-            self.text.replace('      - develop\n', ''),
-            re.sub(r'(?m)^(        os: .*?)windows-latest', r'\1ubuntu-latest', self.text, count=1),
-            self.text.replace('    runs-on: ${{ matrix.os }}\n', '    runs-on: ubuntu-latest\n', 1),
-            self.text + '\n  uncounted:\n    runs-on: ubuntu-latest\n',
-            self.text.replace('        shard:', "        'exclude': [{shard: 0}]\n        shard:", 1),
-            self.text.replace('    runs-on: ubuntu-latest\n', "    'concurrency': shared\n    runs-on: ubuntu-latest\n", 1),
-            self.text.replace('        shard:', '        other: [one, two]\n        shard:', 1),
-            self.text.replace('    runs-on: ubuntu-latest\n', '    concurrency : shared\n    runs-on: ubuntu-latest\n', 1),
-            self.text.replace('    runs-on: ${{ matrix.os }}\n', '    # runs-on: ${{ matrix.os }}\n    runs-on: ubuntu-latest\n', 1),
-            self.text.replace('        shard:', '        exclude :\n          - shard: 0\n        shard:', 1),
-            self.text.replace('\n  validate:\n', "\n  extra: {runs-on: ubuntu-latest, steps: [{run: 'echo ok'}], concurrency: shared}\n  validate:\n", 1),
-        ]
-        for changed in mutations:
-            self.assertNotEqual(changed, self.text, 'a mutation must change the workflow')
-            with self.subTest(changed=changed[-100:]):
-                with self.assertRaises(AssertionError):
-                    inventory(changed)
+    def test_exact_job_inventory_and_contract_boundaries(self):
+        self.assertEqual(len(self.jobs), 20)
+        self.assertIn(SUPERSESSION, self.text)
+        self.assertIn("github.event.action == 'ready_for_review' && '-ready'", self.text)
+        self.assertIn('actions: read', self.text)
+        self.assertIn("steps.select.outputs.docs_only", self.text)
+        self.assertIn("steps.race.outputs.mode == 'full'", self.text)
+        self.assertIn("steps.reuse.outputs.macos", self.text)
 
-    def test_script_and_comment_text_is_not_read_as_keys(self):
-        script = re.search(r'(?m)^(        run: \|\n)(          \S.*\n)', self.text)
-        self.assertIsNotNone(script, 'workflow needs a run block for this check')
-        changed = self.text.replace(script[0], script[1] + "          'transport': 'rclone'\n          # concurrency: shared\n" + script[2], 1)
-        self.assertNotEqual(changed, self.text)
-        self.assertEqual(inventory(changed), self.jobs)
+    def test_validate_display_name_is_scoped_away_from_protected_checks(self):
+        self.assertEqual(validate_display('pull_request', 'topic', 'light', 'false'), 'stack-validate')
+        self.assertEqual(validate_display('pull_request', 'topic', 'full', 'true'), 'stack-validate')
+        self.assertEqual(validate_display('pull_request', 'main', 'light', 'false'), 'validate')
+        self.assertEqual(validate_display('pull_request', 'develop', 'light', 'true'), 'validate')
+        self.assertEqual(validate_display('push', 'topic', 'light', 'true'), 'validate')
+        validate_job = re.search(r'(?ms)^  validate:\n(.*?)(?=^  [\w-]+:|\Z)', self.text)[1]
+        self.assertIn(f'    name: {VALIDATE_NAME}\n', validate_job)
 
-    def test_latest_arrival_supersedes_only_the_same_pr_or_push_ref(self):
-        admission = WorkflowAdmission()
-        requests = [
-            ('pr-45-old', 'pull_request', 'refs/pull/45/merge'),
-            ('pr-89', 'pull_request', 'refs/pull/89/merge'),
-            ('develop-old', 'push', 'refs/heads/develop'),
-            ('main-old', 'push', 'refs/heads/main'),
-            ('pr-45-new', 'pull_request', 'refs/pull/45/merge'),
-            ('develop-new', 'push', 'refs/heads/develop'),
-            ('main-new', 'push', 'refs/heads/main'),
-        ]
-        for request in requests:
-            admission.submit(*request)
-        self.assertEqual(admission.cancelled, ['pr-45-old'])
-        self.assertEqual(set(admission.active.values()), {'pr-45-new', 'pr-89', 'develop-old', 'main-old'})
-        self.assertEqual(set(admission.pending.values()), {'develop-new', 'main-new'})
+    def test_every_attempt_keeps_immutable_event_checkout(self):
+        changed = self.text.replace('ref: ${{ github.sha }}', 'ref: ${{ github.event.pull_request.head.sha }}', 1)
+        with self.assertRaises(AssertionError):
+            inventory(changed)
+        self.assertIn('PR_BASE_SHA', self.text)
+        self.assertIn('PR_HEAD_SHA', self.text)
+        self.assertIn('git cat-file commit "$GITHUB_SHA"', self.text)
 
-    def test_ready_event_does_not_cancel_an_identical_synchronize_run(self):
+    def test_native_matrix_tracks_selected_os_and_race_is_full_by_default(self):
+        self.assertIn("native_os || '[\"windows-latest\",\"macos-latest\"]'", self.text)
+        self.assertIn("needs.changes.outputs.race_mode != 'light'", self.text)
+
+    def test_only_same_repository_middle_stack_prs_are_light(self):
+        def policy(event, base, same='true'):
+            with tempfile.NamedTemporaryFile('r') as out:
+                env = {**os.environ, 'GITHUB_EVENT_NAME': event, 'BASE_REF': base,
+                       'SAME_REPOSITORY': same, 'GITHUB_OUTPUT': out.name}
+                subprocess.run(['bash', str(ROOT / 'tools/ci/select-stack-qualification.sh'), 'topology'],
+                               env=env, check=True)
+                return out.read().strip()
+        self.assertEqual(policy('pull_request', 'dot/stack-parent'), 'policy=scoped')
+        for event, base, same in (('pull_request', 'main', 'true'), ('pull_request', 'develop', 'true'),
+                                  ('pull_request', 'dot/stack-parent', 'false'), ('push', '', 'false')):
+            with self.subTest(event=event, base=base, same=same):
+                self.assertEqual(policy(event, base, same), 'policy=full')
+
+    def test_light_mode_keeps_static_and_qualification(self):
+        light = DevelopmentDag(mode='light')
+        self.assertTrue({'static', 'qualification', 'native-windows', 'container', 'validate'} <= light.jobs)
+        self.assertNotIn('linux', light.jobs)
+        self.assertNotIn('native-macos', light.jobs)
+
+    def test_exact_whole_reuse_keeps_static_and_fresh_validate(self):
+        reused = DevelopmentDag(heavy=True)
+        self.assertEqual(reused.jobs, {'changes', 'static', 'validate'})
+        self.assertNotIn('linux', reused.jobs)
+        self.assertNotIn('qualification', reused.jobs)
+        self.assertIn('always()', self.text)
+        self.assertIn('Find passing CI for this exact comparison', self.text)
+
+    def test_protected_pushes_keep_full_matrix(self):
+        for branch in ('main', 'develop'):
+            run = DevelopmentDag(event='push', base=branch)
+            self.assertEqual(run.race_shards, 12)
+            self.assertIn('linux', run.jobs)
+            self.assertIn('native-macos', run.jobs)
+        self.assertIn('- main', self.text)
+        self.assertIn('- develop', self.text)
+
+    def test_develop_website_and_docs_gate_exceptions(self):
+        website = DevelopmentDag(event='push', base='develop', website=True)
+        self.assertTrue({'linux', 'qualification', 'container'} <= website.jobs)
+        self.assertNotIn('native-windows', website.jobs)
+        docs_develop = DevelopmentDag(event='push', base='develop', docs=True)
+        self.assertIn('linux', docs_develop.jobs)
+        docs_feature = DevelopmentDag(event='pull_request', base='feature/stack', docs=True)
+        self.assertNotIn('linux', docs_feature.jobs)
+        self.assertIn('needs.changes.outputs.website_only', self.text)
+        self.assertIn('needs.changes.outputs.docs_only', self.text)
+
+    def test_container_publication_is_a_separate_queued_lane(self):
+        self.assertIn(PUBLICATION, self.text)
+        self.assertIn("needs: [changes, validate]", self.text)
+        self.assertIn("github.event_name == 'push'", self.text)
+        self.assertIn('packages: write', self.text)
+        self.assertIn('sha256sum --check firecontroller-image.tar.sha256', self.text)
+
+    def test_ready_event_has_a_separate_concurrency_group(self):
         admission = WorkflowAdmission()
         ref = 'refs/pull/45/merge'
         admission.submit('synchronize', 'pull_request', ref)
@@ -277,7 +234,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(admission.cancelled, [])
         self.assertEqual(set(admission.active.values()), {'synchronize', 'ready'})
 
-    def test_running_push_finishes_and_only_the_latest_pending_push_runs_next(self):
+    def test_classic_pushes_finish_with_only_latest_pending_run(self):
         admission = WorkflowAdmission()
         for number in range(5):
             admission.submit(number, 'push', 'refs/heads/develop')
@@ -287,12 +244,13 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(list(admission.active.values()), [4])
         self.assertFalse(admission.pending)
 
-    def test_many_revisions_keep_one_run_per_pr(self):
+    def test_latest_arrival_cancels_only_same_pr(self):
         admission = WorkflowAdmission()
-        for revision in range(120):
-            admission.submit(revision, 'pull_request', 'refs/pull/45/merge')
-        self.assertEqual(list(admission.active.values()), [119])
-        self.assertEqual(admission.cancelled, list(range(119)))
+        admission.submit('old', 'pull_request', 'refs/pull/45/merge')
+        admission.submit('other', 'pull_request', 'refs/pull/89/merge')
+        admission.submit('new', 'pull_request', 'refs/pull/45/merge')
+        self.assertEqual(admission.cancelled, ['old'])
+        self.assertEqual(set(admission.active.values()), {'new', 'other'})
 
 
 if __name__ == '__main__':

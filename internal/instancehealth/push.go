@@ -14,13 +14,12 @@ import (
 )
 
 const (
-	// Leave time for the caller to return status within the daemon write deadline.
-	pushTimeout     = 5 * time.Second
+	pushTimeout     = 10 * time.Second
 	pushRepeatAfter = 24 * time.Hour
 	maxPushURLBytes = 512
 )
 
-var errPushConfig = errors.New("the health push URL file is unavailable, unsuitable, fails Unix mode checks, or does not contain one HTTPS topic URL")
+var errPushConfig = errors.New("the health push URL file is unavailable, not owner-private, or not one https URL")
 
 // Pusher posts plain-text notices to one ntfy topic URL. The URL is a
 // secret: it is never logged, returned or included in errors.
@@ -29,30 +28,19 @@ type Pusher struct {
 	client *http.Client
 }
 
-// LoadPusher reads one HTTPS topic URL from a private regular file.
-// It checks Unix group/other mode bits. Windows ACL privacy must be verified
-// by the administrator; this function does not inspect Windows ACLs.
+// LoadPusher reads one https URL from a private regular file.
 func LoadPusher(path string) (*Pusher, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 || info.Size() > maxPushURLBytes {
 		return nil, errPushConfig
 	}
-	file, err := os.Open(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, errPushConfig
-	}
-	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return nil, errPushConfig
-	}
-	raw, err := io.ReadAll(io.LimitReader(file, maxPushURLBytes+1))
-	if err != nil || len(raw) > maxPushURLBytes {
 		return nil, errPushConfig
 	}
 	target := strings.TrimSpace(string(raw))
 	parsed, err := url.Parse(target)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Trim(parsed.Path, "/") == "" || strings.ContainsAny(target, " \t\r\n") {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.ContainsAny(target, " \t\r\n") {
 		return nil, errPushConfig
 	}
 	return NewPusher(target, nil), nil
@@ -66,8 +54,6 @@ func NewPusher(target string, client *http.Client) *Pusher {
 	return &Pusher{target: target, client: client}
 }
 
-const pushTitleLimit = 200
-
 var errPushFailed = errors.New("health push failed")
 
 // Send posts one notice. Errors never contain the topic URL.
@@ -78,7 +64,7 @@ func (p *Pusher) Send(ctx context.Context, title, priority, body string) error {
 	if err != nil {
 		return errPushFailed
 	}
-	request.Header.Set("Title", short(title, pushTitleLimit))
+	request.Header.Set("Title", short(title, 200))
 	request.Header.Set("Priority", priority)
 	request.Header.Set("Tags", "warning")
 	request.Header.Set("Content-Type", "text/plain; charset=utf-8")
@@ -86,8 +72,8 @@ func (p *Pusher) Send(ctx context.Context, title, priority, body string) error {
 	if err != nil {
 		return errPushFailed
 	}
-	// The status alone decides acceptance; provider text is never consumed.
-	_ = response.Body.Close()
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return errPushFailed
 	}

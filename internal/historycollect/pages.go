@@ -10,17 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // Kept separate from source page numbers: these are immutable local captures.
 const maxCaptureBytes = (8 << 20) + 16384
-
-// SQLite counts TEXT octets in its storage encoding. For a UTF-16 database
-// allow up to twice the UTF-8 write budget before copying the text into Go;
-// each consumer checks the exact decoded byte budget before hashing/parsing.
-const boundedCaptureBodySQL = `CASE WHEN typeof(body_json)='text' AND octet_length(body_json)<=?*octet_length('a') THEN body_json END`
 
 var pagePattern = regexp.MustCompile(`^history_page_[0-9a-f]{32}$`)
 
@@ -44,19 +39,12 @@ type PageList struct {
 
 // Pages pins its first upper sequence in the signed continuation. New captures
 // do not move that archive selection or trigger automatic page expansion.
-func invalidPageLimit() error {
-	return core.Fail("validation_failed", "Specify a limit as an integer from 1 to 100.", 400)
-}
-
 func (e *Engine) Pages(ctx context.Context, scope core.Scope, id string, limit int, cursor string) (PageList, error) {
 	out := PageList{Items: []PageSummary{}}
-	if limit < 1 || limit > 100 {
-		return out, invalidPageLimit()
-	}
-	if !operationPattern.MatchString(id) {
+	if !operationPattern.MatchString(id) || limit < 1 || limit > 100 {
 		return out, invalid()
 	}
-	err := e.store.ReadRetainedProject(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.store.ReadForWrite(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		if err := checkBoundWorker(ctx, tx, scope); err != nil {
 			return err
 		}
@@ -113,7 +101,7 @@ func (e *Engine) Capture(ctx context.Context, scope core.Scope, id, pageID strin
 	if !operationPattern.MatchString(id) || !pagePattern.MatchString(pageID) {
 		return out, invalid()
 	}
-	err := e.store.ReadRetainedProject(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.store.ReadForWrite(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		if err := checkBoundWorker(ctx, tx, scope); err != nil {
 			return err
 		}
@@ -125,14 +113,14 @@ func (e *Engine) Capture(ctx context.Context, scope core.Scope, id, pageID strin
 		var digest string
 		var number, page, count int64
 		var resource string
-		err = tx.QueryRowContext(ctx, `SELECT `+boundedCaptureBodySQL+`,body_sha256,pull_number,resource,page_number,record_count FROM history_collection_pages WHERE project_id=? AND collection_id=? AND id=?`, maxCaptureBytes, scope.ProjectID, id, pageID).Scan(&body, &digest, &number, &resource, &page, &count)
+		err = tx.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END,body_sha256,pull_number,resource,page_number,record_count FROM history_collection_pages WHERE project_id=? AND collection_id=? AND id=?`, maxCaptureBytes, scope.ProjectID, id, pageID).Scan(&body, &digest, &number, &resource, &page, &count)
 		if errors.Is(err, sql.ErrNoRows) {
 			return missing()
 		}
 		if err != nil {
 			return err
 		}
-		if !body.Valid || len(body.String) > maxCaptureBytes {
+		if !body.Valid {
 			return storageError()
 		}
 		hash := sha256.Sum256([]byte(body.String))

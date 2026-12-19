@@ -9,8 +9,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func (e *Engine) observeWriteContention(phase string) {
@@ -145,9 +145,6 @@ func recoverInterrupted(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		if !collectionRevisionHasHeadroom(r.Revision, "queued") {
-			return storageError()
-		}
 		result, err := tx.ExecContext(ctx, `UPDATE history_collections SET state='queued',revision=revision+1,position_json=json_set(position_json,'$.page',1),pass_number=pass_number+1,reason='',updated_at=? WHERE project_id=? AND id=? AND revision=? AND (state='running' OR (state='queued' AND json_extract(position_json,'$.page')>1))`, stamp(), r.ProjectID, r.ID, r.Revision)
 		if err != nil {
 			return err
@@ -173,7 +170,13 @@ func checkRetainedWriter(ctx context.Context, tx *sql.Tx, scope core.Scope) erro
 	if err := checkBoundWorker(ctx, tx, scope); err != nil {
 		return err
 	}
-	allowed, err := core.RetainedProjectWriterCredential(ctx, tx, scope)
+	var allowed bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials c
+		LEFT JOIN connector_credentials b ON b.credential_id=c.id
+		WHERE c.principal_id=? AND c.revoked=0
+		AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=? AND b.worker_id IN (?,'*')))
+		AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=? AND g.can_read=1 AND g.can_write=1)))`,
+		scope.PrincipalID, scope.ProjectID, scope.WorkerID, scope.ProjectID).Scan(&allowed)
 	if err != nil {
 		return err
 	}
@@ -202,9 +205,6 @@ func (e *Engine) binding(ctx context.Context, tx *sql.Tx, r retainedOperation) (
 }
 
 func transition(ctx context.Context, tx *sql.Tx, r retainedOperation, state, reason string) error {
-	if !collectionRevisionHasHeadroom(r.Revision, state) || !collectionRevisionRecoverable(r.Revision+1, state, r.Position.Page) {
-		return storageError()
-	}
 	result, err := tx.ExecContext(ctx, `UPDATE history_collections SET state=?,reason=?,revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND state=? AND revision=?`, state, reason, stamp(), r.ProjectID, r.ID, r.State, r.Revision)
 	if err != nil {
 		return err
@@ -221,68 +221,47 @@ type stepIdentity struct {
 	revision    int64
 }
 
-func (e *Engine) registerActiveStep(step stepIdentity, cancel context.CancelFunc) {
+type activeStep struct {
+	id     stepIdentity
+	cancel context.CancelFunc
+}
+
+func (e *Engine) registerActiveStep(id stepIdentity, cancel context.CancelFunc) *activeStep {
 	e.stepMu.Lock()
 	defer e.stepMu.Unlock()
 	if e.activeSteps == nil {
-		e.activeSteps = make(map[stepIdentity]context.CancelFunc)
+		e.activeSteps = make(map[stepIdentity]*activeStep)
 	}
-	e.activeSteps[step] = cancel
+	step := &activeStep{id: id, cancel: cancel}
+	e.activeSteps[id] = step
+	return step
 }
 
-func (e *Engine) clearActiveStep(step stepIdentity) {
+func (e *Engine) clearActiveStep(step *activeStep) {
 	e.stepMu.Lock()
 	defer e.stepMu.Unlock()
-	delete(e.activeSteps, step)
+	// A rolled-back claim can be retried at the same revision before its
+	// local cleanup executes. Do not clear the succeeding registration.
+	if e.activeSteps[step.id] == step {
+		delete(e.activeSteps, step.id)
+	}
 }
 
-func (e *Engine) cancelActiveStep(step stepIdentity) {
+func (e *Engine) cancelActiveStep(id stepIdentity) {
 	e.stepMu.Lock()
-	defer e.stepMu.Unlock()
-	if cancel := e.activeSteps[step]; cancel != nil {
-		cancel()
+	step := e.activeSteps[id]
+	e.stepMu.Unlock()
+	if step != nil {
+		step.cancel()
 	}
-}
-
-// oldestQueuedCollection reads only the existing bounded pending set. Parse in
-// Go rather than sorting retained local clock text or losing subsecond
-// precision in SQLite date functions. The unchanged index bounds the read.
-func oldestQueuedCollection(ctx context.Context, tx *sql.Tx) (project, id string, err error) {
-	rows, err := tx.QueryContext(ctx, `SELECT project_id,id,updated_at FROM history_collections
- WHERE state='queued' ORDER BY updated_at,id LIMIT ?`, maxPendingCollections+1)
-	if err != nil {
-		return "", "", err
-	}
-	defer rows.Close()
-	var oldest time.Time
-	for n := 0; rows.Next(); n++ {
-		var p, candidate, stamp string
-		if err := rows.Scan(&p, &candidate, &stamp); err != nil {
-			return "", "", err
-		}
-		if n == maxPendingCollections || !validTime(stamp) {
-			return "", "", storageError()
-		}
-		at, _ := time.Parse(time.RFC3339Nano, stamp)
-		if n == 0 || at.Before(oldest) || at.Equal(oldest) && candidate < id {
-			project, id, oldest = p, candidate, at
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", "", err
-	}
-	if id == "" {
-		return "", "", sql.ErrNoRows
-	}
-	return project, id, nil
 }
 
 func (e *Engine) advance(ctx context.Context) (bool, error) {
 	activeCtx, cancelActive := context.WithCancel(ctx)
 	defer cancelActive()
-	var active stepIdentity
+	var active *activeStep
 	defer func() {
-		if active.id != "" {
+		if active != nil {
 			e.clearActiveStep(active)
 		}
 	}()
@@ -290,7 +269,8 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	var changedID string
 	worked := false
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		project, id, err := oldestQueuedCollection(ctx, tx)
+		var project, id string
+		err := tx.QueryRowContext(ctx, `SELECT project_id,id FROM history_collections WHERE state='queued' ORDER BY substr(updated_at,1,19),substr(substr(updated_at,21,max(length(updated_at)-21,0)) || '000000000',1,9),id LIMIT 1`).Scan(&project, &id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -313,10 +293,9 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 			return err
 		}
 		r.State, r.Revision = "running", r.Revision+1
-		// Publish the cancel handle before the claim commits. A successful
-		// explicit cancel can then never miss a committed running claim.
-		active = stepIdentity{r.ProjectID, r.ID, r.Revision}
-		e.registerActiveStep(active, cancelActive)
+		// Record the cancel handle while the claim transaction still owns the writer.
+		// A later committed explicit cancel cannot miss this exact claim.
+		active = e.registerActiveStep(stepIdentity{r.ProjectID, r.ID, r.Revision}, cancelActive)
 		selected = &r
 		return nil
 	})
@@ -337,11 +316,8 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	var body []byte
 	var ids []string
 	if readErr == nil {
-		var encodeErr error
-		body, encodeErr = json.Marshal(capture)
-		if encodeErr != nil || len(body) > maxCaptureBytes {
-			readErr = core.Fail("collection_source_invalid", "The encoded collection capture is invalid or too large.", 502)
-		} else {
+		body, readErr = encodeCollectionCapture(capture)
+		if readErr == nil {
 			ids, readErr = captureIdentities(capture)
 		}
 	}
@@ -405,8 +381,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// A successful acquisition must still fit its own budget when Step returns.
-// Persistence of an in-budget capture has a separate, live worker context.
+// A successful provider return must still fit the acquisition deadline.
 func captureAcquisitionError(ctx context.Context, err error) error {
 	if err != nil {
 		return err
@@ -418,6 +393,14 @@ func captureAcquisitionError(ctx context.Context, err error) error {
 		return context.DeadlineExceeded
 	}
 	return nil
+}
+
+func encodeCollectionCapture(c Capture) ([]byte, error) {
+	body, err := json.Marshal(c)
+	if err != nil || len(body) > maxCaptureBytes {
+		return nil, core.Fail("collection_source_invalid", "The encoded collection capture is invalid or too large.", 502)
+	}
+	return body, nil
 }
 
 func collectionReason(err error) string {
@@ -457,15 +440,6 @@ func commitCapture(ctx context.Context, tx *sql.Tx, r retainedOperation, c Captu
 		if exists {
 			return transition(ctx, tx, r, "paused", "source_changed")
 		}
-	}
-	nextState := "completed"
-	var nextPage int64
-	if c.Next != nil {
-		nextState = "queued"
-		nextPage = c.Next.Page
-	}
-	if !collectionRevisionHasHeadroom(r.Revision, nextState) || !collectionRevisionRecoverable(r.Revision+1, nextState, nextPage) {
-		return storageError()
 	}
 	pageID, at := core.NewID("history_page"), stamp()
 	hash := sha256.Sum256(body)

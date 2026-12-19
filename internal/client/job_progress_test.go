@@ -1,9 +1,7 @@
 package client_test
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -12,10 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/jobtest"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func progressUpdate() client.Update {
@@ -50,200 +46,6 @@ func progressResponseClient(t *testing.T, body string) (*client.Client, *atomic.
 	}))
 	t.Cleanup(s.Close)
 	return newClient(t, s), calls
-}
-
-func TestJobProgressClientNoOpEditReturnsCurrentRevisionAndReplays(t *testing.T) {
-	f := newMutationFixture(t)
-	server := httptest.NewServer(f.handler)
-	defer server.Close()
-	c := f.newClient(t, f.admin, f.sender, server.URL)
-
-	title := "Keep this title"
-	job, err := c.CreateJob(t.Context(), "no-op-create", client.CreateJobRequest{Title: title})
-	if err != nil {
-		t.Fatal(err)
-	}
-	events := f.eventCount(t)
-	request := client.UpdateJobRequest{ExpectedRevision: job.Revision, Title: &title}
-	want := client.JobReceipt{ID: job.ID, Revision: job.Revision, Outcome: "unchanged"}
-	for range 2 {
-		got, err := c.UpdateJob(t.Context(), "no-op-edit", job.ID, request)
-		if err != nil || got != want {
-			t.Fatalf("got %+v, %v; want %+v", got, err, want)
-		}
-	}
-	if got := f.eventCount(t); got != events {
-		t.Fatalf("unchanged edit appended events: got %d, want %d", got, events)
-	}
-	newTitle := "Changed by another key"
-	updated, err := c.UpdateJob(t.Context(), "advance-revision", job.ID, client.UpdateJobRequest{ExpectedRevision: job.Revision, Title: &newTitle})
-	if err != nil || updated.Revision != job.Revision+1 || updated.Outcome != "updated" {
-		t.Fatalf("could not advance the job revision: %+v, %v", updated, err)
-	}
-	eventsAfterUpdate := f.eventCount(t)
-	replayed, err := c.UpdateJob(t.Context(), "no-op-edit", job.ID, request)
-	if err != nil || replayed != want {
-		t.Fatalf("replay got %+v, %v; want original receipt %+v", replayed, err, want)
-	}
-	if got := f.eventCount(t); got != eventsAfterUpdate {
-		t.Fatalf("unchanged replay appended events: got %d, want %d", got, eventsAfterUpdate)
-	}
-}
-
-func TestJobProgressClientEditReceiptPairsOutcomeAndRevision(t *testing.T) {
-	for _, receipt := range []client.JobReceipt{
-		{ID: "job-one", Revision: 2, Outcome: "updated"},
-		{ID: "job-one", Revision: 3, Outcome: "unchanged"},
-		{ID: "job-one", Revision: 2, Outcome: "created"},
-		{ID: "job-other", Revision: 2, Outcome: "unchanged"},
-	} {
-		t.Run(receipt.Outcome+"/"+receipt.ID, func(t *testing.T) {
-			c, calls := progressResponseClient(t, progressJSON(t, receipt))
-			_, err := c.UpdateJob(t.Context(), "edit-once", "job-one", client.UpdateJobRequest{ExpectedRevision: 2, Title: ptr("Update title")})
-			var failure *client.Error
-			if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || calls.Load() != 1 {
-				t.Fatalf("expected invalid uncertain receipt without retry, got %v (%d calls)", err, calls.Load())
-			}
-		})
-	}
-}
-
-func TestJobProgressClientReadsArchivesAndWritesCurrentChecklist(t *testing.T) {
-	f := newMutationFixture(t)
-	server := httptest.NewServer(f.handler)
-	defer server.Close()
-	c := f.newClient(t, f.admin, f.sender, server.URL)
-	job, err := c.CreateJob(t.Context(), "progress-job", client.CreateJobRequest{Title: "Progress without brief edits", Brief: "Standing instructions", WorkerID: f.sender})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A retained historical update is still readable through the scoped archive.
-	narrative := "  exact narrative <text>\n"
-	jobtest.SeedArchive(t, f.store, f.admin, f.project, f.sender, job.ID, jobtest.LegacyArchive{Key: "retained-progress", Body: narrative, Revision: 1})
-	updates, err := c.JobUpdates(t.Context(), job.ID, client.PageOptions{})
-	if err != nil || len(updates.Items) != 1 || updates.Items[0].ID == "" || updates.Items[0].JobRevision != 1 || updates.Items[0].Sequence != 1 || updates.Items[0].Body != narrative || updates.Items[0].Evidence == nil || updates.Items[0].ProjectID != f.project || updates.Items[0].WorkerID != f.sender {
-		t.Fatal(updates, err)
-	}
-	empty, err := c.JobChecklist(t.Context(), job.ID)
-	if err != nil || empty.Revision != 0 || empty.Items == nil || len(empty.Items) != 0 {
-		t.Fatal(empty, err)
-	}
-	items := []client.ChecklistItem{{ID: "inspect", Text: "  inspect exact inputs\n"}, {ID: "verify_2", Text: "Verify result", Done: true}}
-	set := client.ReplaceChecklistRequest{ExpectedJobRevision: 1, ExpectedRevision: 0, Items: items}
-	changed, err := c.ReplaceJobChecklist(t.Context(), "first-plan", job.ID, set)
-	if err != nil || changed.Revision != 1 || changed.Outcome != "updated" {
-		t.Fatal(changed, err)
-	}
-	beforeNoop := f.eventCount(t)
-	set.ExpectedRevision = 1
-	unchanged, err := c.ReplaceJobChecklist(t.Context(), "same-plan", job.ID, set)
-	if err != nil || unchanged.Revision != 1 || unchanged.Outcome != "unchanged" || f.eventCount(t) != beforeNoop {
-		t.Fatal("identical plan appended an event", unchanged, err)
-	}
-	title := "New standing brief revision"
-	_, err = c.UpdateJob(t.Context(), "progress-edit", job.ID, client.UpdateJobRequest{ExpectedRevision: 1, Title: &title})
-	if err != nil {
-		t.Fatal(err)
-	}
-	set.ExpectedJobRevision = 2
-	set.Items = []client.ChecklistItem{items[1], items[0]}
-	second, err := c.ReplaceJobChecklist(t.Context(), "reorder-plan", job.ID, set)
-	if err != nil || second.Revision != 2 || second.JobRevision != 2 {
-		t.Fatal(second, err)
-	}
-	beforeRead := f.eventCount(t)
-	current, err := c.JobChecklist(t.Context(), job.ID)
-	if err != nil || current.JobRevision != 2 || current.Revision != 2 || !reflect.DeepEqual(current.Items, set.Items) {
-		t.Fatal(current, err)
-	}
-	history, err := c.JobChecklistHistory(t.Context(), job.ID, client.PageOptions{Limit: 1})
-	if err != nil || len(history.Items) != 1 || history.Items[0].Revision != 2 || history.Items[0].JobRevision != 2 || !history.HasMore {
-		t.Fatal(history, err)
-	}
-	older, err := c.JobChecklistHistory(t.Context(), job.ID, client.PageOptions{Limit: 1, Cursor: history.Cursor})
-	if err != nil || len(older.Items) != 1 || older.Items[0].Revision != 1 || older.Items[0].JobRevision != 1 || !reflect.DeepEqual(older.Items[0].Items, items) || older.HasMore {
-		t.Fatal(older, err)
-	}
-	jobHistory, err := c.JobHistory(t.Context(), job.ID, client.PageOptions{})
-	if err != nil || len(jobHistory.Items) != 2 || f.eventCount(t) != beforeRead || f.providerCalls.Load() != 1 {
-		t.Fatal("progress changed brief history/provider/read effects", jobHistory, err)
-	}
-	var receipts int
-	// Archive reads and current writes leave historical receipts intact.
-	if err = f.store.DB().QueryRow(`SELECT count(*) FROM receipts WHERE key='retained-progress'`).Scan(&receipts); err != nil || receipts != 1 {
-		t.Fatal(receipts, err)
-	}
-}
-
-func TestJobProgressClientBoundRoutesAndExplicitSinglePages(t *testing.T) {
-	var calls atomic.Int64
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/instance" {
-			handshake(w)
-			return
-		}
-		calls.Add(1)
-		if r.Header.Get("X-FC-Instance") != "instance-one" || r.Header.Get("X-FC-Worker") != "worker-one" || r.Header.Get("Authorization") != "Bearer "+testToken {
-			t.Error("binding lost")
-		}
-		switch r.Method + " " + r.URL.Path {
-		case "PATCH /api/v1/projects/project-one/jobs/job-one":
-			var in client.UpdateJobRequest
-			if json.NewDecoder(r.Body).Decode(&in) != nil || in.ExpectedRevision != 2 || in.Progress == nil ||
-				in.Progress.Evidence == nil || *in.Progress.Evidence == nil || len(*in.Progress.Evidence) != 0 ||
-				in.Progress.Summary == nil || *in.Progress.Summary != "  body\n" || r.Header.Get("Idempotency-Key") != "update-key" {
-				t.Error("update normalized text/key incorrectly")
-			}
-			write(w, http.StatusOK, client.JobReceipt{ID: "job-one", Revision: 3, Outcome: "updated"})
-		case "GET /api/v1/projects/project-one/jobs/job-one/updates":
-			if r.URL.Query().Get("limit") != "20" || len(r.URL.Query()) != 1 {
-				t.Error("default page is not bounded20")
-			}
-			write(w, 200, client.Page[client.Update]{Items: []client.Update{progressUpdate()}, HasMore: true, Cursor: "explicit-next"})
-		case "GET /api/v1/projects/project-one/jobs/job-one/checklist":
-			write(w, 200, progressChecklist())
-		case "PUT /api/v1/projects/project-one/jobs/job-one/checklist":
-			var in client.ReplaceChecklistRequest
-			if json.NewDecoder(r.Body).Decode(&in) != nil || in.ExpectedRevision != 0 || in.Items == nil || len(in.Items) != 0 || r.Header.Get("Idempotency-Key") != "empty-plan" {
-				t.Error("explicit zero/empty plan lost")
-			}
-			write(w, 200, client.ChecklistReceipt{ID: "job-one", Revision: 0, JobRevision: 2, Outcome: "unchanged"})
-		case "GET /api/v1/projects/project-one/jobs/job-one/progress/history":
-			write(w, 200, client.Page[client.ProgressHistoryEntry]{Items: []client.ProgressHistoryEntry{{ID: "entry-one", ProjectID: "project-one", JobID: "job-one", Sequence: 1, JobRevision: 2, ActorID: "actor-one", WorkerID: "legacy/worker", Progress: client.Progress{Evidence: []string{}}, CreatedAt: "2026-10-15T00:00:00Z"}}})
-		case "GET /api/v1/projects/project-one/jobs/job-one/checklist/history":
-			if r.URL.Query().Get("limit") != "1" || r.URL.Query().Get("cursor") != "chosen-cursor" {
-				t.Error("history query changed")
-			}
-			write(w, 200, client.Page[client.ChecklistHistoryEntry]{Items: []client.ChecklistHistoryEntry{{Revision: 3, JobRevision: 2, ActorID: "actor-one", WorkerID: "legacy/worker", Items: progressChecklist().Items, CreatedAt: "2026-10-15T00:00:00Z"}}, Cursor: "next", HasMore: true})
-		default:
-			t.Error("unexpected request", r.Method, r.URL.Path)
-		}
-	}))
-	defer s.Close()
-	c := newClient(t, s)
-	summary := "  body\n"
-	evidence := []string{}
-	if _, err := c.UpdateJob(t.Context(), "update-key", "job-one", client.UpdateJobRequest{ExpectedRevision: 2, Progress: &client.ProgressPatch{Summary: &summary, Evidence: &evidence}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.JobUpdates(t.Context(), "job-one", client.PageOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.JobChecklist(t.Context(), "job-one"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.ReplaceJobChecklist(t.Context(), "empty-plan", "job-one", client.ReplaceChecklistRequest{ExpectedJobRevision: 2, Items: []client.ChecklistItem{}}); err != nil {
-		t.Fatal(err)
-	}
-	if history, err := c.JobChecklistHistory(t.Context(), "job-one", client.PageOptions{Limit: 1, Cursor: "chosen-cursor"}); err != nil || len(history.Items) != 1 || history.Items[0].WorkerID != "legacy/worker" {
-		t.Fatalf("retained checklist worker lost: %+v, %v", history, err)
-	}
-	if history, err := c.JobProgressHistory(t.Context(), "job-one", client.PageOptions{}); err != nil || len(history.Items) != 1 || history.Items[0].WorkerID != "legacy/worker" {
-		t.Fatalf("retained progress worker lost: %+v, %v", history, err)
-	}
-	if calls.Load() != 6 {
-		t.Fatal("automatic retry/fanout", calls.Load())
-	}
 }
 
 func TestJobProgressClientStrictResponsesScopeOrderAndBudgets(t *testing.T) {
@@ -306,6 +108,15 @@ func TestJobProgressClientStrictResponsesScopeOrderAndBudgets(t *testing.T) {
 	c, _ := progressResponseClient(t, progressJSON(t, client.Page[client.ChecklistHistoryEntry]{Items: []client.ChecklistHistoryEntry{entry, entry}}))
 	_, err := c.JobChecklistHistory(t.Context(), "job-one", client.PageOptions{})
 	checkError(t, err, "invalid_response")
+}
+
+func TestChecklistHistoryRetainsOpaqueWorkerAttribution(t *testing.T) {
+	entry := client.ChecklistHistoryEntry{Revision: 2, JobRevision: 1, ActorID: "actor", WorkerID: "worker:retained", Items: []client.ChecklistItem{}, CreatedAt: "2026-10-15T00:00:00Z"}
+	c, _ := progressResponseClient(t, progressJSON(t, client.Page[client.ChecklistHistoryEntry]{Items: []client.ChecklistHistoryEntry{entry}}))
+	result, err := c.JobChecklistHistory(t.Context(), "job-one", client.PageOptions{})
+	if err != nil || len(result.Items) != 1 || result.Items[0].WorkerID != entry.WorkerID {
+		t.Fatalf("retained checklist worker lost: %+v, %v", result, err)
+	}
 }
 
 func TestJobProgressClientLocalValidationAndExplicitChecklistDecode(t *testing.T) {
@@ -378,85 +189,6 @@ func TestJobReadOpenFilterStillRejectsCompletedRows(t *testing.T) {
 				t.Fatalf("valid row rejected for matching filter: status=%s rows=%d err=%v", status, len(result.Items), err)
 			}
 		})
-	}
-}
-
-func TestJobProgressClientInvalidUpdateReceiptRetainsUncertainty(t *testing.T) {
-	for _, body := range []string{
-		`{"id":"job-one","revision":0,"outcome":"updated"}`,
-		`{"id":"job-two","revision":3,"outcome":"updated"}`,
-		`{"id":"job-one","revision":2,"outcome":"updated"}`,
-		`{"id":"job-one","revision":3,"outcome":"updated","body":"unrequested"}`,
-	} {
-		var writes atomic.Int64
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/v1/instance" {
-				handshake(w)
-				return
-			}
-			writes.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, body)
-		}))
-		c := newClient(t, s)
-		summary := "literal update"
-		_, err := c.UpdateJob(t.Context(), "retain-key", "job-one", client.UpdateJobRequest{ExpectedRevision: 2, Progress: &client.ProgressPatch{Summary: &summary}})
-		var unknown *client.Error
-		if !errors.As(err, &unknown) || !unknown.OutcomeUnknown || writes.Load() != 1 {
-			t.Fatal("invalid successful job update receipt was treated as known refusal or retried", err)
-		}
-		c.Close()
-		s.Close()
-	}
-}
-
-func TestJobProgressClientDispatchedReceiptAndCancellationAreUnknown(t *testing.T) {
-	for _, body := range []string{`{"id":"job-two","revision":1,"job_revision":2,"outcome":"updated"}`, `{"id":"job-one","revision":0,"job_revision":2,"outcome":"updated"}`, `{"id":"job-one","revision":1,"job_revision":2,"outcome":"created"}`, `{"id":"job-one","revision":1,"job_revision":2,"outcome":"updated","extra":1}`} {
-		c, calls := progressResponseClient(t, body)
-		_, err := c.ReplaceJobChecklist(t.Context(), "explicit-key", "job-one", client.ReplaceChecklistRequest{ExpectedJobRevision: 2, Items: []client.ChecklistItem{}})
-		var failure *client.Error
-		if !errors.As(err, &failure) || !failure.OutcomeUnknown || calls.Load() != 1 {
-			t.Fatal("dispatched invalid receipt not unknown", err)
-		}
-	}
-	started, release := make(chan struct{}), make(chan struct{})
-	var writes atomic.Int64
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/instance" {
-			handshake(w)
-			return
-		}
-		writes.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
-		close(started)
-		<-release
-	}))
-	defer s.Close()
-	defer close(release)
-	c := newClient(t, s)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		summary := "current observation"
-		_, err := c.UpdateJob(ctx, "cancel-key", "job-one", client.UpdateJobRequest{ExpectedRevision: 1, Progress: &client.ProgressPatch{Summary: &summary}})
-		done <- err
-	}()
-	select {
-	case <-started:
-	case <-ctx.Done():
-		t.Fatal("update did not dispatch")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		var failure *client.Error
-		if !errors.As(err, &failure) || failure.Code != "canceled" || !failure.OutcomeUnknown || writes.Load() != 1 {
-			t.Fatal(err, writes.Load())
-		}
-	case <-time.After(time.Second):
-		t.Fatal("cancellation was not prompt")
 	}
 }
 

@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // ReadHostedPostingBoundary returns the exact local admission instant for
@@ -34,12 +34,6 @@ func (e *Engine) ReadHostedPostingBoundary(ctx context.Context, project, attempt
 // Both trusted reads validate the same admitted operation/attempt identity in
 // their read snapshot; the exact-boundary reader needs no capability catalog.
 func readHostedPostingAttempt(ctx context.Context, tx *sql.Tx, project, attemptID string) (Attempt, Operation, error) {
-	return readHostedAdmittedAttempt(ctx, tx, project, attemptID, "hosted_review_skipped")
-}
-
-// failedReason belongs to the specific reader; changing one caller's purpose
-// must not broaden what other retained-source readers accept.
-func readHostedAdmittedAttempt(ctx context.Context, tx *sql.Tx, project, attemptID, failedReason string) (Attempt, Operation, error) {
 	a, err := readAttempt(ctx, tx, project, attemptID)
 	if err != nil {
 		return Attempt{}, Operation{}, err
@@ -54,7 +48,7 @@ func readHostedAdmittedAttempt(ctx context.Context, tx *sql.Tx, project, attempt
 	switch a.State {
 	case "posting", "active", "uncertain", "completed", "rate_limited":
 	case "failed":
-		if o.Reason != failedReason {
+		if o.Reason != "hosted_review_skipped" && o.Reason != "target_superseded" && o.Reason != HostedFinishedIncompleteReason {
 			return Attempt{}, Operation{}, conflict()
 		}
 	default:

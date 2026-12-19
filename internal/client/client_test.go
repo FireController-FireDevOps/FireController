@@ -18,10 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 const testToken = "synthetic-private-bearer-credential-12345"
@@ -43,7 +44,7 @@ func TestSharedArgumentValidatorBoundaries(t *testing.T) {
 			t.Errorf("valid status refused: %q", status)
 		}
 	}
-	for _, status := range []string{"", "Active", " active", "active ", "unknown", "completed\x00"} {
+	for _, status := range []string{"", "open", "Active", " active", "active ", "unknown", "completed\x00"} {
 		if client.ValidStatus(status) {
 			t.Errorf("invalid status accepted: %q", status)
 		}
@@ -105,7 +106,7 @@ func newClient(t *testing.T, server *httptest.Server) *client.Client {
 
 func TestBoundReadsPreservePrefixHeadersQueriesAndTypedFields(t *testing.T) {
 	var calls atomic.Int64
-	job := client.Job{ID: "job:one", ProjectID: "project-one", Title: "title", Brief: "explicit full brief", WorkerID: "worker-one", Status: "active", Revision: 2, CreatedAt: "2026-10-15T00:00:00Z", UpdatedAt: "2026-10-15T00:01:00Z", Progress: client.Progress{Evidence: []string{}}, Checklist: client.JobChecklistSummary{Remaining: []client.ChecklistItem{}}, Notes: client.Page[client.NoteSummary]{Items: []client.NoteSummary{}}}
+	job := client.Job{ID: "job:one", ProjectID: "project-one", Title: "title", Brief: "explicit full brief", WorkerID: "worker-one", Status: "active", Revision: 2, CreatedAt: "2026-10-15T00:00:00Z", UpdatedAt: "2026-10-15T00:01:00Z", Progress: client.Progress{Evidence: []string{}}, Blockers: []jobblocker.Entry{}, Checklist: client.JobChecklistSummary{Remaining: []client.ChecklistItem{}}, Notes: client.Page[client.NoteSummary]{Items: []client.NoteSummary{}}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+testToken || r.Header.Get("X-FC-Instance") != "instance-one" {
@@ -146,9 +147,9 @@ func TestBoundReadsPreservePrefixHeadersQueriesAndTypedFields(t *testing.T) {
 			if r.URL.Query().Get("unread") != "true" || r.URL.Query().Get("unacknowledged") != "true" {
 				t.Error("inbox filters changed")
 			}
-			write(w, 200, client.Page[client.InboxItem]{Items: []client.InboxItem{{ID: "message-one", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Preview: "compact preview", PreviewTruncated: true, CreatedAt: job.CreatedAt}}})
+			write(w, 200, client.Page[client.InboxItem]{Items: []client.InboxItem{{ID: "message-one", Kind: "report", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Preview: "compact preview", PreviewTruncated: true, CreatedAt: job.CreatedAt}}})
 		case prefix + "/conversations/conversation-one":
-			write(w, 200, client.ConversationPage{ConversationID: "conversation-one", RootMessageID: "message-one", Items: []client.Message{{ID: "message-one", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Body: "  full immutable body\n", CreatedAt: job.CreatedAt}}})
+			write(w, 200, client.ConversationPage{ConversationID: "conversation-one", RootMessageID: "message-one", Items: []client.Message{{ID: "message-one", Kind: "report", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Body: "  full immutable body\n", CreatedAt: job.CreatedAt}}})
 		default:
 			t.Errorf("prefix/path escaped binding: %s", r.URL.Path)
 			write(w, 404, map[string]string{})
@@ -298,6 +299,54 @@ func TestStrictAndBoundedResponsesCannotRepairOrBroadenResults(t *testing.T) {
 }
 
 const maxBodyForTest = 4 << 20
+
+func TestNonJSONServerErrorsRetainStatusAndSafeReadRecovery(t *testing.T) {
+	for _, status := range []int{200, 403, 502, 503, 504} {
+		for _, read := range []string{"worker", "inbox_snapshot"} {
+			t.Run(http.StatusText(status)+"/"+read, func(t *testing.T) {
+				var calls atomic.Int64
+				service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/v1/instance" {
+						handshake(w)
+						return
+					}
+					calls.Add(1)
+					if r.Method != http.MethodGet {
+						t.Error("read changed method")
+					}
+					if read == "inbox_snapshot" && (r.URL.Path != "/api/v1/projects/project-one/inbox/worker-one/snapshot" || r.URL.RawQuery != "limit=5&unread=true") {
+						t.Error("snapshot selection changed")
+					}
+					w.Header().Set("Content-Type", "text/html")
+					w.Header().Set("X-Request-ID", "PRIVATE_PROXY_REQUEST")
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte("<html>PRIVATE_PROXY_BODY " + testToken + "</html>"))
+				}))
+				defer service.Close()
+				c := newClient(t, service)
+				var err error
+				if read == "inbox_snapshot" {
+					_, err = c.InboxSnapshot(context.Background(), client.PageOptions{Limit: 5}, client.InboxFilter{Unread: true})
+				} else {
+					_, err = c.Worker(context.Background())
+				}
+				wantCode := "invalid_response"
+				wantStatus := 0
+				if status >= 500 {
+					wantCode, wantStatus = "service_unavailable", status
+				}
+				checkError(t, err, wantCode, "PRIVATE_PROXY_BODY", "PRIVATE_PROXY_REQUEST")
+				var failure *client.Error
+				if !errors.As(err, &failure) || failure.Status != wantStatus || failure.OutcomeUnknown || failure.RequestID != "" || failure.Details != nil || calls.Load() != 1 {
+					t.Fatalf("read error classification or no-retry changed: %#v calls=%d", failure, calls.Load())
+				}
+				if status >= 500 && (!strings.Contains(failure.Action, "retry the read") || strings.Contains(failure.Action, "compatibility")) {
+					t.Fatal("server outage lost read recovery guidance")
+				}
+			})
+		}
+	}
+}
 
 func TestServiceErrorsStayBoundedSafeAndStructured(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -592,102 +641,80 @@ func TestServerReplacementAfterHandshakeIsRejectedByRealGuard(t *testing.T) {
 	}
 }
 
-func TestNonJSONServerErrorsRetainStatusAndSafeReadRecovery(t *testing.T) {
-	for _, status := range []int{200, 403, 502, 503, 504} {
-		for _, read := range []string{"worker", "inbox_snapshot"} {
-			t.Run(http.StatusText(status)+"/"+read, func(t *testing.T) {
-				var calls atomic.Int64
-				service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/api/v1/instance" {
-						handshake(w)
-						return
-					}
-					calls.Add(1)
-					if r.Method != http.MethodGet {
-						t.Error("read changed method")
-					}
-					if read == "inbox_snapshot" && (r.URL.Path != "/api/v1/projects/project-one/inbox/worker-one/snapshot" || r.URL.RawQuery != "limit=5&unread=true") {
-						t.Error("snapshot selection changed")
-					}
-					w.Header().Set("Content-Type", "text/html")
-					w.Header().Set("X-Request-ID", "PRIVATE_PROXY_REQUEST")
-					w.WriteHeader(status)
-					_, _ = w.Write([]byte("<html>PRIVATE_PROXY_BODY " + testToken + "</html>"))
-				}))
-				defer service.Close()
-				c := newClient(t, service)
-				var err error
-				if read == "inbox_snapshot" {
-					_, err = c.InboxSnapshot(context.Background(), client.PageOptions{Limit: 5}, client.InboxFilter{Unread: true})
-				} else {
-					_, err = c.Worker(context.Background())
-				}
-				wantCode := "invalid_response"
-				wantStatus := 0
-				if status >= 500 {
-					wantCode, wantStatus = "service_unavailable", status
-				}
-				checkError(t, err, wantCode, "PRIVATE_PROXY_BODY", "PRIVATE_PROXY_REQUEST")
-				var failure *client.Error
-				if !errors.As(err, &failure) || failure.Status != wantStatus || failure.OutcomeUnknown || failure.RequestID != "" || failure.Details != nil || calls.Load() != 1 {
-					t.Fatalf("read error classification or no-retry changed: %#v calls=%d", failure, calls.Load())
-				}
-				if status >= 500 && (!strings.Contains(failure.Action, "retry the read") || strings.Contains(failure.Action, "compatibility")) {
-					t.Fatal("server outage lost read recovery guidance")
-				}
-			})
+func TestOpenJobListClientFilterAndContinuation(t *testing.T) {
+	var reads atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
 		}
+		reads.Add(1)
+		if r.Method != "GET" || r.URL.Query().Get("status") != "open" || r.URL.Query().Get("worker_id") != "worker-one" || r.URL.Query().Get("limit") != "1" {
+			t.Error("open filter or read semantics lost")
+		}
+		if r.URL.Query().Get("cursor") == "" {
+			write(w, 200, client.Page[client.JobSummary]{Items: []client.JobSummary{{ID: "job-a", Title: "A", Status: "active", WorkerID: "worker-one", Revision: 1}}, HasMore: true, Cursor: "signed-next"})
+		} else {
+			if r.URL.Query().Get("cursor") != "signed-next" {
+				t.Error("continuation changed")
+			}
+			write(w, 200, client.Page[client.JobSummary]{Items: []client.JobSummary{{ID: "job-b", Title: "B", Status: "parked", WorkerID: "worker-one", Revision: 1}}})
+		}
+	}))
+	defer service.Close()
+	c := newClient(t, service)
+	page, err := c.Jobs(t.Context(), client.PageOptions{Limit: 1}, client.JobFilter{Status: "open", WorkerID: "worker-one"})
+	if err != nil || !page.HasMore || len(page.Items) != 1 || page.Items[0].Status != "active" {
+		t.Fatal("first open page", err)
+	}
+	page, err = c.Jobs(t.Context(), client.PageOptions{Limit: 1, Cursor: page.Cursor}, client.JobFilter{Status: "open", WorkerID: "worker-one"})
+	if err != nil || page.HasMore || page.Items[0].Status != "parked" || reads.Load() != 2 {
+		t.Fatal("second open page", err)
+	}
+	if !client.ValidJobStatusFilter("open") || client.ValidStatus("open") {
+		t.Fatal("list-only validation changed actual states")
+	}
+	before := reads.Load()
+	_, err = c.CreateJob(t.Context(), "invalid-open", client.CreateJobRequest{Title: "Cannot store filter", Status: "open"})
+	checkError(t, err, "validation_failed")
+	if reads.Load() != before {
+		t.Fatal("open mutation dispatched")
 	}
 }
 
-func TestJobEmbeddedNotesFollowRetainedCursorOrder(t *testing.T) {
-	const firstTime = "2026-10-15T13:00:00+02:00"
-	const secondTime = "2026-10-15T12:00:00Z"
-	note := func(id, at string) client.NoteSummary {
-		return client.NoteSummary{ID: id, ProjectID: "project-one", JobID: "job-one", Kind: "reminder", Status: "pending", Revision: 1, CreatedAt: at, UpdatedAt: at, BodyPreview: "pending"}
-	}
-	first, second := note("note-first", firstTime), note("note-second", secondTime)
-	for _, tc := range []struct {
-		name   string
-		items  []client.NoteSummary
-		reject bool
-	}{
-		{"retained text not parsed time", []client.NoteSummary{first, second}, false},
-		{"ascending retained text", []client.NoteSummary{second, first}, true},
-		{"descending tie IDs", []client.NoteSummary{note("note-z", firstTime), note("note-a", firstTime)}, false},
-		{"ascending tie IDs", []client.NoteSummary{note("note-a", firstTime), note("note-z", firstTime)}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			blockers := []string{}
-			job := client.Job{
-				ID: "job-one", ProjectID: "project-one", Title: "Read note page", Status: "active", Revision: 1,
-				CreatedAt: secondTime, UpdatedAt: secondTime,
-				Progress:  client.Progress{Evidence: []string{}},
-				Checklist: client.JobChecklistSummary{Remaining: []client.ChecklistItem{}},
-				Notes:     client.Page[client.NoteSummary]{Items: tc.items, HasMore: true, Cursor: "notes-next"},
-				BlockedBy: blockers,
-			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/api/v1/instance":
+func TestOpenJobListClientRejectsMismatchedResponses(t *testing.T) {
+	for _, tc := range []struct{ status, worker string }{{"completed", "worker-one"}, {"open", "worker-one"}, {"active", "worker-other"}} {
+		t.Run(tc.status+tc.worker, func(t *testing.T) {
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
 					handshake(w)
-				case "/api/v1/projects/project-one/jobs/job-one":
-					write(w, http.StatusOK, job)
-				default:
-					t.Errorf("unexpected path %s", r.URL.Path)
-					w.WriteHeader(http.StatusNotFound)
+					return
 				}
+				write(w, 200, client.Page[client.JobSummary]{Items: []client.JobSummary{{ID: "job-one", Title: "Task", WorkerID: tc.worker, Status: tc.status, Revision: 1}}})
 			}))
-			defer server.Close()
-			got, err := newClient(t, server).Job(t.Context(), job.ID)
-			if tc.reject {
-				checkError(t, err, "invalid_response")
-				return
-			}
-			if err != nil || len(got.Notes.Items) != 2 || got.Notes.Cursor != "notes-next" ||
-				got.Notes.Items[0] != tc.items[0] || got.Notes.Items[1] != tc.items[1] {
-				t.Fatalf("embedded page did not preserve the retained order and cursor: %+v, %v", got.Notes, err)
-			}
+			defer service.Close()
+			c := newClient(t, service)
+			_, err := c.Jobs(t.Context(), client.PageOptions{}, client.JobFilter{Status: "open", WorkerID: "worker-one"})
+			checkError(t, err, "invalid_response")
 		})
+	}
+}
+
+func TestJobEmbeddedNotesPreserveCanonicalOrderAndCursor(t *testing.T) {
+	job := validCurrentJob()
+	note := func(id, at string) client.NoteSummary {
+		return client.NoteSummary{ID: id, ProjectID: job.ProjectID, JobID: job.ID, Kind: "reminder",
+			Status: "pending", Revision: 1, CreatedAt: at, UpdatedAt: at, BodyPreview: "Ordinary pending note"}
+	}
+	const newer = "2026-10-15T12:00:00.100000000Z"
+	const older = "2026-10-15T12:00:00.000000000Z"
+	job.Notes = client.Page[client.NoteSummary]{
+		Items:   []client.NoteSummary{note("note-z", newer), note("note-a", newer), note("note-older", older)},
+		HasMore: true, Cursor: "notes-next",
+	}
+	c, calls := progressResponseClient(t, progressJSON(t, job))
+	got, err := c.Job(t.Context(), job.ID)
+	if err != nil || calls.Load() != 1 || !reflect.DeepEqual(got.Notes, job.Notes) {
+		t.Fatalf("embedded canonical notes order or cursor changed: notes=%+v calls=%d err=%v", got.Notes, calls.Load(), err)
 	}
 }

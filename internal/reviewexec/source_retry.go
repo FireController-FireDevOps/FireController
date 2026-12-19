@@ -6,12 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"net/http"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 const sourceRetryReason = "source_rate_limit_wait"
@@ -27,17 +26,6 @@ type retainedSourceGate struct {
 
 func (r *retainedSourceGate) Error() string { return r.provider.Error() }
 func (r *retainedSourceGate) Unwrap() error { return r.provider }
-
-// RetainedSourceGatePreparationFailure preserves an engine-retained read gate
-// for the existing unused source-preparation deferral. It does not classify
-// a provider refusal or admit further work.
-func RetainedSourceGatePreparationFailure(err error) error {
-	var gate *retainedSourceGate
-	if !errors.As(err, &gate) {
-		return nil
-	}
-	return PreparationFailureAt("source_resolution", err)
-}
 
 // RFC3339Nano omits trailing zeros; SQLite julianday loses submillisecond
 // precision. Pad the canonical fractional part for exact indexed floor order.
@@ -65,43 +53,6 @@ func WithSourceReadGroups(groups map[string]string) EngineOption {
 	return func(e *Engine) { e.sourceReadGroups = copy }
 }
 
-const sourceRetryTimingColumn = "timing_state TEXT NOT NULL DEFAULT 'proven' CHECK(timing_state IN ('proven','conservative'))"
-
-// SourceRetrySchemaStatements declares the current retry table and indexes.
-func SourceRetrySchemaStatements() []string {
-	return []string{
-		`CREATE TABLE review_source_retries(attempt_id TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),operation_id TEXT NOT NULL REFERENCES review_operations(id),source_group TEXT NOT NULL,observed_at TEXT NOT NULL,retry_not_before TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 3), ` + sourceRetryTimingColumn + `,UNIQUE(operation_id,sequence))`,
-		`CREATE INDEX review_source_retries_group ON review_source_retries(source_group,` + sourceRetryOrder + `)`,
-		`CREATE INDEX review_source_retries_due ON review_source_retries(julianday(retry_not_before))`,
-	}
-}
-
-func sourceRetrySchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchemaVersion(ctx, "review_source_retries", 2, SourceRetrySchemaStatements(), nil)
-}
-
-func sourceRetriesPresent(ctx context.Context, q EvidenceQuery) (bool, error) {
-	var version string
-	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_source_retries'`).Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		var exists bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_source_retries')`).Scan(&exists); err != nil {
-			return false, err
-		}
-		if exists {
-			return false, waitUnavailable()
-		}
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if version != "2" {
-		return false, waitUnavailable()
-	}
-	return true, nil
-}
-
 func sourceRetryTimingState(ctx context.Context, q EvidenceQuery, attempt string) (string, error) {
 	var state string
 	err := q.QueryRowContext(ctx, `SELECT timing_state FROM review_source_retries WHERE attempt_id=?`, attempt).Scan(&state)
@@ -112,10 +63,6 @@ func sourceRetryTimingState(ctx context.Context, q EvidenceQuery, attempt string
 }
 
 func readSourceRetry(ctx context.Context, q EvidenceQuery, o Operation) (*SourceRetry, error) {
-	present, err := sourceRetriesPresent(ctx, q)
-	if err != nil || !present {
-		return nil, err
-	}
 	var latest *SourceRetry
 	var originalGroup string
 	for sequence := 1; sequence <= sourceRetryLimit+1; sequence++ {
@@ -179,25 +126,16 @@ func validateSourceRetry(ctx context.Context, q EvidenceQuery, o Operation, a At
  FROM review_execution_transitions first JOIN review_execution_transitions last ON last.attempt_id=first.attempt_id AND last.revision=2
  WHERE first.attempt_id=? AND first.revision=1 AND first.state='preparing' AND first.reason='preparing' AND first.external_id=''
  AND last.state='held' AND last.reason=? AND last.external_id=''`, a.ID, sourceRetryReason).Scan(&start, &ended, &occupied)
-	if errors.Is(err, sql.ErrNoRows) {
-		return waitUnavailable()
-	}
-	if err != nil {
-		return err
-	}
 	began, validStart := attemptRecordedTime(start)
 	finished, validEnd := attemptRecordedTime(ended)
-	if occupied || !validStart || !validEnd || observed.Before(began) || finished.Before(observed) || !due.After(finished) {
+	if err != nil || occupied || !validStart || !validEnd || observed.Before(began) || finished.Before(observed) || !due.After(finished) {
 		return waitUnavailable()
 	}
 	return nil
 }
 
 func historicalSourceRetryOperation(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) (Operation, bool, error) {
-	present, err := sourceRetriesPresent(ctx, q)
-	if err != nil || !present {
-		return Operation{}, false, err
-	}
+	var err error
 	var r SourceRetry
 	err = q.QueryRowContext(ctx, `SELECT attempt_id,observed_at,retry_not_before,sequence FROM review_source_retries WHERE attempt_id=? AND operation_id=?`, a.ID, o.ID).Scan(&r.AttemptID, &r.ObservedAt, &r.RetryNotBefore, &r.Sequence)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -223,7 +161,7 @@ func (e *Engine) SourceReadGate(ctx context.Context, group string) error {
 	var timingState string
 	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		retry, err = sourceGroupRetry(ctx, tx, group)
+		retry, err = sourceGroupRetry(ctx, tx, group, e.sampleExecutionTime())
 		if err == nil && retry != nil {
 			timingState, err = sourceRetryTimingState(ctx, tx, retry.AttemptID)
 		}
@@ -238,40 +176,33 @@ func (e *Engine) SourceReadGate(ctx context.Context, group string) error {
 			timing.State, timing.NotBefore = "unknown", time.Time{}
 		}
 		return &retainedSourceGate{
-			provider: &reviewprovider.Error{Code: "provider_rate_limited", Message: "Source reads are waiting for a retained retry deadline; availability is not established.", Status: http.StatusTooManyRequests, RetryTiming: timing},
+			provider: reviewprovider.RetainedGitHubRateLimit("Source reads are waiting for a retained retry deadline; availability is not established.", 0, timing),
 			group:    group, retry: *retry,
 		}
 	}
 	return nil
 }
 
-func sourceGroupRetry(ctx context.Context, q EvidenceQuery, group string) (*SourceRetry, error) {
-	present, err := sourceRetriesPresent(ctx, q)
-	if err != nil || !present {
-		return nil, err
-	}
-	var project, id string
-	err = q.QueryRowContext(ctx, `SELECT o.project_id,o.id FROM review_source_retries r JOIN review_operations o ON o.id=r.operation_id WHERE r.source_group=? ORDER BY `+sourceRetryOrder+` LIMIT 1`, group).Scan(&project, &id)
+func sourceGroupRetry(ctx context.Context, q EvidenceQuery, group string, now time.Time) (*SourceRetry, error) {
+	var err error
+	var project, id, latestDeadline string
+	err = q.QueryRowContext(ctx, `SELECT o.project_id,o.id,r.retry_not_before FROM review_source_retries r JOIN review_operations o ON o.id=r.operation_id WHERE r.source_group=? ORDER BY `+sourceRetryOrder+` LIMIT 1`, group).Scan(&project, &id, &latestDeadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	// An expired group floor cannot inhibit reads. Only a potentially active
+	// floor needs to join and validate its operation and attempt history.
+	if deadline, valid := attemptRecordedTime(latestDeadline); valid && !now.Before(deadline) {
+		return nil, nil
+	}
 	o, err := readOperationBase(ctx, q, project, id)
 	if err != nil {
 		return nil, err
 	}
-	return projectedSourceRetry(o), nil
-}
-
-// projectedSourceRetry reuses the retry already validated by a strict
-// readOperationBase call in the same transaction.
-func projectedSourceRetry(o Operation) *SourceRetry {
-	if o.Wait == nil {
-		return nil
-	}
-	return o.Wait.SourceRetry
+	return readSourceRetry(ctx, q, o)
 }
 
 func (e *Engine) sourceCandidateDue(ctx context.Context, q EvidenceQuery, o Operation, c Configuration) (bool, error) {
@@ -282,7 +213,7 @@ func (e *Engine) sourceCandidateDue(ctx context.Context, q EvidenceQuery, o Oper
 	if group == "" {
 		return true, nil
 	}
-	retry, err := sourceGroupRetry(ctx, q, group)
+	retry, err := sourceGroupRetry(ctx, q, group, e.sampleExecutionTime())
 	if err != nil {
 		return false, err
 	}
@@ -290,23 +221,14 @@ func (e *Engine) sourceCandidateDue(ctx context.Context, q EvidenceQuery, o Oper
 }
 
 // deferRetainedSourceGate detaches only an unused preparation with the
-// same installed credential and a retained floor at least as restrictive
-// as the one that blocked the read. The floor may expire before settlement;
-// ordinary admission decides whether the next preparation must still wait.
+// same installed credential and the exact retained floor observed by the read.
 func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure error) (bool, error) {
 	var stage *preparationFailure
 	var gate *retainedSourceGate
 	if !errors.As(failure, &stage) || !errors.As(stage.err, &gate) || (stage.stage != "source_resolution" && stage.stage != "source_refresh") {
 		return false, nil
 	}
-	entered := false
-	write := func(ctx context.Context, fn func(context.Context, *sql.Tx) error) error {
-		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			entered = true
-			return fn(ctx, tx)
-		})
-	}
-	guard := func(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
+	_, err := e.advanceGuarded(ctx, a.ProjectID, a.ID, a.Revision, "held", sourceGateReason, "", nil, func(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
 		if a.Revision != 1 || a.State != "preparing" || o.State != "preparing" || o.AttemptID != a.ID ||
 			a.Anchor != nil || a.Intent != "" || a.ExternalID != "" || o.Revision == math.MaxInt64 ||
 			(o.Channel != "hosted" && (o.Channel != "cli" || stage.stage != "source_resolution")) {
@@ -330,38 +252,15 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 		if err := validateUnusedSourceGateFacts(ctx, tx, a.ID); err != nil {
 			return err
 		}
-		retry, err := sourceGroupRetry(ctx, tx, gate.group)
+		retry, err := sourceGroupRetry(ctx, tx, gate.group, time.Time{})
 		if err != nil {
 			return err
 		}
-		if retry == nil {
+		if retry == nil || *retry != gate.retry {
 			return waitUnavailable()
-		}
-		due := mustWaitTime(retry.RetryNotBefore)
-		if due.Before(mustWaitTime(gate.retry.RetryNotBefore)) {
-			return waitUnavailable()
-		}
-		return nil
-	}
-	local, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var settlementErr error
-	retryErr := retryRunSelectionLocal(local, func() error {
-		_, settlementErr = e.advanceGuardedWithWrite(local, a.ProjectID, a.ID, a.Revision, "held", sourceGateReason, "", nil, guard, write)
-		if !entered {
-			// Only errors before callback entry can be safely retried, and
-			// retryRunSelectionLocal retries only write-admission overload.
-			return settlementErr
 		}
 		return nil
 	})
-	err := settlementErr
-	if retryErr != nil {
-		err = retryErr
-	}
-	if err != nil && !entered && ctx.Err() != nil {
-		return false, &unusedSourceRetryShutdown{ctx.Err()}
-	}
 	if isWaitUnavailable(err) {
 		// Do not fall through to ordinary settlement: evidence may exist
 		// that requires the original preparation and its reservation.
@@ -385,12 +284,6 @@ func validateUnusedSourceGateFacts(ctx context.Context, tx EvidenceQuery, id str
 	}
 	return nil
 }
-
-// unusedSourceRetryShutdown identifies parent cancellation before the retry
-// write callback entered. Only this outcome makes ordinary shutdown safe.
-type unusedSourceRetryShutdown struct{ error }
-
-func (e *unusedSourceRetryShutdown) Unwrap() error { return e.error }
 
 // ScheduleSourceRetry atomically retains an unused CLI or Hosted preparation after a rate-limited GitHub source read.
 // False means ineligible or exhausted: the supervisor must settle normally.
@@ -471,24 +364,12 @@ func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, atte
 		if !hash.MatchString(group) {
 			return nil
 		}
-		previous := projectedSourceRetry(o)
+		previous, err := readSourceRetry(ctx, tx, o)
+		if err != nil {
+			return err
+		}
 		sequence := 1
 		if previous != nil {
-			// readOperationBase validated the full retained chain in this
-			// transaction. Preserve its credential group on later retries.
-			var previousGroup string
-			if err := tx.QueryRowContext(ctx, `SELECT source_group FROM review_source_retries WHERE operation_id=? AND attempt_id=? AND sequence=?`,
-				o.ID, previous.AttemptID, previous.Sequence).Scan(&previousGroup); err != nil {
-				return err
-			}
-			if previousGroup != group {
-				// The supervisor settles this as an ordinary preparation
-				// hold, without extending or rebinding the retained history.
-				return nil
-			}
-			if timing.ObservedAt.Before(mustWaitTime(previous.RetryNotBefore)) {
-				return nil
-			}
 			sequence = previous.Sequence + 1
 		}
 		lineage, err := readIntentLineage(ctx, tx, o.ProjectID, o.ID)
@@ -557,13 +438,11 @@ func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, atte
 	local, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var unreconciled error
-	enteredAny := false
 	err := retryRunSelectionLocal(local, func() error {
 		scheduled = false
 		entered := false
 		writeErr := write(local, func(ctx context.Context, tx *sql.Tx) error {
 			entered = true
-			enteredAny = true
 			return apply(ctx, tx)
 		})
 		if writeErr == nil {
@@ -583,15 +462,7 @@ func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, atte
 		return nil
 	})
 	if unreconciled != nil {
-		if !enteredAny && ctx.Err() != nil && errors.Is(unreconciled, ctx.Err()) {
-			return false, &unusedSourceRetryShutdown{ctx.Err()}
-		}
 		return false, unreconciled
-	}
-	if err != nil && !enteredAny && ctx.Err() != nil {
-		// No write callback ran; the supervisor can settle its unused
-		// preparation through the ordinary shutdown path.
-		return false, &unusedSourceRetryShutdown{ctx.Err()}
 	}
 	if err == nil && scheduled {
 		e.notifyOperation(operationID)
@@ -605,28 +476,19 @@ func (e *Engine) recordedSourceRetry(ctx context.Context, project, operationID, 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		o, err := readOperationIdentity(ctx, tx, project, operationID)
+		o, err := readOperationBase(ctx, tx, project, operationID)
 		if err != nil {
 			return err
 		}
-		// Match the original detached attempt, not the current operation
-		// control state or the most recent retry on this lineage.
-		var r SourceRetry
-		var group string
-		if err := tx.QueryRowContext(ctx, `SELECT attempt_id,source_group,observed_at,retry_not_before,sequence
- FROM review_source_retries WHERE operation_id=? AND attempt_id=?`, o.ID, attemptID).
-			Scan(&r.AttemptID, &group, &r.ObservedAt, &r.RetryNotBefore, &r.Sequence); err != nil {
-			return err
-		}
-		if !hash.MatchString(group) || r.ObservedAt != timing.ObservedAt.UTC().Format(time.RFC3339Nano) || r.RetryNotBefore != timing.NotBefore.UTC().Format(time.RFC3339Nano) {
+		if o.State != "queued" || o.Reason != sourceRetryReason || o.AttemptID != "" {
 			return conflict()
 		}
-		a, err := readAttempt(ctx, tx, project, attemptID)
+		r, err := readSourceRetry(ctx, tx, o)
 		if err != nil {
 			return err
 		}
-		if err := validateSourceRetry(ctx, tx, o, a, r); err != nil {
-			return err
+		if r == nil || r.AttemptID != attemptID || r.ObservedAt != timing.ObservedAt.UTC().Format(time.RFC3339Nano) || r.RetryNotBefore != timing.NotBefore.UTC().Format(time.RFC3339Nano) {
+			return conflict()
 		}
 		state, err := sourceRetryTimingState(ctx, tx, r.AttemptID)
 		if err != nil {
@@ -642,23 +504,7 @@ func (e *Engine) recordedSourceRetry(ctx context.Context, project, operationID, 
 // ValidateSourceRetriesSnapshot rejects fabricated clocks, detached ownership,
 // missing evidence and changed history before a backup may be restored.
 func ValidateSourceRetriesSnapshot(ctx context.Context, tx *sql.Tx) error {
-	present, err := sourceRetriesPresent(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if !present {
-		var claimsRetry bool
-		err := tx.QueryRowContext(ctx, `SELECT
- EXISTS(SELECT 1 FROM review_operations WHERE reason=?)
- OR EXISTS(SELECT 1 FROM review_execution_transitions WHERE reason=?)`, sourceRetryReason, sourceRetryReason).Scan(&claimsRetry)
-		if err != nil {
-			return err
-		}
-		if claimsRetry {
-			return waitUnavailable()
-		}
-		return nil
-	}
+	var err error
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT o.project_id,r.operation_id FROM review_source_retries r LEFT JOIN review_operations o ON o.id=r.operation_id UNION SELECT project_id,id FROM review_operations WHERE reason=? UNION SELECT a.project_id,a.operation_id FROM review_execution_attempts a JOIN review_execution_transitions t ON t.attempt_id=a.id WHERE t.reason=?`, sourceRetryReason, sourceRetryReason)
 	if err != nil {
 		return err
@@ -682,15 +528,11 @@ func ValidateSourceRetriesSnapshot(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		r := projectedSourceRetry(o)
-		if r == nil {
-			return waitUnavailable()
-		}
-		lineage, err := readIntentLineage(ctx, tx, o.ProjectID, o.ID)
+		r, err := readSourceRetry(ctx, tx, o)
 		if err != nil {
 			return err
 		}
-		if lineage != nil && r.Sequence+lineage.SourceRetries > sourceRetryLimit {
+		if r == nil {
 			return waitUnavailable()
 		}
 		if o.Reason == sourceRetryReason && (o.State != "queued" || o.AttemptID != "") {

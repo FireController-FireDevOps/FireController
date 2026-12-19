@@ -2,245 +2,395 @@ package reviewexec
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-func TestExternalHostedNoCreditSettlementHTTP(t *testing.T) {
-	t.Run("active review takes priority", func(t *testing.T) { checkExternalHostedNoCreditSettlementHTTP(t, true) })
-	t.Run("pending observer settles existing queued work", func(t *testing.T) { checkExternalHostedNoCreditSettlementHTTP(t, false) })
-}
+func TestExternalHostedSettlementCountsThreeSameHeadResultsOnce(t *testing.T) {
+	f, schedule, clock := lifecycleFixture(t)
+	roundGrant(t, f, 2, "hosted", 0, 2, 3, "manual-results-grant")
+	head := strings.Repeat("a", 40)
+	reader := externalReader(externalSnapshot(3, head))
+	lifecycleTick(t, f, schedule, reader)
 
-func checkExternalHostedNoCreditSettlementHTTP(t *testing.T, active bool) {
-	t.Helper()
-	f := attemptProjectionFixture(t, true)
-	// Operate on a synthetic observer result for an old reviewed head,
-	// without trusting or changing the ordinary visible PR head.
-	previous := int64(1)
-	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "settlement-config", Configuration{ExpectedRevision: &previous, CapabilityID: "test-capability", Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}}); err != nil {
-		t.Fatal(err)
-	}
-	clock := &lifecycleTestClock{now: time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC)}
-	options, _ := lifecycleOptions([]LifecycleSyncOptions{{Now: clock.Now}})
-	// Tick only the first enrolled pull; a second pull remains in the
-	// workspace and in the subsequent complete replacement.
-	s := newLifecycleSchedule(options)
-	var target, independent Receipt
-	if active {
-		f.start(t, attemptProject, f.enqueue(t, attemptProject, "settlement-native", "hosted", 2, 2))
-	} else {
-		roundGrant(t, f, 2, "hosted", 0, 0, 4, "settlement-hosted-grant")
-		// The queued intents exist before observing external evidence, so
-		// this case verifies settlement can hold existing same-pull work.
-		target = f.enqueue(t, attemptProject, "settlement-hold-target", "hosted", 2, 2)
-		independent = f.enqueue(t, attemptProject, "settlement-leave-peer", "hosted", 4, 2)
-	}
-	older := strings.Repeat("d", 40)
-	snapshot := externalSnapshot(2, older)
-	root := &snapshot.Reviews[0]
-	root.Body = strings.Replace(root.Body, "posted: 0", "posted: 1", 1)
-	snapshot.ReviewComments = append(snapshot.ReviewComments, reviewprovider.ReviewComment{
-		ID: 1001, ReviewID: root.ID, Author: root.Author, HeadSHA: older, OriginalHeadSHA: older, Path: "synthetic.go",
-		CreatedAt: root.SubmittedAt, UpdatedAt: root.SubmittedAt,
-		Body: "_⚠️ Potential issue_ | _🟠 Major_\n\n**Independent finding.**\n\nSource explanation.\n\n<!-- cr-comment:v1:0123456789abcdef01234567 -->",
-	})
-	lifecycleTick(t, f, s, externalReader(snapshot))
+	scope := f.scope(t, attemptProject, f.writer, false)
 	var history reviews.RunsResponse
 	projectionRead(t, f, "/pulls/2/runs", &history)
-	if len(history.Items) != 2 || history.Items[0].HeadSHA != older || history.Items[1].HeadSHA != older {
-		t.Fatalf("wanted two retained old-head observer runs: %+v", history.Items)
+	if len(history.Items) != 3 || roundRead(t, f, 2, "hosted").Used != 0 {
+		t.Fatal("capture must retain three results without accounting credit", history.Items)
 	}
-
-	const p = "/api/v1/projects/" + attemptProject + "/reviews"
-	path := p + "/external-hosted/2/settlement"
-	selected := make([]ExternalHostedSelectedRun, 0, len(history.Items))
+	f.configure(t, attemptProject, "test-capability", 2, false)
+	request := Request{ExpectedConfigurationRevision: 3, PullNumber: 2, Channel: "hosted", HeadSHA: strings.Repeat("b", 40)}
+	_, err := f.e.Enqueue(t.Context(), scope, "blocked-by-manual-results", request)
+	var held *core.Error
+	if !errors.As(err, &held) || held.Code != "external_hosted_pending" {
+		t.Fatal("pending external results must hold Hosted even after a head change", err)
+	}
+	details, ok := held.Details.(map[string]any)
+	if !ok || len(details["run_ids"].([]string)) != 3 {
+		t.Fatal("hold does not provide the selected PR's pending result handles", held)
+	}
+	checkFront := func(ctx context.Context, tx *sql.Tx) error {
+		hosted, err := channelProgress(ctx, tx, attemptProject, 801, 2, "hosted")
+		if err != nil {
+			return err
+		}
+		cli, err := channelProgress(ctx, tx, attemptProject, 801, 2, "cli")
+		if err != nil {
+			return err
+		}
+		if !hosted.Pending || !hosted.ExternalPending || cli.Pending {
+			t.Fatal("external obligation did not stay within the Hosted channel", hosted, cli)
+		}
+		return nil
+	}
+	if err := f.store.Read(t.Context(), scope, checkFront); err != nil {
+		t.Fatal(err)
+	}
+	count := true
+	batch := ExternalHostedSettlement{CountRound: &count}
 	for _, run := range history.Items {
-		decisions := []ExternalHostedDecision{}
-		var detail reviews.RunDetailResponse
-		projectionRead(t, f, "/runs/"+run.ID, &detail)
-		for _, item := range detail.Findings {
-			decisions = append(decisions, ExternalHostedDecision{
-				FindingID: item.SourceFindingID, Disposition: "accepted",
-				Reason: "Synthetic finding verified", FixSHA: strings.Repeat("e", 40), ProofNote: "Exact synthetic commit and regression",
-			})
-		}
-		selected = append(selected, ExternalHostedSelectedRun{RunID: run.ID, Findings: decisions})
+		batch.Runs = append(batch.Runs, ExternalHostedSelectedRun{RunID: run.ID, Findings: []ExternalHostedDecision{}})
 	}
-	if len(selected[0].Findings)+len(selected[1].Findings) != 1 {
-		t.Fatal("expected exactly one original observer finding")
-	}
-	no, yes := false, true
-	batch := ExternalHostedSettlement{CountRound: &no, Runs: selected}
-	shape := func(t *testing.T) string {
-		t.Helper()
-		var state string
-		if err := f.store.DB().QueryRow(`SELECT (SELECT count(*) FROM receipts)||':'||(SELECT count(*) FROM events)||':'||(SELECT count(*) FROM review_run_versions)||':'||(SELECT revision FROM review_workspace WHERE project_id=?)`, attemptProject).Scan(&state); err != nil {
-			t.Fatal(err)
-		}
-		return state
-	}
-	refuse := func(req string, token, key string, code int, diagnostic string) {
-		t.Helper()
-		before := shape(t)
-		r := f.request(http.MethodPost, path, token, key, req)
-		if r.Code != code || diagnostic != "" && !strings.Contains(r.Body.String(), diagnostic) || shape(t) != before {
-			t.Fatalf("refusal had wrong response or effects: %d %s before=%s after=%s", r.Code, r.Body, before, shape(t))
-		}
-	}
-	refuse(encoded(batch), "", "settlement-anonymous", 401, "")
-	refuse(encoded(batch), f.reader, "settlement-reader", 403, "")
-	refuse(encoded(batch), f.other, "settlement-other", 403, "")
-	refuse(encoded(ExternalHostedSettlement{Runs: selected}), f.writer, "settlement-explicit", 400, "validation_failed")
-	if active {
-		refuse(encoded(ExternalHostedSettlement{CountRound: &yes, Runs: selected}), f.writer, "settlement-credit-while-active", 409, "review_busy")
-		refuse(encoded(batch), f.writer, "settlement-active", 409, "review_busy")
-		return
-	}
-
-	var rev int64
-	if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, attemptProject).Scan(&rev); err != nil {
+	got, err := f.e.SettleExternalHosted(t.Context(), scope, "settle-all", 2, batch)
+	if err != nil {
 		t.Fatal(err)
-	}
-	merged := projectionPull(1)
-	merged.State = "merged"
-	merged.Attempts = []reviews.Attempt{{SourceAttemptID: "retained-imported-attempt", Channel: "cli", HeadSHA: merged.HeadSHA, State: "prepared"}}
-	next := projectionPull(4)
-	next.Title = "Independent PR replacement"
-	observations := reviews.ObservationRequest{ExpectedRevision: &rev, RepositoryID: 801, Source: "authorized-replacement", ObservedAt: stamp(), Queue: []reviews.PullInput{merged, projectionPull(2), next}}
-	before := f.request(http.MethodPost, p+"/observations", f.admin, "full-after-settlement", encoded(observations))
-	if before.Code != 409 || !strings.Contains(before.Body.String(), "external_hosted_pending") {
-		t.Fatalf("replacement guard did not preserve pending observer evidence: %d %s", before.Code, before.Body)
-	}
-
-	invalid := ExternalHostedSettlement{CountRound: &no, Runs: append([]ExternalHostedSelectedRun(nil), selected...)}
-	invalid.Runs[1].RunID = "review_run_" + strings.Repeat("0", 32)
-	refuse(encoded(invalid), f.writer, "settlement-rollback", 404, "")
-	watcher := &operationWaiter{principal: "test-waiter", changed: make(chan struct{}, 1)}
-	f.e.operationMu.Lock()
-	if f.e.operationWaiters == nil {
-		f.e.operationWaiters = make(map[string]map[*operationWaiter]struct{})
-	}
-	f.e.operationWaiters[target.ID] = map[*operationWaiter]struct{}{watcher: {}}
-	f.e.operationMu.Unlock()
-	if _, err := f.store.DB().Exec(`CREATE TRIGGER refuse_fixture_settlement_event BEFORE INSERT ON events WHEN NEW.event_type='reviews.external_hosted_settled' BEGIN SELECT RAISE(ABORT, 'fixture transactional fault'); END`); err != nil {
-		t.Fatal(err)
-	}
-	refuse(encoded(batch), f.writer, "settlement-both", 500, "")
-	var targetState string
-	if err := f.store.DB().QueryRow(`SELECT state FROM review_operations WHERE id=?`, target.ID).Scan(&targetState); err != nil || targetState != "queued" || len(watcher.changed) != 0 {
-		t.Fatalf("rolled-back hold changed operation or woke observer: %s %v", targetState, err)
-	}
-	if _, err := f.store.DB().Exec(`DROP TRIGGER refuse_fixture_settlement_event`); err != nil {
-		t.Fatal(err)
-	}
-	beforeCredit := roundRead(t, f, 2, "hosted")
-	if !beforeCredit.Configured || beforeCredit.Maximum != 4 {
-		t.Fatalf("test requires a configured Hosted round allowance: %+v", beforeCredit)
-	}
-	completionCount := func() int64 {
-		t.Helper()
-		var count int64
-		if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_round_completions WHERE project_id=? AND pull_number=? AND channel=?`, attemptProject, 2, "hosted").Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
-	beforeCompletions := completionCount()
-	checkCredit := func(stage string) {
-		t.Helper()
-		if after := roundRead(t, f, 2, "hosted"); after != beforeCredit {
-			t.Fatalf("%s changed the durable Hosted round allowance: before=%+v after=%+v", stage, beforeCredit, after)
-		}
-		if after := completionCount(); after != beforeCompletions {
-			t.Fatalf("%s changed the durable Hosted round completion count: before=%d after=%d", stage, beforeCompletions, after)
-		}
-	}
-	r := f.request(http.MethodPost, path, f.writer, "settlement-both", encoded(batch))
-	if r.Code != 200 {
-		t.Fatalf("settle exact external results: %d %s", r.Code, r.Body)
 	}
 	var receipt struct {
 		State        string `json:"state"`
 		Runs         int    `json:"runs"`
-		RoundCounted *bool  `json:"round_counted"`
+		RoundCounted bool   `json:"round_counted"`
 	}
-	if err := json.Unmarshal(r.Body.Bytes(), &receipt); err != nil || receipt.State != "external_hosted_settled" || receipt.Runs != 2 || receipt.RoundCounted == nil || *receipt.RoundCounted {
-		t.Fatalf("expected exact non-credit receipt: %s %v", r.Body, err)
+	if err := json.Unmarshal(got, &receipt); err != nil || receipt.State != "external_hosted_settled" || receipt.Runs != 3 || !receipt.RoundCounted {
+		t.Fatal("invalid settlement receipt", string(got), err)
 	}
-	select {
-	case <-watcher.changed:
-	default:
-		t.Fatal("the now-committed hold did not wake its observer")
+	replay, err := f.e.SettleExternalHosted(t.Context(), scope, "settle-all", 2, batch)
+	if err != nil || !bytes.Equal(got, replay) {
+		t.Fatal("lost response did not return the original receipt", err)
 	}
-	checkCredit("settlement")
-	post := shape(t)
-	replay := f.request(http.MethodPost, path, f.writer, "settlement-both", encoded(batch))
-	if replay.Code != 200 || !bytes.Equal(r.Body.Bytes(), replay.Body.Bytes()) || shape(t) != post || len(watcher.changed) != 0 {
-		t.Fatalf("idempotent replay changed effects: %d %s", replay.Code, replay.Body)
+	if _, err = f.e.SettleExternalHosted(t.Context(), scope, "overlap-new-key", 2, batch); err == nil {
+		t.Fatal("already settled runs earned another credit")
 	}
-	checkCredit("idempotent replay")
-	var finalized reviews.RunsResponse
-	projectionRead(t, f, "/pulls/2/runs", &finalized)
-	var settled, accepted, verifiedDecisions int64
-	for _, run := range finalized.Items {
-		if run.Source == "github-hosted-observer" {
-			settled++
-			accepted += run.Accepted
-			var detail reviews.RunDetailResponse
-			projectionRead(t, f, "/runs/"+run.ID, &detail)
-			for _, selection := range selected {
-				if selection.RunID != run.ID {
-					continue
-				}
-				if len(detail.Findings) != len(selection.Findings) {
-					t.Fatalf("settled run has wrong finding count: %+v", detail.Findings)
-				}
-				for i, decision := range selection.Findings {
-					item := detail.Findings[i]
-					if item.SourceFindingID != decision.FindingID || item.Disposition != decision.Disposition ||
-						item.DecisionReason != decision.Reason || item.FixSHA != decision.FixSHA || item.ProofNote != decision.ProofNote {
-						t.Fatalf("settled finding lost original identity or submitted decision: %+v", item)
-					}
-					verifiedDecisions++
-				}
-			}
-			if !run.Finalized || run.HeadSHA != older || run.Accepted != run.Fixed {
-				t.Fatalf("observer identity or settlement lost: %+v", run)
-			}
-		}
+	current := roundRead(t, f, 2, "hosted")
+	if current.Used != 1 || current.Dry != 1 || current.Tapered {
+		t.Fatal("three manual results must consume one round and one clean step", current)
 	}
-	if settled != 2 || accepted != 1 || verifiedDecisions != accepted {
-		t.Fatalf("wrong current settled original runs: %d; accepted %d; verified %d", settled, accepted, verifiedDecisions)
+	if err = ValidateRoundSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("round replay does not verify settled evidence", err)
 	}
-	for _, want := range []struct{ id, state string }{{target.ID, "held"}, {independent.ID, "queued"}} {
-		var state string
-		if err := f.store.DB().QueryRow(`SELECT state FROM review_operations WHERE id=?`, want.id).Scan(&state); err != nil || state != want.state {
-			t.Fatalf("held a wrong operation: %s %v", state, err)
-		}
-	}
-	if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, attemptProject).Scan(&rev); err != nil {
-		t.Fatal(err)
-	}
-	after := f.request(http.MethodPost, p+"/observations", f.admin, "full-after-settlement", encoded(observations))
-	if after.Code != 201 {
-		t.Fatalf("full replacement remains blocked after legitimate settlement: %d %s", after.Code, after.Body)
-	}
-	var peer reviews.PullResponse
-	projectionRead(t, f, "/pulls/4", &peer)
-	if peer.Pull.Title != next.Title {
-		t.Fatalf("independent PR update not published: %+v", peer.Pull)
+	clock.Add(schedule.options.OpenInterval)
+	lifecycleTick(t, f, schedule, reader)
+	projectionRead(t, f, "/pulls/2/runs", &history)
+	if len(history.Items) != 3 {
+		t.Fatal("observer replay duplicated settled runs", history.Items)
 	}
 	for _, run := range history.Items {
-		var original reviews.RunDetailResponse
-		projectionRead(t, f, "/runs/"+run.ID+"?snapshot="+history.SnapshotID, &original)
-		if original.Run.ID != run.ID || original.Run.Finalized || original.Run.HeadSHA != older {
-			t.Fatalf("pinned original external capture was overwritten or erased: %+v", original.Run)
+		if !run.Finalized || run.HeadSHA != head {
+			t.Fatal("settlement lost original comparison or adjudication", run)
 		}
+	}
+	if _, err = f.e.Enqueue(t.Context(), scope, "after-manual-results", request); err != nil {
+		t.Fatal("settlement did not release the Hosted hold", err)
+	}
+}
+
+func TestExternalHostedSettlementRequiresFixProofAndRollsBackWholeBatch(t *testing.T) {
+	f, schedule, _ := lifecycleFixture(t)
+	roundGrant(t, f, 2, "hosted", 0, 2, 3, "manual-results-grant")
+	head := strings.Repeat("a", 40)
+	snapshot := externalSnapshot(3, head)
+	snapshot.Reviews[2].Body = strings.Replace(snapshot.Reviews[2].Body, "posted: 0", "posted: 1", 1)
+	at := snapshot.Reviews[2].SubmittedAt
+	reader := externalReader(snapshot)
+	reader.snapshot.ReviewComments = append(reader.snapshot.ReviewComments, reviewprovider.ReviewComment{
+		ID: 901, ReviewID: 403, Author: reader.TrustedHostedActor(), HeadSHA: head, OriginalHeadSHA: head,
+		Path: "fixture.go", CreatedAt: at, UpdatedAt: at,
+		Body: "_⚠️ Potential issue_ | _🟠 Major_\n\n**Fixture finding.**\n\nSource explanation.\n\n<!-- cr-comment:v1:000000000000000000000001 -->",
+	})
+	lifecycleTick(t, f, schedule, reader)
+	scope := f.scope(t, attemptProject, f.writer, false)
+	var history reviews.RunsResponse
+	projectionRead(t, f, "/pulls/2/runs", &history)
+	if len(history.Items) != 3 {
+		t.Fatal("fixture missing captured results", history.Items)
+	}
+	count := true
+	positive := ""
+	var clean []string
+	for _, run := range history.Items {
+		if run.Found == 1 {
+			positive = run.ID
+		} else {
+			clean = append(clean, run.ID)
+		}
+	}
+	if positive == "" || len(clean) != 2 {
+		t.Fatal("fixture did not retain one positive result")
+	}
+	batch := ExternalHostedSettlement{CountRound: &count, Runs: []ExternalHostedSelectedRun{
+		{RunID: clean[0], Findings: []ExternalHostedDecision{}},
+		{RunID: positive, Findings: []ExternalHostedDecision{}},
+	}}
+	if _, err := f.e.SettleExternalHosted(t.Context(), scope, "incomplete", 2, batch); err == nil {
+		t.Fatal("settlement discarded undecided findings")
+	}
+	projectionRead(t, f, "/pulls/2/runs", &history)
+	for _, run := range history.Items {
+		if run.Finalized {
+			t.Fatal("invalid second result leaked the first run's settlement")
+		}
+	}
+	if _, err := f.e.SettleExternalHosted(t.Context(), scope, "one-clean", 2, ExternalHostedSettlement{CountRound: &count, Runs: batch.Runs[:1]}); err != nil {
+		t.Fatal(err)
+	}
+	var detail reviews.RunDetailResponse
+	projectionRead(t, f, "/runs/"+positive, &detail)
+	if len(detail.Findings) != 1 {
+		t.Fatal("fixture finding missing")
+	}
+	batch.Runs = batch.Runs[1:]
+	batch.Runs[0].Findings = []ExternalHostedDecision{{FindingID: detail.Findings[0].SourceFindingID, Disposition: "accepted", Reason: "Verified correction."}}
+	if _, err := f.e.SettleExternalHosted(t.Context(), scope, "missing-fix", 2, batch); err == nil {
+		t.Fatal("accepted finding escaped the fix hold")
+	}
+	batch.Runs[0].Findings[0].FixSHA = strings.Repeat("c", 40)
+	batch.Runs[0].Findings[0].ProofNote = "Verified source correction and focused check."
+	batch.Runs = append(batch.Runs, ExternalHostedSelectedRun{RunID: clean[1], Findings: []ExternalHostedDecision{}})
+	if _, err := f.e.SettleExternalHosted(t.Context(), scope, "fixed-batch", 2, batch); err != nil {
+		t.Fatal(err)
+	}
+	current := roundRead(t, f, 2, "hosted")
+	if current.Used != 2 || current.Dry != 0 || current.Tapered {
+		t.Fatal("an accepted finding must reset taper even beside a clean result", current)
+	}
+}
+
+func TestExternalHostedSettlementKeepsNearCapEvidenceReadable(t *testing.T) {
+	f, schedule, clock := lifecycleFixture(t)
+	roundGrant(t, f, 2, "hosted", 0, 2, 3, "paged-results-grant")
+	head := strings.Repeat("a", 40)
+	lifecycleTick(t, f, schedule, externalReader(externalSnapshot(0, head)))
+	finished := clock.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+	run := reviews.RunInput{
+		SourceRunID: "publication:aaaaaaaa-1111-1111-1111-111111111111",
+		HeadSHA:     head, Channel: "hosted", Scope: "external publication", Outcome: "completed",
+		Complete: true, Attributable: true, StartedAt: finished, FinishedAt: finished,
+		Found: 64, Findings: []reviews.Finding{},
+	}
+	scope := core.Scope{ProjectID: attemptProject, PrincipalID: "service-lifecycle-sync"}
+	publish := func(run reviews.RunInput) {
+		t.Helper()
+		err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			_, changed, err := reviews.PublishExternalHosted(ctx, tx, scope, 801, 2, []reviews.RunInput{run})
+			if err == nil && !changed {
+				t.Fatal("original Hosted capture was not retained")
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := reviews.ExternalHostedRunID(attemptProject, run.SourceRunID)
+	count := true
+	selected := ExternalHostedSelectedRun{RunID: id}
+	for i := range run.Found {
+		finding := reviews.Finding{
+			SourceFindingID: fmt.Sprintf("original-%d", i), Title: "Original finding",
+			Detail: strings.Repeat(`"`, 31<<10) + fmt.Sprint(i), Severity: "medium", Disposition: "unadjudicated",
+		}
+		run.Findings = append(run.Findings, finding)
+		selected.Findings = append(selected.Findings, ExternalHostedDecision{
+			FindingID: finding.SourceFindingID, Disposition: "accepted", Reason: strings.Repeat(`"`, 2048),
+			FixSHA: strings.Repeat("c", 40), ProofNote: strings.Repeat(`\`, 2048),
+		})
+	}
+	publish(run)
+	detailPath := "/runs/" + id
+	basePath := "/api/v1/projects/" + attemptProject + "/reviews"
+	var original reviews.RunDetailResponse
+	whole := projectionRead(t, f, detailPath, &original)
+	const maxBytes = 4 << 20
+	if len(whole) > maxBytes || len(whole) < maxBytes*9/10 {
+		t.Fatalf("source fixture must fit near the whole-response limit, got %d bytes", len(whole))
+	}
+	if paged := projectionRead(t, f, detailPath+"?page=true", &reviews.RunDetailResponse{}); !bytes.Equal(whole, paged) {
+		t.Fatal("single-page wire shape changed")
+	}
+
+	path := basePath + "/external-hosted/2/settlement"
+	request := encoded(ExternalHostedSettlement{CountRound: &count, Runs: []ExternalHostedSelectedRun{selected}})
+	receipt := f.request("POST", path, f.writer, "settle-paged", request)
+	if receipt.Code != http.StatusOK {
+		t.Fatalf("settlement failed with HTTP %d: %s", receipt.Code, receipt.Body)
+	}
+	wholeAfter := f.request("GET", basePath+detailPath, f.reader, "", "")
+	if wholeAfter.Code != http.StatusInternalServerError || !bytes.Contains(wholeAfter.Body.Bytes(), []byte("response_too_large")) || wholeAfter.Body.Len() > 1024 {
+		t.Fatalf("unpaged oversize was not refused compactly: %d, %d bytes", wholeAfter.Code, wholeAfter.Body.Len())
+	}
+
+	query := url.Values{"page": {"true"}, "view": {"display"}}
+	var first reviews.RunDetailResponse
+	body := projectionRead(t, f, detailPath+"?"+query.Encode(), &first)
+	if len(body) > maxBytes || first.Cursor == "" || len(first.Findings) == 0 ||
+		first.SnapshotID == original.SnapshotID || !first.Run.Finalized ||
+		first.Run.Fixed != run.Found || first.Run.Accepted != run.Found {
+		t.Fatal("first page lost settlement or exceeded its response limit")
+	}
+	next := run
+	next.SourceRunID = "publication:bbbbbbbb-1111-1111-1111-111111111111"
+	next.Found, next.Findings = 0, []reviews.Finding{}
+	publish(next)
+	var recent reviews.RunsResponse
+	projectionRead(t, f, "/pulls/2/runs", &recent)
+	if recent.SnapshotID == first.SnapshotID {
+		t.Fatal("fixture did not move the current snapshot")
+	}
+	query.Set("cursor", first.Cursor)
+	cursorRoute := detailPath + "?" + query.Encode()
+	for _, bad := range []string{
+		detailPath + "?cursor=" + url.QueryEscape(first.Cursor),
+		detailPath + "?page=true&cursor=" + url.QueryEscape(first.Cursor),
+		detailPath + "?page=true&view=display&cursor=" + url.QueryEscape(first.Cursor+"x"),
+		cursorRoute + "&snapshot=" + recent.SnapshotID,
+		"/runs/" + reviews.ExternalHostedRunID(attemptProject, next.SourceRunID) + "?" + query.Encode(),
+	} {
+		if got := f.request("GET", basePath+bad, f.reader, "", ""); got.Code != http.StatusBadRequest {
+			t.Errorf("mismatched cursor accepted with HTTP %d", got.Code)
+		}
+	}
+	if got := f.request("GET", basePath+cursorRoute, f.writer, "", ""); got.Code != http.StatusBadRequest {
+		t.Errorf("another principal's cursor accepted with HTTP %d", got.Code)
+	}
+	var last reviews.RunDetailResponse
+	body = projectionRead(t, f, cursorRoute, &last)
+	if len(body) > maxBytes || last.Cursor != "" || last.SnapshotID != first.SnapshotID || last.Revision != first.Revision ||
+		len(first.Findings)+len(last.Findings) != len(run.Findings) {
+		t.Fatal("continuation did not return the rest of the pinned result")
+	}
+	for i, finding := range append(first.Findings, last.Findings...) {
+		before, decision := run.Findings[i], selected.Findings[i]
+		if finding.SourceFindingID != before.SourceFindingID || finding.Title != before.Title ||
+			finding.Detail != before.Detail || finding.Severity != before.Severity ||
+			finding.Disposition != decision.Disposition || finding.DecisionReason != decision.Reason ||
+			finding.FixSHA != decision.FixSHA || finding.ProofNote != decision.ProofNote {
+			t.Fatalf("finding %d lost source or settlement evidence", i)
+		}
+	}
+	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'page-reader','Paged detail reader')`, attemptProject)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			core.WriteJSON(w, http.StatusOK, map[string]string{"instance_id": f.store.InstanceID()})
+			return
+		}
+		f.handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	reader, err := client.NewConnector(t.Context(), profile.Context{
+		Profile: "paged-detail-test", ServerURL: server.URL, InstanceID: f.store.InstanceID(),
+		ProjectID: attemptProject, WorkerID: "page-reader",
+	}, server.URL, f.reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	assembled, err := reader.ReviewRun(t.Context(), id, first.SnapshotID)
+	if err != nil || assembled.Cursor != "" || int64(len(assembled.Findings)) != run.Found ||
+		assembled.Findings[0].Detail != run.Findings[0].Detail ||
+		assembled.Findings[len(assembled.Findings)-1].ProofNote != selected.Findings[len(selected.Findings)-1].ProofNote {
+		t.Fatal("Go client did not assemble the pinned detail", err)
+	}
+	if prior := projectionRead(t, f, detailPath+"?snapshot="+original.SnapshotID, &reviews.RunDetailResponse{}); !bytes.Equal(whole, prior) {
+		t.Fatal("settlement rewrote the original snapshot")
+	}
+	replay := f.request("POST", path, f.writer, "settle-paged", request)
+	if replay.Code != http.StatusOK || !bytes.Equal(receipt.Body.Bytes(), replay.Body.Bytes()) || roundRead(t, f, 2, "hosted").Used != 1 {
+		t.Fatal("settlement replay or counted-round identity changed")
+	}
+}
+
+func TestExternalHostedResultAppearingAfterPreparationHoldsDispatch(t *testing.T) {
+	hostedAdmissionNoHTTP(t)
+	f, schedule, _ := lifecycleFixture(t)
+	f.configure(t, attemptProject, "test-capability", 2, false)
+	anchor := attemptAnchor(attemptProject, 2)
+	admitted := hostedAdmissionAttempt(t, f, "before-observation", "hosted", 3, anchor)
+	hostedAdmissionVerify(t, f, admitted, "", "")
+
+	lifecycleTick(t, f, schedule, externalReader(externalSnapshot(1, anchor.CandidateSHA)))
+	hostedAdmissionVerify(t, f, admitted, "external_hosted_pending", "")
+}
+
+func TestExternalHostedSettlementWithoutCreditUsesProjectWriteScope(t *testing.T) {
+	f, schedule, _ := lifecycleFixture(t)
+	roundGrant(t, f, 2, "hosted", 0, 2, 3, "manual-results-grant")
+	lifecycleTick(t, f, schedule, externalReader(externalSnapshot(1, strings.Repeat("a", 40))))
+	var history reviews.RunsResponse
+	projectionRead(t, f, "/pulls/2/runs", &history)
+	if len(history.Items) != 1 {
+		t.Fatal("missing capture", history.Items)
+	}
+	path := "/api/v1/projects/" + attemptProject + "/reviews/external-hosted/2/settlement"
+	count := false
+	request := ExternalHostedSettlement{CountRound: &count, Runs: []ExternalHostedSelectedRun{{RunID: history.Items[0].ID, Findings: []ExternalHostedDecision{}}}}
+	if got := f.request("POST", path, f.reader, "reader-refused", encoded(request)); got.Code != 403 {
+		t.Fatal("reader must not settle results", got.Code)
+	}
+	if got := f.request("POST", path, f.writer, "settle-without-credit", encoded(request)); got.Code != 200 {
+		t.Fatal("project writer could not settle without consuming allocation", got.Code, got.Body.String())
+	}
+	if state := roundRead(t, f, 2, "hosted"); state.Used != 0 || state.Dry != 0 {
+		t.Fatal("no-credit settlement changed accounting", state)
+	}
+	projectionRead(t, f, "/pulls/2/runs", &history)
+	if len(history.Items) != 1 || !history.Items[0].Finalized {
+		t.Fatal("settlement failed to record the original result as handled", history.Items)
+	}
+}
+
+func TestExternalHostedCaptureDuringPreparationReleasesReservation(t *testing.T) {
+	f, schedule, _ := lifecycleFixture(t)
+	f.configure(t, attemptProject, "test-capability", 2, false)
+	anchor := attemptAnchor(attemptProject, 2)
+	op := f.enqueue(t, attemptProject, "hosted-preparation-race", "hosted", 2, 3)
+	driver := &controlledDriver{prepare: func(_ context.Context, _ Operation, _ Configuration, _ Attempt) (Preparation, error) {
+		lifecycleTick(t, f, schedule, externalReader(externalSnapshot(1, anchor.CandidateSHA)))
+		return Preparation{Anchor: anchor, Intent: "synthetic-unposted-intent"}, nil
+	}}
+	if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
+		t.Fatal(err)
+	}
+	after := roundOperation(t, f, op.ID)
+	if after.State != "held" || after.Reason != "external_hosted_pending" || driver.prepares.Load() != 1 || driver.calls.Load() != 0 {
+		t.Fatal("unexpected operation after late capture", after)
+	}
+	if got := attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`); got != 0 {
+		t.Fatal("late capture stranded a reservation", got)
+	}
+}
+
+func TestExternalHostedCaptureReplacesQueuedIntent(t *testing.T) {
+	f, schedule, _ := lifecycleFixture(t)
+	f.configure(t, attemptProject, "test-capability", 2, false)
+	op := f.enqueue(t, attemptProject, "hosted-queued-before-capture", "hosted", 2, 3)
+	lifecycleTick(t, f, schedule, externalReader(externalSnapshot(1, strings.Repeat("a", 40))))
+	after := roundOperation(t, f, op.ID)
+	if after.State != "held" || after.Reason != "external_hosted_pending" || after.AttemptID != "" {
+		t.Fatal("old request remained runnable after capture", after)
 	}
 }

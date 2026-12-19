@@ -810,7 +810,7 @@ class LeaseSafetyTests(unittest.TestCase):
             artifact_operation.execute(self.root,self.lock,["must-not-start"],consumer=True)
         launch.assert_not_called()
         with patch.object(artifact_schedule,"collect_locked") as collect,self.assertRaises(ValueError):
-            artifact_schedule.inspect(self.root/"absent-config",self.lock)
+            artifact_schedule.execute(self.root/"absent-config",self.lock,results)
         collect.assert_not_called()
         argv=["retention","--root",str(self.root),"--manifest",str(self.root/"absent"),"--lock-file",str(self.lock),"--current-revision","a"*40,"--verified-rollback-revision","b"*40,"--apply"]
         with (captured_report(), patch.object(sys, "argv", argv),

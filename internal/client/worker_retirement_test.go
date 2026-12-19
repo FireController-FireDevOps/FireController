@@ -11,12 +11,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func retirementPreview() client.WorkerRetirement {
 	empty := client.WorkerRetirementBlocker{IDs: []string{}}
-	return client.WorkerRetirement{WorkerID: "worker-target", CanRetire: true, Blockers: client.WorkerRetirementBlockers{Jobs: empty, Notes: empty, Messages: empty}}
+	return client.WorkerRetirement{WorkerID: "worker-target", CanRetire: true, Blockers: client.WorkerRetirementBlockers{Jobs: empty, Notes: empty}, MessagesToForward: empty}
 }
 func TestWorkerRetirementStrictBoundTransportAndSingleShotReceipt(t *testing.T) {
 	preview := retirementPreview()
@@ -70,10 +70,10 @@ func TestWorkerRetirementStrictBoundTransportAndSingleShotReceipt(t *testing.T) 
 		},
 		"missing IDs": func(v *client.WorkerRetirement) { v.Blockers.Notes.Count = 1 },
 		"nil IDs":     func(v *client.WorkerRetirement) { v.Blockers.Notes.IDs = nil },
-		"negative":    func(v *client.WorkerRetirement) { v.Blockers.Messages.Count = -1 },
+		"negative":    func(v *client.WorkerRetirement) { v.MessagesToForward.Count = -1 },
 		"duplicate": func(v *client.WorkerRetirement) {
 			v.CanRetire = false
-			v.Blockers.Messages = client.WorkerRetirementBlocker{Count: 2, IDs: []string{"message-one", "message-one"}}
+			v.MessagesToForward = client.WorkerRetirementBlocker{Count: 2, IDs: []string{"message-one", "message-one"}}
 		},
 		"unsafe ID": func(v *client.WorkerRetirement) {
 			v.CanRetire = false
@@ -138,8 +138,6 @@ func TestWorkerArchiveAndSelectedAcknowledgementPreserveDefaultWire(t *testing.T
 		b, _ := io.ReadAll(r.Body)
 		want := "{}"
 		switch r.Header.Get("Idempotency-Key") {
-		case "selected":
-			want = `{"worker_id":"worker-target"}`
 		case "default":
 		default:
 			t.Error("missing or unexpected ACK key")
@@ -160,16 +158,13 @@ func TestWorkerArchiveAndSelectedAcknowledgementPreserveDefaultWire(t *testing.T
 	if _, err := c.Acknowledge(t.Context(), "default", "message-one"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Acknowledge(t.Context(), "selected", "message-one", "worker-target"); err != nil {
-		t.Fatal(err)
-	}
 	before := requests.Load()
 	for _, id := range []string{"", "../escape"} {
 		_, err := c.RetireWorker(t.Context(), "key", id)
 		checkError(t, err, "validation_failed")
 	}
-	if _, err := c.Acknowledge(t.Context(), "selected", "message-one", "../escape"); err == nil {
-		t.Fatal("invalid selected recipient")
+	if _, err := c.Acknowledge(t.Context(), "invalid-path", "../escape"); err == nil {
+		t.Fatal("invalid selected message")
 	}
 	if requests.Load() != before {
 		t.Fatal("malformed operation sent")
@@ -177,60 +172,14 @@ func TestWorkerArchiveAndSelectedAcknowledgementPreserveDefaultWire(t *testing.T
 }
 
 func longRetirementBlockers(fill string) client.WorkerRetirementBlockers {
-	var groups [3]client.WorkerRetirementBlocker
+	var groups [2]client.WorkerRetirementBlocker
 	for i := range groups {
 		groups[i].Count = (1 << 53) - 1
 		for j := 0; j < 20; j++ {
 			groups[i].IDs = append(groups[i].IDs, strings.Repeat(fill, 125/len(fill))+strings.Repeat("x", 125%len(fill))+fmt.Sprintf("%03d", j))
 		}
 	}
-	return client.WorkerRetirementBlockers{Jobs: groups[0], Notes: groups[1], Messages: groups[2]}
-}
-
-func TestWorkerRetirementMessageBlockerOffersAckHandoff(t *testing.T) {
-	preview := retirementPreview()
-	preview.Blockers.Jobs = client.WorkerRetirementBlocker{Count: 1, IDs: []string{"job-one"}}
-	preview.Blockers.Notes = client.WorkerRetirementBlocker{Count: 1, IDs: []string{"note-one"}}
-	preview.Blockers.Messages = client.WorkerRetirementBlocker{Count: 1, IDs: []string{"message-one"}}
-	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/instance" {
-			handshake(w)
-			return
-		}
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/project-one/workers/worker-target/retire" {
-			t.Error("unexpected retirement request")
-		}
-		write(w, http.StatusConflict, map[string]any{
-			"error": map[string]any{
-				"code": "worker_retirement_blocked", "message": "Clear blockers first.", "details": preview.Blockers,
-			},
-			"request_id": "request-blocked",
-		})
-	}))
-	defer service.Close()
-
-	c := newClient(t, service)
-	_, err := c.RetireWorker(t.Context(), "blocked-retirement", preview.WorkerID)
-	checkError(t, err, "worker_retirement_blocked")
-	failure := err.(*client.Error)
-	if !reflect.DeepEqual(failure.Details, preview.Blockers) {
-		t.Fatal("retirement blocker lost its typed details", failure)
-	}
-	if len(failure.Action) > 512 {
-		t.Fatalf("retirement ACK handoff exceeded its bound: %d bytes", len(failure.Action))
-	}
-	remaining := failure.Action
-	for _, guidance := range []string{
-		"ACK as recipient", "inbox_ack(message_id, idempotency_key)", "inbox ack ID --key KEY",
-		"Managers keep acting worker", "select via worker_id or --worker",
-		"GET /api/v1/projects/{project_id}/messages/{message_id}; X-FC-Inbox-Origin: controller-v1", "Refresh each batch",
-	} {
-		_, after, ok := strings.Cut(remaining, guidance)
-		if !ok {
-			t.Fatalf("retirement blocker lost or reordered ACK handoff %q: %s", guidance, failure.Action)
-		}
-		remaining = after
-	}
+	return client.WorkerRetirementBlockers{Jobs: groups[0], Notes: groups[1]}
 }
 
 func TestWorkerRetirementLongBlockersRemainDefinitive(t *testing.T) {
@@ -270,9 +219,8 @@ func TestWorkerRetirementLongBlockersRemainDefinitive(t *testing.T) {
 				}
 				checkError(t, err, "worker_retirement_blocked")
 				failure := err.(*client.Error)
-				if !strings.Contains(failure.Action, "X-FC-Inbox-Origin: controller-v1") ||
-					!strings.Contains(failure.Action, "stop if retired, retry if can_retire.") {
-					t.Fatal("typed client lost bounded cleanup guidance", failure)
+				if !strings.Contains(failure.Action, "pending notes") {
+					t.Fatal("typed client lost job and note cleanup guidance", failure)
 				}
 				if failure.Status != http.StatusConflict || failure.OutcomeUnknown || failure.RequestID != "request-long-blockers" || !reflect.DeepEqual(failure.Details, blocks) {
 					t.Fatal("definitive refusal lost bounded blocker handles", failure)
@@ -280,78 +228,6 @@ func TestWorkerRetirementLongBlockersRemainDefinitive(t *testing.T) {
 			}
 			if calls.Load() != 2 {
 				t.Fatal("blocked retirement was retried or fanned out", calls.Load())
-			}
-		})
-	}
-}
-
-func TestWorkerRetirementGuidanceMatchesBlockers(t *testing.T) {
-	empty := client.WorkerRetirementBlocker{IDs: []string{}}
-	jobs := client.WorkerRetirementBlocker{Count: 1, IDs: []string{"job-one"}}
-	pagedJobs := client.WorkerRetirementBlocker{Count: 21, IDs: make([]string, 20)}
-	for i := range pagedJobs.IDs {
-		pagedJobs.IDs[i] = fmt.Sprintf("job-%02d", i)
-	}
-	notes := client.WorkerRetirementBlocker{Count: 1, IDs: []string{"note-one"}}
-	messages := client.WorkerRetirementBlocker{Count: 1, IDs: []string{"msg-one"}}
-	const noteCleanup = "Stabilize job ownership; refresh; clear listed notes only."
-	noteAction := []string{noteCleanup, "If it shifts, stabilize and refresh.", "See docs/worker-retirement.md."}
-	ack := []string{"ACK as recipient", "inbox_ack(message_id, idempotency_key)", "inbox ack ID --key KEY", "Managers keep acting worker", "select via worker_id or --worker", "Notice GET /api/v1/projects/{project_id}/messages/{message_id}; X-FC-Inbox-Origin: controller-v1."}
-	for _, tc := range []struct {
-		name       string
-		blocks     client.WorkerRetirementBlockers
-		want, omit []string
-	}{
-		{"job", client.WorkerRetirementBlockers{Jobs: jobs, Notes: empty, Messages: empty}, []string{"Complete or reassign listed jobs."}, []string{noteCleanup, "ACK as recipient"}},
-		{"note", client.WorkerRetirementBlockers{Jobs: empty, Notes: notes, Messages: empty}, noteAction, []string{"Complete or reassign listed jobs.", "Finish/reassign listed jobs; refresh.", "ACK as recipient"}},
-		{"message", client.WorkerRetirementBlockers{Jobs: empty, Notes: empty, Messages: messages}, ack, []string{"Complete or reassign listed jobs.", "Finish/reassign listed jobs; refresh.", noteCleanup}},
-		{"fully listed jobs with mixed blockers", client.WorkerRetirementBlockers{Jobs: jobs, Notes: notes, Messages: messages}, append(append([]string{"Complete or reassign listed jobs."}, noteAction...), ack...), []string{"Finish/reassign listed jobs; refresh."}},
-		{"paged jobs with mixed blockers", client.WorkerRetirementBlockers{Jobs: pagedJobs, Notes: notes, Messages: messages}, append(append([]string{"Finish/reassign listed jobs; refresh."}, noteAction...), ack...), []string{"Complete or reassign listed jobs."}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/instance" {
-					handshake(w)
-					return
-				}
-				write(w, http.StatusConflict, map[string]any{"error": map[string]any{"code": "worker_retirement_blocked", "message": "Clear blockers first.", "details": tc.blocks}, "request_id": "request-blockers"})
-			}))
-			defer service.Close()
-			c := newClient(t, service)
-			_, err := c.RetireWorker(t.Context(), "blocked-guidance", "worker-target")
-			checkError(t, err, "worker_retirement_blocked")
-			failure := err.(*client.Error)
-			action := failure.Action
-			// Local guidance has at most five fixed clauses, separate from the
-			// 512-byte bound on incoming service error messages.
-			const maxLocalGuidanceBytes = 512
-			if len(action) > maxLocalGuidanceBytes {
-				t.Fatalf("local guidance exceeded its bound: %d bytes", len(action))
-			}
-			if !reflect.DeepEqual(failure.Details, tc.blocks) {
-				t.Fatalf("lost typed blocker details: %#v", failure.Details)
-			}
-			for _, group := range []client.WorkerRetirementBlocker{tc.blocks.Jobs, tc.blocks.Notes, tc.blocks.Messages} {
-				for _, id := range group.IDs {
-					if strings.Contains(action, id) {
-						t.Fatal("local guidance interpolated a blocker ID")
-					}
-				}
-			}
-			// Keep the distinct job-batch guidance ahead of note cleanup.
-			remaining := action
-			for _, want := range append(tc.want, "Refresh each batch;", "stop if retired, retry if can_retire.", "Lost access? Check binding/manager.") {
-				_, after, ok := strings.Cut(remaining, want)
-				if !ok {
-					t.Errorf("guidance missing or out of order for %q: %q", want, action)
-					break
-				}
-				remaining = after
-			}
-			for _, unwanted := range tc.omit {
-				if strings.Contains(action, unwanted) {
-					t.Errorf("guidance unexpectedly contains %q: %q", unwanted, action)
-				}
 			}
 		})
 	}

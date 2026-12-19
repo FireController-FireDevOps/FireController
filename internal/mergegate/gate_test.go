@@ -1,0 +1,458 @@
+package mergegate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+)
+
+func gateSHA(c string) string { return strings.Repeat(c, 40) }
+
+type gateFixture struct {
+	project reviewexec.MergeGateProject
+	repo    reviewprovider.Repository
+	pulls   []reviewprovider.MergeGatePull
+
+	badReview       int64
+	badCI           int64
+	changeCandidate func(*reviewprovider.CICandidate)
+	changeCI        func(*reviewprovider.CIObservation)
+	readReview      func() ([]string, error)
+	ciReads         []int64
+	statuses        map[string]Check
+}
+
+func newGateFixture() *gateFixture {
+	return &gateFixture{
+		project: reviewexec.MergeGateProject{ProjectID: "project_a", RepositoryID: 1,
+			Configuration:         reviewexec.Configuration{CapabilityID: "codex", Mode: "stacked", Queue: []int64{2, 1}},
+			ConfigurationRevision: 1, PolicyRevision: 1},
+		repo: reviewprovider.Repository{ID: 1, FullName: "o/r", DefaultBranch: "main"},
+		pulls: []reviewprovider.MergeGatePull{
+			{Number: 1, HeadRepositoryID: 1, HeadRef: "bottom", BaseRef: "main", HeadSHA: gateSHA("a"), BaseSHA: gateSHA("c"), MergeHint: gateSHA("d")},
+			{Number: 2, HeadRepositoryID: 1, HeadRef: "top", BaseRef: "bottom", HeadSHA: gateSHA("b"), BaseSHA: gateSHA("a"), MergeHint: gateSHA("e")},
+		},
+		statuses: make(map[string]Check),
+	}
+}
+
+func (f *gateFixture) MergeGateProject(context.Context, string) (reviewexec.MergeGateProject, error) {
+	return f.project, nil
+}
+
+func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.MergeGateProject, number int64) ([]string, error) {
+	if f.pulls[number-1].BaseRef != "main" {
+		return nil, errors.New("the gate must judge a front PR")
+	}
+	if number == f.badReview {
+		return []string{"review_rounds_pending"}, nil
+	}
+	if f.readReview != nil {
+		return f.readReview()
+	}
+	return nil, nil
+}
+
+func (f *gateFixture) Repository(context.Context, int64) (reviewprovider.Repository, error) {
+	return f.repo, nil
+}
+
+func (f *gateFixture) OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error) {
+	return slices.Clone(f.pulls), nil
+}
+
+func (f *gateFixture) PullCICandidate(_ context.Context, _ string, _, number int64, head string) (reviewprovider.CICandidate, error) {
+	p := f.pulls[number-1]
+	candidate := reviewprovider.CICandidate{
+		State: "complete", MergeState: "verified", RepositoryID: f.repo.ID, Repository: f.repo.FullName,
+		PullNumber: number, HeadSHA: head, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef,
+		MergeSHA: p.MergeHint, MergeBaseParentSHA: p.BaseSHA,
+	}
+	if f.changeCandidate != nil {
+		f.changeCandidate(&candidate)
+	}
+	return candidate, nil
+}
+
+func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovider.CITarget, branch string, checks []reviewprovider.RequiredCheck, marker string) (reviewprovider.CIObservation, error) {
+	f.ciReads = append(f.ciReads, target.PullNumber)
+	if branch != "main" || len(checks) != 1 || checks[0].Context != "Test" || marker != CheckName {
+		return reviewprovider.CIObservation{}, errors.New("incorrect native check authority")
+	}
+	candidate, _ := f.PullCICandidate(ctx, "", 0, target.PullNumber, target.HeadSHA)
+	state := "satisfied"
+	if f.badCI == target.PullNumber {
+		state = "failed"
+	}
+	proof := reviewprovider.CIObservation{State: state, Target: target, Candidate: &candidate}
+	if f.changeCI != nil {
+		f.changeCI(&proof)
+	}
+	return proof, nil
+}
+
+func (f *gateFixture) Publish(_ context.Context, _ string, check Check) error {
+	if check.OnlyExisting && f.statuses[check.SHA].ExternalID == "" {
+		return nil
+	}
+	f.statuses[check.SHA] = check
+	return nil
+}
+
+func (f *gateFixture) reconcile(t *testing.T, r *Reconciler) {
+	t.Helper()
+	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main",
+		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	if err := r.Reconcile(t.Context(), f, func(string) Source { return f }, f, config); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMergeGateJudgesOnlyTheFrontPROnItsOwn(t *testing.T) {
+	f := newGateFixture()
+	f.badCI, f.badReview = 2, 2 // The PR behind the front cannot hold it.
+	path := filepath.Join(t.TempDir(), "gate.json")
+	gate, err := NewReconciler(path, f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t, gate)
+	if !slices.Equal(f.ciReads, []int64{1}) {
+		t.Fatalf("CI reads = %v, want just the front PR", f.ciReads)
+	}
+	if _, ok := f.statuses[gateSHA("a")]; ok || f.statuses[gateSHA("d")].Conclusion != "success" {
+		t.Fatalf("expected the front exact test-merge commit to pass and no status on its head: %+v", f.statuses)
+	}
+	for _, sha := range []string{gateSHA("b"), gateSHA("e")} {
+		if _, ok := f.statuses[sha]; ok {
+			t.Fatalf("a PR not targeting the default branch got a status: %+v", f.statuses[sha])
+		}
+	}
+	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main",
+		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	// A force-push behind the front leaves the front approval in place.
+	pushed := *f
+	pushed.pulls = slices.Clone(f.pulls)
+	pushed.pulls[1].HeadSHA, pushed.pulls[1].MergeHint = gateSHA("f"), gateSHA("9")
+	pushed.statuses = f.statuses
+	if err := gate.Sweep(t.Context(), &pushed, func(string) Source { return &pushed }, &pushed, config); err != nil {
+		t.Fatal(err)
+	}
+	if f.statuses[gateSHA("d")].Conclusion != "success" || len(gate.ledger) != 1 {
+		t.Fatalf("a change behind the front revoked it: %+v", f.statuses)
+	}
+	// A force-push of the front itself revokes its approval at the sweep.
+	pushed.pulls[0].HeadSHA, pushed.pulls[0].MergeHint = gateSHA("7"), gateSHA("8")
+	pushed.pulls[1].BaseSHA = gateSHA("7")
+	if err := gate.Sweep(t.Context(), &pushed, func(string) Source { return &pushed }, &pushed, config); err != nil {
+		t.Fatal(err)
+	}
+	if f.statuses[gateSHA("d")].Conclusion != "" || len(gate.ledger) != 0 {
+		t.Fatalf("front force-push left a stale approval: %+v", f.statuses)
+	}
+	pushed.reconcile(t, gate)
+	if f.statuses[gateSHA("8")].Conclusion != "success" || f.statuses[gateSHA("d")].Conclusion != "" {
+		t.Fatalf("front review completion did not carry over to the newly verified test merge: %+v", f.statuses)
+	}
+	f.reconcile(t, gate)
+	if f.statuses[gateSHA("d")].Conclusion != "success" {
+		t.Fatal("unchanged front was not re-approved")
+	}
+	gate, err = NewReconciler(path, f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.badCI = 1
+	f.reconcile(t, gate)
+	if f.statuses[gateSHA("d")].Conclusion != "failure" || len(gate.ledger) != 0 {
+		t.Fatalf("front CI failure left a former success: %+v", f.statuses[gateSHA("d")])
+	}
+}
+
+func TestMergeGateHoldsIncompleteReviewAndUnqueued(t *testing.T) {
+	for _, kind := range []string{"review", "unqueued"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newGateFixture()
+			switch kind {
+			case "review":
+				f.badReview = 1
+			case "unqueued":
+				f.project.Configuration.Queue = []int64{2}
+			}
+			f.reconcile(t, &Reconciler{})
+			if f.statuses[gateSHA("d")].Conclusion == "success" {
+				t.Fatalf("held proof led to a success: %+v", f.statuses)
+			}
+		})
+	}
+}
+
+func TestMergeGatePublishesAcrossBaseAdvance(t *testing.T) {
+	f := newGateFixture()
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	original := f.pulls[0].MergeHint
+	if f.statuses[original].Conclusion != "success" {
+		t.Fatal("expected an initial approval")
+	}
+
+	f.pulls[0].MergeHint = gateSHA("f")
+	staleMerge, liveBase := gateSHA("6"), gateSHA("7")
+	f.changeCandidate = func(candidate *reviewprovider.CICandidate) {
+		candidate.State, candidate.MergeState, candidate.Reason = "unproven", "unproven", "ci_merge_base_mismatch"
+		candidate.MergeSHA, candidate.MergeBaseParentSHA = "", ""
+		candidate.MergeBaseMismatch = &reviewprovider.CIMergeBaseMismatch{
+			PRBaseSHA: candidate.BaseSHA, LiveBaseSHA: liveBase,
+			MergeSHA: staleMerge, MergeBaseParentSHA: candidate.BaseSHA,
+		}
+	}
+	f.reconcile(t, gate)
+	pending := githubStatusPayload(f.repo.FullName, f.statuses[staleMerge])
+	if pending.State != "pending" || !strings.Contains(pending.Description, "previous base") ||
+		len(gate.ledger) != 0 || f.statuses[original].Conclusion != "" || len(f.ciReads) != 1 {
+		t.Fatalf("expected previous-base pending and no CI credit: %+v, statuses %+v, CI reads %v", pending, f.statuses, f.ciReads)
+	}
+	if _, ok := f.statuses[f.pulls[0].MergeHint]; ok {
+		t.Fatal("a bare inventory hint got a new status")
+	}
+
+	currentMerge := gateSHA("8")
+	f.changeCandidate = func(candidate *reviewprovider.CICandidate) {
+		candidate.MergeSHA, candidate.MergeBaseParentSHA = currentMerge, liveBase
+	}
+	f.changeCI = func(observation *reviewprovider.CIObservation) {
+		if observation.Target.BaseSHA != liveBase {
+			t.Fatalf("native CI target used cached base %s", observation.Target.BaseSHA)
+		}
+	}
+	f.reconcile(t, gate)
+	if f.statuses[currentMerge].Conclusion != "success" || len(f.ciReads) != 2 {
+		t.Fatalf("current test merge with cached PR base did not pass: %+v, CI reads %v", f.statuses, f.ciReads)
+	}
+}
+
+func TestMergeGatePublishesOneStatusForSharedTestMerge(t *testing.T) {
+	f := newGateFixture()
+	f.pulls[1].BaseRef = f.repo.DefaultBranch
+	f.pulls[1].HeadSHA, f.pulls[1].BaseSHA = f.pulls[0].HeadSHA, f.pulls[0].BaseSHA
+	sha := f.pulls[0].MergeHint
+	f.pulls[1].MergeHint = sha
+	path := filepath.Join(t.TempDir(), "gate.json")
+	gate, err := NewReconciler(path, f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t, gate)
+	approved := f.statuses[sha]
+	if approved.Conclusion != "success" || !slices.Equal(f.ciReads, []int64{1, 2}) || len(gate.ledger) != 1 {
+		t.Fatalf("shared test merge did not pass after both PRs passed: %+v, CI reads %v", approved, f.ciReads)
+	}
+
+	gate, err = NewReconciler(path, f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.badReview = 2
+	f.reconcile(t, gate)
+	if status := f.statuses[sha]; status.ExternalID != approved.ExternalID || status.Conclusion != "" ||
+		!strings.Contains(status.Summary, "PR #2") || len(gate.ledger) != 0 {
+		t.Fatalf("a passing PR overwrote the shared review hold: %+v", status)
+	}
+	f.badReview, f.badCI = 1, 2
+	f.reconcile(t, gate)
+	if status := f.statuses[sha]; status.ExternalID != approved.ExternalID || status.Conclusion != "failure" ||
+		!strings.Contains(status.Summary, "required native CI failed for #2") {
+		t.Fatalf("pending review masked the shared native CI failure: %+v", status)
+	}
+	f.badReview, f.badCI = 0, 0
+	f.reconcile(t, gate)
+	if f.statuses[sha] != approved {
+		t.Fatalf("passing PRs did not restore the shared approval: %+v", f.statuses[sha])
+	}
+}
+
+func TestMergeGatePublishesSpecificReviewHold(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reasons []string
+		recheck bool
+		readErr error
+		want    string
+		failed  bool
+	}{
+		{name: "rounds and evidence", reasons: []string{"review_rounds_pending", "review_evidence_pending"}, want: "Held: PR #1 — required reviews are still due, a review result still needs to be recorded."},
+		{name: "running review", reasons: []string{"review_operation_pending"}, want: "Held: PR #1 — a review is running or queued."},
+		{name: "waiting for evidence during recheck", reasons: []string{"review_evidence_pending"}, recheck: true, want: "Held: PR #1 — a review result still needs to be recorded."},
+		{name: "routed findings", reasons: []string{"routed_findings_pending"}, want: "Held: PR #1 — routed findings are waiting.", failed: true},
+		{name: "source obligations", reasons: []string{"source_obligations_pending"}, want: "Held: PR #1 — review obligations are open.", failed: true},
+		{name: "configuration changed during recheck", reasons: []string{"review_configuration_changed"}, recheck: true, want: "Held: PR #1 — review configuration or policy changed during proof.", failed: true},
+		{name: "policy", reasons: []string{"review_policy_unconfigured"}, want: "Held: PR #1 — review policy is missing or incomplete.", failed: true},
+		{name: "read error", readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be read."},
+		{name: "recheck error", recheck: true, readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be reread during proof."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGateFixture()
+			reads := 0
+			f.readReview = func() ([]string, error) {
+				reads++
+				if tc.recheck && reads == 1 {
+					return nil, nil
+				}
+				return tc.reasons, tc.readErr
+			}
+			f.reconcile(t, &Reconciler{})
+			published := githubStatusPayload(f.repo.FullName, f.statuses[f.pulls[0].MergeHint])
+			wantState := "pending"
+			if tc.failed {
+				wantState = "failure"
+			}
+			if published.State != wantState || published.Description != tc.want {
+				t.Fatalf("published %+v, want %s with %q", published, wantState, tc.want)
+			}
+			if _, ok := f.statuses[f.pulls[1].MergeHint]; ok {
+				t.Fatal("the PR behind the front received a status")
+			}
+		})
+	}
+}
+
+type recordingPublisher struct {
+	*gateFixture
+	published   []Check
+	failPending bool
+}
+
+func (p *recordingPublisher) Publish(ctx context.Context, repo string, check Check) error {
+	p.published = append(p.published, check)
+	if p.failPending && check.SHA == p.pulls[0].MergeHint && check.Conclusion == "" {
+		return errors.New("pending publication not confirmed")
+	}
+	return p.gateFixture.Publish(ctx, repo, check)
+}
+
+func TestMergeGateConfirmsPendingBeforeFirstSuccess(t *testing.T) {
+	f := newGateFixture()
+	gate := &Reconciler{}
+	publisher := &recordingPublisher{gateFixture: f, failPending: true}
+	config := Project{ID: f.project.ProjectID, Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: f.repo.DefaultBranch,
+		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	reconcile := func() error {
+		return gate.Reconcile(t.Context(), f, func(string) Source { return f }, publisher, config)
+	}
+	if err := reconcile(); err == nil || len(gate.ledger) != 0 {
+		t.Fatalf("unconfirmed pending write was treated as approval: %v", err)
+	}
+	publisher.failPending = false
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	var states []string
+	for _, check := range publisher.published {
+		if check.SHA == f.pulls[0].MergeHint {
+			states = append(states, githubStatusPayload(f.repo.FullName, check).State)
+		}
+	}
+	if want := []string{"pending", "pending", "success"}; !slices.Equal(states, want) {
+		t.Fatalf("check writes %v, want %v", states, want)
+	}
+}
+
+func TestMergeGateNativeCIHoldStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		proof   func(*reviewprovider.CIObservation)
+		state   string
+		message string
+	}{
+		{name: "running check", proof: func(proof *reviewprovider.CIObservation) { proof.State = "pending" }, state: "pending", message: "required native CI is still running or queued"},
+		{name: "missing check in running workflow", proof: func(proof *reviewprovider.CIObservation) {
+			proof.State, proof.Reason = "unproven", "ci_required_checks_unproven"
+			proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{State: "unproven", Reason: "ci_required_check_missing"}}
+			proof.Actions = &reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{{Event: "pull_request", Status: "in_progress"}}}
+		}, state: "pending", message: "required native CI is still running or queued"},
+		{name: "unverified result", proof: func(proof *reviewprovider.CIObservation) { proof.State = "unproven" }, state: "pending", message: "native CI is unproven"},
+		{name: "terminal failure alongside unproven check", proof: func(proof *reviewprovider.CIObservation) {
+			proof.State = "unproven"
+			proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{State: "unproven"}, {State: "failed"}}
+		}, state: "failure", message: "required native CI failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGateFixture()
+			gate := &Reconciler{}
+			f.reconcile(t, gate)
+			f.changeCI = tc.proof
+			f.reconcile(t, gate)
+			status := githubStatusPayload(f.repo.FullName, f.statuses[f.pulls[0].MergeHint])
+			if status.State != tc.state || !strings.Contains(status.Description, tc.message) || len(gate.ledger) != 0 {
+				t.Fatalf("published %+v, want %s conveying %q", status, tc.state, tc.message)
+			}
+		})
+	}
+}
+
+// A restart keeps an approval whose basis is unchanged until the first full
+// pass, which re-proves it without a red blip, and still revokes it when it
+// can no longer be proven.
+func TestMergeGateRestartKeepsUnchangedApproval(t *testing.T) {
+	f := newGateFixture()
+	path := filepath.Join(t.TempDir(), "gate.json")
+	gate, err := NewReconciler(path, f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t, gate)
+	if f.statuses[gateSHA("d")].Conclusion != "success" {
+		t.Fatal("front was not approved")
+	}
+	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main",
+		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	restart := func() *recordingPublisher {
+		t.Helper()
+		gate, err = NewReconciler(path, f.repo.ID)
+		if err != nil || !gate.recovered {
+			t.Fatal("journal not recovered", err)
+		}
+		rec := &recordingPublisher{gateFixture: f}
+		if err := gate.Reconcile(t.Context(), f, func(string) Source { return f }, rec, config); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	rec := restart()
+	for _, check := range rec.published {
+		if check.SHA == gateSHA("d") && check.Conclusion != "success" {
+			t.Fatalf("restart blipped the unchanged approval: %+v", rec.published)
+		}
+	}
+	if f.statuses[gateSHA("d")].Conclusion != "success" || len(gate.ledger) != 1 {
+		t.Fatalf("restart lost the unchanged approval: %+v", f.statuses)
+	}
+	f.badCI = 1
+	restart()
+	if f.statuses[gateSHA("d")].Conclusion != "failure" || len(gate.ledger) != 0 {
+		t.Fatalf("restart kept an approval it could not prove again: %+v", f.statuses[gateSHA("d")])
+	}
+}
+
+// A red head left by the old head fallback is retired to pending once; heads
+// without a gate status stay without one.
+func TestMergeGateRetiresOldRedHeads(t *testing.T) {
+	f := newGateFixture()
+	old := Check{SHA: gateSHA("a"), ExternalID: fmt.Sprintf("fc-head-v1:%d:%s", f.repo.ID, gateSHA("a")), Conclusion: "failure", Summary: "old"}
+	f.statuses[old.SHA] = old
+	gate, err := NewReconciler(filepath.Join(t.TempDir(), "gate.json"), f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t, gate)
+	if got := f.statuses[old.SHA]; got.Conclusion != "" || got.Summary != headFallback {
+		t.Fatalf("old red head not retired: %+v", got)
+	}
+}

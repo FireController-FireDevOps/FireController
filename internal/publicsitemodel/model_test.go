@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/presentationmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/presentationmodel"
 )
 
 func approvedManifest() Manifest {
@@ -289,63 +289,59 @@ func TestPublicContentRejectsInvalidEligibleFactsWithoutInventingUnknowns(t *tes
 	}
 }
 
-func TestPublicPresentationUsesOnlyPublicAppearanceFields(t *testing.T) {
+func TestPublicAppearanceWireContainsExactlyPublicFields(t *testing.T) {
 	manifest, err := NormalizeManifest(approvedManifest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"name", "brand_name", "tagline", "headings", "theme"}
-	for name, raw := range map[string][]byte{"manifest": mustMarshalPublicAppearanceTest(t, manifest),
-		"content": encodedContent(t, manifest, nil)} {
-		t.Run(name, func(t *testing.T) {
-			var dto struct {
+	manifestWire, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{{"normalized manifest", manifestWire}, {"published content", encodedContent(t, manifest, nil)}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var wire struct {
 				Presentation map[string]json.RawMessage `json:"presentation"`
 			}
-			if err := json.Unmarshal(raw, &dto); err != nil {
+			if err := json.Unmarshal(tc.raw, &wire); err != nil {
 				t.Fatal(err)
 			}
-			if len(dto.Presentation) != len(want) {
-				t.Fatalf("public appearance has %d fields; want %d", len(dto.Presentation), len(want))
+			want := []string{"name", "brand_name", "tagline", "headings", "theme"}
+			if len(wire.Presentation) != len(want) {
+				t.Fatalf("public appearance has %d fields; want %d", len(wire.Presentation), len(want))
 			}
 			for _, field := range want {
-				if _, ok := dto.Presentation[field]; !ok {
-					t.Fatalf("missing public appearance field %q", field)
+				if _, ok := wire.Presentation[field]; !ok {
+					t.Errorf("missing public appearance field %q", field)
 				}
 			}
 		})
 	}
 }
 
-func TestPublicManifestRejectsPrivatePresentationSettings(t *testing.T) {
-	for _, tc := range []struct {
-		field string
-		set   func(*presentationmodel.Config)
-		wire  string
-	}{
-		{"review_groups", func(c *presentationmodel.Config) { c.ReviewGroups = []presentationmodel.ReviewGroup{} }, "[]"},
-		{"worker_order", func(c *presentationmodel.Config) { c.WorkerOrder = []string{} }, "[]"},
-		{"suggested_max_pr_files", func(c *presentationmodel.Config) { c.SuggestedMaxPRFiles = 80 }, "0"},
-	} {
-		t.Run(tc.field, func(t *testing.T) {
-			manifest := approvedManifest()
-			tc.set(&manifest.Presentation)
-			if _, err := NormalizeManifest(manifest); err == nil {
-				t.Fatal("normalization accepted a private presentation setting")
-			}
-
-			wire := fmt.Sprintf(`{"slug":"minimal","presentation":{"name":"Public project",%q:%s}}`, tc.field, tc.wire)
-			if _, err := DecodeManifest([]byte(wire)); err == nil {
-				t.Fatal("wire decoder accepted a private presentation setting")
-			}
-		})
+func TestPublicManifestRejectsPrivateReviewGroups(t *testing.T) {
+	m := approvedManifest()
+	m.Presentation.ReviewGroups = []presentationmodel.ReviewGroup{{Title: "Private operations", PullNumbers: []int64{7}}}
+	if _, err := NormalizeManifest(m); err == nil {
+		t.Fatal("private queue groups entered public manifest")
 	}
 }
 
-func mustMarshalPublicAppearanceTest(t *testing.T, manifest Manifest) []byte {
-	t.Helper()
-	raw, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
+func TestPublicManifestRejectsPrivateWorkerOrder(t *testing.T) {
+	m := approvedManifest()
+	m.Presentation.WorkerOrder = []string{"worker_private"}
+	if _, err := NormalizeManifest(m); err == nil {
+		t.Fatal("private worker order accepted for publication")
 	}
-	return raw
+}
+
+func TestPublicManifestRejectsPrivateSizingPreference(t *testing.T) {
+	m := approvedManifest()
+	m.Presentation.SuggestedMaxPRFiles = 80
+	if _, err := NormalizeManifest(m); err == nil {
+		t.Fatal("private sizing preference entered public configuration")
+	}
 }

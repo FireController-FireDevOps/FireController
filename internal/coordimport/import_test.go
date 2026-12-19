@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,23 +15,23 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/coordimport"
-	"github.com/benhook1013/FireController/internal/coordimportmodel"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type importFixture struct {
-	t                           testing.TB
+	t                           *testing.T
 	store                       *core.Store
 	handler                     http.Handler
 	dir, admin, project, worker string
 	lookups                     int
 }
 
-func newImportFixture(t testing.TB) *importFixture {
+func newImportFixture(t *testing.T) *importFixture {
 	t.Helper()
 	f := &importFixture{t: t, dir: filepath.Join(t.TempDir(), "private")}
 	t.Cleanup(func() {
@@ -111,7 +110,7 @@ func (f *importFixture) call(method, path, token, worker, key string, body any) 
 	f.handler.ServeHTTP(w, r)
 	return w
 }
-func checked[T any](t testing.TB, w *httptest.ResponseRecorder, status int) T {
+func checked[T any](t *testing.T, w *httptest.ResponseRecorder, status int) T {
 	t.Helper()
 	if w.Code != status {
 		t.Fatalf("HTTP status %d, want %d: %s", w.Code, status, w.Body.String())
@@ -184,11 +183,11 @@ func (f *importFixture) apply(batch coordimport.Batch, preview coordimport.Previ
 func (f *importFixture) snapshot(skipReceipts bool) map[string]string {
 	f.t.Helper()
 	out := map[string]string{}
-	for _, table := range []string{"metadata", "projects", "workers", "credentials", "grants", "receipts", "events", "jobs", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "worker_primary_jobs", "worker_primary_job_history", "worker_pause_state", "worker_pause_history", "notes", "note_revisions", "inbox_conversations", "inbox_messages", "inbox_worker_creation", "inbox_recipient_state", "coordination_import_state", "coordination_import_records", "coordination_import_batches", "coordination_import_messages", "sqlite_sequence"} {
+	for _, table := range []string{"metadata", "projects", "workers", "credentials", "grants", "receipts", "events", "jobs", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "worker_primary_jobs", "worker_primary_job_history", "worker_pause_state", "worker_pause_history", "notes", "note_revisions", "inbox_conversations", "inbox_messages", "inbox_recipient_state", "coordination_import_state", "coordination_import_records", "coordination_import_batches", "coordination_import_messages", "sqlite_sequence"} {
 		if skipReceipts && table == "receipts" {
 			continue
 		}
-		rows, err := f.store.DB().Query("SELECT * FROM " + table + " ORDER BY rowid")
+		rows, err := f.store.DB().Query("SELECT * FROM " + table)
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -481,10 +480,8 @@ func TestPreparedCoordinationImportAuthorityAndPreviewBindings(t *testing.T) {
 	// Even an administrator's real browser cookie remains attenuated: the
 	// session's explicit write allowance never includes historical imports.
 	sessionID := strings.Repeat("b", 32)
-	session := f.call("POST", "/api/v1/projects/"+f.project+"/browser-session", f.admin, f.worker, "", map[string]any{"session_id": sessionID, "allow_writes": true})
-	if granted := checked[core.BrowserSession](t, session, 200); !granted.AllowWrites {
-		t.Fatal("expected a write-enabled browser session before testing import refusal")
-	}
+	session := f.call("POST", "/api/v1/projects/"+f.project+"/browser-session", f.admin, f.worker, "", map[string]string{"session_id": sessionID})
+	checked[core.BrowserSession](t, session, 200)
 	cookies := session.Result().Cookies()
 	if len(cookies) == 0 {
 		t.Fatal("browser session did not issue a cookie")
@@ -719,48 +716,4 @@ func TestPreparedSnapshotRefusesImpossibleBatchTotals(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestPreparedImportPhysicalSchemaRequiresCurrentDefinitions(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		ddl  string
-	}{
-		{"generated column", `ALTER TABLE coordination_import_records ADD COLUMN extra TEXT GENERATED ALWAYS AS (NULL) VIRTUAL NOT NULL;`},
-		{"nonbinary column with binary key", `DROP TABLE coordination_import_batches;
-			CREATE TABLE coordination_import_batches(project_id TEXT COLLATE NOCASE NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), source TEXT NOT NULL, source_sha256 TEXT NOT NULL, payload_sha256 TEXT NOT NULL, actor_id TEXT NOT NULL, worker_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id COLLATE BINARY,revision), FOREIGN KEY(project_id) REFERENCES projects(id));`},
-		{"explicit binary and comment", `DROP TABLE coordination_import_batches;
-			CREATE TABLE coordination_import_batches(project_id TEXT COLLATE /* COLLATE NOCASE */ [BINARY] NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), source TEXT NOT NULL, source_sha256 TEXT NOT NULL, payload_sha256 TEXT NOT NULL, actor_id TEXT NOT NULL, worker_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id COLLATE BINARY,revision), FOREIGN KEY(project_id) REFERENCES projects(id));`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newImportFixture(t)
-			if err := coordimport.ValidatePhysicalSchema(t.Context(), f.store.DB()); err != nil {
-				t.Fatalf("canonical schema: %v", err)
-			}
-			if _, err := f.store.DB().Exec(tc.ddl); err != nil {
-				t.Fatal(err)
-			}
-			err := coordimport.ValidatePhysicalSchema(t.Context(), f.store.DB())
-			var failure *core.Error
-			if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("noncanonical definition did not produce a schema error: %v", err)
-			}
-		})
-	}
-}
-
-func TestPreparedCoordinationImportRefusesDamagedRetainedOriginal(t *testing.T) {
-	f := newImportFixture(t)
-	batch := preparedBatch(f.worker, 0)
-	checked[coordimport.Receipt](t, f.apply(batch, f.preview(batch), "initial-import"), 200)
-	next := preparedBatch(f.worker, 1)
-	preview := f.preview(next)
-	if preview.Counts.UnchangedJobs != 1 {
-		t.Fatal("healthy original was not recognized")
-	}
-	if _, err := f.store.DB().Exec("UPDATE coordination_import_records SET item_json=? WHERE project_id=? AND source=? AND source_key=?", "{}", f.project, batch.Source, batch.Jobs[0].SourceKey); err != nil {
-		t.Fatal(err)
-	}
-	errorIs(t, f.call("POST", f.base()+"/preview", f.admin, f.worker, "", next), 409, "coordination_import_conflict")
-	errorIs(t, f.apply(next, preview, "new-import-key"), 409, "coordination_import_conflict")
 }

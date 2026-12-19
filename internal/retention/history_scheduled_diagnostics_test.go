@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
-	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,9 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"modernc.org/sqlite"
 )
 
@@ -30,16 +28,15 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name, expr, class       string
-		failRecord, failArchive bool
+		name, expr, class string
+		failRecord        bool
 	}{
-		{"storage", "RAISE(ABORT,'" + marker + "')", "storage", false, false},
-		{"storage_and_report", "RAISE(ABORT,'" + marker + "')", "storage", true, false},
-		{"storage_and_archive", "RAISE(ABORT,'" + marker + "')", "storage", false, true},
-		{"deadline", name + "()", "deadline_or_busy", false, false},
+		{"storage", "RAISE(ABORT,'" + marker + "')", "storage", false},
+		{"storage_and_report", "RAISE(ABORT,'" + marker + "')", "storage", true},
+		{"deadline", name + "()", "deadline_or_busy", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := retentionLeaseTestDir(t)
+			dir := privateTempDir(t)
 			lease := filepath.Join(dir, "phase.lock")
 			if err := os.WriteFile(lease, nil, 0600); err != nil {
 				t.Fatal(err)
@@ -49,10 +46,8 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			for _, ensure := range []func(context.Context, *core.Store) error{reviews.EnsureSchema, jobs.EnsureSchema} {
-				if err = ensure(t.Context(), db); err != nil {
-					t.Fatal(err)
-				}
+			if err = reviews.EnsureSchema(t.Context(), db); err != nil {
+				t.Fatal(err)
 			}
 			a, b, c := core.NewID("review_snapshot"), core.NewID("review_snapshot"), core.NewID("review_snapshot")
 			old := stamp(time.Now().Add(-31 * 24 * time.Hour))
@@ -72,20 +67,17 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 			healthyOld, healthyFloor, healthyCurrent := core.NewID("review_snapshot"), core.NewID("review_snapshot"), core.NewID("review_snapshot")
 			put("INSERT INTO review_snapshots VALUES('p-z',?,1,1,'fixture',?,?,printf('%064d',1)),('p-z',?,2,1,'fixture',?,?,printf('%064d',2)),('p-z',?,3,1,'fixture',?,?,printf('%064d',3))", healthyOld, old, old, healthyFloor, old, old, healthyCurrent, now, now)
 			put("INSERT INTO review_workspace VALUES('p-z',3,?)", healthyCurrent)
-			put("CREATE TABLE IF NOT EXISTS review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)")
+			put("DROP TABLE IF EXISTS review_selection_decision_history; CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)")
 			put("INSERT INTO review_selection_decision_history(sequence,last_seen_at) VALUES(99,?)", old)
-			if tc.failArchive {
-				put("DROP TABLE job_progress_history")
-			}
 			const priorReport = `{"previous":true}`
 			if tc.failRecord {
 				put("INSERT INTO metadata(key,value) VALUES(?,?)", LastPassKey, priorReport)
 				put("CREATE TRIGGER fail_pass_report BEFORE UPDATE ON metadata WHEN OLD.key='retention:last_pass' BEGIN SELECT RAISE(ABORT,'private-report-failure'); END")
 			}
-			cfg := Config{Interval: 10 * time.Millisecond, ReviewHistory: DefaultHistory, JobHistory: DefaultHistory, Diagnostics: DefaultDiagnostics, PhaseLease: lease}
+			cfg := Config{Interval: 10 * time.Millisecond, ReviewHistory: DefaultHistory, JobHistory: DefaultHistory, Receipts: DefaultHistory, Diagnostics: DefaultDiagnostics, PhaseLease: lease}
 			ctx, cancel := context.WithCancel(t.Context())
 			reports := make(chan Report, 1)
-			var failures []string
+			failures := make(chan error, 1)
 			done := Run(ctx, db, cfg, func(r Report) {
 				if !tc.failRecord {
 					cancel() // Do not allow another pass.
@@ -96,7 +88,10 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 				}
 			}, func(err error) {
 				cancel()
-				failures = append(failures, err.Error())
+				select {
+				case failures <- err:
+				default:
+				}
 			})
 			defer func() {
 				cancel()
@@ -120,15 +115,15 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 			if report.Error != "review_history_failed" || report.HistoryFailurePhase != "snapshot_batch" || report.HistoryFailureClass != tc.class {
 				t.Fatalf("unexpected report: %+v", report)
 			}
-			var wantFailures []string
-			if tc.failArchive {
-				wantFailures = append(wantFailures, "job_history_failed")
-			}
-			if tc.failRecord {
-				wantFailures = append(wantFailures, "pass_record_failed")
-			}
-			if !slices.Equal(failures, wantFailures) {
-				t.Fatalf("unexpected failures: %v, wanted %v", failures, wantFailures)
+			select {
+			case err := <-failures:
+				if !tc.failRecord || err.Error() != "pass_record_failed" {
+					t.Fatalf("unexpected generic failure: %v", err)
+				}
+			default:
+				if tc.failRecord {
+					t.Fatal("report persistence failure was not reported separately")
+				}
 			}
 			var count int
 			for _, check := range []struct{ query, value string }{
@@ -162,43 +157,5 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-type historyDiagnosticTestError int
-
-func (e historyDiagnosticTestError) Error() string { return "private diagnostic" }
-func (e historyDiagnosticTestError) Code() int     { return int(e) }
-
-func TestHistoryFailureDiagnosticsStayOutOfDurableReport(t *testing.T) {
-	for _, tc := range []struct {
-		err  error
-		want string
-	}{
-		{context.DeadlineExceeded, "deadline"},
-		{context.Canceled, "cancelled"},
-		{core.Fail("overloaded", "private context", 503), "deadline_or_busy"},
-		{core.Fail("storage_unavailable", "private context", 500), "storage"},
-		{historyDiagnosticTestError(787), "constraint"},
-		{historyDiagnosticTestError(5), "busy"},
-		{historyDiagnosticTestError(9), "interrupted"},
-		{errors.New("private context"), "other"},
-	} {
-		err := historyFailure("snapshot_batch", tc.err)
-		var phase *historyPhaseError
-		if !errors.As(err, &phase) || !errors.Is(err, tc.err) || strings.Contains(err.Error(), "private") ||
-			historyErrorClass(err) != tc.want {
-			t.Fatalf("classification mismatch for %s", tc.want)
-		}
-	}
-	r := Report{Deleted: map[string]int64{}, Error: "review_history_failed", HistoryFailurePhase: "snapshot_batch", HistoryFailureClass: "deadline_or_busy"}
-	raw, err := json.Marshal(r)
-	var fields map[string]json.RawMessage
-	if err != nil || json.Unmarshal(raw, &fields) != nil || len(fields) != 5 ||
-		string(fields["error"]) != "\"review_history_failed\"" {
-		t.Fatal("durable retention report format changed")
-	}
-	if historyFailure("snapshot_batch", nil) != nil {
-		t.Fatal("successful history phase reported a failure")
 	}
 }

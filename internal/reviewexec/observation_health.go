@@ -7,14 +7,17 @@ import (
 	"slices"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func lifecycleErrorCode(err error) string {
 	if err == nil {
 		return ""
+	}
+	if code := lifecycleLocalErrorCode(err); code != "" {
+		return code
 	}
 	var failure *reviewprovider.Error
 	if errors.As(err, &failure) && identifier.MatchString(failure.Code) {
@@ -22,6 +25,24 @@ func lifecycleErrorCode(err error) string {
 	}
 	return "provider_unavailable"
 }
+func lifecycleLocalErrorCode(err error) string {
+	var local *core.Error
+	switch {
+	case reviewprovider.IsGitHubRequestDeadline(err), errors.Is(err, context.DeadlineExceeded):
+		return "controller_timeout"
+	case errors.Is(err, context.Canceled):
+		return "controller_canceled"
+	case errors.As(err, &local):
+		switch local.Code {
+		case "overloaded", "local_planning_overloaded":
+			return "controller_overloaded"
+		case "storage_unavailable":
+			return "controller_unavailable"
+		}
+	}
+	return ""
+}
+
 func observationTime(at time.Time) string {
 	if at.IsZero() {
 		return ""
@@ -75,12 +96,25 @@ func (e *Engine) ObservationHealth(ctx context.Context, project string, pulls []
 		}
 		h.State = "unavailable"
 		if running {
+			now := s.options.Now()
 			s.mu.Lock()
 			due := s.due[lifecycleKey{project, pull.Number}]
-			account := s.accounts[e.capabilities[c.CapabilityID].Provider+"\x00"+e.capabilities[c.CapabilityID].Account]
+			capability := e.capabilities[c.CapabilityID]
+			account := s.accounts[capability.Provider+"\x00"+capability.Account]
+			sameComparison := due.ciHead == pull.HeadSHA && due.ciBaseSHA == pull.BaseSHA && due.ciBaseRef == pull.BaseRef
+			var timing *reviews.CITiming
+			if sameComparison && due.ciGateState == "pending" && pull.State == "open" && !pull.ParentBaseMoved &&
+				due.ciTiming.Fingerprint == capability.Fingerprint {
+				timing = s.ciTimingForDisplay(due.ciTiming, pull.HeadSHA, now)
+			}
 			s.mu.Unlock()
-			now := s.options.Now()
-			h = reviews.PullObservationHealth{State: "waiting", CheckedAt: observationTime(due.checkedAt), LastSuccessAt: observationTime(due.successAt), NextCheckAt: observationTime(due.next), Error: due.lastErrorCode, CICheckedAt: observationTime(due.ciCheckedAt), CIError: due.ciError, HostedCheckedAt: observationTime(due.hostedCheckedAt), HostedError: due.hostedError}
+			h = reviews.PullObservationHealth{State: "waiting", CheckedAt: observationTime(due.checkedAt), LastSuccessAt: observationTime(due.successAt), NextCheckAt: observationTime(due.next), Error: due.lastErrorCode, HostedCheckedAt: observationTime(due.hostedCheckedAt), HostedError: due.hostedError}
+			if sameComparison {
+				h.CIGateRef, h.CIGateState = due.ciGateRef, due.ciGateState
+				h.CIRequiredChecks, h.CIFailedChecks = due.ciRequiredChecks, due.ciFailedChecks
+				h.CITiming = timing
+				h.CICheckedAt, h.CIError = observationTime(due.ciCheckedAt), due.ciError
+			}
 			if h.Error == "" {
 				// Repository/pull reads and local publication can fail before an
 				// enrichment collector has a channel-specific diagnostic. Keep

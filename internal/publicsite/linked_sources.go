@@ -7,9 +7,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
 
 type linkedJob struct {
@@ -20,11 +20,11 @@ func linkedSourceUnavailable() error {
 	return core.Fail("publication_source_unavailable", "A selected public source or exact revision is unavailable in this project.", 409)
 }
 
-// linkedSourceReadError distinguishes a scoped missing record from read or
-// stored-state failure without exposing storage error detail to callers.
+// linkedSourceReadError distinguishes a confirmed missing selection from an
+// unavailable read without returning source or storage details.
 func linkedSourceReadError(err error) error {
-	var sourceErr *core.Error
-	if errors.Is(err, sql.ErrNoRows) || (errors.As(err, &sourceErr) && sourceErr.Code == "not_found") {
+	var problem *core.Error
+	if errors.Is(err, sql.ErrNoRows) || (errors.As(err, &problem) && problem.Code == "not_found") {
 		return linkedSourceUnavailable()
 	}
 	return unavailable()

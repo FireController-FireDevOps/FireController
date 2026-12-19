@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/coordimport"
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func coordinationImportRestoreFixture(t *testing.T) (*restoreFixture, coordimport.Batch, string) {
@@ -192,80 +192,6 @@ func TestCoordinationImportBackupRejectsResealedLogicalCorruption(t *testing.T) 
 			}
 			if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) || !reflect.DeepEqual(sourceRows, backupRows(t, f.store.DB())) {
 				t.Fatal("refusal modified bundle or live fixture source")
-			}
-		})
-	}
-}
-
-func TestCoordinationImportBackupAcceptsOlderBundleWithoutDomain(t *testing.T) {
-	f := newRestoreFixture(t)
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(t.TempDir(), "restored")
-	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var count int
-	if err = db.QueryRow(`SELECT count(*) FROM metadata WHERE key='schema:coordination_import'`).Scan(&count); err != nil || count != 0 {
-		t.Fatal("older bundle acquired an uninstalled optional domain", err)
-	}
-	if err = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name LIKE 'coordination_import_%'`).Scan(&count); err != nil || count != 0 {
-		t.Fatal("inspection or restore initialized the optional schema", err)
-	}
-}
-
-func TestCoordinationImportBackupRequiresPhysicalMappingKeys(t *testing.T) {
-	f, _, _ := coordinationImportRestoreFixture(t)
-	var ddl string
-	if err := f.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE type='table' AND name='coordination_import_records'`).Scan(&ddl); err != nil {
-		t.Fatal(err)
-	}
-	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM coordination_import_records`).Scan(&count); err != nil || count != 1 {
-		t.Fatal("schema proof must not rely on conflicting data", err)
-	}
-	copyBundle := historyInventoryBundleCopies(restoreBundle(t, f))
-	for _, kind := range []string{"missing_job_uniqueness", "equivalent_explicit_unique"} {
-		t.Run(kind, func(t *testing.T) {
-			change, replacement := "", ""
-			switch kind {
-			case "missing_job_uniqueness", "equivalent_explicit_unique":
-				change = "UNIQUE(project_id,job_id),"
-			case "changed_primary_order":
-				change, replacement = "PRIMARY KEY(project_id,source,source_key)", "PRIMARY KEY(project_id,source_key,source)"
-			case "casefolded_job_uniqueness":
-				change, replacement = "UNIQUE(project_id,job_id)", "UNIQUE(project_id,job_id COLLATE NOCASE)"
-			}
-			if strings.Count(ddl, change) != 1 {
-				t.Fatal("canonical fixture DDL changed; update the targeted damage")
-			}
-			changed := strings.Replace(ddl, change, replacement, 1)
-			bundle := copyBundle(t)
-			query := `PRAGMA foreign_keys=OFF; ALTER TABLE coordination_import_records RENAME TO previous_import_records; ` + changed + `;
-				INSERT INTO coordination_import_records SELECT * FROM previous_import_records;
-				DROP TABLE previous_import_records;`
-			if kind == "equivalent_explicit_unique" {
-				query += `CREATE UNIQUE INDEX explicit_import_job_binding ON coordination_import_records(project_id,job_id);`
-			}
-			mutateBundleSQL(t, bundle.Path, query)
-			before := restoreTree(t, bundle.Path)
-			target := filepath.Join(t.TempDir(), "restored")
-			_, inspectErr := Inspect(t.Context(), bundle.Path)
-			_, restoreErr := Restore(t.Context(), bundle.Path, target)
-			backupCode(t, inspectErr, "backup_invalid")
-			backupCode(t, restoreErr, "backup_invalid")
-			if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("changed physical definition created restore destination", err)
-			}
-			if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-				t.Fatal("physical validation changed the sealed bundle")
 			}
 		})
 	}

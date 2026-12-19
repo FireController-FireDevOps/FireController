@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,8 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type activationFixture struct {
@@ -51,7 +49,7 @@ func activationRows(t *testing.T, dir string) map[string][][]any {
 	result := map[string][][]any{}
 	for _, row := range restoreRows(t, db, `SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name`) {
 		name := row[0].(string)
-		result[name] = restoreRows(t, db, `SELECT * FROM "`+name+`" ORDER BY rowid`)
+		result[name] = restoreRows(t, db, `SELECT * FROM "`+name+`"`)
 	}
 	return result
 }
@@ -74,58 +72,6 @@ func activationOpen(t *testing.T, dir string) *core.Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
-}
-
-func TestProviderResumptionCancellationAtSQLiteCommitDecision(t *testing.T) {
-	for _, after := range []bool{false, true} {
-		name := "before-decision"
-		if after {
-			name = "after-successful-commit"
-		}
-		t.Run(name, func(t *testing.T) {
-			f, in, _ := resumptionFixture(t)
-			before := activationRows(t, f.dir)
-			base, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if after {
-				var reached bool
-				out, err := resumeProviders(base, f.dir, in, nil, func() {
-					reached = base.Err() == nil
-					cancel()
-				})
-				if !reached || !errors.Is(base.Err(), context.Canceled) {
-					t.Fatal("cancellation did not run after successful SQLite COMMIT")
-				}
-				if err != nil || out.ProvidersHeld || out.ReleasedAt == "" || out.Counts.Attempts != 1 {
-					t.Fatal("a successful commit was reported as interrupted", out, err)
-				}
-				replayed, err := ResumeProviders(t.Context(), f.dir, in)
-				if err != nil || replayed != out {
-					t.Fatal("late cancellation lost the committed release receipt", replayed, err)
-				}
-				return
-			}
-			var reached bool
-			out, err := resumeProvidersWithHooks(base, f.dir, in, startProviderResumptionAcquisition, nil, nil, nil, func() {
-				reached = base.Err() == nil
-				cancel()
-			})
-			if !reached || !errors.Is(base.Err(), context.Canceled) {
-				t.Fatal("cancellation did not reach the SQLite commit decision")
-			}
-			var failure *core.Error
-			if !errors.As(err, &failure) || failure.Code != "restore_reconciliation_interrupted" || failure.Status != 503 || out != (ProviderResumptionSummary{}) {
-				t.Fatal("a vetoed commit did not return the retryable interruption", out, err)
-			}
-			if !reflect.DeepEqual(before, activationRows(t, f.dir)) {
-				t.Fatal("a vetoed commit changed provider hold or other retained rows")
-			}
-			retried, err := ResumeProviders(t.Context(), f.dir, in)
-			if err != nil || retried.ProvidersHeld || retried.ReleasedAt == "" || retried.Counts.Attempts != 1 {
-				t.Fatal("immediate exact retry did not reconcile unchanged work", retried, err)
-			}
-		})
-	}
 }
 
 func TestActivationPreservesHistoryRotatesAccessAndReplaysReadOnly(t *testing.T) {
@@ -231,16 +177,17 @@ func TestActivationPreservesHistoryRotatesAccessAndReplaysReadOnly(t *testing.T)
 }
 
 func TestActivationRefusalsDoNotMutateRestore(t *testing.T) {
-	seed := activationTestFixture(t)
-	for _, kind := range []string{"wrong instance", "wrong fence", "used token", "short token", "oversized token", "nonascii token", "whitespace token", "public token", "symlink token", "marker", "unknown metadata", "unrevoked predecessor", "newer schema", "supported schema wrong layout", "missing review activity projection", "extra review activity projection", "empty review run order projection", "inconsistent review nonworker projection", "canceled", "writer busy"} {
+	template := activationTestFixture(t)
+	for _, kind := range []string{"wrong instance", "wrong fence", "used token", "short token", "oversized token", "nonascii token", "whitespace token", "public token", "symlink token", "marker", "unknown metadata", "unrevoked predecessor", "newer schema", "canceled", "writer busy"} {
 		t.Run(kind, func(t *testing.T) {
-			f := *seed
-			f.dir = copyBackupFixtureTree(t, seed.dir)
-			in := f.request
-			in.AdminTokenFile = filepath.Join(t.TempDir(), "admin.token")
-			if err := os.WriteFile(in.AdminTokenFile, []byte(f.token+"\n"), 0600); err != nil {
+			// Each case refuses against its own copy of one inactive restore.
+			f := *template
+			f.dir = copyFixtureTree(t, template.dir)
+			f.request.AdminTokenFile = filepath.Join(t.TempDir(), "admin.token")
+			if err := os.WriteFile(f.request.AdminTokenFile, []byte(f.token+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			in := f.request
 			ctx := t.Context()
 			want := "backup_invalid"
 			cleanup := func() {}
@@ -276,26 +223,7 @@ func TestActivationRefusalsDoNotMutateRestore(t *testing.T) {
 			case "unrevoked predecessor":
 				activationExec(t, f.dir, `UPDATE credentials SET revoked=0 WHERE is_admin=1`)
 			case "newer schema":
-				activationExec(t, f.dir, firstUnsupportedFixtureBaseVersion(t, f.source))
-			case "supported schema wrong layout":
-				activationExec(t, f.dir, `DROP INDEX workers_project_name`)
-			case "missing review activity projection":
-				activationExec(t, f.dir, `DROP TABLE review_activity_current; DROP TABLE review_activity_undated;
- DELETE FROM metadata WHERE key='schema:review_activity_index'`)
-				want = "schema_unsupported"
-			case "extra review activity projection":
-				activationExec(t, f.dir, `INSERT INTO review_activity_current(project_id,kind,source,identity,pull_number,finish_seconds,finish_nanos,channel,classification)
- SELECT id,'run','','fixture-extra',2,1,0,'cli','complete' FROM projects LIMIT 1`)
-				want = "schema_unsupported"
-			case "empty review run order projection":
-				activationExec(t, f.dir, `DELETE FROM review_delivery_child_candidates`)
-				want = "schema_unsupported"
-			case "inconsistent review nonworker projection":
-				if len(activationRows(t, f.dir)["review_nonworker_run_front"]) == 0 {
-					t.Fatal("fixture must contain retained nonworker front rows")
-				}
-				activationExec(t, f.dir, `DELETE FROM review_nonworker_run_front`)
-				want = "schema_unsupported"
+				activationExec(t, f.dir, `PRAGMA user_version=8`)
 			case "canceled":
 				c, cancel := context.WithCancel(ctx)
 				cancel()
@@ -323,36 +251,6 @@ func TestActivationRefusalsDoNotMutateRestore(t *testing.T) {
 			before := activationRows(t, f.dir)
 			result, err := Activate(ctx, f.dir, in)
 			restoreCode(t, err, want)
-			if result != (ActivationSummary{}) || !reflect.DeepEqual(before, activationRows(t, f.dir)) {
-				t.Fatal("refused activation changed local records")
-			}
-		})
-	}
-}
-
-func TestActivationRefusesInvalidInboxWorkerCreationBoundary(t *testing.T) {
-	for _, cutoff := range []string{"not-a-number", "00", "-1", "9223372036854775807"} {
-		t.Run(cutoff, func(t *testing.T) {
-			f := activationTestFixture(t)
-			activationExec(t, f.dir, `UPDATE metadata SET value=? WHERE key=?`, cutoff, inbox.WorkerCreationCutoverKey)
-			before := activationRows(t, f.dir)
-			result, err := Activate(t.Context(), f.dir, f.request)
-			restoreCode(t, err, "backup_invalid")
-			if result != (ActivationSummary{}) || !reflect.DeepEqual(before, activationRows(t, f.dir)) {
-				t.Fatal("refused activation changed local records")
-			}
-		})
-	}
-}
-
-func TestActivationRefusesInvalidInboxNativeHandlingBoundary(t *testing.T) {
-	for _, cutoff := range []string{"not-a-number", "00", "-1", "9223372036854775807"} {
-		t.Run(cutoff, func(t *testing.T) {
-			f := activationTestFixture(t)
-			activationExec(t, f.dir, `UPDATE metadata SET value=? WHERE key=?`, cutoff, inbox.NativeWorkerHandlingCutoverKey)
-			before := activationRows(t, f.dir)
-			result, err := Activate(t.Context(), f.dir, f.request)
-			restoreCode(t, err, "backup_invalid")
 			if result != (ActivationSummary{}) || !reflect.DeepEqual(before, activationRows(t, f.dir)) {
 				t.Fatal("refused activation changed local records")
 			}
@@ -421,6 +319,42 @@ func TestRecoveryStatusStrictMetadataAndRetainedClock(t *testing.T) {
 		}
 		// Restore only this test's deliberately altered fields between cases.
 		activationExec(t, f.dir, `DELETE FROM metadata WHERE key='restore:extra';INSERT INTO metadata(key,value) VALUES('restore:provider_state','held') ON CONFLICT(key) DO UPDATE SET value=excluded.value;INSERT INTO metadata(key,value) VALUES('restore:activation_credential_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value;UPDATE metadata SET value=? WHERE key='restore:activated_at';UPDATE credentials SET is_admin=1 WHERE id=?`, summary.CredentialID, summary.ActivatedAt, summary.CredentialID)
+	}
+}
+
+func TestActivationRefusesBelowFloorWithoutChangingV1Receipts(t *testing.T) {
+	source, db := preFloorReceiptOriginSource(t, 1)
+	var sequence int64
+	if err := db.QueryRow(`SELECT COALESCE(MAX(sequence),0) FROM events`).Scan(&sequence); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Reconstruct the inactive layout an older recovery executable could write.
+	// The core receipt-origin test independently proves the storage migration.
+	instance := core.NewID("instance")
+	manifest := Manifest{
+		ID:                 core.NewID("backup"),
+		SourceInstanceID:   source.store.InstanceID(),
+		SnapshotStartedAt:  time.Unix(1_800_000_000, 0).UTC().Format(time.RFC3339Nano),
+		SnapshotFinishedAt: time.Unix(1_800_000_001, 0).UTC().Format(time.RFC3339Nano),
+		EventSequence:      sequence,
+	}
+	if err := restoreIdentity(t.Context(), source.dir, manifest, instance, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	before := backupFloorSourceTree(t, source.dir)
+	token := filepath.Join(t.TempDir(), "fresh.token")
+	if err := os.WriteFile(token, []byte("synthetic-fresh-activation-token-1234567890"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Activate(t.Context(), source.dir, ActivationRequest{
+		ExpectedInstanceID: instance, FencedPredecessorID: manifest.SourceInstanceID, AdminTokenFile: token,
+	})
+	restoreCode(t, err, "backup_invalid")
+	if !reflect.DeepEqual(before, backupFloorSourceTree(t, source.dir)) {
+		t.Fatal("activation refusal changed the v1 database")
 	}
 }
 

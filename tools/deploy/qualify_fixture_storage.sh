@@ -18,6 +18,7 @@ for executable in strace fallocate mkfs.ext4 findmnt mountpoint timeout; do comm
 parent="$(mktemp -d "$RUNNER_TEMP/fc-storage-proof.XXXXXX")"
 mount_path="$parent/volume"
 image="$parent/private.ext4"
+mount_pending=
 mount_attempted=
 retain_fixture() {
     printf '%s\n' 'Fixture volume not proven unmounted; leaving its directory in place' >&2 || :
@@ -26,6 +27,8 @@ retain_fixture() {
 }
 cleanup() {
     local status=$? probe
+    # A mount still in flight can complete after every probe below.
+    [[ -z "${mount_pending:-}" ]] || retain_fixture "$status"
     # Before a mount was attempted, the absent volume cannot need unmounting.
     # rmdir refuses any unexpected contents and never follows a symlink.
     if [[ -z "${mount_attempted:-}" && -d "$parent" && ! -L "$parent" && ! -e "$mount_path" && ! -L "$mount_path" ]]; then
@@ -50,7 +53,9 @@ cleanup() {
         probe=$?
         (( probe == 32 )) || retain_fixture "$status"
     fi
-    if ! rm -rf -- "$parent" && (( status == 0 )); then status=1; fi
+    # A mount that completed after the probes (an interrupted `sudo mount`)
+    # is never entered: removal stays on the parent's filesystem and fails.
+    if ! rm -rf --one-file-system -- "$parent" && (( status == 0 )); then status=1; fi
     exit "$status"
 }
 trap cleanup EXIT
@@ -59,7 +64,9 @@ fallocate -l 32M "$image"
 mkfs.ext4 -q -F -m 0 -E nodiscard "$image"
 [[ "$(stat -c %b "$image")" -ge 65536 ]]
 mount_attempted=1
+mount_pending=1
 sudo mount -o loop,nosuid,nodev "$image" "$mount_path"
+mount_pending=
 sudo mount --make-private "$mount_path"
 sudo chown "$(id -u):$(id -g)" "$mount_path"
 chmod 700 "$mount_path"

@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/publicsitemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 )
 
 var publicSaltPattern = regexp.MustCompile(`^public_salt_[0-9a-f]{32}$`)
@@ -22,10 +22,13 @@ func canonicalJobStatus(value string) bool {
 	return value == "active" || value == "parked" || value == "blocked" || value == "completed"
 }
 
-func orderedTitleSubsequence(values, enrolled []string) bool {
+// Match the historical headline and status to one retained progress card.
+// Later milestones carry only a title and must follow the headline in order.
+func orderedLaneSubsequence(lane WorkerLane, enrolled []Card) bool {
 	position := 0
-	for _, value := range values {
-		for position < len(enrolled) && enrolled[position] != value {
+	for i, title := range lane.Milestones {
+		for position < len(enrolled) && (enrolled[position].Title != title ||
+			i == 0 && enrolled[position].Status != lane.Status) {
 			position++
 		}
 		if position == len(enrolled) {
@@ -53,13 +56,12 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 		for i := range expected.Progress {
 			progress[expected.Progress[i].Key] = i
 		}
-		selectedTitles := make([]string, 0, len(stored.JobRefs))
+		selectedCards := make([]Card, 0, len(stored.JobRefs))
 		for _, ref := range stored.JobRefs {
 			i, found := progress[ref.Key]
 			if !found {
 				return unavailable()
 			}
-			selectedTitles = append(selectedTitles, expected.Progress[i].Title)
 			var status string
 			for _, card := range observed.Progress {
 				if card.Key == ref.Key {
@@ -71,6 +73,7 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 				return unavailable()
 			}
 			expected.Progress[i].Status = status
+			selectedCards = append(selectedCards, expected.Progress[i])
 		}
 		lanes := make(map[string]int, len(expected.WorkerLanes))
 		for i := range expected.WorkerLanes {
@@ -88,7 +91,7 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 					break
 				}
 			}
-			if lane == nil || lane.Label != ref.Label || len(lane.Milestones) > MaxMilestones || !orderedTitleSubsequence(lane.Milestones, selectedTitles) {
+			if lane == nil || lane.Label != ref.Label || len(lane.Milestones) > MaxMilestones || !orderedLaneSubsequence(*lane, selectedCards) {
 				return unavailable()
 			}
 			if len(lane.Milestones) == 0 {

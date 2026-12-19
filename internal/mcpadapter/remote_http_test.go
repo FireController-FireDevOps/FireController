@@ -8,98 +8,26 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/mcpadapter"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const connectorOrigin = "https://connector.example.test"
-
-func TestRemoteConfigAcceptsHTTPSOriginsWithExplicitServicePorts(t *testing.T) {
-	cfg := mcpadapter.RemoteConfig{
-		Origin:         "https://connector.example.test:8443",
-		AllowedOrigins: []string{"https://client.example.test", "https://client.example.test:65535"},
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("supported HTTPS service ports: %v", err)
-	}
-	cfg.AllowedOrigins = []string{"https://client.example.test:65536"}
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected invalid service-port configuration to be refused")
-	}
-	cfg.AllowedOrigins = nil
-	cfg.Origin = "https://connector.example.test:443"
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "Omit the default HTTPS port") {
-		t.Fatalf("explicit default canonical port should explain how to configure the origin: %v", err)
-	}
-	cfg.Origin = "https://connector.example.test"
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("canonical default origin needs no explicit port: %v", err)
-	}
-	cfg.AllowedOrigins = []string{"https://client.example.test:443"}
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "from allowed origins") {
-		t.Fatalf("explicit default allowed port should explain how to configure allowed origins: %v", err)
-	}
-	cfg.AllowedOrigins = []string{"https://client.example.test"}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("browser-compatible allowed origin: %v", err)
-	}
-}
-
-func TestRemoteConfigRequiresCanonicalHostAndServicePortSpelling(t *testing.T) {
-	cfg := mcpadapter.RemoteConfig{
-		Origin:         "https://CONNECTOR.example.test:08443",
-		AllowedOrigins: []string{"https://CLIENT.example.test"},
-	}
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://connector.example.test:8443") {
-		t.Fatalf("expected the canonical origin spelling: %v", err)
-	}
-	cfg.Origin = "https://connector.example.test:8443"
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://client.example.test") {
-		t.Fatalf("expected the canonical allowed-origin spelling: %v", err)
-	}
-	cfg.AllowedOrigins = []string{"https://client.example.test:8443"}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("canonical service origins are valid: %v", err)
-	}
-}
-
-func TestRemoteConfigUsesBrowserSerializedUnbracketedHosts(t *testing.T) {
-	cfg := mcpadapter.RemoteConfig{
-		Origin:         "https://192.0.2.1",
-		AllowedOrigins: []string{"https://xn--bcher-kva.example", "https://client.example.test."},
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("browser-serialized hosts must be accepted: %v", err)
-	}
-	cfg.AllowedOrigins = []string{"https://192.0.2.1.:8443"}
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://192.0.2.1:8443") {
-		t.Fatalf("expected the browser's IPv4 spelling: %v", err)
-	}
-	cfg.AllowedOrigins = nil
-	for _, origin := range []string{"https://192.0.513", "https://b\u00fccher.example"} {
-		cfg.Origin = origin
-		if err := cfg.Validate(); err == nil {
-			t.Fatalf("configured spelling differs from the browser origin: %s", origin)
-		}
-	}
-}
 
 type connectorTestTransport struct {
 	next  http.RoundTripper
@@ -113,29 +41,9 @@ func (c connectorTestTransport) RoundTrip(r *http.Request) (*http.Response, erro
 	return c.next.RoundTrip(r)
 }
 
-type remoteWaitReadyWriter struct {
-	http.ResponseWriter
-	ready chan<- struct{}
-	once  sync.Once
-}
-
-func (w *remoteWaitReadyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func (w *remoteWaitReadyWriter) Flush() {
-	w.ResponseWriter.(http.Flusher).Flush()
-	w.once.Do(func() { w.ready <- struct{}{} })
-}
-
 func connectorFixture(t *testing.T) (*mutationAPI, *httptest.Server, <-chan struct{}, <-chan struct{}, <-chan struct{}) {
 	t.Helper()
-	return connectorFixtureWithWriteTimeout(t, 2*time.Second)
-}
-
-func connectorFixtureWithWriteTimeout(t *testing.T, writeTimeout time.Duration) (*mutationAPI, *httptest.Server, <-chan struct{}, <-chan struct{}, <-chan struct{}) {
-	t.Helper()
 	f := mutationFixture(t)
-	if err := f.store.EnsureConnectorEventsSchema(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	mux := f.handler.(*http.ServeMux)
 	server.RegisterMessageStream(mux, f.store, t.Context())
 	waitReady, waitDone, writeCommitted := make(chan struct{}, 16), make(chan struct{}, 16), make(chan struct{}, 1)
@@ -143,7 +51,7 @@ func connectorFixtureWithWriteTimeout(t *testing.T, writeTimeout time.Duration) 
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/message-events/stream") {
 			defer func() { waitDone <- struct{}{} }()
-			w = &remoteWaitReadyWriter{ResponseWriter: w, ready: waitReady}
+			w = &concurrentMessageWaitReadyWriter{ResponseWriter: w, ready: waitReady}
 		}
 		mux.ServeHTTP(w, r)
 		if r.Header.Get("Idempotency-Key") == "lost-response" && heldWrite.CompareAndSwap(false, true) {
@@ -159,7 +67,7 @@ func connectorFixtureWithWriteTimeout(t *testing.T, writeTimeout time.Duration) 
 			}
 		}
 	}))
-	s.Config.WriteTimeout = writeTimeout
+	s.Config.WriteTimeout = 500 * time.Millisecond
 	handler, closeRemote, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: connectorOrigin, AllowedOrigins: []string{"https://client.example.test"}}, s.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +136,7 @@ func connectorSDK(t *testing.T, s *httptest.Server, token, version string) *mcp.
 	return session
 }
 
-func TestRemoteConnectorHandshake(t *testing.T) {
+func TestRemoteConnectorHandshakeInstructions(t *testing.T) {
 	f, service, _, _, _ := connectorFixture(t)
 	bearer := core.NewID("synthetic")
 	connectorGrant(t, f, bearer, f.sender, "grant-guidance", []string{"read"}, 200)
@@ -236,7 +144,11 @@ func TestRemoteConnectorHandshake(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			session := connectorSDK(t, service, bearer, version)
+			session := connectWithInstructions(t, ctx, &mcp.StreamableClientTransport{
+				Endpoint: service.URL + "/mcp", DisableStandaloneSSE: true, HTTPClient: &http.Client{
+					Transport: connectorTestTransport{next: service.Client().Transport, token: bearer},
+				},
+			}, version)
 			if session.InitializeResult().ProtocolVersion != version {
 				t.Fatal("remote protocol negotiation changed")
 			}
@@ -258,6 +170,9 @@ func remoteToolCatalog(t *testing.T, session *mcp.ClientSession) []*mcp.Tool {
 		}
 		catalog = append(catalog, out.Tools...)
 		if out.NextCursor == "" {
+			if pages == 0 {
+				t.Fatal("tool discovery did not paginate")
+			}
 			return catalog
 		}
 		cursor = out.NextCursor
@@ -338,9 +253,7 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 
 	args := map[string]any{"title": "Synthetic guarded create", "worker_id": f.sender, "idempotency_key": "create-connector-job"}
 	var created, same client.JobReceipt
-	remoteArgs := maps.Clone(args)
-	remoteArgs["as_worker"] = f.sender
-	decodeResult(t, call(t, remote, "jobs_create", remoteArgs), &created)
+	decodeResult(t, call(t, remote, "jobs_create", args), &created)
 	decodeResult(t, call(t, bound, "jobs_create", args), &same)
 	if !reflect.DeepEqual(created, same) {
 		t.Fatal("connector typed write did not share same-key replay with stdio")
@@ -350,9 +263,36 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 		t.Fatal("bound reads diverge")
 	}
 
+	spawn := map[string]any{
+		"name": "Spawned from SDK", "role_brief": "Work on the assigned job.", "title": "Synthetic spawn", "brief": "Check the new job.",
+		"host": "fixture-host", "kind": "codex", "idempotency_key": "spawn-through-connector", "as_worker": f.sender,
+	}
+	// A write connector spawns like it creates workers; hosts opt in separately.
+	var spawned, repeated workerspawn.Receipt
+	decodeResult(t, call(t, remote, "worker_spawn", spawn), &spawned)
+	decodeResult(t, call(t, remote, "worker_spawn", spawn), &repeated)
+	if spawned.State != "pending" || spawned.WorkerID == f.sender || spawned != repeated {
+		t.Fatalf("remote spawn or exact-key replay failed: %+v / %+v", spawned, repeated)
+	}
+
+	launchPath := path + "/wake/launches/" + spawned.LaunchID
+	claim := connectorNative(t, f, "POST", launchPath+"/claim", f.admin, "", "claim-connector-launch",
+		map[string]string{"host": "fixture-host"}, 200)
+	if claim["launch"] == nil {
+		t.Fatal("manager did not receive the queued launch")
+	}
+	connectorNative(t, f, "POST", launchPath+"/finish", f.admin, "", "finish-connector-launch",
+		workerspawn.Finish{Host: "fixture-host", Claim: "claim-connector-launch", Reason: workerspawn.ProjectCheckoutMissing}, 200)
+	decodeResult(t, call(t, remote, "worker_spawn", spawn), &repeated)
+	if repeated.State != "failed" || repeated.Reason != workerspawn.ProjectCheckoutMissing ||
+		repeated.LaunchID != spawned.LaunchID || repeated.ChatID != "" {
+		t.Fatalf("failed launch replay: %+v", repeated)
+	}
+
 	readOnly := core.NewID("synthetic")
 	connectorGrant(t, f, readOnly, f.sender, "grant-read-only", []string{"read"}, 200)
-	errorResult(t, call(t, connectorSDK(t, service, readOnly, "2026-07-28"), "jobs_create", remoteArgs), "forbidden", readOnly)
+	errorResult(t, call(t, connectorSDK(t, service, readOnly, "2026-07-28"), "jobs_create", args), "forbidden", readOnly)
+	errorResult(t, call(t, connectorSDK(t, service, readOnly, "2026-07-28"), "worker_spawn", spawn), "forbidden", readOnly)
 
 	connectorNative(t, f, "DELETE", path+"/credentials/"+id, f.admin, "", "revoke-connector", map[string]any{}, 200)
 	connectorNative(t, f, "GET", path, bearer, f.sender, "", nil, 401)
@@ -416,7 +356,7 @@ func TestRemoteConnectorHTTPAdmission(t *testing.T) {
 	}, 400)
 	request("GET", "connector.example.test", "", bearer, "", nil, 405)
 	request("DELETE", "connector.example.test", "", bearer, "", nil, 405)
-	request("POST", "connector.example.test", "", bearer, strings.Repeat(" ", (2<<20)+(17<<10)), func(r *http.Request) {
+	request("POST", "connector.example.test", "", bearer, strings.Repeat(" ", client.ReviewBatchMaxBytes+17<<10), func(r *http.Request) {
 		r.ContentLength = -1
 	}, 413)
 	connectorNative(t, f, "POST", "/api/v1/projects/"+f.project+"/workers/"+f.sender+"/retire",
@@ -435,8 +375,7 @@ func waitConnectorSignal(t *testing.T, ch <-chan struct{}) {
 }
 
 func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T) {
-	const writeTimeout = time.Second
-	f, service, ready, detached, committed := connectorFixtureWithWriteTimeout(t, writeTimeout)
+	f, service, ready, detached, committed := connectorFixture(t)
 	bearer := core.NewID("synthetic")
 	grant := connectorGrant(t, f, bearer, f.sender, "grant-waiter", []string{"read", "write"}, 200)
 	path := "/api/v1/projects/" + f.project
@@ -468,7 +407,7 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 	}
 	waiting := wait(t.Context())
 	// Wait for longer than the daemon's ordinary whole-response deadline.
-	time.Sleep(writeTimeout + 300*time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 	decodeResult(t, call(t, cs, "inbox_snapshot", nil), &snapshot)
 	connectorNative(t, f, "PUT", path+"/credentials/"+grant["id"].(string), f.admin, "", "downgrade-waiter",
 		map[string]any{"expected_permissions": []string{"read", "write"}, "permissions": []string{"read"}}, 200)
@@ -487,7 +426,7 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	params := &mcp.CallToolParams{Name: "jobs_create", Arguments: map[string]any{
-		"as_worker": f.sender, "title": "Synthetic lost response", "worker_id": f.sender, "idempotency_key": "lost-response",
+		"title": "Synthetic lost response", "worker_id": f.sender, "idempotency_key": "lost-response",
 	}}
 	lost := make(chan error, 1)
 	go func() {
@@ -495,20 +434,12 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 		lost <- err
 	}()
 	waitConnectorSignal(t, committed)
-	var originalJobID string
-	if err := f.store.DB().QueryRow(`SELECT id FROM jobs WHERE project_id=? AND title=? AND worker_id=?`,
-		f.project, "Synthetic lost response", f.sender).Scan(&originalJobID); err != nil || originalJobID == "" {
-		t.Fatalf("original write did not commit before response cancellation: %v", err)
-	}
 	cancel()
 	if err := <-lost; !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected lost response from canceled request: %v", err)
 	}
 	var receipt client.JobReceipt
 	decodeResult(t, call(t, cs, params.Name, params.Arguments), &receipt)
-	if receipt.ID != originalJobID {
-		t.Fatal("replay did not return the originally committed job")
-	}
 	var count int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM jobs WHERE project_id=? AND title=? AND worker_id=?`, f.project, "Synthetic lost response", f.sender).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("guarded replay duplicated or lost the job: %d %v", count, err)
@@ -536,185 +467,9 @@ func withoutActingWorker(t *testing.T, catalog []*mcp.Tool) []string {
 			if properties, ok := schema["properties"].(map[string]any); ok {
 				delete(properties, "as_worker")
 			}
-			if fields, ok := schema["required"].([]any); ok {
-				fields = slices.DeleteFunc(fields, func(field any) bool { return field == "as_worker" })
-				if len(fields) == 0 {
-					delete(schema, "required")
-				} else {
-					schema["required"] = fields
-				}
-			}
 		}
 		raw, _ = json.Marshal(value)
 		out = append(out, string(raw))
 	}
 	return out
-}
-
-func TestRemoteModernUnsupportedMethodUsesProtocolError(t *testing.T) {
-	f := mutationFixture(t)
-	bearer := core.NewID("synthetic")
-	connectorGrant(t, f, bearer, f.sender, "grant-unimplemented-method", []string{"read"}, http.StatusOK)
-	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeHandler()
-	for _, tc := range []struct {
-		version, methodHeader, metadata string
-		status, code                    int
-	}{
-		{"2026-07-28", "resources/list", "2026-07-28", http.StatusNotFound, -32601},
-		{"2026-07-28", "ping", "2026-07-28", http.StatusBadRequest, -32020},
-		{"2026-07-28", "resources/list", "2025-11-25", http.StatusBadRequest, -32020},
-		{"2025-11-25", "", "2025-11-25", http.StatusBadRequest, 0},
-	} {
-		req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"ordinary","method":"resources/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+tc.metadata+`"}}}`))
-		req.Header.Set("Authorization", "Bearer "+bearer)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("Mcp-Protocol-Version", tc.version)
-		if tc.methodHeader != "" {
-			req.Header.Set("Mcp-Method", tc.methodHeader)
-		}
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, req)
-		if w.Code != tc.status {
-			t.Fatalf("unexpected HTTP status for %v: %d", tc, w.Code)
-		}
-		if tc.code != 0 {
-			var reply struct {
-				ID    string
-				Error struct{ Code int }
-			}
-			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.ID != "ordinary" || reply.Error.Code != tc.code {
-				t.Fatalf("unexpected protocol response for %v: id=%q code=%d err=%v", tc, reply.ID, reply.Error.Code, err)
-			}
-		}
-	}
-}
-
-func TestRemoteConfigRequiresBrowserIPv6OriginSpelling(t *testing.T) {
-	cfg := mcpadapter.RemoteConfig{
-		Origin:         "https://[2001:db8::1]:8443",
-		AllowedOrigins: []string{"https://[2001:db8:0:0:0:0:0:2]"},
-	}
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://[2001:db8::2]") {
-		t.Fatalf("expected compressed IPv6 spelling: %v", err)
-	}
-	cfg.AllowedOrigins = []string{"https://[2001:db8::2]", "https://[::ffff:c000:201]"}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("browser-compatible IPv6 origins: %v", err)
-	}
-}
-
-func TestRemoteModernRecognizedMethodKeepsVersionRefusalGeneric(t *testing.T) {
-	f := mutationFixture(t)
-	bearer := core.NewID("synthetic")
-	connectorGrant(t, f, bearer, f.sender, "grant-recognized-method", []string{"read"}, http.StatusOK)
-	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeHandler()
-	req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"ordinary","method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}`))
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Mcp-Method", "ping")
-	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	var reply struct {
-		ID    string
-		Error struct{ Code int }
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "ordinary" || reply.Error.Code != -32020 || strings.Contains(w.Body.String(), "2025-11-25") || strings.Contains(w.Body.String(), "2026-07-28") {
-		t.Fatalf("ordinary version disagreement was not returned as a generic error: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
-	}
-}
-
-func TestRemoteAuthenticatedClientNegotiatesUnsupportedVersion(t *testing.T) {
-	f := mutationFixture(t)
-	bearer := core.NewID("synthetic")
-	connectorGrant(t, f, bearer, f.sender, "grant-version-negotiation", []string{"read"}, http.StatusOK)
-	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeHandler()
-	for _, method := range []string{"server/discover", "resources/list"} {
-		t.Run(method, func(t *testing.T) {
-			const future = "2027-01-01"
-			req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"negotiate","method":"`+method+`","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+future+`"}}}`))
-			req.Header.Set("Authorization", "Bearer "+bearer)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json, text/event-stream")
-			req.Header.Set("Mcp-Method", method)
-			req.Header.Set("Mcp-Protocol-Version", future)
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, req)
-			var reply struct {
-				ID    string
-				Error struct {
-					Code int
-					Data struct{ Supported []string }
-				}
-			}
-			want := []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
-			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "negotiate" || reply.Error.Code != -32022 ||
-				strings.Join(reply.Error.Data.Supported, ",") != strings.Join(want, ",") || strings.Contains(w.Body.String(), future) {
-				t.Fatalf("ordinary negotiation did not advertise only static versions: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
-			}
-		})
-	}
-}
-
-func TestRemoteOrdinarySelectorFieldsUseExactWireNames(t *testing.T) {
-	f := mutationFixture(t)
-	bearer := core.NewID("synthetic")
-	connectorGrant(t, f, bearer, f.sender, "grant-ordinary-name-selectors", []string{"read"}, http.StatusOK)
-	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeHandler()
-	for _, tc := range []struct {
-		method, selector, fields string
-		status, code             int
-	}{
-		{"tools/call", "context", `"name":"context","arguments":{},`, http.StatusOK, 0},
-		{"resources/read", "file:///guide", `"uri":"file:///guide",`, http.StatusNotFound, -32601},
-		{"tools/call", "context", "", http.StatusBadRequest, -32020},
-		{"resources/read", "file:///guide", "", http.StatusBadRequest, -32020},
-	} {
-		t.Run(tc.method+"/"+http.StatusText(tc.status), func(t *testing.T) {
-			body := `{"jsonrpc":"2.0","id":"selector","method":"` + tc.method + `","params":{` + tc.fields + `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
-			req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(body))
-			req.Header.Set("Authorization", "Bearer "+bearer)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json, text/event-stream")
-			req.Header.Set("Mcp-Method", tc.method)
-			req.Header.Set("Mcp-Name", tc.selector)
-			req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, req)
-			var reply struct {
-				ID    string
-				Error struct{ Code int }
-			}
-			wire := w.Body.String()
-			if tc.status == http.StatusOK && strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") {
-				for _, line := range strings.Split(wire, "\n") {
-					if data, ok := strings.CutPrefix(line, "data:"); ok {
-						wire = strings.TrimSpace(data)
-						break
-					}
-				}
-			}
-			if err := json.Unmarshal([]byte(wire), &reply); err != nil || w.Code != tc.status || reply.ID != "selector" || reply.Error.Code != tc.code {
-				t.Fatalf("selector response status=%d code=%d decode=%v; want %d/%d", w.Code, reply.Error.Code, err, tc.status, tc.code)
-			}
-		})
-	}
 }

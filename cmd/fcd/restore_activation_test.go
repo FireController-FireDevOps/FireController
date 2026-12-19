@@ -18,17 +18,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backup"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/presentation"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprocess"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type activationCommandFixture struct {
@@ -77,7 +76,7 @@ func newActivationCommandFixture(t *testing.T) activationCommandFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	for _, ensure := range []func(context.Context, *core.Store) error{jobs.EnsureSchema, inbox.EnsureSchema, presentation.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema} {
+	for _, ensure := range []func(context.Context, *core.Store) error{jobs.EnsureSchema, inbox.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema} {
 		if err = ensure(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +128,7 @@ func newActivationCommandFixture(t *testing.T) activationCommandFixture {
 	if _, err = e.Configure(t.Context(), scope, "activation-config", reviewexec.Configuration{ExpectedRevision: &zero, CapabilityID: "activation-cap", Mode: "independent", Queue: []int64{1, 2, 3, 4, 5}, Channels: []string{"cli", "hosted"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.ConfigurePolicy(t.Context(), scope, "activation-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"cli", "hosted"}, PausedChannels: []string{}, MaxReviewFiles: 0}); err != nil {
+	if _, err = e.ConfigurePolicy(t.Context(), scope, "activation-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"cli", "hosted"}, MaxReviewFiles: 0}); err != nil {
 		t.Fatal(err)
 	}
 	configurationRevision := int64(1)
@@ -172,8 +171,9 @@ func newActivationCommandFixture(t *testing.T) activationCommandFixture {
 	if _, err = e.Advance(t.Context(), project, a.ID, a.Revision, "completed", "capture_completed", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.FinalizeReviewEvidence(t.Context(), scope, "activation-finalize", evidence.ID, reviewexec.FinalizeReviewRequest{ExpectedRevision: &zero}); err != nil {
-		t.Fatal(err)
+	settled, err := e.ReadReviewAdjudication(t.Context(), scope, evidence.ID)
+	if err != nil || !settled.Finalized || settled.Revision != 1 {
+		t.Fatal("fixture did not finalize its completed empty review", settled, err)
 	}
 	one := int64(1)
 	if _, err = e.RequestCheckpointPublication(t.Context(), scope, "activation-publication", reviewexec.CheckpointPublicationRequest{EvidenceID: evidence.ID, ExpectedRevision: &one}); err != nil {
@@ -183,9 +183,12 @@ func newActivationCommandFixture(t *testing.T) activationCommandFixture {
 		t.Fatal(err)
 	}
 	preparing := enqueue(2, "cli")
-	if _, err = e.StartAttempt(t.Context(), project, preparing.ID); err != nil {
-		t.Fatal(err)
+	preparingAttempt, err := e.StartAttempt(t.Context(), project, preparing.ID)
+	if err != nil || preparingAttempt.ID == "" || preparingAttempt.State != "preparing" {
+		t.Fatal("fixture did not create its retained preparing attempt", preparingAttempt, err)
 	}
+	// Start the intended preparing action before retaining the separate queued
+	// request: account FIFO correctly leaves later requests undispatched.
 	_ = enqueue(1, "cli")
 	// A second retained account permits a separate uncertain action while the
 	// original account still owns its preparing reservation.
@@ -243,7 +246,7 @@ func activationWorkRows(t *testing.T, dir string) map[string][]byte {
 	defer db.Close()
 	result := map[string][]byte{}
 	for _, table := range []string{"review_operations", "review_execution_attempts", "review_execution_reservations", "review_execution_transitions", "review_source_refreshes", "review_checkpoint_publications", "review_checkpoint_revisions", "review_checkpoint_intents", "review_execution_evidence"} {
-		rows, err := db.Query("SELECT * FROM " + table + " ORDER BY rowid")
+		rows, err := db.Query("SELECT * FROM " + table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,11 +310,8 @@ func activationStart(t *testing.T, f activationCommandFixture, options ...string
 		cancel()
 		select {
 		case code := <-done:
-			if code != 0 {
-				t.Fatalf("held shutdown: code=%d", code)
-			}
-			if got := diagnostics.String(); got != "" {
-				t.Fatal("held shutdown emitted unexpected diagnostics")
+			if code != 0 || diagnostics.String() != "" {
+				t.Fatalf("held shutdown: %d %s", code, diagnostics.String())
 			}
 		case <-time.After(8 * time.Second):
 			t.Fatal("held shutdown deadline")

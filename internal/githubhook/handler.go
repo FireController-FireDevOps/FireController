@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const MaxBodyBytes = 4 << 20
@@ -35,8 +35,29 @@ type Hint struct {
 	HeadSHA      string
 	BaseRef      string
 	BranchRef    string
+	// Started marks a check run that was created but has not finished. It
+	// cannot move a verdict that is already pending, so receivers may skip
+	// PRs whose current CI verdict is pending.
+	Started bool
+	// CheckName is the check run name or status context the event reports.
+	// A receiver that knows the required checks of the PR's current verdict
+	// may skip a named check outside them: it cannot move that verdict.
+	CheckName string
+	// Progress marks a workflow run or check suite that was requested or is
+	// in progress. Any required check it produces reports itself, so it
+	// cannot move a verdict already known for the same comparison.
+	Progress bool
 }
 type Callback func(context.Context, Hint) error
+
+type receivedPushKey struct{}
+
+// ReceivedPushAt returns the server's first receipt time for an authenticated
+// branch-push delivery. It is a local clock observation.
+func ReceivedPushAt(ctx context.Context) time.Time {
+	at, _ := ctx.Value(receivedPushKey{}).(time.Time)
+	return at
+}
 
 type delivery struct {
 	event   string
@@ -50,6 +71,7 @@ type Handler struct {
 	mu         sync.Mutex
 	deliveries map[string]*delivery
 	now        func() time.Time
+	telemetry  hookTelemetry
 }
 
 // New copies an explicit private secret (32..4096 bytes). Its callback must
@@ -64,6 +86,8 @@ func New(secret []byte, callback Callback) (*Handler, error) {
 var deliveryID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	eventLabel, outcome := "unverified", "rejected_request"
+	defer func() { h.observeOutcome(r.Context(), eventLabel, outcome) }()
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -86,6 +110,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	signatures := r.Header.Values("X-Hub-Signature-256")
 	if len(signatures) != 1 || !validSignature(h.secret, body, signatures[0]) {
+		outcome = "rejected_signature"
 		http.Error(w, "Invalid delivery signature.", http.StatusUnauthorized)
 		return
 	}
@@ -95,7 +120,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := events[0]
+	eventLabel = "other"
+	if knownEvent(event) {
+		eventLabel = event
+	}
 	if !knownEvent(event) {
+		outcome = "ignored"
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -109,6 +139,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ignore {
+		outcome = "ignored"
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -125,25 +156,33 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		conflict, done := prior.event != event || prior.digest != digest, prior.done
 		h.mu.Unlock()
 		if conflict {
+			outcome = "conflict"
 			http.Error(w, "Conflicting delivery identity.", http.StatusBadRequest)
 			return
 		}
 		if !done {
+			outcome = "inflight"
 			http.Error(w, "The delivery is still being accepted.", http.StatusServiceUnavailable)
 			return
 		}
+		outcome = "duplicate"
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	if len(h.deliveries) >= deliveryLimit {
 		h.mu.Unlock()
+		outcome = "capacity"
 		http.Error(w, "Delivery capacity is temporarily occupied.", http.StatusServiceUnavailable)
 		return
 	}
 	entry := &delivery{event: event, digest: digest}
 	h.deliveries[id] = entry
 	h.mu.Unlock()
-	err = h.callback(r.Context(), hint)
+	ctx := r.Context()
+	if event == "push" && hint.HeadSHA != "" {
+		ctx = context.WithValue(ctx, receivedPushKey{}, now.UTC())
+	}
+	err = h.callback(ctx, hint)
 	h.mu.Lock()
 	if err != nil {
 		delete(h.deliveries, id)
@@ -153,9 +192,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Unlock()
 	if err != nil {
+		outcome = "callback_failed"
 		http.Error(w, "The delivery could not be queued; retry this delivery.", http.StatusServiceUnavailable)
 		return
 	}
+	outcome = "admitted"
 	w.WriteHeader(http.StatusAccepted)
 }
 func validSignature(secret, body []byte, signature string) bool {

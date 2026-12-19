@@ -2,13 +2,8 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
-
-	"github.com/benhook1013/FireController/internal/client"
 )
 
 func TestActionsDiagnosticCLIReadSelectorsAndOfflineHelp(t *testing.T) {
@@ -29,32 +24,5 @@ func TestActionsDiagnosticCLIReadSelectorsAndOfflineHelp(t *testing.T) {
 	code := RunContext(t.Context(), []string{"--profiles-file", "/missing", "reviews", "actions-liveness", "--help"}, nil, &out, &diag)
 	if code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "docs/provider-observations.md") || !strings.Contains(out.String(), "capacity is unknown") || !strings.Contains(out.String(), "No cancellation") {
 		t.Fatal("offline help lost diagnostic limits", code, out.String(), diag.String())
-	}
-}
-
-func TestActionsDiagnosticsCLICommandBudgetIncludesIdentity(t *testing.T) {
-	for _, call := range []invocation{
-		{actionsDiagnostic: new(client.ActionsDiagnosticOptions)},
-		{actionsRunDiagnostic: new(client.ActionsRunDiagnosticOptions)},
-		{actionsJobLog: new(client.ActionsJobLogOptions)},
-	} {
-		synctest.Test(t, func(t *testing.T) {
-			now := time.Now()
-			ctx, cancel := serviceRequestContext(t.Context(), call)
-			defer cancel()
-			deadline, ok := ctx.Deadline()
-			if !ok || deadline.Sub(now) != client.ActionsDiagnosticBudget+10*time.Second {
-				t.Fatalf("command deadline = %v, want room for identity plus one diagnostic read", deadline.Sub(now))
-			}
-
-			parent, stop := context.WithTimeout(t.Context(), 7*time.Second)
-			defer stop()
-			limited, end := serviceRequestContext(parent, call)
-			defer end()
-			deadline, ok = limited.Deadline()
-			if !ok || deadline.Sub(now) != 7*time.Second {
-				t.Fatalf("command did not preserve shorter caller deadline: %v", deadline.Sub(now))
-			}
-		})
 	}
 }

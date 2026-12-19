@@ -1,22 +1,22 @@
 package cli
 
 import (
-	"encoding/json"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 func jobProgressOption(operation, option string) bool {
 	switch option {
 	case "--key", "--expect-revision":
 		return true
-	case "--title", "--brief", "--worker", "--status", "--progress", "--next", "--blocker", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason":
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
 		return operation == "checklist-set"
@@ -69,22 +69,29 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 	}
 	call.id, call.key = positions[0], values["--key"]
 	if operation == "update" {
+		files := map[string]int{"--brief": 32 << 10, "--progress": 8 << 10, "--next": 8 << 10}
+		if !prepareTextFiles(values, files) {
+			return nil, false
+		}
 		call.patch = client.UpdateJobRequest{ExpectedRevision: revision}
 		if raw, ok := values["--add-blocker"]; ok {
-			encoded, err := json.Marshal(map[string]any{"expected_revision": 1, "add_blocker": json.RawMessage(raw)})
-			if err != nil {
+			var blocker jobblocker.Input
+			if strictjson.Decode([]byte(raw), &blocker) != nil {
 				return nil, false
 			}
-			patch, err := client.DecodeJobPatch(encoded)
-			if err != nil || patch.AddBlocker == nil {
-				return nil, false
-			}
-			call.patch.AddBlocker = patch.AddBlocker
+			call.patch.AddBlocker = &blocker
 		}
 		if id, ok := values["--clear-blocker"]; ok {
 			call.patch.ClearBlocker = &jobblocker.Clear{ID: id, Reason: values["--clear-reason"]}
-		} else if _, ok := values["--clear-reason"]; ok {
+		} else if _, supplied := values["--clear-reason"]; supplied {
 			return nil, false
+		}
+		if raw, ok := values["--quiet-timeout-seconds"]; ok {
+			seconds, err := strconv.Atoi(raw)
+			if err != nil {
+				return nil, false
+			}
+			call.patch.QuietTimeoutSeconds = &seconds
 		}
 		for flag, dst := range map[string]**string{"--title": &call.patch.Title, "--brief": &call.patch.Brief, "--worker": &call.patch.WorkerID, "--status": &call.patch.Status} {
 			if v, ok := values[flag]; ok {
@@ -93,7 +100,7 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 			}
 		}
 		progress := &client.ProgressPatch{}
-		for flag, dst := range map[string]**string{"--progress": &progress.Summary, "--next": &progress.Next, "--blocker": &progress.Blocker} {
+		for flag, dst := range map[string]**string{"--progress": &progress.Summary, "--next": &progress.Next} {
 			if v, ok := values[flag]; ok {
 				value := v
 				*dst = &value
@@ -111,8 +118,21 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 			}
 			progress.Evidence = &evidence
 		}
-		if progress.Summary != nil || progress.Next != nil || progress.Blocker != nil || progress.Evidence != nil {
+		if progress.Summary != nil || progress.Next != nil || progress.Evidence != nil {
 			call.patch.Progress = progress
+		}
+		if client.ValidateJobPatch(call.patch) != nil {
+			return nil, false
+		}
+		if ok, failure := loadTextFiles(values, files); !ok {
+			call.argumentDiagnostic = failure
+			return call, false
+		}
+		for flag, dst := range map[string]**string{"--brief": &call.patch.Brief, "--progress": &progress.Summary, "--next": &progress.Next} {
+			if _, fromFile := values[flag+"-file"]; fromFile {
+				value := values[flag]
+				*dst = &value
+			}
 		}
 		return call, client.ValidateJobPatch(call.patch) == nil
 	}
@@ -130,7 +150,7 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 		data = []byte(items)
 	} else {
 		var ok bool
-		data, ok = readRegularJobsFile(file, 256<<10)
+		data, ok = readChecklistFile(file)
 		if !ok {
 			return nil, false
 		}
@@ -145,9 +165,9 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 
 // Inspect before opening to avoid accidental FIFO/device waits. As with local
 // profiles this does not claim protection against hostile filesystem races.
-func readRegularJobsFile(path string, limit int64) ([]byte, bool) {
+func readChecklistFile(path string) ([]byte, bool) {
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<10 {
 		return nil, false
 	}
 	f, err := os.Open(path)
@@ -159,6 +179,6 @@ func readRegularJobsFile(path string, limit int64) ([]byte, bool) {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, false
 	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	return data, err == nil && int64(len(data)) <= limit
+	data, err := io.ReadAll(io.LimitReader(f, (256<<10)+1))
+	return data, err == nil && len(data) <= 256<<10
 }

@@ -8,21 +8,21 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // wakeLocation is where a worker's agent last said it lives, so a local wake
 // helper knows which chat to wake. Last claim wins; see docs/worker-wake.md.
 type wakeLocation struct {
-	WorkerID        string `json:"worker_id"`
-	Revision        int64  `json:"revision"`
-	Kind            string `json:"kind,omitempty"`
-	Host            string `json:"host,omitempty"`
-	Target          string `json:"target,omitempty"`
-	ClaimedAt       string `json:"claimed_at,omitempty"`
-	HostWake        bool   `json:"host_wake,omitempty"`
-	ActorWorkerID   string `json:"-"`
-	ClaimGeneration int64  `json:"claim_generation,omitempty"`
+	WorkerID      string `json:"worker_id"`
+	Revision      int64  `json:"revision"`
+	Kind          string `json:"kind,omitempty"`
+	Host          string `json:"host,omitempty"`
+	Target        string `json:"target,omitempty"`
+	ClaimedAt     string `json:"claimed_at,omitempty"`
+	HostWake      bool   `json:"host_wake,omitempty"`
+	ActorWorkerID string `json:"-"`
 }
 
 type wakeLocationClaim struct {
@@ -31,6 +31,16 @@ type wakeLocationClaim struct {
 	Target   string `json:"target"`
 	HostWake bool   `json:"host_wake,omitempty"`
 }
+
+// HostWakeClaimSchemaSQL is the canonical v13 opt-in table. Existing workers are not enrolled on
+// upgrade. The event sequence is the claim generation and its replay floor.
+const HostWakeClaimSchemaSQL = `CREATE TABLE worker_host_wake_claims (
+ project_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL,
+ generation INTEGER NOT NULL CHECK (generation >= 1),
+ PRIMARY KEY (project_id,worker_id),
+ FOREIGN KEY (project_id,worker_id) REFERENCES worker_wake_locations(project_id,worker_id) ON DELETE CASCADE
+);`
 
 func wakeToken(value string, max int) bool {
 	if value == "" || len(value) > max {
@@ -44,44 +54,35 @@ func wakeToken(value string, max int) bool {
 	return true
 }
 
-// Canonicalize only an already valid ASCII wake host. Unicode case
-// folding must not turn a different spelling into an accepted token.
-func canonicalWakeHost(host string) string {
-	if !wakeToken(host, 253) {
-		return ""
-	}
-	return strings.ToLower(host)
-}
-
-// Retained Codex locations use the historical token grammar for maintenance
-// only. Enrollment, approval, and delivery require the stricter predicate.
-func validStoredCodexWakeLocation(c wakeLocationClaim) bool {
-	return c.Kind == "codex" && wakeToken(c.Host, 253) && wakeToken(c.Target, 200)
-}
-
+// validWakeClaim: a Codex or Claude Code chat names its machine; a claude.ai
+// routine has no machine, since any helper holding its token can fire it.
 func validWakeClaim(c wakeLocationClaim) bool {
-	return validStoredCodexWakeLocation(c) && !strings.HasPrefix(c.Target, "-")
+	if c.HostWake && c.Kind != "codex" {
+		return false
+	}
+	switch c.Kind {
+	case "codex", "claude":
+		return wakeToken(c.Host, 253) && wakeToken(c.Target, 200)
+	case "routine":
+		return c.Host == "" && strings.HasPrefix(c.Target, "trig_") && wakeToken(c.Target, 200)
+	}
+	return false
 }
 
 func readWakeLocation(ctx context.Context, tx *sql.Tx, project, worker string) (wakeLocation, error) {
 	result := wakeLocation{WorkerID: worker}
-	err := tx.QueryRowContext(ctx, `SELECT revision,kind,host,target,claimed_at,actor_worker_id,COALESCE((
-            SELECT h.generation FROM worker_host_wake_claims h WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id),0),EXISTS(
-            SELECT 1 FROM worker_host_wake_claims h JOIN worker_host_wake_approvals a
-              ON a.project_id=h.project_id AND a.worker_id=h.worker_id AND a.generation=h.generation
-            WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id AND a.host=lower(l.host) AND a.target=l.target)
-            FROM worker_wake_locations l WHERE project_id=? AND worker_id=?`, project, worker).Scan(&result.Revision, &result.Kind, &result.Host, &result.Target, &result.ClaimedAt, &result.ActorWorkerID, &result.ClaimGeneration, &result.HostWake)
+	err := tx.QueryRowContext(ctx, `SELECT revision,kind,host,target,claimed_at,actor_worker_id,EXISTS(
+            SELECT 1 FROM worker_host_wake_claims h WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id)
+            FROM worker_wake_locations l WHERE project_id=? AND worker_id=?`, project, worker).Scan(&result.Revision, &result.Kind, &result.Host, &result.Target, &result.ClaimedAt, &result.ActorWorkerID, &result.HostWake)
 	if errors.Is(err, sql.ErrNoRows) {
 		return wakeLocation{WorkerID: worker}, nil
 	}
 	if err != nil {
 		return wakeLocation{}, err
 	}
-	location := wakeLocationClaim{Kind: result.Kind, Host: result.Host, Target: result.Target}
-	if result.Revision < 1 || result.Kind == "codex" && !validStoredCodexWakeLocation(location) {
+	if result.Revision < 1 || result.HostWake && result.Kind == "routine" || !validWakeClaim(wakeLocationClaim{Kind: result.Kind, Host: result.Host, Target: result.Target}) {
 		return wakeLocation{}, core.Fail("storage_unavailable", "Stored wake location is unavailable.", http.StatusInternalServerError)
 	}
-	result.HostWake = result.HostWake && validWakeClaim(location)
 	return result, nil
 }
 
@@ -98,29 +99,9 @@ func wakeLocationWorker(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return worker, true
 }
 
-func requireWakeSelf(worker string, scope core.Scope) error {
-	if scope.WorkerID != worker || scope.BrowserSession() {
-		return core.Fail("forbidden", "Only the bound worker can use its own Codex wake location.", 403)
-	}
-	return nil
-}
-
-// Wake enrollment requires the current connector's exact worker binding,
-// not merely a worker selected for request attribution.
-func requireBoundWakeWorker(ctx context.Context, tx *sql.Tx, scope core.Scope) error {
-	bound, err := core.IsBoundConnectorWorker(ctx, tx, scope)
-	if err != nil {
-		return err
-	}
-	if !bound {
-		return core.Fail("forbidden", "An exact worker-bound credential is required for Codex wake enrollment.", 403)
-	}
-	return nil
-}
-
 func getWakeLocation(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -129,16 +110,9 @@ func getWakeLocation(store *core.Store) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if err = requireWakeSelf(worker, scope); err != nil {
-			core.WriteError(w, err)
-			return
-		}
 		var result wakeLocation
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if err := requireBoundWakeWorker(ctx, tx, scope); err != nil {
-				return err
-			}
-			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
+			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return err
 			}
 			result, err = readWakeLocation(ctx, tx, scope.ProjectID, worker)
@@ -156,7 +130,7 @@ func getWakeLocation(store *core.Store) http.HandlerFunc {
 // revision guard: the newest claim wins, and an identical claim is unchanged.
 func claimWakeLocation(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -165,18 +139,13 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if err = requireWakeSelf(worker, scope); err != nil {
-			core.WriteError(w, err)
-			return
-		}
 		var req wakeLocationClaim
 		if err = core.ReadJSON(w, r, &req); err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		req.Host = canonicalWakeHost(req.Host)
 		if !validWakeClaim(req) {
-			core.WriteError(w, core.Fail("validation_failed", "Supply a Codex chat target and host name using letters, digits and . _ - : only.", 400))
+			core.WriteError(w, core.Fail("validation_failed", "Supply kind codex or claude with host and chat target, or kind routine with a trig_ target and no host. Host wakes are for Codex only. Use letters, digits and . _ - : only.", 400))
 			return
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
@@ -184,16 +153,19 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		authorize := func(ctx context.Context, tx *sql.Tx) error {
-			return requireBoundWakeWorker(ctx, tx, scope)
-		}
-		if err = store.ReadForWrite(r.Context(), scope, authorize); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location", Target: worker, Key: key, Request: req, Authorize: authorize}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location", Target: worker, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
+			}
+			enroll := req.Kind == "codex" && scope.WorkerID == worker
+			// A manager-launched Claude Code chat can use its launch host
+			// for later wakes even without a per-worker local profile.
+			if req.Kind == "claude" && scope.WorkerID == worker {
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_launches
+                    WHERE project_id=? AND worker_id=? AND instance_id=? AND host=? AND kind='claude'
+                    AND state IN ('claimed','started','unknown'))`, scope.ProjectID, worker, store.InstanceID(), strings.ToLower(req.Host)).Scan(&enroll); err != nil {
+					return nil, err
+				}
 			}
 			current, err := readWakeLocation(ctx, tx, scope.ProjectID, worker)
 			if err != nil {
@@ -203,11 +175,8 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			// Repeating the current location changes nothing, so an enrolled
 			// self-claim keeps its attribution when another client repeats it.
 			sameLocation := current.Kind == req.Kind && current.Host == req.Host && current.Target == req.Target
-			if sameLocation && current.ClaimGeneration > 0 && current.ActorWorkerID == worker {
+			if sameLocation && (current.HostWake || !enroll) {
 				return value, nil
-			}
-			if current.Revision == int64(^uint64(0)>>1) {
-				return nil, core.Fail("revision_exhausted", "The wake location revision is exhausted.", 409)
 			}
 			value.Revision = current.Revision + 1
 			value.Outcome = "updated"
@@ -220,15 +189,18 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM worker_host_wake_approvals WHERE project_id=? AND worker_id=?`, scope.ProjectID, worker); err != nil {
-				return nil, err
+			if !enroll {
+				if current.HostWake {
+					_, err = tx.ExecContext(ctx, `DELETE FROM worker_host_wake_claims WHERE project_id=? AND worker_id=?`, scope.ProjectID, worker)
+				}
+				return value, err
 			}
-			generation, err := core.AppendEventSequence(ctx, tx, scope, "worker.host_wake_claimed", worker, value.Revision, struct{}{})
-			if err != nil {
+			if err = core.AppendEvent(ctx, tx, scope, "worker.host_wake_claimed", worker, value.Revision, struct{}{}); err != nil {
 				return nil, err
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO worker_host_wake_claims(project_id,worker_id,generation)
-                VALUES(?,?,?) ON CONFLICT(project_id,worker_id) DO UPDATE SET generation=excluded.generation`, scope.ProjectID, worker, generation)
+                SELECT ?,?,max(sequence) FROM events WHERE project_id=?
+                ON CONFLICT(project_id,worker_id) DO UPDATE SET generation=excluded.generation`, scope.ProjectID, worker, scope.ProjectID)
 			return value, err
 		})
 		if err != nil {
@@ -243,17 +215,13 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 // until the next claim. Clearing an unclaimed worker is unchanged.
 func clearWakeLocation(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		worker, ok := wakeLocationWorker(w, r)
 		if !ok {
-			return
-		}
-		if err = requireWakeSelf(worker, scope); err != nil {
-			core.WriteError(w, err)
 			return
 		}
 		var req struct{}
@@ -266,15 +234,8 @@ func clearWakeLocation(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		authorize := func(ctx context.Context, tx *sql.Tx) error {
-			return requireBoundWakeWorker(ctx, tx, scope)
-		}
-		if err = store.ReadForWrite(r.Context(), scope, authorize); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location.clear", Target: worker, Key: key, Request: req, Authorize: authorize}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
+		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location.clear", Target: worker, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
 			current, err := readWakeLocation(ctx, tx, scope.ProjectID, worker)

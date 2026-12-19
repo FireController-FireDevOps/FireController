@@ -25,10 +25,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -175,7 +175,7 @@ func TestPackagedRoundControlsSmoke(t *testing.T) {
 		decode(t, call(name, readArgs(pull, channel)...), &c)
 		return c
 	}
-	if c := read("admin", "42", "cli"); c != (client.ReviewRoundControl{ProjectID: project, PullNumber: 42, Channel: "cli"}) {
+	if c := read("admin", "42", "cli"); c != (client.ReviewRoundControl{ProjectID: project, PullNumber: 42, Channel: "cli", State: client.RoundStateNotConfigured, StateDetail: c.StateDetail}) || c.StateDetail == "" {
 		t.Fatal("unconfigured scope not explicit")
 	}
 	grant := []string{"reviews", "rounds", "grant", "--pr", "42", "--channel", "cli", "--expect-revision", "0", "--max", "5", "--key", "round-original"}

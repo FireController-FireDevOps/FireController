@@ -2,21 +2,54 @@ package reviewexec
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
-	"strconv"
+	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-func (e *Engine) validateHostedContinuation(ctx context.Context, tx *sql.Tx, c *hostedContinuation) error {
-	return e.validateHostedContinuationWithCooldownRetention(ctx, tx, c, false)
+// Releases before December 2026 could qualify one fresh automatic child.
+// No new receipts are minted; retained ones still run, or are invalidated,
+// under these rules. Children never mint a new root.
+const hostedContinuationDelay = 2 * time.Minute
+
+type hostedContinuation struct {
+	Root, Project, Operation, Capture, AnchorJSON, Due, Selection, Child string
+	Revision, Scheduling, Configuration, Policy, Event                   int64
+	Anchor                                                               Anchor
 }
 
-func (e *Engine) validateHostedContinuationWithCooldownRetention(ctx context.Context, tx *sql.Tx, c *hostedContinuation, retainCooldown bool) error {
+const continuationColumns = `root_attempt,project_id,root_operation,release_revision,capture_sha256,anchor_json,scheduling_revision,configuration_revision,policy_revision,accepted_sequence,not_before,coalesce(child_selection,''),coalesce(child_operation,'')`
+
+func scanContinuation(row interface{ Scan(...any) error }) (*hostedContinuation, error) {
+	c := new(hostedContinuation)
+	err := row.Scan(&c.Root, &c.Project, &c.Operation, &c.Revision, &c.Capture, &c.AnchorJSON, &c.Scheduling, &c.Configuration, &c.Policy, &c.Event, &c.Due, &c.Selection, &c.Child)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !hash.MatchString(c.Capture) || json.Unmarshal([]byte(c.AnchorJSON), &c.Anchor) != nil || !validEvidenceAnchor(c.Anchor) || encoded(c.Anchor) != c.AnchorJSON {
+		return nil, waitUnavailable()
+	}
+	if _, ok := attemptRecordedTime(c.Due); !ok {
+		return nil, waitUnavailable()
+	}
+	return c, nil
+}
+func continuationForSelection(ctx context.Context, q EvidenceQuery, project, selection string) (*hostedContinuation, error) {
+	return scanContinuation(q.QueryRowContext(ctx, `SELECT `+continuationColumns+` FROM review_hosted_continuations WHERE project_id=? AND child_selection=?`, project, selection))
+}
+
+// A later explicit request supersedes even when it has already been cancelled
+// or failed. Sequence ordering, not wall time, fences same-timestamp races.
+func (e *Engine) validateHostedContinuation(ctx context.Context, tx *sql.Tx, c *hostedContinuation) error {
 	if err := validateContinuationAudit(ctx, tx, c); err != nil {
 		return err
 	}
@@ -37,11 +70,11 @@ func (e *Engine) validateHostedContinuationWithCooldownRetention(ctx context.Con
 	if err = validateConfirmedHostedSettlement(ctx, tx, a, o); err != nil {
 		return err
 	}
-	if err = validateHostedContinuationObservations(ctx, tx, a, o); err != nil {
+	if err = validateSettlementObservations(ctx, tx, a, o, false); err != nil {
 		return err
 	}
-	capture, err := latestHostedContinuationCapture(ctx, tx, a.ID)
-	if err != nil {
+	var capture string
+	if err = tx.QueryRowContext(ctx, `SELECT capture_sha256 FROM review_hosted_observations WHERE attempt_id=? ORDER BY position DESC LIMIT 1`, a.ID).Scan(&capture); err != nil {
 		return err
 	}
 	if capture != c.Capture {
@@ -58,17 +91,7 @@ func (e *Engine) validateHostedContinuationWithCooldownRetention(ctx context.Con
 	if err != nil {
 		return err
 	}
-	if !s.AutomaticHosted || s.Revision < c.Scheduling {
-		return automaticDenied()
-	}
-	hostedBasis, _, err := schedulingBasisRevisions(ctx, tx, s)
-	if err != nil {
-		return err
-	}
-	// Legacy receipts pin the whole scheduling revision at release. A
-	// later CLI-only update retains the same Hosted basis; revocation,
-	// authorizer changes and Hosted rearm all advance that basis.
-	if hostedBasis > c.Scheduling {
+	if !s.AutomaticHosted || s.Revision != c.Scheduling {
 		return automaticDenied()
 	}
 	if _, err = e.store.ProjectAutomationScope(ctx, tx, c.Project, s.actor, s.AuthorizingWorkerID, s.credential); err != nil {
@@ -78,18 +101,7 @@ func (e *Engine) validateHostedContinuationWithCooldownRetention(ctx context.Con
 	if err != nil {
 		return err
 	}
-	if retainCooldown {
-		// A pause stops admission, not retention of an already observed
-		// cooldown. Recheck the full retained history before ignoring its bit.
-		config.Paused = false
-		compatible, err := compatibleQueuedConfiguration(ctx, tx, o, config, revision, a.Anchor.ParentPullNumber)
-		if err != nil {
-			return err
-		}
-		if !compatible {
-			return sourceHold("configuration_changed")
-		}
-	} else if config.Paused || revision != c.Configuration {
+	if config.Paused || revision != c.Configuration {
 		return sourceHold("configuration_changed")
 	}
 	policy, err := readPolicy(ctx, tx, c.Project)
@@ -99,7 +111,7 @@ func (e *Engine) validateHostedContinuationWithCooldownRetention(ctx context.Con
 	if policy.Revision != c.Policy {
 		return sourceHold("policy_changed")
 	}
-	if err = requirePullSchedulingForAdmission(ctx, tx, c.Project, a.Anchor.PullNumber, retainCooldown); err != nil {
+	if err = requirePullScheduling(ctx, tx, c.Project, a.Anchor.PullNumber); err != nil {
 		return err
 	}
 	allowed, err := actorAllowed(ctx, tx, c.Project, o.ActorID, o.WorkerID)
@@ -184,6 +196,93 @@ func (e *Engine) pendingHostedContinuation(ctx context.Context, tx *sql.Tx, proj
 	}
 	return nil, nil
 }
+func continuationBasis(c *hostedContinuation) string {
+	s := sha256.Sum256([]byte("hosted-continuation-v1:" + c.Root))
+	return hex.EncodeToString(s[:])
+}
+
+// ValidateHostedContinuationsSnapshot validates provenance and links without
+// requiring live authorization (revocation is a legitimate retained state).
+func ValidateHostedContinuationsSnapshot(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT `+continuationColumns+` FROM review_hosted_continuations`)
+	if err != nil {
+		return err
+	}
+	var all []*hostedContinuation
+	for rows.Next() {
+		c, err := scanContinuation(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, c := range all {
+		a, err := readAttempt(ctx, tx, c.Project, c.Root)
+		if err != nil {
+			return err
+		}
+		o, err := readOperationBase(ctx, tx, c.Project, c.Operation)
+		if err != nil {
+			return err
+		}
+		if a.OperationID != o.ID || a.Anchor == nil || encoded(*a.Anchor) != c.AnchorJSON || o.Channel != "hosted" || a.Revision < c.Revision || o.ConfigurationRevision != c.Configuration || o.PolicyRevision != c.Policy {
+			return waitUnavailable()
+		}
+		if err := validateContinuationAudit(ctx, tx, c); err != nil {
+			return err
+		}
+		var state, reason, external string
+		var n int
+		if err = tx.QueryRowContext(ctx, `SELECT state,reason,external_id FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, c.Root, c.Revision).Scan(&state, &reason, &external); err != nil {
+			return err
+		}
+		if state != "failed" || reason != HostedFinishedIncompleteReason || external != a.ExternalID {
+			return waitUnavailable()
+		}
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_hosted_continuations WHERE child_operation=?`, c.Operation).Scan(&n); err != nil {
+			return err
+		}
+		if n != 0 {
+			return waitUnavailable()
+		}
+		if c.Selection != "" {
+			r, err := readRun(ctx, tx, c.Project, c.Selection)
+			if err != nil {
+				return err
+			}
+			if r.Channel != "hosted" || r.ExpectedPullNumber != c.Anchor.PullNumber || r.ConfigurationRevision != c.Configuration || r.PolicyRevision != c.Policy || r.OperationID != c.Child {
+				return waitUnavailable()
+			}
+			var basis string
+			var scheduling int64
+			if err = tx.QueryRowContext(ctx, `SELECT basis_sha256,scheduling_revision FROM review_automatic_selections WHERE project_id=? AND selection_id=?`, c.Project, c.Selection).Scan(&basis, &scheduling); err != nil {
+				return err
+			}
+			if basis != continuationBasis(c) || scheduling != c.Scheduling {
+				return waitUnavailable()
+			}
+		} else if c.Child != "" {
+			return waitUnavailable()
+		}
+		if c.Child != "" {
+			child, err := readOperationBase(ctx, tx, c.Project, c.Child)
+			if err != nil {
+				return err
+			}
+			if child.Channel != "hosted" || child.PullNumber != c.Anchor.PullNumber || child.HeadSHA != c.Anchor.CandidateSHA {
+				return waitUnavailable()
+			}
+		}
+	}
+	return nil
+}
+
 func (e *Engine) requireHostedContinuationAnchor(ctx context.Context, tx *sql.Tx, o Operation, anchor Anchor) error {
 	c, err := scanContinuation(tx.QueryRowContext(ctx, `SELECT `+continuationColumns+` FROM review_hosted_continuations WHERE project_id=? AND child_operation=?`, o.ProjectID, o.ID))
 	if err != nil || c == nil {
@@ -193,6 +292,40 @@ func (e *Engine) requireHostedContinuationAnchor(ctx context.Context, tx *sql.Tx
 		return sourceHold("source_changed")
 	}
 	return e.validateHostedContinuation(ctx, tx, c)
+}
+
+func validateContinuationAudit(ctx context.Context, q EvidenceQuery, c *hostedContinuation) error {
+	var body string
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT count(*),coalesce(max(payload_json),'') FROM events WHERE project_id=? AND resource_id=? AND revision=? AND event_type='review.hosted_continuation_qualified'`, c.Project, c.Root, c.Revision).Scan(&n, &body); err != nil {
+		return err
+	}
+	if n != 1 || body != encoded(continuationProvenance(c)) {
+		return waitUnavailable()
+	}
+
+	if err := q.QueryRowContext(ctx, `SELECT count(*),coalesce(max(payload_json),'') FROM events WHERE project_id=? AND resource_id=? AND revision=? AND event_type='review.hosted_incomplete_released'`, c.Project, c.Root, c.Revision).Scan(&n, &body); err != nil {
+		return err
+	}
+	var release struct {
+		OperationID string `json:"operation_id"`
+		CaptureSHA  string `json:"capture_sha256"`
+		ReleasedAt  string `json:"released_at"`
+	}
+	if n != 1 || json.Unmarshal([]byte(body), &release) != nil || release.OperationID != c.Operation || release.CaptureSHA != c.Capture {
+		return waitUnavailable()
+	}
+	released, valid := attemptRecordedTime(release.ReleasedAt)
+	if !valid || released.Add(hostedContinuationDelay).Format(time.RFC3339Nano) != c.Due {
+		return waitUnavailable()
+	}
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE project_id=? AND sequence=? AND resource_id=? AND event_type='review.requested'`, c.Project, c.Event, c.Operation).Scan(&n); err != nil {
+		return err
+	}
+	if n != 1 {
+		return waitUnavailable()
+	}
+	return nil
 }
 
 func continuationRefusalReason(err error) string {
@@ -224,7 +357,7 @@ func continuationSelectionWait(r Run) bool {
 		return false
 	}
 	switch r.Reason {
-	case "expected_pr_mismatch", "selection_changed", "source_prefix_incomplete", "source_obligations_pending", "routed_findings_pending", "review_evidence_pending", "external_hosted_pending", "pull_scheduling_paused", "review_inflight", "predecessor_unfinished":
+	case "expected_pr_mismatch", "selection_changed", "source_prefix_incomplete", "source_obligations_pending", "external_hosted_pending", "pull_scheduling_paused":
 		return true
 	}
 	return false
@@ -249,15 +382,6 @@ func (e *Engine) continuationOwnsPull(ctx context.Context, tx *sql.Tx, project s
 		if err != nil {
 			return false, err
 		}
-		if r.State == "held" && r.OperationID == "" && r.Reason == "hosted_continuation_unavailable" {
-			// This hold is not retryable. Reserve only this pull until an
-			// independent guarded request or retained evidence supersedes it.
-			occupied, err := hostedContinuationSuperseded(ctx, tx, c, pull)
-			if err != nil {
-				return false, err
-			}
-			return !occupied, nil
-		}
 		if r.State != "queued" && r.State != "selecting" && !continuationSelectionWait(r) {
 			return false, nil
 		}
@@ -276,130 +400,23 @@ func (e *Engine) continuationOwnsPull(ctx context.Context, tx *sql.Tx, project s
 }
 func retainedContinuationUnavailable(err error) bool {
 	var failure *core.Error
-	return isWaitUnavailable(err) || isStoredUnavailable(err, storedReviewAdmission) || isStoredUnavailable(err, storedOperationIdentity) ||
+	return isWaitUnavailable(err) || isStoredUnavailable(err, storedReviewAdmission) ||
 		isRetainedOperationDecodeError(err) || IsInvalidHostedPreparationEvidence(err) ||
 		errors.As(err, &failure) && failure.Code == "review_settlement_unavailable"
 }
 
-func validateConfirmedHostedSettlement(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
-	var body string
-	if err := tx.QueryRowContext(ctx, `SELECT body_json FROM review_execution_config WHERE project_id=? AND revision=?`, o.ProjectID, o.ConfigurationRevision).Scan(&body); errors.Is(err, sql.ErrNoRows) {
-		return hostedSettlementUnavailable()
-	} else if err != nil {
-		return err
-	}
-	body, err := resolveConfigurationQueue(ctx, tx, o.ProjectID, body)
-	if isStoredUnavailable(err, storedConfigurationHistory) {
-		return hostedSettlementUnavailable()
-	}
-	if err != nil {
-		return err
-	}
-	var original Configuration
-	if len(body) > maxExecutionConfigurationBytes || json.Unmarshal([]byte(body), &original) != nil || validateConfigurationShape(original) != nil || encoded(original) != body || *original.ExpectedRevision != o.ConfigurationRevision-1 || original.Paused || !slices.Contains(original.Channels, "hosted") || !slices.Contains(original.Queue, o.PullNumber) {
-		return hostedSettlementUnavailable()
-	}
-	return validateHostedContinuationTrigger(ctx, tx, a, o, a.Revision, o.UpdatedAt)
-}
-
-// Validate only immutable trigger/admission history, so a snapshot can verify
-// a retained release without consulting current automation authorization.
-func validateHostedContinuationTrigger(ctx context.Context, tx *sql.Tx, a Attempt, o Operation, throughRevision int64, throughAt string) error {
-	external, err := strconv.ParseInt(a.ExternalID, 10, 64)
-	if err != nil || external <= 0 || strconv.FormatInt(external, 10) != a.ExternalID {
-		return hostedSettlementUnavailable()
-	}
-	var revision int64
-	var reason, confirmedExternal, recorded string
-	var admittedAt sql.NullString
-	// The first active transition must confirm this exact trigger; a later
-	// arbitrary active transition cannot repair an earlier unconfirmed action.
-	err = tx.QueryRowContext(ctx, `SELECT revision,reason,external_id,created_at,
-		(SELECT created_at FROM review_execution_transitions
-		 WHERE attempt_id=? AND revision=2 AND state='posting' AND reason='admitted' AND external_id='')
-		FROM review_execution_transitions WHERE attempt_id=? AND revision<=? AND state='active'
-		ORDER BY revision LIMIT 1`, a.ID, a.ID, throughRevision).Scan(&revision, &reason, &confirmedExternal, &recorded, &admittedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return hostedSettlementUnavailable()
-	} else if err != nil {
-		return err
-	}
-	if revision < 3 || revision > throughRevision || reason != "trigger_recorded" && reason != "trigger_posted" && reason != "trigger_recovered" {
-		return hostedSettlementUnavailable()
-	}
-	if confirmedExternal != a.ExternalID {
-		return hostedSettlementUnavailable()
-	}
-	at, valid := attemptRecordedTime(recorded)
-	admitted, admittedOK := attemptRecordedTime(admittedAt.String)
-	created, createdOK := attemptRecordedTime(o.CreatedAt)
-	current, currentOK := attemptRecordedTime(throughAt)
-	if !admittedAt.Valid || !valid || !admittedOK || !createdOK || !currentOK || admitted.Before(created) || at.Before(admitted) || at.After(current) {
-		return hostedSettlementUnavailable()
-	}
-	return nil
-}
-
-// An allowance reply belongs to its separate query, not to the ordinary
-// review observation that qualified this continuation. Do not ignore malformed
-// rows here; the full observation validator still checks the retained journal.
-func latestHostedContinuationCapture(ctx context.Context, tx *sql.Tx, attempt string) (string, error) {
-	var capture string
-	err := tx.QueryRowContext(ctx, `SELECT capture_sha256 FROM review_hosted_observations
- WHERE attempt_id=? AND CASE WHEN json_valid(body_json) THEN json_extract(body_json,'$.input.kind') IS NOT 'allowance_query' ELSE 1 END
- ORDER BY position DESC LIMIT 1`, attempt).Scan(&capture)
-	return capture, err
-}
-
-func validateHostedContinuationObservations(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
-	return validateHostedContinuationObservationSuffix(ctx, tx, a, o, 0)
-}
-
-// prunedThrough is zero for live continuation admission. Only snapshot
-// validation can supply an existing checked retention marker.
-func validateHostedContinuationObservationSuffix(ctx context.Context, tx *sql.Tx, a Attempt, o Operation, prunedThrough int64) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,
- CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END
- FROM review_hosted_observations WHERE attempt_id=? ORDER BY position LIMIT 201`, hostedObservationInputLimit+2048, a.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	count := prunedThrough
-	ordinary := false
-	for rows.Next() {
-		var id, project, attempt, operation, checksum string
-		var body sql.NullString
-		var position, bytes int64
-		if err := rows.Scan(&id, &project, &attempt, &operation, &position, &checksum, &bytes, &body); err != nil {
-			return err
-		}
-		count++
-		if count > hostedObservationLimit || position != count || project != a.ProjectID || attempt != a.ID || operation != o.ID {
-			return hostedSettlementUnavailable()
-		}
-		record, err := decodeHostedObservation(body.String, id, project, attempt, operation, position, checksum, bytes, a, o)
-		if err != nil {
-			return hostedSettlementUnavailable()
-		}
-		if err := hostedObservationQueryBinding(ctx, tx, a, o, record.Input); err != nil {
-			var missing *core.Error
-			if errors.Is(err, sql.ErrNoRows) || isWaitUnavailable(err) ||
-				isStoredUnavailable(err, storedHostedObservation) || isStoredUnavailable(err, storedHostedQuery) ||
-				errors.As(err, &missing) && missing.Code == "not_found" {
-				return hostedSettlementUnavailable()
-			}
-			return err
-		}
-		ordinary = ordinary || record.Input.Kind == ""
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if count == prunedThrough || !ordinary {
-		return hostedSettlementUnavailable()
-	}
-	return nil
+func continuationProvenance(c *hostedContinuation) any {
+	anchor := sha256.Sum256([]byte(c.AnchorJSON))
+	return struct {
+		Operation     string `json:"operation_id"`
+		Capture       string `json:"capture_sha256"`
+		Anchor        string `json:"anchor_sha256"`
+		Scheduling    int64  `json:"scheduling_revision"`
+		Configuration int64  `json:"configuration_revision"`
+		Policy        int64  `json:"policy_revision"`
+		Event         int64  `json:"accepted_sequence"`
+		Due           string `json:"not_before"`
+	}{c.Operation, c.Capture, hex.EncodeToString(anchor[:]), c.Scheduling, c.Configuration, c.Policy, c.Event, c.Due}
 }
 
 // An untargeted selection has no pull identity until it creates its ordinary

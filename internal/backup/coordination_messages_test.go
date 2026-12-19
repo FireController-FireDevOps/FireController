@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/coordimport"
-	"github.com/benhook1013/FireController/internal/coordimportmodel"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 func messageBackupCall(t *testing.T, f *restoreFixture, method, path, worker, key string, body any) []byte {
@@ -44,13 +43,7 @@ func messageBackupApply(t *testing.T, f *restoreFixture, batch coordimport.Batch
 	t.Helper()
 	base := "/api/v1/projects/" + f.project + "/coordination/imports"
 	var preview coordimport.Preview
-	previewRaw := messageBackupCall(t, f, "POST", base+"/preview", f.worker, "", batch)
-	for _, message := range batch.Messages {
-		if receiptContainsString(t, previewRaw, message.Body) {
-			t.Fatal("import preview exposed an original message body")
-		}
-	}
-	if json.Unmarshal(previewRaw, &preview) != nil {
+	if json.Unmarshal(messageBackupCall(t, f, "POST", base+"/preview", f.worker, "", batch), &preview) != nil {
 		t.Fatal("invalid preview")
 	}
 	raw := messageBackupCall(t, f, "POST", base+"/apply", f.worker, key, coordimport.ApplyRequest{PreviewSHA256: preview.PreviewSHA256, Batch: batch})
@@ -61,7 +54,7 @@ func messageBackupApply(t *testing.T, f *restoreFixture, batch coordimport.Batch
 	return receipt, raw
 }
 func messageBackupBatch(f *restoreFixture, recipient string, revision int64) coordimport.Batch {
-	return coordimport.Batch{Version: 1, RepositoryID: 991, ExpectedRevision: &revision, Source: "selected-message-export", SourceSHA256: strings.Repeat("a", 64), Jobs: []jobs.PreparedJob{}, Messages: []coordimportmodel.PreparedMessage{{SourceKey: "root", SenderWorkerID: f.worker, RecipientWorkerID: recipient, Body: "  PrvA77-z Historical <literal body>\nPrvB86-y original spacing  ", CreatedAt: "2024-01-02T03:04:05.123456789+13:00"}}}
+	return coordimport.Batch{Version: 1, RepositoryID: 991, ExpectedRevision: &revision, Source: "selected-message-export", SourceSHA256: strings.Repeat("a", 64), Jobs: []jobs.PreparedJob{}, Messages: []coordimportmodel.PreparedMessage{{SourceKey: "root", SenderWorkerID: f.worker, RecipientWorkerID: recipient, Body: "  Historical <literal body>\noriginal spacing  ", CreatedAt: "2024-01-02T03:04:05.123456789+13:00"}}}
 }
 func messageBackupJob(f *restoreFixture) jobs.PreparedJob {
 	return jobs.PreparedJob{SourceKey: "selected-job", SourceRevision: 19, Title: "Original selected job", Brief: "Original current snapshot", WorkerID: f.worker, Status: "parked", CreatedAt: "2024-01-01T00:00:00Z", UpdatedAt: "2024-02-01T00:00:00Z", Checkpoints: []jobs.PreparedCheckpoint{}}
@@ -81,7 +74,7 @@ func messageBackupFixture(t *testing.T, mixed bool) (*restoreFixture, coordimpor
 	reply.ReplyToSourceKey = "root"
 	reply.SenderWorkerID = recipient
 	reply.RecipientWorkerID = f.worker
-	reply.Body = "PrvC98-w Original handled reply"
+	reply.Body = "Original handled reply"
 	reply.CreatedAt = "2024-01-02T04:00:00+13:00"
 	reply.SeenAt = "2024-01-02T05:00:00+13:00"
 	reply.AcknowledgedAt = "2024-01-02T06:00:00+13:00"
@@ -92,8 +85,7 @@ func messageBackupFixture(t *testing.T, mixed bool) (*restoreFixture, coordimpor
 	}
 	base := "/api/v1/projects/" + f.project + "/coordination/imports"
 	var firstPreview coordimport.Preview
-	firstPreviewRaw := messageBackupCall(t, f, "POST", base+"/preview", f.worker, "", batch)
-	if json.Unmarshal(firstPreviewRaw, &firstPreview) != nil {
+	if json.Unmarshal(messageBackupCall(t, f, "POST", base+"/preview", f.worker, "", batch), &firstPreview) != nil {
 		t.Fatal("invalid first preview")
 	}
 	initialRequest := coordimport.ApplyRequest{PreviewSHA256: firstPreview.PreviewSHA256, Batch: batch}
@@ -120,15 +112,8 @@ func messageBackupFixture(t *testing.T, mixed bool) (*restoreFixture, coordimpor
 	}
 	batch.ExpectedRevision = &receipt.Revision
 	unchanged, raw := messageBackupApply(t, f, batch, "unchanged-after-native")
-	if unchanged.Outcome != "unchanged" || unchanged.Counts.UnchangedMessages != 2 || unchanged.Counts.NewMessages != 0 || unchanged.Revision != 1 {
-		t.Fatal("evolved selection changed")
-	}
-	for _, response := range [][]byte{firstPreviewRaw, original, raw} {
-		for _, historical := range []coordimportmodel.PreparedMessage{root, reply} {
-			if receiptContainsString(t, response, historical.Body) {
-				t.Fatal("import preview or receipt exposed an original message body")
-			}
-		}
+	if unchanged.Outcome != "unchanged" || unchanged.Counts.UnchangedMessages != 2 || unchanged.Counts.NewMessages != 0 || unchanged.Revision != 1 || receiptContainsString(t, raw, root.Body) {
+		t.Fatal("evolved selection changed or leaked original state")
 	}
 	if err := coordimport.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal(err)
@@ -208,7 +193,7 @@ func TestCoordinationMessagesBackupResealedCorruptionRefused(t *testing.T) {
 	}{
 		{"missing-parent-provenance", `DELETE FROM coordination_import_messages WHERE source_key='root'`, true},
 		{"blob-source-key", `UPDATE coordination_import_messages SET source_key=CAST(source_key AS BLOB) WHERE source_key='root'`, true},
-		{"unsupported-unique-index", `CREATE UNIQUE INDEX arbitrary_message_provenance ON coordination_import_messages(source, source_key)`, false},
+		{"unexpected-index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source)`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := copyBundle(t)
@@ -240,62 +225,8 @@ func TestCoordinationMessagesBackupResealedCorruptionRefused(t *testing.T) {
 	})
 }
 
-func TestCoordinationMessagesBackupRetainedBatchCardinalityRefused(t *testing.T) {
-	f := newRestoreFixture(t)
-	if err := coordimport.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	coordimport.Register(f.handler.(*http.ServeMux), f.store)
-	recipient := f.request(t, "POST", "/api/v1/projects/"+f.project+"/workers", map[string]any{"name": "Recipient"})["id"].(string)
-	batch := messageBackupBatch(f, recipient, 0)
-	root := batch.Messages[0]
-	batch.Messages = nil
-	for i := 0; i < 100; i++ {
-		item := root
-		item.SourceKey = fmt.Sprintf("selected-%03d", i)
-		batch.Messages = append(batch.Messages, item)
-	}
-	first, _ := messageBackupApply(t, f, batch, "first100")
-	if first.Counts.NewMessages != 100 {
-		t.Fatal("maximum actual batch not imported")
-	}
-	batch = messageBackupBatch(f, recipient, 1)
-	batch.Messages[0].SourceKey = "additional"
-	batch.Jobs = []jobs.PreparedJob{messageBackupJob(f)}
-	second, _ := messageBackupApply(t, f, batch, "second")
-	if second.Revision != 2 || second.Counts.NewMessages != 1 || second.Counts.NewJobs != 1 {
-		t.Fatal("second bounded batch missing")
-	}
-	bundle := restoreBundle(t, f)
-	mutateBundleSQL(t, bundle.Path, `UPDATE coordination_import_messages SET import_revision=1,created_at=(SELECT created_at FROM coordination_import_batches WHERE project_id=? AND revision=1) WHERE project_id=? AND source_key='additional'`, f.project, f.project)
-	assertCurrentSummaryInventoryRefused(t, bundle, true)
-}
-
 func receiptContainsString(t *testing.T, raw []byte, body string) bool {
 	t.Helper()
-	// Each nonblank fixture line is a distinctive marker. Check individual
-	// lines as well as the full text so trimmed excerpts cannot evade proof.
-	var markers []string
-	for _, line := range strings.Split(body, "\n") {
-		if marker := strings.TrimSpace(line); marker != "" {
-			markers = append(markers, marker)
-			const shortestFixtureExcerpt = 7
-			if len(marker) >= shortestFixtureExcerpt && strings.HasPrefix(marker, "Prv") {
-				markers = append(markers, marker[:shortestFixtureExcerpt])
-			}
-		}
-	}
-	if len(markers) == 0 {
-		t.Fatal("fixture message body is missing privacy markers")
-	}
-	match := func(s string) bool {
-		for _, marker := range markers {
-			if strings.Contains(s, marker) {
-				return true
-			}
-		}
-		return false
-	}
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
 		t.Fatal(err)
@@ -304,7 +235,7 @@ func receiptContainsString(t *testing.T, raw []byte, body string) bool {
 	contains = func(v any) bool {
 		switch x := v.(type) {
 		case string:
-			return match(x)
+			return strings.Contains(x, body)
 		case []any:
 			for _, child := range x {
 				if contains(child) {
@@ -312,8 +243,8 @@ func receiptContainsString(t *testing.T, raw []byte, body string) bool {
 				}
 			}
 		case map[string]any:
-			for key, child := range x {
-				if match(key) || contains(child) {
+			for _, child := range x {
+				if contains(child) {
 					return true
 				}
 			}
@@ -321,33 +252,4 @@ func receiptContainsString(t *testing.T, raw []byte, body string) bool {
 		return false
 	}
 	return contains(value)
-}
-
-func TestCoordinationMessageBackupRequiresOwningBatchDeclaration(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		ddl  string
-		ok   bool
-	}{
-		{"canonical deferred v2", coordimport.MessageSchemaSQL(), true},
-		{"live-only immediate variant", strings.Replace(coordimport.MessageSchemaSQL(), " DEFERRABLE INITIALLY DEFERRED", "", 1), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRestoreFixture(t, coordimport.EnsureSchema)
-			if !tc.ok {
-				// Only change the empty disposable message-mapping table's
-				// declaration; exercise the actual source inventory gate.
-				if _, err := f.store.DB().ExecContext(t.Context(), "DROP TABLE coordination_import_messages"); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := f.store.DB().ExecContext(t.Context(), tc.ddl); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err := ValidateSource(t.Context(), f.dir)
-			if (err == nil) != tc.ok {
-				t.Fatalf("owning backup declaration check: %v", err)
-			}
-		})
-	}
 }

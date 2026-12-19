@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func attemptClockRows(t *testing.T, f *attemptFixture) string {
 	t.Helper()
 	result := ""
 	for _, table := range []string{"review_operations", "review_execution_attempts", "review_execution_transitions", "review_execution_reservations", "events", "receipts"} {
-		rows, err := f.store.DB().Query(`SELECT * FROM ` + table + ` ORDER BY rowid`)
+		rows, err := f.store.DB().Query(`SELECT * FROM ` + table)
 		if err != nil {
 			t.Fatal(err)
 		}

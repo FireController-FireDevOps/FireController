@@ -23,7 +23,6 @@ type CIResultInventory struct {
 type CICheckRun struct {
 	ID, SuiteID, AppID                int64
 	Name, HeadSHA, Status, Conclusion string
-	IdentityName                      string `json:"-"`
 	StartedAt, CompletedAt            time.Time
 }
 
@@ -86,27 +85,6 @@ func (g *GitHub) CIResults(ctx context.Context, repository, head string) (CIResu
 		// Discard the entire partial collection and try the same immutable
 		// selector once, sharing the original time/page/item/byte budgets.
 	}
-}
-
-// CIStatuses reads the bounded exact-head status inventory without supplying
-// any check-run or workflow evidence.
-func (g *GitHub) CIStatuses(ctx context.Context, repository, head string) (CIResultInventory, error) {
-	if ctx == nil || !validRepositorySelector(repository) || !validSHA(head) || strings.ToLower(head) != head {
-		return CIResultInventory{}, invalidSelector()
-	}
-	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
-		return CIResultInventory{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	statuses, err := g.ciStatuses(ctx, "/repos/"+repository+"/commits/"+head+"/statuses", &actionsBudget{})
-	if err != nil {
-		return CIResultInventory{}, err
-	}
-	if ctx.Err() != nil {
-		return CIResultInventory{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
-	}
-	return CIResultInventory{Repository: repository, HeadSHA: head, ObservedAt: time.Now().UTC(), Statuses: statuses}, nil
 }
 
 var errCIInventoryChanged = errors.New("CI result inventory changed")

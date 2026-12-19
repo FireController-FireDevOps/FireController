@@ -4,17 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"github.com/benhook1013/FireController/internal/core"
 	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 type externalTestReader struct {
@@ -109,7 +108,7 @@ func TestExternalHostedSyncUnprovenAndOutagesKeepLifecycleAlive(t *testing.T) {
 				r.snapshot.Reviews = nil
 			case "outage":
 				r.observe = func(context.Context) (reviewprovider.HostedPublicationSnapshot, error) {
-					return reviewprovider.HostedPublicationSnapshot{}, errors.New("PRIVATE provider token")
+					return reviewprovider.HostedPublicationSnapshot{}, &reviewprovider.Error{Code: "provider_unavailable", Status: http.StatusServiceUnavailable, Message: "PRIVATE provider token"}
 				}
 			case "oversized":
 				r.snapshot.Reviews[0].Body = strings.Replace(r.snapshot.Reviews[0].Body, "posted: 0", "posted: 101", 1)
@@ -221,7 +220,7 @@ func TestExternalHostedNativeWindowsAndCapturedExactIdentity(t *testing.T) {
 				}
 				owned, held := externalCapturedIdentity(captures, run)
 				if !owned && !held {
-					owned, held, err = externalHostedNativeBinding(ctx, tx, target, run)
+					owned, held, _, err = externalHostedNativeBinding(ctx, tx, target, run)
 				}
 				switch mode {
 				case "foreign":
@@ -330,11 +329,7 @@ func TestExternalHostedSyncPositiveInventoryAndRetirementDuringRead(t *testing.T
 			r.snapshot.ReviewComments = []reviewprovider.ReviewComment{{ID: 501, ReviewID: 401, Author: r.TrustedHostedActor(), HeadSHA: strings.Repeat("a", 40), OriginalHeadSHA: strings.Repeat("a", 40), Path: "synthetic.go", CreatedAt: at, UpdatedAt: at, Body: "_⚠️ Potential issue_ | _🟠 Major_\n\n**Independent finding.**\n\nExact original detail.\n\n<!-- cr-comment:v1:111111111111111111111111 -->"}}
 			if retire {
 				r.observe = func(context.Context) (reviewprovider.HostedPublicationSnapshot, error) {
-					prev := int64(1)
-					w := f.request("POST", "/api/v1/projects/"+attemptProject+"/reviews/queue/edits", f.admin, "retire-in-archive", encoded(reviews.QueueEditRequest{ExpectedRevision: &prev, RepositoryID: 801, Source: "fixture", Queue: []reviews.QueuePullInput{}, Retired: []reviews.RetiredPull{{Number: 2, Reason: "superseded"}}}))
-					if w.Code != 201 {
-						t.Fatal(w.Code, w.Body.String())
-					}
+					removeFromQueue(t, f, attemptProject, 2, "superseded")
 					return r.snapshot, nil
 				}
 			}
@@ -429,7 +424,7 @@ func TestExternalHostedConflictingNativeUUIDIsHeld(t *testing.T) {
 	}
 	op := "review_operation_" + strings.Repeat("f", 32)
 	attempt := "review_attempt_" + strings.Repeat("f", 32)
-	admissionSQL(t, f, `INSERT INTO review_operations(id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision) SELECT ?,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,?,created_at,updated_at,capability_fingerprint,policy_revision FROM review_operations WHERE id=?`, op, attempt, a.OperationID)
+	admissionSQL(t, f, `INSERT INTO review_operations(id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision,allow_out_of_order) SELECT ?,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,?,created_at,updated_at,capability_fingerprint,policy_revision,allow_out_of_order FROM review_operations WHERE id=?`, op, attempt, a.OperationID)
 	admissionSQL(t, f, `INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id) SELECT ?,?,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts WHERE id=?`, attempt, op, a.ID)
 	admissionSQL(t, f, `INSERT INTO review_execution_evidence(id,project_id,attempt_id,operation_id,body_json,fingerprint) SELECT ?,project_id,?,?,body_json,fingerprint FROM review_execution_evidence WHERE attempt_id=?`, "review_evidence_"+strings.Repeat("f", 32), attempt, op, a.ID)
 	run := reviewprovider.ExternalHostedRun{HeadSHA: a.Anchor.CandidateSHA, Inventory: reviewprovider.HostedFindingInventory{Publication: reviewprovider.HostedPublication{PublicationID: in.Hosted.PublicationID}}}
@@ -448,7 +443,7 @@ func TestExternalHostedSyncRespectsEarlierCIRateLimit(t *testing.T) {
 	f, s, clock := lifecycleFixture(t)
 	r := externalReader(externalSnapshot(1, strings.Repeat("a", 40)))
 	r.ci = func(context.Context, reviewprovider.CITarget) (reviewprovider.CIObservation, error) {
-		return reviewprovider.CIObservation{}, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120}
+		return reviewprovider.CIObservation{}, &reviewprovider.Error{Code: "provider_rate_limited", Status: http.StatusTooManyRequests, RetryAfterSeconds: 120}
 	}
 	r.pull = func(context.Context, string, int64) (reviewprovider.Pull, error) {
 		p := lifecyclePull(2)
@@ -496,7 +491,7 @@ func TestExternalHostedLocalInventoryDoesNotHoldSharedAccountTargets(t *testing.
 				r.observe = func(context.Context) (reviewprovider.HostedPublicationSnapshot, error) {
 					if selectedRepository == 801 && selectedNumber == 2 {
 						if rateLimited {
-							return reviewprovider.HostedPublicationSnapshot{}, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120}
+							return reviewprovider.HostedPublicationSnapshot{}, &reviewprovider.Error{Code: "provider_rate_limited", Status: http.StatusTooManyRequests, RetryAfterSeconds: 120}
 						}
 						if failureCode == "provider_invalid_response" {
 							return reviewprovider.HostedPublicationSnapshot{}, &reviewprovider.Error{Code: failureCode}
@@ -588,7 +583,7 @@ func TestExternalHostedLocalDiagnosticPreservesRealProviderError(t *testing.T) {
 	r := externalReader(externalSnapshot(0, strings.Repeat("a", 40)))
 	r.snapshot.Complete = false
 	r.ci = func(context.Context, reviewprovider.CITarget) (reviewprovider.CIObservation, error) {
-		return reviewprovider.CIObservation{}, &reviewprovider.Error{Code: "provider_unavailable"}
+		return reviewprovider.CIObservation{}, &reviewprovider.Error{Code: "provider_unavailable", Status: http.StatusServiceUnavailable}
 	}
 	lifecycleTick(t, f, s, r)
 	for _, account := range s.accounts {
@@ -599,8 +594,11 @@ func TestExternalHostedLocalDiagnosticPreservesRealProviderError(t *testing.T) {
 	if delay := lifecycleProviderDelay(externalHostedUnproven(), time.Minute); delay != 0 {
 		t.Fatal("local evidence has provider delay", delay)
 	}
-	if delay := lifecycleProviderDelay(&reviewprovider.Error{Code: "external_hosted_identity_unproven", RetryAfterSeconds: 120}, 0); delay != 2*time.Minute {
-		t.Fatal("explicit RetryAfter was ignored", delay)
+	if delay := lifecycleProviderDelay(&reviewprovider.Error{Code: "external_hosted_identity_unproven", RetryAfterSeconds: 120}, 0); delay != 0 {
+		t.Fatal("local diagnostic with a retry hint imposed a provider cooldown", delay)
+	}
+	if delay := lifecycleProviderDelay(&reviewprovider.Error{Code: "provider_unavailable", Status: http.StatusServiceUnavailable, RetryAfterSeconds: 120}, 0); delay != 2*time.Minute {
+		t.Fatal("retry hint from an HTTP failure did not bound provider cooldown", delay)
 	}
 }
 

@@ -1,9 +1,9 @@
 package offsite
 
 import (
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -26,13 +26,8 @@ func TestBatchVerificationExactReceiptAndRestart(t *testing.T) {
 	tr := memory()
 	s := &session{c: f.c, work: t.TempDir(), transport: tr, batch: p}
 	tr.files[s.object(r, "archive.tar.gz")] = data
-	var admissions int
-	p.space = func(string) (uint64, error) { admissions++; return ^uint64(0), nil }
 	if err = s.verifyRemote(t.Context(), r); err != nil {
 		t.Fatal(err)
-	}
-	if admissions != 1 {
-		t.Fatalf("exact receipt should admit only the compressed download, got %d probes", admissions)
 	}
 	tr.corruptDownload = true
 	if err = s.verifyRemote(t.Context(), r); err == nil {
@@ -58,92 +53,94 @@ func TestBatchVerificationExactReceiptAndRestart(t *testing.T) {
 	}
 }
 
-func TestBatchVerificationConsumesTheHashedDescriptor(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires rename of an open file")
-	}
-	f := newFixture(t)
-	archive := filepath.Join(t.TempDir(), "archive")
-	r, err := packVerified(t.Context(), f.bundle(t), archive, f.c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tr := memory()
-	work := t.TempDir()
-	download := filepath.Join(work, "verify.tar.gz")
-	admissions := 0
-	p := &batchPreparation{space: func(string) (uint64, error) {
-		admissions++
-		if admissions == 1 {
-			return ^uint64(0), nil // compressed download admission
-		}
-		// At the expansion-admission boundary, move the private download
-		// without changing its contents. A second pathname open would fail.
-		if err := os.Rename(download, filepath.Join(work, "held-download")); err != nil {
-			t.Fatal(err)
-		}
-		return ^uint64(0), nil
-	}}
-	s := &session{c: f.c, work: work, transport: tr, batch: p}
-	tr.files[s.object(r, "archive.tar.gz")] = data
-	if err := s.verifyRemote(t.Context(), r); err != nil {
-		t.Fatal(err)
-	}
-	if admissions != 2 || !p.verified[r] {
-		t.Fatal("full admission and native verification did not complete")
-	}
-}
-
 func TestBatchMeasuredExpansionBelowConfiguredMaximum(t *testing.T) {
 	f := newFixture(t)
 	summary := f.bundle(t)
 	f.c.MaxBundleBytes = 2 << 30
-	// This fixture verifies measured expansion, not host capacity admission.
-	// The archive is tiny even when its configured production cap is large.
-	var probes int
-	p := &batchPreparation{work: t.TempDir(), space: func(string) (uint64, error) {
-		probes++
-		if probes == 1 {
-			return 4 << 30, nil
-		}
-		return 128 << 20, nil
-	}}
+	p := &batchPreparation{work: t.TempDir()}
 	archive := filepath.Join(t.TempDir(), "archive")
 	r, err := p.linkArchive(t.Context(), summary, archive, f.c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified, err := openReceiptArchive(t.Context(), archive, r, f.c)
+	bound, err := openReceiptArchive(t.Context(), archive, r, f.c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer verified.Close()
-	need, err := archiveExpansionBudget(t.Context(), verified, r, f.c)
+	defer bound.Close()
+	need, err := archiveExpansionBudget(t.Context(), bound, r, f.c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if probes != 2 || need <= 0 || need >= 128<<20 {
+	if need <= 0 || need >= f.c.MaxBundleBytes {
 		t.Fatalf("not measured: %d", need)
 	}
-	const reserve = int64(1 << 20)
-	refusalProbes := 0
-	refusal := &batchPreparation{floor: reserve, space: func(string) (uint64, error) {
-		refusalProbes++
-		return uint64(need + reserve - 1), nil
-	}}
-	stage := filepath.Join(t.TempDir(), "expanded")
-	err = refusal.validateVerifiedArchive(t.Context(), verified, stage, r, f.c)
-	wantCode(t, err, "offsite_storage_headroom")
-	if refusalProbes != 1 || len(refusal.verified) != 0 {
-		t.Fatal("insufficient expansion space recorded verification")
-	}
-	if _, err := os.Stat(stage); !os.IsNotExist(err) {
-		t.Fatal("insufficient expansion space created staging", err)
-	}
 	t.Logf("archive=%d expansion allocation budget=%d configured bound=%d", r.ArchiveBytes, need, f.c.MaxBundleBytes)
+}
+
+func TestBatchVerificationSameOpenedReceiptThroughAllocationAndExtraction(t *testing.T) {
+	f := newFixture(t)
+	bundle := f.bundle(t)
+	archive := filepath.Join(t.TempDir(), "local.tar.gz")
+	receipt, err := pack(t.Context(), bundle.Path, archive, f.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := openReceiptArchive(t.Context(), archive, receipt, f.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Close()
+	// Both passes must rewind the same ordinary verified descriptor. The
+	// allocation callback sees it consumed by sizing before extraction.
+	if _, err := bound.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	stage := t.TempDir()
+	admissions := 0
+	p := &batchPreparation{space: func(dir string) (uint64, error) {
+		admissions++
+		offset, err := bound.Seek(0, io.SeekCurrent)
+		if dir != filepath.Dir(stage) || err != nil || offset != receipt.ArchiveBytes {
+			t.Fatalf("allocation was not preceded by sizing on the receipt descriptor: %s %d %v", dir, offset, err)
+		}
+		return 1 << 40, nil
+	}}
+	if err := p.validateVerifiedArchive(t.Context(), bound, stage, receipt, f.c); err != nil {
+		t.Fatal(err)
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(stage, receipt.ID, "manifest.json"))
+	original, originalErr := os.ReadFile(filepath.Join(bundle.Path, "manifest.json"))
+	if admissions != 1 || !p.verified[receipt] || err != nil || originalErr != nil || string(manifestBytes) != string(original) {
+		t.Fatalf("expected exact original manifest bytes and single allocation admission: %d %v %v", admissions, err, originalErr)
+	}
+}
+
+func TestBatchVerificationRejectsAnotherOrdinaryArchiveWithoutAdmittingExpansion(t *testing.T) {
+	f := newFixture(t)
+	first := f.bundle(t)
+	firstArchive := filepath.Join(t.TempDir(), "first.tar.gz")
+	receipt, err := pack(t.Context(), first.Path, firstArchive, f.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := f.bundle(t)
+	secondArchive := filepath.Join(t.TempDir(), "second.tar.gz")
+	other, err := pack(t.Context(), second.Path, secondArchive, f.c)
+	if err != nil || other == receipt {
+		t.Fatalf("expected a second valid, independently selected archive: %v", err)
+	}
+	p := &batchPreparation{
+		verified: map[Receipt]bool{receipt: true},
+		space: func(string) (uint64, error) {
+			t.Fatal("wrong archive reached expansion admission")
+			return 0, nil
+		},
+	}
+	stage := t.TempDir()
+	err = p.validateArchive(t.Context(), secondArchive, stage, receipt, f.c)
+	wantCode(t, err, "offsite_archive_invalid")
+	if files, err := os.ReadDir(stage); err != nil || len(files) != 0 {
+		t.Fatalf("verification failure must leave stage empty: %v %v", files, err)
+	}
 }

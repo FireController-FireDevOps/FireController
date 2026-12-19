@@ -12,7 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // Summary is deliberately authored prose. It never derives content from a job.
@@ -93,38 +94,33 @@ func ReadSummary(ctx context.Context, tx *sql.Tx, project, id string) (Summary, 
 // publication selects this record explicitly; it never reads a private brief.
 func ReadSummaryRevision(ctx context.Context, tx *sql.Tx, project, id string, revision int64) (SummaryRevision, error) {
 	var out SummaryRevision
-	current, err := readJob(ctx, tx, project, id)
-	if err != nil {
-		return out, err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT job_id,job_revision,revision,title,body,actor_id,worker_id,created_at FROM job_summary_history WHERE project_id=? AND job_id=? AND revision=?`, project, id, revision).Scan(&out.JobID, &out.JobRevision, &out.Revision, &out.Title, &out.Body, &out.ActorID, &out.WorkerID, &out.CreatedAt)
+	err := tx.QueryRowContext(ctx, `SELECT job_id,job_revision,revision,title,body,actor_id,worker_id,created_at FROM job_summary_history WHERE project_id=? AND job_id=? AND revision=?`, project, id, revision).Scan(&out.JobID, &out.JobRevision, &out.Revision, &out.Title, &out.Body, &out.ActorID, &out.WorkerID, &out.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, core.Fail("not_found", "The job summary revision is unavailable.", 404)
 	}
 	if err != nil {
 		return out, err
 	}
-	if !validSummaryRevision(out, current.Revision) {
+	if !validSummaryRevision(out) {
 		return SummaryRevision{}, summaryUnavailable()
 	}
 	return out, nil
 }
 
-// ValidSummaryWorkerID validates opaque audit attribution, not a URL
-// selector. Authenticated retained identities need not use the route grammar.
+// ValidSummaryWorkerID validates stored attribution, not a route selector.
 func ValidSummaryWorkerID(value string) bool {
 	return len(value) <= 128 && utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
 		return r < ' ' && r != '\t' || r == 0x7f
 	}) < 0
 }
 
-func validSummaryRevision(v SummaryRevision, currentJobRevision int64) bool {
-	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.JobRevision <= currentJobRevision && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && ValidSummaryWorkerID(v.WorkerID) && contextTime(v.CreatedAt)
+func validSummaryRevision(v SummaryRevision) bool {
+	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && ValidSummaryWorkerID(v.WorkerID) && contextTime(v.CreatedAt)
 }
 
 func getSummary(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -149,7 +145,7 @@ func getSummary(store *core.Store) http.HandlerFunc {
 
 func replaceSummary(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -193,9 +189,6 @@ func replaceSummary(store *core.Store) http.HandlerFunc {
 			if current.Title == req.Title && current.Body == req.Body {
 				return receipt, nil
 			}
-			if !validPrimaryID(scope.PrincipalID) {
-				return nil, core.Fail("validation_failed", "The authenticated principal identity cannot be recorded in job-summary history.", 400)
-			}
 			if !ValidSummaryWorkerID(scope.WorkerID) {
 				return nil, core.Fail("validation_failed", "The selected worker identity cannot be recorded in job-summary history.", 400)
 			}
@@ -227,7 +220,7 @@ func replaceSummary(store *core.Store) http.HandlerFunc {
 
 func summaryHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -242,17 +235,15 @@ func summaryHistory(store *core.Store) http.HandlerFunc {
 			return
 		}
 		id := r.PathValue("job_id")
-		cursorScope := boundedJobsCursorScope(scope)
-		filter := "job-summary:" + cursorScope.ProjectID + ":" + id + ":revision-desc"
-		before, err := progressCursor(store, cursorScope, filter, r)
+		filter := "job-summary:" + scope.ProjectID + ":" + id + ":revision-desc"
+		before, err := progressCursor(store, scope, filter, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		out := summaryPage{Items: make([]SummaryRevision, 0, limit)}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			current, err := readJob(ctx, tx, scope.ProjectID, id)
-			if err != nil {
+			if _, err := readJob(ctx, tx, scope.ProjectID, id); err != nil {
 				return err
 			}
 			query := `SELECT job_id,job_revision,revision,title,body,actor_id,worker_id,created_at FROM job_summary_history WHERE project_id=? AND job_id=?`
@@ -277,7 +268,7 @@ func summaryHistory(store *core.Store) http.HandlerFunc {
 				if err := rows.Scan(&item.JobID, &item.JobRevision, &item.Revision, &item.Title, &item.Body, &item.ActorID, &item.WorkerID, &item.CreatedAt); err != nil {
 					return err
 				}
-				if !validSummaryRevision(item, current.Revision) {
+				if !validSummaryRevision(item) {
 					return summaryUnavailable()
 				}
 				out.Items = append(out.Items, item)
@@ -286,7 +277,7 @@ func summaryHistory(store *core.Store) http.HandlerFunc {
 				return err
 			}
 			if out.HasMore {
-				out.Cursor = store.Cursor(cursorScope, filter, strconv.FormatInt(out.Items[len(out.Items)-1].Revision, 10))
+				out.Cursor = store.Cursor(scope, filter, strconv.FormatInt(out.Items[len(out.Items)-1].Revision, 10))
 			}
 			return nil
 		})
@@ -299,7 +290,7 @@ func summaryHistory(store *core.Store) http.HandlerFunc {
 }
 func getSummaryRevision(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -315,6 +306,9 @@ func getSummaryRevision(store *core.Store) http.HandlerFunc {
 		}
 		var out SummaryRevision
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := readJob(ctx, tx, scope.ProjectID, r.PathValue("job_id")); err != nil {
+				return err
+			}
 			var err error
 			out, err = ReadSummaryRevision(ctx, tx, scope.ProjectID, r.PathValue("job_id"), revision)
 			return err

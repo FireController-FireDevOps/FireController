@@ -2,13 +2,17 @@ package reviewexec
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // TargetReader is the read-only provider boundary required to select an exact
@@ -24,6 +28,119 @@ type ParentReader interface {
 	ParentPull(context.Context, string, string) (reviewprovider.Pull, error)
 }
 
+// PullBaseResyncer repairs GitHub's stale PR base commit. It is used only when
+// the child already contains its parent's current head, so reapplying the
+// same base branch changes PR metadata, never commits or the review target.
+type PullBaseResyncer interface {
+	ContainsCommit(ctx context.Context, repository, ancestor, head string) (bool, error)
+	ResyncPullBase(ctx context.Context, repository string, number int64, baseRef, head, parentHead string) (reviewprovider.Pull, bool, error)
+}
+
+// ParentMismatchRefresher opts an observational phase into one bounded refresh.
+// Final action rechecks must use a reader without this opt-in.
+type ParentMismatchRefresher interface {
+	RefreshParentMismatch(context.Context, SourcePlan) (SourcePlan, bool, error)
+}
+
+// ReadParentMismatchRefresh reobserves only the child and its named parent.
+// A new parent binding belongs to a new phase, not previously read stack plans.
+func ReadParentMismatchRefresh(ctx context.Context, reader TargetReader, old SourcePlan) (SourcePlan, bool, error) {
+	parents, ok := reader.(ParentReader)
+	if !ok {
+		return old, false, nil
+	}
+	observed := stamp()
+	child, err := reader.Pull(ctx, old.Repository.FullName, old.Pull.Number)
+	if err != nil {
+		return old, false, err
+	}
+	if !sameTarget(child, old.Repository.ID, old.Pull.Number) || child.State != "open" ||
+		child.Merged || child.ChangedFiles < 1 || child.HeadSHA != old.Pull.HeadSHA ||
+		child.BaseRef != old.Pull.BaseRef || child.IsDraft != nil && *child.IsDraft {
+		return old, false, sourceHold("source_changed")
+	}
+	parent, err := parents.ParentPull(ctx, old.Repository.FullName, child.BaseRef)
+	if err != nil {
+		return old, false, err
+	}
+	if !sameTarget(parent, old.Repository.ID, old.ParentPullNumber) || parent.State != "open" ||
+		parent.Merged || parent.HeadRef != child.BaseRef || parent.HeadSHA != old.ParentSHA {
+		return old, false, sourceHold("source_changed")
+	}
+	if ctx.Err() != nil {
+		return old, false, sourceHold("observation_incomplete")
+	}
+	if child.BaseSHA != parent.HeadSHA {
+		if child.BaseSHA != old.Pull.BaseSHA {
+			return old, false, sourceHold("source_changed")
+		}
+		repaired, ok, err := resyncStalePullBase(ctx, reader, old.Repository.FullName, child, parent)
+		if err != nil || !ok {
+			return old, false, err
+		}
+		child, observed = repaired, stamp()
+	}
+	old.Pull, old.ObservedAt = child, observed
+	return old, true, nil
+}
+
+type baseRepairKey struct{}
+
+// WithBaseRepair applies the project's base repair setting to source reads
+// made with the returned context. A held or unreadable setting stops the
+// GitHub write; the PR then stays held for its owner as before.
+func (e *Engine) WithBaseRepair(ctx context.Context, project string) context.Context {
+	if e == nil || e.store == nil {
+		return ctx
+	}
+	held := true
+	if err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		held = opvars.Held(ctx, tx, project, settingsmodel.BaseRepair)
+		return nil
+	}); err != nil {
+		held = true
+	}
+	return context.WithValue(ctx, baseRepairKey{}, held)
+}
+
+func baseRepairHeld(ctx context.Context) bool {
+	held, _ := ctx.Value(baseRepairKey{}).(bool)
+	return held
+}
+
+// resyncStalePullBase reapplies the child's own base branch when its head
+// already contains the parent's head, so only GitHub's recorded base commit
+// is stale. A failed or unproven repair leaves the original hold in place.
+func resyncStalePullBase(ctx context.Context, reader TargetReader, repository string, child, parent reviewprovider.Pull) (reviewprovider.Pull, bool, error) {
+	resyncer, ok := reader.(PullBaseResyncer)
+	if !ok || baseRepairHeld(ctx) {
+		return child, false, nil
+	}
+	contains, err := resyncer.ContainsCommit(ctx, repository, parent.HeadSHA, child.HeadSHA)
+	if err != nil || !contains {
+		// Real misalignment needs the owner's restack; a failed read is
+		// treated the same and the hold stands.
+		return child, false, nil
+	}
+	fresh, written, err := resyncer.ResyncPullBase(ctx, repository, child.Number, child.BaseRef, child.HeadSHA, parent.HeadSHA)
+	if err != nil {
+		slog.WarnContext(ctx, "stale PR base not resynced", "repository", repository, "pull_number", child.Number, "reason", lifecycleErrorCode(err))
+		return child, false, nil
+	}
+	if !written {
+		return child, false, nil
+	}
+	slog.InfoContext(ctx, "stale PR base resynced", "repository", repository, "pull_number", child.Number, "base_ref", child.BaseRef, "base_sha", fresh.BaseSHA, "parent_sha", parent.HeadSHA)
+	if !sameTarget(fresh, child.RepositoryID, child.Number) || fresh.State != "open" || fresh.Merged || fresh.HeadSHA != child.HeadSHA ||
+		fresh.BaseRef != child.BaseRef || fresh.BaseSHA != parent.HeadSHA || fresh.ChangedFiles < 1 || fresh.IsDraft != nil && *fresh.IsDraft {
+		return child, false, nil
+	}
+	if ctx.Err() != nil {
+		return child, false, sourceHold("observation_incomplete")
+	}
+	return fresh, true, nil
+}
+
 type SourcePlan struct {
 	Repository       reviewprovider.Repository
 	Pull             reviewprovider.Pull
@@ -31,6 +148,8 @@ type SourcePlan struct {
 	ParentSHA        string
 	ObservedAt       string
 	SourceReason     string
+	retainedMerged   bool
+	schedulingPaused bool
 }
 
 // ResolveSource refreshes only the asserted target and its actual base-branch
@@ -83,7 +202,11 @@ func resolveSource(ctx context.Context, reader TargetReader, repositoryID int64,
 		return SourcePlan{}, err
 	}
 	if !sameTarget(pull, repositoryID, request.PullNumber) || pull.State != "open" || pull.Merged || pull.HeadSHA != request.HeadSHA || pull.ChangedFiles < 1 {
-		return SourcePlan{}, sourceHold("target_changed")
+		failure := sourceHold("target_changed")
+		if obsolete := obsoleteTargetReason(pull, repositoryID, request.PullNumber, request.HeadSHA); obsolete != "" {
+			failure.(*core.Error).Details.(map[string]string)["stop_reason"] = obsolete
+		}
+		return SourcePlan{}, failure
 	}
 	if execution && pull.IsDraft != nil && *pull.IsDraft {
 		return SourcePlan{}, sourceHold("pull_draft")
@@ -119,6 +242,17 @@ func resolveSource(ctx context.Context, reader TargetReader, repositoryID int64,
 		return SourcePlan{}, sourceHold("default_base_changed")
 	}
 	if plan.ParentSHA != pull.BaseSHA {
+		if execution && plan.ParentPullNumber != 0 {
+			if refresh, ok := reader.(ParentMismatchRefresher); ok {
+				fresh, verified, err := refresh.RefreshParentMismatch(ctx, plan)
+				if err != nil {
+					return SourcePlan{}, err
+				}
+				if verified {
+					return fresh, nil
+				}
+			}
+		}
 		return SourcePlan{}, &core.Error{Code: "review_held", Message: "The selected parent and observed base differ.", Status: 409, Details: map[string]string{"reason": "parent_moved", "pull_number": strconv.FormatInt(pull.Number, 10), "parent_pull_number": strconv.FormatInt(plan.ParentPullNumber, 10), "observed_base_sha": pull.BaseSHA, "expected_parent_sha": plan.ParentSHA}}
 	}
 	if ctx.Err() != nil {
@@ -154,6 +288,8 @@ func unavailableParentHold(pull reviewprovider.Pull) error {
 	return &core.Error{Code: "review_held", Message: "The checked PR base branch has no available open parent.", Status: 409, Details: map[string]string{"reason": "parent_unavailable", "pull_number": strconv.FormatInt(pull.Number, 10), "base_ref": pull.BaseRef}}
 }
 
+// Classification requires the original target identity and valid source fields.
+// An invalid or ambiguous provider response never establishes obsolescence.
 func obsoleteTargetReason(pull reviewprovider.Pull, repositoryID, number int64, head string) string {
 	if !sameTarget(pull, repositoryID, number) {
 		return ""

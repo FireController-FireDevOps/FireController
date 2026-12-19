@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // A configuration owner change governs new selections. It need not replace an
@@ -35,23 +35,7 @@ func automaticChannelContinuous(ctx context.Context, tx *sql.Tx, r Run, revision
 	if revision < 1 || revision >= current.Revision || current.Revision-revision > 10000 {
 		return false, nil
 	}
-	requireSameAuthorizer := r.State != "selected" || r.OperationID == ""
-	if requireSameAuthorizer {
-		hosted, cli, err := schedulingBasisRevisions(ctx, tx, current)
-		if err != nil {
-			return false, err
-		}
-		basis := hosted
-		if r.Channel == "cli" {
-			basis = cli
-		}
-		// Changing the worker or credential advances the lane basis even
-		// when the principal is unchanged or later returns to the old credential.
-		if basis > revision {
-			return false, nil
-		}
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT revision,actor_id,CASE WHEN typeof(payload_json)='text' AND length(CAST(payload_json AS BLOB))<=4096 THEN payload_json END FROM events WHERE project_id=? AND event_type='review.scheduling_updated' AND resource_id=? AND revision BETWEEN ? AND ? ORDER BY revision,sequence LIMIT 10002`, r.ProjectID, r.ProjectID, revision, current.Revision)
+	rows, err := tx.QueryContext(ctx, `SELECT revision,actor_id,payload_json FROM events WHERE project_id=? AND event_type='review.scheduling_updated' AND resource_id=? AND revision BETWEEN ? AND ? ORDER BY revision,sequence LIMIT 10002`, r.ProjectID, r.ProjectID, revision, current.Revision)
 	if err != nil {
 		return false, err
 	}
@@ -65,14 +49,14 @@ func automaticChannelContinuous(ctx context.Context, tx *sql.Tx, r Run, revision
 			return false, err
 		}
 		recorded, validRevision := retainedRevision.(int64)
-		if !validRevision || recorded != expected || (requireSameAuthorizer || recorded == revision) && actor != originalActor || recorded == current.Revision && actor != current.actor {
+		if !validRevision || recorded != expected || recorded == revision && actor != originalActor || recorded == current.Revision && actor != current.actor {
 			return false, nil
 		}
 		var settings struct {
 			Hosted *bool `json:"automatic_hosted"`
 			CLI    *bool `json:"automatic_cli"`
 		}
-		if len(payload) == 0 || strictjson.Validate(payload) != nil || json.Unmarshal(payload, &settings) != nil {
+		if len(payload) > 4096 || strictjson.Validate(payload) != nil || json.Unmarshal(payload, &settings) != nil {
 			return false, nil
 		}
 		enabled := settings.Hosted

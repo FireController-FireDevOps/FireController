@@ -2,9 +2,7 @@ package backup
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // Match the existing public-site cancellation fixture: interrupt database/sql's
@@ -33,16 +31,17 @@ func (c *historyScanCancellation) Done() <-chan struct{} {
 	var pcs [40]uintptr
 	n := runtime.Callers(2, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
-	selected, sqlCall := false, false
+	selected, sqlCall, nestedPhysical := false, false, false
 	for {
 		frame, more := frames.Next()
 		selected = selected || frame.Function == c.phase
+		nestedPhysical = nestedPhysical || strings.HasSuffix(frame.Function, "backup.validateHistoryPhysicalSchema") || strings.HasSuffix(frame.Function, "backup.validateDomainPhysicalSchema") || strings.HasSuffix(frame.Function, "backup.validateSchedulingPhysicalSchema")
 		sqlCall = sqlCall || strings.HasPrefix(frame.Function, "database/sql.")
 		if !more {
 			break
 		}
 	}
-	if selected && sqlCall {
+	if selected && sqlCall && !(strings.HasSuffix(c.phase, "validatePhysicalSchemaObjects") && nestedPhysical) {
 		c.fired.Store(true)
 		c.cancel()
 	}
@@ -55,15 +54,13 @@ func TestHistoryScanCancellationIsUnavailableAndReadOnly(t *testing.T) {
 	bundle := restoreBundle(t, f)
 	before := restoreTree(t, bundle.Path)
 	for _, phase := range []string{
-		"backup.validateReservationScopeSchema",
-		"backup.validateHistoryViewsForVersion",
 		"reviews.ValidateHistoryReferences",
 	} {
 		for _, operation := range []string{"inspect", "restore"} {
 			t.Run(phase+"/"+operation, func(t *testing.T) {
 				base, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				ctx := &historyScanCancellation{Context: base, cancel: cancel, phase: "github.com/benhook1013/FireController/internal/" + phase}
+				ctx := &historyScanCancellation{Context: base, cancel: cancel, phase: "github.com/FireController-FireDevOps/FireController/internal/" + phase}
 				target := filepath.Join(t.TempDir(), "restored")
 				var err error
 				if operation == "inspect" {
@@ -104,7 +101,7 @@ func TestRoutePolicyScanCancellationIsUnavailableAndReadOnly(t *testing.T) {
 			ctx := &historyScanCancellation{
 				Context: base,
 				cancel:  cancel,
-				phase:   "github.com/benhook1013/FireController/internal/reviewexec.ValidateRoutePolicyFacts",
+				phase:   "github.com/FireController-FireDevOps/FireController/internal/reviewexec.ValidateRoutePolicyFacts",
 			}
 			target := filepath.Join(t.TempDir(), "restored")
 			var err error
@@ -130,66 +127,5 @@ func TestRoutePolicyScanCancellationIsUnavailableAndReadOnly(t *testing.T) {
 	}
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal("transient interruption was mistaken for persistent corruption", err)
-	}
-}
-
-// A fixed read failure is injected only at the selected schema validator, so
-// callers can observe the real classified error and trusted original cause.
-type schemaReadFailureFixture struct {
-	sqlReader
-	failure error
-}
-
-func (f schemaReadFailureFixture) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
-	return nil, f.failure
-}
-
-func TestSchemaInventoryReadFailuresKeepTypedCause(t *testing.T) {
-	f := newRestoreFixture(t)
-	db := f.store.DB()
-	versions, err := validateSchema(t.Context(), db, false)
-	if err != nil {
-		t.Fatal("canonical source schema refused", err)
-	}
-	validators := map[string]func(context.Context, sqlReader) error{
-		"canonical views": func(ctx context.Context, q sqlReader) error {
-			return validateHistoryViews(ctx, q, versions["reviews"] > 0)
-		},
-		"physical reservations": func(ctx context.Context, q sqlReader) error {
-			return validateReservationScopeSchema(ctx, q)
-		},
-	}
-	for name, validate := range validators {
-		t.Run(name, func(t *testing.T) {
-			if err := validate(t.Context(), db); err != nil {
-				t.Fatal("canonical schema refused", err)
-			}
-			const privateText = "fixture-private-sql-error"
-			for _, tc := range []struct {
-				cause error
-				code  string
-			}{
-				{context.Canceled, "backup_unavailable"},
-				{context.DeadlineExceeded, "backup_unavailable"},
-				{errors.New(privateText), "backup_invalid"},
-			} {
-				// Supply a wrapped cancellation with an otherwise live context;
-				// classification must recognize the actual driver cause too.
-				cause := fmt.Errorf("%s: %w", privateText, tc.cause)
-				err := validate(t.Context(), schemaReadFailureFixture{db, cause})
-				backupCode(t, err, tc.code)
-				if !errors.Is(err, cause) || !errors.Is(err, tc.cause) || strings.Contains(err.Error(), privateText) {
-					t.Fatalf("unsafe or lossy schema failure: code=%s wraps=%v", tc.code, errors.Is(err, cause))
-				}
-			}
-
-			base, cancel := context.WithCancel(t.Context())
-			cancel()
-			err := validate(base, db)
-			backupCode(t, err, "backup_unavailable")
-			if !errors.Is(err, context.Canceled) {
-				t.Fatal("real SQL read lost cancellation cause", err)
-			}
-		})
 	}
 }

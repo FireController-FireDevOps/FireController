@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/gitref"
+	"github.com/FireController-FireDevOps/FireController/internal/gitref"
 )
 
 // namedRunPull records a single explicit Actions association. Missing, malformed,
@@ -93,9 +93,9 @@ func mainJobPullAssociation(raw githubActionsRun) int64 {
 type ActionsHeadRun struct {
 	mainJobPull                                                       int64
 	namedPull                                                         namedRunPull
-	HeadBranch                                                        string `json:"-"`
 	ID, CheckSuiteID, WorkflowID, RunNumber, RunAttempt, RepositoryID int64
 	Repository, HeadSHA, Event, Status, Conclusion                    string
+	HeadBranch                                                        string `json:"-"`
 	CreatedAt, UpdatedAt                                              time.Time
 }
 
@@ -136,7 +136,7 @@ func (g *GitHub) ActionsRunsForHead(ctx context.Context, repository string, repo
 
 func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, repositoryID int64, head string, budget *actionsBudget) ([]ActionsHeadRun, error) {
 	rows := make([]ActionsHeadRun, 0)
-	seen := make(map[int64]ActionsHeadRun)
+	seen := make(map[int64]bool)
 	numbers := make(map[[2]int64]bool)
 	total := int64(-1)
 	fixed := url.Values{"head_sha": {head}}
@@ -155,22 +155,22 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			return nil, err
 		}
 		budget.items += len(envelope.Runs)
-		if envelope.Runs == nil || len(envelope.Runs) > githubPageSize || budget.items > githubMaxItems || envelope.Total < int64(len(envelope.Runs)) || envelope.Total > githubMaxItems {
+		if envelope.Runs == nil || len(envelope.Runs) > githubPageSize || budget.items > githubMaxItems || envelope.Total < 0 || envelope.Total > githubMaxItems || total >= 0 && total != envelope.Total {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
-		countChanged := total >= 0 && total != envelope.Total
+		if envelope.Total >= 1000 {
+			return nil, ciInventoryIncomplete()
+		}
 		total = envelope.Total
-		pageSeen := make(map[int64]bool, len(envelope.Runs))
 		for _, raw := range envelope.Runs {
-			if !validActionsRun(raw, repository, head, raw.CheckSuiteID) || raw.Repository.ID != repositoryID || pageSeen[raw.ID] {
+			number := [2]int64{raw.WorkflowID, raw.RunNumber}
+			if !validActionsRun(raw, repository, head, raw.CheckSuiteID) || raw.Repository.ID != repositoryID || seen[raw.ID] || numbers[number] {
 				return nil, invalidResponse(false, http.StatusOK)
 			}
-			pageSeen[raw.ID] = true
+			seen[raw.ID], numbers[number] = true, true
 			created, _ := actionsTime(raw.CreatedAt)
 			updated, _ := actionsTime(raw.UpdatedAt)
 			conclusion, _ := actionsState(raw.Status, raw.Conclusion)
-			// Missing branch metadata is unattributed. Keep valid supplied names
-			// exact; never repair or infer a name from the selected head.
 			branch := ""
 			if raw.HeadBranch != nil {
 				branch = *raw.HeadBranch
@@ -178,34 +178,10 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 					return nil, invalidResponse(false, http.StatusOK)
 				}
 			}
-			row := ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, namedPull: actionsRunPull(raw), mainJobPull: mainJobPullAssociation(raw), Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated}
-			if prior, duplicate := seen[raw.ID]; duplicate {
-				// An identical record on a later page can move across the page
-				// boundary during count drift. Still validate the entire page and
-				// its selector below before reporting the inventory incomplete.
-				comparison := row
-				prior.namedPull, comparison.namedPull = namedRunPull{}, namedRunPull{}
-				prior.mainJobPull, comparison.mainJobPull = 0, 0
-				if countChanged && prior == comparison {
-					continue
-				}
-				return nil, invalidResponse(false, http.StatusOK)
-			}
-			number := [2]int64{raw.WorkflowID, raw.RunNumber}
-			if numbers[number] {
-				return nil, invalidResponse(false, http.StatusOK)
-			}
-			seen[raw.ID], numbers[number] = row, true
-			rows = append(rows, row)
+			rows = append(rows, ActionsHeadRun{HeadBranch: branch, namedPull: actionsRunPull(raw), mainJobPull: mainJobPullAssociation(raw), ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, fixed)
-		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(envelope.Runs)) >= envelope.Total) {
-			return nil, invalidResponse(false, http.StatusOK)
-		}
-		if countChanged || total >= 1000 {
-			return nil, ciInventoryIncomplete()
-		}
-		if more && int64(len(rows)) >= total {
+		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(rows)) >= total) {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if !more {

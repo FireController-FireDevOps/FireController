@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,7 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type primaryJob struct {
@@ -28,9 +30,6 @@ type primaryJobReplacement struct {
 	ExpectedRevision int64  `json:"expected_revision"`
 	JobID            string `json:"job_id"`
 }
-
-func (r primaryJobReplacement) expectedWorkerRevision() int64 { return r.ExpectedRevision }
-
 type primaryJobEntry struct {
 	WorkerID      string `json:"worker_id"`
 	Revision      int64  `json:"revision"`
@@ -108,7 +107,7 @@ func readPrimaryJob(ctx context.Context, tx *sql.Tx, project, worker string) (pr
 }
 func getPrimaryJob(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -138,59 +137,78 @@ func getPrimaryJob(store *core.Store) http.HandlerFunc {
 	}
 }
 func replacePrimaryJob(store *core.Store) http.HandlerFunc {
-	parse := func(w http.ResponseWriter, r *http.Request) (string, primaryJobReplacement, error) {
-		if _, err := core.QueryKeys(r, "invalid_query"); err != nil {
-			return "", primaryJobReplacement{}, err
+	return func(w http.ResponseWriter, r *http.Request) {
+		scope, err := apiroutes.Authorize(store, r)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
+			core.WriteError(w, err)
+			return
 		}
 		worker := r.PathValue("worker_id")
 		if !validPrimaryID(worker) {
-			return "", primaryJobReplacement{}, core.Fail("validation_failed", "Select a valid worker identity.", 400)
+			core.WriteError(w, core.Fail("validation_failed", "Select a valid worker identity.", 400))
+			return
 		}
 		var raw primaryJobRequest
-		if err := core.ReadJSON(w, r, &raw); err != nil {
-			return "", primaryJobReplacement{}, err
+		if err = core.ReadJSON(w, r, &raw); err != nil {
+			core.WriteError(w, err)
+			return
 		}
 		if raw.ExpectedRevision == nil || *raw.ExpectedRevision < 0 || *raw.ExpectedRevision == math.MaxInt64 {
-			return "", primaryJobReplacement{}, core.Fail("invalid_revision", "expected_revision is required and must allow a next revision.", 400)
+			core.WriteError(w, core.Fail("invalid_revision", "expected_revision is required and must allow a next revision.", 400))
+			return
 		}
 		if raw.JobID == nil || *raw.JobID != "" && !validPrimaryID(*raw.JobID) {
-			return "", primaryJobReplacement{}, core.Fail("validation_failed", "job_id must be an explicit valid identity or an empty string to clear.", 400)
+			core.WriteError(w, core.Fail("validation_failed", "job_id must be an explicit valid identity or an empty string to clear.", 400))
+			return
 		}
-		return worker, primaryJobReplacement{ExpectedRevision: *raw.ExpectedRevision, JobID: *raw.JobID}, nil
-	}
-	apply := func(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string, req primaryJobReplacement) (any, error) {
-		if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
-			return nil, err
-		}
-		current, err := readPrimaryJob(ctx, tx, scope.ProjectID, worker)
+		req := primaryJobReplacement{ExpectedRevision: *raw.ExpectedRevision, JobID: *raw.JobID}
+		key, err := core.IdempotencyKey(r, "idempotency_key_required")
 		if err != nil {
-			return nil, err
+			core.WriteError(w, err)
+			return
 		}
-		if current.Revision != req.ExpectedRevision {
-			return nil, &core.Error{Code: "primary_job_revision_conflict", Message: "Reload the worker primary before replacing it.", Status: 409, Details: map[string]int64{"current_revision": current.Revision}}
-		}
-		if req.JobID != "" {
-			if err = primaryAssignment(ctx, tx, scope.ProjectID, worker, req.JobID); err != nil {
+		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.primary-job", Target: worker, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
-		}
-		value := receipt{ID: worker, Revision: current.Revision, Outcome: "unchanged"}
-		if current.JobID == req.JobID {
+			current, err := readPrimaryJob(ctx, tx, scope.ProjectID, worker)
+			if err != nil {
+				return nil, err
+			}
+			if current.Revision != req.ExpectedRevision {
+				return nil, &core.Error{Code: "primary_job_revision_conflict", Message: "Reload the worker primary before replacing it.", Status: 409, Details: map[string]int64{"current_revision": current.Revision}}
+			}
+			if req.JobID != "" {
+				if err = primaryAssignment(ctx, tx, scope.ProjectID, worker, req.JobID); err != nil {
+					return nil, err
+				}
+			}
+			value := receipt{ID: worker, Revision: current.Revision, Outcome: "unchanged"}
+			if current.JobID == req.JobID {
+				return value, nil
+			}
+			reason := "selected"
+			if req.JobID == "" {
+				reason = "cleared"
+			}
+			revision, err := writePrimaryJob(ctx, tx, scope, current, req.JobID, reason)
+			if err != nil {
+				return nil, err
+			}
+			value.Revision = revision
+			value.Outcome = "updated"
 			return value, nil
-		}
-		reason := "selected"
-		if req.JobID == "" {
-			reason = "cleared"
-		}
-		revision, err := writePrimaryJob(ctx, tx, scope, current, req.JobID, reason)
+		})
 		if err != nil {
-			return nil, err
+			core.WriteError(w, err)
+			return
 		}
-		value.Revision = revision
-		value.Outcome = "updated"
-		return value, nil
+		core.WriteJSON(w, 200, json.RawMessage(result))
 	}
-	return replaceWorkerControl(store, "workers.primary-job", store.ReplayRetiredConnectorPrimaryJob, parse, apply)
 }
 
 // writePrimaryJob is shared by explicit replacements and atomic assignment clears.
@@ -228,7 +246,7 @@ func clearReassignedPrimary(ctx context.Context, tx *sql.Tx, scope core.Scope, c
 }
 func primaryJobHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

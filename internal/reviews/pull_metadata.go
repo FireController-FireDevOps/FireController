@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // PullDiff is one atomic observed diff size. A nil pointer means unknown.
@@ -76,15 +76,8 @@ func (a *PullAutoMerge) valid(state string) bool {
 	return true
 }
 
-func (m PullDisplayMetadata) FinishedAt() string {
-	if m.MergedAt != "" {
-		return m.MergedAt
-	}
-	return m.ClosedAt
-}
-
 func (m PullDisplayMetadata) Validate(state string) error {
-	if b := m.Branches; b != nil && (b.HeadRepositoryID < 1 || !validText(b.HeadRef, 255, true) || !validText(b.DeliveryRef, 255, true) || len(mustJSON(m)) > 4096) {
+	if b := m.Branches; b != nil && (b.HeadRepositoryID < 1 || !validText(b.HeadRef, 255, true) || !validText(b.DeliveryRef, 255, true) || len(mustJSON(m)) > 512) {
 		return validationError("Pull branch identities are invalid or exceed their retained size.")
 	}
 	if !oneOf(m.MergeStateStatus, "", "BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE") {
@@ -115,20 +108,34 @@ func (m PullDisplayMetadata) Validate(state string) error {
 		}
 	}
 	if m.ClosedAt != "" {
-		if at, err := time.Parse(time.RFC3339Nano, m.ClosedAt); state != "closed" || len(m.ClosedAt) > 64 || err != nil || at.IsZero() {
-			return validationError("closed_at must be an RFC3339 instant for a closed, unmerged pull request.")
+		if state != "closed" {
+			return validationError("closed_at belongs only to a pull request closed without merging.")
+		}
+		if len(m.ClosedAt) > 64 {
+			return validationError("closed_at must be an RFC3339 instant.")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, m.ClosedAt); err != nil {
+			return validationError("closed_at must be an RFC3339 instant.")
 		}
 	}
 	return nil
 }
+
+// FinishedAt is when a merged or closed PR left the active queue, if known.
+func (m PullDisplayMetadata) FinishedAt() string {
+	if m.MergedAt != "" {
+		return m.MergedAt
+	}
+	return m.ClosedAt
+}
 func pullMetadata(p PullInput) PullDisplayMetadata {
-	return PullDisplayMetadata{Diff: p.Diff, IsDraft: p.IsDraft, MergedAt: p.MergedAt, ClosedAt: p.closedAt, MergeStateStatus: p.MergeStateStatus, Branches: p.Branches}
+	return PullDisplayMetadata{Diff: p.Diff, IsDraft: p.IsDraft, MergedAt: p.MergedAt, ClosedAt: p.ClosedAt, MergeStateStatus: p.MergeStateStatus, Branches: p.Branches}
 }
 
 // ReadPullMetadata rejects malformed, oversized or noncanonical retained metadata.
 func ReadPullMetadata(raw, state string) (PullDisplayMetadata, error) {
 	var m PullDisplayMetadata
-	if len(raw) > 4096 || strictjson.Decode([]byte(raw), &m) != nil || m.Validate(state) != nil || mustJSON(m) != raw {
+	if len(raw) > 512 || strictjson.Decode([]byte(raw), &m) != nil || m.Validate(state) != nil || mustJSON(m) != raw {
 		return m, historyInconsistent()
 	}
 	return m, nil
@@ -147,15 +154,31 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 			return "", err
 		}
 	}
-	if len(body) < 5 || body[2] != p.HeadSHA || body[3] != p.BaseRef || body[4] != p.BaseSHA {
-		m.Diff = nil
-		m.MergeStateStatus = ""
-	}
 	if p.Diff != nil {
 		m.Diff = p.Diff
 	}
+	if len(body) < 5 || body[2] != p.HeadSHA || body[3] != p.BaseRef || body[4] != p.BaseSHA {
+		m.MergeStateStatus = ""
+		m.UnavailableMergeAction = ""
+	}
 	if p.MergeStateStatus != "" && (p.MergeStateStatus != "UNKNOWN" || m.MergeStateStatus != "") {
 		m.MergeStateStatus = p.MergeStateStatus
+	}
+	if p.autoMergeObserved {
+		m.UnavailableMergeAction = p.unavailableMergeAction
+		// REST reads carry no enabled time; keep the one an earlier GraphQL
+		// read saw for the same request.
+		if next := p.autoMerge; next != nil && next.EnabledAt == "" && m.AutoMerge != nil && m.AutoMerge.Method == next.Method && m.AutoMerge.EnabledBy == next.EnabledBy {
+			kept := *next
+			kept.EnabledAt = m.AutoMerge.EnabledAt
+			m.AutoMerge = &kept
+		} else {
+			m.AutoMerge = next
+		}
+	}
+	if p.State != "open" {
+		m.AutoMerge = nil
+		m.UnavailableMergeAction = ""
 	}
 	if p.IsDraft != nil {
 		m.IsDraft = p.IsDraft
@@ -166,18 +189,20 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 	if p.State != "merged" {
 		m.MergedAt = ""
 	}
-	if p.closedAt != "" {
-		m.ClosedAt = p.closedAt
+	if p.ClosedAt != "" {
+		m.ClosedAt = p.ClosedAt
 	}
 	if p.State != "closed" {
 		m.ClosedAt = ""
 	}
-	if p.State != "open" {
-		m.AutoMerge = nil
-		m.UnavailableMergeAction = ""
-	}
 	if p.Branches != nil {
 		m.Branches = p.Branches
+	}
+	if len(mustJSON(m)) > 512 {
+		m.UnavailableMergeAction = ""
+	}
+	if len(mustJSON(m)) > 512 {
+		m.Branches = nil
 	}
 	if err := m.Validate(p.State); err != nil {
 		return "", err
@@ -187,16 +212,7 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 
 // ValidatePullMetadataHistory includes invisible historical versions, not just the current queue.
 func ValidatePullMetadataHistory(ctx context.Context, q HistoryQuery) error {
-	return validatePullMetadataHistory(ctx, q, 4096)
-}
-
-// ValidateLegacyPullMetadataHistory retains the physical v7-v14 bound for signed images.
-func ValidateLegacyPullMetadataHistory(ctx context.Context, q HistoryQuery) error {
-	return validatePullMetadataHistory(ctx, q, 512)
-}
-
-func validatePullMetadataHistory(ctx context.Context, q HistoryQuery, max int) error {
-	rows, err := q.QueryContext(ctx, `SELECT state,CASE WHEN length(CAST(metadata_json AS BLOB))<=? THEN metadata_json ELSE NULL END FROM review_pull_versions`, max)
+	rows, err := q.QueryContext(ctx, `SELECT state,CASE WHEN length(CAST(metadata_json AS BLOB))<=512 THEN metadata_json ELSE NULL END FROM review_pull_versions`)
 	if err != nil {
 		return err
 	}

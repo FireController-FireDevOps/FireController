@@ -14,10 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/fixturestore"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type httpFixture struct {
@@ -33,11 +30,6 @@ func newHTTPFixtureWithPolicy(t *testing.T, configured bool) *httpFixture {
 	return newHTTPFixtureWithOpener(t, configured, openHTTPFixtureStore)
 }
 
-func openHTTPFixtureStore(t *testing.T, dir string) *core.Store {
-	t.Helper()
-	return fixturestore.Open(t, dir, "reviewexec-http", inbox.EnsureSchema, reviews.EnsureSchema, EnsureSchema)
-}
-
 func newHTTPFixtureWithOpener(t *testing.T, configured bool, openStore func(*testing.T, string) *core.Store) *httpFixture {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
@@ -45,27 +37,19 @@ func newHTTPFixtureWithOpener(t *testing.T, configured bool, openStore func(*tes
 	store := openStore(t, dir)
 	t.Logf("fixture store open completed in %s", time.Since(phaseStarted))
 	phaseStarted = time.Now()
-	if err := reviews.EnsureSchema(context.Background(), store); err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureSchema(context.Background(), store); err != nil {
-		t.Fatalf("fixture execution schema after %s: %v", time.Since(phaseStarted), err)
-	}
-	t.Logf("fixture execution schema completed in %s", time.Since(phaseStarted))
-	phaseStarted = time.Now()
 	adminBytes, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {
 		t.Fatalf("fixture seed rows after %s: %v", time.Since(phaseStarted), err)
 	}
 	f := &httpFixture{store: store, admin: strings.TrimSpace(string(adminBytes)), writer: "exec-writer-test-token-000000000000", reader: "exec-reader-test-token-000000000000", other: "exec-other-test-token-000000000000"}
 	for i, project := range []string{"exec-project-one", "exec-project-two"} {
-		if _, err := store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?); INSERT INTO project_handles VALUES(?,?)`, project, project, 801+i, "owner/repo", project, project); err != nil {
+		if _, err := store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?)`, project, project, 801+i, "owner/repo"); err != nil {
 			t.Fatalf("fixture seed rows after %s: %v", time.Since(phaseStarted), err)
 		}
 	}
 	if configured {
 		for _, project := range []string{attemptProject, otherAttemptProject} {
-			if _, err := store.DB().Exec(`INSERT INTO review_policy_config(project_id,revision,body_json,actor_id,created_at) VALUES(?,1,?,'synthetic-admin',?)`, project, encoded(Policy{RequiredChannels: []string{"cli", "hosted"}, PausedChannels: []string{}}), stamp()); err != nil {
+			if _, err := store.DB().Exec(`INSERT INTO review_policy_config(project_id,revision,body_json,actor_id,created_at) VALUES(?,1,?,'synthetic-admin',?)`, project, encoded(Policy{RequiredChannels: []string{"cli", "hosted"}}), stamp()); err != nil {
 				t.Fatalf("fixture seed rows after %s: %v", time.Since(phaseStarted), err)
 			}
 		}

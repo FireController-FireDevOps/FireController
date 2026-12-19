@@ -6,16 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 type hostedRecoveryReader struct {
@@ -99,6 +97,39 @@ func recoverRuntime(t *testing.T, f *cliEvidenceFixture, captures *HostedCapture
 	return RecoverHosted(t.Context(), reader, captures, f.engine, f.project, a.ID, "runtime-capability", reader.record.PostingActor, reader.record.ProviderActor)
 }
 
+func TestHostedRecoveryBackfillsSubmissionEvidenceWithReusedCapture(t *testing.T) {
+	f, captures, attempt, reader := recoveryRuntimeFixture(t, "posting")
+	reader.record.Snapshot.Reviews = []reviewprovider.HostedReview{}
+	reader.record.Snapshot.ReviewComments = []reviewprovider.ReviewComment{}
+	legacy, _, err := retainHostedObservation(t.Context(), captures, f.engine, attempt, reader.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err = f.engine.Advance(t.Context(), f.project, attempt.ID, attempt.Revision, "active", "trigger_recovered", "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := reader.record.Snapshot.IssueComments[0].CreatedAt.Format(time.RFC3339Nano)
+	beforeTransitions := recoveryRuntimeCount(t, f, "review_execution_transitions")
+	for pass := 0; pass < 2; pass++ {
+		got, err := recoverRuntime(t, f, captures, attempt, reader)
+		if err != nil || got.State != "active" || got.TriggerCommentID != 100 || got.EvidenceID != "" {
+			t.Fatalf("expected original issued request still waiting: %+v %v", got, err)
+		}
+	}
+	refs, err := f.engine.ReadHostedObservations(t.Context(), f.project, attempt.ID)
+	if err != nil || len(refs) != 1 || refs[0].Input.CaptureSHA256 != legacy.Capture.SHA256 ||
+		recoveryRuntimeCount(t, f, "review_execution_transitions") != beforeTransitions ||
+		recoveryRuntimeCount(t, f, "review_execution_evidence") != 0 ||
+		recoveryRuntimeCount(t, f, "review_hosted_submission_evidence") != 1 {
+		t.Fatalf("diagnostic changed retained source or execution: %+v %v", refs, err)
+	}
+	var recorded string
+	if err := f.store.DB().QueryRow(`SELECT submitted_at FROM review_hosted_submission_evidence WHERE attempt_id=?`, attempt.ID).Scan(&recorded); err != nil || recorded != original {
+		t.Fatalf("expected original request %s, got %s: %v", original, recorded, err)
+	}
+}
+
 func recoveryRuntimeCount(t *testing.T, f *cliEvidenceFixture, table string) int {
 	t.Helper()
 	var n int
@@ -143,7 +174,7 @@ func TestRecoverHostedFinishedInventoryUnprovenPersistsWithoutChurn(t *testing.T
 				t.Fatalf("finished unsupported inventory remained active or settled: %+v %v", got, err)
 			}
 			bound, err := f.engine.ReadHostedRecovery(t.Context(), f.project, a.ID, "runtime-capability")
-			if err != nil || bound.Attempt.State != "uncertain" || bound.Operation.Reason != got.Reason || bound.Attempt.ExternalID != "100" || recoveryRuntimeCount(t, f, "review_execution_reservations") != 1 || recoveryRuntimeCount(t, f, "review_execution_evidence") != 0 || nativeHostedCredit(t, f) != 0 {
+			if err != nil || bound.Attempt.State != "uncertain" || bound.Operation.Reason != got.Reason || bound.Attempt.ExternalID != "100" || recoveryRuntimeCount(t, f, "review_execution_reservations") != 1 || recoveryRuntimeCount(t, f, "review_execution_evidence") != 0 || recoveryRuntimeCount(t, f, "review_round_completions") != 0 {
 				t.Fatal("uncertainty lost original ownership or invented credit", bound, err)
 			}
 			var projectionState, finish string
@@ -442,208 +473,6 @@ func TestRecoverHostedIncompleteOrUnattributedSourceNeverSettles(t *testing.T) {
 	}
 }
 
-// Retiring the PR through the ordinary administrator import is a valid current
-// observation. It must not turn authoritative retained execution into a second
-// provider action or require fabricated browser metadata to release ownership.
-func TestRecoverHostedMissingCurrentPullIsLedgerOnly(t *testing.T) {
-	for _, settle := range []bool{false, true} {
-		for _, retained := range []bool{false, true} {
-			t.Run(fmt.Sprintf("settle=%t/retained=%t", settle, retained), func(t *testing.T) {
-				f, captures, a, reader := recoveryRuntimeFixture(t, "active")
-				recoveryRuntimeMetadata(t, f, a)
-				var evidenceID string
-				if retained {
-					capture, err := RetainHosted(t.Context(), captures, f.engine, a, reader.record)
-					if err != nil || !capture.Complete {
-						t.Fatal("retain authoritative capture", capture, err)
-					}
-					evidenceID = capture.Receipt.ID
-					reader.failure = errors.New("provider must remain offline")
-				}
-				var revision int64
-				if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, f.project).Scan(&revision); err != nil {
-					t.Fatal(err)
-				}
-				body, err := json.Marshal(reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 901, Source: "synthetic-retirement", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: []reviews.PullInput{}, Retired: []reviews.RetiredPull{{Number: 2, Reason: "defunct"}}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				mux := http.NewServeMux()
-				reviews.Register(mux, f.store)
-				r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.project+"/reviews/observations", bytes.NewReader(body))
-				r.Header.Set("Authorization", "Bearer "+f.admin)
-				r.Header.Set("X-FC-Instance", f.store.InstanceID())
-				r.Header.Set("Content-Type", "application/json")
-				r.Header.Set("Idempotency-Key", "remove-current-hosted-pull")
-				w := httptest.NewRecorder()
-				mux.ServeHTTP(w, r)
-				if w.Code != http.StatusCreated {
-					t.Fatalf("administrator retirement: %d %s", w.Code, w.Body.String())
-				}
-				snapshots := recoveryRuntimeCount(t, f, "review_snapshots")
-				got, err := observeHostedAttempt(t.Context(), reader, captures, f.engine, f.project, a.ID, "runtime-capability", reader.record.PostingActor, reader.record.ProviderActor, settle)
-				if err != nil || got.State != "completed" || got.EvidenceID == "" || retained && got.EvidenceID != evidenceID {
-					t.Fatal("missing current PR prevented proven execution settlement", got, err)
-				}
-				if retained && len(reader.calls) != 0 {
-					t.Fatal("retained final evidence caused provider reads", reader.calls)
-				}
-				bound, err := f.engine.ReadHostedRecovery(t.Context(), f.project, a.ID, "runtime-capability")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !settle {
-					if bound.Attempt.State != "active" || recoveryRuntimeCount(t, f, "review_execution_reservations") != 1 {
-						t.Fatal("live observation settled outside the supervisor", bound)
-					}
-					if _, err := f.engine.Advance(t.Context(), f.project, a.ID, bound.Attempt.Revision, "completed", "synthetic_supervisor_completion", bound.Attempt.ExternalID); err != nil {
-						t.Fatal("supervisor could not settle ledger-only result", err)
-					}
-				}
-				bound, err = f.engine.ReadHostedRecovery(t.Context(), f.project, a.ID, "runtime-capability")
-				if err != nil || bound.Attempt.State != "completed" || recoveryRuntimeCount(t, f, "review_execution_reservations") != 0 {
-					t.Fatal("completed execution retained reservation", bound, err)
-				}
-				adjudication, err := f.engine.ReadReviewAdjudication(t.Context(), f.scope(t, f.writer, false), got.EvidenceID)
-				if err != nil || adjudication.Finalized || adjudication.FrozenCounts != nil {
-					t.Fatal("execution granted finalization", adjudication, err)
-				}
-				plan := reviewexec.SourcePlan{Repository: reviewprovider.Repository{ID: 901, FullName: "owner/repo", DefaultBranch: "main"}, Pull: reviewprovider.Pull{RepositoryID: 901, Number: 2, HeadSHA: f.headSHA, BaseSHA: f.baseSHA, BaseRef: "main", State: "open", ChangedFiles: 1}, ParentSHA: f.baseSHA, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-				comparison, err := f.engine.Comparison(t.Context(), f.project, plan, "hosted")
-				if err != nil || comparison.Covered || !comparison.Pending {
-					t.Fatal("unadjudicated ledger-only execution granted coverage", comparison, err)
-				}
-				var currentPulls int
-				if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_workspace w JOIN review_pulls p ON p.project_id=w.project_id AND p.snapshot_id=w.snapshot_id WHERE w.project_id=?`, f.project).Scan(&currentPulls); err != nil {
-					t.Fatal(err)
-				}
-				if currentPulls != 0 || recoveryRuntimeCount(t, f, "review_snapshots") != snapshots || recoveryRuntimeCount(t, f, "review_execution_evidence") != 1 {
-					t.Fatal("ledger-only finish invented metadata/snapshot or duplicate evidence")
-				}
-			})
-		}
-	}
-}
-
-func TestRecoverHostedLedgerOnlyRetirementAndReplay(t *testing.T) {
-	for _, retained := range []bool{false, true} {
-		t.Run(fmt.Sprintf("retained=%t", retained), func(t *testing.T) {
-			f, captures, a, reader := recoveryRuntimeFixture(t, "active")
-			recoveryRuntimeMetadata(t, f, a)
-			var evidenceID string
-			if retained {
-				capture, err := RetainHosted(t.Context(), captures, f.engine, a, reader.record)
-				if err != nil || !capture.Complete {
-					t.Fatal("retain authoritative capture", capture, err)
-				}
-				evidenceID = capture.Receipt.ID
-				reader.failure = errors.New("provider must remain offline")
-			}
-			var revision int64
-			if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, f.project).Scan(&revision); err != nil {
-				t.Fatal(err)
-			}
-			body, err := json.Marshal(reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 901, Source: "synthetic-retirement", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: []reviews.PullInput{}, Retired: []reviews.RetiredPull{{Number: 2, Reason: "defunct"}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			mux := http.NewServeMux()
-			reviews.Register(mux, f.store)
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.project+"/reviews/observations", bytes.NewReader(body))
-			r.Header.Set("Authorization", "Bearer "+f.admin)
-			r.Header.Set("X-FC-Instance", f.store.InstanceID())
-			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("Idempotency-Key", "remove-current-hosted-pull")
-			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, r)
-			if w.Code != http.StatusCreated {
-				t.Fatalf("administrator retirement: %d %s", w.Code, w.Body.String())
-			}
-			snapshots := recoveryRuntimeCount(t, f, "review_snapshots")
-			got, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, a.ID, "runtime-capability", reader.record.PostingActor, reader.record.ProviderActor)
-			if err != nil || got.State != "completed" || got.EvidenceID == "" || retained && got.EvidenceID != evidenceID {
-				t.Fatal("missing current PR prevented proven execution settlement", got, err)
-			}
-			if retained && len(reader.calls) != 0 {
-				t.Fatal("retained final evidence caused provider reads", reader.calls)
-			}
-			bound, err := f.engine.ReadHostedRecovery(t.Context(), f.project, a.ID, "runtime-capability")
-			if err != nil || bound.Attempt.State != "completed" || recoveryRuntimeCount(t, f, "review_execution_reservations") != 0 {
-				t.Fatal("completed execution retained reservation", bound, err)
-			}
-			adjudication, err := f.engine.ReadReviewAdjudication(t.Context(), f.scope(t, f.writer, false), got.EvidenceID)
-			if err != nil || adjudication.Finalized || adjudication.FrozenCounts != nil {
-				t.Fatal("execution granted finalization", adjudication, err)
-			}
-			plan := reviewexec.SourcePlan{Repository: reviewprovider.Repository{ID: 901, FullName: "owner/repo", DefaultBranch: "main"}, Pull: reviewprovider.Pull{RepositoryID: 901, Number: 2, HeadSHA: f.headSHA, BaseSHA: f.baseSHA, BaseRef: "main", State: "open", ChangedFiles: 1}, ParentSHA: f.baseSHA, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-			comparison, err := f.engine.Comparison(t.Context(), f.project, plan, "hosted")
-			if err != nil || comparison.Covered || !comparison.Pending {
-				t.Fatal("unadjudicated ledger-only execution granted coverage", comparison, err)
-			}
-			var currentPulls int
-			if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_workspace w JOIN review_pulls p ON p.project_id=w.project_id AND p.snapshot_id=w.snapshot_id WHERE w.project_id=?`, f.project).Scan(&currentPulls); err != nil {
-				t.Fatal(err)
-			}
-			if currentPulls != 0 || recoveryRuntimeCount(t, f, "review_snapshots") != snapshots || recoveryRuntimeCount(t, f, "review_execution_evidence") != 1 {
-				t.Fatal("ledger-only finish invented metadata/snapshot or duplicate evidence")
-			}
-			calls := len(reader.calls)
-			transitions := recoveryRuntimeCount(t, f, "review_execution_transitions")
-			events := recoveryRuntimeCount(t, f, "events")
-			reader.failure = errors.New("provider must remain offline")
-			again, err := recoverRuntime(t, f, captures, a, reader)
-			if err != nil || again.State != "completed" || again.Reason != "already_completed" || again.EvidenceID != got.EvidenceID || len(reader.calls) != calls || recoveryRuntimeCount(t, f, "review_execution_transitions") != transitions || recoveryRuntimeCount(t, f, "events") != events || recoveryRuntimeCount(t, f, "review_hosted_observations") != 1 {
-				t.Fatal("completed ledger-only replay performed work", again, err, reader.calls)
-			}
-
-		})
-	}
-}
-
-// Ask the parent's real comparison-coverage contract rather than creating a
-// later round-accounting table in this extracted fixture.
-func nativeHostedCredit(t *testing.T, f *cliEvidenceFixture) int {
-	t.Helper()
-	rows, err := f.store.DB().Query(`SELECT anchor_json FROM review_execution_attempts WHERE project_id=? AND anchor_json IS NOT NULL`, f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var anchors []reviewexec.Anchor
-	for rows.Next() {
-		var body string
-		if err := rows.Scan(&body); err != nil {
-			rows.Close()
-			t.Fatal(err)
-		}
-		if body == "null" || body == "" {
-			continue
-		}
-		var a reviewexec.Anchor
-		if err := json.Unmarshal([]byte(body), &a); err != nil {
-			rows.Close()
-			t.Fatal(err)
-		}
-		anchors = append(anchors, a)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	credit := 0
-	for _, a := range anchors {
-		plan := reviewexec.SourcePlan{Repository: reviewprovider.Repository{ID: a.RepositoryID, FullName: a.Repository, DefaultBranch: a.BaseRef}, Pull: reviewprovider.Pull{RepositoryID: a.RepositoryID, Number: a.PullNumber, HeadSHA: a.CandidateSHA, BaseSHA: a.BaseSHA, BaseRef: a.BaseRef, State: "open", ChangedFiles: 1}, ParentPullNumber: a.ParentPullNumber, ParentSHA: a.ParentSHA, ObservedAt: a.ObservedAt}
-		covered, err := f.engine.Coverage(t.Context(), f.project, plan, "hosted")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if covered {
-			credit++
-		}
-	}
-	return credit
-}
-
 func TestHostedRecoveryObserverReasonPreservesSuccessfulAndKnownStates(t *testing.T) {
 	failure := errors.New("private provider detail")
 	for _, tc := range []struct {
@@ -659,5 +488,133 @@ func TestHostedRecoveryObserverReasonPreservesSuccessfulAndKnownStates(t *testin
 		if got := hostedRecoveryObserverReason(tc.reason, tc.failure); got != tc.want {
 			t.Fatalf("reason %q, failure=%t: got %q want %q", tc.reason, tc.failure != nil, got, tc.want)
 		}
+	}
+}
+
+type hostedSupersedeReader struct {
+	*hostedRecoveryReader
+	pull  reviewprovider.Pull
+	err   error
+	check string
+}
+
+func (r *hostedSupersedeReader) ObserveHostedCheck(_ context.Context, _, _ string, trigger, _ time.Time, _ int64) (reviewprovider.HostedActivity, error) {
+	now := time.Now().UTC()
+	switch r.check {
+	case "running":
+		return reviewprovider.HostedActivity{State: "active", SourceID: 174, StartedAt: trigger, ObservedAt: now}, nil
+	case "stopped":
+		return reviewprovider.HostedActivity{State: "idle", SourceID: 174, StartedAt: trigger, CompletedAt: now, ObservedAt: now, Conclusion: "cancelled"}, nil
+	default:
+		return reviewprovider.HostedActivity{State: "unproven", ObservedAt: now}, nil
+	}
+}
+
+func (r *hostedSupersedeReader) Pull(context.Context, string, int64) (reviewprovider.Pull, error) {
+	return r.pull, r.err
+}
+
+// A confirmed trigger that never published while the PR moved on (FireMUD
+// #3544) settles as superseded after the grace, releasing the lane. The same
+// head, or an unreadable PR, keeps observing.
+func TestRecoverHostedUnpublishedTriggerSupersededByNewHead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		head, state string
+		check       string
+		err         error
+		want        string
+	}{
+		"moved head with a proven stop": {head: strings.Repeat("7", 40), state: "open", check: "stopped", want: "failed"},
+		"closed with a proven stop":     {state: "closed", check: "stopped", want: "failed"},
+		"same head":                     {state: "open", check: "stopped", want: "active"},
+		"read failure":                  {state: "open", check: "stopped", err: errors.New("offline"), want: "active"},
+		"moved head while running":      {head: strings.Repeat("7", 40), state: "open", check: "running", want: "active"},
+		"moved head without check":      {head: strings.Repeat("7", 40), state: "open", want: "active"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, captures, attempt, base := recoveryRuntimeFixture(t, "active")
+			base.record.Snapshot.Reviews = []reviewprovider.HostedReview{}
+			base.record.Snapshot.ReviewComments = []reviewprovider.ReviewComment{}
+			triggered := time.Now().UTC().Add(-90 * time.Minute).Truncate(time.Second)
+			trigger := &base.record.Snapshot.IssueComments[0]
+			trigger.CreatedAt, trigger.UpdatedAt = triggered, triggered
+			admitted := triggered.Add(-time.Second).Format(time.RFC3339Nano)
+			prepared := triggered.Add(-2 * time.Second).Format(time.RFC3339Nano)
+			if _, err := f.store.DB().Exec(`UPDATE review_execution_transitions SET created_at=CASE revision WHEN 1 THEN ? WHEN 2 THEN ? ELSE ? END WHERE attempt_id=?`, prepared, admitted, triggered.Format(time.RFC3339Nano), attempt.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.DB().Exec(`UPDATE review_operations SET created_at=?,updated_at=? WHERE id=?`, prepared, triggered.Format(time.RFC3339Nano), attempt.OperationID); err != nil {
+				t.Fatal(err)
+			}
+			head := tc.head
+			if head == "" {
+				head = attempt.Anchor.CandidateSHA
+			}
+			reader := &hostedSupersedeReader{hostedRecoveryReader: base, pull: reviewprovider.Pull{Number: 2, State: tc.state, HeadSHA: head}, err: tc.err, check: tc.check}
+			got, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+			if err != nil || got.State != tc.want {
+				t.Fatalf("got %+v %v, want %s", got, err, tc.want)
+			}
+			reservations := recoveryRuntimeCount(t, f, "review_execution_reservations")
+			if tc.want == "failed" && (got.Reason != "target_superseded" || reservations != 0 || recoveryRuntimeCount(t, f, "review_execution_evidence") != 0) {
+				t.Fatalf("superseded trigger kept its lane or gained evidence: %+v reservations=%d", got, reservations)
+			}
+			if tc.want == "active" && reservations != 1 {
+				t.Fatalf("waiting trigger lost its reservation: %+v", got)
+			}
+			if tc.check == "running" {
+				if err := f.engine.RecoverInterrupted(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				reader.check = "" // A missing check after restart is not a stop.
+				next, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+				if err != nil || next.State != "active" {
+					t.Fatalf("restart discarded a started review: %+v %v", next, err)
+				}
+				proof, err := f.engine.ReadHostedAttemptActivity(t.Context(), f.project, attempt)
+				if err != nil || proof == nil || proof.CheckRunID != 174 || proof.CheckFinishedAt != "" {
+					t.Fatalf("restart lost original check provenance: %+v %v", proof, err)
+				}
+				status, err := f.engine.ReadOperationStatus(t.Context(), f.scope(t, f.writer, false), attempt.OperationID)
+				if err != nil || status.Observer == nil || status.Observer.Activity != "running_result_late" || status.Observer.Reason != "publication_not_proven" {
+					t.Fatalf("ninety-minute old-head wait lost separate activity and publication facts: %+v %v", status, err)
+				}
+			}
+		})
+	}
+}
+
+// Unchanged PR source reuses the first capture with its old observation time.
+// The grace must age by the fresh read, or a stopped run whose capture was
+// first retained inside the grace never releases its lane (FireController #203).
+func TestRecoverHostedSupersededAfterReusedCapture(t *testing.T) {
+	f, captures, attempt, base := recoveryRuntimeFixture(t, "active")
+	base.record.Snapshot.Reviews = []reviewprovider.HostedReview{}
+	base.record.Snapshot.ReviewComments = []reviewprovider.ReviewComment{}
+	triggered := time.Now().UTC().Add(-90 * time.Minute).Truncate(time.Second)
+	trigger := &base.record.Snapshot.IssueComments[0]
+	trigger.CreatedAt, trigger.UpdatedAt = triggered, triggered
+	admitted := triggered.Add(-time.Second).Format(time.RFC3339Nano)
+	prepared := triggered.Add(-2 * time.Second).Format(time.RFC3339Nano)
+	if _, err := f.store.DB().Exec(`UPDATE review_execution_transitions SET created_at=CASE revision WHEN 1 THEN ? WHEN 2 THEN ? ELSE ? END WHERE attempt_id=?`, prepared, admitted, triggered.Format(time.RFC3339Nano), attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`UPDATE review_operations SET created_at=?,updated_at=? WHERE id=?`, prepared, triggered.Format(time.RFC3339Nano), attempt.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	grace := hostedSupersededGrace
+	t.Cleanup(func() { hostedSupersededGrace = grace })
+	hostedSupersededGrace = 24 * time.Hour
+	reader := &hostedSupersedeReader{hostedRecoveryReader: base, pull: reviewprovider.Pull{Number: 2, State: "open", HeadSHA: strings.Repeat("7", 40)}, check: "stopped"}
+	first, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+	if err != nil || first.State != "active" {
+		t.Fatalf("inside the grace: %+v %v", first, err)
+	}
+	// The retained capture is now inside the grace; the fresh read is past it.
+	hostedSupersededGrace = time.Since(triggered) + 500*time.Millisecond
+	time.Sleep(time.Second)
+	got, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+	if err != nil || got.State != "failed" || got.Reason != "target_superseded" || recoveryRuntimeCount(t, f, "review_execution_reservations") != 0 {
+		t.Fatalf("reused capture kept a stopped superseded run waiting: %+v %v", got, err)
 	}
 }

@@ -9,7 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 type RunRequest struct {
@@ -40,7 +41,7 @@ const runColumns = `id,project_id,actor_id,worker_id,channel,configuration_revis
 func validRunID(id string) bool    { return hostedObservationID(id, "review_selection_") }
 func runPending(state string) bool { return state == "queued" || state == "selecting" }
 func runUnavailable() error {
-	return core.Fail("storage_unavailable", "Stored review selection is unavailable.", 500)
+	return automaticProjectStateFailure("storage_unavailable", "Stored review selection is unavailable.", 500)
 }
 func validRun(r Run) bool {
 	created, e1 := time.Parse(time.RFC3339Nano, r.CreatedAt)
@@ -62,15 +63,18 @@ func validRun(r Run) bool {
 }
 func readRun(ctx context.Context, q EvidenceQuery, project, id string) (Run, error) {
 	var r Run
-	err := q.QueryRowContext(ctx, `SELECT `+runColumns+` FROM review_selections WHERE project_id=? AND id=?`, project, id).Scan(&r.ID, &r.ProjectID, &r.ActorID, &r.WorkerID, &r.Channel, &r.ConfigurationRevision, &r.PolicyRevision, &r.CapabilityFingerprint, &r.ExpectedPullNumber, &r.State, &r.Reason, &r.Revision, &r.OperationID, &r.CreatedAt, &r.UpdatedAt)
+	err := scanRoundValues(q.QueryRowContext(ctx, `SELECT `+runColumns+` FROM review_selections WHERE project_id=? AND id=?`, project, id), &r.ID, &r.ProjectID, &r.ActorID, &r.WorkerID, &r.Channel, &r.ConfigurationRevision, &r.PolicyRevision, &r.CapabilityFingerprint, &r.ExpectedPullNumber, &r.State, &r.Reason, &r.Revision, &r.OperationID, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, core.Fail("not_found", "The review selection is unavailable in this project.", 404)
+	}
+	if automaticProjectRefused(err) {
+		return Run{}, runUnavailable()
 	}
 	if err != nil {
 		return r, err
 	}
 	if !validRun(r) {
-		return Run{}, &automaticProjectStateError{runUnavailable()}
+		return Run{}, runUnavailable()
 	}
 	if r.State == "selected" {
 		child, err := readOperation(ctx, q, r.ProjectID, r.OperationID)
@@ -126,7 +130,7 @@ func (e *Engine) EnqueueRun(ctx context.Context, scope core.Scope, key string, i
 	return out, err
 }
 
-// enqueueRunTx accepts one explicit durable selection.
+// enqueueRunTx is shared by explicit requests and the reauthorized automatic coordinator.
 func (e *Engine) enqueueRunTx(ctx context.Context, tx *sql.Tx, scope core.Scope, input RunRequest) (Receipt, error) {
 	c, revision, err := readConfiguration(ctx, tx, scope.ProjectID)
 	if err != nil {
@@ -148,9 +152,6 @@ func (e *Engine) enqueueRunTx(ctx context.Context, tx *sql.Tx, scope core.Scope,
 	if err != nil {
 		return Receipt{}, err
 	}
-	if slices.Contains(policy.Policy.PausedChannels, input.Channel) {
-		return Receipt{}, core.Fail("reviews_paused", "Review execution is paused for this channel.", 409)
-	}
 	if policy.Revision < 1 {
 		return Receipt{}, core.Fail("reviews_policy_unconfigured", "Configure project review requirements before selecting a review.", 409)
 	}
@@ -168,11 +169,11 @@ func (e *Engine) enqueueRunTx(ctx context.Context, tx *sql.Tx, scope core.Scope,
 			Message: "A selection in this channel is already pending. This start was not accepted; read the existing selection with reviews run-read --selection-id " + pending.ID + " (MCP review_selection_read).",
 			Details: map[string]string{"selection_id": pending.ID, "channel": pending.Channel, "state": pending.State}}
 	}
-	available, err := reviewSelectionCapacityAvailable(ctx, tx, scope.ProjectID)
-	if err != nil {
+	var total, local int64
+	if err = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(project_id=?),0) FROM review_selections WHERE state IN ('queued','selecting')`, scope.ProjectID).Scan(&total, &local); err != nil {
 		return Receipt{}, err
 	}
-	if !available {
+	if local >= 32 || total >= 256 {
 		return Receipt{}, core.Fail("overloaded", "Review selection capacity is occupied.", 503)
 	}
 	expected := int64(0)
@@ -180,25 +181,23 @@ func (e *Engine) enqueueRunTx(ctx context.Context, tx *sql.Tx, scope core.Scope,
 		expected = *input.ExpectedPullNumber
 	}
 	id, at := core.NewID("review_selection"), stamp()
-	_, err = tx.ExecContext(ctx, `INSERT INTO review_selections(id,project_id,actor_id,worker_id,channel,configuration_revision,policy_revision,capability_fingerprint,expected_pull_number,state,reason,revision,operation_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'queued','',1,NULL,?,?)`, id, scope.ProjectID, scope.PrincipalID, scope.WorkerID, input.Channel, revision, policy.Revision, e.capabilities[c.CapabilityID].Fingerprint, expected, at, at)
+	_, err = tx.ExecContext(ctx, `INSERT INTO review_selections(id,project_id,actor_id,worker_id,channel,configuration_revision,policy_revision,capability_fingerprint,expected_pull_number,state,reason,revision,operation_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'queued','',1,NULL,?,?)`, id, scope.ProjectID, scope.PrincipalID, scope.WorkerID, input.Channel, revision, policy.Revision, e.capabilities[c.CapabilityID].operationFingerprint(input.Channel), expected, at, at)
 	if err != nil {
 		return Receipt{}, err
 	}
 	if err = core.AppendEvent(ctx, tx, scope, "review.selection_requested", id, 1, map[string]any{"channel": input.Channel}); err != nil {
 		return Receipt{}, err
 	}
-	return Receipt{ID: id, State: "queued", Revision: 1}, nil
+	receipt := Receipt{ID: id, State: "queued", Revision: 1}
+	if expected > 0 {
+		receipt.ReviewSize = reviews.ReceiptReviewSize(ctx, tx, scope.ProjectID, expected, "")
+	}
+	return receipt, nil
 }
 
 func (e *Engine) runBinding(ctx context.Context, tx *sql.Tx, r Run) (Configuration, int64, string, error) {
 	if err := e.requireAutomaticRun(ctx, tx, r); err != nil {
-		if automaticProjectRefused(err) {
-			return Configuration{}, 0, "retained_front_unavailable", nil
-		}
 		var failure *core.Error
-		if errors.As(err, &failure) && failure.Code == "review_settlement_unavailable" {
-			return Configuration{}, 0, "hosted_continuation_unavailable", nil
-		}
 		if errors.As(err, &failure) && failure.Status == 403 {
 			return Configuration{}, 0, "automation_authorization_changed", nil
 		}
@@ -220,6 +219,9 @@ func (e *Engine) runBinding(ctx context.Context, tx *sql.Tx, r Run) (Configurati
 	if err != nil {
 		return Configuration{}, 0, "", err
 	}
+	// requireAutomaticRun above validates the continuation's exact-PR event
+	// lineage. Generic source-retry recovery is project-wide and would wrongly
+	// treat permitted earlier-PR progress as cancellation of this receipt.
 	if continuation == nil {
 		if reason, err := automaticSourceRecoveryFence(ctx, tx, r); err != nil || reason != "" {
 			return Configuration{}, 0, reason, err
@@ -229,7 +231,7 @@ func (e *Engine) runBinding(ctx context.Context, tx *sql.Tx, r Run) (Configurati
 	if err != nil {
 		return c, 0, "", err
 	}
-	if revision != r.ConfigurationRevision || c.Paused || !slices.Contains(c.Channels, r.Channel) || e.validateConfiguration(c) != nil || e.capabilities[c.CapabilityID].Fingerprint != r.CapabilityFingerprint {
+	if revision != r.ConfigurationRevision || c.Paused || !slices.Contains(c.Channels, r.Channel) || e.validateConfiguration(c) != nil || !e.capabilities[c.CapabilityID].matchesOperation(r.Channel, r.CapabilityFingerprint) {
 		return c, 0, "configuration_changed", nil
 	}
 	allowed, err := actorAllowed(ctx, tx, r.ProjectID, r.ActorID, r.WorkerID)
@@ -243,7 +245,7 @@ func (e *Engine) runBinding(ctx context.Context, tx *sql.Tx, r Run) (Configurati
 	if err != nil {
 		return c, 0, "", err
 	}
-	if policy.Revision != r.PolicyRevision || slices.Contains(policy.Policy.PausedChannels, r.Channel) {
+	if policy.Revision != r.PolicyRevision {
 		return c, 0, "policy_changed", nil
 	}
 	var repository int64
@@ -253,20 +255,37 @@ func (e *Engine) runBinding(ctx context.Context, tx *sql.Tx, r Run) (Configurati
 	if repository < 1 {
 		return c, 0, "repository_changed", nil
 	}
-	// CLI can run independently across pulls. Child insertion still enforces
-	// one pending operation per pull and attempt admission enforces account capacity.
-	if r.Channel == "cli" {
+	// A queued Hosted request on a paused PR cannot dispatch, so it does not
+	// hold the Hosted lane against another PR's selection.
+	// A stale or confirmed-running Hosted run holds only its own PR (hostedLaneFreeRunSQL).
+	staleBefore := e.sampleExecutionTime().UTC().Add(-hostedLaneStaleAfter).Format(time.RFC3339Nano)
+	var busy bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o
+ WHERE o.project_id=? AND o.channel=? AND o.state IN ('queued','preparing','posting','active','uncertain')
+ AND NOT (o.channel='hosted' AND o.state='queued' AND EXISTS(SELECT 1 FROM review_pull_scheduling p
+   WHERE p.project_id=o.project_id AND p.pull_number=o.pull_number AND p.paused=1))
+ AND NOT `+hostedLaneFreeRunSQL("o")+`)`, r.ProjectID, r.Channel, staleBefore).Scan(&busy); err != nil {
+		return c, 0, "", err
+	}
+	if busy {
 		var automatic bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND selection_id=?)`, r.ProjectID, r.ID).Scan(&automatic); err != nil {
 			return c, 0, "", err
 		}
-		if automatic {
+		if automatic && r.Channel == "cli" {
+			// Automatic CLI scheduling shares capacity by account, not by
+			// project. Front evaluation skips pending work on the same pull,
+			// the child enqueue repeats that check, and execution rechecks
+			// account capacity and allowance before starting.
 			return c, repository, "", nil
 		}
-	}
-	var busy bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN ('queued','preparing','posting','active','uncertain'))`, r.ProjectID, r.Channel).Scan(&busy); err != nil {
-		return c, 0, "", err
+		if automatic {
+			// Existing queued requests retain their turn; automatic front
+			// evaluation considers only the prefix before the earliest one.
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=? AND o.channel=? AND o.state IN ('preparing','posting','active','uncertain') AND NOT `+hostedLaneFreeRunSQL("o")+`)`, r.ProjectID, r.Channel, staleBefore).Scan(&busy); err != nil {
+				return c, 0, "", err
+			}
+		}
 	}
 	if busy {
 		return c, repository, "review_inflight", nil
@@ -308,15 +327,18 @@ func updateRunAt(ctx context.Context, tx *sql.Tx, r Run, state, reason, operatio
 func (e *Engine) RecoverReviewRuns(ctx context.Context) error {
 	var changed []string
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT project_id,id FROM review_selections WHERE state='selecting' ORDER BY id LIMIT 257`)
+		rows, err := tx.QueryContext(ctx, `SELECT project_id,id,`+selectionClaimRevision+` FROM review_selections WHERE state='selecting' ORDER BY id LIMIT 257`)
 		if err != nil {
 			return err
 		}
-		type key struct{ p, id string }
+		type key struct {
+			p, id    string
+			revision int64
+		}
 		var keys []key
 		for rows.Next() {
 			var k key
-			if err = rows.Scan(&k.p, &k.id); err != nil {
+			if err = rows.Scan(&k.p, &k.id, &k.revision); err != nil {
 				rows.Close()
 				return err
 			}
@@ -332,6 +354,16 @@ func (e *Engine) RecoverReviewRuns(ctx context.Context) error {
 		}
 		for _, k := range keys {
 			r, err := readRun(ctx, tx, k.p, k.id)
+			if automaticProjectRefused(err) || err == nil && r.Revision == math.MaxInt64 {
+				didChange, err := quarantineSelection(ctx, tx, Run{ProjectID: k.p, ID: k.id, State: "selecting", Revision: k.revision})
+				if err != nil {
+					return err
+				}
+				if didChange {
+					changed = append(changed, k.id)
+				}
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -435,14 +467,10 @@ func AbandonReviewRuns(ctx context.Context, tx *sql.Tx, at time.Time) (int64, er
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	present, err := restoredDomain(ctx, tx, "review_selection", "review_selections", "1")
-	if err != nil || !present {
-		return 0, err
-	}
 	if at.IsZero() {
 		return 0, runUnavailable()
 	}
-	if err = ValidateSelectionSnapshot(ctx, tx); err != nil {
+	if err := ValidateSelectionSnapshot(ctx, tx); err != nil {
 		return 0, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT project_id,id FROM review_selections WHERE state IN ('queued','selecting') ORDER BY id LIMIT 10001`)
@@ -479,8 +507,19 @@ func AbandonReviewRuns(ctx context.Context, tx *sql.Tx, at time.Time) (int64, er
 	return int64(len(selected)), nil
 }
 
-func reviewSelectionCapacityAvailable(ctx context.Context, tx *sql.Tx, project string) (bool, error) {
-	var total, local int64
-	err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(project_id=?),0) FROM review_selections WHERE state IN ('queued','selecting')`, project).Scan(&total, &local)
-	return err == nil && local < 32 && total < 256, err
+// A corrupt revision is an opaque retained value, never an arithmetic operand.
+const selectionClaimRevision = `CASE WHEN typeof(revision)='integer' AND revision BETWEEN 1 AND 9223372036854775806 THEN revision ELSE 0 END`
+
+// Quarantine only the observed pending row. Keep its original damaged fields
+// and any child link for diagnosis; do not fabricate a readable history entry.
+func quarantineSelection(ctx context.Context, tx *sql.Tx, expected Run) (bool, error) {
+	if expected.State != "queued" && expected.State != "selecting" {
+		return false, nil
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE review_selections SET state='held',reason='local_read_unavailable',revision=CASE WHEN typeof(revision)='integer' AND revision BETWEEN 1 AND 9223372036854775806 THEN revision+1 ELSE revision END WHERE project_id=? AND id=? AND state=? AND `+selectionClaimRevision+`=?`, expected.ProjectID, expected.ID, expected.State, expected.Revision)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }

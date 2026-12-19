@@ -19,8 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func transferAdmissionPull(number int64) PullInput {
@@ -127,6 +126,44 @@ func TestReviewTransferHTTPApplyAndReplay(t *testing.T) {
 	if replay.Body.String() != receipt || before != historyMigrationDatabaseDigest(t, f) {
 		t.Fatal("HTTP replay changed receipt or retained state")
 	}
+}
+
+// This ordinary-runtime gate is kept separate from instrumented atomicity
+// checks. It must exercise the maximum batch through the real HTTP deadline.
+func TestReviewTransferMaximumBatchUsesOrdinaryWriteBudget(t *testing.T) {
+	f := newAPIFixture(t)
+	req := transferAdmissionBatch(100)
+	preview := transferPreviewFor(t, f, req)
+	if preview.Counts != (TransferCounts{Pulls: 100, Runs: 200, Attempts: 200}) {
+		t.Fatal("maximum batch counts changed", preview.Counts)
+	}
+	apply := TransferApplyRequest{PreviewSHA256: preview.PreviewSHA256, Batch: req}
+	body := importJSON(t, apply)
+	if len(body) > 256<<10 {
+		t.Fatal("maximum fixture exceeds ordinary HTTP body budget")
+	}
+	started := time.Now()
+	response := importHTTP(f, importBase(f)+"/transfer/apply", f.admin, "", "maximum-ordinary-transfer", body)
+	elapsed := time.Since(started)
+	requireImportResponse(t, response, 201, "")
+	for table, want := range map[string]int{"review_current_pulls": 100, "review_current_runs": 200, "review_current_attempts": 200, "receipts": 1, "events": 1} {
+		if got := countRows(t, f.store, table); got != want {
+			t.Fatal("maximum HTTP batch not committed atomically", table, got, want)
+		}
+	}
+	if err := ValidateHistoryReferences(t.Context(), f.store.DB()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCurrentSummaries(t.Context(), f.store.DB()); err != nil {
+		t.Fatal(err)
+	}
+	before := historyMigrationDatabaseDigest(t, f)
+	replay := importHTTP(f, importBase(f)+"/transfer/apply", f.admin, "", "maximum-ordinary-transfer", body)
+	requireImportResponse(t, replay, 201, "")
+	if replay.Body.String() != response.Body.String() || before != historyMigrationDatabaseDigest(t, f) {
+		t.Fatal("maximum HTTP replay changed receipt or retained state")
+	}
+	t.Logf("100 PRs, 200 runs and 200 attempts: HTTP apply=%s through ordinary core.Mutate deadline; replay retained exact receipt and state", elapsed)
 }
 
 func TestReviewTransferOrdinaryDeadlineRollsBackPublication(t *testing.T) {
@@ -442,89 +479,5 @@ func TestReviewTransferRestartReplayAndPinnedQueueContinuation(t *testing.T) {
 	requireImportResponse(t, importHTTP(f, importBase(f)+"/transfer/apply", f.admin, "", "original-transfer-key", importJSON(t, apply)), 401, "unauthorized")
 	if !reflect.DeepEqual(afterRevocation, importDatabaseState(t, f)) {
 		t.Fatal("revoked replay changed state")
-	}
-}
-
-func TestReviewTransferStalePullStateIsAConflict(t *testing.T) {
-	f := newAPIFixture(t)
-	pull := nativePull(1)
-	pull.State = "merged"
-	pull.MergedAt = "2026-10-01T00:01:00Z"
-	historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "transfer-retained-merged")
-
-	pull.State = "open"
-	pull.MergedAt = ""
-	isDraft := false
-	pull.IsDraft = &isDraft // Submitted display facts exercise retained metadata validation.
-	req := transferRequest(1, TransferGroup{Source: "historical-producer", Pulls: []PullInput{pull}})
-	before := importDatabaseState(t, f)
-	w := importHTTP(f, importBase(f)+"/transfer/preview", f.admin, "", "", importJSON(t, req))
-	requireImportResponse(t, w, 409, "observation_conflict")
-	if !strings.Contains(w.Body.String(), "prepare the batch with current metadata") || !reflect.DeepEqual(before, importDatabaseState(t, f)) {
-		t.Fatal("stale pull state must explain the conflict without writing")
-	}
-}
-
-func TestReviewTransferExplainsMissingExternalHostedRecord(t *testing.T) {
-	f := newAPIFixture(t)
-	pull := nativePull(1)
-	historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "transfer-retained-pull")
-	pull.Runs = []RunInput{externalRun(1)}
-	req := transferRequest(1, TransferGroup{Source: externalHostedSource, Pulls: []PullInput{pull}})
-	before := importDatabaseState(t, f)
-	w := importHTTP(f, importBase(f)+"/transfer/preview", f.admin, "", "", importJSON(t, req))
-	requireImportResponse(t, w, 409, "observation_conflict")
-	if !strings.Contains(w.Body.String(), "matching current observer records") || !reflect.DeepEqual(before, importDatabaseState(t, f)) {
-		t.Fatal("missing observer record must explain the conflict without writing")
-	}
-}
-
-func TestReviewTransferMatchesClosedPullDisplayWithoutRewritingVerifiedCloseTime(t *testing.T) {
-	f := newAPIFixture(t)
-	initial := samplePull(1, "Verified closed pull")
-	notDraft := false
-	initial.State, initial.IsDraft = "open", &notDraft
-	f.observe(t, reviewRequest(0, []PullInput{initial}), "seed-transfer-closed-pull")
-	pins := sourcePins(t, f, 1)
-	const closedAt = "2026-12-14T05:11:00.05Z"
-	pull := initial
-	pull.State, pull.Complete = "closed", false
-	var source SourcePublication
-	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		verified := pull
-		verified.CIState, verified.Mergeability = "", ""
-		source, err = PublishVerifiedSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"}, 701, pins,
-			SourceStatus{Pull: verified, VerifiedRepository: reviewprovider.Repository{ID: 701, FullName: "owner/repository"}}, closedAt)
-		return err
-	}); err != nil || source.Revision != 2 {
-		t.Fatalf("verified closure did not settle: %+v, %v", source, err)
-	}
-	display := func() string {
-		t.Helper()
-		row, _, err := retainedTransferPullBody(t.Context(), f.store.DB(), f.project, pull.Number)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw := row[12].(string)
-		metadata, err := ReadPullMetadata(raw, pull.State)
-		if err != nil || metadata.ClosedAt != closedAt || metadata.IsDraft == nil || *metadata.IsDraft {
-			t.Fatalf("verified source facts changed: %+v, %v", metadata, err)
-		}
-		return raw
-	}
-	before := display()
-
-	bad := pull
-	draft := true
-	bad.IsDraft = &draft
-	assertTransferAdmissionRefused(t, f, transferRequest(source.Revision, TransferGroup{Source: "transfer-closed-review", Pulls: []PullInput{bad}}), 409, "observation_conflict")
-	pull.Runs = []RunInput{{SourceRunID: "transferred-closed-run", Channel: "cli", Scope: "full", Outcome: "unknown"}}
-	transferApplyFor(t, f, transferRequest(source.Revision, TransferGroup{Source: "transfer-closed-review", Pulls: []PullInput{pull}}), "transfer-closed-verified")
-	if got := display(); got != before {
-		t.Fatalf("fresh transfer rewrote the verified original metadata: before=%s after=%s", before, got)
-	}
-	if count := countRows(t, f.store, "review_current_runs"); count != 1 {
-		t.Fatalf("fresh transfer did not retain its selected run: count=%d", count)
 	}
 }

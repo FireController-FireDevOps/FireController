@@ -1,6 +1,4 @@
 .project-signin.oauth-page {
-  width: min(640px, calc(100% - 32px));
-  margin-inline: auto;
   margin-top: clamp(16px, 4vh, 40px);
   margin-bottom: clamp(24px, 6vh, 64px);
 }
@@ -118,6 +116,10 @@
 .oauth-page .oauth-apps > p.muted:last-child {
   margin-bottom: 0;
 }
+.oauth-grant-table-scroll {
+  min-width: 0;
+  overflow-x: auto;
+}
 .oauth-grant-table {
   width: 100%;
   border-collapse: collapse;
@@ -145,8 +147,6 @@
 .oauth-grant-table td:last-child {
   text-align: right;
   padding-right: 0;
-}
-.oauth-grant-table td:last-child > .link-button {
   white-space: nowrap;
 }
 .oauth-grant-table td[data-label="Access"] {
@@ -179,10 +179,6 @@
   }
   .oauth-project-options {
     margin-left: 0;
-  }
-  .oauth-grant-table-scroll {
-    min-width: 0;
-    overflow-x: auto;
   }
   .oauth-grant-table {
     min-width: 28rem;

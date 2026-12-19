@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
 // Complete the fixture's original admitted operation using the real hosted
@@ -172,13 +172,8 @@ func TestHostedSubmittedReviewCanonicalBackupInactiveRestoreAndMixedShapeRefusal
 	// reseal the manifest: rejection must not merely detect stale hashes. Keep
 	// the exact invalidation trigger so physical schema/FK validation still pass.
 	var trigger string
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TRIGGER review_comparison_dirty_review_execution_evidence_update ") {
-			trigger = statement
-		}
-	}
-	if trigger == "" {
-		t.Fatal("canonical evidence invalidation guard missing")
+	if err := f.store.DB().QueryRow(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='review_comparison_dirty_review_execution_evidence_update'`).Scan(&trigger); err != nil {
+		t.Fatal("canonical evidence invalidation guard missing", err)
 	}
 	evidence.Capture.Hosted.PublicationID = "11111111-1111-4111-8111-111111111111"
 	capture, err := json.Marshal(evidence.Capture)

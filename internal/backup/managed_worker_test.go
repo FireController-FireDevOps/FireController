@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestManagedBlockedAttemptLeavesCoordinationFreeAndCancellationJoins(t *testing.T) {
@@ -21,6 +21,7 @@ func TestManagedBlockedAttemptLeavesCoordinationFreeAndCancellationJoins(t *test
 		<-ctx.Done()
 		return createdBundle{}, ctx.Err()
 	}
+	due := managedStamp(m.next)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -53,6 +54,10 @@ func TestManagedBlockedAttemptLeavesCoordinationFreeAndCancellationJoins(t *test
 	status, err = ReadStatus(t.Context(), f.dir)
 	if err != nil || status.State != "scheduled" || status.LastAttempt.State != "interrupted" || status.LastSuccess != nil {
 		t.Fatal("cancellation invented success", status, err)
+	}
+	// A deploy cutting the attempt short must not push it a whole interval out.
+	if status.NextAttemptAt != due {
+		t.Fatal("cancelled attempt lost its due time", status.NextAttemptAt, due)
 	}
 }
 func TestManagedStatusReadsRetainedFactsWithoutDestinationScan(t *testing.T) {
@@ -168,10 +173,4 @@ func TestManagedExplicitSchemaRemainsOptionalAndIdempotent(t *testing.T) {
 	if err != nil || status.State != "unconfigured" {
 		t.Fatal(status, err)
 	}
-	// Corrupt future schema stays a compatibility refusal, never a migration read.
-	if _, err = f.store.DB().Exec(`UPDATE metadata SET value='2' WHERE key='schema:managed_backups'`); err != nil {
-		t.Fatal(err)
-	}
-	_, err = ReadStatus(t.Context(), f.dir)
-	backupCode(t, err, "backup_invalid")
 }

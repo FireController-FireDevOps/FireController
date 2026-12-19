@@ -1,38 +1,45 @@
 package reviewexec
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/benhook1013/FireController/internal/adoptionholds"
 	"net/http"
 	"strconv"
-	"time"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/adoptionholds"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // Register exposes project-scoped execution controls and retained evidence.
 // Provider work always runs outside these request handlers.
 func (e *Engine) Register(mux apiroutes.Registrar) {
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/retained-recovery", e.recoverHostedRetainedHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/unread-release", e.releaseUnreadHostedHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/unread-comments", e.readUnreadHostedHTTP)
-	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/external-hosted/{pull_number}/settlement", e.settleExternalHostedHTTP)
+	apiroutes.Client(mux).HandleFunc(hostedAttemptDiagnosticRoute, e.readHostedAttemptDiagnosticHTTP)
+	e.registerFollowingHTTP(mux)
 	e.registerCIWatchHTTP(mux)
 	e.registerNamedCIWatchHTTP(mux)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/actions-liveness/observe", e.actionsDiagnosticHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/actions-run/observe", e.actionsRunDiagnosticHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/actions-job-log/observe", e.actionsJobLogHTTP)
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/rounds/progress", e.readRoundProgressHTTP)
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/hosted-attempt/{attempt_id}", e.readHostedAttemptDiagnosticHTTP)
-	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/operations/{operation_id}/control", e.controlOperationHTTP)
+	e.registerSchedulingHTTP(mux)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/merge", e.pullMergeHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/external-hosted/{pull_number}/settlement", e.settleExternalHostedHTTP)
+	apiroutes.Private(mux).HandleFunc("DELETE /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("cancel"))
+	apiroutes.Private(mux).HandleFunc("GET /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("status"))
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("begin"))
+	adoptionholds.New(e.store).Register(mux)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/fronts", e.readFrontsHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/selections", e.enqueueRunHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/selections/{selection_id}", e.readRunHTTP)
-	adoptionholds.New(e.store).Register(mux)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/rounds/adoption/preview", e.previewRoundAdoptionHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/rounds/adoption/apply", e.applyRoundAdoptionHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/rounds/progress", e.readRoundProgressHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/rounds/{pull_number}/{channel}", e.readRoundControlHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/rounds/{pull_number}/{channel}", e.configureRoundControlHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/publications", e.requestCheckpointPublicationHTTP)
@@ -40,8 +47,9 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/publications/{publication_id}/recovery", e.recoverCheckpointPublicationHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/source/{pull_number}/readiness", e.readSourceReadinessHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/routes", e.createFindingRouteHTTP)
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/routed-findings", e.readRoutedFindingsHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/routes", e.listFindingRoutesHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/route-entries", e.createRouteEntryHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/routed-findings", e.readRoutedFindingsHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/routes/{route_id}", e.readFindingRouteHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/routes/{route_id}/decisions", e.decideFindingRouteHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/routes/{route_id}/fixes", e.fixFindingRouteHTTP)
@@ -49,28 +57,38 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/source-refreshes/{refresh_id}", e.readSourceRefreshHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/source/{pull_number}/policy", e.readSourcePolicyAssessmentHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/source/{pull_number}/ci", e.readSourceCIAssessmentHTTP)
-	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/settlement", e.settleHostedHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/settlement", e.settleAttemptHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/policy", e.readPolicyHTTP)
-	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/policy", e.configurePolicyHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/queue-sorting", e.queueSortingHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/queue-priority", e.queuePriorityHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/queue-priority", e.queuePriorityHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/execution/configuration", e.readExecutionConfigurationHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/execution/configuration", e.configureHTTP)
-	for _, action := range []string{"add", "move", "remove", "restore", "reorder"} {
-		apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/execution/queue/"+action, e.changeQueueHTTP(action))
-	}
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/execution/queue/add", e.changeQueueHTTP("add"))
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/execution/queue/remove", e.changeQueueHTTP("remove"))
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/execution/queue/move", e.changeQueueHTTP("move"))
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/execution/queue/restore", e.changeQueueHTTP("restore"))
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/execution/queue/reorder", e.changeQueueHTTP("reorder"))
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/requests", e.enqueueHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/operations", e.readOperationsHTTP)
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/operations/{operation_id}/status", e.readOperationStatusHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/watch", e.reviewWatchHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/operations/{operation_id}", e.readOperationHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/operations/{operation_id}/control", e.controlOperationHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/operations/{operation_id}/status", e.readOperationStatusHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}", e.readEvidenceHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/adjudication", e.readAdjudicationHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/policy", e.readPolicyAssessmentHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/decisions", e.decideEvidenceHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/decisions/batch", e.decideEvidenceBatchHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/fixes/batch", e.fixEvidenceBatchHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/fixes", e.fixEvidenceHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/corrections", e.correctEvidenceFixHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/operational-fixes", e.operationalFixEvidenceHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/finalization", e.finalizeEvidenceHTTP)
 }
 
 func (e *Engine) configureHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -89,7 +107,7 @@ func (e *Engine) configureHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	receipt, err := e.Configure(r.Context(), scope, key, request)
+	receipt, err := e.configureSetup(r.Context(), scope, key, request)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -97,24 +115,11 @@ func (e *Engine) configureHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusCreated, receipt)
 }
 
-// A review request can spend separate store budgets acquiring the writer
-// and committing before the requested result wait starts. Preserve time for
-// the final scoped read and response write; this does not extend those phases.
-func reviewRequestResponseDeadline(now time.Time, waitSeconds int) time.Time {
-	const (
-		writerAdmission = 2 * time.Second
-		writerWork      = 2 * time.Second
-		finalRead       = 2 * time.Second
-		responseWrite   = time.Second
-	)
-	return now.Add(writerAdmission + writerWork + time.Duration(waitSeconds)*time.Second + finalRead + responseWrite)
-}
-
 func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", operationWaitHeader)
-	w.Header().Add("Vary", operationSourceRetryHeader)
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.Scope(r, "write")
+	w.Header().Add("Vary", pendingEvidenceHeader)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -134,17 +139,35 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var request Request
-	if err := core.ReadJSON(w, r, &request); err != nil {
+	var wire struct {
+		ExpectedConfigurationRevision int64           `json:"expected_configuration_revision"`
+		PullNumber                    int64           `json:"pull_number"`
+		Channel                       string          `json:"channel"`
+		HeadSHA                       string          `json:"head_sha"`
+		AllowOutOfOrder               json.RawMessage `json:"allow_out_of_order,omitempty"`
+		OverrideFileLimit             json.RawMessage `json:"override_file_limit,omitempty"`
+	}
+	if err := core.ReadJSON(w, r, &wire); err != nil {
 		core.WriteError(w, err)
 		return
 	}
+	flag := bytes.TrimSpace(wire.AllowOutOfOrder)
+	if len(flag) != 0 && !bytes.Equal(flag, []byte("true")) && !bytes.Equal(flag, []byte("false")) {
+		core.WriteError(w, invalid())
+		return
+	}
+	limitFlag := bytes.TrimSpace(wire.OverrideFileLimit)
+	if len(limitFlag) != 0 && !bytes.Equal(limitFlag, []byte("true")) && !bytes.Equal(limitFlag, []byte("false")) {
+		core.WriteError(w, invalid())
+		return
+	}
+	request := Request{ExpectedConfigurationRevision: wire.ExpectedConfigurationRevision, PullNumber: wire.PullNumber, Channel: wire.Channel, HeadSHA: wire.HeadSHA, AllowOutOfOrder: bytes.Equal(flag, []byte("true")), OverrideFileLimit: bytes.Equal(limitFlag, []byte("true"))}
 	key, err := core.IdempotencyKey(r, "idempotency_key_required")
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if err = operationResponseDeadlineAt(w, reviewRequestResponseDeadline(time.Now(), wait)); err != nil {
+	if err = operationResponseDeadline(w, wait); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -163,6 +186,7 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		operation, terminal, waitErr := e.WaitOperation(r.Context(), scope, queued.ID, wait)
 		if waitErr != nil {
 			if detached, detachErr := e.acceptedWaitDetached(r.Context(), scope, waitErr); detached {
+				e.deploymentResponseHeader(w)
 				core.WriteJSON(w, http.StatusAccepted, receipt)
 				return
 			} else {
@@ -181,20 +205,42 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if terminal {
-			operation = operationForResponse(operation, r.Header.Get(operationWaitHeader), operationSourceRetryRequested(r))
+			if r.Header.Get("X-FC-Operation-Evidence") == "true" || sourceRefusalRequested(r.Header.Get("X-FC-Source-Refusal")) {
+				operation, err = e.readOperationProjection(r.Context(), scope, operation.ID, r.Header.Get("X-FC-Operation-Evidence") == "true", sourceRefusalRequested(r.Header.Get("X-FC-Source-Refusal")), r.Header.Get("X-FC-Source-Refusal") == "v2" || r.Header.Get("X-FC-Source-Refusal") == "v3" || r.Header.Get("X-FC-Source-Refusal") == "v4")
+				if err != nil {
+					writeOperationWaitError(w, err)
+					return
+				}
+			}
+			operation.PendingEvidence, err = e.pendingEvidenceForResponse(r, scope, operation.ID, operation.State, operation.Reason)
+			if err != nil {
+				writeOperationWaitError(w, err)
+				return
+			}
+			e.deploymentResponseHeader(w)
+			operation.Wait = operationWaitForResponse(operation.Wait, operation.Channel, r.Header.Get(operationWaitHeader))
+			operation.SourceRefusal = sourceRefusalForResponse(operation.SourceRefusal, r.Header.Get("X-FC-Source-Refusal"), operation.Reason)
 			core.WriteJSON(w, http.StatusOK, operation)
 			return
 		}
 	}
+	var original Receipt
+	if json.Unmarshal(receipt, &original) == nil {
+		e.queuedResponseHeader(w, r, scope, original.ID, original.State, request.Channel, original.Revision)
+	}
+	e.deploymentResponseHeader(w)
 	core.WriteJSON(w, http.StatusAccepted, receipt)
 }
 
 func (e *Engine) readOperationHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Add("Vary", operationWaitHeader)
-	w.Header().Add("Vary", operationSourceRetryHeader)
 	w.Header().Add("Vary", "X-FC-Hosted-Observer")
+	w.Header().Add("Vary", hostedQueryDiagnosticHeader)
+	w.Header().Add("Vary", operationWaitHeader)
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.Scope(r, "read")
+	w.Header().Add("Vary", pendingEvidenceHeader)
+	w.Header().Add("Vary", "X-FC-Operation-Evidence")
+	w.Header().Add("Vary", "X-FC-Source-Refusal")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -223,16 +269,34 @@ func (e *Engine) readOperationHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if r.Header.Get("X-FC-Hosted-Observer") == "1" {
-		operation.Observer = e.observerStatus(operation)
+	observer := r.Header.Get("X-FC-Hosted-Observer") == "1"
+	if r.Header.Get("X-FC-Operation-Evidence") == "true" || sourceRefusalRequested(r.Header.Get("X-FC-Source-Refusal")) || (r.Header.Get(hostedQueryDiagnosticHeader) == "1" || r.Header.Get(hostedQueryDiagnosticHeader) == "2") || observer {
+		operation, err = e.readOperationProjection(r.Context(), scope, operationID, r.Header.Get("X-FC-Operation-Evidence") == "true", sourceRefusalRequested(r.Header.Get("X-FC-Source-Refusal")), r.Header.Get("X-FC-Source-Refusal") == "v2" || r.Header.Get("X-FC-Source-Refusal") == "v3" || r.Header.Get("X-FC-Source-Refusal") == "v4", (r.Header.Get(hostedQueryDiagnosticHeader) == "1" || r.Header.Get(hostedQueryDiagnosticHeader) == "2"), observer)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
 	}
-	operation = operationForResponse(operation, r.Header.Get(operationWaitHeader), operationSourceRetryRequested(r))
+	// Header 1 readers know only the original allowance hold bindings. New
+	// clients opt into the additional finite stage causes using header 2.
+	if r.Header.Get(hostedQueryDiagnosticHeader) != "2" && operation.Reason != "hosted_allowance_unproven" && operation.Reason != "hosted_allowance_reply_pending" && operation.Reason != "hosted_allowance_cooldown" {
+		operation.HostedQuery = nil
+	}
+
+	operation.PendingEvidence, err = e.pendingEvidenceForResponse(r, scope, operation.ID, operation.State, operation.Reason)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
 	e.queuedResponseHeader(w, r, scope, operation.ID, operation.State, operation.Channel, operation.Revision)
+	e.deploymentResponseHeader(w)
+	operation.Wait = operationWaitForResponse(operation.Wait, operation.Channel, r.Header.Get(operationWaitHeader))
+	operation.SourceRefusal = sourceRefusalForResponse(operation.SourceRefusal, r.Header.Get("X-FC-Source-Refusal"), operation.Reason)
 	core.WriteJSON(w, http.StatusOK, operation)
 }
 
 func (e *Engine) readExecutionConfigurationHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

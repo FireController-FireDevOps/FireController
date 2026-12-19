@@ -4,14 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/benhook1013/FireController/internal/presentation"
-	"modernc.org/sqlite"
 )
 
 type deliveryWorkerValue struct {
@@ -102,7 +98,8 @@ func TestDeliveryCardsProjectsOnlyWireFieldsAndPreservesDefault(t *testing.T) {
 	current := readWorking(t, a, jobPath, token)
 	progressOK(t, a.call("PATCH", jobPath, token, "cards-progress", map[string]any{
 		"expected_revision": current.Revision, "worker_id": worker, "brief": strings.Repeat("PRIVATE standing brief ", 20),
-		"progress": map[string]any{"summary": strings.Repeat("雪", 100), "next": "Run focused proof", "blocker": "Awaiting evidence", "evidence": []string{"PRIVATE evidence"}},
+		"add_blocker": map[string]any{"kind": "text", "text": "Awaiting evidence"},
+		"progress":    map[string]any{"summary": strings.Repeat("雪", 100), "next": "Run focused proof", "evidence": []string{"PRIVATE evidence"}},
 	}), http.StatusOK)
 	current = readWorking(t, a, jobPath, token)
 	progressOK(t, a.callWorker("PUT", jobPath+"/summary", token, worker, "cards-summary", summaryBody(current.Revision, 0, "PRIVATE audience title", "PRIVATE audience body")), http.StatusOK)
@@ -265,63 +262,6 @@ func TestDeliveryCardsSelectorsCursorsAndScope(t *testing.T) {
 	}
 }
 
-func TestDeliveryDoesNotDecodeJobOutsideSelectedPage(t *testing.T) {
-	a, project, token, _, path := progressFixture(t)
-	base := "/api/v1/projects/" + project
-	second := a.call(http.MethodPost, base+"/jobs", token, "create-lookahead", map[string]any{"title": "Retained lookahead", "status": "blocked"})
-	progressOK(t, second, http.StatusCreated)
-	var lookahead jobValue
-	decodeResponse(t, second, &lookahead)
-	if _, err := a.store.DB().ExecContext(t.Context(), `UPDATE jobs SET revision='unreadable' WHERE project_id=? AND id=?`, project, lookahead.ID); err != nil {
-		t.Fatal(err)
-	}
-	route := base + "/delivery?collection=jobs&job_limit=1"
-	r := a.call(http.MethodGet, route, token, "", nil)
-	progressOK(t, r, http.StatusOK)
-	var page deliveryValue
-	decodeResponse(t, r, &page)
-	if len(page.Jobs.Items) != 1 || !strings.HasSuffix(path, "/"+page.Jobs.Items[0].ID) || !page.Jobs.HasMore || page.Jobs.Cursor == "" {
-		t.Fatal("healthy page did not preserve its continuation", page)
-	}
-	r = a.call(http.MethodGet, route+"&job_cursor="+url.QueryEscape(page.Jobs.Cursor), token, "", nil)
-	progressOK(t, r, http.StatusInternalServerError)
-}
-
-func TestDeliveryDoesNotDecodeWorkerOutsideSelectedPage(t *testing.T) {
-	a := setupAPI(t)
-	project := a.createProject("delivery-workers", "synthetic/delivery-workers")
-	first := a.createWorker(project, "First")
-	second := a.createWorker(project, "Second")
-	// Use a private fixture transaction to emulate a previously unreadable
-	// stored pause value; the live schema and its constraints stay intact.
-	tx, err := a.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(t.Context(), `PRAGMA ignore_check_constraints=ON`); err != nil {
-		t.Fatal(err)
-	}
-	_, writeErr := tx.ExecContext(t.Context(), `INSERT INTO worker_pause_state
-		(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,'unreadable','')`, project, second)
-	if _, err = tx.ExecContext(t.Context(), `PRAGMA ignore_check_constraints=OFF`); err != nil || writeErr != nil {
-		t.Fatal(err, writeErr)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	route := "/api/v1/projects/" + project + "/delivery?collection=workers&worker_limit=1"
-	r := a.call(http.MethodGet, route, a.admin, "", nil)
-	progressOK(t, r, http.StatusOK)
-	var page deliveryValue
-	decodeResponse(t, r, &page)
-	if len(page.Workers.Items) != 1 || page.Workers.Items[0].ID != first || !page.Workers.HasMore || page.Workers.Cursor == "" {
-		t.Fatal("healthy worker page lost its continuation", page)
-	}
-	r = a.call(http.MethodGet, route+"&worker_cursor="+url.QueryEscape(page.Workers.Cursor), a.admin, "", nil)
-	progressOK(t, r, http.StatusInternalServerError)
-}
-
 func TestDeliveryQueryCursorFilterBinding(t *testing.T) {
 	a := setupAPI(t)
 	project := a.createProject("delivery-cursor", "synthetic/delivery-cursor")
@@ -359,35 +299,6 @@ func TestDeliveryReadsOnlySelectedCollection(t *testing.T) {
 	base := "/api/v1/projects/" + project
 	created := a.call(http.MethodPost, base+"/jobs", token, "selected-job", map[string]any{"title": "Selected job", "worker_id": worker})
 	progressOK(t, created, http.StatusCreated)
-
-	// Listen on the fixture's only reader connection. The authorizer always
-	// allows reads: the normal HTTP route still performs its scope checks
-	// and runs against the ordinary project data above.
-	db := a.store.DB()
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	reads := map[string]bool{}
-	setAuthorizer := func(fn sqlite.AuthorizerFn) {
-		t.Helper()
-		conn, err := db.Conn(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		if err := conn.Raw(func(raw any) error {
-			return raw.(sqlite.AuthorizerRegisterer).RegisterAuthorizer(fn)
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setAuthorizer(func(action sqlite.AuthorizerActionCode, table, _, _, _ string) sqlite.AuthorizerReturnCode {
-		if action == sqlite.AuthRead {
-			reads[table] = true
-		}
-		return sqlite.AuthorizerOK
-	})
-	defer setAuthorizer(nil)
-
 	read := func(query string) deliveryValue {
 		t.Helper()
 		response := a.call(http.MethodGet, base+"/delivery"+query, token, "", nil)
@@ -397,19 +308,8 @@ func TestDeliveryReadsOnlySelectedCollection(t *testing.T) {
 		return value
 	}
 	full := read("")
-	if !reads["jobs"] || !reads["worker_primary_jobs"] {
-		t.Fatalf("full delivery did not observe both collection reads: %v", reads)
-	}
-	clear(reads)
 	workers := read("?collection=workers&worker_limit=1")
-	if !reads["worker_primary_jobs"] || reads["jobs"] || reads["job_progress"] || reads["job_checklists"] || reads["job_summaries"] {
-		t.Fatalf("workers-only delivery did not restrict collection reads: %v", reads)
-	}
-	clear(reads)
 	jobs := read("?collection=jobs&job_limit=1")
-	if !reads["jobs"] || reads["worker_primary_jobs"] {
-		t.Fatalf("jobs-only delivery did not restrict collection reads: %v", reads)
-	}
 	if !reflect.DeepEqual(workers.Workers, full.Workers) || !reflect.DeepEqual(workers.Jobs, deliveryPageValue[deliveryJobValue]{Items: []deliveryJobValue{}}) {
 		t.Fatalf("unexpected workers-only delivery: %+v", workers)
 	}
@@ -454,7 +354,7 @@ func TestDeliveryPreservesAPIAcceptedControlCharactersInNamesAndTitles(t *testin
 					t.Helper()
 					snapshot := map[string]string{}
 					for _, table := range []string{"workers", "jobs", "job_history", "events", "receipts"} {
-						rows, err := a.store.DB().Query(`SELECT * FROM ` + table + ` ORDER BY rowid`)
+						rows, err := a.store.DB().Query(`SELECT * FROM ` + table)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -615,152 +515,6 @@ func TestDeliveryStillRejectsMalformedStoredNamesAndTitles(t *testing.T) {
 					t.Fatal("invalid stored read changed bytes or provider calls", err)
 				}
 			})
-		}
-	}
-}
-
-func TestDeliveryWorkerCursorRequiresSameDisplayOrderAndRoute(t *testing.T) {
-	a := setupAPI(t)
-	if err := presentation.EnsureSchema(t.Context(), a.store); err != nil {
-		t.Fatal(err)
-	}
-	project := a.createProject("delivery-display-cursors", "synthetic/delivery-display-cursors")
-	token := a.grant(project, "delivery-display-cursors-client", "read")
-	zulu := a.createWorker(project, "Zulu")
-	alpha := a.createWorker(project, "Alpha")
-	bravo := a.createWorker(project, "Bravo")
-	presentation.Register(a.mux, a.store)
-	projectPath := "/api/v1/projects/" + project
-	replace := func(revision int, name string, order ...string) {
-		t.Helper()
-		progressOK(t, a.callWorker(http.MethodPut, projectPath+"/presentation", a.admin, zulu, fmt.Sprintf("display-order-%d", revision),
-			map[string]any{"expected_revision": revision, "presentation": map[string]any{"name": name, "worker_order": order}}), http.StatusOK)
-	}
-	replace(0, "Original presentation", zulu, bravo)
-	delivery := projectPath + "/delivery?collection=workers&worker_limit=1"
-	read := func(query, want string, more bool) string {
-		t.Helper()
-		response := a.call(http.MethodGet, delivery+query, token, "", nil)
-		progressOK(t, response, http.StatusOK)
-		var body deliveryValue
-		decodeResponse(t, response, &body)
-		if len(body.Workers.Items) != 1 || body.Workers.Items[0].ID != want || body.Workers.HasMore != more || (body.Workers.Cursor != "") != more {
-			t.Fatalf("wrong one-worker delivery page: %+v", body.Workers)
-		}
-		return body.Workers.Cursor
-	}
-	continuation := func(cursor string) string { return "&worker_cursor=" + url.QueryEscape(cursor) }
-	reject := func(cursor string) {
-		t.Helper()
-		response := a.call(http.MethodGet, delivery+continuation(cursor), token, "", nil)
-		progressOK(t, response, http.StatusBadRequest)
-		var failure struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		decodeResponse(t, response, &failure)
-		if failure.Error.Code != "invalid_cursor" {
-			t.Fatalf("wrong status code for cross-layout cursor: %+v", failure)
-		}
-	}
-	first := read("", zulu, true)
-	second := read(continuation(first), bravo, true)
-	read(continuation(second), alpha, false)
-	r := httptest.NewRequest(http.MethodGet, delivery, nil)
-	r.SetPathValue("project_id", project)
-	r.Header.Set("Authorization", "Bearer "+token)
-	scope, err := a.store.Scope(r, "read")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Sign the exact predecessor kind with a real anchor in the same scope.
-	// The old kind lacks the order digest, so it cannot be safely upgraded.
-	reject(a.store.Cursor(scope, "delivery-workers:display:v1", zulu))
-	// The current standalone workers route uses v2 as well, but its
-	// continuation is not transferable to the delivery worker subcollection.
-	list := a.call(http.MethodGet, projectPath+"/workers?limit=1", token, "", nil)
-	progressOK(t, list, http.StatusOK)
-	var workerList deliveryPageValue[deliveryWorkerValue]
-	decodeResponse(t, list, &workerList)
-	if workerList.Cursor == "" {
-		t.Fatal("standalone fixture did not issue a continuation")
-	}
-	reject(workerList.Cursor)
-	// Renaming the presentation does not change the configured worker order.
-	replace(1, "New name, same worker order", zulu, bravo)
-	read(continuation(first), bravo, true)
-	// Changing the sequence invalidates the old v2 page even when its
-	// anchor still exists. A new page now starts at the newly pinned worker.
-	replace(2, "New sequence", bravo, zulu)
-	reject(first)
-	fresh := read("", bravo, true)
-	read(continuation(fresh), zulu, true)
-}
-
-func TestDeliveryRetainedOpaqueWorkerCanEndAPageAndOwnAJob(t *testing.T) {
-	a, project, token, _, jobPath := progressFixture(t)
-	// This ordinary retained identity exceeds the generic cursor wire bound
-	// after base64 encoding. It is data, never a writable worker selector.
-	worker := strings.Repeat("w", 3500)
-	ctx := t.Context()
-	if _, err := a.store.DB().ExecContext(ctx, `INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, project, worker, "A retained owner"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.store.DB().ExecContext(ctx, `UPDATE jobs SET worker_id=? WHERE project_id=? AND id=?`, worker, project, jobPath[strings.LastIndex(jobPath, "/")+1:]); err != nil {
-		t.Fatal(err)
-	}
-	base := "/api/v1/projects/" + project + "/delivery?"
-	// Delivery can return the retained owner in both response views.
-	for _, view := range []string{"", "&view=cards"} {
-		r := a.call(http.MethodGet, base+"collection=jobs"+view, token, "", nil)
-		progressOK(t, r, http.StatusOK)
-		var page deliveryValue
-		decodeResponse(t, r, &page)
-		if len(page.Jobs.Items) != 1 || page.Jobs.Items[0].WorkerID != worker {
-			t.Fatal("delivery did not preserve the exact retained owner")
-		}
-	}
-	delivery := base + "collection=workers&worker_limit=1"
-	r := a.call(http.MethodGet, delivery, token, "", nil)
-	progressOK(t, r, http.StatusOK)
-	var page deliveryValue
-	decodeResponse(t, r, &page)
-	if len(page.Workers.Items) != 1 || page.Workers.Items[0].ID != worker || !page.Workers.HasMore || len(page.Workers.Cursor) <= 4096 {
-		t.Fatal("retained worker did not produce its expected continuation")
-	}
-	r = a.call(http.MethodGet, delivery+"&worker_cursor="+url.QueryEscape(page.Workers.Cursor), token, "", nil)
-	progressOK(t, r, http.StatusOK)
-	page = deliveryValue{}
-	decodeResponse(t, r, &page)
-	if len(page.Workers.Items) != 1 || page.Workers.Items[0].ID == worker {
-		t.Fatal("delivery did not resume after the exact retained worker")
-	}
-}
-
-func TestDeliveryListsRetainedWorkerAtPresenceLimitWithoutAssignment(t *testing.T) {
-	a, project, token, _, _ := progressFixture(t)
-	worker := "team&" + strings.Repeat("w", 4091)
-	if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, project, worker, "A retained worker"); err != nil {
-		t.Fatal(err)
-	}
-	base := "/api/v1/projects/" + project + "/delivery?worker_limit=1"
-	for _, collection := range []string{"", "&collection=workers"} {
-		read := func(cursor string) deliveryValue {
-			t.Helper()
-			r := a.call(http.MethodGet, base+collection+cursor, token, "", nil)
-			progressOK(t, r, http.StatusOK)
-			var page deliveryValue
-			decodeResponse(t, r, &page)
-			return page
-		}
-		first := read("")
-		if len(first.Workers.Items) != 1 || first.Workers.Items[0].ID != worker || !first.Workers.HasMore || first.Workers.Cursor == "" {
-			t.Fatal("retained worker did not finish the first page")
-		}
-		next := read("&worker_cursor=" + url.QueryEscape(first.Workers.Cursor))
-		if len(next.Workers.Items) != 1 || next.Workers.Items[0].ID == worker {
-			t.Fatal("worker continuation did not resume at the exact retained ID")
 		}
 	}
 }

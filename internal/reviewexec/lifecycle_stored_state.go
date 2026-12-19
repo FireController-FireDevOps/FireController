@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type lifecycleConfigurationError struct {
@@ -18,20 +18,10 @@ type lifecycleConfigurationError struct {
 func (e *lifecycleConfigurationError) Error() string { return e.cause.Error() }
 func (e *lifecycleConfigurationError) Unwrap() error { return e.cause }
 
-func decodeLifecycleConfiguration(ctx context.Context, q reviews.HistoryQuery, project string, body any) (Configuration, error) {
+func decodeLifecycleConfiguration(project string, body any) (Configuration, error) {
 	var c Configuration
 	raw, ok := body.(string)
-	if ok && len(raw) <= 8192 {
-		var err error
-		raw, err = resolveConfigurationQueue(ctx, q, project, raw)
-		if err != nil {
-			if !isStoredUnavailable(err, storedConfigurationHistory) {
-				return c, err
-			}
-			return c, &lifecycleConfigurationError{project, err}
-		}
-	}
-	if !ok || len(raw) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(raw), &c) != nil || validateConfigurationShape(c) != nil {
+	if !ok || strictjson.Decode([]byte(raw), &c) != nil || validateConfigurationShape(c) != nil {
 		return c, &lifecycleConfigurationError{project, refreshStorageError()}
 	}
 	return c, nil
@@ -46,7 +36,18 @@ func readLifecycleConfiguration(ctx context.Context, tx *sql.Tx, project string)
 	if err != nil {
 		return Configuration{}, err
 	}
-	return decodeLifecycleConfiguration(ctx, tx, project, body)
+	return readLifecycleConfigurationBody(ctx, tx, project, body)
+}
+
+func readLifecycleConfigurationBody(ctx context.Context, q reviews.HistoryQuery, project string, body any) (Configuration, error) {
+	if raw, ok := body.(string); ok {
+		var err error
+		body, err = reviews.ResolveQueueConfiguration(ctx, q, project, raw)
+		if err != nil {
+			return Configuration{}, err
+		}
+	}
+	return decodeLifecycleConfiguration(project, body)
 }
 
 func lifecycleStoredStateCode(err error, project string, number int64) string {
@@ -63,18 +64,19 @@ func lifecycleStoredStateCode(err error, project string, number int64) string {
 
 func (s *lifecycleSchedule) holdStoredState(project string, number int64, lane lifecycleLane, wake lifecycleComparison, err error) {
 	now := s.options.Now()
+	open, _ := s.pollIntervals(project, now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := lifecycleKey{project, number}
 	due := s.due[key]
 	code := lifecycleStoredStateCode(err, project, number)
 	if lane == lifecycleMetadata {
-		due.checkedAt, due.lastErrorCode, due.next = now, code, now.Add(s.options.OpenInterval)
+		due.checkedAt, due.lastErrorCode, due.next = now, code, now.Add(open)
 	} else {
-		due.enrichmentNext, due.enrichmentError = now.Add(s.options.OpenInterval), code
+		due.enrichmentNext, due.enrichmentError = now.Add(open), code
 		// Consume only the comparison that selected this failed claim. A later
 		// metadata update must still wake enrichment independently of the hold.
-		due.enrichmentHead, due.enrichmentBaseSHA, due.enrichmentBaseRef, due.enrichmentState = wake.head, wake.baseSHA, wake.baseRef, wake.state
+		due.enrichmentHead, due.enrichmentBaseSHA, due.enrichmentBaseRef = wake.head, wake.baseSHA, wake.baseRef
 	}
 	s.due[key] = due
 }

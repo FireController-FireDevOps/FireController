@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
 )
 
 func TestRestoreActivationManagedScheduleKeepsAllProviderWorkHeld(t *testing.T) {
@@ -57,7 +57,7 @@ func TestRestoreActivationManagedScheduleKeepsAllProviderWorkHeld(t *testing.T) 
 		t.Fatal("coordination unavailable during restored backup", code, result)
 	}
 	// Actual bundle creation and retention can take longer on a loaded race runner.
-	wait, cancel := context.WithTimeout(t.Context(), time.Minute)
+	wait, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	poll := time.NewTicker(50 * time.Millisecond)
 	defer poll.Stop()

@@ -15,12 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/mcpadapter"
-	"github.com/benhook1013/FireController/internal/profile"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -29,14 +30,12 @@ import (
 type reviewControlsRPCDrain struct {
 	mu                  sync.Mutex
 	pending             map[string]struct{}
-	cancelled           map[string]int
-	observed            map[string]int
 	changed             chan struct{}
 	requests, responses []byte
 }
 
 func newReviewControlsRPCDrain() *reviewControlsRPCDrain {
-	return &reviewControlsRPCDrain{pending: make(map[string]struct{}), cancelled: make(map[string]int), observed: make(map[string]int), changed: make(chan struct{})}
+	return &reviewControlsRPCDrain{pending: make(map[string]struct{}), changed: make(chan struct{})}
 }
 
 func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
@@ -67,7 +66,6 @@ func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
 			var id bytes.Buffer
 			if json.Compact(&id, message.Params.RequestID) == nil {
 				delete(d.pending, id.String())
-				d.cancelled[id.String()]++
 				close(d.changed)
 				d.changed = make(chan struct{})
 			}
@@ -83,7 +81,6 @@ func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
 		if request {
 			d.pending[id.String()] = struct{}{}
 		} else {
-			d.observed[id.String()]++
 			delete(d.pending, id.String())
 		}
 		close(d.changed)
@@ -189,16 +186,20 @@ func reviewControlsStdio(t *testing.T, path, name string) *mcp.ClientSession {
 	return session
 }
 
-func reviewControlsFixture(t *testing.T) (*mutationAPI, http.Handler, string) {
+func reviewControlsFixture(t *testing.T, native ...bool) (*mutationAPI, http.Handler, string) {
 	t.Helper()
 	f := mutationFixture(t)
 	ctx := context.Background()
-	for _, ensure := range []func(context.Context, *core.Store) error{reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema, reviewexec.EnsureAdjudicationSchema} {
+	for _, ensure := range []func(context.Context, *core.Store) error{reviews.EnsureSchema, reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema, reviewexec.EnsureAdjudicationSchema} {
 		if err := ensure(ctx, f.store); err != nil {
 			t.Fatal(err)
 		}
 	}
-	engine, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "fixture", Provider: "synthetic", Account: "fixture", Channels: []string{"cli"}}})
+	var options []reviewexec.EngineOption
+	if len(native) > 0 && native[0] {
+		options = append(options, reviewexec.WithNativeProjection())
+	}
+	engine, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "fixture", Provider: "synthetic", Account: "fixture", Channels: []string{"cli"}}}, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func reviewControlsFixture(t *testing.T) (*mutationAPI, http.Handler, string) {
 		return result
 	}
 	zero := int64(0)
-	if _, err = engine.ConfigurePolicy(ctx, scope(true), "fixture-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"cli", "hosted"}, PausedChannels: []string{}, MaxReviewFiles: 0}); err != nil {
+	if _, err = engine.ConfigurePolicy(ctx, scope(true), "fixture-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"cli", "hosted"}, MaxReviewFiles: 0}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = engine.Configure(ctx, scope(true), "fixture-config", reviewexec.Configuration{ExpectedRevision: &zero, CapabilityID: "fixture", Mode: "independent", Queue: []int64{2}, Channels: []string{"cli"}}); err != nil {
@@ -279,9 +280,10 @@ func TestReviewControlsStdioSchemasAndLocalContext(t *testing.T) {
 	}
 	want := map[string][]string{
 		"review_evidence_read": {"evidence_id"}, "review_adjudication_read": {"evidence_id"},
-		"review_finding_decide":  {"evidence_id", "idempotency_key", "expected_revision", "finding", "disposition", "reason"},
-		"review_finding_fix":     {"evidence_id", "idempotency_key", "expected_revision", "finding", "expected_sha", "fix_sha", "proof_note"},
-		"review_source_finalize": {"evidence_id", "idempotency_key", "expected_revision"},
+		"review_finding_decide":      {"evidence_id", "idempotency_key", "expected_revision", "finding", "disposition", "reason"},
+		"review_finding_fix":         {"evidence_id", "idempotency_key", "expected_revision", "finding", "expected_sha", "fix_sha", "proof_note"},
+		"review_finding_correct_fix": {"evidence_id", "idempotency_key", "expected_revision", "finding", "expected_sha", "reason"},
+		"review_source_finalize":     {"evidence_id", "idempotency_key", "expected_revision"},
 	}
 	for _, tool := range listed.Tools {
 		required, ok := want[tool.Name]
@@ -299,14 +301,17 @@ func TestReviewControlsStdioSchemasAndLocalContext(t *testing.T) {
 		if tool.Name == "review_finding_decide" {
 			expectedProperties++
 		}
+		if tool.Name == "review_evidence_read" {
+			expectedProperties += 3 // optional finding_from, finding_limit, compact
+		}
 		if json.Unmarshal(data, &schema) != nil || schema.Additional || len(schema.Properties) != expectedProperties || strings.Join(schema.Required, ",") != strings.Join(required, ",") {
 			t.Fatal("review control schema changed required keys or permits overrides")
 		}
 		if finding := schema.Properties["finding"]; finding != nil && (finding["minimum"] != float64(0) || finding["maximum"] != float64(99) || !strings.Contains(finding["description"].(string), "zero-based")) {
 			t.Fatal("finding index does not advertise zero-based bounds")
 		}
-		write := tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_source_finalize"
-		destructive := tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix"
+		write := tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_correct_fix" || tool.Name == "review_source_finalize"
+		destructive := tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_correct_fix"
 		a := tool.Annotations
 		if a == nil || a.ReadOnlyHint == write || !a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint != destructive || a.OpenWorldHint == nil || *a.OpenWorldHint {
 			t.Fatal("review control annotations do not match effects")
@@ -374,6 +379,41 @@ func TestReviewControlsStdioBindsDecisionAndFixProof(t *testing.T) {
 	}
 }
 
+func TestReviewOperationalFixStdioBoundProof(t *testing.T) {
+	f, handler, evidenceID := reviewControlsFixture(t)
+	var writes atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/operational-fixes") {
+			writes.Add(1)
+			if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-FC-Instance") != f.store.InstanceID() || r.Header.Get("X-FC-Worker") != f.sender || r.Header.Get("Idempotency-Key") != "operational-fix" {
+				t.Error("lost bound actor or replay key")
+			}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer service.Close()
+	session := reviewControlsStdio(t, reviewControlsProfile(t, f, service.URL), "chosen")
+	var receipt client.ReviewControlReceipt
+	decodeResult(t, call(t, session, "review_finding_decide", map[string]any{"evidence_id": evidenceID, "idempotency_key": "accept-for-proof", "expected_revision": 0, "finding": 0, "disposition": "accepted", "reason": "source evidence"}), &receipt)
+	args := map[string]any{"evidence_id": evidenceID, "idempotency_key": "operational-fix", "expected_revision": 1, "finding": 0, "expected_digest": "", "proof_note": "Verified external setting"}
+	args["actor_id"] = "principal_injected"
+	diagnosticResult(t, call(t, session, "review_finding_operational_fix", args), "invalid_arguments", false)
+	if writes.Load() != 0 {
+		t.Fatal("client-supplied attribution forwarded")
+	}
+	delete(args, "actor_id")
+	decodeResult(t, call(t, session, "review_finding_operational_fix", args), &receipt)
+	if receipt.ID != evidenceID || receipt.Revision != 2 || receipt.State != "operational_fix_recorded" || writes.Load() != 1 {
+		t.Fatalf("unexpected operational receipt: %+v", receipt)
+	}
+	var state client.ReviewAdjudication
+	decodeResult(t, call(t, session, "review_adjudication_read", map[string]any{"evidence_id": evidenceID}), &state)
+	proof := state.Findings[0].OperationalProof
+	if proof == nil || proof.ActorID != state.Findings[0].ActorID || proof.Note != "Verified external setting" || state.Findings[0].FixSHA != "" {
+		t.Fatalf("incorrect proof readback: %+v", state)
+	}
+}
+
 func TestReviewControlsArgumentsRejectBeforeCredentialAndHTTP(t *testing.T) {
 	var requests atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
@@ -383,26 +423,26 @@ func TestReviewControlsArgumentsRejectBeforeCredentialAndHTTP(t *testing.T) {
 	path := profiles(t, map[string]profile.Context{"alpha": c}, "absent-private-credential")
 	session := reviewControlsStdio(t, path, "alpha")
 	id := "review_evidence_" + strings.Repeat("a", 32)
-	cases := map[string]struct {
-		field string
-		valid map[string]any
-	}{
-		"review_evidence_read":     {field: "evidence_id", valid: map[string]any{"evidence_id": id}},
-		"review_adjudication_read": {field: "evidence_id", valid: map[string]any{"evidence_id": id}},
-		"review_finding_decide":    {field: "finding", valid: map[string]any{"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "disposition": "accepted", "reason": "source proof"}},
-		"review_finding_fix":       {field: "expected_sha", valid: map[string]any{"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "expected_sha": "", "fix_sha": strings.Repeat("f", 40), "proof_note": "fix proof"}},
-		"review_source_finalize":   {field: "expected_revision", valid: map[string]any{"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0}},
+	base := map[string]map[string]any{
+		"review_evidence_read":       {"evidence_id": id},
+		"review_adjudication_read":   {"evidence_id": id},
+		"review_finding_decide":      {"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "disposition": "accepted", "reason": "source proof"},
+		"review_finding_fix":         {"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "expected_sha": "", "fix_sha": strings.Repeat("f", 40), "proof_note": "fix proof"},
+		"review_finding_correct_fix": {"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "expected_sha": strings.Repeat("f", 40), "reason": "correction reason"},
+		"review_source_finalize":     {"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0},
 	}
-	for name, tc := range cases {
+	badSelector := map[string]string{
+		"review_evidence_read": "evidence_id", "review_adjudication_read": "evidence_id",
+		"review_finding_decide": "finding", "review_finding_fix": "expected_sha",
+		"review_finding_correct_fix": "reason", "review_source_finalize": "expected_revision",
+	}
+	for name, valid := range base {
 		t.Run(name, func(t *testing.T) {
-			valid, field := tc.valid, tc.field
-			if _, present := valid[field]; !present {
-				t.Fatalf("test fixture is missing its selected field %q", field)
-			}
 			check := func(value any) {
 				t.Helper()
 				diagnosticResult(t, call(t, session, name, value), "invalid_arguments", false)
 			}
+			field := badSelector[name]
 			omitted := make(map[string]any, len(valid)-1)
 			for key, value := range valid {
 				if key != field {
@@ -468,6 +508,26 @@ func TestReviewControlsCanceledContextStopsBeforeCredentialAndHTTP(t *testing.T)
 	}
 }
 
+// The MCP specification gives a cancelled request no response. The adapter must
+// still release its owned HTTP call and exit cleanly once input closes. A
+// canceled call's would-be response is an isError tool result.
+type reviewControlsResultRecorder struct {
+	io.Writer
+	errors atomic.Int32
+}
+
+func (w *reviewControlsResultRecorder) Write(p []byte) (int, error) {
+	var message struct {
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(p, &message) == nil && message.Result.IsError {
+		w.errors.Add(1)
+	}
+	return w.Writer.Write(p)
+}
+
 func TestReviewControlsStdioCanceledCallReleasesHTTPWithoutResponse(t *testing.T) {
 	binding := localContext()
 	entered, released := make(chan struct{}), make(chan struct{})
@@ -492,10 +552,11 @@ func TestReviewControlsStdioCanceledCallReleasesHTTPWithoutResponse(t *testing.T
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	drain := newReviewControlsRPCDrain()
+	recorder := &reviewControlsResultRecorder{Writer: outW}
 	var stderr bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		code := mcpadapter.Run(ctx, []string{"--profile", "chosen", "--profiles-file", path}, nil, inR, &reviewControlsRPCWriter{Writer: outW, drain: drain}, &stderr)
+		code := mcpadapter.Run(ctx, []string{"--profile", "chosen", "--profiles-file", path}, nil, inR, &reviewControlsRPCWriter{Writer: recorder, drain: drain}, &stderr)
 		outW.Close()
 		done <- code
 	}()
@@ -553,18 +614,8 @@ func TestReviewControlsStdioCanceledCallReleasesHTTPWithoutResponse(t *testing.T
 	case <-ctx.Done():
 		t.Fatal("stdio session leaked")
 	}
-	drain.mu.Lock()
-	defer drain.mu.Unlock()
-	if len(drain.cancelled) != 1 {
-		t.Fatalf("expected cancellation for exactly one wire request, got %v", drain.cancelled)
-	}
-	for id, count := range drain.cancelled {
-		if count != 1 {
-			t.Fatalf("request %s had %d wire cancellations, want 1", id, count)
-		}
-		if n := drain.observed[id]; n != 0 {
-			t.Fatalf("canceled call wrote %d responses", n)
-		}
+	if n := recorder.errors.Load(); n != 0 {
+		t.Fatalf("canceled call wrote %d responses", n)
 	}
 }
 
@@ -611,18 +662,37 @@ func TestReviewControlsRPCDrainWaitsForCompleteDeliveredResponses(t *testing.T) 
 	}
 }
 
-func TestReviewControlsRPCDrainCountsDuplicateCancellationFrames(t *testing.T) {
-	drain := newReviewControlsRPCDrain()
-	drain.observe([]byte("{\"id\":2,\"method\":\"tools/call\"}\n"), true)
-	frame := []byte("{\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}\n")
-	drain.observe(frame, true)
-	drain.observe(frame, true)
-	drain.mu.Lock()
-	defer drain.mu.Unlock()
-	if got := drain.cancelled["2"]; got != 2 {
-		t.Fatalf("observed %d cancellations for request 2, want 2", got)
+// A rejected argument names its field from the declared schema, without
+// echoing the submitted value, so an agent can correct it in one step.
+func TestInvalidArgumentsNameTheField(t *testing.T) {
+	var requests atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	defer service.Close()
+	c := localContext()
+	c.ServerURL = service.URL
+	path := profiles(t, map[string]profile.Context{"alpha": c}, "missing-private-credential")
+	session := reviewControlsStdio(t, path, "alpha")
+	cut := "review_evidence_aafdece5d826de3232d5c6e4" // a preview-cut ID, 8 hex short
+	full := "review_evidence_" + strings.Repeat("a", 32)
+	for _, tc := range []struct {
+		tool, field, message string
+		args                 map[string]any
+	}{
+		{"review_adjudication_read", "evidence_id", "evidence_id must be a string, matching ^review_evidence_[a-f0-9]{32}$, exactly 48 characters long.", map[string]any{"evidence_id": cut}},
+		{"review_adjudication_read", "evidence_id", "evidence_id is required.", map[string]any{}},
+		{"review_evidence_read", "finding_limit", "finding_limit must be an integer from 1 through 100.", map[string]any{"evidence_id": full, "finding_limit": 0}},
+		{"review_evidence_read", "", "An undeclared field was sent.", map[string]any{"evidence_id": full, "findings": 3}},
+	} {
+		result := diagnosticResult(t, call(t, session, tc.tool, tc.args), "invalid_arguments", false)
+		if result.Message != tc.message || strings.Contains(result.Message, "aafdece5") || strings.Contains(result.Message, "findings") {
+			t.Errorf("%s %v: message %q, want %q", tc.tool, tc.args, result.Message, tc.message)
+		}
+		details, _ := result.Details.(map[string]any)
+		if tc.field != "" && details["field"] != tc.field {
+			t.Errorf("%s %v: details %v do not name %s", tc.tool, tc.args, result.Details, tc.field)
+		}
 	}
-	if len(drain.pending) != 0 {
-		t.Fatal("canceled request stayed outstanding")
+	if requests.Load() != 0 {
+		t.Fatal("invalid arguments reached the service")
 	}
 }

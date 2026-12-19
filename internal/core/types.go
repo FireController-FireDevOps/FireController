@@ -2,9 +2,7 @@
 package core
 
 import (
-	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,35 +11,36 @@ import (
 )
 
 type Scope struct {
-	connector      bool
-	automation     *automationBinding
-	PrincipalID    string
-	ProjectID      string
-	WorkerID       string
-	tokenHash      string
-	nativeBearer   *nativeBearerIdentity
-	instanceID     string
-	admin          bool
-	allowArchived  bool
-	readOnly       bool
-	expiresAt      time.Time
-	sessionProject string
-	sessionManage  bool
-	clientSession  string
-	workerContact  *workerContactRegistration
+	connector        bool
+	activeAutomation bool
+	PrincipalID      string
+	ProjectID        string
+	WorkerID         string
+	tokenHash        string
+	instanceID       string
+	admin            bool
+	instanceAdmin    bool
+	readOnly         bool
+	expiresAt        time.Time
+	sessionProject   string
+	sessionManage    bool
+	clientSession    string
+	workerContact    *workerContactRegistration
+	// allowArchived lets project archive restore and deletion act on an
+	// archived (read-only) project. Nothing else sets it.
+	allowArchived bool
 }
 
 type Mutation struct {
 	Operation, Target, Key string
 	Request                any
-	// Authorize optionally checks operation-specific permission before either
-	// receipt recovery or application, on the same authorized transaction.
-	Authorize func(context.Context, *sql.Tx) error
 	// LegacyReplayRequest optionally recognizes receipts written before an
 	// operation added request fields. Only Request fingerprints new receipts.
 	LegacyReplayRequest any
-	// LegacyReplayCheck validates operation-specific data the old fingerprint did not bind.
-	LegacyReplayCheck func(json.RawMessage) error
+	// Budget extends the transaction deadline for a rare, deliberate bulk
+	// write such as deleting a project. Zero keeps the normal deadline; it is
+	// capped at one minute because it holds the single writer.
+	Budget time.Duration
 }
 
 type Error struct {
@@ -68,8 +67,8 @@ func NewID(prefix string) string {
 // MaxResponseBytes is the service-owned ceiling for one encoded JSON response.
 // List endpoints keep their own smaller item and byte budgets; this ceiling
 // turns a runaway response into an explicit error instead of a body that
-// clients must guess the service limit for. Browser endpoint readers also
-// apply independent limits (1 MiB by default).
+// clients must guess a limit for. Browser clients use the same value as their
+// only response guard.
 const MaxResponseBytes = 16 << 20
 
 func WriteJSON(w http.ResponseWriter, status int, value any) {
@@ -79,7 +78,7 @@ func WriteJSON(w http.ResponseWriter, status int, value any) {
 		return
 	}
 	if len(data)+1 > MaxResponseBytes {
-		WriteError(w, Fail("response_too_large", "The response exceeds the service response ceiling.", 500))
+		WriteError(w, Fail("response_too_large", "The response exceeds the service response ceiling; request a smaller page.", 500))
 		return
 	}
 	writeJSONBytes(w, status, data)
@@ -114,11 +113,6 @@ func WriteError(w http.ResponseWriter, err error) {
 	requestID := w.Header().Get("X-Request-ID")
 	data, encodeErr := json.Marshal(envelope{failure, requestID})
 	status := failure.Status
-	if encodeErr == nil && len(data) >= MaxResponseBytes && failure.Details != nil {
-		summary := *failure
-		summary.Details = nil
-		data, encodeErr = json.Marshal(envelope{&summary, requestID})
-	}
 	if encodeErr != nil || len(data) >= MaxResponseBytes {
 		status = http.StatusInternalServerError
 		fallback := &Error{Code: "internal_error", Message: "The operation could not be completed.", Status: status}
@@ -129,6 +123,6 @@ func WriteError(w http.ResponseWriter, err error) {
 			data, _ = json.Marshal(envelope{fallback, requestID})
 		}
 	}
-	logMutationOverload(err, requestID, status)
+	logMutationOverload(err, requestID)
 	writeJSONBytes(w, status, data)
 }

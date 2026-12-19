@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,21 +27,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const stepTimeout = 5 * time.Second
-
-// Windows hosted runners can need longer to start native processes or finish
-// their first writes. Only those steps get extra room; the suite stays bounded.
-func nativeProcessTimeout() time.Duration {
-	if runtime.GOOS == "windows" {
-		return 10 * time.Second
-	}
-	return stepTimeout
-}
 
 // The tag keeps binary execution out of ordinary package tests. This test never
 // builds binaries: CI runs it after make check build, using those exact outputs.
@@ -128,7 +122,9 @@ func TestPackagedSmoke(t *testing.T) {
 		targetMu.RUnlock()
 	}
 	proxy.FlushInterval = -1
-	var requests, streams atomic.Int64
+	var requests, streams, applicationWrites atomic.Int64
+	var contactMu sync.Mutex
+	var streamClient, jobClient string
 	opened, closed := make(chan struct{}, 1), make(chan struct{}, 1)
 	proxy.ModifyResponse = func(r *http.Response) error {
 		if strings.HasSuffix(r.Request.URL.Path, "/message-events/stream") && r.StatusCode == 200 {
@@ -142,8 +138,19 @@ func TestPackagedSmoke(t *testing.T) {
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) }
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			applicationWrites.Add(1)
+		}
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/jobs/") {
+			contactMu.Lock()
+			jobClient = r.Header.Get("X-FC-Session")
+			contactMu.Unlock()
+		}
 		if strings.HasSuffix(r.URL.Path, "/message-events/stream") {
 			streams.Add(1)
+			contactMu.Lock()
+			streamClient = r.Header.Get("X-FC-Session")
+			contactMu.Unlock()
 			defer func() {
 				select {
 				case closed <- struct{}{}:
@@ -160,6 +167,61 @@ func TestPackagedSmoke(t *testing.T) {
 		t.Fatal("private fixture credential became unavailable")
 	}
 	privateToken := bytes.TrimSpace(workerToken)
+	// Observation bypasses the gateway and carries no worker/session attribution,
+	// so it cannot manufacture the very client contact under test.
+	contactTransport := &http.Transport{Proxy: nil}
+	t.Cleanup(contactTransport.CloseIdleConnections)
+	contactHTTP := &http.Client{Transport: contactTransport, Timeout: stepTimeout}
+	contactReads := 0
+	readContact := func(readCtx context.Context) core.WorkerPresence {
+		t.Helper()
+		request, err := http.NewRequestWithContext(readCtx, http.MethodGet, "http://"+daemon.address+"/api/v1/projects/"+project+"/workers/presence?worker_ids="+worker+","+otherWorker, nil)
+		if err != nil {
+			t.Fatal("contact observation request unavailable")
+		}
+		request.Header.Set("Authorization", "Bearer "+string(privateToken))
+		request.Header.Set("X-FC-Instance", daemon.instance)
+		response, err := contactHTTP.Do(request)
+		if err != nil {
+			t.Fatal("packaged contact read unavailable")
+		}
+		body, err := io.ReadAll(io.LimitReader(response.Body, 4097))
+		response.Body.Close()
+		contactReads++
+		if err != nil || response.StatusCode != http.StatusOK || len(body) > 4096 || bytes.Contains(body, privateToken) || bytes.Contains(body, bytes.TrimSpace(admin)) {
+			t.Fatal("invalid or private packaged contact output")
+		}
+		var value core.WorkerPresence
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&value) != nil || value.ProjectID != project || value.ObservedSince.IsZero() || value.EvaluatedAt.Before(value.ObservedSince) || !value.Complete || len(value.Items) != 2 || value.Items[0].WorkerID != worker || value.Items[1].WorkerID != otherWorker || value.Items[1].Attached {
+			t.Fatal("packaged contact scope/order/coverage invalid")
+		}
+		return value
+	}
+	contactDetached := func() core.WorkerPresence {
+		t.Helper()
+		bounded, stop := context.WithTimeout(ctx, stepTimeout)
+		defer stop()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for attempts := 0; attempts < 100; attempts++ {
+			value := readContact(bounded)
+			if !value.Items[0].Attached {
+				if value.Items[0].LastSeenAt == nil {
+					t.Fatal("joined client lost last contact")
+				}
+				return value
+			}
+			select {
+			case <-bounded.Done():
+				t.Fatal("joined wait contact did not detach within original step budget")
+			case <-tick.C:
+			}
+		}
+		t.Fatal("joined wait exceeded bounded contact observations")
+		return core.WorkerPresence{}
+	}
 	var maxCommand time.Duration
 	cli := func(profilePath, name string, args ...string) json.RawMessage {
 		t.Helper()
@@ -201,34 +263,6 @@ func TestPackagedSmoke(t *testing.T) {
 	}
 	job := cli(profileFile, "builder", "jobs", "read", created.ID)
 	checkJob(t, job, created.ID, project, worker)
-	var ownAssignments struct {
-		Items []struct {
-			ID                string  `json:"id"`
-			ProgressSummary   *string `json:"progress_summary"`
-			ProgressTruncated *bool   `json:"progress_truncated"`
-		} `json:"items"`
-	}
-	decode(t, cli(profileFile, "builder", "jobs", "assigned"), &ownAssignments)
-	if len(ownAssignments.Items) != 1 || ownAssignments.Items[0].ID != created.ID ||
-		ownAssignments.Items[0].ProgressSummary == nil || *ownAssignments.Items[0].ProgressSummary != "" ||
-		ownAssignments.Items[0].ProgressTruncated == nil || *ownAssignments.Items[0].ProgressTruncated {
-		t.Fatal("actual CLI assigned list lost bounded progress fields")
-	}
-	var history struct {
-		Items []struct {
-			State struct {
-				ID       string `json:"id"`
-				Progress *struct {
-					Evidence []string `json:"evidence"`
-				} `json:"progress"`
-			} `json:"state"`
-		} `json:"items"`
-	}
-	decode(t, cli(profileFile, "builder", "jobs", "history", created.ID), &history)
-	if len(history.Items) != 1 || history.Items[0].State.ID != created.ID ||
-		history.Items[0].State.Progress == nil || history.Items[0].State.Progress.Evidence == nil {
-		t.Fatal("actual CLI history lost stored progress")
-	}
 	var assigned struct {
 		Items []json.RawMessage `json:"items"`
 	}
@@ -277,40 +311,50 @@ func TestPackagedSmoke(t *testing.T) {
 	defer cancelTools()
 	needed := map[string]bool{"job_read": false, "inbox_snapshot": false, "wait_for_messages": false, "workers_list": false, "worker_pause_read": false, "worker_pause_history": false, "worker_pause_replace": false}
 	params, seen := &mcp.ListToolsParams{}, map[string]bool{}
-	for {
+	seenNames := map[string]bool{}
+	discoveryComplete := false
+	for page := 0; page < 8; page++ {
 		tools, err := session.ListTools(toolCtx, params)
 		if err != nil {
 			t.Fatal("actual fcmcp tool discovery failed")
 		}
-		if params.Cursor == "" {
-			if tools.NextCursor != "" {
-				t.Fatal("actual fcmcp current inventory must fit the first discovery page")
+		for _, tool := range tools.Tools {
+			if tool.Name == "" || seenNames[tool.Name] {
+				t.Fatal("actual fcmcp discovery returned an empty or duplicate tool name")
 			}
-			firstNames := map[string]bool{}
-			for _, tool := range tools.Tools {
-				firstNames[tool.Name] = true
+			seenNames[tool.Name] = true
+			schema, err := json.Marshal(tool.InputSchema)
+			var input struct {
+				Type       string                     `json:"type"`
+				Properties map[string]json.RawMessage `json:"properties"`
 			}
-			for name := range needed {
-				if !firstNames[name] {
-					t.Fatalf("critical packaged tool %s absent from first discovery page", name)
+			if err != nil || json.Unmarshal(schema, &input) != nil || input.Type != "object" {
+				t.Fatalf("actual fcmcp tool %s has an invalid object input schema", tool.Name)
+			}
+			for _, selector := range []string{"profile", "project_id"} {
+				if _, exists := input.Properties[selector]; exists {
+					t.Fatalf("actual fcmcp tool %s advertises a per-call binding selector", tool.Name)
 				}
 			}
-		}
-		for _, tool := range tools.Tools {
 			if _, exists := needed[tool.Name]; exists {
 				needed[tool.Name] = true
 			}
 		}
 		if tools.NextCursor == "" {
+			discoveryComplete = true
+			t.Logf("actual fcmcp discovery: %d tools across %d pages", len(seenNames), page+1)
 			break
 		}
-		if seen[tools.NextCursor] {
-			t.Fatal("actual fcmcp discovery repeated a page cursor")
+		if len(tools.Tools) == 0 || seen[tools.NextCursor] || tools.NextCursor == params.Cursor {
+			t.Fatal("actual fcmcp discovery cursor did not progress")
 		}
 		seen[tools.NextCursor] = true
 		params.Cursor = tools.NextCursor
 	}
 	cancelTools()
+	if !discoveryComplete {
+		t.Fatal("actual fcmcp discovery exceeded bounded pages")
+	}
 	for name, found := range needed {
 		if !found {
 			t.Fatalf("needed packaged tool %s is missing", name)
@@ -361,7 +405,19 @@ func TestPackagedSmoke(t *testing.T) {
 	case <-time.After(stepTimeout):
 		t.Fatal("actual MCP quiet wait did not establish its stream")
 	}
+	mcpContact := readContact(ctx)
+	if !mcpContact.Items[0].Attached || mcpContact.Items[0].LastSeenAt == nil {
+		t.Fatal("actual MCP quiet wait did not retain client contact")
+	}
+	waitWrites := applicationWrites.Load()
 	checkJob(t, callTool(ctx, "job_read", map[string]any{"job_id": created.ID}), created.ID, project, worker)
+	contactMu.Lock()
+	sameClient := streamClient != "" && streamClient == jobClient
+	sessionID := streamClient
+	contactMu.Unlock()
+	if decoded, err := hex.DecodeString(sessionID); !sameClient || err != nil || len(decoded) != 16 || strings.ToLower(sessionID) != sessionID {
+		t.Fatal("concurrent MCP tool did not retain its private client connection")
+	}
 	select {
 	case <-waitDone:
 		t.Fatal("quiet wait completed without an incoming message or cancellation")
@@ -384,7 +440,132 @@ func TestPackagedSmoke(t *testing.T) {
 	if streams.Load() != 1 {
 		t.Fatal("quiet wait silently retried or opened extra streams")
 	}
+	mcpDetached := contactDetached()
+	if mcpDetached.Items[0].LastSeenAt.Before(*mcpContact.Items[0].LastSeenAt) || applicationWrites.Load() != waitWrites {
+		t.Fatal("MCP wait/contact changed write workload or lost contact")
+	}
 	checkJob(t, callTool(ctx, "job_read", map[string]any{"job_id": created.ID}), created.ID, project, worker)
+	cliWaitCtx, stopCLIWait := context.WithCancel(ctx)
+	defer stopCLIWait()
+	cliWait := exec.CommandContext(cliWaitCtx, binaries["fc"], "--profiles-file", profileFile, "--profile", "builder", "inbox", "wait", "--cursor", snapshot.EventCursor, "--wait-seconds", "50")
+	cliWait.Env = env
+	cliWait.WaitDelay = time.Second
+	// Signal cancellation exercises fc's real cancellation path on Unix;
+	// Windows lacks Interrupt and proves abrupt client disconnect instead.
+	if runtime.GOOS != "windows" {
+		cliWait.Cancel = func() error { return cliWait.Process.Signal(os.Interrupt) }
+	}
+	cliOut, cliErr := &boundedOutput{}, &boundedOutput{}
+	cliWait.Stdout, cliWait.Stderr = cliOut, cliErr
+	if err := cliWait.Start(); err != nil {
+		t.Fatal("background packaged CLI wait could not start")
+	}
+	cliJoined := make(chan struct{})
+	var cliWaitErr error
+	go func() { cliWaitErr = cliWait.Wait(); close(cliJoined) }()
+	t.Cleanup(func() {
+		stopCLIWait()
+		select {
+		case <-cliJoined:
+		case <-time.After(stepTimeout):
+			_ = cliWait.Process.Kill()
+			select {
+			case <-cliJoined:
+			case <-time.After(time.Second):
+				t.Error("owned CLI wait failed to join")
+			}
+		}
+	})
+	select {
+	case <-opened:
+	case <-cliJoined:
+		t.Fatal("background CLI wait exited before stream readiness")
+	case <-time.After(stepTimeout):
+		t.Fatal("background CLI wait did not open within original step budget")
+	}
+	cliContact := readContact(ctx)
+	if !cliContact.Items[0].Attached || cliContact.Items[0].LastSeenAt == nil || cliOut.len() != 0 || cliErr.len() != 0 {
+		t.Fatal("actual CLI wait lacked contact or emitted heartbeat noise")
+	}
+	select {
+	case <-cliJoined:
+		t.Fatal("quiet CLI wait completed without messages or cancellation")
+	default:
+	}
+	stopCLIWait()
+	select {
+	case <-cliJoined:
+	case <-time.After(stepTimeout):
+		t.Fatal("CLI wait cancellation did not join within original step budget")
+	}
+	if cliWaitErr == nil || cliOut.len() != 0 || cliErr.len() > 64<<10 || bytes.Contains(cliErr.bytes(), privateToken) || bytes.Contains(cliErr.bytes(), bytes.TrimSpace(admin)) {
+		t.Fatal("CLI cancellation succeeded unexpectedly or exposed private output")
+	}
+	if runtime.GOOS != "windows" && (!json.Valid(cliErr.bytes()) || !bytes.Contains(cliErr.bytes(), []byte(`"code":"canceled"`))) {
+		t.Fatal("actual CLI wait did not return its bounded cancellation diagnostic")
+	}
+	select {
+	case <-closed:
+	case <-time.After(stepTimeout):
+		t.Fatal("cancelled CLI did not release its HTTP stream")
+	}
+	cliDetached := contactDetached()
+	if cliDetached.Items[0].LastSeenAt.Before(*cliContact.Items[0].LastSeenAt) || streams.Load() != 2 || applicationWrites.Load() != waitWrites {
+		t.Fatal("CLI wait/contact changed stream/write workload or lost contact")
+	}
+	// Add a typed blocker through the CLI and clear it through MCP. Recover
+	// the original CLI receipt after the later revision without editing history.
+	const blockerText = "Synthetic dependency"
+	progressArgs := []string{"jobs", "update", created.ID, "--expect-revision", "1",
+		"--progress", "Actual packaged progress", "--next", "Continue through MCP",
+		"--add-blocker", `{"kind":"text","text":"` + blockerText + `"}`, "--key", "packaged-unified-progress"}
+	progressReceipt := cli(profileFile, "builder", progressArgs...)
+	var progressResult struct {
+		Revision int64  `json:"revision"`
+		Outcome  string `json:"outcome"`
+	}
+	decode(t, progressReceipt, &progressResult)
+	if progressResult.Revision != 2 || progressResult.Outcome != "updated" || len(progressReceipt) > 512 {
+		t.Fatal("unified CLI update did not return a compact completed result")
+	}
+	var blocked client.Job
+	decode(t, cli(profileFile, "builder", "jobs", "read", created.ID), &blocked)
+	if blocked.Revision != 2 || blocked.Status != "blocked" || len(blocked.Blockers) != 1 ||
+		blocked.Blockers[0].ID == "" || blocked.Blockers[0].Target() != (jobblocker.Input{Kind: jobblocker.Text, Text: blockerText}) {
+		t.Fatal("packaged CLI update did not retain the typed blocker")
+	}
+	callTool(ctx, "job_update", map[string]any{
+		"job_id": created.ID, "expected_revision": 2, "idempotency_key": "packaged-unified-mcp",
+		"clear_blocker": map[string]any{"id": blocked.Blockers[0].ID, "reason": "Synthetic dependency resolved"},
+		"progress":      map[string]any{"next": "Ready to resume", "evidence": []string{"test:packaged"}},
+	})
+	if !bytes.Equal(progressReceipt, cli(profileFile, "builder", progressArgs...)) {
+		t.Fatal("original update key did not replay after later progress")
+	}
+	job = cli(profileFile, "builder", "jobs", "read", created.ID)
+	var current client.Job
+	decode(t, job, &current)
+	if current.Revision != 3 || current.Status != "active" || current.Blockers == nil || len(current.Blockers) != 0 ||
+		current.Progress.Summary != "Actual packaged progress" || current.Progress.Next != "Ready to resume" ||
+		len(current.Progress.Evidence) != 1 || current.Progress.Evidence[0] != "test:packaged" ||
+		current.Checklist.Total != 0 || current.Notes.Items == nil {
+		t.Fatal("default job read lost current unified working state")
+	}
+	var fields map[string]json.RawMessage
+	decode(t, job, &fields)
+	for _, name := range []string{"checkpoint", "inbox", "primary", "pause", "updates"} {
+		if _, found := fields[name]; found {
+			t.Fatal("default job read expanded unrelated coordination or duplicate progress", name)
+		}
+	}
+	var archive struct {
+		Items   []json.RawMessage `json:"items"`
+		HasMore bool              `json:"has_more"`
+	}
+	decode(t, callTool(ctx, "job_progress_history", map[string]any{"job_id": created.ID}), &archive)
+	if len(archive.Items) != 2 || archive.HasMore {
+		t.Fatal("unified progress history duplicated a replay or lost a change")
+	}
 	closeMCP()
 	daemon.stop(t)
 
@@ -419,7 +600,7 @@ func TestPackagedSmoke(t *testing.T) {
 			t.Fatalf("smoke modified packaged %s", name)
 		}
 	}
-	t.Logf("packaged smoke passed: total=%s max_cli=%s application_http=%d streams=%d external_http=0 owned_processes=0", time.Since(started).Round(time.Millisecond), maxCommand.Round(time.Millisecond), requests.Load(), streams.Load())
+	t.Logf("packaged smoke passed: total=%s max_cli=%s application_http=%d streams=%d contact_reads=%d cli_mcp_attached_then_detached=true wait_domain_writes=0 external_http=0 owned_processes=0", time.Since(started).Round(time.Millisecond), maxCommand.Round(time.Millisecond), requests.Load(), streams.Load(), contactReads)
 }
 
 // Resolve only our newly allocated fixture root: OS temporary directories may
@@ -470,24 +651,15 @@ func (b *boundedOutput) len() int {
 
 func runCLI(t *testing.T, ctx context.Context, binary string, env []string, args ...string) json.RawMessage {
 	t.Helper()
-	bounded, cancel := context.WithTimeout(ctx, nativeProcessTimeout())
+	bounded, cancel := context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
 	command := exec.CommandContext(bounded, binary, args...)
 	command.Env = env
 	command.WaitDelay = time.Second
 	stdout, stderr := &boundedOutput{}, &boundedOutput{}
 	command.Stdout, command.Stderr = stdout, stderr
-	if err := command.Run(); err != nil {
-		if bounded.Err() == context.DeadlineExceeded {
-			t.Fatal("packaged CLI exceeded its execution deadline")
-		}
-		if command.ProcessState != nil && !command.ProcessState.Success() {
-			t.Fatalf("packaged CLI exited unsuccessfully (exit=%d)", command.ProcessState.ExitCode())
-		}
-		t.Fatal("packaged CLI could not start or join cleanly")
-	}
-	if stderr.len() != 0 || stdout.len() > 64<<10 {
-		t.Fatal("packaged CLI emitted unexpected output")
+	if err := command.Run(); err != nil || stderr.len() != 0 || stdout.len() > 64<<10 {
+		t.Fatal("packaged CLI failed or emitted unexpected output")
 	}
 	body := stdout.bytes()
 	if !json.Valid(body) {
@@ -519,25 +691,10 @@ func checkJob(t *testing.T, body []byte, id, project, worker string) {
 		WorkerID  string `json:"worker_id"`
 		Brief     string `json:"brief"`
 		Revision  int64  `json:"revision"`
-		Progress  *struct {
-			Evidence []string `json:"evidence"`
-		} `json:"progress"`
-		Checklist *struct {
-			Remaining []json.RawMessage `json:"remaining"`
-		} `json:"checklist"`
-		Notes *struct {
-			Items []json.RawMessage `json:"items"`
-		} `json:"notes"`
-		BlockedBy []string `json:"blocked_by"`
 	}
 	decode(t, body, &job)
 	if job.ID != id || job.ProjectID != project || job.WorkerID != worker || job.Brief != "Synthetic packaged smoke brief" || job.Revision != 1 {
 		t.Fatal("packaged job read lost content, scope or revision")
-	}
-	if job.Progress == nil || job.Progress.Evidence == nil || len(job.Progress.Evidence) != 0 ||
-		job.Checklist == nil || job.Checklist.Remaining == nil || len(job.Checklist.Remaining) != 0 ||
-		job.Notes == nil || job.Notes.Items == nil || len(job.Notes.Items) != 0 || job.BlockedBy == nil || len(job.BlockedBy) != 0 {
-		t.Fatal("packaged job read lost the bounded working context")
 	}
 }
 func binaryHash(t *testing.T, path string) [32]byte {
@@ -596,23 +753,40 @@ func (o *listeningOutput) Write(p []byte) (int, error) {
 }
 
 type daemonProcess struct {
-	command        *exec.Cmd
-	output         *listeningOutput
-	stderr         *boundedOutput
-	expectedStderr string
-	done           chan struct{}
-	err            error
-	instance       string
-	address        string
-	once           sync.Once
+	command *exec.Cmd
+	output  *listeningOutput
+	stderr  *boundedOutput
+	// A fixture may require one exact synthetic diagnostic; all other output fails.
+	acceptStderr func([]byte) bool
+	done         chan struct{}
+	err          error
+	instance     string
+	address      string
+	phase        string
+	once         sync.Once
 }
 
-func startDaemon(t *testing.T, ctx context.Context, binary, data string, env []string) *daemonProcess {
+func startDaemon(t *testing.T, ctx context.Context, binary, data string, env []string, extra ...string) *daemonProcess {
 	t.Helper()
-	d := &daemonProcess{command: exec.CommandContext(ctx, binary, "--data-dir", data, "--listen", "127.0.0.1:0"), output: &listeningOutput{record: make(chan listeningRecord, 1)}, stderr: &boundedOutput{}, done: make(chan struct{})}
+	return startDaemonWithPhase(t, ctx, binary, data, env, "", extra...)
+}
+
+func startDaemonWithPhase(t *testing.T, ctx context.Context, binary, data string, env []string, phase string, extra ...string) *daemonProcess {
+	t.Helper()
+	started := time.Now()
+	logFailurePhase := func() {
+		if phase != "" {
+			t.Cleanup(func() {
+				t.Logf("packaged startup phase=%s last_boot_stage=%s", phase, readSanitizedBootStage(data, started))
+			})
+		}
+	}
+	args := append([]string{"--data-dir", data, "--listen", "127.0.0.1:0"}, extra...)
+	d := &daemonProcess{command: exec.CommandContext(ctx, binary, args...), output: &listeningOutput{record: make(chan listeningRecord, 1)}, stderr: &boundedOutput{}, done: make(chan struct{}), phase: phase}
 	d.command.Env, d.command.Stdout, d.command.Stderr = env, d.output, d.stderr
 	d.command.WaitDelay = time.Second
 	if err := d.command.Start(); err != nil {
+		logFailurePhase()
 		t.Fatal("packaged daemon could not start")
 	}
 	go func() { d.err = d.command.Wait(); close(d.done) }()
@@ -621,15 +795,18 @@ func startDaemon(t *testing.T, ctx context.Context, binary, data string, env []s
 	case record := <-d.output.record:
 		host, _, err := net.SplitHostPort(record.Address)
 		if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() || record.Event != "listening" || record.InstanceID == "" {
+			logFailurePhase()
 			t.Fatal("packaged daemon listening record was invalid")
 		}
 		d.instance, d.address = record.InstanceID, record.Address
 	case <-d.done:
 		// Report bounded fingerprints, never captured diagnostics or private values.
 		diagnostic := d.stderr.bytes()
+		logFailurePhase()
 		t.Fatalf("packaged daemon exited before readiness (exit=%d stderr_bytes=%d stderr_sha256=%x)", d.command.ProcessState.ExitCode(), len(diagnostic), sha256.Sum256(diagnostic))
-	case <-time.After(nativeProcessTimeout()):
-		t.Fatalf("packaged daemon readiness exceeded %s", nativeProcessTimeout())
+	case <-time.After(stepTimeout):
+		logFailurePhase()
+		t.Fatal("packaged daemon readiness exceeded five seconds")
 	}
 	return d
 }
@@ -674,11 +851,29 @@ func (d *daemonProcess) stop(t *testing.T) {
 			var exit *exec.ExitError
 			validExit = errors.As(d.err, &exit) && exit.ExitCode() == 1
 		}
-		if !validExit || invalid || d.stderr.len() != len(d.expectedStderr) || string(d.stderr.bytes()) != d.expectedStderr {
-			t.Error("packaged daemon shutdown failed or emitted non-listening output")
+		// A signalled stop logs one timing line (B34); anything else fails.
+		stderr := withoutShutdownReport(d.stderr.bytes())
+		stderrValid := len(stderr) == 0 && d.stderr.len() == len(d.stderr.bytes())
+		if d.acceptStderr != nil {
+			stderrValid = d.acceptStderr(stderr)
+		}
+		if !validExit || invalid || !stderrValid {
+			diagnostic := d.stderr.bytes()
+			if d.phase == "public-bootstrap" || d.phase == "public-restart" {
+				t.Logf("packaged shutdown phase=%s exit_code=%d diagnostic=%s", d.phase, d.command.ProcessState.ExitCode(), sanitizedShutdownDiagnostic(diagnostic, d.stderr.len() != len(diagnostic)))
+			}
+			t.Errorf("packaged daemon shutdown failed or emitted non-listening output (valid_exit=%t invalid_stdout=%t stderr_bytes=%d stderr_sha256=%x)", validExit, invalid, len(diagnostic), sha256.Sum256(diagnostic))
 		}
 	})
 }
+
+var shutdownReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO daemon_shutdown \{"total_ms":[0-9]+,"phases_ms":(?:null|\{[^\n]*\})\}\n`)
+
+// withoutShutdownReport drops the daemon's one shutdown timing line.
+func withoutShutdownReport(output []byte) []byte {
+	return shutdownReport.ReplaceAll(output, nil)
+}
+
 func health(t *testing.T, ctx context.Context, address string) {
 	t.Helper()
 	transport := &http.Transport{Proxy: nil}

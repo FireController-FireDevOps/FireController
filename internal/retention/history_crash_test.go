@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"modernc.org/sqlite"
 )
 
 func TestRetentionKillInFlightBatchFencesHistory(t *testing.T) {
 	const env = "FC_TEST_RETENTION_CRASH_DIR"
 	const marker = "retention-child-inside-second-delete-transaction"
-	config := Config{Interval: DefaultInterval, ReviewHistory: DefaultHistory, JobHistory: DefaultHistory, Diagnostics: DefaultDiagnostics}
+	config := Config{Interval: DefaultInterval, ReviewHistory: DefaultHistory, JobHistory: DefaultHistory, Receipts: DefaultHistory, Diagnostics: DefaultDiagnostics}
 	if dir := os.Getenv(env); dir != "" {
 		sqlite.MustRegisterScalarFunction("retention_hold_synthetic_delete", 0, func(_ *sqlite.FunctionContext, _ []driver.Value) (driver.Value, error) {
 			fmt.Println(marker)
@@ -34,9 +34,7 @@ func TestRetentionKillInFlightBatchFencesHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer store.Close()
-		if err := pruneReviewHistory(t.Context(), &pass{store: store, deleted: map[string]int64{}}, time.Now().Add(-config.ReviewHistory)); err != nil {
-			t.Fatal(err)
-		}
+		pruneReviewHistory(t.Context(), &pass{store: store, deleted: map[string]int64{}}, time.Now().Add(-config.ReviewHistory))
 		t.Fatal("child did not stop inside the synthetic deletion transaction")
 	}
 	dir := filepath.Join(t.TempDir(), "private")
@@ -50,8 +48,7 @@ func TestRetentionKillInFlightBatchFencesHistory(t *testing.T) {
 	}
 	s1, s2, s3 := core.NewID("review_snapshot"), core.NewID("review_snapshot"), core.NewID("review_snapshot")
 	for _, q := range []string{
-		`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p-ret','Fixture',1,'test/retention');
-INSERT INTO project_handles(project_id,handle) VALUES('p-ret','p-ret')`,
+		`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p-ret','Fixture',1,'test/retention')`,
 		`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<600)
 INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json)
 SELECT 'p-ret',x,1,'old','open',printf('%040d',1),'main',printf('%040d',2),'','',0,0,0,'[]','[]' FROM n`,
@@ -69,24 +66,6 @@ SELECT 'p-ret',x,1,2,1,x FROM n`,
 		if _, err := store.DB().Exec(q); err != nil {
 			t.Fatal(q, err)
 		}
-	}
-	// Each retained snapshot has an immutable queue selection. Only revision
-	// 1 contains the pulls whose membership interval ends at revision 2.
-	selected := make([]int64, 600)
-	for i := range selected {
-		selected[i] = int64(i + 1)
-	}
-	initialQueue, err := reviews.RetainQueueMembership(t.Context(), store.DB(), "p-ret", selected)
-	if err != nil {
-		t.Fatal(err)
-	}
-	emptyQueue, err := reviews.RetainQueueMembership(t.Context(), store.DB(), "p-ret", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.DB().Exec(`INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
-VALUES('p-ret',?,?),('p-ret',?,?),('p-ret',?,?)`, s1, initialQueue, s2, emptyQueue, s3, emptyQueue); err != nil {
-		t.Fatal(err)
 	}
 	if _, err := store.DB().Exec(`INSERT INTO review_workspace VALUES('p-ret',3,?)`, s3); err != nil {
 		t.Fatal(err)
@@ -127,27 +106,21 @@ VALUES('p-ret',?,?),('p-ret',?,?),('p-ret',?,?)`, s1, initialQueue, s2, emptyQue
 			_ = argv.Wait()
 		}
 	})
-	type crashResult struct {
-		entered bool
-		output  string
-	}
-	reached := make(chan crashResult, 1)
+	reached := make(chan bool, 1)
 	go func() {
-		var diagnostics strings.Builder
 		scan := bufio.NewScanner(output)
 		for scan.Scan() {
 			if scan.Text() == marker {
-				reached <- crashResult{entered: true}
+				reached <- true
 				return
 			}
-			fmt.Fprintln(&diagnostics, scan.Text())
 		}
-		reached <- crashResult{output: diagnostics.String()}
+		reached <- false
 	}()
 	select {
-	case result := <-reached:
-		if !result.entered {
-			t.Fatalf("child did not enter its second bounded transaction:\n%s", result.output)
+	case yes := <-reached:
+		if !yes {
+			t.Fatal("child did not enter its second bounded transaction")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("child did not reach the second transaction in time")

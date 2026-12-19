@@ -2,7 +2,6 @@ package reviews
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,20 +9,17 @@ import (
 	"strings"
 	"time"
 
-	"errors"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewsize"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type queueWindowCursor struct {
-	View               string `json:"view"`
-	Snapshot           string `json:"snapshot"`
-	Position           int    `json:"position"`
-	Cutoff             string `json:"cutoff,omitempty"`
-	SortingRevision    int64  `json:"sorting_revision,omitempty"`
-	PriorityRevision   int64  `json:"priority_revision,omitempty"`
-	RetainedMergeOrder bool   `json:"retained_merge_order,omitempty"`
+	View             string `json:"view"`
+	Snapshot         string `json:"snapshot"`
+	Position         int    `json:"position"`
+	Cutoff           string `json:"cutoff,omitempty"`
+	SortingRevision  int64  `json:"sorting_revision,omitempty"`
+	PriorityRevision int64  `json:"priority_revision,omitempty"`
 }
 
 func queueWindowAfter(view, after string, now time.Time) (queueWindowCursor, error) {
@@ -53,9 +49,17 @@ func queueWindowAfter(view, after string, now time.Time) (queueWindowCursor, err
 	return value, nil
 }
 
-const compactQueueWindowSQL = `SELECT p.position,p.state,CASE WHEN length(CAST(p.metadata_json AS BLOB))<=4096 THEN p.metadata_json ELSE NULL END
-	FROM ` + deliveryQueueFacts + ` p WHERE p.project_id=? AND p.snapshot_id=? AND NOT EXISTS (
+func compactQueueWindowSQL(relation string) string {
+	return `SELECT p.position,p.state,CASE WHEN length(CAST(p.metadata_json AS BLOB))<=512 THEN p.metadata_json ELSE NULL END
+	FROM ` + relation + ` p WHERE p.project_id=? AND p.snapshot_id=? AND NOT EXISTS (
 	SELECT 1 FROM review_retired_pulls retired WHERE retired.project_id=p.project_id AND retired.snapshot_id=p.snapshot_id AND retired.number=p.number)`
+}
+
+// recentFinishedLimit caps the merged and closed rows the recent queue shows
+// above the open queue: the newest two always, then the rest of the recent
+// window up to this many. A busy repository keeps its head on the first page;
+// every finished PR stays in queue history.
+const recentFinishedLimit = 10
 
 type queueMergedTime struct {
 	position int
@@ -65,10 +69,15 @@ type queueMergedTime struct {
 // Only compact metadata from the selected snapshot is streamed, never run or
 // finding archives. Exact Go instants preserve offsets/nanoseconds and validate
 // even hidden metadata. The existing Store.Read deadline bounds this O(queue)
-// pass; newest retains only two candidates, not the lifetime queue.
-func inspectQueueWindow(ctx context.Context, tx *sql.Tx, project, snapshot string) ([2]queueMergedTime, *int, error) {
-	newest := [2]queueMergedTime{{position: -1}, {position: -1}}
-	rows, err := tx.QueryContext(ctx, compactQueueWindowSQL+` ORDER BY p.position`, project, snapshot)
+// pass; newest retains only recentFinishedLimit candidates, not the lifetime
+// queue.
+func inspectQueueWindow(ctx context.Context, tx *sql.Tx, project, snapshot string) ([recentFinishedLimit]queueMergedTime, *int, error) {
+	var newest [recentFinishedLimit]queueMergedTime
+	for index := range newest {
+		newest[index].position = -1
+	}
+	relation := queuePullRelation
+	rows, err := tx.QueryContext(ctx, compactQueueWindowSQL(relation)+` ORDER BY p.position`, project, snapshot)
 	if err != nil {
 		return newest, nil, err
 	}
@@ -86,17 +95,16 @@ func inspectQueueWindow(ctx context.Context, tx *sql.Tx, project, snapshot strin
 				head = &position
 			}
 		}
-		if metadata.MergedAt == "" {
+		finished := metadata.FinishedAt()
+		if finished == "" {
 			continue
 		}
-		instant, _ := time.Parse(time.RFC3339Nano, metadata.MergedAt)
+		instant, _ := time.Parse(time.RFC3339Nano, finished)
 		candidate := queueMergedTime{position, instant}
 		for index := range newest {
 			// Ascending configured order is the stable tie breaker.
 			if newest[index].position < 0 || instant.After(newest[index].instant) {
-				if index == 0 {
-					newest[1] = newest[0]
-				}
+				copy(newest[index+1:], newest[index:])
 				newest[index] = candidate
 				break
 			}
@@ -119,8 +127,9 @@ func scanQueueWindow(rows *sql.Rows) (int, string, PullDisplayMetadata, error) {
 	return position, state, metadata, err
 }
 
-func queueWindowPositions(ctx context.Context, tx *sql.Tx, project string, cursor queueWindowCursor, newest [2]queueMergedTime, limit int) ([]int, error) {
-	rows, err := tx.QueryContext(ctx, compactQueueWindowSQL+" AND p.position>? ORDER BY p.position", project, cursor.Snapshot, cursor.Position)
+func queueWindowPositions(ctx context.Context, tx *sql.Tx, project string, cursor queueWindowCursor, newest [recentFinishedLimit]queueMergedTime, limit int) ([]int, error) {
+	relation := queuePullRelation
+	rows, err := tx.QueryContext(ctx, compactQueueWindowSQL(relation)+" AND p.position>? ORDER BY p.position", project, cursor.Snapshot, cursor.Position)
 	if err != nil {
 		return nil, err
 	}
@@ -132,8 +141,10 @@ func queueWindowPositions(ctx context.Context, tx *sql.Tx, project string, curso
 		if err != nil {
 			return nil, err
 		}
-		instant, _ := time.Parse(time.RFC3339Nano, metadata.MergedAt)
-		visible := state != "merged" || metadata.MergedAt == "" || !instant.Before(cutoff) || position == newest[0].position || position == newest[1].position
+		finished := metadata.FinishedAt()
+		instant, _ := time.Parse(time.RFC3339Nano, finished)
+		rank := slices.IndexFunc(newest[:], func(value queueMergedTime) bool { return value.position == position })
+		visible := state != "merged" && state != "closed" || finished == "" && state == "merged" || rank >= 0 && (rank < 2 || !instant.Before(cutoff))
 		if visible {
 			positions = append(positions, position)
 			if len(positions) == limit+1 {
@@ -144,7 +155,7 @@ func queueWindowPositions(ctx context.Context, tx *sql.Tx, project string, curso
 	return positions, rows.Err()
 }
 
-func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindowCache, scope core.Scope, view, token string, limit int, displayStart, topology, mergeProjection bool) (QueueResponse, error) {
+func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, view, token string, limit int, displayStart, topology, mergeProjection bool) (QueueResponse, error) {
 	filter := "reviews.queue:" + view + ":v1"
 	topology = view == "active" || topology && view == "recent"
 	history := view == "merged" || view == "finished"
@@ -161,12 +172,6 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 	if err != nil {
 		return QueueResponse{}, err
 	}
-	// Existing signed topology cursors retain their original display-order
-	// tie-break. Fresh pages select retained order and keep it for all
-	// continuations, so a service upgrade cannot skip or repeat rows.
-	if topology && token == "" {
-		cursor.RetainedMergeOrder = true
-	}
 	response := QueueResponse{ProjectID: scope.ProjectID, Items: make([]PullSummary, 0, limit)}
 	err = store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		meta, found, err := selectSnapshot(ctx, tx, scope.ProjectID, cursor.Snapshot)
@@ -179,12 +184,10 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 			}
 			return nil
 		}
-		if err := requireDeliveryQueue(ctx, tx, scope.ProjectID, meta.SnapshotID); err != nil {
-			return err
-		}
 		response.Configured = true
 		setMetaQueue(&response, meta)
 		cursor.Snapshot = meta.SnapshotID
+		relation := queuePullRelation
 		sortMode, sortRevision := "auto", int64(0)
 		var priority QueuePriority
 		var configured []int64
@@ -192,6 +195,9 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 			sortMode, sortRevision, configured, err = queueSortingConfiguration(ctx, tx, scope.ProjectID)
 			if err != nil {
 				return err
+			}
+			if relation == "review_queue_pulls" {
+				configured = nil // the snapshot already owns the exact saved order
 			}
 			priority, err = ReadQueuePriority(ctx, tx, scope.ProjectID)
 			if err != nil {
@@ -204,65 +210,70 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 			cursor.PriorityRevision = priority.Revision
 		}
 
-		// Cache entries are looked up only after rechecking the signed pin,
-		// source identity, history floor and current policy revisions above.
-		key := queueWindowPlanKey{
-			project: scope.ProjectID, snapshot: meta.SnapshotID, source: meta.Source, view: view, mode: sortMode,
-			revision: meta.Revision, repository: meta.RepositoryID, sorting: sortRevision, priority: priority.Revision,
-			topology: topology, moved: mergeProjection && !history, retainedMergeOrder: cursor.RetainedMergeOrder,
-		}
-		if topology {
-			key.cutoff = cursor.Cutoff
-			key.policy = sha256.Sum256([]byte(mustJSON([][]int64{configured, priority.PriorityPulls})))
-		}
-		epoch, cacheEnabled, err := queueWindowCacheEpoch(ctx, tx)
-		if err != nil {
-			return err
-		}
-		key.epoch = epoch
-		var plan *queueWindowPlan
-		if cacheEnabled {
-			plan = windows.get(key)
-		}
-		if plan == nil {
-			plan, err = buildQueueWindowPlan(ctx, tx, key, configured, priority)
+		var positions []int
+		var parents map[int64]int64
+		var movedBases map[int64]bool
+		var stackWaits map[int64][]PullStackWait
+		var displayPositions map[int]int
+		var nodes []queueNode
+		var repository int64
+		if topology || history || mergeProjection {
+			nodes, repository, err = readQueueNodes(ctx, tx, scope.ProjectID, meta.SnapshotID)
 			if err != nil {
 				return err
 			}
-			if cacheEnabled {
-				windows.put(key, plan)
+			if mergeProjection {
+				if stackWaits, err = readStackWaits(ctx, tx, scope.ProjectID); err != nil {
+					return err
+				}
+			}
+			if mergeProjection && !topology && !history {
+				parents = displayParents(nodes, repository)
+				movedBases = parentBaseMovedFromParents(nodes, repository, parents)
 			}
 		}
-		if plan.head >= 0 {
-			response.HeadPosition = new(plan.head)
-		}
-		var positions []int
-		type pageRank struct {
-			display int
-			parent  int64
-			moved   bool
-		}
-		var displayPositions map[int]pageRank
 		if topology || history {
-			// The signed position indexes the retained compact vector, not
-			// the mutable queue. Slice only the requested page and lookahead.
-			displayPositions = make(map[int]pageRank, limit+1)
-			if cursor.Position < len(plan.ordered)-1 {
-				start := cursor.Position + 1
-				end := start + min(limit+1, len(plan.ordered)-start)
-				positions = make([]int, 0, end-start)
-				for i := start; i < end; i++ {
-					n := plan.ordered[i]
-					display := i
-					if history {
-						display = len(plan.ordered) - 1 - i
+			var ordered []queueNode
+			if history {
+				ordered = mergedQueueNodes(nodes)
+			} else {
+				cutoff, _ := time.Parse(time.RFC3339Nano, cursor.Cutoff)
+				nodes = savedQueueNodes(nodes, configured)
+				markPriorityNodes(nodes, priority)
+				if view == "active" {
+					ordered, parents = activeQueueWindowNodes(nodes, repository, cutoff, sortMode)
+				} else {
+					ordered, parents = orderedRecentNodesMode(nodes, repository, cutoff, sortMode)
+				}
+				if mergeProjection {
+					movedBases = parentBaseMovedFromParents(nodes, repository, parents)
+				}
+			}
+			displayPositions = make(map[int]int)
+			headSeen := false
+			for i, n := range ordered {
+				if !headSeen && n.state != "merged" && n.state != "closed" {
+					headSeen = true
+					if n.state == "open" {
+						response.HeadPosition = new(i)
 					}
-					positions = append(positions, n.physical)
-					displayPositions[n.physical] = pageRank{display, n.parent, n.moved}
+				}
+				if i > cursor.Position && len(positions) <= limit {
+					positions = append(positions, n.position)
+					position := i
+					if history {
+						position = len(ordered) - 1 - i
+					}
+					displayPositions[n.position] = position
 				}
 			}
 		} else {
-			positions, err = queueWindowPositions(ctx, tx, scope.ProjectID, cursor, plan.newest, limit)
+			newest, head, err := inspectQueueWindow(ctx, tx, scope.ProjectID, meta.SnapshotID)
+			if err != nil {
+				return err
+			}
+			response.HeadPosition = head
+			positions, err = queueWindowPositions(ctx, tx, scope.ProjectID, cursor, newest, limit)
 			if err != nil {
 				return err
 			}
@@ -282,8 +293,7 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 			placeholders[index] = "?"
 			args = append(args, position)
 		}
-		rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT p.number,p.title,p.state,p.head_sha,p.base_ref,p.base_sha,p.ci_state,p.mergeability,p.complete,p.run_count,p.attempt_count,p.recent_runs_json,p.latest_attempts_json,p.metadata_json,p.position FROM %s p WHERE p.project_id=? AND p.snapshot_id=? AND p.position IN (%s) AND NOT EXISTS (
- SELECT 1 FROM review_retired_pulls retired WHERE (retired.project_id,retired.snapshot_id,retired.number)=(p.project_id,p.snapshot_id,p.number)) ORDER BY p.position`, deliveryQueueFacts, strings.Join(placeholders, ",")), args...)
+		rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT p.number,p.title,p.state,p.head_sha,p.base_ref,p.base_sha,p.ci_state,p.mergeability,p.complete,p.run_count,p.attempt_count,p.recent_runs_json,p.latest_attempts_json,p.metadata_json,p.position FROM %s p WHERE p.project_id=? AND p.snapshot_id=? AND p.position IN (%s) ORDER BY p.position`, relation, strings.Join(placeholders, ",")), args...)
 		if err != nil {
 			return err
 		}
@@ -299,33 +309,21 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 			if err != nil {
 				return err
 			}
-			item.Diff, item.IsDraft, item.MergedAt, item.mergeStateStatus = metadata.Diff, metadata.IsDraft, metadata.MergedAt, metadata.MergeStateStatus
-			if view == "active" || view == "finished" {
-				item.ClosedAt = metadata.ClosedAt
-			}
+			item.Diff, item.IsDraft, item.MergedAt, item.closedAt, item.mergeStateStatus, item.autoMerge = metadata.Diff, metadata.IsDraft, metadata.MergedAt, metadata.ClosedAt, metadata.MergeStateStatus, metadata.AutoMerge
+			item.unavailableMergeAction = metadata.UnavailableMergeAction
 			if displayPositions != nil {
-				rank, ok := displayPositions[position]
-				if !ok {
-					return historyInconsistent()
-				}
-				position, item.ParentPullNumber, item.ParentBaseMoved = rank.display, rank.parent, rank.moved
-			} else if mergeProjection {
-				i, ok := slices.BinarySearchFunc(plan.moves, item.Number, func(m queueWindowMove, number int64) int {
-					if m.number < number {
-						return -1
-					}
-					if m.number > number {
-						return 1
-					}
-					return 0
-				})
-				if ok {
-					item.ParentPullNumber = plan.moves[i].parent
-					item.ParentBaseMoved = true
-				}
+				position = displayPositions[position]
+				item.ParentPullNumber = parents[item.Number]
 			}
 			if item.State == "open" {
 				_, item.Priority = slices.BinarySearch(priority.PriorityPulls, item.Number)
+			}
+			if movedBases[item.Number] {
+				item.ParentPullNumber = parents[item.Number]
+				item.ParentBaseMoved = true
+			}
+			if item.State == "open" {
+				item.StackWaits = stackWaitsFor(stackWaits, item.Number, item.HeadSHA)
 			}
 			item.QueuePosition, item.Complete = &position, complete != 0
 			if err := fillChannelRunCounts(ctx, tx, scope.ProjectID, meta, &item); err != nil {
@@ -344,9 +342,6 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 		}
 		if err := rows.Err(); err != nil {
 			return err
-		}
-		if len(response.Items) != len(positions) {
-			return historyInconsistent()
 		}
 		if displayPositions != nil {
 			slices.SortFunc(response.Items, func(a, b PullSummary) int { return *a.QueuePosition - *b.QueuePosition })
@@ -376,381 +371,4 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 		return nil
 	})
 	return response, err
-}
-
-// Execution owns the full retained configuration. This read-only projection
-// selects only ordering policy; it never grants dispatch eligibility.
-func queueSortingConfiguration(ctx context.Context, tx *sql.Tx, project string) (string, int64, []int64, error) {
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_execution_config')`).Scan(&exists); err != nil {
-		return "", 0, nil, err
-	}
-	if !exists {
-		return "auto", 0, nil, nil
-	}
-	var revision int64
-	var raw string
-	err := tx.QueryRowContext(ctx, `SELECT revision,body_json FROM review_execution_config WHERE project_id=? ORDER BY revision DESC LIMIT 1`, project).Scan(&revision, &raw)
-	if err == sql.ErrNoRows {
-		return "auto", 0, nil, nil
-	}
-	if err != nil {
-		return "", 0, nil, err
-	}
-	if len(raw) <= 8192 {
-		raw, err = ResolveQueueConfiguration(ctx, tx, project, raw)
-		if err != nil {
-			return "", 0, nil, err
-		}
-	}
-	var c struct {
-		Mode  string  `json:"mode"`
-		Queue []int64 `json:"queue"`
-	}
-	if len(raw) > 256<<10 || strictjson.Validate([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &c) != nil || revision < 1 || c.Queue == nil {
-		return "", 0, nil, core.Fail("storage_unavailable", "Stored queue sorting is unavailable.", 500)
-	}
-	switch c.Mode {
-	case "", "independent", "stacked":
-		// Dispatch admission mode does not choose the display order. Use
-		// the default display policy for real execution configurations.
-		c.Mode = "auto"
-	case "auto", "manual":
-	default:
-		return "", 0, nil, core.Fail("storage_unavailable", "Stored queue sorting is unavailable.", 500)
-	}
-	seen := map[int64]bool{}
-	for _, n := range c.Queue {
-		if n < 1 || seen[n] {
-			return "", 0, nil, core.Fail("storage_unavailable", "Stored queue sorting is unavailable.", 500)
-		}
-		seen[n] = true
-	}
-	return c.Mode, revision, c.Queue, nil
-}
-func savedQueueNodes(nodes []queueNode, configured []int64) []queueNode {
-	if configured == nil {
-		return nodes
-	}
-	result := slices.Clone(nodes)
-	rank := map[int64]int{}
-	for i, n := range configured {
-		rank[n] = i
-	}
-	slices.SortStableFunc(result, func(a, b queueNode) int {
-		ar, aok := rank[a.number]
-		br, bok := rank[b.number]
-		if aok && bok {
-			return ar - br
-		}
-		if aok {
-			return -1
-		}
-		if bok {
-			return 1
-		}
-		return 0
-	})
-	return result
-}
-
-const QueuePrioritySchema = `CREATE TABLE review_queue_priority (project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),pulls_json TEXT NOT NULL)`
-
-type QueuePriority struct {
-	ProjectID     string  `json:"project_id"`
-	Revision      int64   `json:"revision"`
-	PriorityPulls []int64 `json:"priority_pulls"`
-}
-
-func ValidPriorityPulls(pulls []int64) bool {
-	if pulls == nil || len(pulls) > 100 {
-		return false
-	}
-	for i, pull := range pulls {
-		if pull <= 0 || pull > 2147483647 || i > 0 && pull <= pulls[i-1] {
-			return false
-		}
-	}
-	return true
-}
-
-type retainedQueuePriorityError struct{ error }
-
-func (e *retainedQueuePriorityError) Unwrap() error { return e.error }
-
-// IsRetainedQueuePriorityError reports malformed persisted priority data, not a failed SQL read.
-func IsRetainedQueuePriorityError(err error) bool {
-	var priority *retainedQueuePriorityError
-	return errors.As(err, &priority)
-}
-
-func unavailableQueuePriority() error {
-	return &retainedQueuePriorityError{
-		core.Fail("storage_unavailable", "Stored review queue priority is unavailable.", 503),
-	}
-}
-
-func decodeQueuePriority(result *QueuePriority, raw sql.NullString) error {
-	if !raw.Valid {
-		return unavailableQueuePriority()
-	}
-	return decodeQueuePriorityJSON(result, raw.String)
-}
-
-func decodeQueuePriorityJSON(result *QueuePriority, raw string) error {
-	if result.Revision < 1 || len(raw) > 1200 || json.Unmarshal([]byte(raw), &result.PriorityPulls) != nil || !ValidPriorityPulls(result.PriorityPulls) {
-		return unavailableQueuePriority()
-	}
-	canonical, _ := json.Marshal(result.PriorityPulls)
-	if string(canonical) != raw {
-		return unavailableQueuePriority()
-	}
-	return nil
-}
-
-func ReadQueuePriority(ctx context.Context, tx *sql.Tx, project string) (QueuePriority, error) {
-	result := QueuePriority{ProjectID: project, PriorityPulls: []int64{}}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_queue_priority')`).Scan(&exists); err != nil || !exists {
-		return result, err
-	}
-	var raw sql.NullString
-	var revision sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN typeof(revision)='integer' THEN revision END,CASE WHEN typeof(pulls_json)='text' AND length(CAST(pulls_json AS BLOB))<=1200 THEN pulls_json END FROM review_queue_priority WHERE project_id=?`, project).Scan(&revision, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return result, nil
-	}
-	if err != nil {
-		return result, err
-	}
-	if !revision.Valid {
-		return result, unavailableQueuePriority()
-	}
-	result.Revision = revision.Int64
-	err = decodeQueuePriority(&result, raw)
-	return result, err
-}
-
-func ValidateQueuePrioritySnapshot(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT project_id,CASE WHEN typeof(revision)='integer' THEN revision END,CASE WHEN typeof(pulls_json)='text' AND length(CAST(pulls_json AS BLOB))<=1200 THEN pulls_json END FROM review_queue_priority`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var result QueuePriority
-		var raw sql.NullString
-		var revision sql.NullInt64
-		if err := rows.Scan(&result.ProjectID, &revision, &raw); err != nil {
-			return err
-		}
-		if !revision.Valid {
-			return unavailableQueuePriority()
-		}
-		result.Revision = revision.Int64
-		if err := decodeQueuePriority(&result, raw); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
-func markPriorityNodes(nodes []queueNode, priority QueuePriority) {
-	for i := range nodes {
-		_, nodes[i].priority = slices.BinarySearch(priority.PriorityPulls, nodes[i].number)
-	}
-}
-
-// Size limits are read-only context. The suggestion is a presentation preference;
-// the maximum remains owned and enforced by review execution policy.
-func readSizeLimits(ctx context.Context, tx *sql.Tx, project string) (reviewsize.Limits, error) {
-	var limits reviewsize.Limits
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('project_presentations','review_policy_config')`)
-	if err != nil {
-		return limits, err
-	}
-	tables := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err = rows.Scan(&name); err != nil {
-			rows.Close()
-			return limits, err
-		}
-		tables[name] = true
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return limits, err
-	}
-	for _, spec := range []struct {
-		table, query, field string
-		value               *int64
-	}{
-		{"project_presentations", `SELECT state_json FROM project_presentations WHERE project_id=?`, "suggested_max_pr_files", &limits.Suggested},
-		{"review_policy_config", `SELECT body_json FROM review_policy_config WHERE project_id=? ORDER BY revision DESC LIMIT 1`, "max_review_files", &limits.Maximum},
-	} {
-		if !tables[spec.table] {
-			continue
-		}
-		var raw string
-		err = tx.QueryRowContext(ctx, spec.query, project).Scan(&raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return limits, err
-		}
-		if len(raw) > 20<<10 {
-			return limits, historyInconsistent()
-		}
-		var fields map[string]json.RawMessage
-		if strictjson.Decode([]byte(raw), &fields) != nil || fields == nil {
-			return limits, historyInconsistent()
-		}
-		if value, found := fields[spec.field]; found {
-			if string(value) == "null" || json.Unmarshal(value, spec.value) != nil || *spec.value < 0 || *spec.value > 100000 {
-				return limits, historyInconsistent()
-			}
-		}
-	}
-	return limits, nil
-}
-
-func storedReviewSize(ctx context.Context, tx *sql.Tx, project, snapshot string, number int64, files *int64, retained int64, limits reviewsize.Limits) *reviewsize.Assessment {
-	if limits.Suggested == 0 && limits.Maximum == 0 {
-		return nil
-	}
-	var revision int64
-	if err := tx.QueryRowContext(ctx, `SELECT s.revision FROM review_snapshots s WHERE s.project_id=? AND s.snapshot_id=?
- AND s.revision>=COALESCE((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='`+core.ReviewHistoryFloorPrefix+`'||s.project_id),1)`, project, snapshot).Scan(&revision); err != nil {
-		return reviewsize.Unavailable(number)
-	}
-	witness, err := readReviewSizeCompletion(ctx, tx, project, number, revision)
-	if err != nil || witness.count > retained {
-		return reviewsize.Unavailable(number)
-	}
-	return reviewsize.Assess(number, limits, files, &witness.count, retained)
-}
-
-// Optional sizing must not spend the budget needed for the canonical page.
-func optionalReviewSizeContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	budget := 100 * time.Millisecond
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 2*time.Millisecond {
-			return nil, nil
-		}
-		budget = min(remaining/2, budget)
-	}
-	return context.WithTimeout(ctx, budget)
-}
-
-func attachReviewSizes(ctx context.Context, tx *sql.Tx, project, snapshot string, items []PullSummary) {
-	ctx, cancel := optionalReviewSizeContext(ctx)
-	if ctx == nil {
-		return
-	}
-	defer cancel()
-	limits, err := readSizeLimits(ctx, tx, project)
-	for i := range items {
-		p := &items[i]
-		if p.State != "open" && p.State != "unknown" {
-			continue
-		}
-		if err != nil {
-			p.ReviewSize = reviewsize.Unavailable(p.Number)
-			continue
-		}
-		var files *int64
-		if p.Diff != nil {
-			v := p.Diff.Files
-			files = &v
-		}
-		p.ReviewSize = storedReviewSize(ctx, tx, project, snapshot, p.Number, files, p.RunCount, limits)
-	}
-}
-
-// CurrentReviewSize is bounded local information for enqueue receipts and next
-// targets. An unavailable optional read cannot refuse a successful action.
-func CurrentReviewSize(ctx context.Context, tx *sql.Tx, project string, number int64) *reviewsize.Assessment {
-	return reviewSizeAt(ctx, tx, project, "", number, "")
-}
-
-// ReviewSizeForHead never presents another candidate's observed file count as
-// sizing for an explicitly requested head. Historical review context remains.
-func ReviewSizeForHead(ctx context.Context, tx *sql.Tx, project string, number int64, head string) *reviewsize.Assessment {
-	return reviewSizeAt(ctx, tx, project, "", number, head)
-}
-
-func reviewSizeAt(ctx context.Context, tx *sql.Tx, project, selectedSnapshot string, number int64, head string) *reviewsize.Assessment {
-	limits, err := readSizeLimits(ctx, tx, project)
-	if err != nil {
-		return reviewsize.Unavailable(number)
-	}
-	return reviewSizeWithLimits(ctx, tx, project, selectedSnapshot, number, head, limits)
-}
-
-func reviewSizeWithLimits(ctx context.Context, tx *sql.Tx, project, selectedSnapshot string, number int64, head string, limits reviewsize.Limits) *reviewsize.Assessment {
-	if limits.Suggested == 0 && limits.Maximum == 0 {
-		return nil
-	}
-	var installed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_workspace')`).Scan(&installed); err != nil {
-		return reviewsize.Unavailable(number)
-	}
-	if !installed {
-		return reviewsize.Assess(number, limits, nil, nil, 0)
-	}
-	var snapshot, raw, state, observedHead string
-	var retained int64
-	var err error
-	if selectedSnapshot == "" {
-		err = tx.QueryRowContext(ctx, `SELECT w.snapshot_id,p.metadata_json,p.run_count,p.state,p.head_sha FROM review_workspace w JOIN review_pulls p ON p.project_id=w.project_id AND p.snapshot_id=w.snapshot_id WHERE w.project_id=? AND p.number=?`, project, number).Scan(&snapshot, &raw, &retained, &state, &observedHead)
-	} else {
-		err = tx.QueryRowContext(ctx, `SELECT snapshot_id,metadata_json,run_count,state,head_sha FROM review_pulls WHERE project_id=? AND snapshot_id=? AND number=?`, project, selectedSnapshot, number).Scan(&snapshot, &raw, &retained, &state, &observedHead)
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return reviewsize.Assess(number, limits, nil, nil, 0)
-	}
-	if err != nil {
-		return reviewsize.Unavailable(number)
-	}
-	metadata, err := ReadPullMetadata(raw, state)
-	if err != nil {
-		return reviewsize.Unavailable(number)
-	}
-	var files *int64
-	if metadata.Diff != nil && (head == "" || observedHead == head) {
-		v := metadata.Diff.Files
-		files = &v
-	}
-	return storedReviewSize(ctx, tx, project, snapshot, number, files, retained, limits)
-}
-
-const selectReviewSizeCompletion = `SELECT start_revision,end_revision,completed_count
- FROM review_size_completions WHERE project_id=? AND pull_number=? AND start_revision<=?
- ORDER BY start_revision DESC LIMIT 1`
-
-type reviewSizeCompletion struct {
-	start int64
-	end   sql.NullInt64
-	count int64
-}
-
-// An expired newest start is a gap, not a reason to scan backwards or assume
-// zero. Visible owners, including genuine zero-count owners, require a witness.
-func readReviewSizeCompletion(ctx context.Context, q HistoryQuery, project string, pull, revision int64) (reviewSizeCompletion, error) {
-	var w reviewSizeCompletion
-	err := q.QueryRowContext(ctx, selectReviewSizeCompletion, project, pull, revision).Scan(&w.start, &w.end, &w.count)
-	if err != nil {
-		return reviewSizeCompletion{}, err
-	}
-	if w.start < 1 || w.count < 0 || w.end.Valid && w.end.Int64 <= w.start {
-		return reviewSizeCompletion{}, historyInconsistent()
-	}
-	if w.end.Valid && revision >= w.end.Int64 {
-		return reviewSizeCompletion{}, sql.ErrNoRows
-	}
-	return w, nil
 }

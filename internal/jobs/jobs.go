@@ -3,7 +3,6 @@ package jobs
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -18,9 +17,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
 const (
@@ -33,15 +32,21 @@ var validStatuses = map[string]bool{
 }
 
 type registration struct {
-	publicProjection func(context.Context, *sql.Tx, string, []string) error
+	publicProjection func(context.Context, *sql.Tx, string, string) error
+	blockerCondition func(context.Context, *sql.Tx, core.Scope, string, bool) error
 }
 
 type Option func(*registration)
 
 // WithPublicProjection supplies the optional publication owner's transactional
 // refresh. Only assignment/status changes can affect approved job cards.
-func WithPublicProjection(refresh func(context.Context, *sql.Tx, string, []string) error) Option {
+func WithPublicProjection(refresh func(context.Context, *sql.Tx, string, string) error) Option {
 	return func(r *registration) { r.publicProjection = refresh }
+}
+
+// WithBlockerCondition supplies the owned-condition handler for job blockers.
+func WithBlockerCondition(update func(context.Context, *sql.Tx, core.Scope, string, bool) error) Option {
+	return func(r *registration) { r.blockerCondition = update }
 }
 
 // Register mounts the basic jobs API on the shared project API mux.
@@ -50,12 +55,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	for _, option := range options {
 		option(&config)
 	}
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", getWakeLocation(store))
-	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", claimWakeLocation(store))
-	apiroutes.Client(mux).HandleFunc("DELETE /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", clearWakeLocation(store))
-	apiroutes.Private(mux).HandleFunc("PUT /api/v1/projects/{project_id}/wake/approvals/{worker_id}", approveWakeLocation(store))
-	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/attention", getHostWakeAttention(store))
-	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/claims/{worker_id}", getHostWakeClaim(store))
+	registerWorkerSpawn(mux, store, config)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/notes", createNote(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/notes", listNotes(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/notes/{note_id}", getNote(store))
@@ -65,14 +65,13 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/jobs", createJob(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs", listJobs(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/delivery", delivery(store))
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/delivery", workerDeliveryConsole(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}", getJob(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/status", getJobStatus(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary", getSummary(store))
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/jobs/{job_id}/summary", replaceSummary(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history", summaryHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history/{revision}", getSummaryRevision(store))
-	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}", editJob(store, config.publicProjection))
+	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}", editJob(store, config))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/history", jobHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/history/{revision}", getJobRevision(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/progress/history", currentProgressHistory(store))
@@ -89,6 +88,18 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/pause", getWorkerPause(store))
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/workers/{worker_id}/pause", replaceWorkerPause(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/pause/history", workerPauseHistory(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", getWakeLocation(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/report", getFleetWakeReport(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/attention", getHostWakeAttention(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/backlog", getHostWakeBacklog(store))
+	store.SetHostWakeStream(func(ctx context.Context, scope core.Scope, host, cursor string, limit int, includeJobIDs bool, deliver func(string, []byte) error, heartbeat func() error) error {
+		return streamHostWakeAttention(ctx, store, scope, host, cursor, limit, includeJobIDs, deliver, heartbeat)
+	})
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/claims/{worker_id}", getHostWakeClaim(store))
+	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", claimWakeLocation(store))
+	apiroutes.Client(mux).HandleFunc("DELETE /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", clearWakeLocation(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/role-brief", getRoleBrief(store))
+	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/workers/{worker_id}/role-brief", replaceRoleBrief(store))
 }
 
 type job struct {
@@ -123,15 +134,15 @@ type createRequest struct {
 }
 
 type editRequest struct {
-	ExpectedRevision int64           `json:"expected_revision"`
-	Progress         *progressPatch  `json:"progress,omitempty"`
-	Title            *string         `json:"title"`
-	Brief            *string         `json:"brief"`
-	WorkerID         *string         `json:"worker_id"`
-	Status           *string         `json:"status"`
-	BlockedBy        *[]string       `json:"blocked_by,omitempty"`
-	AddBlocker       *typedWaitInput `json:"add_blocker,omitempty"`
-	ClearBlocker     *typedWaitClear `json:"clear_blocker,omitempty"`
+	ExpectedRevision    int64             `json:"expected_revision"`
+	Progress            *progressPatch    `json:"progress,omitempty"`
+	Title               *string           `json:"title"`
+	Brief               *string           `json:"brief"`
+	WorkerID            *string           `json:"worker_id"`
+	Status              *string           `json:"status"`
+	AddBlocker          *jobblocker.Input `json:"add_blocker,omitempty"`
+	ClearBlocker        *jobblocker.Clear `json:"clear_blocker,omitempty"`
+	QuietTimeoutSeconds *int              `json:"quiet_timeout_seconds,omitempty"`
 }
 
 type receipt struct {
@@ -159,18 +170,9 @@ type historyPage struct {
 	HasMore bool           `json:"has_more"`
 }
 
-// A job owner is an exact retained recipient, not a replay selector.
-// Require the compact notice to fit without truncating that identity.
-func validateNewJobOwner(previous, next string) error {
-	if next != previous && !validRetainedJobOwner(next) {
-		return core.Fail("validation_failed", "This worker ID does not fit the job assignment notice.", 400)
-	}
-	return nil
-}
-
 func createJob(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -201,41 +203,12 @@ func createJob(store *core.Store) http.HandlerFunc {
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{
 			Operation: "jobs.create", Target: "jobs", Key: key, Request: req,
 		}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			if err := validateNewJobOwner("", req.WorkerID); err != nil {
-				return nil, err
-			}
 			if req.WorkerID != "" {
 				if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, req.WorkerID); err != nil {
 					return nil, err
 				}
 			}
-			now := timestamp()
-			created := job{ID: core.NewID("job"), ProjectID: scope.ProjectID, Title: req.Title,
-				Brief: req.Brief, WorkerID: req.WorkerID, Status: req.Status, Revision: 1,
-				CreatedAt: now, UpdatedAt: now}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO jobs
-				(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at)
-				VALUES(?,?,?,?,NULLIF(?,''),?,1,?,?)`, created.ProjectID, created.ID, created.Title,
-				created.Brief, created.WorkerID, created.Status, now, now); err != nil {
-				return nil, err
-			}
-			if err := seedEmptyProgress(ctx, tx, created); err != nil {
-				return nil, err
-			}
-			if err := appendHistory(ctx, tx, scope, created); err != nil {
-				return nil, err
-			}
-			if err := core.AppendEvent(ctx, tx, scope, "job.created", created.ID, 1,
-				map[string]string{"status": created.Status, "worker_id": created.WorkerID}); err != nil {
-				return nil, err
-			}
-			if err := appendAssignmentEvents(ctx, tx, scope, "", created); err != nil {
-				return nil, err
-			}
-			if err := appendReadyEvent(ctx, tx, scope, "", "", created); err != nil {
-				return nil, err
-			}
-			return receipt{ID: created.ID, Revision: 1, Outcome: "created"}, nil
+			return insertJob(ctx, tx, scope, req)
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -245,6 +218,36 @@ func createJob(store *core.Store) http.HandlerFunc {
 	}
 }
 
+func insertJob(ctx context.Context, tx *sql.Tx, scope core.Scope, req createRequest) (receipt, error) {
+	now := timestamp()
+	created := job{ID: core.NewID("job"), ProjectID: scope.ProjectID, Title: req.Title,
+		Brief: req.Brief, WorkerID: req.WorkerID, Status: req.Status, Revision: 1,
+		CreatedAt: now, UpdatedAt: now}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO jobs
+				(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at)
+				VALUES(?,?,?,?,NULLIF(?,''),?,1,?,?)`, created.ProjectID, created.ID, created.Title,
+		created.Brief, created.WorkerID, created.Status, now, now); err != nil {
+		return receipt{}, err
+	}
+	if err := seedEmptyProgress(ctx, tx, created); err != nil {
+		return receipt{}, err
+	}
+	if err := appendHistory(ctx, tx, scope, created); err != nil {
+		return receipt{}, err
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "job.created", created.ID, 1,
+		map[string]string{"status": created.Status, "worker_id": created.WorkerID, "creator_worker_id": scope.WorkerID}); err != nil {
+		return receipt{}, err
+	}
+	if err := appendAssignmentEvents(ctx, tx, scope, "", created); err != nil {
+		return receipt{}, err
+	}
+	if err := appendReadyEvent(ctx, tx, scope, "", "", created); err != nil {
+		return receipt{}, err
+	}
+	return receipt{ID: created.ID, Revision: 1, Outcome: "created"}, nil
+}
+
 func jobsListSource(workerID, status string) string {
 	if workerID != "" && status != "" {
 		return "jobs INDEXED BY " + workerStatusIndexName
@@ -252,83 +255,9 @@ func jobsListSource(workerID, status string) string {
 	return "jobs"
 }
 
-func jobsListQuery(projectID, workerID, status, after string, limit int) (string, []any, error) {
-	query := ""
-	var args []any
-	if status == "open" {
-		afterStatus, afterID := "", ""
-		if after != "" {
-			var position []string
-			if json.Unmarshal([]byte(after), &position) != nil || len(position) != 2 || !validStatuses[position[0]] || position[0] == "completed" || position[1] == "" || len(position[1]) > 128 || !utf8.ValidString(position[1]) || strings.TrimSpace(position[1]) != position[1] || strings.IndexFunc(position[1], unicode.IsControl) >= 0 {
-				return "", nil, core.Fail("invalid_cursor", "Use a valid cursor from this open job list.", http.StatusBadRequest)
-			}
-			afterStatus, afterID = position[0], position[1]
-		}
-		var branches []string
-		for _, selectedStatus := range []string{"active", "blocked", "parked"} {
-			if selectedStatus < afterStatus {
-				continue
-			}
-			branch := `SELECT id,title,COALESCE(worker_id,'') AS worker_id,status,revision,project_id FROM ` + jobsListSource(workerID, selectedStatus) + ` WHERE project_id=? AND status=?`
-			args = append(args, projectID, selectedStatus)
-			if selectedStatus == afterStatus {
-				branch += ` AND id>?`
-				args = append(args, afterID)
-			}
-			if workerID != "" {
-				branch += ` AND worker_id=?`
-				args = append(args, workerID)
-			}
-			branch += ` ORDER BY id LIMIT ?`
-			args = append(args, limit+1)
-			branches = append(branches, `SELECT * FROM (`+branch+`)`)
-		}
-		// Bound each indexed status seek before merging, including when a
-		// page crosses statuses. Completed jobs never enter the candidates.
-		query = `SELECT * FROM (` + strings.Join(branches, ` UNION ALL `) + `) ORDER BY status,id LIMIT ?`
-		args = append(args, limit+1)
-	} else {
-		query = `SELECT id,title,COALESCE(worker_id,'') AS worker_id,status,revision,project_id FROM ` + jobsListSource(workerID, status) + ` WHERE project_id=? AND id>?`
-		args = []any{projectID, after}
-		if workerID != "" {
-			query += ` AND worker_id=?`
-			args = append(args, workerID)
-		}
-		if status != "" {
-			query += ` AND status=?`
-			args = append(args, status)
-		}
-		query += ` ORDER BY id LIMIT ?`
-		args = append(args, limit+1)
-	}
-	query = `WITH selected AS (` + query + `) SELECT s.id,s.title,s.worker_id,s.status,s.revision,CASE WHEN typeof(p.summary)='text' AND octet_length(p.summary)<=8192*octet_length('a') THEN p.summary END,CASE WHEN typeof(p.blocker)='text' AND octet_length(p.blocker)<=4096*octet_length('a') THEN p.blocker END,p.job_revision FROM selected s LEFT JOIN job_progress p ON p.project_id=s.project_id AND p.job_id=s.id`
-	if status == "open" {
-		query += ` ORDER BY s.status,s.id`
-	} else {
-		query += ` ORDER BY s.id`
-	}
-	return query, args, nil
-}
-
-// Keep continuation tokens bounded even when listing a retained long worker ID.
-func jobListCursorKey(projectID, workerID, status string) string {
-	filter, _ := json.Marshal([]string{projectID, workerID, status})
-	return fmt.Sprintf("jobs-list-v2:%x", sha256.Sum256(filter))
-}
-
-// A retained project can be selected by a short handle while its stored ID is
-// much larger. Scope compaction is local to Jobs reads; it signs a digest of
-// the exact resolved ID and does not alter authorization or SQL selectors.
-func boundedJobsCursorScope(scope core.Scope) core.Scope {
-	if len(scope.ProjectID) > 128 {
-		scope.ProjectID = fmt.Sprintf("jobs-project-sha256:%x", sha256.Sum256([]byte(scope.ProjectID)))
-	}
-	return scope
-}
-
 func listJobs(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -342,39 +271,80 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		workerID := r.URL.Query().Get("worker_id")
+		workerID := strings.TrimSpace(r.URL.Query().Get("worker_id"))
 		status := r.URL.Query().Get("status")
-		if status != "open" {
-			workerID = strings.TrimSpace(workerID)
-		} else if !validRetainedJobOwner(workerID) {
-			core.WriteError(w, core.Fail("invalid_filter", "Use a valid retained worker filter.", http.StatusBadRequest))
-			return
-		}
 		if status != "" && status != "open" && !validStatuses[status] {
 			core.WriteError(w, core.Fail("invalid_status", "status is not supported", http.StatusBadRequest))
 			return
 		}
-		filterKey := jobListCursorKey(scope.ProjectID, workerID, status)
-		// Existing ID-ordered filters accept their pre-digest continuation for the
-		// same instance, caller, project and filter. The open union has no legacy key.
-		legacy, _ := json.Marshal([]string{scope.ProjectID, workerID, status})
-		cursorScope := boundedJobsCursorScope(scope)
-		token := r.URL.Query().Get("cursor")
-		matches := func(candidate string) bool {
-			return candidate == filterKey || (status != "open" && candidate == string(legacy))
+		filter, err := json.Marshal([]string{scope.ProjectID, workerID, status})
+		if err != nil {
+			core.WriteError(w, core.Fail("invalid_filter", "job filter is invalid", http.StatusBadRequest))
+			return
 		}
-		_, after, err := store.ParseCursorMatching(cursorScope, token, matches)
-		if err != nil && cursorScope.ProjectID != scope.ProjectID {
-			_, after, err = store.ParseCursorMatching(scope, token, matches)
+		filterKey := string(filter)
+		if status == "open" {
+			filterKey = "jobs-open-v1:" + filterKey
 		}
+		after, err := store.ParseCursor(scope, filterKey, r.URL.Query().Get("cursor"))
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		query, args, err := jobsListQuery(scope.ProjectID, workerID, status, after, limit)
-		if err != nil {
-			core.WriteError(w, err)
-			return
+		query := ""
+		var args []any
+		if status == "open" {
+			afterStatus, afterID := "", ""
+			if after != "" {
+				var position []string
+				if json.Unmarshal([]byte(after), &position) != nil || len(position) != 2 || !validStatuses[position[0]] || position[0] == "completed" || position[1] == "" || len(position[1]) > 128 || !utf8.ValidString(position[1]) || strings.TrimSpace(position[1]) != position[1] || strings.IndexFunc(position[1], unicode.IsControl) >= 0 {
+					core.WriteError(w, core.Fail("invalid_cursor", "Use a valid cursor from this open job list.", http.StatusBadRequest))
+					return
+				}
+				afterStatus, afterID = position[0], position[1]
+			}
+			var branches []string
+			for _, selectedStatus := range []string{"active", "blocked", "parked"} {
+				if selectedStatus < afterStatus {
+					continue
+				}
+				branch := `SELECT id,title,COALESCE(worker_id,'') AS worker_id,status,revision,project_id FROM ` + jobsListSource(workerID, selectedStatus) + ` WHERE project_id=? AND status=?`
+				args = append(args, scope.ProjectID, selectedStatus)
+				if selectedStatus == afterStatus {
+					branch += ` AND id>?`
+					args = append(args, afterID)
+				}
+				if workerID != "" {
+					branch += ` AND worker_id=?`
+					args = append(args, workerID)
+				}
+				branch += ` ORDER BY id LIMIT ?`
+				args = append(args, limit+1)
+				branches = append(branches, `SELECT * FROM (`+branch+`)`)
+			}
+			// Bound each indexed status seek before merging, including when a
+			// page crosses statuses. Completed jobs never enter the candidates.
+			query = `SELECT * FROM (` + strings.Join(branches, ` UNION ALL `) + `) ORDER BY status,id LIMIT ?`
+			args = append(args, limit+1)
+		} else {
+			query = `SELECT id,title,COALESCE(worker_id,'') AS worker_id,status,revision,project_id FROM ` + jobsListSource(workerID, status) + ` WHERE project_id=? AND id>?`
+			args = []any{scope.ProjectID, after}
+			if workerID != "" {
+				query += ` AND worker_id=?`
+				args = append(args, workerID)
+			}
+			if status != "" {
+				query += ` AND status=?`
+				args = append(args, status)
+			}
+			query += ` ORDER BY id LIMIT ?`
+			args = append(args, limit+1)
+		}
+		query = `WITH selected AS (` + query + `) SELECT s.id,s.title,s.worker_id,s.status,s.revision,CASE WHEN typeof(p.summary)='text' AND length(CAST(p.summary AS BLOB))<=8192 THEN p.summary END,` + blockerPreviewSQL("s.project_id", "s.id") + `,p.job_revision FROM selected s LEFT JOIN job_progress p ON p.project_id=s.project_id AND p.job_id=s.id`
+		if status == "open" {
+			query += ` ORDER BY s.status,s.id`
+		} else {
+			query += ` ORDER BY s.id`
 		}
 		rows, err := store.DB().QueryContext(r.Context(), query, args...)
 		if err != nil {
@@ -385,16 +355,16 @@ func listJobs(store *core.Store) http.HandlerFunc {
 		result := page{Items: make([]compactJob, 0, limit)}
 		lastID, lastStatus := "", ""
 		for rows.Next() {
-			if len(result.Items) == limit {
-				result.HasMore = true
-				break
-			}
 			var item compactJob
 			var summary, blocker sql.NullString
 			var progressRevision sql.NullInt64
 			if err := rows.Scan(&item.ID, &item.Title, &item.WorkerID, &item.Status, &item.Revision, &summary, &blocker, &progressRevision); err != nil {
 				core.WriteError(w, err)
 				return
+			}
+			if len(result.Items) == limit {
+				result.HasMore = true
+				break
 			}
 			if !summary.Valid || !blocker.Valid || !progressRevision.Valid || progressRevision.Int64 < 1 || progressRevision.Int64 > item.Revision || !validCheckpointText(summary.String, 8<<10, false) || !validCheckpointText(blocker.String, 4<<10, false) {
 				core.WriteError(w, progressUnavailable())
@@ -415,7 +385,7 @@ func listJobs(store *core.Store) http.HandlerFunc {
 				position, _ := json.Marshal([]string{lastStatus, lastID})
 				after = string(position)
 			}
-			result.Cursor = store.Cursor(cursorScope, filterKey, after)
+			result.Cursor = store.Cursor(scope, filterKey, after)
 		}
 		core.WriteJSON(w, http.StatusOK, result)
 	}
@@ -423,50 +393,32 @@ func listJobs(store *core.Store) http.HandlerFunc {
 
 func getJob(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		params, err := core.QueryKeys(r, "invalid_query", "include_blockers")
-		if err != nil {
+		if _, err := core.QueryKeys(r, "invalid_query"); err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		var item currentJob
-		var blockers []jobblocker.Entry
-		_, include := params["include_blockers"]
-		if include && params.Get("include_blockers") != "true" {
-			core.WriteError(w, core.Fail("invalid_query", "Use include_blockers=true.", http.StatusBadRequest))
-			return
-		}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			item, err = readCurrentJob(ctx, tx, store, scope, r.PathValue("job_id"))
-			if err != nil || !include {
-				return err
-			}
-			blockers, err = readTypedWaits(ctx, tx, scope.ProjectID, item.ID)
 			return err
 		})
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		if include {
-			writeProgressJSON(w, struct {
-				currentJob
-				Blockers []jobblocker.Entry `json:"blockers"`
-			}{item, blockers}, min(currentJobResponseLimit(scope.ProjectID)+768<<10, maxProgressHistory))
-			return
-		}
-		writeProgressJSON(w, item, currentJobResponseLimit(scope.ProjectID))
+		writeProgressJSON(w, item, maxJobContext)
 	}
 }
 
-func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string, []string) error) http.HandlerFunc {
+func editJob(store *core.Store, config registration) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -494,160 +446,7 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{
 			Operation: "jobs.edit", Target: jobID, Key: key, Request: req,
 		}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			// Existing receipts replay before this callback, including historical empty patches.
-			if p := req.Progress; p != nil && p.Summary == nil && p.Next == nil && p.Blocker == nil && p.Evidence == nil {
-				return nil, core.Fail("empty_edit", "progress must include at least one editable field", http.StatusBadRequest)
-			}
-			current, err := readJob(ctx, tx, scope.ProjectID, jobID)
-			if err != nil {
-				return nil, err
-			}
-			if current.Revision != req.ExpectedRevision {
-				return nil, revisionConflict(current.Revision)
-			}
-			previousProgress, _, err := readProgress(ctx, tx, scope.ProjectID, jobID, current.Revision)
-			if err != nil {
-				return nil, err
-			}
-			nextProgress := applyProgressPatch(previousProgress, req.Progress)
-			if !validProgress(nextProgress) {
-				return nil, core.Fail("validation_failed", "Progress exceeds its content limits.", 400)
-			}
-			next := current
-			if req.Title != nil {
-				next.Title = *req.Title
-			}
-			if req.Brief != nil {
-				next.Brief = *req.Brief
-			}
-			if req.WorkerID != nil {
-				next.WorkerID = *req.WorkerID
-				if err := validateNewJobOwner(current.WorkerID, next.WorkerID); err != nil {
-					return nil, err
-				}
-			}
-			if req.Status != nil {
-				next.Status = *req.Status
-			}
-			blockersChanged := false
-			var blockers []string
-			if req.BlockedBy != nil {
-				if blockers, err = normalizeBlockers(ctx, tx, scope.ProjectID, jobID, *req.BlockedBy); err != nil {
-					return nil, err
-				}
-				existing, err := readBlockers(ctx, tx, scope.ProjectID, jobID)
-				if err != nil {
-					return nil, err
-				}
-				// Normalize only the comparison: SQLite's text order can
-				// differ from Go's on UTF-16 stores. Read order is unchanged.
-				slices.Sort(existing)
-				blockersChanged = !slices.Equal(existing, blockers)
-				if blockersChanged {
-					if err := replaceBlockers(ctx, tx, scope.ProjectID, jobID, blockers); err != nil {
-						return nil, err
-					}
-				}
-			}
-			typedChanged, err := editTypedWait(ctx, tx, scope, current, req)
-			if err != nil {
-				return nil, err
-			}
-			blockersChanged = blockersChanged || typedChanged
-			// An active job with an open blocker is shown as blocked. Clearing the last typed wait resumes a blocked job, not a parked one.
-			if next.Status == "active" || (req.ClearBlocker != nil && req.Status == nil && next.Status == "blocked") {
-				open, err := openBlockers(ctx, tx, scope.ProjectID, jobID)
-				if err != nil {
-					return nil, err
-				}
-				if open > 0 {
-					next.Status = "blocked"
-				} else if req.ClearBlocker != nil && req.Status == nil && next.Status == "blocked" {
-					next.Status = "active"
-				}
-			}
-			if next.WorkerID != "" {
-				checkWorker := core.CheckWorker
-				if next.WorkerID != current.WorkerID || next.Status != "completed" {
-					checkWorker = core.CheckActiveWorker
-				}
-				if err := checkWorker(ctx, tx, scope.ProjectID, next.WorkerID); err != nil {
-					return nil, err
-				}
-			}
-			if next == current && !blockersChanged && reflect.DeepEqual(previousProgress, nextProgress) {
-				return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
-			}
-			if current.Revision == math.MaxInt64 {
-				return nil, revisionConflict(current.Revision)
-			}
-			if err := clearReassignedPrimary(ctx, tx, scope, current, next); err != nil {
-				return nil, err
-			}
-			next.Revision++
-			next.UpdatedAt = timestamp()
-			res, err := tx.ExecContext(ctx, `UPDATE jobs SET title=?,brief=?,worker_id=NULLIF(?,''),status=?,revision=?,updated_at=?
-				WHERE project_id=? AND id=? AND revision=?`, next.Title, next.Brief, next.WorkerID, next.Status,
-				next.Revision, next.UpdatedAt, scope.ProjectID, jobID, current.Revision)
-			if err != nil {
-				return nil, err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return nil, err
-			}
-			if n != 1 {
-				latest, err := readJob(ctx, tx, scope.ProjectID, jobID)
-				if err != nil {
-					return nil, err
-				}
-				return nil, revisionConflict(latest.Revision)
-			}
-			if !reflect.DeepEqual(previousProgress, nextProgress) {
-				if err := storeProgress(ctx, tx, next, nextProgress, core.NewID("job_progress"), scope.PrincipalID, scope.WorkerID, next.UpdatedAt); err != nil {
-					return nil, err
-				}
-			}
-			if err := appendHistory(ctx, tx, scope, next); err != nil {
-				return nil, err
-			}
-			if err := appendTypedWaitResolution(ctx, tx, scope, next, req.ClearBlocker); err != nil {
-				return nil, err
-			}
-			if err := appendJobUpdatedEvent(ctx, tx, scope, next, ""); err != nil {
-				return nil, err
-			}
-			if err := appendAssignmentEvents(ctx, tx, scope, current.WorkerID, next); err != nil {
-				return nil, err
-			}
-			if err := appendReadyEvent(ctx, tx, scope, current.WorkerID, current.Status, next); err != nil {
-				return nil, err
-			}
-			var changedJobs []string
-			var recordChange func(string)
-			if projection != nil {
-				recordChange = func(id string) { changedJobs = append(changedJobs, id) }
-				if current.WorkerID != next.WorkerID || current.Status != next.Status {
-					recordChange(jobID)
-				}
-			}
-			if current.Status != "completed" && next.Status == "completed" {
-				if err := releaseDependents(ctx, tx, scope, next.ID, recordChange); err != nil {
-					return nil, err
-				}
-			} else if current.Status == "completed" && next.Status != "completed" {
-				if err := reblockDependents(ctx, tx, scope, next.ID, recordChange); err != nil {
-					return nil, err
-				}
-			}
-			// Refresh once, after all authoritative status and assignment
-			// changes, so public history cannot retain an intermediate state.
-			if len(changedJobs) != 0 {
-				if err := projection(ctx, tx, scope.ProjectID, changedJobs); err != nil {
-					return nil, err
-				}
-			}
-			return receipt{ID: next.ID, Revision: next.Revision, Outcome: "updated"}, nil
+			return applyJobEdit(ctx, tx, scope, jobID, req, config)
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -657,9 +456,188 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 	}
 }
 
+func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID string, req editRequest, config registration) (receipt, error) {
+	// Existing receipts replay before this callback, including historical empty patches.
+	return applyJobChange(ctx, tx, scope, jobID, req, config, nil)
+}
+
+func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID string, req editRequest, config registration, resolution *jobblocker.Resolution) (receipt, error) {
+	if p := req.Progress; p != nil && p.Summary == nil && p.Next == nil && p.Evidence == nil {
+		return receipt{}, core.Fail("empty_edit", "progress must include at least one editable field", http.StatusBadRequest)
+	}
+	current, err := readJob(ctx, tx, scope.ProjectID, jobID)
+	if err != nil {
+		return receipt{}, err
+	}
+	if current.Revision != req.ExpectedRevision {
+		return receipt{}, revisionConflict(current.Revision)
+	}
+	previousProgress, _, err := readProgress(ctx, tx, scope.ProjectID, jobID, current.Revision)
+	if err != nil {
+		return receipt{}, err
+	}
+	nextProgress := applyProgressPatch(previousProgress, req.Progress)
+	if !validProgress(nextProgress) {
+		return receipt{}, core.Fail("validation_failed", "Progress exceeds its content limits.", 400)
+	}
+	next := current
+	if req.Title != nil {
+		next.Title = *req.Title
+	}
+	if req.Brief != nil {
+		next.Brief = *req.Brief
+	}
+	if req.WorkerID != nil {
+		next.WorkerID = *req.WorkerID
+	}
+	if req.Status != nil {
+		next.Status = *req.Status
+	}
+	before, err := readBlockers(ctx, tx, scope.ProjectID, jobID)
+	if err != nil {
+		return receipt{}, err
+	}
+	entries := before
+	switch {
+	case req.AddBlocker != nil:
+		if err = addJobBlocker(ctx, tx, next, before, *req.AddBlocker); err != nil {
+			return receipt{}, err
+		}
+		if entries, err = readBlockers(ctx, tx, scope.ProjectID, jobID); err != nil {
+			return receipt{}, err
+		}
+	case req.ClearBlocker != nil:
+		index := slices.IndexFunc(before, func(b jobblocker.Entry) bool { return b.ID == req.ClearBlocker.ID })
+		if index < 0 {
+			return receipt{}, core.Fail("not_found", "This job has no live blocker with that ID.", http.StatusNotFound)
+		}
+		if resolution == nil {
+			resolution, err = manualBlockerResolution(before[index], *req.ClearBlocker)
+			if err != nil {
+				return receipt{}, err
+			}
+		} else {
+			resolution.Blocker = before[index]
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM job_typed_blockers WHERE project_id=? AND job_id=? AND id=?`,
+			scope.ProjectID, jobID, req.ClearBlocker.ID); err != nil {
+			return receipt{}, err
+		}
+		entries = slices.Delete(slices.Clone(before), index, index+1)
+	}
+	finalClear := len(before) > 0 && len(entries) == 0
+	if next.Status == "active" && len(entries) > 0 {
+		next.Status = "blocked"
+	} else if finalClear && req.Status == nil && next.Status == "blocked" {
+		next.Status = "active"
+	}
+	previousTimeout, err := readQuietTimeout(ctx, tx, scope.ProjectID, jobID)
+	if err != nil {
+		return receipt{}, err
+	}
+	timeout := previousTimeout
+	if req.QuietTimeoutSeconds != nil {
+		timeout = *req.QuietTimeoutSeconds
+	}
+	progressChanged := !reflect.DeepEqual(previousProgress, nextProgress)
+	if next.WorkerID != "" {
+		checkWorker := core.CheckWorker
+		if next.WorkerID != current.WorkerID || next.Status != "completed" {
+			checkWorker = core.CheckActiveWorker
+		}
+		if err := checkWorker(ctx, tx, scope.ProjectID, next.WorkerID); err != nil {
+			return receipt{}, err
+		}
+	}
+	if next == current && len(before) == len(entries) && !progressChanged && timeout == previousTimeout {
+		return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
+	}
+	if current.Revision == math.MaxInt64 {
+		return receipt{}, revisionConflict(current.Revision)
+	}
+	if err := clearReassignedPrimary(ctx, tx, scope, current, next); err != nil {
+		return receipt{}, err
+	}
+	next.Revision++
+	next.UpdatedAt = timestamp()
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET title=?,brief=?,worker_id=NULLIF(?,''),status=?,revision=?,updated_at=?
+				WHERE project_id=? AND id=? AND revision=?`, next.Title, next.Brief, next.WorkerID, next.Status,
+		next.Revision, next.UpdatedAt, scope.ProjectID, jobID, current.Revision)
+	if err != nil {
+		return receipt{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return receipt{}, err
+	}
+	if n != 1 {
+		latest, err := readJob(ctx, tx, scope.ProjectID, jobID)
+		if err != nil {
+			return receipt{}, err
+		}
+		return receipt{}, revisionConflict(latest.Revision)
+	}
+	if progressChanged {
+		if err := storeProgress(ctx, tx, next, nextProgress, core.NewID("job_progress"), scope.PrincipalID, scope.WorkerID, next.UpdatedAt); err != nil {
+			return receipt{}, err
+		}
+	}
+	resetQuiet := next.Status == "active" && (progressChanged || finalClear || next.WorkerID != current.WorkerID || current.Status != "active")
+	if resetQuiet || timeout != previousTimeout {
+		quietSince := int64(0)
+		if resetQuiet {
+			quietSince = time.Now().Unix()
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO job_wait_clocks(project_id,job_id,quiet_since_unix,quiet_timeout_seconds)
+			VALUES(?,?,?,?) ON CONFLICT(project_id,job_id) DO UPDATE SET
+			quiet_since_unix=CASE WHEN excluded.quiet_since_unix>0 THEN excluded.quiet_since_unix ELSE job_wait_clocks.quiet_since_unix END,
+			quiet_timeout_seconds=excluded.quiet_timeout_seconds`, scope.ProjectID, jobID, quietSince, timeout); err != nil {
+			return receipt{}, err
+		}
+	}
+	if err := appendBlockerHistory(ctx, tx, scope, next, nextProgress, entries, timeout, resolution); err != nil {
+		return receipt{}, err
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "job.updated", next.ID, next.Revision,
+		map[string]string{"status": next.Status, "worker_id": next.WorkerID}); err != nil {
+		return receipt{}, err
+	}
+	if err := appendAssignmentEvents(ctx, tx, scope, current.WorkerID, next); err != nil {
+		return receipt{}, err
+	}
+	if err := appendReadyEvent(ctx, tx, scope, current.WorkerID, current.Status, next); err != nil {
+		return receipt{}, err
+	}
+	if finalClear && next.Status == "active" {
+		if err := recordUnblockMessage(ctx, tx, scope, next, resolution); err != nil {
+			return receipt{}, err
+		}
+	}
+	if config.blockerCondition != nil {
+		hadWait, hasWait := hasOwnerWait(current, before), hasOwnerWait(next, entries)
+		if hadWait != hasWait {
+			if err := config.blockerCondition(ctx, tx, scope, next.ID, hasWait); err != nil {
+				return receipt{}, err
+			}
+		}
+	}
+	projection := config.publicProjection
+	if current.Status != "completed" && next.Status == "completed" {
+		if err := releaseDependents(ctx, tx, scope, next.ID, config); err != nil {
+			return receipt{}, err
+		}
+	}
+	if (current.WorkerID != next.WorkerID || current.Status != next.Status) && projection != nil {
+		if err := projection(ctx, tx, scope.ProjectID, jobID); err != nil {
+			return receipt{}, err
+		}
+	}
+	return receipt{ID: next.ID, Revision: next.Revision, Outcome: "updated"}, nil
+}
+
 func jobHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -678,17 +656,8 @@ func jobHistory(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		legacy := "job-history:" + scope.ProjectID + ":" + jobID
-		filter := legacy
-		cursorScope := boundedJobsCursorScope(scope)
-		if cursorScope.ProjectID != scope.ProjectID {
-			filter = "job-history-compact:" + jobID
-		}
-		token := r.URL.Query().Get("cursor")
-		after, err := store.ParseCursor(cursorScope, filter, token)
-		if err != nil && cursorScope.ProjectID != scope.ProjectID {
-			after, err = store.ParseCursor(scope, legacy, token)
-		}
+		filter := "job-history:" + scope.ProjectID + ":" + jobID
+		after, err := store.ParseCursor(scope, filter, r.URL.Query().Get("cursor"))
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -702,8 +671,8 @@ func jobHistory(store *core.Store) http.HandlerFunc {
 			}
 		}
 		// Refuse damaged oversized stored text without materializing it in Go.
-		query := `SELECT revision,actor_id,` + boundedHistoryReadState + `,created_at FROM job_history h WHERE project_id=? AND job_id=? AND revision>? ORDER BY revision LIMIT ?`
-		rows, err := store.DB().QueryContext(r.Context(), query, maxProgressHistory, maxJobContext, scope.ProjectID, jobID, afterRevision, limit+1)
+		query := `SELECT revision,actor_id,CASE WHEN typeof(state_json)='text' AND length(CAST(state_json AS BLOB))<=? THEN state_json END,created_at FROM job_history WHERE project_id=? AND job_id=? AND revision>? ORDER BY revision LIMIT ?`
+		rows, err := store.DB().QueryContext(r.Context(), query, maxJobContext, scope.ProjectID, jobID, afterRevision, limit+1)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -735,7 +704,7 @@ func jobHistory(store *core.Store) http.HandlerFunc {
 			}
 			// Reserve the exact continuation envelope for this candidate page.
 			// The final page can only be smaller, as it omits the cursor.
-			envelope, err := json.Marshal(historyPage{Items: []historyEntry{}, HasMore: true, Cursor: store.Cursor(cursorScope, filter, fmt.Sprint(item.Revision))})
+			envelope, err := json.Marshal(historyPage{Items: []historyEntry{}, HasMore: true, Cursor: store.Cursor(scope, filter, fmt.Sprint(item.Revision))})
 			if err != nil {
 				core.WriteError(w, jobHistoryUnavailable())
 				return
@@ -758,7 +727,7 @@ func jobHistory(store *core.Store) http.HandlerFunc {
 			return
 		}
 		if result.HasMore && last > 0 {
-			result.Cursor = store.Cursor(cursorScope, filter, fmt.Sprint(last))
+			result.Cursor = store.Cursor(scope, filter, fmt.Sprint(last))
 		}
 		writeProgressJSON(w, result, maxProgressHistory)
 	}
@@ -787,10 +756,17 @@ func appendHistory(ctx context.Context, tx *sql.Tx, scope core.Scope, item job) 
 	if err != nil {
 		return err
 	}
+	return appendBlockerHistory(ctx, tx, scope, item, p, nil, 0, nil)
+}
+
+func appendBlockerHistory(ctx context.Context, tx *sql.Tx, scope core.Scope, item job, p progress, entries []jobblocker.Entry, timeout int, resolution *jobblocker.Resolution) error {
 	state, err := json.Marshal(struct {
 		job
-		Progress progress `json:"progress"`
-	}{item, p})
+		Progress            progress               `json:"progress"`
+		Blockers            []jobblocker.Entry     `json:"blockers,omitempty"`
+		QuietTimeoutSeconds int                    `json:"quiet_timeout_seconds,omitempty"`
+		ClearedBlocker      *jobblocker.Resolution `json:"cleared_blocker,omitempty"`
+	}{item, p, entries, timeout, resolution})
 	if err != nil {
 		return core.Fail("internal_error", "could not record job history", http.StatusInternalServerError)
 	}
@@ -816,13 +792,10 @@ func validateContent(title, brief, status string) error {
 }
 
 func validateEdit(req editRequest) error {
-	if err := validateTypedWaitEdit(req); err != nil {
-		return err
-	}
 	if req.ExpectedRevision < 1 {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
-	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.BlockedBy == nil && req.AddBlocker == nil && req.ClearBlocker == nil {
+	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {
@@ -833,6 +806,13 @@ func validateEdit(req editRequest) error {
 	}
 	if req.Status != nil && !validStatuses[*req.Status] {
 		return core.Fail("invalid_status", "status is not supported", http.StatusBadRequest)
+	}
+	if req.AddBlocker != nil && (req.ClearBlocker != nil || !req.AddBlocker.Valid()) ||
+		req.ClearBlocker != nil && !req.ClearBlocker.Valid() {
+		return invalidBlocker("Supply one valid blocker to add or clear.")
+	}
+	if req.QuietTimeoutSeconds != nil && (*req.QuietTimeoutSeconds < 0 || *req.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {
+		return invalidBlocker("Use quiet_timeout_seconds from 0 through 2592000.")
 	}
 	return nil
 }

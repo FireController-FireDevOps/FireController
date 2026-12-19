@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 const catalogHostedSettings = `{"provider_actor_id":101,"provider_login":"coderabbitai[bot]","progress_mode":"commit_status","progress_app_id":0}`
@@ -485,5 +485,60 @@ func TestCatalogCLIOnlyFingerprintUnchangedAndHostedCopiesIndependent(t *testing
 	input.Hosted.ProviderLogin = "changed-input"
 	if first.Hosted.ProviderLogin != "coderabbitai[bot]" || second.Hosted.ProviderLogin != "coderabbitai[bot]" {
 		t.Fatal("input settings changed loaded capability")
+	}
+}
+
+func TestCatalogCLIAllowanceTimeoutDefaultAndBounds(t *testing.T) {
+	dir := t.TempDir()
+	baseline, err := LoadCatalog(writeCatalog(t, dir, publicCatalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := baseline.Capabilities[0]
+	if old.Fingerprint != "f7e567144adc2fac285e3217d2a81f009581adf2615cd1f228a5a96a9e6fbf0b" {
+		t.Fatal("default capability fingerprint changed")
+	}
+	for _, seconds := range []int{1, 15, 30, 60} {
+		raw := strings.Replace(publicCatalog, `"cli_executable":"coderabbit"`, `"cli_executable":"coderabbit","cli_allowance_timeout_seconds":`+strconv.Itoa(seconds), 1)
+		got, err := LoadCatalog(writeCatalog(t, dir, raw))
+		if err != nil {
+			t.Fatal(seconds, err)
+		}
+		c := got.Capabilities[0]
+		want := seconds
+		if seconds == 60 {
+			want = 0
+		}
+		if c.CLIAllowanceTimeoutSeconds != want || (c.Fingerprint == old.Fingerprint) != (seconds == 60) {
+			t.Fatal("timeout did not bind to effective capability", seconds, c.CLIAllowanceTimeoutSeconds)
+		}
+	}
+	for _, bad := range []string{"0", "-1", "61", "1.5", "null", `"30"`, `true`} {
+		raw := strings.Replace(publicCatalog, `"cli_executable":"coderabbit"`, `"cli_executable":"coderabbit","cli_allowance_timeout_seconds":`+bad, 1)
+		if _, err := LoadCatalog(writeCatalog(t, dir, raw)); err == nil {
+			t.Fatal("invalid timeout accepted", bad)
+		}
+	}
+}
+
+// manager_selectable is operator policy, outside the provider fingerprint.
+func TestCatalogManagerSelectableKeepsFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	baseline, err := LoadCatalog(writeCatalog(t, dir, publicCatalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.Replace(publicCatalog, `"cli_executable":"coderabbit"`, `"cli_executable":"coderabbit","manager_selectable":true`, 1)
+	got, err := LoadCatalog(writeCatalog(t, dir, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Capabilities[0].ManagerSelectable || baseline.Capabilities[0].ManagerSelectable || got.Capabilities[0].Fingerprint != baseline.Capabilities[0].Fingerprint {
+		t.Fatal("manager_selectable changed identity or was not loaded")
+	}
+	for _, bad := range []string{"null", `"true"`, "1"} {
+		if _, err := LoadCatalog(writeCatalog(t, dir, strings.Replace(publicCatalog, `"cli_executable":"coderabbit"`, `"cli_executable":"coderabbit","manager_selectable":`+bad, 1))); err == nil {
+			t.Fatal("invalid manager_selectable accepted", bad)
+		}
 	}
 }

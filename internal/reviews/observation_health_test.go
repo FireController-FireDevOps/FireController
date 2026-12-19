@@ -3,6 +3,7 @@ package reviews
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -16,7 +17,10 @@ func TestQueueObservationHealthIsScopedLiveAndNegotiated(t *testing.T) {
 		if project != f.project || len(pulls) != 1 || pulls[0].Number != 2 {
 			t.Fatal(project, pulls)
 		}
-		return ObserverHealth{State: "running", StartedAt: "2026-10-23T00:00:00Z"}, map[int64]PullObservationHealth{2: {State: "current", LastSuccessAt: "2026-10-23T00:01:00Z"}}, nil
+		return ObserverHealth{State: "running", StartedAt: "2026-10-23T00:00:00Z"}, map[int64]PullObservationHealth{
+			2: {State: "current", LastSuccessAt: "2026-10-23T00:01:00Z", CIGateState: "pending", CIRequiredChecks: 12, CIFailedChecks: 2,
+				CITiming: &CITiming{StartedAt: "2026-10-23T00:00:00Z", TypicalSeconds: 1200}},
+		}, nil
 	}
 	mux := http.NewServeMux()
 	Register(mux, f.store, reader)
@@ -28,15 +32,32 @@ func TestQueueObservationHealthIsScopedLiveAndNegotiated(t *testing.T) {
 	}
 	for _, view := range []string{"", "&view=recent"} {
 		got := f.call("GET", base+"?include_observation=true"+view, f.readToken, "", nil)
-		if got.Code != 200 || !strings.Contains(got.Body.String(), `"last_success_at":"2026-10-23T00:01:00Z"`) {
+		// Strict older clients reject unknown fields: counts need their own opt-in.
+		if got.Code != 200 || !strings.Contains(got.Body.String(), `"last_success_at":"2026-10-23T00:01:00Z"`) ||
+			strings.Contains(got.Body.String(), `_checks"`) || strings.Contains(got.Body.String(), `"ci_timing"`) {
 			t.Fatal(got.Code, got.Body.String())
+		}
+		counted := f.call("GET", base+"?include_observation=true&include_ci_counts=true"+view, f.readToken, "", nil)
+		if counted.Code != 200 || !strings.Contains(counted.Body.String(), `"ci_required_checks":12,"ci_failed_checks":2`) {
+			t.Fatal(counted.Code, counted.Body.String())
+		}
+		timing := httptest.NewRequest(http.MethodGet, base+"?include_observation=true"+view, nil)
+		timing.Header.Set("Authorization", "Bearer "+f.readToken)
+		timing.Header.Set("X-FC-CI-Timing", "v1")
+		response := httptest.NewRecorder()
+		f.mux.ServeHTTP(response, timing)
+		if response.Code != 200 || !strings.Contains(response.Body.String(), `"ci_timing":{"started_at":"2026-10-23T00:00:00Z","typical_seconds":1200}`) ||
+			strings.Contains(response.Body.String(), `_checks"`) {
+			t.Fatal(response.Code, response.Body.String())
 		}
 	}
 	count := called
 	if got := f.call("GET", base+"?include_observation=true", "", "", nil); got.Code != 401 || called != count {
 		t.Fatal("unauthenticated health callback", got.Code, called)
 	}
-	if got := f.call("GET", base+"?include_observation=false", f.readToken, "", nil); got.Code != 400 {
-		t.Fatal(got.Code)
+	for _, bad := range []string{"include_observation=false", "include_ci_counts=false"} {
+		if got := f.call("GET", base+"?"+bad, f.readToken, "", nil); got.Code != 400 {
+			t.Fatal(bad, got.Code)
+		}
 	}
 }

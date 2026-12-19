@@ -2,23 +2,21 @@ package cli
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/privateartifact"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 type publicationPreparedReceipt struct {
-	ExpectedRevision int64  `json:"expected_revision"`
-	PreviewSHA256    string `json:"preview_sha256"`
-	PreparedFile     string `json:"prepared_file"`
+	ExpectedRevision int64                     `json:"expected_revision"`
+	PreviewSHA256    string                    `json:"preview_sha256"`
+	PreparedFile     string                    `json:"prepared_file"`
+	Changes          client.PublicationChanges `json:"changes"`
 }
 
 func publicationOutputFailure(code string) error {
@@ -45,15 +43,14 @@ func preparePublicationOutput(in *publicationInvocation) error {
 	if _, err := os.Lstat(in.output); !errors.Is(err, os.ErrNotExist) {
 		return publicationOutputFailure("prepared_file_exists")
 	}
-	parentPath, _ := filepath.Split(in.output)
-	parent, err := os.Stat(parentPath)
+	parent, err := os.Stat(filepath.Dir(in.output))
 	if err != nil || !parent.IsDir() {
 		return publicationOutputFailure("prepared_file_failed")
 	}
 	// Bound the complete model-facing receipt before credentials or requests.
-	receipt := publicationPreparedReceipt{in.changes.ExpectedRevision, strings.Repeat("0", 64), in.output}
+	receipt := publicationPreparedReceipt{in.changes.ExpectedRevision, string(make([]byte, 64)), in.output, in.changes}
 	raw, err := json.Marshal(receipt)
-	if err != nil || len(raw)+1 > 16<<10 {
+	if err != nil || len(raw) > 16<<10 {
 		return publicationOutputFailure("prepared_receipt_too_large")
 	}
 	return nil
@@ -72,21 +69,7 @@ func executePublicationPreparation(ctx context.Context, c *client.Client, in *pu
 	if err = savePreparedPublication(ctx, in.output, data); err != nil {
 		return publicationPreparedReceipt{}, err
 	}
-	return publicationPreparedReceipt{input.ExpectedRevision, sha, in.output}, nil
-}
-
-// File modes are not Windows ACLs. On Windows the actual open handle must
-// separately establish owner-only access on an ACL-enforcing volume.
-func preparedPublicationPrivate(info os.FileInfo) bool {
-	return info != nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0)
-}
-
-func preparedPublicationMatches(original, candidate os.FileInfo) bool {
-	return preparedPublicationPrivate(candidate) && os.SameFile(original, candidate)
-}
-
-func preparedPublicationUncertain() error {
-	return &client.Error{Code: "prepared_file_uncertain", Message: "A file was linked but the selected prepared artifact could not be confirmed.", Action: "Inspect the original output directory and use publication preview only on the intended file. Do not overwrite it. Publication was not changed."}
+	return publicationPreparedReceipt{input.ExpectedRevision, sha, in.output, in.changes}, nil
 }
 
 // Stage complete bytes privately and then link them atomically into the new
@@ -95,73 +78,30 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	dirPath, basename := filepath.Split(path)
-	var f *os.File
-	var dir *os.Root
-	var stage string
-	var err error
-	if runtime.GOOS == "windows" {
-		f, err = createPrivatePublicationFile(dirPath)
-	} else {
-		dir, err = os.OpenRoot(dirPath)
-		if err == nil {
-			defer dir.Close()
-			stage = ".publication-prepare-" + rand.Text()
-			f, err = dir.OpenFile(stage, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		}
-	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".fc-publication-*")
 	if err != nil {
 		return publicationOutputFailure("prepared_file_failed")
 	}
-	defer func() {
-		_ = f.Close()
-		if dir != nil {
-			_ = dir.Remove(stage)
-		} else {
-			_ = os.Remove(f.Name())
+	defer f.Close()
+	defer os.Remove(f.Name())
+	if err = f.Chmod(0600); err == nil {
+		var n int
+		n, err = f.Write(data)
+		if err == nil && n != len(data) {
+			err = io.ErrShortWrite
 		}
-	}()
-	original, err := f.Stat()
-	if err != nil || !preparedPublicationPrivate(original) || !privateartifact.CheckOpenedOwnerACL(f) {
-		return publicationOutputFailure("prepared_file_failed")
-	}
-	n, err := f.Write(data)
-	if err == nil && n != len(data) {
-		err = io.ErrShortWrite
 	}
 	if err == nil {
 		err = f.Sync()
 	}
-	if err != nil {
+	closed := f.Close()
+	if err != nil || closed != nil {
 		return publicationOutputFailure("prepared_file_failed")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if dir != nil {
-		parent, statErr := dir.Stat(".")
-		current, currentErr := os.Stat(dirPath)
-		if statErr != nil || currentErr != nil || !os.SameFile(parent, current) {
-			return publicationOutputFailure("prepared_file_failed")
-		}
-		staged, statErr := dir.Lstat(stage)
-		if statErr != nil || !preparedPublicationMatches(original, staged) {
-			return publicationOutputFailure("prepared_file_failed")
-		}
-		err = dir.Link(stage, basename)
-	} else {
-		// The Windows staging handle is opened without sharing; close it for
-		// linking but retain the identity read from that exact private handle.
-		if err := f.Close(); err != nil {
-			return publicationOutputFailure("prepared_file_failed")
-		}
-		staged, statErr := os.Lstat(f.Name())
-		if statErr != nil || !preparedPublicationMatches(original, staged) {
-			return publicationOutputFailure("prepared_file_failed")
-		}
-		err = os.Link(f.Name(), path)
-	}
-	if err != nil {
+	if err := os.Link(f.Name(), path); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return publicationOutputFailure("prepared_file_exists")
 		}
@@ -169,26 +109,15 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	}
 	// A final file already exists on later durability failure. Preserve it so
 	// the operator can inspect/re-preview it rather than silently rebuilding.
-	if dir != nil {
-		parent, syncErr := dir.Open(".")
-		if syncErr == nil {
-			syncErr = parent.Sync()
-			_ = parent.Close()
+	if runtime.GOOS != "windows" {
+		dir, err := os.Open(filepath.Dir(path))
+		if err == nil {
+			err = dir.Sync()
+			_ = dir.Close()
 		}
-		if syncErr != nil {
+		if err != nil {
 			return &client.Error{Code: "prepared_file_uncertain", Message: "The prepared file exists but directory durability could not be confirmed.", Action: "Inspect the selected file and run publication preview with it; do not overwrite it. Publication was not changed."}
 		}
-		retained, retainedErr := dir.Lstat(basename)
-		if retainedErr != nil || !preparedPublicationMatches(original, retained) {
-			return preparedPublicationUncertain()
-		}
-	}
-	selected, selectedErr := os.Lstat(path)
-	if selectedErr != nil || !preparedPublicationMatches(original, selected) {
-		return preparedPublicationUncertain()
-	}
-	if dir != nil && f.Close() != nil {
-		return preparedPublicationUncertain()
 	}
 	return nil
 }

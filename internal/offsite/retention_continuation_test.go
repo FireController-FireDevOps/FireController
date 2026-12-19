@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 )
 
 func TestOffsiteFetchDistinguishesExistingDestinationFromStorageFailure(t *testing.T) {
@@ -162,15 +162,6 @@ func (m *retentionBoundaryTransport) remove(ctx context.Context, name string) er
 	}
 	return m.memoryTransport.remove(ctx, name)
 }
-func (m *retentionBoundaryTransport) archiveAbsent(ctx context.Context, name string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, found := m.files[name]
-	return !found, nil
-}
 func (m *retentionBoundaryTransport) read(ctx context.Context, name string) ([]byte, error) {
 	body, err := m.memoryTransport.read(ctx, name)
 	if m.readHook != nil {
@@ -226,8 +217,6 @@ func TestOffsiteRetentionIntegrityCancellationAndSaveFailuresRemainTerminal(t *t
 			defer cancel()
 			m := &retentionBoundaryTransport{memoryTransport: remote}
 			code := "offsite_remote_conflict"
-			oldKey := f.c.Remote + "/" + f.c.InstanceID + "/" + old.ID + "/archive.tar.gz"
-			var changed []byte
 			switch kind {
 			case "keeper":
 				remote.corruptDownload = true
@@ -237,8 +226,7 @@ func TestOffsiteRetentionIntegrityCancellationAndSaveFailuresRemainTerminal(t *t
 					t.Fatal(err)
 				}
 			case "old-object":
-				changed = bytes.Repeat([]byte("Z"), len(remote.files[oldKey]))
-				remote.files[oldKey] = changed
+				remote.files[f.c.Remote+"/"+f.c.InstanceID+"/"+old.ID+"/archive.tar.gz"] = []byte("CHANGED")
 			case "cancellation":
 				m.readHook = cancel
 				code = "offsite_cancelled"
@@ -280,7 +268,7 @@ func TestOffsiteRetentionIntegrityCancellationAndSaveFailuresRemainTerminal(t *t
 					t.Fatal("failure lost ownership/warning", before, after)
 				}
 			}
-			if kind == "old-object" && !bytes.Equal(remote.files[oldKey], changed) {
+			if kind == "old-object" && !bytes.Equal(remote.files[f.c.Remote+"/"+f.c.InstanceID+"/"+old.ID+"/archive.tar.gz"], []byte("CHANGED")) {
 				t.Fatal("changed old object was overwritten")
 			}
 		})

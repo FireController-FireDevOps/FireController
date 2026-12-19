@@ -4,13 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // HostedUnreadReleaseDomain records an agent's decision to release the lane
@@ -73,7 +76,7 @@ func validUnreadReleaseReason(reason string) bool {
 }
 
 func (e *Engine) releaseUnreadHostedHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -113,7 +116,7 @@ func unreadReleaseUnavailable() error {
 }
 
 func releaseUnreadHostedTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, request hostedUnreadReleaseRequest, now time.Time) (hostedUnreadReleaseReceipt, error) {
-	a, o, err := readHostedAdmittedAttempt(ctx, tx, scope.ProjectID, id, HostedFinishedIncompleteReason)
+	a, o, err := readHostedPostingAttempt(ctx, tx, scope.ProjectID, id)
 	if err != nil {
 		return hostedUnreadReleaseReceipt{}, err
 	}
@@ -136,8 +139,113 @@ func releaseUnreadHostedTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id
 	}{o.ID}); err != nil {
 		return hostedUnreadReleaseReceipt{}, err
 	}
-	if err = inbox.ResolveOperationAttention(ctx, tx, scope.ProjectID, o.ID); err != nil {
-		return hostedUnreadReleaseReceipt{}, err
-	}
 	return hostedUnreadReleaseReceipt{AttemptID: a.ID, OperationID: o.ID, Revision: a.Revision, State: "released", Reason: request.Reason, ReleasedAt: at}, nil
+}
+
+// RecoverUnreadHosted retries recovery of every undecided unread Hosted review
+// on an open PR from its retained capture, without provider work. A daemon
+// start (every deploy) runs it once, so a decoder repair reads results that an
+// older decoder could not. A review the decoder still cannot read keeps its
+// hold and waits for an agent decision. It returns the number recovered.
+func (e *Engine) RecoverUnreadHosted(ctx context.Context, diagnostics io.Writer) int {
+	if e == nil || e.hostedRetainedDecoder == nil {
+		return 0
+	}
+	type candidate struct {
+		operation Operation
+		target    hostedRetainedRequest
+	}
+	var candidates []candidate
+	listCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	err := readOnly(listCtx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT o.project_id,o.id FROM review_operations o INDEXED BY review_operations_pending
+ WHERE o.state='failed' AND `+hostedUnreadUndecided+` AND NOT `+hostedPullClosedFor("o")+` ORDER BY o.created_at,o.id LIMIT 100`)
+		if err != nil {
+			return err
+		}
+		var ids [][2]string
+		for rows.Next() {
+			var project, id string
+			if err := rows.Scan(&project, &id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, [2]string{project, id})
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, pair := range ids {
+			o, err := readOperation(ctx, tx, pair[0], pair[1])
+			if err != nil {
+				return err
+			}
+			a, err := readAttempt(ctx, tx, o.ProjectID, o.AttemptID)
+			if err != nil || a.Anchor == nil {
+				continue
+			}
+			target, err := hostedRecoveryTarget(ctx, tx, o, SettlementTarget{AttemptRevision: a.Revision, RepositoryID: a.Anchor.RepositoryID, HeadSHA: a.Anchor.CandidateSHA, ExternalID: a.ExternalID})
+			if err != nil {
+				return err
+			}
+			if target != nil {
+				candidates = append(candidates, candidate{o, *target})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		unreadDiagnostic(diagnostics, "Unread Hosted review recovery could not list candidates: %v", err)
+		return 0
+	}
+	recovered := 0
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		o := c.operation
+		input, err := e.hostedRetainedDecoder(ctx, e, o.ProjectID, o.AttemptID, c.target.CapabilityID, c.target.CaptureSHA256)
+		if err != nil {
+			unreadDiagnostic(diagnostics, "Unread Hosted review %s for PR #%d still cannot be read: %v", o.ID, o.PullNumber, err)
+			continue
+		}
+		scope := core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}
+		var receipt hostedRetainedReceipt
+		err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			receipt, err = e.recoverHostedRetainedTx(ctx, tx, scope, o.AttemptID, c.target, input)
+			return err
+		})
+		if err != nil {
+			unreadDiagnostic(diagnostics, "Unread Hosted review %s for PR #%d was not recovered: %v", o.ID, o.PullNumber, err)
+			continue
+		}
+		recovered++
+		e.notifyOperation(receipt.OperationID)
+		e.wakeCheckpoints()
+		if _, err = e.PublishEvidence(ctx, o.ProjectID, receipt.EvidenceID, nil); err != nil {
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "review_projection_missing" {
+				unreadDiagnostic(diagnostics, "Recovered Hosted review %s for PR #%d is not yet published: %v", o.ID, o.PullNumber, err)
+			}
+		}
+		unreadDiagnostic(diagnostics, "Recovered unread Hosted review %s for PR #%d (evidence %s).", o.ID, o.PullNumber, receipt.EvidenceID)
+	}
+	return recovered
+}
+
+func readOnly(ctx context.Context, db *sql.DB, read func(context.Context, *sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return read(ctx, tx)
+}
+
+func unreadDiagnostic(w io.Writer, format string, args ...any) {
+	if w != nil {
+		_, _ = fmt.Fprintf(w, format+"\n", args...)
+	}
 }

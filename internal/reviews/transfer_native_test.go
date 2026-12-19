@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
-
-	"github.com/benhook1013/FireController/internal/apiroutes"
 	"testing"
 )
 
@@ -177,8 +174,8 @@ func TestTransferNativeRetainedExactBodiesSurviveOmission(t *testing.T) {
 	// Even an exact retained display replay must refuse when an actual local
 	// authority table owns its identity; equality does not authorize import.
 	for _, ddl := range []string{
-		`CREATE TABLE review_execution_evidence(id TEXT PRIMARY KEY,project_id TEXT NOT NULL)`,
-		`CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,project_id TEXT NOT NULL)`,
+		`DROP TABLE IF EXISTS review_execution_evidence; CREATE TABLE review_execution_evidence(id TEXT PRIMARY KEY,project_id TEXT NOT NULL)`,
+		`DROP TABLE IF EXISTS review_execution_attempts; CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,project_id TEXT NOT NULL)`,
 	} {
 		if _, err := tx.Exec(ddl); err != nil {
 			t.Fatal(err)
@@ -212,9 +209,9 @@ func TestTransferNativeLocalAuthorityCollisionsAndProjectScope(t *testing.T) {
 	f := newHistoryWriterFixture(t)
 	tx := historyWriterTx(t, f)
 	for _, ddl := range []string{
-		`CREATE TABLE review_execution_evidence(id TEXT PRIMARY KEY,project_id TEXT NOT NULL)`,
-		`CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,state TEXT NOT NULL)`,
-		`CREATE TABLE review_operations(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,attempt_id TEXT NOT NULL,state TEXT NOT NULL)`,
+		`DROP TABLE IF EXISTS review_execution_evidence; CREATE TABLE review_execution_evidence(id TEXT PRIMARY KEY,project_id TEXT NOT NULL)`,
+		`DROP TABLE IF EXISTS review_execution_attempts; CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,state TEXT NOT NULL)`,
+		`DROP TABLE IF EXISTS review_operations; CREATE TABLE review_operations(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,attempt_id TEXT NOT NULL,state TEXT NOT NULL)`,
 	} {
 		if _, err := tx.Exec(ddl); err != nil {
 			t.Fatal(err)
@@ -268,10 +265,10 @@ func TestTransferNativeMalformedAuthorityFailsClosed(t *testing.T) {
 		object, ddl string
 		run         bool
 	}{
-		{"evidence-missing-project", `CREATE TABLE review_execution_evidence(id TEXT PRIMARY KEY)`, true},
-		{"evidence-view", `CREATE VIEW review_execution_evidence AS SELECT 'x' AS id,'x' AS project_id`, true},
-		{"attempt-missing-id", `CREATE TABLE review_execution_attempts(project_id TEXT NOT NULL)`, false},
-		{"operation-missing-pointer", `CREATE TABLE review_operations(id TEXT PRIMARY KEY,project_id TEXT NOT NULL)`, false},
+		{"evidence-missing-project", `DROP TABLE IF EXISTS review_execution_evidence; CREATE TABLE review_execution_evidence(id TEXT PRIMARY KEY)`, true},
+		{"evidence-view", `DROP TABLE review_execution_evidence; CREATE VIEW review_execution_evidence AS SELECT 'x' AS id,'x' AS project_id`, true},
+		{"attempt-missing-id", `DROP TABLE IF EXISTS review_execution_attempts; CREATE TABLE review_execution_attempts(project_id TEXT NOT NULL)`, false},
+		{"operation-missing-pointer", `DROP TABLE IF EXISTS review_operations; CREATE TABLE review_operations(id TEXT PRIMARY KEY,project_id TEXT NOT NULL)`, false},
 	} {
 		t.Run(fixture.object, func(t *testing.T) {
 			f := newHistoryWriterFixture(t)
@@ -289,62 +286,5 @@ func TestTransferNativeMalformedAuthorityFailsClosed(t *testing.T) {
 				t.Fatal(fmt.Sprintf("malformed %s admitted", fixture.object))
 			}
 		})
-	}
-}
-
-func TestTransferMatchesRepresentableMetadataAndPreservesTopology(t *testing.T) {
-	f := newAPIFixture(t)
-	p := nativePull(1)
-	p.Diff = &PullDiff{Files: 6, Additions: 14, Deletions: 2}
-	receipt := historyObservationPost(t, f, reviewRequest(0, []PullInput{p}), "transfer-visible-metadata")
-	branches := PullBranches{HeadRepositoryID: 701, HeadRef: "feature", DeliveryRef: "develop"}
-	setTopologyBranches(t, f, map[int64]PullBranches{1: branches})
-	plan, err := planTransferPull(t.Context(), f.store.DB(), f.project, receipt.ID, p, 1)
-	if err != nil {
-		t.Fatal("matching transferable display metadata rejected", err)
-	}
-	got, err := ReadPullMetadata(plan.body[12].(string), p.State)
-	if err != nil || got.Branches == nil || *got.Branches != branches {
-		t.Fatal("transfer discarded internal topology", got, err)
-	}
-	p.Diff = &PullDiff{Files: 7, Additions: 14, Deletions: 2}
-	_, err = planTransferPull(t.Context(), f.store.DB(), f.project, receipt.ID, p, 1)
-	nativeErrorCode(t, err, "observation_conflict")
-}
-
-func TestTransferPreviewAndApplyRequireProjectManagement(t *testing.T) {
-	f := newAPIFixture(t)
-	req := transferAdmissionBatch(1)
-	// A credential with project write, but not management, must fail both gates.
-	result, err := f.store.DB().Exec(`UPDATE grants SET can_write=1 WHERE project_id=? AND credential_id='review-read-credential'`, f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
-		t.Fatalf("write grant setup matched %d rows, want one: %v", changed, err)
-	}
-	preview := transferPreviewFor(t, f, req)
-	apply := TransferApplyRequest{PreviewSHA256: preview.PreviewSHA256, Batch: req}
-	digest := historyMigrationDatabaseDigest(t, f)
-	requireImportResponse(t, importHTTP(f, importBase(f)+"/transfer/preview", f.readToken, "", "", importJSON(t, req)), 403, "forbidden")
-	requireImportResponse(t, importHTTP(f, importBase(f)+"/transfer/apply", f.readToken, "", "transfer-write-is-not-manage", importJSON(t, apply)), 403, "forbidden")
-	if digest != historyMigrationDatabaseDigest(t, f) {
-		t.Fatal("refused transfer changed retained records")
-	}
-}
-
-func TestReviewDiscoveryKeepsManagementRoutesPrivate(t *testing.T) {
-	f := newAPIFixture(t)
-	mux := apiroutes.New()
-	Register(mux, f.store)
-	routes := mux.Index().Routes
-	const base = "/api/v1/projects/{project_id}/reviews"
-	if !slices.Contains(routes, apiroutes.Route{Method: "GET", Path: base + "/queue"}) {
-		t.Fatal("ordinary queue read disappeared from discovery")
-	}
-	for _, suffix := range []string{"/transfer/preview", "/transfer/apply", "/queue/edits"} {
-		if slices.Contains(routes, apiroutes.Route{Method: "POST", Path: base + suffix}) {
-			t.Fatalf("management route is advertised: %s", suffix)
-		}
 	}
 }

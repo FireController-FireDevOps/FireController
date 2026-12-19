@@ -1,11 +1,21 @@
 package client
 
+import "fmt"
+
 // These fields explain a read result after wire validation. The transport DTO,
 // original source pins, check facts and observation timestamps stay unchanged.
 type CIWatchTargetOutput struct {
 	CIWatchTargetResult
 	Phase      string                     `json:"phase,omitempty"`
 	Diagnostic *ReviewOperationDiagnostic `json:"diagnostic,omitempty"`
+	// Open incoming routes are review work on this PR, independent of the CI verdict.
+	IncomingRoutesAction string `json:"incoming_routes_action,omitempty"`
+	// The PR's own accepted findings without a fix, independent of the CI verdict.
+	OwnPendingFixesAction string `json:"own_pending_fixes_action,omitempty"`
+	// The PR's own undecided findings, independent of the CI verdict.
+	OwnUndecidedFindingsAction string `json:"own_undecided_findings_action,omitempty"`
+	// Set only when a return-on-start wait enrolled (or tried to) a success notice.
+	SuccessNotice *CISuccessNotice `json:"success_notice,omitempty"`
 }
 
 type CIWatchOutput struct {
@@ -41,9 +51,22 @@ func AgentCIWatch(value CIWatchResult) CIWatchOutput {
 				diagnostic = &copy
 			}
 		}
-		out.Targets = append(out.Targets, CIWatchTargetOutput{item, phase, diagnostic})
+		out.Targets = append(out.Targets, CIWatchTargetOutput{item, phase, diagnostic, IncomingRoutesAction(item.PullNumber, item.IncomingRoutesPending), OwnPendingFixesAction(item.PullNumber, item.OwnPendingFixes, item.OwnPendingFixItems), OwnUndecidedFindingsAction(item.PullNumber, item.OwnUndecidedFindings, item.OwnUndecidedItems), nil})
 	}
 	return out
+}
+
+// IncomingRoutesAction tells the PR's worker that findings routed to this PR
+// from other PRs still need a decision or fix proof. Empty when none are open.
+func IncomingRoutesAction(number, pending int64) string {
+	if number < 1 || pending < 1 {
+		return ""
+	}
+	noun := "findings are"
+	if pending == 1 {
+		noun = "finding is"
+	}
+	return fmt.Sprintf("%d incoming routed %s open on PR #%d. This PR is not done until each is decided (and fixed if accepted). List them with reviews routes --pr %d (MCP review_routes_list), then use reviews route-decide / route-fix (review_route_decide / review_route_fix).", pending, noun, number, number)
 }
 
 func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagnostic) {
@@ -87,14 +110,22 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 	if item.WaitingForChange {
 		return "waiting_for_change", &ReviewOperationDiagnostic{"Required CI still has the failure identified by after_observation_key. No changed result was observed before this response; the failed checks remain observed facts.", "Retain the original source comparison when rearming. A changed failure or a pass will return normally; this never reruns CI."}
 	}
-	if job := item.MainJob; job != nil && job.Status == "running" {
-		return "main_job_running", &ReviewOperationDiagnostic{
-			"The exact named job is running in the shown run and attempt. This does not establish that required CI passed.",
-			"To wait for the required verdict, omit return_on_start. " + ciWatchContinuation(item),
-		}
-	}
 	if item.State != "pending" {
 		return "", nil
+	}
+	if job := item.MainJob; job != nil {
+		explanation := map[string]string{
+			"queued":             "The exact workflow run is queued; the selected job has not been observed.",
+			"waiting_for_runner": "The exact named GitHub job reports queued. Runner availability and start time are not known.",
+			"running":            "The exact named job is running; required CI has not passed.",
+			"completed":          "The exact named job completed; required CI still has its separate pending verdict.",
+			"not_observed":       "The run is known but no exact selected job status was proven.",
+		}[job.Status]
+		action := "Open main_job.run_url for this attempt. "
+		if job.Status == "running" {
+			action += "To wait for the required verdict, omit return_on_start. "
+		}
+		return job.Status, &ReviewOperationDiagnostic{explanation, action + ciWatchContinuation(item) + " This did not rerun CI."}
 	}
 	phase, explanation := "observation_unproven", "The controller has not established a current required-CI result. Zero counts do not mean no checks are required or that CI passed; any collected counts remain informational."
 	switch {

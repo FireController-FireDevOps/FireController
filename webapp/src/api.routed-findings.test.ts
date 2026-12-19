@@ -1,11 +1,10 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Api, responseGuardBytes } from './api';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { WorkspaceContext, type Session } from './workspace';
-import { MemoryRouter } from 'react-router';
-import { ReviewRoutedFindingDetails, ReviewRoutedFindings } from './review-routed-findings';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Api } from './api';
+import { ReviewRoutedFindingDetails } from './review-routed-findings';
 import type {
   ReviewRoutedFindingDetail,
   ReviewRoutedFindingItem,
@@ -106,7 +105,7 @@ function page(): ReviewRoutedFindingsPage {
     project_id: project.id,
     view: 'pull',
     pull_number: 27,
-    counts: { open: 4, fixed: 2, rejected: 1, deferred: 0, resolved: 0 },
+    counts: { open: 4, fixed: 2, rejected: 1, resolved: 0 },
     items: [item()],
     has_more: true,
     cursor: 'signed_next_page',
@@ -114,72 +113,76 @@ function page(): ReviewRoutedFindingsPage {
 }
 
 describe('routed findings API boundary', () => {
-  it.each([at, '2026-11-01T1:00:00Z', '2026-11-01T01:00:00,1Z'])('decodes retained current route detail without rewriting source or receiving proof and makes one scoped GET (%s)', async (retainedAt) => {
+  it.each([at, '2026-11-01T1:00:00Z', '2026-11-01T01:00:00,1Z'])(
+    'decodes retained current route detail without rewriting source or receiving proof and makes one scoped GET (%s)',
+    async (retainedAt) => {
+      const api = await connected();
+      for (const state of ['unadjudicated', 'accepted', 'rejected', 'fixed'] as const) {
+        const value = detail();
+        if (state !== 'unadjudicated')
+          Object.assign(value.route, {
+            disposition: state === 'fixed' ? 'accepted' : state,
+            revision: 2,
+            reason: 'Explicit receiving decision',
+            actor_id: 'principal_receiver',
+            decided_at: at,
+          });
+        if (state === 'fixed')
+          Object.assign(value.route, {
+            revision: 3,
+            fix_sha: 'f'.repeat(40),
+            proof_note: 'Focused **proof** preserved.',
+            fixed_at: retainedAt,
+          });
+        const fetch = vi.fn(async () => json(value));
+        vi.stubGlobal('fetch', fetch);
+        expect(await api.reviewRoute(routeID)).toEqual(value);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+        expect(new URL(url).pathname).toBe(`/api/v1/projects/project_one/reviews/routes/${routeID}`);
+        expect(new URL(url).search).toBe('');
+        expect(init).toMatchObject({ method: 'GET', cache: 'no-store', redirect: 'error' });
+        expect(new Headers(init.headers).get('x-fc-instance')).toBe('instance_one');
+        expect(new Headers(init.headers).has('idempotency-key')).toBe(false);
+        expect(url).not.toContain('synthetic-private-token');
+      }
+    },
+  );
+
+  it('keeps the canonical body guard for escaped native detail and routed lists', async () => {
     const api = await connected();
-    for (const state of ['unadjudicated', 'accepted', 'rejected', 'fixed'] as const) {
-      const value = detail();
-      if (state !== 'unadjudicated')
-        Object.assign(value.route, {
-          disposition: state === 'fixed' ? 'accepted' : state,
-          revision: 2,
-          reason: 'Explicit receiving decision',
-          actor_id: '_retained_receiver',
-          decided_at: retainedAt,
-        });
-      if (state === 'fixed')
-        Object.assign(value.route, {
-          revision: 3,
-          fix_sha: 'f'.repeat(40),
-          proof_note: 'Focused **proof** preserved.',
-          fixed_at: retainedAt,
-        });
+    const value = detail();
+    value.source_finding.detail = '<'.repeat(1 << 20);
+    const escaped = JSON.stringify(value).replaceAll('<', '\\u003c');
+    expect(new TextEncoder().encode(escaped).byteLength).toBeGreaterThan(6 << 20);
+    const large = (body: string, size: number) =>
+      new Response(body, {
+        headers: { 'content-type': 'application/json', 'content-length': String(size) },
+      });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => large(escaped, new TextEncoder().encode(escaped).byteLength)),
+    );
+    expect(await api.reviewRoute(routeID)).toEqual(value);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => large('null', responseGuardBytes + 1)),
+    );
+    await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'response_too_large' });
+    await expect(api.reviewRoutedFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'response_too_large' });
+  });
+
+  it('does not treat manual route entries or mixed detail envelopes as native evidence', async () => {
+    const api = await connected();
+    const entry = { id: routeID, project_id: project.id, title: 'Manual correction' };
+    for (const value of [{ entry }, { ...detail(), entry }]) {
       const fetch = vi.fn(async () => json(value));
       vi.stubGlobal('fetch', fetch);
-      expect(await api.reviewRoute(routeID)).toEqual(value);
+      await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'invalid_response' });
       expect(fetch).toHaveBeenCalledTimes(1);
-      const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
-      expect(new URL(url).pathname).toBe(`/api/v1/projects/project_one/reviews/routes/${routeID}`);
-      expect(new URL(url).search).toBe('');
-      expect(init).toMatchObject({ method: 'GET', cache: 'no-store', redirect: 'error' });
-      expect(new Headers(init.headers).get('x-fc-instance')).toBe('instance_one');
-      expect(new Headers(init.headers).has('idempotency-key')).toBe(false);
-      expect(url).not.toContain('synthetic-private-token');
     }
   });
 
-  it('loads a maximum-size retained detail with Go JSON escaping and its envelope', async () => {
-    const api = await connected();
-    const value = detail();
-    const fragment = '<tag>&\n';
-    const detailLimit = 1 << 20;
-    value.source_finding.detail = fragment.repeat(Math.floor(detailLimit / fragment.length)) +
-      'x'.repeat(detailLimit % fragment.length);
-    // Go encoding/json escapes HTML-sensitive characters by default.
-    const body = JSON.stringify(value)
-      .replaceAll('<', '\\u003c')
-      .replaceAll('>', '\\u003e')
-      .replaceAll('&', '\\u0026') + '\n';
-    expect(new TextEncoder().encode(body).byteLength).toBeGreaterThan(3 << 20);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, {
-      headers: { 'content-type': 'application/json' },
-    })));
-    expect(await api.reviewRoute(routeID)).toEqual(value);
-  });
-
-  it('keeps a finite route body limit without widening routed lists', async () => {
-    const api = await connected();
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('null', {
-      headers: { 'content-type': 'application/json', 'content-length': String((16 << 20) + 1) },
-    })));
-    await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'response_too_large' });
-
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('null', {
-      headers: { 'content-type': 'application/json', 'content-length': String((1 << 20) + 1) },
-    })));
-    await expect(api.reviewRoutedFindings({ pullNumber: 27 })).rejects.toMatchObject({
-      code: 'response_too_large',
-    });
-  });
   it('refuses wrong project and selected route without retrying', async () => {
     const api = await connected();
     const changes: Array<(value: ReviewRoutedFindingDetail) => void> = [
@@ -188,6 +191,18 @@ describe('routed findings API boundary', () => {
       },
       (value) => {
         value.route.id = `review_route_${'f'.repeat(32)}`;
+      },
+      (value) => {
+        value.source_anchor.repository_id += 1;
+      },
+      (value) => {
+        value.source_anchor.pull_number += 1;
+      },
+      (value) => {
+        value.source_anchor.candidate_sha = 'd'.repeat(40);
+      },
+      (value) => {
+        value.source_finding.finding += 1;
       },
     ];
     for (const change of changes) {
@@ -270,7 +285,10 @@ describe('routed findings API boundary', () => {
   it('accepts native rows on either endpoint of the selected PR', async () => {
     const api = await connected();
     const value = { ...page(), pull_number: 28 };
-    vi.stubGlobal('fetch', vi.fn(async () => json(value)));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(value)),
+    );
     await expect(api.reviewRoutedFindings({ pullNumber: 28 })).resolves.toEqual(value);
   });
 
@@ -280,7 +298,7 @@ describe('routed findings API boundary', () => {
       project_id: project.id,
       view: 'attention',
       pull_number: 0,
-      counts: { open: 2, fixed: 0, rejected: 0, deferred: 0, resolved: 0 },
+      counts: { open: 2, fixed: 0, rejected: 0, resolved: 0 },
       has_more: false,
       items: [
         { ...item(), target_state: 'closed' },
@@ -322,78 +340,7 @@ it('preserves explicit unassigned native detail and summary without manufacturin
   );
   expect(await api.reviewRoutedFindings({ pullNumber: 27 })).toEqual(listing);
 });
-
-
 describe('current review row reconciliation', () => {
-  it('labels an internally consistent cached carried assignment as a snapshot', () => {
-    const client = new QueryClient();
-    const key = ['route-carried-snapshot', project.id];
-    const read = vi.fn();
-    const session = { api: { reviewObligation: read }, controller: new AbortController(), project } as unknown as Session;
-    const workspace = { session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true };
-    const id = `adoption_obligation_${'f'.repeat(32)}`;
-    const picked = { ...item(), id, kind: 'carried' as const, target_pull_number: 28 };
-    const cached = {
-      kind: 'carried',
-      value: {
-        id, project_id: project.id, revision: 1, status: 'open',
-        source: { namespace: 'original-namespace' }, source_revision: 1,
-        retarget: { target_pull_number: 28, reason: 'Recorded assignment' },
-        affected_pull_numbers: [28],
-        original: {
-          kind: 'route', original_status: 'open', source_key: 'source-route',
-          summary: 'Original route', affected_pull_numbers: [27], evidence: ['original-evidence'],
-        },
-      },
-    };
-    const cacheKey = [...key, 'reviews', 'current', 'routed-findings', 'detail', 'carried', id, 1];
-    const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { client },
-      createElement(WorkspaceContext.Provider, { value: workspace },
-        createElement(ReviewRoutedFindingDetails, { item: picked }))));
-    try {
-      client.setQueryData(cacheKey, cached);
-      const html = render();
-      expect(html).toContain('Receiver in this snapshot');
-      expect(html).toContain('PR #28');
-      expect(html).not.toContain('Current receiver');
-      expect(html).toContain('original-evidence');
-      expect(read).not.toHaveBeenCalled();
-    } finally {
-      client.clear();
-    }
-  });
-
-  it.each(['native', 'carried'] as const)('does not combine a stale %s summary with newer detail', (kind) => {
-    const client = new QueryClient();
-    const key = ['route-stale-fixture', project.id];
-    const session = { api: {}, controller: new AbortController(), project } as unknown as Session;
-    const workspace = { session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true };
-    const picked = { ...item(), kind };
-    const fresh = detail();
-    fresh.route.revision = 2;
-    const data = kind === 'native' ? { kind, value: fresh } : {
-      kind,
-      value: { revision: 2, retarget: { target_pull_number: 77 } },
-    };
-    const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { client },
-      createElement(WorkspaceContext.Provider, { value: workspace },
-        createElement(ReviewRoutedFindingDetails, { item: picked }))));
-    try {
-      client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'detail', kind, routeID, 1], data);
-      const html = render();
-      expect(html).toContain('This summary is out of date');
-      expect(html).not.toContain('Current receiver');
-      expect(html).not.toContain('Original comparison');
-      if (kind === 'native') {
-        picked.revision = 2;
-        client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'detail', kind, routeID, 2], data);
-        expect(render()).toContain('Original comparison');
-      }
-    } finally {
-      client.clear();
-    }
-  });
-
   it.each([
     [2, 29, 27, evidenceID, routeID, project.id, true],
     [2, 0, 27, evidenceID, routeID, project.id, true],
@@ -404,102 +351,176 @@ describe('current review row reconciliation', () => {
     [2, 29, 27, 'other_evidence', routeID, project.id, false],
     [2, 29, 27, evidenceID, 'other_route', project.id, false],
     [2, 29, 27, evidenceID, routeID, 'other_project', false],
-  ] as const)('binds detail revision %s, target %s and source %s to the listed route', async (revision, target, source, evidence, id, projectID, accepted) => {
-    const value = detail();
-    Object.assign(value.route, {
-      revision, target_pull_number: target, source_pull_number: source, source_evidence_id: evidence,
-      id, project_id: projectID,
-    });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const key = ['route-fixture', project.id];
-    const session = {
-      api: { reviewRoute: vi.fn(async () => value) },
-      controller: new AbortController(),
-      project,
-    } as unknown as Session;
-    const workspace = { session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true };
-    try {
-      renderToStaticMarkup(createElement(QueryClientProvider, { client },
-        createElement(WorkspaceContext.Provider, { value: workspace },
-          createElement(ReviewRoutedFindingDetails, { item: item() }))));
-      const queryKey = [...key, 'reviews', 'current', 'routed-findings', 'detail', 'native', routeID, 1];
-      const query = client.getQueryCache().find({ queryKey })!;
-      const read = client.fetchQuery({ ...query.options, queryKey });
-      if (accepted) await expect(read).resolves.toEqual({ kind: 'native', value });
-      else await expect(read).rejects.toMatchObject({ code: 'invalid_response' });
-    } finally {
-      client.clear();
-    }
-  });
-
-  const deferredProvenance = {
-    source_run_id: '', source: 'native', channel: 'cli', source_finding_id: '', severity: 'low',
-  };
-
-  it.each([
-    ['route', { revision: '2' }], ['route', { target_pull_number: -1 }],
-    ['route', { source_evidence_id: 'other-evidence' }], ['route', { source_pull_number: 29 }],
-    ['route', { reason: [] }], ['route', { actor_id: {} }], ['route', { decided_at: 0 }],
-    ['route', { fix_sha: 'not-a-commit' }], ['route', { proof_note: [] }], ['route', { fixed_at: 'invalid' }],
-    ['source_anchor', { repository_id: 18 }], ['source_anchor', { pull_number: 30 }],
-    ['source_anchor', { candidate_sha: 'f'.repeat(40) }], ['source_anchor', { base_sha: 'invalid' }],
-    ['source_finding', { finding: 1 }], ['source_finding', { detail: {} }], ['source_finding', { path: [] }],
-    ['source_finding', { start_line: 3.1 }], ['source_finding', { start_line: 13, end_line: 12 }],
-  ] as const)('rejects malformed routed detail in %s (%o)', async (section, bad) => {
-    const api = await connected();
-    const value = detail();
-    Object.assign(value[section], bad);
-    vi.stubGlobal('fetch', vi.fn(async () => json(value)));
-    await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'invalid_response' });
-  });
-
-  it('exposes the attention reason outside the collapsed detail and does not fetch private detail', () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const key = ['route-fixture', project.id];
-    const api = { reviewRoute: vi.fn(), reviewRoutedFindings: vi.fn() };
-    const session = { api, controller: new AbortController(), project } as unknown as Session;
-    const workspace = { session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true };
-    client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'attention', ''], {
-      ...page(), view: 'attention', pull_number: 0, items: [{ ...item(), target_state: 'closed' }],
-    });
-    try {
-      const html = renderToStaticMarkup(createElement(MemoryRouter, null,
-        createElement(QueryClientProvider, { client }, createElement(WorkspaceContext.Provider, { value: workspace },
-          createElement(ReviewRoutedFindings, null)))));
-      const reason = html.indexOf('Receiving PR is closed; this route remains open.');
-      const hidden = html.indexOf('hidden=""');
-      expect(reason).toBeGreaterThan(-1);
-      expect(hidden).toBeGreaterThan(reason);
-      const describedBy = /aria-describedby="([^"]+)"/u.exec(html)?.[1];
-      expect(describedBy).toBeTruthy();
-      expect(html).toContain(`id="${describedBy}" class="review-routed-attention-reason"`);
-      expect(api.reviewRoute).not.toHaveBeenCalled();
-    } finally { client.clear(); }
-  });
+  ] as const)(
+    'binds detail revision %s, target %s and source %s to the listed route',
+    async (revision, target, source, evidence, id, projectID, accepted) => {
+      const value = detail();
+      Object.assign(value.route, {
+        revision,
+        target_pull_number: target,
+        source_pull_number: source,
+        source_evidence_id: evidence,
+        id,
+        project_id: projectID,
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const key = ['route-fixture', project.id];
+      const session = {
+        api: { reviewRoute: vi.fn(async () => value) },
+        controller: new AbortController(),
+        project,
+      } as unknown as Session;
+      const workspace = {
+        session,
+        key,
+        home: '/projects/project_one',
+        selectWorker: () => {},
+        fail: () => {},
+        ready: true,
+      };
+      try {
+        renderToStaticMarkup(
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(
+              WorkspaceContext.Provider,
+              { value: workspace },
+              createElement(ReviewRoutedFindingDetails, { item: item() }),
+            ),
+          ),
+        );
+        const queryKey = [...key, 'reviews', 'current', 'routed-findings', 'detail', 'native', routeID, 1];
+        const query = client.getQueryCache().find({ queryKey })!;
+        const read = client.fetchQuery({ ...query.options, queryKey });
+        if (accepted) await expect(read).resolves.toEqual({ kind: 'native', value });
+        else await expect(read).rejects.toMatchObject({ code: 'invalid_response' });
+      } finally {
+        client.clear();
+      }
+    },
+  );
 
   it('accepts deferred decisions by source or receiving PR and preserves optional legacy values', async () => {
     const api = await connected();
-    const source = { ...deferredProvenance, pull_number: 27, run_id: `review_run_${'a'.repeat(32)}`, title: 'Deferred', reason: '',
-      finding: 0, actor: '', decided_at: '' };
-    const receiver = { ...source, actor: 'principal_one', decided_at: at, target_pull_number: 28, route_id: routeID };
-    for (const [pull, row] of [[27, source], [28, receiver]] as const) {
+    const source = {
+      pull_number: 27,
+      run_id: `review_run_${'a'.repeat(32)}`,
+      title: 'Deferred',
+      reason: '',
+      finding: 0,
+      actor: '',
+      decided_at: '',
+    };
+    const receiver = { ...source, actor: 'principal_one', decided_at: at, target_pull_number: 28 };
+    for (const [pull, row] of [
+      [27, source],
+      [28, receiver],
+    ] as const) {
       const body = { project_id: project.id, pull_number: pull, total: 1, items: [row], has_more: false };
-      vi.stubGlobal('fetch', vi.fn(async () => json(body)));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(body)),
+      );
       await expect(api.reviewDeferredFindings({ pullNumber: pull })).resolves.toEqual(body);
     }
   });
 
   it.each([
-    { finding: '0' }, { finding: -1 }, { actor: 3 }, { decided_at: [] },
-    { decided_at: 'not a timestamp' }, { target_pull_number: '28' }, { target_pull_number: 0 },
-    { source_run_id: 0 }, { source: [] }, { channel: false }, { source_finding_id: {} }, { severity: null }, { route_id: [] },
+    { finding: '0' },
+    { finding: -1 },
+    { actor: 3 },
+    { decided_at: [] },
+    { decided_at: 'not a timestamp' },
+    { target_pull_number: '28' },
+    { target_pull_number: 0 },
   ])('rejects a malformed deferred row: %o', async (bad) => {
     const api = await connected();
-    const row = { ...deferredProvenance, pull_number: 27, run_id: `review_run_${'a'.repeat(32)}`, title: 'Deferred', reason: 'Reason',
-      finding: 0, actor: 'principal_one', decided_at: at, ...bad };
-    vi.stubGlobal('fetch', vi.fn(async () => json({
-      project_id: project.id, pull_number: 27, total: 1, items: [row], has_more: false,
-    })));
+    const row = {
+      pull_number: 27,
+      run_id: `review_run_${'a'.repeat(32)}`,
+      title: 'Deferred',
+      reason: 'Reason',
+      finding: 0,
+      actor: 'principal_one',
+      decided_at: at,
+      ...bad,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        json({
+          project_id: project.id,
+          pull_number: 27,
+          total: 1,
+          items: [row],
+          has_more: false,
+        }),
+      ),
+    );
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
   });
+});
+
+describe('deferred findings page binding', () => {
+  it.each([{ target_pull_number: 29 }, { pull_number: '27' }])(
+    'rejects inconsistent deferred row fields: %j',
+    async (changes) => {
+      const api = await connected();
+      const row = {
+        pull_number: 27,
+        run_id: 'review_run_' + 'd'.repeat(32),
+        title: 'Retained finding',
+        finding: 0,
+        reason: 'Not applicable yet',
+        actor: 'reviewer',
+        decided_at: at,
+        target_pull_number: 28,
+        ...changes,
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          json({
+            project_id: project.id,
+            pull_number: 28,
+            total: 1,
+            items: [row],
+            has_more: false,
+          }),
+        ),
+      );
+      await expect(api.reviewDeferredFindings({ pullNumber: 28 })).rejects.toMatchObject({ code: 'invalid_response' });
+    },
+  );
+
+  it.each([{ total: 0 }, { pull_number: 29 }, { has_more: true }, { cursor: 'unexpected' }])(
+    'rejects inconsistent deferred page fields: %j',
+    async (changes) => {
+      const api = await connected();
+      const row = {
+        pull_number: 28,
+        run_id: 'review_run_' + 'd'.repeat(32),
+        title: 'Retained finding',
+        finding: 0,
+        reason: 'Not applicable yet',
+        actor: 'reviewer',
+        decided_at: at,
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          json({
+            project_id: project.id,
+            pull_number: 28,
+            total: 1,
+            items: [row],
+            has_more: false,
+            ...changes,
+          }),
+        ),
+      );
+      await expect(api.reviewDeferredFindings({ pullNumber: 28 })).rejects.toMatchObject({ code: 'invalid_response' });
+    },
+  );
 });

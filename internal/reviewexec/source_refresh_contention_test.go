@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func refreshContentionLock(t *testing.T, f *attemptFixture) *sql.Tx {
@@ -127,7 +127,7 @@ func TestSourceRefreshContentionCompletionRechecksCurrentBinding(t *testing.T) {
 					c.CapabilityID = "test-capability"
 					c.Paused = true
 				}
-				if _, err := tx.ExecContext(t.Context(), `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,2,?)`, attemptProject, encoded(c)); err != nil {
+				if err := insertExecutionConfiguration(t.Context(), tx, attemptProject, 2, c); err != nil {
 					t.Fatal(err)
 				}
 			}

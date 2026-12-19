@@ -9,19 +9,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
 func TestAllowanceObservationsCanonicalBackupRestore(t *testing.T) {
 	testCooldownCanonicalBackupRestore(t, false)
 }
 
+func TestChatCooldownCanonicalBackupRestore(t *testing.T) {
+	testCooldownCanonicalBackupRestore(t, true)
+}
+
 func testCooldownCanonicalBackupRestore(t *testing.T, chat bool) {
 	t.Helper()
 	f := newRestoreFixture(t)
-	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}})
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +83,7 @@ func testCooldownCanonicalBackupRestore(t *testing.T, chat bool) {
 	if _, err := e.Advance(t.Context(), f.project, attemptID, 1, "held", reason, ""); err != nil {
 		t.Fatal(err)
 	}
-	e, err = reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"cli", "hosted"}, Fingerprint: strings.Repeat("f", 64)}})
+	e, err = reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"cli", "hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,14 +92,9 @@ func testCooldownCanonicalBackupRestore(t *testing.T, chat bool) {
 		t.Fatal(err)
 	}
 	for _, number := range []int64{4, 6} {
-		raw, err := e.Enqueue(t.Context(), scope, "allowance-roundtrip-"+string(rune('0'+number)), reviewexec.Request{ExpectedConfigurationRevision: 2, PullNumber: number, HeadSHA: strings.Repeat("a", 40), Channel: "cli"})
+		raw, err := e.Enqueue(t.Context(), scope, "allowance-roundtrip-"+string(rune('0'+number)), reviewexec.Request{ExpectedConfigurationRevision: 2, PullNumber: number, HeadSHA: strings.Repeat("a", 40), Channel: "cli", AllowOutOfOrder: number == 4})
 		if err != nil {
 			t.Fatal(err)
-		}
-		if number == 4 {
-			if _, err := f.store.DB().Exec(`UPDATE review_operations SET allow_out_of_order=1 WHERE pull_number=4 AND channel='cli'`); err != nil {
-				t.Fatal("seed canonical retained ordering flag", err)
-			}
 		}
 		var receipt reviewexec.Receipt
 		if json.Unmarshal(raw, &receipt) != nil {

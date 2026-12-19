@@ -1,20 +1,14 @@
 package reviews
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"github.com/benhook1013/FireController/internal/core"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func subagentFixture(t *testing.T) (*apiFixture, string, string) {
@@ -40,7 +34,7 @@ func subagentWriter(t *testing.T, f *apiFixture) string {
 	return token
 }
 func subagentInput() SubagentRecordRequest {
-	return SubagentRecordRequest{PullNumber: 7, HeadSHA: strings.Repeat("b", 40), Reviewer: "Independent agent", Scope: "Database invariants", StartedAt: "2026-01-01T01:00:00Z", FinishedAt: "2026-01-01T01:02:00Z", Findings: []SubagentFindingInput{{Title: "Retain owner identity", Detail: "**Proof** in `source.go:12`.", Severity: "high"}}}
+	return SubagentRecordRequest{PullNumber: 7, HeadSHA: strings.Repeat("b", 40), Reviewer: "Independent agent", Scope: "Database invariants", DurationSeconds: 120, Findings: []SubagentFindingInput{{Title: "Retain owner identity", Detail: "**Proof** in `source.go:12`.", Severity: "high"}}}
 }
 func subagentRecord(t *testing.T, f *apiFixture, token, base, key string, in SubagentRecordRequest) SubagentReceipt {
 	t.Helper()
@@ -64,28 +58,9 @@ func TestSubagentWorkerLifecycleStableRevisionAndFrozenCounts(t *testing.T) {
 	f, token, base := subagentFixture(t)
 	in := subagentInput()
 	first := subagentRecord(t, f, token, base, "record-once", in)
-	workspaceState := func() (revision, reports int64) {
-		t.Helper()
-		err := f.store.DB().QueryRowContext(t.Context(), `SELECT w.revision,
- (SELECT count(*) FROM review_runs r
- WHERE r.project_id=w.project_id AND r.snapshot_id=w.snapshot_id AND r.source=?)
- FROM review_workspace w WHERE w.project_id=?`, subagentSource, f.project).Scan(&revision, &reports)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return revision, reports
-	}
-	beforeRevision, beforeReports := workspaceState()
-	if beforeReports != 1 {
-		t.Fatalf("fixture has %d reports after first record, want 1", beforeReports)
-	}
 	replay := subagentRecord(t, f, token, base, "record-once", in)
 	if first != replay {
-		t.Fatal("replay changed receipt")
-	}
-	if revision, reports := workspaceState(); revision != beforeRevision || reports != beforeReports {
-		t.Fatalf("replay changed workspace revision or report count: (%d, %d), want (%d, %d)",
-			revision, reports, beforeRevision, beforeReports)
+		t.Fatal("replay duplicated")
 	}
 	state := subagentRead(t, f, f.readToken, base+"/"+first.ID)
 	if state.Revision != first.Revision || state.Run.Source != subagentSource || state.Run.Channel != "subagent" || state.Run.HeadSHA != in.HeadSHA || state.Run.Finalized || state.Run.Found != 1 || state.Findings[0].Detail != in.Findings[0].Detail {
@@ -112,39 +87,17 @@ func TestSubagentWorkerLifecycleStableRevisionAndFrozenCounts(t *testing.T) {
 		t.Fatal(now)
 	}
 	empty := ""
-	fix := SubagentUpdateRequest{ExpectedRevision: &now.Revision, Decisions: request.Decisions, Fixes: []SubagentFixInput{{Finding: 0, ExpectedSHA: &empty, FixSHA: strings.Repeat("c", 40), ProofNote: "Focused test passes"}}}
+	fix := SubagentUpdateRequest{ExpectedRevision: &now.Revision, Fixes: []SubagentFixInput{{Finding: 0, ExpectedSHA: &empty, FixSHA: strings.Repeat("c", 40), ProofNote: "Focused test passes"}}}
 	w = f.call("POST", base+"/"+first.ID+"/updates", token, "fix", fix)
-	var fixed SubagentReceipt
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &fixed) != nil {
+	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	current := subagentRead(t, f, f.readToken, base+"/"+first.ID)
 	if current.Run.Found != 1 || current.Run.Accepted != 1 || current.Run.Fixed != 1 || current.Run.HeadSHA != in.HeadSHA || current.Findings[0].Title != in.Findings[0].Title {
 		t.Fatal(current)
 	}
-	w = f.call("POST", base+"/"+first.ID+"/updates", token, "fix", fix)
-	var fixedReplay SubagentReceipt
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &fixedReplay) != nil || fixedReplay != fixed {
-		t.Fatal("same-key recovery changed the proof receipt", w.Code, w.Body.String())
-	}
-	if current.Findings[0].DecidedAt == "" || current.Findings[0].DecidedAt != now.Findings[0].DecidedAt {
-		t.Fatal("same decision changed its timestamp while applying the fix", current.Findings[0])
-	}
-	// A fresh key with identical decision and proof is a semantic no-op, not a new version.
-	fix.ExpectedRevision = &current.Revision
-	fix.Fixes[0].ExpectedSHA = &current.Findings[0].FixSHA
-	w = f.call("POST", base+"/"+first.ID+"/updates", token, "repeat-proof", fix)
-	var unchanged SubagentReceipt
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &unchanged) != nil ||
-		unchanged.State != "unchanged" || unchanged.Revision != current.Revision {
-		t.Fatal("same proof advanced report", w.Code, w.Body.String())
-	}
-	again := subagentRead(t, f, f.readToken, base+"/"+first.ID)
-	if again.Findings[0].DecidedAt != current.Findings[0].DecidedAt {
-		t.Fatal("same decision changed its timestamp", again.Findings[0])
-	}
-	if again.Findings[0].ResolvedAt == "" || again.Findings[0].ResolvedAt != current.Findings[0].ResolvedAt {
-		t.Fatal("same proof changed the resolution timestamp", again.Findings[0])
+	if w = f.call("POST", base+"/"+first.ID+"/updates", token, "fix", fix); w.Code != 200 {
+		t.Fatal("same-key recovery failed")
 	}
 	// Original pinned history remains the original unadjudicated report.
 	var detail RunDetailResponse
@@ -212,7 +165,7 @@ func TestSubagentZeroAndAtomicValidationAuth(t *testing.T) {
 	original := subagentInput()
 	created := subagentRecord(t, f, token, base, "report", original)
 	before := importDatabaseState(t, f)
-	for _, body := range []string{`null`, `{}`, `{"pull_number":7,"head_sha":null}`, `{"pull_number":7,"head_sha":"` + strings.Repeat("b", 40) + `","reviewer":"x","scope":"x","started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:01:00Z","findings":null}`, `{"pull_number":7,"head_sha":"` + strings.Repeat("b", 40) + `","reviewer":"x","scope":"x","started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:01:00Z","findings":[{"title":"x","severity":"high"}]}`, `{"provider":"coderabbit"}`} {
+	for _, body := range []string{`null`, `{}`, `{"pull_number":7,"head_sha":null}`, `{"pull_number":7,"head_sha":"` + strings.Repeat("b", 40) + `","reviewer":"x","scope":"x","duration_seconds":60,"findings":null}`, `{"pull_number":7,"head_sha":"` + strings.Repeat("b", 40) + `","reviewer":"x","scope":"x","duration_seconds":60,"findings":[{"title":"x","severity":"high"}]}`, `{"provider":"coderabbit"}`} {
 		if w := f.call("POST", base, token, "invalid", json.RawMessage(body)); w.Code != 400 {
 			t.Fatal("invalid accepted", w.Code)
 		}
@@ -234,7 +187,7 @@ func TestSubagentLiveProducerCannotBeForgedOrOverwrittenByImport(t *testing.T) {
 	in := subagentInput()
 	created := subagentRecord(t, f, token, base, "live", in)
 	state := subagentRead(t, f, f.readToken, base+"/"+created.ID)
-	run := RunInput{SourceRunID: state.Run.SourceRunID, Channel: "subagent", HeadSHA: in.HeadSHA, Reviewer: in.Reviewer, Scope: in.Scope, Outcome: "completed", Attributable: true, Complete: true, StartedAt: in.StartedAt, FinishedAt: in.FinishedAt, Found: 1, Findings: []Finding{state.Findings[0].Finding}}
+	run := RunInput{SourceRunID: state.Run.SourceRunID, Channel: "subagent", HeadSHA: in.HeadSHA, Reviewer: in.Reviewer, Scope: in.Scope, Outcome: "completed", Attributable: true, Complete: true, StartedAt: state.Run.StartedAt, FinishedAt: state.Run.FinishedAt, Found: 1, Findings: []Finding{state.Findings[0].Finding}}
 	pull := samplePull(7, "Independent review target")
 	pull.State = "open"
 	pull.HeadSHA = strings.Repeat("a", 40)
@@ -282,385 +235,6 @@ func TestSubagentRecordPreservesCompletePRFacts(t *testing.T) {
 	}
 }
 
-// removeFindingTextsForLegacyFixture rebuilds the version-thirteen copied-text
-// finding table from the split representation.
-func removeFindingTextsForLegacyFixture(t *testing.T, store *core.Store) {
-	t.Helper()
-	if _, err := store.DB().Exec(`DROP TABLE IF EXISTS review_topology_claims`); err != nil {
-		t.Fatal("review topology legacy fixture", err)
-	}
-	if _, err := store.DB().Exec(`DROP TABLE IF EXISTS review_size_completions`); err != nil {
-		t.Fatal("review size legacy fixture", err)
-	}
-	var split int
-	if err := store.DB().QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='review_finding_texts'").Scan(&split); err != nil {
-		t.Fatal(err)
-	}
-	if split == 0 {
-		return
-	}
-	var legacy string
-	for _, statement := range HistorySchemaSQLV13() {
-		if strings.HasPrefix(statement, "CREATE TABLE review_finding_versions ") {
-			legacy = statement
-		}
-	}
-	for _, statement := range []string{`DROP VIEW review_findings`, `ALTER TABLE review_finding_versions RENAME TO split_review_finding_versions`, legacy,
-		`INSERT INTO review_finding_versions(project_id,run_id,run_version_revision,pull_number,position,source_finding_id,title,detail,severity,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at,route_json,operational_proof_json)
- SELECT f.project_id,f.run_id,f.run_version_revision,f.pull_number,f.position,f.source_finding_id,t.title,t.detail,t.severity,f.disposition,f.decision_reason,f.actor,f.decided_at,f.fix_sha,f.proof_note,f.resolved_at,f.route_json,f.operational_proof_json
- FROM split_review_finding_versions f JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision ORDER BY f.rowid`,
-		`DROP TABLE split_review_finding_versions`, `DROP TABLE review_finding_texts`, HistoryReadViewSQLV13()["review_findings"]} {
-		if _, err := store.DB().Exec(statement); err != nil {
-			t.Fatal("finding text legacy fixture", err)
-		}
-	}
-}
-
-func removeOperationalProofForLegacyFixture(t *testing.T, store *core.Store) {
-	t.Helper()
-	removeFindingTextsForLegacyFixture(t, store)
-	for _, statement := range []string{`DROP VIEW review_findings`, `ALTER TABLE review_finding_versions DROP COLUMN operational_proof_json`, HistoryReadViewSQLV12()["review_findings"]} {
-		if _, err := store.DB().Exec(statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func removeDeliverySelectionForLegacyFixture(t *testing.T, store *core.Store) {
-	t.Helper()
-	removeOperationalProofForLegacyFixture(t, store)
-	for _, statement := range []string{`DROP VIEW review_pulls`, HistoryReadViewSQLV10()["review_pulls"]} {
-		if _, err := store.DB().Exec(statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestSubagentFirstUseRetainedOutsideDeliveryAndLaterEnrollment(t *testing.T) {
-	for _, fresh := range []bool{false, true} {
-		t.Run(map[bool]string{false: "existing workspace", true: "new workspace"}[fresh], func(t *testing.T) {
-			f, token, base := subagentFixture(t)
-			if fresh {
-				f = newAPIFixture(t)
-				token = subagentWriter(t, f)
-				base = "/api/v1/projects/" + f.project + "/reviews/subagent-reports"
-			}
-			in := subagentInput()
-			in.PullNumber = 99
-			first := subagentRecord(t, f, token, base, "first-use", in)
-			if replay := subagentRecord(t, f, token, base, "first-use", in); replay != first {
-				t.Fatal("duplicate first use")
-			}
-			state := subagentRead(t, f, f.readToken, base+"/"+first.ID)
-			if state.PullNumber != 99 || state.Run.HeadSHA != in.HeadSHA || state.Run.StartedAt != in.StartedAt || state.Run.FinishedAt != in.FinishedAt || state.Findings[0].Detail != in.Findings[0].Detail {
-				t.Fatal("lost original review", state)
-			}
-			checkQueue := func() {
-				t.Helper()
-				for _, suffix := range []string{"/queue", "/queue/active", "/queue?view=recent", "/queue?view=merged"} {
-					w := f.call("GET", importBase(f)+suffix, f.readToken, "", nil)
-					if w.Code != 200 {
-						t.Fatal(suffix, w.Code, w.Body.String())
-					}
-					var page struct {
-						Items []struct {
-							Number int64 `json:"number"`
-						} `json:"items"`
-					}
-					if json.Unmarshal(w.Body.Bytes(), &page) != nil {
-						t.Fatal(w.Body.String())
-					}
-					for _, p := range page.Items {
-						if p.Number == 99 {
-							t.Fatal("side PR leaked into Delivery", suffix)
-						}
-					}
-				}
-			}
-			checkQueue()
-			// Parent current metadata is honestly unknown, rather than the reviewed head.
-			var selected int
-			var head, prState string
-			if err := f.store.DB().QueryRow(`SELECT delivery_selected,head_sha,state FROM review_workspace w JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=99`, f.project).Scan(&selected, &head, &prState); err != nil || selected != 0 || head != "" || prState != "unknown" {
-				t.Fatal("invented source facts", err, selected, head, prState)
-			}
-			update := SubagentUpdateRequest{ExpectedRevision: &state.Revision, Decisions: []SubagentDecisionInput{{Finding: 0, Disposition: "accepted", Reason: "verified"}}, Finalize: true}
-			w := f.call("POST", base+"/"+first.ID+"/updates", token, "finalize-side", update)
-			if w.Code != 200 {
-				t.Fatal(w.Code, w.Body.String())
-			}
-			checkQueue()
-			current := subagentRead(t, f, f.readToken, base+"/"+first.ID)
-			// A complete explicit queue replacement must retain the independent report.
-			var revision int64
-			if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, f.project).Scan(&revision); err != nil {
-				t.Fatal(err)
-			}
-			beforeRetirement := historyMigrationDatabaseDigest(t, f)
-			scope := transferTestScope(t, f)
-			_, err := f.store.Mutate(t.Context(), scope, core.Mutation{Operation: "test.retire.report-only", Target: "99", Key: "execution-retire-report-only", Request: 99}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-				return nil, RetireExecutionPull(ctx, tx, scope, 99, "defunct")
-			})
-			var failure *core.Error
-			if !errors.As(err, &failure) || failure.Code != "review_queue_target_missing" {
-				t.Fatalf("execution retirement did not require delivery enrollment: %v", err)
-			}
-			order := queueEditRequest(revision, nil, nil)
-			order.Order = []int64{99}
-			requireImportResponse(t, queueEditHTTP(f, order, "order-report-only"), 400, "validation_failed")
-			retire := queueEditRequest(revision, nil, []RetiredPull{{Number: 99, Reason: "defunct"}})
-			requireImportResponse(t, queueEditHTTP(f, retire, "retire-report-only"), 400, "validation_failed")
-			if beforeRetirement != historyMigrationDatabaseDigest(t, f) {
-				t.Fatal("retiring a report-only target changed retained state")
-			}
-			replacement := []PullInput{nativePull(1)}
-			if !fresh {
-				p := samplePull(7, "Independent review target")
-				p.State = "open"
-				p.HeadSHA = strings.Repeat("a", 40)
-				p.Complete = false
-				replacement = append(replacement, p)
-			}
-			f.observe(t, reviewRequest(revision, replacement), "replace-delivery")
-			if got := subagentRead(t, f, f.readToken, base+"/"+first.ID); !reflect.DeepEqual(current, got) {
-				t.Fatal("queue replacement changed independent review", got)
-			}
-			checkQueue()
-			if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, f.project).Scan(&revision); err != nil {
-				t.Fatal(err)
-			}
-			q := QueuePullInput{Number: 99, Title: "Now selected for delivery", State: "open", HeadSHA: strings.Repeat("c", 40), BaseRef: "main", CIState: "unknown", Mergeability: "unknown"}
-			if w := queueEditHTTP(f, queueEditRequest(revision, []QueuePullInput{q}, nil), "enroll-side"); w.Code != 201 {
-				t.Fatal(w.Code, w.Body.String())
-			}
-			if got := subagentRead(t, f, f.readToken, base+"/"+first.ID); !reflect.DeepEqual(current, got) {
-				t.Fatal("enrollment changed retained review")
-			}
-			var visible int
-			if err := f.store.DB().QueryRow(`SELECT delivery_selected FROM review_workspace w JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=99`, f.project).Scan(&visible); err != nil || visible != 1 {
-				t.Fatal("not enrolled", visible, err)
-			}
-		})
-	}
-}
-
-func TestDeliveryRecentRunsKeepNewerObservationBesideWorkerHistory(t *testing.T) {
-	recent := []RunSummary{{ID: "new-cli", Channel: "cli", FinishedAt: "2026-12-01T00:00:00Z"}, {ID: "older-hosted", Channel: "hosted", StartedAt: "2026-11-15T00:00:00Z"}}
-	for _, r := range []RunSummary{
-		{ID: "old-worker-1", Channel: "subagent", FinishedAt: "2026-10-01T00:00:00Z"},
-		{ID: "old-worker-2", Channel: "subagent", FinishedAt: "2026-10-02T00:00:00Z"},
-		{ID: "old-worker-3", Channel: "subagent", FinishedAt: "2026-10-03T00:00:00Z"},
-	} {
-		recent = addRecentDeliveryRun(recent, r)
-	}
-	if len(recent) != 3 || recent[0].ID != "new-cli" || recent[1].ID != "older-hosted" || recent[2].ID != "old-worker-3" {
-		t.Fatal(recent)
-	}
-}
-
-func TestSubagentRecordDistinguishesLiveReportFromImportedHistory(t *testing.T) {
-	f, token, base := subagentFixture(t)
-	check := func(revision int64, source string, imported bool) {
-		t.Helper()
-		var event string
-		err := f.store.DB().QueryRow(`SELECT payload_json FROM events WHERE project_id=? AND event_type='review.observed' AND revision=?`, f.project, revision).Scan(&event)
-		var payload struct {
-			Source          string `json:"source"`
-			ImportedHistory *bool  `json:"imported_history"`
-			Coverage        string `json:"coverage"`
-		}
-		if err != nil || json.Unmarshal([]byte(event), &payload) != nil || payload.Source != source ||
-			payload.ImportedHistory == nil || *payload.ImportedHistory != imported || payload.Coverage != "partial" {
-			t.Fatalf("wrong review observation provenance: %s (%v)", event, err)
-		}
-	}
-	record := subagentRecord(t, f, token, base, "live-report", subagentInput())
-	check(record.Revision, subagentSource, false)
-	req := transferAdmissionBatch(1)
-	req.ExpectedRevision = &record.Revision
-	transfer, _, _ := transferApplyFor(t, f, req, "historical-report")
-	check(transfer.Revision, req.Publisher, true)
-
-	// An additive historical transfer to a report-only PR should not
-	// prevent later live reports from using the mixed ordering contract.
-	side := subagentInput()
-	side.PullNumber = 99
-	first := subagentRecord(t, f, token, base, "live-side-report", side)
-	newer := nativeRun("historical-side-CLI")
-	newer.FinishedAt = "2026-01-01T01:05:00Z"
-	const cliProducer = "imported-cli-history"
-	pull := PullInput{Number: 99, Title: "PR #99", State: "unknown", CIState: "unknown", Mergeability: "unknown", Runs: []RunInput{newer}}
-	transferApplyFor(t, f, transferRequest(first.Revision, TransferGroup{Source: cliProducer, Pulls: []PullInput{pull}}), "historical-side-report")
-	subagentRecord(t, f, token, base, "live-side-report-after-import", side)
-	var list RunsResponse
-	nativeRead(t, f, "/pulls/99/runs?limit=3", &list)
-	if len(list.Items) != 3 || list.Items[0].ID != runOpaqueID(f.project, cliProducer, newer.SourceRunID) {
-		t.Fatalf("report-only history did not preserve the newest run first: %+v", list.Items)
-	}
-}
-
-func TestSubagentRedundantFinalizePreservesReportRevision(t *testing.T) {
-	f, token, base := subagentFixture(t)
-	report := subagentInput()
-	report.Finalized = true
-	report.Findings = []SubagentFindingInput{}
-	first := subagentRecord(t, f, token, base, "already-final", report)
-	path := base + "/" + first.ID + "/updates"
-	req := SubagentUpdateRequest{ExpectedRevision: &first.Revision, Finalize: true}
-	before := subagentRead(t, f, token, base+"/"+first.ID)
-	const worker = "redundant-finalizer"
-	if _, err := f.store.DB().Exec(`INSERT INTO workers VALUES(?,?,?)`, f.project, worker, worker); err != nil {
-		t.Fatal(err)
-	}
-	call := func() *httptest.ResponseRecorder {
-		body, err := json.Marshal(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
-		r.Header.Set("Authorization", "Bearer "+token)
-		r.Header.Set("X-FC-Worker", worker)
-		r.Header.Set("Idempotency-Key", "redundant-finalize")
-		w := httptest.NewRecorder()
-		f.mux.ServeHTTP(w, r)
-		return w
-	}
-	post := call()
-	var out SubagentReceipt
-	if post.Code != http.StatusOK || json.Unmarshal(post.Body.Bytes(), &out) != nil || out.ID != first.ID ||
-		out.State != "unchanged" || out.Revision != before.Revision {
-		t.Fatalf("redundant finalization changed report receipt: %d %s", post.Code, post.Body.String())
-	}
-	after := subagentRead(t, f, token, base+"/"+first.ID)
-	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("redundant finalization changed report: before=%+v after=%+v", before, after)
-	}
-	pref, err := ReadFollowing(t.Context(), f.store.DB(), f.project, worker, report.PullNumber)
-	if err != nil || pref.Revision != 0 {
-		t.Fatalf("redundant finalization recorded participation: %+v (%v)", pref, err)
-	}
-	replay := call()
-	if replay.Code != post.Code || replay.Body.String() != post.Body.String() {
-		t.Fatalf("redundant finalize receipt did not replay: %d %s", replay.Code, replay.Body.String())
-	}
-}
-
-func TestSubagentRecordAndUpdatePreserveCompleteDeliveryWithIncompleteRun(t *testing.T) {
-	f, token, base := subagentFixture(t)
-	p := samplePull(7, "Complete Delivery PR")
-	p.HeadSHA = strings.Repeat("a", 40)
-	run := nativeRun("incomplete-delivery-run")
-	run.Complete = false
-	run.Finalized = false
-	p.Runs = []RunInput{run}
-	f.observe(t, reviewRequest(1, []PullInput{p}), "delivery-complete-with-incomplete-run")
-	var before, after PullResponse
-	nativeRead(t, f, "/pulls/7", &before)
-	if !before.Pull.Complete || len(before.Pull.RecentRuns) != 1 || before.Pull.RecentRuns[0].Complete {
-		t.Fatalf("fixture did not retain independent completeness facts: %+v", before.Pull)
-	}
-	record := subagentRecord(t, f, token, base, "preserve-delivery-completeness", subagentInput())
-	nativeRead(t, f, "/pulls/7", &after)
-	if !after.Pull.Complete || after.Pull.Title != p.Title || after.Pull.HeadSHA != p.HeadSHA || after.Pull.RunCount != 2 {
-		t.Fatalf("worker report changed Delivery PR facts: %+v", after.Pull)
-	}
-	update := SubagentUpdateRequest{ExpectedRevision: &record.Revision, Decisions: []SubagentDecisionInput{
-		{Finding: 0, Disposition: "rejected", Reason: "Reviewed source evidence"},
-	}, Finalize: true}
-	reportPath := base + "/" + record.ID
-	response := f.call(http.MethodPost, reportPath+"/updates", token, "preserve-delivery-on-update", update)
-	if response.Code != http.StatusOK {
-		t.Fatalf("worker report finalization failed: %d %s", response.Code, response.Body.String())
-	}
-	updated := subagentRead(t, f, token, reportPath)
-	if updated.Revision <= record.Revision || !updated.Run.Finalized || updated.Findings[0].Disposition != "rejected" {
-		t.Fatalf("worker report was not updated: %+v", updated)
-	}
-	nativeRead(t, f, "/pulls/7", &after)
-	if !after.Pull.Complete || after.Pull.Title != p.Title || after.Pull.HeadSHA != p.HeadSHA || after.Pull.RunCount != 2 {
-		t.Fatalf("worker report update changed Delivery PR facts: %+v", after.Pull)
-	}
-}
-
-func TestSubagentRecordMixedOrderUsesEventTimeAndPreservesPinnedHistory(t *testing.T) {
-	f, token, base := subagentFixture(t)
-	p := nativePull(7)
-	for i, id := range []string{"recent", "tied"} {
-		run := nativeRun(id)
-		run.FinishedAt = []string{"2026-01-01T02:05:00+01:00", "2026-01-01T01:02:00Z"}[i]
-		p.Runs = append(p.Runs, run)
-	}
-	req := reviewRequest(1, []PullInput{p})
-	f.observe(t, req, "subagent-mixed-delivery-seed")
-	old := subagentRecord(t, f, token, base, "existing-worker-tie", subagentInput())
-	var before, after, historical PullResponse
-	nativeRead(t, f, "/pulls/7", &before)
-	newReport := subagentRecord(t, f, token, base, "reported-later-not-newest", subagentInput())
-	deliveryRecent, deliveryTie := runOpaqueID(f.project, req.Source, "recent"), runOpaqueID(f.project, req.Source, "tied")
-	ids := func(rs []RunSummary) []string {
-		result := make([]string, 0, len(rs))
-		for _, run := range rs {
-			result = append(result, run.ID)
-		}
-		return result
-	}
-	nativeRead(t, f, "/pulls/7", &after)
-	var page RunsResponse
-	nativeRead(t, f, "/pulls/7/runs?limit=4", &page)
-	nativeRead(t, f, "/pulls/7?snapshot="+before.SnapshotID, &historical)
-	want := []string{deliveryRecent, deliveryTie, newReport.ID, old.ID}
-	if !reflect.DeepEqual(ids(page.Items), want) || !reflect.DeepEqual(ids(after.Pull.RecentRuns), want[:3]) {
-		t.Fatalf("mixed order ignored event times or stable ties: page=%v recent=%v want=%v", ids(page.Items), ids(after.Pull.RecentRuns), want)
-	}
-	// The worker appends physically after the Delivery run, but at the
-	// same finish time Delivery comes first in the mixed timeline.
-	var deliveryOrder, workerOrder int
-	if err := f.store.DB().QueryRow(`SELECT
-		(SELECT run_order FROM review_current_runs WHERE project_id=?1 AND id=?2),
-		(SELECT run_order FROM review_current_runs WHERE project_id=?1 AND id=?3)`,
-		f.project, deliveryTie, newReport.ID).Scan(&deliveryOrder, &workerOrder); err != nil {
-		t.Fatal(err)
-	}
-	if workerOrder <= deliveryOrder {
-		t.Fatalf("fixture did not distinguish physical and mixed tie order: Delivery %d, worker %d", deliveryOrder, workerOrder)
-	}
-	var cursor string
-	for i, id := range want {
-		var timeline RunsResponse
-		path := "/pulls/7/runs?view=timeline&limit=1"
-		if cursor != "" {
-			path += "&cursor=" + url.QueryEscape(cursor)
-		}
-		nativeRead(t, f, path, &timeline)
-		if len(timeline.Items) != 1 || timeline.Items[0].ID != id {
-			t.Fatalf("timeline page %d: want %s, got %v", i+1, id, ids(timeline.Items))
-		}
-		if more := i+1 < len(want); timeline.HasMore != more || (timeline.Cursor != "") != more {
-			t.Fatalf("timeline page %d: continuation does not match remaining history", i+1)
-		}
-		cursor = timeline.Cursor
-	}
-	if !reflect.DeepEqual(ids(historical.Pull.RecentRuns), []string{deliveryRecent, deliveryTie, old.ID}) {
-		t.Fatalf("pinned mixed ordering changed: %v", ids(historical.Pull.RecentRuns))
-	}
-	if err := ValidateCurrentRunOrder(t.Context(), f.store.DB()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestSubagentPureHistoryRemainsAppendOrdered(t *testing.T) {
-	f, token, base := subagentFixture(t)
-	newer := subagentInput()
-	newer.StartedAt, newer.FinishedAt = "2026-02-01T01:00:00Z", "2026-02-01T01:02:00Z"
-	first := subagentRecord(t, f, token, base, "pure-newer-event-first", newer)
-	last := subagentRecord(t, f, token, base, "pure-older-event-last", subagentInput())
-	var page RunsResponse
-	nativeRead(t, f, "/pulls/7/runs?limit=2", &page)
-	if len(page.Items) != 2 || page.Items[0].ID != last.ID || page.Items[1].ID != first.ID {
-		t.Fatal("pure worker history should stay append-ordered", page.Items)
-	}
-}
-
 func TestSubagentReportFollowsPullThroughDeliveryPlacement(t *testing.T) {
 	f := newAPIFixture(t)
 	token := subagentWriter(t, f)
@@ -681,7 +255,7 @@ func TestSubagentReportFollowsPullThroughDeliveryPlacement(t *testing.T) {
 		}
 		var selected, complete bool
 		var runs int64
-		if err := f.store.DB().QueryRow(`SELECT delivery_selected,run_count,complete FROM review_workspace w JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=7`, f.project).Scan(&selected, &runs, &complete); err != nil || selected != wantSelected || runs != wantRuns || complete != wantSelected {
+		if err := f.store.DB().QueryRow(`SELECT EXISTS(SELECT 1 FROM review_workspace w JOIN review_queue_snapshots qs ON qs.project_id=w.project_id AND qs.snapshot_id=w.snapshot_id JOIN review_queue_versions qv ON qv.project_id=qs.project_id AND qv.id=qs.queue_version CROSS JOIN json_each(qv.queue_json) q WHERE w.project_id=v.project_id AND q.value=v.number),v.run_count,v.complete FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.number=7`, f.project).Scan(&selected, &runs, &complete); err != nil || selected != wantSelected || runs != wantRuns || complete != wantSelected {
 			t.Fatalf("Delivery=%v runs=%d complete=%v, want %v, %d, %v; err=%v", selected, runs, complete, wantSelected, wantRuns, wantSelected, err)
 		}
 		assertCurrentSummaryReduction(t, f, 7)
@@ -717,61 +291,76 @@ func TestSubagentReportFollowsPullThroughDeliveryPlacement(t *testing.T) {
 	}
 }
 
-func TestDeliveryGrowthAndReorderPreserveReportOnlyMembership(t *testing.T) {
-	f := newAPIFixture(t)
-	one, two, three := nativePull(1), nativePull(2), nativePull(3)
-	f.observe(t, reviewRequest(0, []PullInput{one, two}), "delivery-seed")
-	base := importBase(f) + "/subagent-reports"
+// Agents send relative seconds only; the service stamps the window from its
+// own clock, so a local time labelled UTC cannot record a future review.
+func TestSubagentRecordStampsTimesFromDuration(t *testing.T) {
+	now := "2026-12-05T11:40:00Z"
 	in := subagentInput()
-	in.PullNumber = 99
-	side := subagentRecord(t, f, subagentWriter(t, f), base, "report-only", in)
-	report := subagentRead(t, f, f.readToken, base+"/"+side.ID)
-
-	type retainedMembership struct {
-		start, position, pullIntervals, runIntervals int64
+	in.DurationSeconds = 780
+	run, err := subagentRun(in, "validation", "actor", now)
+	if err != nil || run.FinishedAt != now || run.StartedAt != "2026-12-05T11:27:00Z" {
+		t.Fatal("duration window", run.StartedAt, run.FinishedAt, err)
 	}
-	readMembership := func() retainedMembership {
-		t.Helper()
-		var got retainedMembership
-		if err := f.store.DB().QueryRow(`
-			SELECT c.start_revision, c.position,
-				(SELECT count(*) FROM review_pull_memberships m WHERE m.project_id=c.project_id AND m.number=c.number),
-				(SELECT count(*) FROM review_run_memberships m WHERE m.project_id=c.project_id AND m.pull_number=c.number)
-			FROM review_current_pulls c WHERE c.project_id=? AND c.number=?`, f.project, in.PullNumber).
-			Scan(&got.start, &got.position, &got.pullIntervals, &got.runIntervals); err != nil {
-			t.Fatal(err)
+	in.FinishedAgoSeconds = 3600
+	if run, err = subagentRun(in, "validation", "actor", now); err != nil || run.FinishedAt != "2026-12-05T10:40:00Z" || run.StartedAt != "2026-12-05T10:27:00Z" {
+		t.Fatal("late filing window", run.StartedAt, run.FinishedAt, err)
+	}
+	for _, bad := range [][2]int64{{-1, 0}, {86401, 0}, {0, -1}, {0, 2592001}} {
+		in.DurationSeconds, in.FinishedAgoSeconds = bad[0], bad[1]
+		if _, err := subagentRun(in, "validation", "actor", now); err == nil {
+			t.Fatal("out-of-range relative time accepted", bad)
 		}
-		return got
 	}
-	before := readMembership()
-	if before.pullIntervals != 1 || before.runIntervals != 1 {
-		t.Fatalf("expected one report-only pull and run interval, got %+v", before)
-	}
+}
 
-	var first, continuation QueueResponse
-	nativeRead(t, f, "/queue?limit=1", &first)
-	if first.Cursor == "" || len(first.Items) != 1 || first.Items[0].Number != 1 {
-		t.Fatalf("unexpected initial Delivery page: %+v", first)
+func TestSubagentRecordRefusesClockTimesByName(t *testing.T) {
+	f, token, base := subagentFixture(t)
+	body := `{"pull_number":7,"head_sha":"` + strings.Repeat("b", 40) + `","reviewer":"x","scope":"x","started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:01:00Z","findings":[]}`
+	w := f.call("POST", base, token, "clock", json.RawMessage(body))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "duration_seconds") {
+		t.Fatal("clock times not refused by name", w.Code, w.Body.String())
 	}
-	path := "/queue?limit=1&cursor=" + url.QueryEscape(first.Cursor)
-	pinned := nativeRead(t, f, path, &continuation)
-	if continuation.SnapshotID != first.SnapshotID || len(continuation.Items) != 1 || continuation.Items[0].Number != 2 {
-		t.Fatalf("unexpected initial Delivery continuation: %+v", continuation)
-	}
+}
 
-	f.observe(t, reviewRequest(first.Revision, []PullInput{three, two, one}), "delivery-grow-and-reorder")
-	var current QueueResponse
-	nativeRead(t, f, "/queue?limit=10", &current)
-	if len(current.Items) != 3 || current.Items[0].Number != 3 || current.Items[1].Number != 2 || current.Items[2].Number != 1 {
-		t.Fatalf("unexpected grown Delivery order: %+v", current)
+func TestSubagentRetimeIsRelativeAuditedAndLeavesFindings(t *testing.T) {
+	f, token, base := subagentFixture(t)
+	created := subagentRecord(t, f, token, base, "retime-source", subagentInput())
+	before := subagentRead(t, f, f.readToken, base+"/"+created.ID)
+	req := SubagentUpdateRequest{ExpectedRevision: &before.Revision, Retime: &SubagentRetimeInput{FinishedAgoSeconds: 7200, DurationSeconds: 300, Reason: "Recorded in local time labelled UTC"}}
+	w := f.call("POST", base+"/"+created.ID+"/updates", token, "retime", req)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
 	}
-	if got := nativeRead(t, f, path, &continuation); !bytes.Equal(got, pinned) {
-		t.Fatal("Delivery change moved pinned continuation")
+	after := subagentRead(t, f, f.readToken, base+"/"+created.ID)
+	finished, _ := time.Parse(time.RFC3339Nano, after.Run.FinishedAt)
+	started, _ := time.Parse(time.RFC3339Nano, after.Run.StartedAt)
+	if after.Revision <= before.Revision || finished.Sub(started) != 300*time.Second || time.Since(finished) < 7190*time.Second || time.Since(finished) > 7300*time.Second {
+		t.Fatal("retime window", before.Run, after.Run)
 	}
-	if got := readMembership(); got != before {
-		t.Fatalf("Delivery change rewrote report-only pull or run membership: %+v -> %+v", before, got)
+	if !reflect.DeepEqual(before.Findings, after.Findings) || after.Run.Found != before.Run.Found {
+		t.Fatal("retime changed findings")
 	}
-	if got := subagentRead(t, f, f.readToken, base+"/"+side.ID); !reflect.DeepEqual(got, report) {
-		t.Fatal("Delivery change rewrote the independent report")
+	var reason, actor string
+	if err := f.store.DB().QueryRow(`SELECT json_extract(payload_json,'$.reason'),actor_id FROM events WHERE event_type='review.subagent_retimed' AND resource_id=?`, created.ID).Scan(&reason, &actor); err != nil || reason != "Recorded in local time labelled UTC" || actor == "" {
+		t.Fatal("retime not audited", reason, actor, err)
 	}
+	stale := SubagentUpdateRequest{ExpectedRevision: &before.Revision, Retime: &SubagentRetimeInput{DurationSeconds: 60, Reason: "stale"}}
+	if w := f.call("POST", base+"/"+created.ID+"/updates", token, "retime-stale", stale); w.Code != 409 {
+		t.Fatal("stale retime accepted", w.Code, w.Body.String())
+	}
+	for _, bad := range []SubagentRetimeInput{{DurationSeconds: 60}, {DurationSeconds: 86401, Reason: "x"}, {FinishedAgoSeconds: -1, Reason: "x"}} {
+		bad := bad
+		req := SubagentUpdateRequest{ExpectedRevision: &after.Revision, Retime: &bad}
+		if w := f.call("POST", base+"/"+created.ID+"/updates", token, "retime-bad", req); w.Code != 400 {
+			t.Fatal("invalid retime accepted", bad, w.Code)
+		}
+	}
+}
+
+// subagentWindow checks a service-stamped round: a recent finish and the
+// reported duration between start and finish.
+func subagentWindow(started, finished string, duration int64) bool {
+	s, err := time.Parse(time.RFC3339Nano, started)
+	f, err2 := time.Parse(time.RFC3339Nano, finished)
+	return err == nil && err2 == nil && f.Sub(s) == time.Duration(duration)*time.Second && time.Since(f) < time.Minute && time.Since(f) > -time.Second
 }

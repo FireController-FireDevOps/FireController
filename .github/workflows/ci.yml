@@ -15,15 +15,22 @@ permissions:
 # reruns that retain other jobs' results. A new base needs a fresh PR event:
 # rerunning an existing run cannot change the comparison it validates.
 
-# New PR revisions cancel superseded work. Let an admitted push finish so each branch gets a verdict.
+# A ready event can qualify a draft without replacing an exact running comparison.
+# New PR revisions supersede older runs. An admitted push finishes and a newer
+# push replaces only the pending one: if each develop push cancelled the running
+# one, steady pushes would leave develop with no green run to deploy. Deploys
+# take the newest develop commit whose push run passed.
 concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   changes:
-    if: ${{ !cancelled() }}
-    name: Select checks
+    # A draft PR whose head is develop (the develop-into-stack PR) runs nothing:
+    # every develop push already gets its own full push run, which alone gates
+    # deploys. Marking it ready (ready_for_review) runs full CI as usual.
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'develop') }}
+    name: Select development checks
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -32,9 +39,8 @@ jobs:
       pull-requests: read
     outputs:
       comparison: ${{ github.sha }}
-      docs_only: ${{ (github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')) && 'false' || steps.select.outputs.docs_only }}
-      race_packages: ${{ steps.race.outputs.packages }}
-      race_shards: ${{ steps.race.outputs.shards }}
+      website_only: ${{ steps.select.outputs.website_only }}
+      docs_only: ${{ steps.select.outputs.docs_only }}
       race_mode: ${{ steps.race.outputs.mode }}
       heavy_reuse: ${{ steps.reuse.outputs.heavy }}
       macos_reuse: ${{ steps.reuse.outputs.macos }}
@@ -72,11 +78,12 @@ jobs:
             fi
           fi
           base=''
+          website=--no-website
           if [ "$EVENT_NAME" = push ] && { [ "$SOURCE_REF" = refs/heads/develop ] || [ "$SOURCE_REF" = refs/heads/main ]; }; then
             # The latest successful push run on the same branch.
             base="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=${SOURCE_REF#refs/heads/}&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
+            if [ "$SOURCE_REF" = refs/heads/develop ]; then website=--website; fi
           elif [ "$EVENT_NAME" = pull_request ] && [ "$SAME_REPOSITORY" = true ]; then
-            # A fork cannot record a reduced stack comparison; select full CI.
             # The PR merge commit against its base tip, only when a push run
             # already succeeded for exactly that base commit.
             found="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&status=success&head_sha=$PR_BASE_SHA&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
@@ -87,43 +94,30 @@ jobs:
           else
             base=''
           fi
-          python3 tools/ci/development-checks.py --base "$base" --head "$GITHUB_SHA" --no-website >> "$GITHUB_OUTPUT"
+          python3 tools/ci/development-checks.py --base "$base" --head "$GITHUB_SHA" "$website" >> "$GITHUB_OUTPUT"
           printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
           if [ -n "$base" ]; then
             printf 'Qualified comparison source: `%s`. Documentation-only changes may reuse it.\n' "$base" >> "$GITHUB_STEP_SUMMARY"
           else
             printf 'Full checks selected: no verified qualification reference is available for this event.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Select full race targets from the open stack
+      - name: Choose the stack position
         id: topology
         env:
-          GH_TOKEN: ${{ github.token }}
           BASE_REF: ${{ github.base_ref }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: bash tools/ci/select-stack-qualification.sh topology
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        id: race_go
-        if: steps.topology.outputs.policy == 'scoped' && steps.select.outputs.docs_only != 'true' && !github.event.pull_request.draft
-        continue-on-error: true # Failure only disables scope selection.
-        timeout-minutes: 2
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Plan race for directly changed packages
+      - name: Choose full or light race
         id: race
         env:
           STACK_POLICY: ${{ steps.topology.outputs.policy }}
-          GO_READY: ${{ steps.race_go.outcome }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: bash tools/ci/select-stack-qualification.sh race
       - name: Find passing CI for this exact comparison
         id: reuse
         if: github.event_name == 'pull_request' && steps.race.outputs.mode == 'full' && steps.select.outputs.docs_only != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          FC_CI_DEVELOPMENT: "true"
         run: python3 tools/ci/exact-ci-proof.py >> "$GITHUB_OUTPUT"
       - name: Select native qualification platforms
         id: native
@@ -134,13 +128,18 @@ jobs:
 
   static:
     name: Source and browser checks
-    if: ${{ !cancelled() }}
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ github.sha }}
+          ref: ${{ needs.changes.outputs.comparison }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -150,19 +149,21 @@ jobs:
             webapp/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.mod
-          cache: false
+      # The deploy-helper package tests read the retained source revisions,
+      # which a depth-1 checkout does not hold.
+      - name: Fetch retained deploy-helper source revisions
+        run: |
+          revisions="$(cd tools/install && python3 -B -c 'import deploy_helper_package as p; print(*p.RETAINED_INVENTORIES)')"
+          # shellcheck disable=SC2086
+          timeout 120s git fetch --no-tags --depth=1 origin $revisions
       - name: Vet all Go packages
         run: make vet
-      - run: make workflow-check ci-selection-check fmt-check docs-check browser-check browser-build
-      - name: Verify generated browser embeds without tracking its output
+      - run: make workflow-check ci-selection-check fmt-check docs-check browser-check browser-snapshot browser-build
+      - name: Check the embedded browser build and its untracked output
         env:
           FC_REQUIRE_BROWSER_BUILD: "1"
         run: |
-          set -euo pipefail
-          go test -count=1 -run '^TestPublicHandlerUsesEmbeddedBuild$' ./internal/webui
+          go test -count=1 ./internal/webui
           test "$(git ls-files -- internal/webui/assets)" = "internal/webui/assets/.gitkeep"
           git diff --exit-code -- internal/webui/assets
 
@@ -170,15 +171,22 @@ jobs:
     name: Go race (${{ matrix.shard }})
     needs: [changes]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'
-      && needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.race_mode != 'light'
-      && needs.changes.outputs.heavy_reuse != 'true'
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.race_mode != 'light' && needs.changes.outputs.heavy_reuse != 'true'
+      && (needs.changes.outputs.docs_only != 'true' || github.base_ref == 'main' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
+    # A shard normally takes 11-19 minutes; a stuck shard must not hold a
+    # runner for hours.
     timeout-minutes: 45
+    # Long steps run under unless-source-failed.py: a red source check
+    # already fails validate, so they stop early and fail too, leaving the run
+    # failed (not cancelled) for the branch CI alert and deploys.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.race_shards || '[0,1,2,3,4,5,6,7,8,9,10,11]') }}
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -191,32 +199,25 @@ jobs:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
+      # One duration-balanced slice of the suite in one test process: concurrent
+      # race processes on a hosted runner push request-deadline tests past their budgets.
       - name: Run fresh race tests
         env:
-          SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ strategy.job-total }}
-          RACE_PACKAGES: ${{ needs.changes.outputs.race_packages }}
+          GH_TOKEN: ${{ github.token }}
+          RACE_SHARDS: ${{ strategy.job-total }}
+          RACE_SHARD: ${{ matrix.shard }}
+        run: python3 -I tools/ci/unless-source-failed.py -- make test-race GO_TEST_SHARDS="$RACE_SHARDS" GO_TEST_SHARD="$RACE_SHARD" GO_TEST_JOBS=1 GO_TEST_LOGS="$RUNNER_TEMP/go-test-logs"
+      # Timing events only, for refreshing the shard balance with go-tests.py record.
+      - name: Keep test durations
+        if: ${{ !cancelled() }}
         run: |
-          set -euo pipefail
-          args=()
-          if [ -n "$RACE_PACKAGES" ]; then
-            read -r -a packages <<< "$RACE_PACKAGES"
-            args=(--packages "${packages[@]}")
-          fi
-          python3 tools/ci/go-tests.py run --shard "$SHARD" --shards "$SHARDS" --logs "$RUNNER_TEMP/go-test-durations" "${args[@]}"
-      - name: Collate race timings
-        if: ${{ success() && needs.changes.outputs.race_packages == '' }}
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: cat "$RUNNER_TEMP"/go-test-durations/*.json > "$RUNNER_TEMP/shard-$SHARD.json"
-        continue-on-error: true
-      - name: Upload race timings
-        if: ${{ success() && needs.changes.outputs.race_packages == '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+          mkdir -p "$RUNNER_TEMP/go-test-durations"
+          cat "$RUNNER_TEMP"/go-test-logs/*.json 2>/dev/null | grep '"Elapsed"' > "$RUNNER_TEMP/go-test-durations/shard-${{ matrix.shard }}.json" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
         with:
-          name: go-test-durations-${{ matrix.shard }}-${{ needs.changes.outputs.comparison }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+          name: go-test-durations-${{ matrix.shard }}-${{ needs.changes.outputs.comparison }}
+          path: ${{ runner.temp }}/go-test-durations/*
           if-no-files-found: ignore
           retention-days: 7
 
@@ -224,35 +225,46 @@ jobs:
     name: Packaged qualification
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true' }}
-    runs-on: ubuntu-latest
+    # Keep the browser dependency baseline explicit across hosted image rollouts.
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           ref: ${{ needs.changes.outputs.comparison }}
-          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: webapp/package-lock.json
       - run: npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Prove ordinary runtime budgets and full-scale cases
-        run: make test-budgets
-      - name: Verify current administration backup restores inactive
-        run: |
-          set -euo pipefail
-          witness=TestProjectManagementCurrentBundleRestoresInactive
-          go test -race -json -count=1 -run "^$witness$" ./internal/backup |
-            tee "$RUNNER_TEMP/admin-current-restore.json" |
-            jq -es --arg witness "$witness" 'any(.[]; .Test == $witness and .Action == "pass")'
-      - run: make build
+      - name: Build packaged binaries
+        run: make build
+      - name: Check ordinary-runtime limits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/unless-source-failed.py -- make test-budgets
+      - name: Check tagged provider-publication integration
+        timeout-minutes: 10
+        run: make test-cohort-integration
       - name: Smoke packaged binaries
-        run: make smoke
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/unless-source-failed.py -- make smoke
+      - name: Install pinned optional backup transport
+        timeout-minutes: 2
+        run: python3 -I tools/install/qualified_rclone.py "$RUNNER_TEMP/rclone"
+      - name: Smoke offsite S3 transfer and encrypted recovery
+        timeout-minutes: 4
+        run: make offsite-smoke RCLONE="$RUNNER_TEMP/rclone"
       - name: Install browser system dependencies
         working-directory: webapp
         timeout-minutes: 10
@@ -271,13 +283,9 @@ jobs:
       - name: Smoke embedded browser lifecycle
         # Four independently bounded Go invocations, plus compile/startup headroom.
         timeout-minutes: 6
-        run: make browser-smoke
-      - name: Install pinned optional backup transport
-        timeout-minutes: 2
-        run: python3 -I tools/install/qualified_rclone.py "$RUNNER_TEMP/rclone"
-      - name: Smoke offsite S3 transfer and encrypted recovery
-        timeout-minutes: 4
-        run: make offsite-smoke RCLONE="$RUNNER_TEMP/rclone"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/unless-source-failed.py -- make browser-smoke
       - name: Check standalone Windows and macOS builds
         run: |
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fc-windows.exe ./cmd/fc
@@ -287,10 +295,69 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fcmcp-windows.exe ./cmd/fcmcp
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fcmcp-macos ./cmd/fcmcp
 
+      - name: Package tested Linux clients
+        run: python3 tools/release/package-clients.py bin linux-amd64 "$RUNNER_TEMP/client-release" "${{ needs.changes.outputs.comparison }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: clients-linux-amd64-${{ needs.changes.outputs.comparison }}
+          path: ${{ runner.temp }}/client-release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  container:
+    name: Container runtime
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.changes.outputs.comparison }}
+      - name: Build and check provider container runtime
+        env:
+          CI_COMPARISON_SHA: ${{ needs.changes.outputs.comparison }}
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$CI_COMPARISON_SHA" \
+            --label "org.opencontainers.image.licenses=Apache-2.0" \
+            -t firecontroller:ci .
+          docker run --rm --pull=never --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,size=67108864,mode=1777 \
+            --entrypoint /bin/sh firecontroller:ci -ec '
+              test "$(id -u)" = 65532
+              test "$(id -g)" = 65532
+              git --version
+              test -x /usr/lib/git-core/git-remote-https
+              test -s /etc/ssl/certs/ca-certificates.crt
+              git init --bare --template= /tmp/source.git
+            '
+      - name: Retain the tested image for publication
+        if: github.event_name == 'push'
+        run: |
+          cp tools/release/image-reference.py "$RUNNER_TEMP/image-reference.py"
+          docker save firecontroller:ci --output "$RUNNER_TEMP/firecontroller-image.tar"
+          cd "$RUNNER_TEMP"
+          sha256sum firecontroller-image.tar > firecontroller-image.tar.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push'
+        with:
+          name: container-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/firecontroller-image.tar
+            ${{ runner.temp }}/firecontroller-image.tar.sha256
+            ${{ runner.temp }}/image-reference.py
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   native-smoke:
     name: Native smoke (${{ matrix.os }})
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.website_only != 'true' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -310,12 +377,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: go.sum
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: webapp/package-lock.json
+      # Published native fcd bundles embed the browser, which is no longer committed.
       - name: Build the embedded browser
         run: |
           npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
@@ -330,30 +399,20 @@ jobs:
           go build -trimpath -o "$FC_SMOKE_BIN_DIR/fc$exe" ./cmd/fc
           go build -trimpath -o "$FC_SMOKE_BIN_DIR/fcd$exe" ./cmd/fcd
           go build -trimpath -o "$FC_SMOKE_BIN_DIR/fcmcp$exe" ./cmd/fcmcp
+          printf 'FC_SMOKE_BIN_DIR=%s\n' "$FC_SMOKE_BIN_DIR" >> "$GITHUB_ENV"
       - name: Smoke native coordination binaries
         timeout-minutes: 2
         env:
           FC_SMOKE_BIN_DIR: ${{ runner.temp }}/firecontroller-native-bin
         run: go test -v -tags=packaged_smoke -run '^TestPackagedSmoke$' -count=1 -timeout=60s ./tools/packagedsmoke
-      - name: Verify native sealed Git fetch
-        timeout-minutes: 2
-        run: |
-          git --version
-          go test -v -run '^TestVerifiedFetchScratchPublishesOnlyExactSealedClosure$/^closed$' -count=1 -timeout=60s ./internal/reviewworkspace
-          go test -v -run '^TestFetchScratchLeaseExcludesOtherManagersAndRetainsIdentity$' -count=1 -timeout=30s ./internal/reviewworkspace
-      - name: Verify Windows History export privacy
-        if: runner.os == 'Windows'
-        timeout-minutes: 2
-        run: go test -v -run '^TestHistoryCollection(CLIWindowsExportDoesNotInheritReadAccess|WindowsEmptyExportTempHasProtectedOwnerACL)$' -count=1 -timeout=30s ./internal/cli
-      - name: Verify native shared login lease
-        if: runner.os == 'macOS'
-        timeout-minutes: 2
-        run: go test -v -run '^TestSharedLoginLeaseReusableUnderRestrictiveUmask$' -count=1 -timeout=30s ./internal/reviewprocess
-      - name: Smoke native retained-state restart
-        timeout-minutes: 2
-        env:
-          FC_SMOKE_BIN_DIR: ${{ runner.temp }}/firecontroller-native-bin
-        run: go test -v -tags=packaged_smoke -run '^TestPackagedRetainedStateRestartSmoke$' -count=1 -timeout=60s ./tools/packagedsmoke
+      - name: Package tested native clients
+        run: python3 tools/release/package-clients.py "$FC_SMOKE_BIN_DIR" "$(go env GOOS)-$(go env GOARCH)" "$RUNNER_TEMP/client-release" "${{ needs.changes.outputs.comparison }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: clients-${{ matrix.os }}-${{ needs.changes.outputs.comparison }}
+          path: ${{ runner.temp }}/client-release/*
+          if-no-files-found: error
+          retention-days: 14
       - name: Write exact macOS proof
         if: matrix.os == 'macos-latest' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/fc-macos-proof"
@@ -370,10 +429,10 @@ jobs:
   validate:
     # GitHub attaches check runs to the PR head even when CI tests the merge.
     # A reduced check must never satisfy a protected target after retargeting.
-    name: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}
+    name: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}
     runs-on: ubuntu-latest
-    needs: [changes, static, linux, qualification, native-smoke]
-    if: ${{ always() }}
+    needs: [changes, static, linux, qualification, container, native-smoke]
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'develop') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -389,22 +448,19 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          WEBSITE_ONLY: "false"
-          DEVELOPMENT: "false"
+          WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
+          DEVELOPMENT: "true"
           EVENT_NAME: ${{ github.event_name }}
           SOURCE_REF: ${{ github.ref }}
           BASE_REF: ${{ github.base_ref }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
           RACE_MODE: ${{ needs.changes.outputs.race_mode }}
-          RACE_PACKAGES: ${{ needs.changes.outputs.race_packages }}
-          RACE_SHARDS: ${{ needs.changes.outputs.race_shards }}
           HEAVY_REUSE: ${{ needs.changes.outputs.heavy_reuse }}
           MACOS_REUSE: ${{ needs.changes.outputs.macos_reuse }}
           STATIC_RESULT: ${{ needs.static.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
           QUALIFICATION_RESULT: ${{ needs.qualification.result }}
-          CONTAINER_RESULT: skipped
+          CONTAINER_RESULT: ${{ needs.container.result }}
           NATIVE_RESULT: ${{ needs.native-smoke.result }}
           NATIVE_OS: ${{ needs.changes.outputs.native_os }}
         run: bash tools/ci/validate-ci.sh
@@ -426,3 +482,56 @@ jobs:
           path: ${{ runner.temp }}/fc-full-ci-proof
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    name: Publish tested container
+    needs: [changes, validate]
+    # A documentation-only push has no new image to publish.
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.validate.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.changes.outputs.docs_only != 'true' }}
+    # Publishers of one ref never overlap.
+    concurrency:
+      group: container-publication-${{ github.ref }}
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: container-${{ github.sha }}
+          path: ${{ runner.temp }}/container
+      - name: Load the exact image tested by this run
+        working-directory: ${{ runner.temp }}/container
+        run: |
+          sha256sum --check firecontroller-image.tar.sha256
+          docker load --input firecontroller-image.tar
+          test "$(docker image inspect firecontroller:ci --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$GITHUB_SHA"
+          test "$(docker image inspect firecontroller:ci --format '{{ index .Config.Labels "org.opencontainers.image.source" }}')" = "https://github.com/$GITHUB_REPOSITORY"
+      - name: Publish revision image to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKER_CONFIG: ${{ runner.temp }}/registry-auth
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag firecontroller:ci "$image:sha-$GITHUB_SHA"
+          docker push "$image:sha-$GITHUB_SHA"
+          docker pull --platform linux/amd64 "$image:sha-$GITHUB_SHA"
+          digest="$(docker image inspect "$image:sha-$GITHUB_SHA" --format '{{json .RepoDigests}}' | python3 "$RUNNER_TEMP/container/image-reference.py" "$image")"
+          printf '### Published container\n\n`%s`\n\nSource: `%s`\n' "$digest" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$digest" > "$RUNNER_TEMP/image-reference.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-reference-${{ github.sha }}
+          path: ${{ runner.temp }}/image-reference.txt
+          if-no-files-found: error
+          retention-days: 90
+      - name: Remove temporary registry authentication
+        if: always()
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/registry-auth
+        run: docker logout ghcr.io

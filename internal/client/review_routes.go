@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // ReviewFindingRoute is receiver state attached to a stored source finding.
@@ -49,10 +49,90 @@ type ReviewRoute struct {
 	UpdatedAt        string `json:"updated_at"`
 }
 
+// ReviewRouteDetail is a routed finding (Route, SourceAnchor, SourceFinding)
+// or, when Entry is set, a route entry with no finding behind it.
 type ReviewRouteDetail struct {
 	Route         ReviewRoute           `json:"route"`
 	SourceAnchor  ReviewAnchor          `json:"source_anchor"`
 	SourceFinding ReviewEvidenceFinding `json:"source_finding"`
+	Entry         *ReviewRouteEntry     `json:"entry,omitempty"`
+}
+
+// ReviewRouteEntry is a known gap or outstanding item recorded on a PR, or
+// unassigned with target 0. It takes the same receiving decisions and fixes.
+type ReviewRouteEntry struct {
+	ID               string `json:"id"`
+	ProjectID        string `json:"project_id"`
+	Title            string `json:"title"`
+	Detail           string `json:"detail"`
+	OriginPullNumber int64  `json:"origin_pull_number"`
+	TargetPullNumber int64  `json:"target_pull_number"`
+	Revision         int64  `json:"revision"`
+	Disposition      string `json:"disposition"`
+	RoutingReason    string `json:"routing_reason"`
+	RoutingActorID   string `json:"routing_actor_id"`
+	Reason           string `json:"reason"`
+	ActorID          string `json:"actor_id"`
+	DecidedAt        string `json:"decided_at"`
+	FixSHA           string `json:"fix_sha"`
+	ProofNote        string `json:"proof_note"`
+	FixedAt          string `json:"fixed_at"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
+// ReviewRouteEntryRequest creates an entry, or with RouteID and
+// ExpectedRevision moves an existing unfixed entry to another target.
+type ReviewRouteEntryRequest struct {
+	Unassigned       bool   `json:"-"`
+	RouteID          string `json:"route_id,omitempty"`
+	ExpectedRevision int64  `json:"expected_revision,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Detail           string `json:"detail,omitempty"`
+	OriginPullNumber int64  `json:"origin_pull_number,omitempty"`
+	TargetPullNumber int64  `json:"target_pull_number"`
+	Reason           string `json:"reason"`
+}
+
+const maxRouteEntryTitleBytes, maxRouteEntryDetailBytes = reviewprovider.MaxFindingTitleBytes, 16 << 10
+
+func ValidateReviewRouteEntryRequest(r ReviewRouteEntryRequest) error {
+	if (r.TargetPullNumber == 0) != r.Unassigned || !(r.TargetPullNumber == 0 || validPullNumber(r.TargetPullNumber)) || !controlText(r.Reason, 2048, true) {
+		return mutationValidation()
+	}
+	if r.RouteID != "" {
+		if ValidateReviewRouteID(r.RouteID) != nil || r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || r.Title != "" || r.Detail != "" || r.OriginPullNumber != 0 {
+			return mutationValidation()
+		}
+		return nil
+	}
+	if r.ExpectedRevision != 0 || !controlText(r.Title, maxRouteEntryTitleBytes, true) || !controlText(r.Detail, maxRouteEntryDetailBytes, false) || r.OriginPullNumber != 0 && !validPullNumber(r.OriginPullNumber) || r.TargetPullNumber != 0 && r.TargetPullNumber == r.OriginPullNumber {
+		return mutationValidation()
+	}
+	return nil
+}
+
+// CreateReviewRouteEntry records a route entry or retargets one.
+func (c *Client) CreateReviewRouteEntry(ctx context.Context, key string, r ReviewRouteEntryRequest) (ReviewControlReceipt, error) {
+	if !validMutationKey(key) || ValidateReviewRouteEntryRequest(r) != nil {
+		return ReviewControlReceipt{}, mutationValidation()
+	}
+	var value ReviewControlReceipt
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "route-entries"), key, r, http.StatusOK, &value); err != nil {
+		return ReviewControlReceipt{}, err
+	}
+	state, revision := "created", int64(1)
+	if r.RouteID != "" {
+		state, revision = "retargeted", r.ExpectedRevision+1
+	}
+	if ValidateReviewRouteID(value.ID) != nil || r.RouteID != "" && value.ID != r.RouteID || value.State != state || value.Revision != revision {
+		return ReviewControlReceipt{}, unknownMutation("invalid_response", "The service returned an invalid route entry receipt; its outcome is unknown.", http.StatusOK)
+	}
+	return value, nil
+}
+
+func validRouteEntry(e ReviewRouteEntry, id, project string) bool {
+	return e.ID == id && e.ProjectID == project && controlText(e.Title, maxRouteEntryTitleBytes, true) && controlText(e.Detail, maxRouteEntryDetailBytes, false) && e.OriginPullNumber >= 0 && (e.OriginPullNumber == 0 || validPullNumber(e.OriginPullNumber)) && controlText(e.RoutingReason, 2048, true) && validID(e.RoutingActorID) && controlTime(e.CreatedAt) && controlTime(e.UpdatedAt) && validFindingRoute(ReviewFindingRoute{ID: e.ID, TargetPullNumber: e.TargetPullNumber, Revision: e.Revision, State: "active", Disposition: e.Disposition, Reason: e.Reason, Actor: e.ActorID, DecidedAt: e.DecidedAt, FixSHA: e.FixSHA, ProofNote: e.ProofNote, FixedAt: e.FixedAt})
 }
 
 type ReviewFindingRouteSummary struct {
@@ -65,6 +145,9 @@ type ReviewFindingRouteSummary struct {
 	Disposition      string `json:"disposition"`
 	HasFix           bool   `json:"has_fix"`
 	CreatedAt        string `json:"created_at"`
+	// Entry marks a route entry: it has a title and no source finding.
+	Entry bool   `json:"entry,omitempty"`
+	Title string `json:"title,omitempty"`
 }
 
 type ReviewRoutePage struct {
@@ -76,6 +159,7 @@ type ReviewRoutePage struct {
 }
 
 type ReviewRouteRequest struct {
+	Unassigned            bool   `json:"-"`
 	ExpectedRevision      int64  `json:"expected_revision"`
 	Finding               int64  `json:"finding"`
 	TargetPullNumber      int64  `json:"target_pull_number"`
@@ -110,19 +194,22 @@ func ValidateReviewRouteID(id string) error {
 	return nil
 }
 func ValidateReviewRouteRequest(r ReviewRouteRequest) error {
-	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || (r.TargetPullNumber != 0 && !validPullNumber(r.TargetPullNumber)) || !controlText(r.Reason, 2048, true) {
+	if (r.TargetPullNumber == 0) != r.Unassigned || !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !(r.TargetPullNumber == 0 || validPullNumber(r.TargetPullNumber)) || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil
 }
 func ValidateReviewRouteDecisionRequest(r ReviewRouteDecisionRequest) error {
-	if r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || !oneReviewOf(r.Disposition, "accepted", "rejected") || !controlText(r.Reason, 2048, true) {
+	if r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil
 }
 func ValidateReviewRouteFixRequest(r ReviewRouteFixRequest) error {
-	if r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || r.ExpectedSHA != "" && !controlHex(r.ExpectedSHA, 40) || !controlHex(r.FixSHA, 40) || !controlText(r.ProofNote, 2048, true) {
+	if err := reviewFixSHAValidation("", r.ExpectedSHA, r.FixSHA); err != nil {
+		return err
+	}
+	if r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || !controlText(r.ProofNote, 2048, true) {
 		return mutationValidation()
 	}
 	return nil
@@ -150,8 +237,14 @@ func (c *Client) ReviewFindingRoute(ctx context.Context, id string) (ReviewRoute
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "routes", id), nil, true, "", nil, http.StatusOK, false, &value, 256<<10, decodeReviewResponse); err != nil {
 		return ReviewRouteDetail{}, err
 	}
+	if value.Entry != nil {
+		if !validRouteEntry(*value.Entry, id, c.identity.ProjectID) || value.Route != (ReviewRoute{}) || value.SourceAnchor != (ReviewAnchor{}) {
+			return ReviewRouteDetail{}, invalidResponse()
+		}
+		return value, nil
+	}
 	r, a, f := value.Route, value.SourceAnchor, value.SourceFinding
-	if r.ID != id || r.ProjectID != c.identity.ProjectID || r.RepositoryID <= 0 || ValidateReviewEvidenceID(r.SourceEvidenceID) != nil || r.Finding < 0 || r.Finding >= 100 || !validPullNumber(r.SourcePullNumber) || r.SourcePullNumber == r.TargetPullNumber || !controlHex(r.SourceHeadSHA, 40) || !controlText(r.RoutingReason, 2048, true) || !validID(r.RoutingActorID) || !controlTime(r.CreatedAt) || !controlTime(r.UpdatedAt) || !validControlAnchor(a) || a.RepositoryID != r.RepositoryID || a.PullNumber != r.SourcePullNumber || a.CandidateSHA != r.SourceHeadSHA || f.Finding != r.Finding || !validRouteSourceFinding(f) || !validCompactFindingRoute(ReviewFindingRoute{ID: r.ID, TargetPullNumber: r.TargetPullNumber, Revision: r.Revision, State: r.State, Disposition: r.Disposition, Reason: r.Reason, Actor: r.ActorID, DecidedAt: r.DecidedAt, FixSHA: r.FixSHA, ProofNote: r.ProofNote, FixedAt: r.FixedAt}) {
+	if r.ID != id || r.ProjectID != c.identity.ProjectID || r.RepositoryID <= 0 || ValidateReviewEvidenceID(r.SourceEvidenceID) != nil || r.Finding < 0 || r.Finding >= 100 || !validPullNumber(r.SourcePullNumber) || r.SourcePullNumber == r.TargetPullNumber || !controlHex(r.SourceHeadSHA, 40) || !controlText(r.RoutingReason, 2048, true) || !validID(r.RoutingActorID) || !controlTime(r.CreatedAt) || !controlTime(r.UpdatedAt) || !validControlAnchor(a) || a.RepositoryID != r.RepositoryID || a.PullNumber != r.SourcePullNumber || a.CandidateSHA != r.SourceHeadSHA || f.Finding != r.Finding || !validRouteSourceFinding(f) || !validFindingRoute(ReviewFindingRoute{ID: r.ID, TargetPullNumber: r.TargetPullNumber, Revision: r.Revision, State: r.State, Disposition: r.Disposition, Reason: r.Reason, Actor: r.ActorID, DecidedAt: r.DecidedAt, FixSHA: r.FixSHA, ProofNote: r.ProofNote, FixedAt: r.FixedAt}) {
 		return ReviewRouteDetail{}, invalidResponse()
 	}
 	created, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
@@ -171,19 +264,10 @@ func (c *Client) ReviewFindingRoute(ctx context.Context, id string) (ReviewRoute
 }
 
 func validRouteSourceFinding(f ReviewEvidenceFinding) bool {
-	// Hosted replies identify their provider source. Other retained routes may
-	// come from CLI, whose canonical parser accepts longer UTF-8 titles.
-	titleLimit := reviewprovider.MaxFindingTitleBytes
-	if f.Source != nil {
-		titleLimit = 500
-	}
-	return controlText(f.Title, titleLimit, true) && controlText(f.Detail, 16<<10, false) && oneReviewOf(f.Severity, "info", "low", "medium", "high", "critical", "unknown") && (f.Path == "" || controlPath(f.Path)) && f.StartLine >= 0 && f.EndLine >= 0 && (f.StartLine == 0 || f.EndLine == 0 || f.EndLine >= f.StartLine)
+	return controlText(f.Title, reviewprovider.MaxFindingTitleBytes, true) && controlText(f.Detail, reviewprovider.MaxFindingDetailBytes, false) && oneReviewOf(f.Severity, "info", "low", "medium", "high", "critical", "unknown") && (f.Path == "" || controlPath(f.Path)) && f.StartLine >= 0 && f.EndLine >= 0 && (f.StartLine == 0 || f.EndLine == 0 || f.EndLine >= f.StartLine)
 }
-
-// A stored finding may carry an explicitly unassigned route. The response
-// shape checks require an explicit non-null target before this validation.
-func validCompactFindingRoute(r ReviewFindingRoute) bool {
-	if ValidateReviewRouteID(r.ID) != nil || r.TargetPullNumber != 0 && !validPullNumber(r.TargetPullNumber) || r.Revision < 1 || !oneReviewOf(r.State, "active", "superseded") || !oneReviewOf(r.Disposition, "unadjudicated", "accepted", "rejected") || !controlText(r.Reason, 2048, false) || !controlText(r.ProofNote, 2048, false) {
+func validFindingRoute(r ReviewFindingRoute) bool {
+	if ValidateReviewRouteID(r.ID) != nil || !(r.TargetPullNumber == 0 || validPullNumber(r.TargetPullNumber)) || r.Revision < 1 || !oneReviewOf(r.State, "active", "superseded") || !oneReviewOf(r.Disposition, "unadjudicated", "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, false) || !controlText(r.ProofNote, 2048, false) {
 		return false
 	}
 	if r.Disposition == "unadjudicated" {
@@ -195,7 +279,7 @@ func validCompactFindingRoute(r ReviewFindingRoute) bool {
 	if r.FixSHA == "" {
 		return r.ProofNote == "" && r.FixedAt == ""
 	}
-	return validPullNumber(r.TargetPullNumber) && r.State == "active" && r.Disposition == "accepted" && controlHex(r.FixSHA, 40) && controlText(r.ProofNote, 2048, true) && controlTime(r.FixedAt)
+	return r.State == "active" && r.Disposition == "accepted" && controlHex(r.FixSHA, 40) && controlText(r.ProofNote, 2048, true) && controlTime(r.FixedAt)
 }
 
 func (c *Client) ReviewFindingRoutes(ctx context.Context, number int64, options PageOptions) (ReviewRoutePage, error) {
@@ -216,7 +300,11 @@ func (c *Client) ReviewFindingRoutes(ctx context.Context, number int64, options 
 	}
 	seen := map[string]bool{}
 	for _, r := range value.Items {
-		if ValidateReviewRouteID(r.ID) != nil || seen[r.ID] || r.Revision < 1 || ValidateReviewEvidenceID(r.SourceEvidenceID) != nil || r.Finding < 0 || r.Finding >= 100 || !validPullNumber(r.SourcePullNumber) || r.SourcePullNumber == number || r.TargetPullNumber != number || !oneReviewOf(r.Disposition, "unadjudicated", "accepted", "rejected") || r.HasFix && r.Disposition != "accepted" || !controlTime(r.CreatedAt) {
+		source := ValidateReviewEvidenceID(r.SourceEvidenceID) == nil && r.Finding >= 0 && r.Finding < 100 && validPullNumber(r.SourcePullNumber) && r.Title == ""
+		if r.Entry {
+			source = r.SourceEvidenceID == "" && r.Finding == 0 && (r.SourcePullNumber == 0 || validPullNumber(r.SourcePullNumber)) && controlText(r.Title, maxRouteEntryTitleBytes, true)
+		}
+		if ValidateReviewRouteID(r.ID) != nil || seen[r.ID] || r.Revision < 1 || !source || r.SourcePullNumber == number || r.TargetPullNumber != number || !oneReviewOf(r.Disposition, "unadjudicated", "accepted", "rejected", "deferred") || r.HasFix && r.Disposition != "accepted" || !controlTime(r.CreatedAt) {
 			return ReviewRoutePage{}, invalidResponse()
 		}
 		seen[r.ID] = true

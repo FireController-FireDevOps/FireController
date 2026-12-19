@@ -10,13 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
 func previewTransfer(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.AdminScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -54,7 +55,7 @@ func previewTransfer(store *core.Store) http.HandlerFunc {
 
 func applyTransfer(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.AdminScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -107,11 +108,6 @@ func applyTransfer(store *core.Store) http.HandlerFunc {
 }
 
 func publishTransfer(ctx context.Context, tx *sql.Tx, scope core.Scope, req TransferRequest, body []byte, plan transferPlan) (Receipt, error) {
-	return publishTransferSnapshot(ctx, tx, scope, req, body, plan, true)
-}
-
-// Subagent reports reuse this writer without acquiring historical import provenance.
-func publishTransferSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, req TransferRequest, body []byte, plan transferPlan, importedHistory bool) (Receipt, error) {
 	next := plan.revision + 1
 	id := core.NewID("review_snapshot")
 	recorded := time.Now().UTC().Format(time.RFC3339Nano)
@@ -157,21 +153,10 @@ func publishTransferSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, 
 		}
 	}
 	for _, group := range req.Groups {
-		if group.Source == externalHostedSource {
-			continue // Already proved exact by admission; observer retains sole write authority.
-		}
 		for _, pull := range group.Pulls {
 			selected := plan.pulls[pull.Number]
 			for _, run := range pull.Runs {
-				position := selected.runs[runOpaqueID(scope.ProjectID, group.Source, run.SourceRunID)]
-				if !importedHistory && group.Source == subagentSource {
-					var err error
-					position, err = orderLiveSubagentRun(ctx, write, tx, pull.Number, run, position)
-					if err != nil {
-						return Receipt{}, err
-					}
-				}
-				if err := write.run(ctx, tx, group.Source, pull.Number, position, run); err != nil {
+				if err := write.run(ctx, tx, group.Source, pull.Number, selected.runs[runOpaqueID(scope.ProjectID, group.Source, run.SourceRunID)], run); err != nil {
 					return Receipt{}, err
 				}
 			}
@@ -217,13 +202,6 @@ func publishTransferSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, 
 			}
 			scoped[number][key] = change
 		}
-		// All per-pull writers use the same verified prior snapshot selection.
-		// Load it once before copying the writer; pending writes stay per pull.
-		if len(plan.order) > 0 {
-			if err := write.loadPriorQueue(ctx, tx); err != nil {
-				return Receipt{}, err
-			}
-		}
 		for _, number := range plan.order {
 			selected := plan.pulls[number]
 			total, ok := totals[number]
@@ -240,7 +218,7 @@ func publishTransferSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, 
 			if local.pending == nil {
 				local.pending = map[string]historyCurrentChange{}
 			}
-			if err := rebuildCurrentSummary(ctx, tx, &local, id, number, selected.position, selected.body, total, !importedHistory); err != nil {
+			if err := rebuildCurrentSummary(ctx, tx, &local, id, number, selected.position, selected.body, total); err != nil {
 				return Receipt{}, err
 			}
 			for key, change := range local.pending {
@@ -257,7 +235,7 @@ func publishTransferSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, 
 	if err := write.applyCurrent(ctx, tx, id, plan.revision); err != nil {
 		return Receipt{}, err
 	}
-	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, map[string]any{"snapshot_id": id, "source": req.Publisher, "imported_history": importedHistory, "coverage": "partial"}); err != nil {
+	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, map[string]any{"snapshot_id": id, "source": req.Publisher, "imported_history": true, "coverage": "partial"}); err != nil {
 		return Receipt{}, err
 	}
 	if err := publicsite.Refresh(ctx, tx, scope.ProjectID, PublicSiteReviewFacts); err != nil {

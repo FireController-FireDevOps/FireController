@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
 
 func mapCLIService(t *testing.T) *serviceFixture {
@@ -228,14 +228,12 @@ func TestProjectMapCommandsSectionAndPosition(t *testing.T) {
 			t.Fatal(code, out, diagnostic)
 		}
 	})
-	t.Run("invalid_positions", func(t *testing.T) {
-		for _, position := range []any{nil, -1, 1000001} {
-			content["position"] = position
-			bad := mapCLIFile(t, content)
-			code, out, diagnostic = mutationInvoke(t, filepath.Join(t.TempDir(), "missing-profiles"), "chosen", "map", "create", "--file", bad, "--key", "invalid-section")
-			if code != cli.ExitUsage || out != "" || !strings.Contains(diagnostic, "invalid_map_file") {
-				t.Fatal(code, out, diagnostic)
-			}
+	for _, position := range []any{nil, -1, 1000001} {
+		content["position"] = position
+		bad := mapCLIFile(t, content)
+		code, out, diagnostic = mutationInvoke(t, filepath.Join(t.TempDir(), "missing-profiles"), "chosen", "map", "create", "--file", bad, "--key", "invalid-section")
+		if code != cli.ExitUsage || out != "" || !strings.Contains(diagnostic, "invalid_map_file") {
+			t.Fatal(code, out, diagnostic)
 		}
-	})
+	}
 }

@@ -8,25 +8,17 @@ import (
 	"math"
 	"slices"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
-const maxExecutionConfigurationBytes = 256 << 10
-
-func validateExecutionConfigurationSize(body string) error {
-	if len(body) > maxExecutionConfigurationBytes {
-		return invalid()
-	}
-	return nil
-}
-
 func validateConfigurationShape(c Configuration) error {
-	if !identifier.MatchString(c.CapabilityID) || c.ExpectedRevision == nil || *c.ExpectedRevision < 0 || c.Mode != "independent" && c.Mode != "stacked" || c.Queue == nil || len(c.Channels) == 0 || len(c.Channels) > 2 {
+	if c.QueueSortMode != "" && c.QueueSortMode != "auto" && c.QueueSortMode != "manual" {
 		return invalid()
 	}
-	if c.QueueSortMode != "" && c.QueueSortMode != "manual" && c.QueueSortMode != "auto" {
+	if !identifier.MatchString(c.CapabilityID) || c.ExpectedRevision == nil || *c.ExpectedRevision < 0 || c.Mode != "independent" && c.Mode != "stacked" || c.Queue == nil || len(c.Channels) == 0 || len(c.Channels) > 2 {
 		return invalid()
 	}
 	numbers := map[int64]bool{}
@@ -65,20 +57,31 @@ func (e *Engine) validateConfiguration(c Configuration) error {
 // Configure retains every configuration revision. An update never silently
 // rebinds an already queued request to another provider or source policy.
 func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c Configuration) (json.RawMessage, error) {
-	scope = scope.RequireAdministration()
+	return e.configure(ctx, scope, key, c, false)
+}
+
+// configureSetup is the review_execution_configure path: it sets up execution
+// and changes capability and queue. Mode, channels, pause and sorting of a
+// configured project are settings with one write path, the settings API.
+func (e *Engine) configureSetup(ctx context.Context, scope core.Scope, key string, c Configuration) (json.RawMessage, error) {
+	return e.configure(ctx, scope, key, c, true)
+}
+
+func settingsChanged(previous, c Configuration) bool {
+	return c.Mode != previous.Mode || !slices.Equal(c.Channels, previous.Channels) || c.Paused != previous.Paused || c.QueueSortMode != previous.QueueSortMode
+}
+
+func (e *Engine) configure(ctx context.Context, scope core.Scope, key string, c Configuration, settingsFixed bool) (json.RawMessage, error) {
 	if err := validateConfigurationShape(c); err != nil {
 		return nil, err
 	}
-	if err := validateExecutionConfigurationSize(encoded(c)); err != nil {
-		return nil, err
+	if !identifier.MatchString(scope.ProjectID) {
+		return nil, invalid()
 	}
 	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.configure", Target: "configuration", Key: key, Request: c}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var revision int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM review_execution_config WHERE project_id=?`, scope.ProjectID).Scan(&revision); err != nil {
 			return nil, err
-		}
-		if revision != *c.ExpectedRevision {
-			return nil, conflict()
 		}
 		var previous Configuration
 		if revision > 0 {
@@ -88,184 +91,155 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 				return nil, err
 			}
 		}
-		// Unrelated configuration updates keep the current queue ordering mode.
+		if c.QueueSortMode != "" && !e.queueSortingWrites {
+			return nil, core.Fail("queue_sorting_upgrade_required", "Queue sorting changes require compatible backup and rollback readers.", 409)
+		}
+		// Older clients omit sorting; do not silently reset an explicit project choice.
 		if c.QueueSortMode == "" && revision > 0 {
 			c.QueueSortMode = previous.QueueSortMode
 		}
-		operator, err := core.IsInstanceAdministrator(ctx, tx, scope)
-		if err != nil {
-			return nil, err
+		if settingsFixed && revision > 0 && settingsChanged(previous, c) {
+			return nil, core.Fail("setting_owned", "Mode, channels, pause and queue sorting are settings: change them with setting_set settings.review.mode, .channels, .paused or .queue_sort, and send their current values here.", 409)
 		}
-		if !operator && (revision == 0 || c.CapabilityID != previous.CapabilityID) {
-			return nil, core.Fail("operator_capability_binding_required", "A service operator must establish or change this project's provider capability; preserve its current capability_id for project management.", 403)
+		if revision == 0 || c.CapabilityID != previous.CapabilityID {
+			rule := permissions.ReviewConfiguration()
+			var operator bool
+			if rule.Required(permissions.Capability) == permissions.InstanceAdmin {
+				var err error
+				operator, err = core.IsInstanceAdministrator(ctx, tx, scope.PrincipalID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !operator && e.managerSelectable[c.CapabilityID] && rule.Required(permissions.SelectableCapability) == permissions.Manager {
+				operator = e.store.AuthorizeProjectManager(ctx, tx, scope) == nil
+			}
+			if !operator {
+				return nil, core.Fail("operator_capability_binding_required", "A service operator must establish or change this project's provider capability unless it is marked manager-selectable and you manage this project; preserve its current capability_id.", 403)
+			}
 		}
 		if err := e.validateConfiguration(c); err != nil {
 			return nil, err
 		}
-		if e.publishQueue && revision > 0 && onlyPauseChanged(previous, c) {
-			return persistPauseOnlyConfiguration(ctx, tx, scope, c.Paused, revision)
+		// Check current installation support before revision conflicts for new
+		// writes. Authorized exact receipt replay has already returned from
+		// Mutate, so removing a capability never invalidates historical recovery.
+		if revision != *c.ExpectedRevision {
+			return nil, conflict()
 		}
-		if e.publishQueue && !slices.Equal(previous.Queue, c.Queue) {
-			if err := checkExecutionRemoval(ctx, tx, scope.ProjectID, previous.Queue, c.Queue); err != nil {
-				return nil, err
-			}
+		var operation string
+		err := tx.QueryRowContext(ctx, `SELECT o.id FROM json_each(?2) old
+ JOIN review_operations o ON o.project_id=?1 AND o.pull_number=old.value
+ WHERE o.state NOT IN ('completed','held','failed','cancelled','rate_limited')
+ AND old.value NOT IN (SELECT value FROM json_each(?3)) ORDER BY o.created_at,o.id LIMIT 1`, scope.ProjectID, encoded(previous.Queue), encoded(c.Queue)).Scan(&operation)
+		if err == nil {
+			return nil, queueOperationPending(operation)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
 		}
 		return e.persistConfiguration(ctx, tx, scope, previous, c, revision, 0, nil)
 	})
 }
 
-// A pause toggle is a control write, not a choice between retained queues.
-func onlyPauseChanged(previous, next Configuration) bool {
-	return previous.Paused != next.Paused &&
-		previous.CapabilityID == next.CapabilityID &&
-		previous.Mode == next.Mode &&
-		previous.QueueSortMode == next.QueueSortMode &&
-		slices.Equal(previous.Queue, next.Queue) &&
-		slices.Equal(previous.Channels, next.Channels)
-}
-
-func persistPauseOnlyConfiguration(ctx context.Context, tx *sql.Tx, scope core.Scope, paused bool, revision int64) (Receipt, error) {
-	if revision == math.MaxInt64 {
-		return Receipt{}, core.Fail("revision_exhausted", "The execution configuration revision cannot advance further.", 409)
-	}
-	// The caller read and validated this exact revision in the mutation.
-	// Preserve its stored queue array or reference verbatim and do not
-	// touch Delivery membership, its revision, or default round controls.
-	var body string
-	err := tx.QueryRowContext(ctx, `SELECT json_set(body_json,'$.expected_revision',?2,'$.paused',json(?3))
- FROM review_execution_config WHERE project_id=?1 AND revision=?2`, scope.ProjectID, revision, encoded(paused)).Scan(&body)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Receipt{}, conflict()
-	}
-	if err != nil {
-		return Receipt{}, err
-	}
-	if err := validateExecutionConfigurationSize(body); err != nil {
-		return Receipt{}, err
-	}
-	// Check the body as read by execution, not just the shorter stored queue reference.
-	resolved, err := resolveConfigurationQueue(ctx, tx, scope.ProjectID, body)
-	if err != nil {
-		return Receipt{}, err
-	}
-	if err := validateExecutionConfigurationSize(resolved); err != nil {
-		return Receipt{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,?,?)`, scope.ProjectID, revision+1, body); err != nil {
-		return Receipt{}, err
-	}
-	return finishConfigurationRevision(ctx, tx, scope, revision+1, paused)
-}
-
-// persistConfiguration records the configuration and its Delivery projection
-// under the same revision guard and transaction as default round enrollment.
-func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope core.Scope, previous, c Configuration, revision, restore int64, retired *reviews.RetiredPull) (Receipt, error) {
-	if err := validateExecutionConfigurationSize(encoded(c)); err != nil {
-		return Receipt{}, err
+// persistConfiguration is shared by full replacement and narrow
+// ordinary queue edits. Callers establish authority and the exact prior revision.
+// A nonnil order scopes bulk reorder publication to only the selected PR slots.
+func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope core.Scope, previous, c Configuration, revision, restore int64, order []int64) (Receipt, error) {
+	if restore != 0 && e.publishQueue == nil {
+		return Receipt{}, core.Fail("review_projection_unavailable", "Restoring a retired PR requires the native review queue projection.", 409)
 	}
 	if revision == math.MaxInt64 {
 		return Receipt{}, core.Fail("revision_exhausted", "The execution configuration revision cannot advance further.", 409)
 	}
-	if e.publishQueue {
-		if err := reviews.CheckExecutionMembershipWrite(ctx, tx, scope.ProjectID, previous.Queue, c.Queue, revision > 0); err != nil {
-			return Receipt{}, err
-		}
-	}
-	policy, err := readEnrollmentPolicyPin(ctx, tx, scope.ProjectID)
+	// Enrolling a new PR/channel installs the current project plan atomically.
+	// Existing pairs are deliberately untouched by pause/order/capability
+	// edits, including installations upgraded from unconfigured controls.
+	defaults, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
 	if err != nil {
 		return Receipt{}, err
 	}
-	enrolled := make(map[int64]bool, len(previous.Queue))
+	queries := newEnrollmentQueries(tx)
+	defer queries.close()
+	previouslyEnrolled := make(map[int64]bool, len(previous.Queue))
 	for _, pull := range previous.Queue {
-		enrolled[pull] = true
+		previouslyEnrolled[pull] = true
 	}
 	for _, pull := range c.Queue {
-		defaults := policy.fallback
-		if !enrolled[pull] && pull != restore {
-			defaults = pullEnrollmentDefaults(ctx, tx, policy, pull)
+		pullDefaults := defaults.Fallback
+		if defaults.Tiers != nil && !previouslyEnrolled[pull] && pull != restore {
+			pullDefaults = applyEnrollmentTiers(defaults.Fallback, defaults.Tiers, enrollmentFileCount(ctx, queries, scope.ProjectID, pull))
 		}
 		for _, channel := range c.Channels {
-			if enrolled[pull] && slices.Contains(previous.Channels, channel) {
+			if previouslyEnrolled[pull] && slices.Contains(previous.Channels, channel) {
 				continue
 			}
 			// Removing and re-adding a legacy pair must not grant new rounds
 			// over retained native work that was accepted without a control.
 			var retained bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel=?)`, scope.ProjectID, pull, channel).Scan(&retained); err != nil {
+			if err := queries.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel=?)`, scope.ProjectID, pull, channel).Scan(&retained); err != nil {
 				return Receipt{}, err
 			}
 			if retained {
 				continue
 			}
-			bounds := defaults.CLI
+			bounds := pullDefaults.CLI
 			if channel == "hosted" {
-				bounds = defaults.Hosted
+				bounds = pullDefaults.Hosted
 			}
-			if err := initializeRoundControl(ctx, tx, scope, pull, channel, bounds.Minimum, bounds.Maximum); err != nil {
+			if err := initializeRoundControlQueries(ctx, tx, queries, scope, pull, channel, bounds.Minimum, bounds.Maximum); err != nil {
+				return Receipt{}, err
+			}
+		}
+	}
+	projectionChanged := false
+	written := (order == nil || !slices.Equal(previous.Queue, c.Queue))
+	if written {
+		if err := insertExecutionConfiguration(ctx, tx, scope.ProjectID, revision+1, c); err != nil {
+			return Receipt{}, err
+		}
+	}
+	if e.publishQueue != nil {
+		publishedQueue := c.Queue
+		projectionChanged, err = e.publishQueue(ctx, tx, scope, previous.Queue, publishedQueue, restore)
+		if err != nil {
+			return Receipt{}, err
+		}
+	}
+	if order != nil && slices.Equal(previous.Queue, c.Queue) && !projectionChanged {
+		return Receipt{ID: scope.ProjectID, State: "unchanged", Revision: revision}, nil
+	}
+	for _, number := range c.Queue {
+		if !previouslyEnrolled[number] {
+			if err := e.followExplicitWork(ctx, tx, scope, number); err != nil {
 				return Receipt{}, err
 			}
 		}
 	}
 	revision++
-	if err := insertExecutionConfiguration(ctx, tx, scope.ProjectID, revision, c); err != nil {
-		return Receipt{}, err
-	}
-	if e.publishQueue {
-		var err error
-		if retired != nil {
-			_, err = reviews.PublishExecutionRetirement(ctx, tx, scope, c.Queue, *retired)
-		} else {
-			_, err = reviews.PublishExecutionQueue(ctx, tx, scope, previous.Queue, c.Queue, restore)
-		}
-		if err != nil {
+	if !written {
+		if err := insertExecutionConfiguration(ctx, tx, scope.ProjectID, revision, c); err != nil {
 			return Receipt{}, err
 		}
 	}
-	return finishConfigurationRevision(ctx, tx, scope, revision, c.Paused)
-}
-
-func finishConfigurationRevision(ctx context.Context, tx *sql.Tx, scope core.Scope, revision int64, paused bool) (Receipt, error) {
-	if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", scope.ProjectID, revision, map[string]any{"revision": revision, "paused": paused}); err != nil {
+	if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", scope.ProjectID, revision, map[string]any{"revision": revision, "paused": c.Paused}); err != nil {
 		return Receipt{}, err
 	}
 	return Receipt{ID: scope.ProjectID, State: "configured", Revision: revision}, nil
 }
 
-func checkExecutionRemoval(ctx context.Context, tx *sql.Tx, project string, previous, next []int64) error {
-	var operation string
-	err := tx.QueryRowContext(ctx, `SELECT o.id FROM json_each(?2) old
- JOIN review_operations o ON o.project_id=?1 AND o.pull_number=old.value
- WHERE (o.state NOT IN ('completed','held','failed','cancelled','rate_limited')
- OR (o.state='held' AND EXISTS(
- SELECT 1 FROM review_execution_reservations r
- JOIN review_execution_attempts a ON a.id=r.attempt_id
- WHERE a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id)))
- AND old.value NOT IN (SELECT value FROM json_each(?3)) ORDER BY o.created_at,o.id LIMIT 1`, project, encoded(previous), encoded(next)).Scan(&operation)
-	if err == nil {
-		return &core.Error{Code: "review_queue_operation_pending", Message: "This PR has a pending review operation; removal does not cancel it.", Status: 409, Details: map[string]string{"operation_id": operation}}
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	return err
+type configurationWriter interface {
+	reviews.HistoryQuery
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func insertExecutionConfiguration(ctx context.Context, tx *sql.Tx, project string, revision int64, c Configuration) error {
-	body, err := reviews.StoredQueueConfiguration(ctx, tx, project, encoded(c), c.Queue)
+func insertExecutionConfiguration(ctx context.Context, q configurationWriter, project string, revision int64, config Configuration) error {
+	body, err := reviews.StoredQueueConfiguration(ctx, q, project, encoded(config), config.Queue)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,?,?)`, project, revision, body)
+	_, err = q.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,?,?)`, project, revision, body)
 	return err
-}
-
-func resolveConfigurationQueue(ctx context.Context, q reviews.HistoryQuery, project string, body string) (string, error) {
-	resolved, err := reviews.ResolveQueueConfiguration(ctx, q, project, body)
-	var storage *core.Error
-	if errors.As(err, &storage) && storage.Code == "storage_unavailable" {
-		return "", newStoredUnavailable(storedConfigurationHistory, "Stored review configuration is unavailable.")
-	}
-	return resolved, err
 }
 
 func readConfiguration(ctx context.Context, tx *sql.Tx, project string) (Configuration, int64, error) {
@@ -280,14 +254,14 @@ func readConfiguration(ctx context.Context, tx *sql.Tx, project string) (Configu
 	}
 	revision, revisionOK := rawRevision.(int64)
 	body, bodyOK := rawBody.(string)
-	if bodyOK && len(body) <= maxExecutionConfigurationBytes {
-		body, err = resolveConfigurationQueue(ctx, tx, project, body)
+	if bodyOK {
+		body, err = reviews.ResolveQueueConfiguration(ctx, tx, project, body)
 		if err != nil {
 			return c, 0, err
 		}
 	}
-	if !revisionOK || revision < 1 || !bodyOK || len(body) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
-		return c, 0, newStoredUnavailable(storedConfigurationHistory, "Stored review configuration is unavailable.")
+	if !revisionOK || revision < 1 || !bodyOK || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
+		return c, 0, &automaticProjectStateError{newStoredUnavailable(storedConfigurationHistory, "Stored review configuration is unavailable.")}
 	}
 	return c, revision, nil
 }
@@ -299,7 +273,11 @@ func (e *Engine) Enqueue(ctx context.Context, scope core.Scope, key string, r Re
 		return nil, invalid()
 	}
 	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.request", Target: "requests", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		return e.enqueueRequestInLane(ctx, tx, scope, r, true)
+		receipt, err := e.enqueueRequestTx(ctx, tx, scope, r, "")
+		if err == nil {
+			err = e.followExplicitWork(ctx, tx, scope, r.PullNumber)
+		}
+		return receipt, err
 	})
 	if err == nil {
 		select {
@@ -315,24 +293,19 @@ const (
 	requestGlobalCapacity  = 256
 )
 
-// enqueueRequestTx preserves ordinary admission inside a selection child transaction.
-func reviewRequestCapacityAvailable(ctx context.Context, tx *sql.Tx, project string) (bool, error) {
-	var local, total int
-	err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN project_id=? THEN 1 ELSE 0 END),0) FROM review_operations WHERE state IN ('queued','preparing','posting','active','uncertain')`, project).Scan(&total, &local)
-	return err == nil && local < requestProjectCapacity && total < requestGlobalCapacity, err
-}
-
-func (e *Engine) enqueueRequestTx(ctx context.Context, tx *sql.Tx, scope core.Scope, r Request) (Receipt, error) {
-	return e.enqueueRequestInLane(ctx, tx, scope, r, false)
-}
-
-func (e *Engine) enqueueRequestInLane(ctx context.Context, tx *sql.Tx, scope core.Scope, r Request, direct bool) (Receipt, error) {
+// enqueueRequestTx shares native acceptance after the caller has established
+// current authority. scope supplies checked attribution; it is not authentication.
+// A selection or equivalent-source successor carries its original private binding.
+func (e *Engine) enqueueRequestTx(ctx context.Context, tx *sql.Tx, scope core.Scope, r Request, binding string) (Receipt, error) {
+	if err := requirePullScheduling(ctx, tx, scope.ProjectID, r.PullNumber); err != nil {
+		return Receipt{}, err
+	}
 	c, revision, err := readConfiguration(ctx, tx, scope.ProjectID)
 	if err != nil {
 		return Receipt{}, err
 	}
 	if revision != r.ExpectedConfigurationRevision {
-		return Receipt{}, conflict()
+		return Receipt{}, configurationRevisionConflict(revision)
 	}
 	if c.Paused {
 		return Receipt{}, core.Fail("reviews_paused", "Review execution is paused for this project.", 409)
@@ -343,40 +316,36 @@ func (e *Engine) enqueueRequestInLane(ctx context.Context, tx *sql.Tx, scope cor
 	if !slices.Contains(c.Queue, r.PullNumber) || !slices.Contains(c.Channels, r.Channel) {
 		return Receipt{}, core.Fail("review_not_configured", "The selected PR or channel is not configured.", 409)
 	}
+	capability := e.capabilities[c.CapabilityID]
+	if binding == "" {
+		binding = capability.operationFingerprint(r.Channel)
+	} else if !capability.matchesOperation(r.Channel, binding) {
+		return Receipt{}, conflict()
+	}
 	var pending string
 	err = tx.QueryRowContext(ctx, `SELECT id FROM review_operations WHERE project_id=? AND pull_number=? AND channel=? AND state IN ('queued','preparing','posting','active','uncertain') ORDER BY created_at,id LIMIT 1`, scope.ProjectID, r.PullNumber, r.Channel).Scan(&pending)
 	if err == nil {
-		return Receipt{}, &core.Error{Code: "review_inflight", Message: "This PR already has a pending review request; keep or control that original operation.", Status: 409, Details: map[string]string{"operation_id": pending}}
+		channelName := "CLI"
+		if r.Channel == "hosted" {
+			channelName = "Hosted"
+		}
+		return Receipt{}, &core.Error{Code: "review_inflight", Message: "This PR already has a pending " + channelName + " review request; keep or control that original operation.", Status: 409, Details: map[string]string{"operation_id": pending}}
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Receipt{}, err
 	}
-	// An accepted automatic selection occupies the project’s Hosted lane
-	// until it settles. The selection’s own child must still be admitted.
-	if direct && r.Channel == "hosted" {
-		var automatic bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections s
-                JOIN review_automatic_selections a ON a.project_id=s.project_id AND a.selection_id=s.id
-                WHERE s.project_id=? AND s.channel='hosted' AND s.configuration_revision=? AND s.state IN ('queued','selecting'))`,
-			scope.ProjectID, r.ExpectedConfigurationRevision).Scan(&automatic); err != nil {
-			return Receipt{}, err
-		}
-		if automatic {
-			return Receipt{}, core.Fail("review_selection_inflight", "An automatic Hosted selection already holds this lane; wait for the accepted selection.", 409)
-		}
-	}
 	if r.Channel == "hosted" {
-		if err := e.adoptHostedReplyWaitsFor(ctx, tx, e.sampleExecutionTime().UTC(), scope.ProjectID, r.PullNumber, ""); err != nil {
+		// Adopt reply-pending holds now: the periodic adoption can lag a new
+		// request by a minute, which let FireMUD #3445 post a second allowance
+		// query per head (8 Dec 2026) and burn chat allowance.
+		if err := e.adoptHostedReplyWaits(ctx, tx, e.sampleExecutionTime().UTC()); err != nil {
 			return Receipt{}, err
 		}
-		if err := e.requireNoHostedReplyWait(ctx, tx, scope.ProjectID, r.PullNumber); err != nil {
+		if err := requireNoHostedReplyWait(ctx, tx, scope.ProjectID, r.PullNumber, r.HeadSHA); err != nil {
 			return Receipt{}, err
 		}
 	}
 	if err := requireSourceObligationsClear(ctx, tx, scope.ProjectID, r.PullNumber); err != nil {
-		return Receipt{}, err
-	}
-	if err := requirePullScheduling(ctx, tx, scope.ProjectID, r.PullNumber); err != nil {
 		return Receipt{}, err
 	}
 	if err := requireExternalHostedSettled(ctx, tx, scope.ProjectID, r.PullNumber, r.Channel); err != nil {
@@ -386,36 +355,36 @@ func (e *Engine) enqueueRequestInLane(ctx context.Context, tx *sql.Tx, scope cor
 	if err != nil {
 		return Receipt{}, err
 	}
-	if slices.Contains(policy.Policy.PausedChannels, r.Channel) {
-		return Receipt{}, core.Fail("reviews_paused", "Review execution is paused for this channel.", 409)
-	}
 	if err := checkIncomingRoutesForReview(ctx, tx, scope.ProjectID, r.PullNumber, policy.Policy); err != nil {
 		return Receipt{}, err
 	}
-	available, err := reviewRequestCapacityAvailable(ctx, tx, scope.ProjectID)
-	if err != nil {
+	var local, total int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN project_id=? THEN 1 ELSE 0 END),0) FROM review_operations WHERE state IN ('queued','preparing','posting','active','uncertain')`, scope.ProjectID).Scan(&total, &local); err != nil {
 		return Receipt{}, err
 	}
-	if !available {
+	if local >= requestProjectCapacity || total >= requestGlobalCapacity {
 		return Receipt{}, core.Fail("overloaded", "Review request capacity is occupied; recover or finish existing operations.", 503)
 	}
 	id, at := core.NewID("review_operation"), stamp()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO review_operations(id,project_id,actor_id,worker_id,configuration_revision,policy_revision,capability_fingerprint,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,allow_out_of_order,override_file_limit) VALUES(?,?,?,?,?,?,?,?,?,?,'queued',1,'','',?,?,?,?)`, id, scope.ProjectID, scope.PrincipalID, scope.WorkerID, revision, policy.Revision, e.capabilities[c.CapabilityID].Fingerprint, r.PullNumber, r.Channel, r.HeadSHA, at, at, r.AllowOutOfOrder, r.OverrideFileLimit); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO review_operations(id,project_id,actor_id,worker_id,configuration_revision,policy_revision,capability_fingerprint,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,allow_out_of_order,override_file_limit) VALUES(?,?,?,?,?,?,?,?,?,?,'queued',1,'','',?,?,?,?)`, id, scope.ProjectID, scope.PrincipalID, scope.WorkerID, revision, policy.Revision, binding, r.PullNumber, r.Channel, r.HeadSHA, at, at, r.AllowOutOfOrder, r.OverrideFileLimit); err != nil {
 		return Receipt{}, err
 	}
-	if err = bindRoundControl(ctx, tx, Operation{ID: id, ProjectID: scope.ProjectID, PullNumber: r.PullNumber, Channel: r.Channel}); err != nil {
+	if err = bindRoundControl(ctx, tx, Operation{ID: id, ProjectID: scope.ProjectID, PullNumber: r.PullNumber, Channel: r.Channel, State: "queued"}); err != nil {
 		return Receipt{}, err
 	}
 	if err = core.AppendEvent(ctx, tx, scope, "review.requested", id, 1, map[string]any{"pull_number": r.PullNumber, "channel": r.Channel}); err != nil {
 		return Receipt{}, err
 	}
-	return Receipt{ID: id, State: "queued", Revision: 1}, nil
+	return Receipt{ID: id, State: "queued", Revision: 1, ReviewSize: reviews.ReceiptReviewSize(ctx, tx, scope.ProjectID, r.PullNumber, r.HeadSHA)}, nil
 }
 
 func readOperation(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
 	o, err := readOperationBase(ctx, tx, project, id)
 	if err == nil {
 		o.Allowance, err = readHeldAllowance(ctx, tx, o)
+	}
+	if err == nil {
+		o.Intent, err = readIntentProgress(ctx, tx, o)
 	}
 	return o, err
 }
@@ -463,29 +432,17 @@ func isRetainedOperationDecodeError(err error) bool {
 }
 
 func readOperationBase(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
-	o, err := readOperationWithWait(ctx, tx, project, id)
-	if err != nil {
-		return o, err
-	}
-	retry, err := readSourceRetry(ctx, tx, o)
-	if err == nil && retry != nil {
-		if o.Wait == nil {
-			o.Wait = &OperationWait{}
-		}
-		o.Wait.SourceRetry = retry
-	}
-	return o, err
-}
-
-func readOperationWithWait(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
 	o, err := readOperationIdentity(ctx, tx, project, id)
 	if err == nil {
 		o.Wait, err = readOperationWait(ctx, tx, o)
+		if err == nil && o.State == "queued" && o.Reason == sourceRetryReason && (o.Wait == nil || o.Wait.SourceRetry == nil) {
+			err = waitUnavailable()
+		}
 	}
 	return o, err
 }
 
-// Recovery needs the immutable replay binding even when its wait projection is damaged.
+// Capacity reads the operation binding without loading its wait projection.
 func readOperationIdentity(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
 	var o Operation
 	err := tx.QueryRowContext(ctx, `SELECT id,project_id,actor_id,worker_id,configuration_revision,policy_revision,capability_fingerprint,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,`+operationOrderColumn+`,`+operationLimitColumn+` FROM review_operations WHERE project_id=? AND id=?`, project, id).Scan(operationValue(&o.ID), operationValue(&o.ProjectID), operationValue(&o.ActorID), operationValue(&o.WorkerID), operationValue(&o.ConfigurationRevision), operationValue(&o.PolicyRevision), operationValue(&o.CapabilityFingerprint), operationValue(&o.PullNumber), operationValue(&o.Channel), operationValue(&o.HeadSHA), operationValue(&o.State), operationValue(&o.Revision), operationValue(&o.Reason), operationValue(&o.AttemptID), operationValue(&o.CreatedAt), operationValue(&o.UpdatedAt), operationValue(&o.AllowOutOfOrder), operationValue(&o.OverrideFileLimit))
@@ -495,13 +452,19 @@ func readOperationIdentity(ctx context.Context, tx EvidenceQuery, project, id st
 	return o, err
 }
 
-// A malformed flag scans as NULL and is rejected by operationValue.
+// Malformed flag values fail the operation read.
 const (
 	operationOrderColumn = `CASE WHEN typeof(allow_out_of_order)='integer' AND allow_out_of_order IN (0,1) THEN allow_out_of_order END`
 	operationLimitColumn = `CASE WHEN typeof(override_file_limit)='integer' AND override_file_limit IN (0,1) THEN override_file_limit END`
 )
 
 func (e *Engine) ReadOperation(ctx context.Context, scope core.Scope, id string) (Operation, error) {
+	return e.readOperationProjection(ctx, scope, id, false)
+}
+
+// Evidence is optional response metadata, never written into the operation
+// journal. Read both identities under one authorization and database snapshot.
+func (e *Engine) readOperationProjection(ctx context.Context, scope core.Scope, id string, evidence bool, sourceDetails ...bool) (Operation, error) {
 	if !identifier.MatchString(id) {
 		return Operation{}, invalid()
 	}
@@ -509,7 +472,26 @@ func (e *Engine) ReadOperation(ctx context.Context, scope core.Scope, id string)
 	err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		o, err = readOperation(ctx, tx, scope.ProjectID, id)
-		o.Wait = currentOperationWait(o)
+		if err == nil && evidence {
+			var facts operationEvidenceFacts
+			facts, err = operationStatusEvidence(ctx, tx, o)
+			o.EvidenceID = facts.ID
+		}
+		if err == nil && len(sourceDetails) > 0 && sourceDetails[0] {
+			o.SourceRefusal, err = readSourceRefusal(ctx, tx, o)
+			if o.SourceRefusal != nil && o.SourceRefusal.BaseRef != "" && (len(sourceDetails) < 2 || !sourceDetails[1]) {
+				o.SourceRefusal = nil
+			}
+		}
+		if err == nil && len(sourceDetails) > 2 && sourceDetails[2] {
+			o.HostedQuery, err = readHostedQueryDiagnostic(ctx, tx, o)
+		}
+		if err == nil && len(sourceDetails) > 3 && sourceDetails[3] {
+			o.Observer, err = e.readHostedObserver(ctx, tx, o)
+		}
+		if err == nil {
+			o.Wait, err = e.operationWaitView(ctx, tx, o)
+		}
 		return err
 	})
 	return o, err

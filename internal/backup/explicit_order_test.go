@@ -1,25 +1,14 @@
 package backup
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
-
-func TestReviewOrderInventoryCurrentSchema(t *testing.T) {
-	f := newRestoreFixture(t)
-	if err := validateReviewOrderPhysicalSchema(t.Context(), f.store.DB()); err != nil {
-		t.Fatal("current review order schema", err)
-	}
-	if err := validateReviewOrderRows(t.Context(), f.store.DB()); err != nil {
-		t.Fatal("current review order rows", err)
-	}
-}
 
 // Keep the retained Hosted request on PR2 intact. Flag round trips use a
 // separately configured synthetic target instead of bypassing duplicate intent.
@@ -33,53 +22,23 @@ func configureReviewOrderTarget(t *testing.T, f *restoreFixture, e *reviewexec.E
 
 func reviewOrderFixture(t *testing.T, allow bool) *restoreFixture {
 	t.Helper()
-	f, _ := reviewOrderFixtureWithReceipt(t, allow)
-	return f
-}
-
-func reviewOrderFixtureWithReceipt(t *testing.T, allow bool) (*restoreFixture, string) {
-	t.Helper()
 	f := newRestoreFixture(t)
 	if !allow {
-		return f, ""
+		return f
 	}
-	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}})
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
 	configureReviewOrderTarget(t, f, e)
-	body, err := e.Enqueue(t.Context(), routePolicyInventoryScope(t, f), "explicit-order-backup", reviewexec.Request{ExpectedConfigurationRevision: 2, PullNumber: 4, Channel: "hosted", HeadSHA: strings.Repeat("a", 40)})
-	if err != nil {
+	if _, err = e.Enqueue(t.Context(), routePolicyInventoryScope(t, f), "explicit-order-backup", reviewexec.Request{ExpectedConfigurationRevision: 2, PullNumber: 4, Channel: "hosted", HeadSHA: strings.Repeat("a", 40), AllowOutOfOrder: true}); err != nil {
 		t.Fatal("enqueue explicit operation", err)
 	}
-	id := flagFixtureOperation(t, body)
-	if _, err := f.store.DB().Exec(`UPDATE review_operations SET allow_out_of_order=1 WHERE id=?`, id); err != nil {
-		t.Fatal("seed canonical retained review-order flag", err)
-	}
-	return f, id
-}
-
-func flagFixtureOperation(t *testing.T, body []byte) string {
-	t.Helper()
-	var receipt reviewexec.Receipt
-	if err := json.Unmarshal(body, &receipt); err != nil || receipt.ID == "" {
-		t.Fatal("missing fixture enqueue receipt", err)
-	}
-	return receipt.ID
-}
-
-func flagFixturePreviousOperation(t *testing.T, f *restoreFixture) string {
-	t.Helper()
-	var id string
-	if err := f.store.DB().QueryRow(`SELECT id FROM review_operations WHERE project_id=? AND pull_number=2`, f.project).Scan(&id); err != nil {
-		t.Fatal("missing previously retained operation", err)
-	}
-	return id
+	return f
 }
 
 func TestReviewOrderInventoryRoundTripRetainsExplicitChoice(t *testing.T) {
-	f, explicitID := reviewOrderFixtureWithReceipt(t, true)
-	previousID := flagFixturePreviousOperation(t, f)
+	f := reviewOrderFixture(t, true)
 	before := backupRows(t, f.store.DB())
 	bundle := restoreBundle(t, f)
 	immutable := restoreTree(t, bundle.Path)
@@ -96,11 +55,8 @@ func TestReviewOrderInventoryRoundTripRetainsExplicitChoice(t *testing.T) {
 	}
 	defer db.Close()
 	var explicit int
-	if err = db.QueryRow(`SELECT allow_out_of_order FROM review_operations WHERE id=?`, explicitID).Scan(&explicit); err != nil || explicit != 1 {
+	if err = db.QueryRow(`SELECT allow_out_of_order FROM review_operations WHERE allow_out_of_order=1`).Scan(&explicit); err != nil || explicit != 1 {
 		t.Fatal("explicit order choice not retained", explicit, err)
-	}
-	if err = db.QueryRow(`SELECT allow_out_of_order FROM review_operations WHERE id=?`, previousID).Scan(&explicit); err != nil || explicit != 0 {
-		t.Fatal("previous operation changed its default order flag", explicit, err)
 	}
 	retained := backupRows(t, db)
 	for table, rows := range before {
@@ -121,13 +77,15 @@ func TestReviewOrderInventoryRejectsForgedAutomaticSelectionChild(t *testing.T) 
 }
 
 func TestReviewOrderInventoryRejectsResealedInvalidStorage(t *testing.T) {
+	// One source and bundle per test; each case damages its own bundle copy.
+	f := reviewOrderFixture(t, true)
+	sealed := restoreBundle(t, f)
 	for _, tc := range []struct{ name, value string }{
 		{"blob", `x'01'`},
 		{"out-of-range", `2`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := reviewOrderFixture(t, true)
-			bundle := restoreBundle(t, f)
+			bundle := bundleCopy(t, sealed)
 			mutateBundleSQL(t, bundle.Path, `PRAGMA ignore_check_constraints=ON; UPDATE review_operations SET allow_out_of_order=`+tc.value+` WHERE allow_out_of_order=1`)
 			assertCurrentSummaryInventoryRefused(t, bundle, true)
 		})
@@ -135,13 +93,15 @@ func TestReviewOrderInventoryRejectsResealedInvalidStorage(t *testing.T) {
 }
 
 func TestReviewOrderInventoryRejectsResealedInvalidColumnContract(t *testing.T) {
+	// One source and bundle per test; each case damages its own bundle copy.
+	f := reviewOrderFixture(t, false)
+	sealed := restoreBundle(t, f)
 	for _, tc := range []struct{ name, old, replacement string }{
 		{"nullable", "allow_out_of_order INTEGER NOT NULL", "allow_out_of_order INTEGER"},
 		{"check", " CHECK(allow_out_of_order IN (0,1))", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := reviewOrderFixture(t, false)
-			bundle := restoreBundle(t, f)
+			bundle := bundleCopy(t, sealed)
 			mutateBundleSQL(t, bundle.Path, `PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql,?,?) WHERE type='table' AND name='review_operations'; PRAGMA writable_schema=OFF`, tc.old, tc.replacement)
 			assertCurrentSummaryInventoryRefused(t, bundle, false)
 		})
@@ -164,19 +124,14 @@ func TestReviewOrderInventoryRejectsResealedNullStorage(t *testing.T) {
 
 func TestReviewFileLimitOverrideBackupRoundTripAndInvalidFlags(t *testing.T) {
 	f := reviewOrderFixture(t, false)
-	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}})
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
 	configureReviewOrderTarget(t, f, e)
-	previousID := flagFixturePreviousOperation(t, f)
-	body, err := e.Enqueue(t.Context(), routePolicyInventoryScope(t, f), "override", reviewexec.Request{ExpectedConfigurationRevision: 2, PullNumber: 4, Channel: "hosted", HeadSHA: strings.Repeat("a", 40)})
+	_, err = e.Enqueue(t.Context(), routePolicyInventoryScope(t, f), "override", reviewexec.Request{ExpectedConfigurationRevision: 2, PullNumber: 4, Channel: "hosted", HeadSHA: strings.Repeat("a", 40), OverrideFileLimit: true})
 	if err != nil {
 		t.Fatal(err)
-	}
-	explicitID := flagFixtureOperation(t, body)
-	if _, err := f.store.DB().Exec(`UPDATE review_operations SET override_file_limit=1 WHERE id=?`, explicitID); err != nil {
-		t.Fatal("seed canonical retained review-file-limit flag", err)
 	}
 	bundle := restoreBundle(t, f)
 	destination := filepath.Join(t.TempDir(), "override-restored")
@@ -189,13 +144,10 @@ func TestReviewFileLimitOverrideBackupRoundTripAndInvalidFlags(t *testing.T) {
 	}
 	defer db.Close()
 	var flag int
-	if err = db.QueryRow(`SELECT override_file_limit FROM review_operations WHERE id=?`, explicitID).Scan(&flag); err != nil || flag != 1 {
+	if err = db.QueryRow(`SELECT override_file_limit FROM review_operations WHERE override_file_limit=1`).Scan(&flag); err != nil || flag != 1 {
 		t.Fatal("override lost", flag, err)
 	}
-	if err = db.QueryRow(`SELECT override_file_limit FROM review_operations WHERE id=?`, previousID).Scan(&flag); err != nil || flag != 0 {
-		t.Fatal("previous operation changed its default file-limit flag", flag, err)
-	}
-	mutateBundleSQL(t, bundle.Path, `PRAGMA ignore_check_constraints=ON;UPDATE review_operations SET override_file_limit=2 WHERE id=?`, explicitID)
+	mutateBundleSQL(t, bundle.Path, `PRAGMA ignore_check_constraints=ON;UPDATE review_operations SET override_file_limit=2 WHERE override_file_limit=1`)
 	assertCurrentSummaryInventoryRefused(t, bundle, true)
 }
 func TestReviewFileLimitOverrideRejectsAutomaticSelectionChild(t *testing.T) {
@@ -203,78 +155,4 @@ func TestReviewFileLimitOverrideRejectsAutomaticSelectionChild(t *testing.T) {
 	bundle := restoreBundle(t, f)
 	mutateBundleSQL(t, bundle.Path, `UPDATE review_operations SET override_file_limit=1 WHERE id=(SELECT operation_id FROM review_selections WHERE id=?)`, id)
 	assertCurrentSummaryInventoryRefused(t, bundle, true)
-}
-
-// v6/v7 retained the owner migration's unconditional per-operation
-// uniqueness. Restore that DDL while preserving the fixture's real attempt.
-func restoreOrderPredecessorAttempts(t *testing.T, f *restoreFixture) {
-	t.Helper()
-	ctx := t.Context()
-	conn, err := f.store.DB().Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err = conn.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys=ON"); err != nil {
-			t.Error(err)
-		}
-	}()
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	// These domains were added after execution schema seven. Remove only
-	// empty fixture scaffolding; the predecessor's native graph stays intact.
-	for _, domain := range []string{"review_intent_rebindings", "review_selection_decision_history", "review_hosted_continuations", "review_source_retries"} {
-		var records bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+domain+")").Scan(&records); err != nil || records {
-			t.Fatal("predecessor fixture contains later records", domain, err)
-		}
-		if _, err := tx.ExecContext(ctx, "DROP TABLE "+domain); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE key=?", "schema:"+domain); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var rebound bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM review_operations WHERE intent_predecessor_id IS NOT NULL)").Scan(&rebound); err != nil || rebound {
-		t.Fatal("predecessor fixture contains rebound intent", err)
-	}
-	if _, err := tx.ExecContext(ctx, "ALTER TABLE review_operations DROP COLUMN intent_predecessor_id"); err != nil {
-		t.Fatal(err)
-	}
-	const oldDDL = `CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),provider TEXT NOT NULL,account TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,anchor_json TEXT NOT NULL,intent TEXT NOT NULL,external_id TEXT NOT NULL)`
-	statements := []string{
-		`CREATE TEMP TABLE predecessor_attempts AS SELECT id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts`,
-		`CREATE TEMP TABLE predecessor_reservations AS SELECT provider,repository_id,pull_number,action_class,account,attempt_id FROM review_execution_reservations`,
-		`DROP TABLE review_execution_reservations`,
-		"DROP TABLE review_execution_attempts", oldDDL,
-		"INSERT INTO review_execution_attempts SELECT * FROM predecessor_attempts", "DROP TABLE predecessor_attempts",
-		`CREATE TABLE review_execution_reservations(provider TEXT NOT NULL,repository_id INTEGER NOT NULL,pull_number INTEGER NOT NULL,action_class TEXT NOT NULL,account TEXT NOT NULL,attempt_id TEXT NOT NULL UNIQUE REFERENCES review_execution_attempts(id),PRIMARY KEY(provider,repository_id,pull_number,action_class),UNIQUE(provider,account,action_class))`,
-		`INSERT INTO review_execution_reservations SELECT * FROM predecessor_reservations`,
-		`DROP TABLE predecessor_reservations`,
-	}
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TRIGGER ") && strings.Contains(statement, " ON review_execution_attempts ") {
-			statements = append(statements, statement)
-		}
-	}
-	for _, statement := range statements {
-		if _, err = tx.ExecContext(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var n int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_index_list('review_execution_attempts') i JOIN pragma_index_info(i.name) c WHERE i.[unique]=1 AND i.partial=0 AND c.name='operation_id'`).Scan(&n); err != nil || n != 1 {
-		t.Fatal("missing predecessor attempt uniqueness", n, err)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
 }

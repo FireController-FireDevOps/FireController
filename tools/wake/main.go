@@ -1,9 +1,15 @@
-// fc-wake relays one managed project's committed attention to existing Codex chats.
+// Command fc-wake wakes agent chats on this machine when one of their
+// FireController workers receives a message or a job ready to start.
+//
+// It is not a worker and holds no credential of its own. It watches every
+// worker profile on this machine with its own stream, plus explicitly configured
+// host projects, and wakes the chat the worker last claimed in FireController
+// (worker_wake_location_claim) when that chat lives here. The wake text only
+// asks the agent to read its inbox and assigned jobs. See docs/worker-wake.md.
 package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,77 +17,331 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 func main() {
-	profileFile := flag.String("profile-file", "", "native FireController profiles file")
-	profileName := flag.String("profile", "", "project-manager profile name")
+	home, _ := os.UserHomeDir()
+	configPath := flag.String("config", filepath.Join(home, ".config", "firecontroller", "wake", "config.json"), "local settings (optional)")
+	profilesDir := flag.String("profiles", filepath.Join(profile.ConfigDirectory(environ()), "firecontroller"), "directory holding worker profiles")
+	check := flag.Bool("check", false, "validate local configuration, list workers and check managed project launch checkouts, then exit")
+	testWake := flag.String("test-wake", "", "deliver one wake to the named worker's chat now, then exit")
+	launch := flag.Bool("launch", false, "start one approved Codex launch, register wakes before sending its first job message, then exit")
+	launchKind := flag.String("kind", "codex", "with -launch: codex (shared Codex app-server) or claude (background Claude Code session with Remote Control)")
+	launchPermission := flag.String("permission-mode", "", "with -launch -kind claude: Claude Code permission mode for the session")
+	launchProject := flag.String("project", "", "with -launch: project handle in project_checkouts")
+	launchWorker := flag.String("worker", "", "with -launch: exact existing authorized worker ID")
+	launchJob := flag.String("job", "", "with -launch: exact active assigned job ID")
+	launchJobRevision := flag.Int64("job-revision", 0, "with -launch: exact active assigned job revision")
+	launchRole := flag.String("model-role", "", "with -launch: model role sol or astra")
+	launchOverride := flag.String("override-model", "", "with -launch: deliberately override the configured current role model")
+	launchName := flag.String("name", "", "with -launch: chat title")
+	launchModel := flag.String("model", "", "obsolete; use -model-role or deliberate -override-model")
+	launchEffort := flag.String("effort", "", "with -launch: reasoning effort (default: the user's default)")
+	launchMessage := flag.String("message-file", "", "with -launch: file holding the first message")
 	flag.Parse()
-	if *profileFile == "" || *profileName == "" || flag.NArg() != 0 {
-		flag.Usage()
-		os.Exit(2)
+	log.SetFlags(log.LstdFlags)
+	config, err := loadConfig(*configPath)
+	if err != nil {
+		log.Fatalf("config: %v", err)
 	}
-	if err := run(*profileFile, *profileName); err != nil && !errors.Is(err, context.Canceled) {
+	if *launch {
+		if *launchWorker == "" && *launchJob == "" && *launchJobRevision == 0 && *launchRole == "" && *launchOverride == "" {
+			log.Print("WARNING: legacy launch starts immediately and does not register the wake target; use exact assignment flags for verified Codex launch")
+			os.Exit(runLegacyLaunch(config, *launchProject, *launchKind, *launchPermission, *launchModel, *launchEffort, *launchName, *launchMessage))
+		}
+		if *launchKind != "codex" || *launchPermission != "" || *launchName != "" || *launchModel != "" || *launchMessage != "" {
+			log.Fatal("launch: registration-first launch currently requires Codex and exact assignment flags, with no legacy prompt or model arguments")
+		}
+		if err := config.discover(*profilesDir); err != nil {
+			log.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		chat, err := registeredLaunch(ctx, config, *launchProject, workerspawn.Assignment{WorkerID: *launchWorker, JobID: *launchJob, Revision: *launchJobRevision}, *launchRole, *launchOverride, *launchEffort)
+		cancel()
+		if chat != "" {
+			fmt.Println(chat)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if err := config.discover(*profilesDir); err != nil {
 		log.Fatal(err)
+	}
+	if *check || *testWake != "" {
+		os.Exit(oneShot(config, *check, *testWake))
+	}
+
+	cursors = openCursorStore(filepath.Join(home, ".local", "state", "fc-wake", "cursors.json"))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var wg sync.WaitGroup
+	for _, w := range config.Workers {
+		n := newNotifier(config, w, cursors)
+		wg.Add(2)
+		go func() { defer wg.Done(); listen(ctx, w, n) }()
+		go func() { defer wg.Done(); n.run(ctx) }()
+	}
+	for _, source := range config.hostWakeSources {
+		wg.Add(1)
+		go func() { defer wg.Done(); listenHostWake(ctx, config, source) }()
+	}
+	if len(config.hostWakeSources) != 0 && len(config.ProjectCheckouts) != 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			watchChatRetirements(ctx, config, filepath.Join(home, ".local", "state", "fc-wake", "chat-retirements.json"))
+		}()
+	}
+	log.Printf("watching %d local workers and %d host wake logins as host %s", len(config.Workers), len(config.hostWakeSources), config.Host)
+	wg.Wait()
+}
+
+// cursors is the helper's saved event position per worker.
+var cursors *cursorStore
+
+func environ() map[string]string {
+	env := map[string]string{}
+	for _, kv := range os.Environ() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	return env
+}
+
+// oneShot connects each selected worker once to show its location or send a
+// test wake. It returns the process exit code.
+func oneShot(config *Config, check bool, name string) int {
+	code := 0
+	found := false
+	for _, w := range config.Workers {
+		if !check && w.name() != name {
+			continue
+		}
+		found = true
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		location, digest, err := readWakeTarget(ctx, w, !check)
+		switch {
+		case err != nil:
+			fmt.Printf("%-28s error: %s\n", w.name(), describe(err))
+			code = 1
+		case check && location.Kind == "":
+			fmt.Printf("%-28s no chat claimed\n", w.name())
+		case check:
+			fmt.Printf("%-28s %s %s %s (claimed %s)\n", w.name(), location.Kind, location.Host, location.Target, location.ClaimedAt)
+		default:
+			if err := deliver(ctx, config, location, wakeText(w, digest, 0, time.Now())); err != nil {
+				fmt.Printf("%s: %v\n", w.name(), err)
+				code = 1
+			} else {
+				fmt.Printf("%s: woke %s %s\n", w.name(), location.Kind, location.Target)
+			}
+		}
+		cancel()
+	}
+	if check {
+		for _, source := range config.hostWakeSources {
+			found = true
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			results, err := checkHostWake(ctx, config.Host, source)
+			cancel()
+			if err != nil {
+				fmt.Printf("host wake profile %s: %s\n", source.name, describe(err))
+				code = 1
+				continue
+			}
+			ready := 0
+			for handle, err := range results {
+				if err != nil {
+					fmt.Printf("host wake profile %s: project %s skipped: %s\n", source.name, handle, describe(err))
+				} else {
+					ready++
+					fmt.Printf("host wake profile %s: project %s ready on %s\n", source.name, handle, config.Host)
+					if config.ProjectCheckouts[handle] == "" {
+						fmt.Printf("  Worker launches require %s in the wake helper config\n", projectCheckoutSetting(handle))
+						code = 1
+					}
+				}
+			}
+			if ready == 0 {
+				code = 1
+			}
+		}
+	}
+	if !found {
+		fmt.Printf("no worker profile named %q\n", name)
+		return 1
+	}
+	return code
+}
+
+func readWakeTarget(ctx context.Context, w *Worker, withDigest bool) (client.WakeLocation, client.WakeInboxDigest, error) {
+	var digest client.WakeInboxDigest
+	file, name := w.profile()
+	binding, perr := profile.LoadBinding(file, name)
+	if perr != nil {
+		return client.WakeLocation{}, digest, perr
+	}
+	c, err := client.New(ctx, binding)
+	if err != nil {
+		return client.WakeLocation{}, digest, err
+	}
+	defer c.Close()
+	location, err := c.WakeLocation(ctx)
+	if err == nil && withDigest && location.Kind != "" {
+		digest, err = c.WakeInboxDigest(ctx)
+	}
+	return location, digest, err
+}
+
+// listen holds one worker's incoming stream for the life of the helper,
+// reconnecting with backoff and checking retained inboxes for reminders.
+func listen(ctx context.Context, w *Worker, n *notifier) {
+	go n.watchInbox(ctx)
+	backoff := time.Second
+	fail := func(stage string, err error) {
+		log.Printf("worker %s: %s: %v (retry in %s)", w.name(), stage, describe(err), backoff)
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, 5*time.Minute)
+	}
+	// The cursor survives reconnects (network drop, sleep, service restart of
+	// FireController), so events in the gap still count. It is empty only at
+	// helper start or after the server asks for a resync.
+	cursor := cursors.get(w.key)
+	firstStart := cursor == "" && cursors.existed
+	// failed holds, per profile, why it could not stream; with several
+	// profiles for this worker a failure before the stream works moves on
+	// to the next one.
+	failed := map[string]string{}
+	var reported bool
+	failover := func(stage string, err error) {
+		fail(stage, err)
+		failed[w.name()] = stage + ": " + describe(err)
+		if from, to, moved := w.rotate(); moved {
+			log.Printf("WARNING: worker %s: profile %s failed (%s); trying profile %s for the same worker", w.key, from, failed[from], to)
+		}
+	}
+	for ctx.Err() == nil {
+		file, name := w.profile()
+		binding, perr := profile.LoadBinding(file, name)
+		if perr != nil {
+			failover("profile", perr)
+			continue
+		}
+		connectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		c, err := client.New(connectCtx, binding)
+		cancel()
+		if err != nil {
+			failover("connect", err)
+			continue
+		}
+		w.client.Store(c)
+		streaming := false
+		err = follow(ctx, w, c, n, &cursor, firstStart, func() {
+			backoff = time.Second
+			if streaming {
+				return
+			}
+			streaming = true
+			delete(failed, name)
+			if len(failed) > 0 && !reported {
+				reported = true
+				broken := make([]string, 0, len(failed))
+				for profileName, why := range failed {
+					broken = append(broken, profileName+" ("+why+")")
+				}
+				sort.Strings(broken)
+				detail := fmt.Sprintf("duplicate profiles for this worker: %s failed, watching with %s. Skip or remove the broken profile in the wake config.", strings.Join(broken, ", "), name)
+				log.Printf("WARNING: worker %s: %s", w.key, detail)
+				openProblems.raise(w, "wake_failed", detail)
+			}
+		})
+		firstStart = false
+		w.client.Store(nil)
+		c.Close()
+		if ctx.Err() != nil {
+			return
+		}
+		var ce *client.Error
+		if errors.As(err, &ce) && ce.Code == "resync_required" {
+			cursor = ""
+		}
+		if streaming {
+			fail("stream", err)
+		} else {
+			failover("stream", err)
+		}
 	}
 }
 
-func run(file, name string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	host, err := os.Hostname()
-	if err != nil {
-		return err
-	}
-	host = strings.ToLower(host)
-	cfg, err := profile.LoadBinding(file, name)
-	if err != nil {
-		return err
-	}
-	bind, cancel := context.WithTimeout(ctx, 15*time.Second)
-	fc, err := client.New(bind, cfg)
-	cancel()
-	if err != nil {
-		return err
-	}
-	defer fc.Close()
-	id := fc.Identity()
-	if id.InstanceID == "" || id.ProjectID == "" {
-		return errors.New("host wake requires a bound instance and a single project")
-	}
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
+// follow streams one connection. Without a cursor it starts at the current
+// position; only a worker's very first start turns its unread backlog into a
+// single wake, so restarts and resyncs never re-wake for the same messages.
+func follow(ctx context.Context, w *Worker, c *client.Client, n *notifier, cursor *string, firstStart bool, healthy func()) error {
+	if *cursor == "" {
+		snapCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		snap, err := c.WakeInboxSnapshot(snapCtx, client.PageOptions{Limit: client.MessageWaitMaxLimit})
+		cancel()
 		if err != nil {
 			return err
 		}
-		base = filepath.Join(home, ".local", "state")
+		*cursor = snap.EventCursor
+		batch := wakeBatch{cursor: *cursor}
+		if unread := len(snap.Inbox.Items); firstStart && unread > 0 {
+			log.Printf("worker %s: %d unread at start (more: %v)", w.name(), unread, snap.Inbox.HasMore)
+			batch.messages = unread
+		}
+		n.observe(batch)
 	}
-	dir, err := preparePrivateWakeDirectory(base)
-	if err != nil {
-		return err
+	for {
+		page, err := c.WaitForWakeEvents(ctx, *cursor, client.MessageWaitMaxLimit, client.MessageWaitMaxSeconds)
+		if err != nil {
+			return err
+		}
+		healthy()
+		*cursor = page.Cursor
+		messages, jobs := 0, 0
+		for _, item := range page.Items {
+			if item.Payload.RecipientWorkerID != c.Identity().WorkerID {
+				continue
+			}
+			switch item.Type {
+			case "message.sent":
+				messages++
+			case "job.ready":
+				// Only a job that is ready to start wakes the worker;
+				// assigning parked or blocked work does not.
+				jobs++
+			}
+		}
+		if messages+jobs > 0 {
+			log.Printf("worker %s: %d messages, %d jobs ready", w.name(), messages, jobs)
+		}
+		n.observe(wakeBatch{cursor: *cursor, messages: messages, jobs: jobs})
 	}
-	// One consumer per instance/project/host regardless of which manager profile
-	// was used. A changed bearer gets a fresh head if its signed cursor is refused.
-	key := sha256.Sum256([]byte(id.InstanceID + "\x00" + id.ProjectID + "\x00" + host))
-	path := filepath.Join(dir, fmt.Sprintf("%x.json", key))
-	closeLock, e := lockState(path + ".lock")
-	if e != nil {
-		return e
+}
+
+func describe(err any) string {
+	var ce *client.Error
+	if e, ok := err.(error); ok && errors.As(e, &ce) {
+		return ce.Code + ": " + ce.Message
 	}
-	defer closeLock()
-	if e = ensureWakeJournalParentDurable(path, syncWakeDirectory); e != nil {
-		return e
+	if pe, ok := err.(*profile.Error); ok {
+		return pe.Code + ": " + pe.Message
 	}
-	state, e := readState(path)
-	if e != nil {
-		return e
-	}
-	return follow(ctx, fc, host, path, &state, codexQueueWake)
+	return fmt.Sprint(err)
 }

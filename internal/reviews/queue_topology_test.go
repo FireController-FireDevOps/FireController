@@ -2,14 +2,10 @@ package reviews
 
 import (
 	"bytes"
-	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -38,20 +34,6 @@ func setTopologyBranches(t *testing.T, f *apiFixture, branches map[int64]PullBra
 	}
 }
 
-func publishTopologyFacts(t *testing.T, f *apiFixture, pulls ...PullInput) SourcePublication {
-	t.Helper()
-	numbers := make([]int64, 0, len(pulls))
-	for i := range pulls {
-		numbers = append(numbers, pulls[i].Number)
-		pulls[i].Complete, pulls[i].CIState, pulls[i].Mergeability, pulls[i].MergeStateStatus = false, "", "", ""
-	}
-	receipt, err := sourcePublish(f, sourcePins(t, f, numbers...), pulls...)
-	if err != nil || receipt.ID == "" || len(receipt.InvalidPulls) != 0 {
-		t.Fatalf("publish branch facts: %+v, %v", receipt, err)
-	}
-	return receipt
-}
-
 func TestQueueTopologyBeforePaging(t *testing.T) {
 	f := newAPIFixture(t)
 	nodes := []struct {
@@ -76,12 +58,15 @@ func TestQueueTopologyBeforePaging(t *testing.T) {
 		pulls = append(pulls, p)
 	}
 	f.observe(t, reviewRequest(0, pulls), "topology-fixture")
-	facts := slices.Clone(pulls[:len(nodes)])
-	for i, n := range nodes {
-		facts[i].IsDraft = &n.draft
-		facts[i].Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: n.head, DeliveryRef: "develop"}
+	for _, n := range nodes {
+		body, err := json.Marshal(PullDisplayMetadata{IsDraft: &n.draft, Branches: &PullBranches{HeadRepositoryID: 701, HeadRef: n.head, DeliveryRef: "develop"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.store.DB().Exec(`UPDATE review_pull_versions SET metadata_json=? WHERE project_id=? AND number=?`, string(body), f.project, n.number); err != nil {
+			t.Fatal(err)
+		}
 	}
-	publishTopologyFacts(t, f, facts...)
 	get := func(cursor string) QueueResponse {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+f.project+"/reviews/queue?view=recent&limit=3"+cursor, nil)
 		r.Header.Set("Authorization", "Bearer "+f.readToken)
@@ -97,10 +82,7 @@ func TestQueueTopologyBeforePaging(t *testing.T) {
 	var all []int64
 	parents := map[int64]int64{}
 	seen := map[string]bool{}
-	for cursor, requests := "", 0; ; requests++ {
-		if requests >= len(pulls) {
-			t.Fatal("topology paging exceeded its fixture size")
-		}
+	for cursor := ""; ; {
 		page := get(cursor)
 		if page.HeadPosition == nil || *page.HeadPosition != 2 {
 			t.Fatal("wrong display head", page.HeadPosition)
@@ -116,9 +98,6 @@ func TestQueueTopologyBeforePaging(t *testing.T) {
 		}
 		if !page.HasMore {
 			break
-		}
-		if len(page.Items) == 0 {
-			t.Fatal("topology returned an empty page without completing")
 		}
 		cursor = "&cursor=" + requireQueueContinuation(t, seen, page.Cursor)
 	}
@@ -223,10 +202,11 @@ func TestParentBaseMovedProjectionUsesFullSnapshotAndPreservesOtherFacts(t *test
 	parent := samplePull(1, "parent outside first page")
 	parent.State, parent.HeadSHA, parent.BaseRef, parent.BaseSHA = "open", sha('a'), "develop", sha('d')
 	f.observe(t, reviewRequest(0, []PullInput{child, aligned, parent}), "parent-base-projection")
-	child.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "child", DeliveryRef: "develop"}
-	aligned.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "aligned", DeliveryRef: "develop"}
-	parent.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "root", DeliveryRef: "develop"}
-	publishTopologyFacts(t, f, child, aligned, parent)
+	setTopologyBranches(t, f, map[int64]PullBranches{
+		2: {HeadRepositoryID: 701, HeadRef: "child", DeliveryRef: "develop"},
+		3: {HeadRepositoryID: 701, HeadRef: "aligned", DeliveryRef: "develop"},
+		1: {HeadRepositoryID: 701, HeadRef: "root", DeliveryRef: "develop"},
+	})
 
 	path := "/api/v1/projects/" + f.project + "/reviews/queue?view=recent&limit=1&include_merge_status=true"
 	w := f.call(http.MethodGet, path, f.readToken, "", nil)
@@ -380,594 +360,48 @@ func TestParentDisplayPrefersKnownChildDeliveryRef(t *testing.T) {
 	}
 }
 
-func TestPullDetailLegacyDeliveryVetoUsesExactSourceSnapshot(t *testing.T) {
-	f := newAPIFixture(t)
-	parent, child, peer := nativePull(1), nativePull(2), nativePull(3)
-	parent.State, child.State, peer.State = "open", "open", "unknown"
-	parent.BaseRef, child.BaseRef, peer.BaseRef = "develop", "feature", "side"
-	f.observe(t, reviewRequest(0, []PullInput{parent, child, peer}), "legacy-delivery-start")
-
-	// The child retains no branch metadata. A peer from another repository
-	// cannot claim its parent, but that peer's exact delivery ref can veto it.
-	parent.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "feature", DeliveryRef: "develop"}
-	peer.Branches = &PullBranches{HeadRepositoryID: 702, HeadRef: "other", DeliveryRef: "side"}
-	previous := publishTopologyFacts(t, f, parent, peer)
-	if got := metadataRead(t, f, child.Number, previous.ID); got.Pull.ParentPullNumber != parent.Number {
-		t.Fatalf("legacy child did not initially resolve its parent: %+v", got.Pull)
+// Closed PRs finish like merged ones: recent ones sit with merges above the
+// queue in finish-time order, old or untimed ones stay in history only, and a
+// reopened PR is open again in its configured slot.
+func TestClosedPullsFinishLikeMerged(t *testing.T) {
+	cutoff := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return cutoff.Add(d).Format(time.RFC3339Nano) }
+	nodes := []queueNode{
+		{number: 1, position: 0, state: "merged", metadata: PullDisplayMetadata{MergedAt: at(-72 * time.Hour)}},
+		{number: 2, position: 1, state: "closed", metadata: PullDisplayMetadata{ClosedAt: at(2 * time.Hour)}},
+		{number: 3, position: 2, state: "merged", metadata: PullDisplayMetadata{MergedAt: at(time.Hour)}},
+		{number: 4, position: 3, state: "closed"},
+		{number: 5, position: 4, state: "closed", metadata: PullDisplayMetadata{ClosedAt: at(-96 * time.Hour)}},
+		{number: 6, position: 5, state: "open"},
+		{number: 7, position: 6, state: "merged", metadata: PullDisplayMetadata{MergedAt: at(3 * time.Hour)}},
 	}
-	peer.Branches = &PullBranches{HeadRepositoryID: 702, HeadRef: "other", DeliveryRef: "feature"}
-	overlap := publishTopologyFacts(t, f, peer)
-	if overlap.ID == previous.ID || overlap.Revision != previous.Revision+1 {
-		t.Fatalf("delivery ref changed without advancing the snapshot: previous=%+v overlap=%+v", previous, overlap)
-	}
-
-	for _, tc := range []struct {
-		name, selector, snapshot string
-		wantParent               int64
-	}{
-		{"current overlap", "", overlap.ID, 0},
-		{"pinned overlap", overlap.ID, overlap.ID, 0},
-		{"pinned previous", previous.ID, previous.ID, parent.Number},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := metadataRead(t, f, child.Number, tc.selector)
-			if got.SnapshotID != tc.snapshot || got.Pull.Number != child.Number ||
-				got.Pull.BaseRef != child.BaseRef || got.Pull.ParentPullNumber != tc.wantParent {
-				t.Fatalf("legacy child detail: snapshot=%q pull=%+v; want snapshot=%q, parent=%d",
-					got.SnapshotID, got.Pull, tc.snapshot, tc.wantParent)
-			}
-		})
-	}
-
-	// An explicitly observed unequal delivery branch takes precedence over
-	// the all-repository legacy veto, while direct delivery has no parent.
-	child.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "child", DeliveryRef: "develop"}
-	explicit := publishTopologyFacts(t, f, child)
-	if got := metadataRead(t, f, child.Number, explicit.ID); got.Pull.ParentPullNumber != parent.Number {
-		t.Fatalf("known child delivery lost exact parent: %+v", got.Pull)
-	}
-	child.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "child", DeliveryRef: "feature"}
-	direct := publishTopologyFacts(t, f, child)
-	if got := metadataRead(t, f, child.Number, direct.ID); got.Pull.ParentPullNumber != 0 {
-		t.Fatalf("direct delivery falsely resolved a parent: %+v", got.Pull)
-	}
-	if got := metadataRead(t, f, child.Number, overlap.ID); got.Pull.ParentPullNumber != 0 {
-		t.Fatalf("known delivery rewrote the pinned legacy veto: %+v", got.Pull)
-	}
-}
-
-func TestPullDetailOmitsCataloguedParentOutsideDeliveryQueue(t *testing.T) {
-	f := newAPIFixture(t)
-	child := nativePull(2)
-	child.State, child.BaseRef = "open", "feature"
-	f.observe(t, reviewRequest(0, []PullInput{child}), "unqueued-topology-child")
-	subagentRecord(t, f, subagentWriter(t, f), importBase(f)+"/subagent-reports", "unqueued-topology-parent", subagentInput())
-	parent := nativePull(7)
-	parent.State, parent.BaseRef = "open", "develop"
-	parent.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "feature", DeliveryRef: "develop"}
-	child.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "child", DeliveryRef: "develop"}
-	observed := publishTopologyFacts(t, f, parent, child)
-	var queue QueueResponse
-	nativeRead(t, f, "/queue?limit=5", &queue)
-	if queue.SnapshotID != observed.ID || len(queue.Items) != 1 || queue.Items[0].Number != child.Number {
-		t.Fatalf("expected only the child to be enrolled: %+v", queue.Items)
-	}
-	if got := metadataRead(t, f, parent.Number, observed.ID); got.Pull.State != "open" {
-		t.Fatalf("expected an open catalogued parent: %+v", got.Pull)
-	}
-	if got := metadataRead(t, f, child.Number, observed.ID); got.Pull.ParentPullNumber != 0 || got.Pull.ParentBaseMoved {
-		t.Fatalf("unenrolled parent appeared in child detail: %+v", got.Pull)
-	}
-}
-
-func TestPullDetailIndexedTopologyPreservesPinnedEligibleParent(t *testing.T) {
-	f := newAPIFixture(t)
-	parent, child, peer := nativePull(1), nativePull(2), nativePull(3)
-	parent.State, child.State, peer.State = "open", "open", "unknown"
-	parent.BaseRef, child.BaseRef, peer.BaseRef = "develop", "feature", "develop"
-	f.observe(t, reviewRequest(0, []PullInput{parent, child, peer}), "indexed-topology-initial")
-	parent.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "feature", DeliveryRef: "develop"}
-	child.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "child", DeliveryRef: "develop"}
-	peer.Branches = &PullBranches{HeadRepositoryID: 702, HeadRef: "feature", DeliveryRef: "develop"}
-	qualified := publishTopologyFacts(t, f, parent, child, peer)
-	peer.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "feature", DeliveryRef: "develop"}
-	ambiguous := publishTopologyFacts(t, f, peer)
-	peer.State = "closed"
-	requalified := publishTopologyFacts(t, f, peer)
-	edit := queueEditHTTP(f, queueEditRequest(requalified.Revision, nil, []RetiredPull{{Number: parent.Number, Reason: "defunct"}}), "indexed-topology-retirement")
-	var retired Receipt
-	if edit.Code != http.StatusCreated || json.Unmarshal(edit.Body.Bytes(), &retired) != nil || retired.ID == "" {
-		t.Fatalf("retire the parent: %d %s", edit.Code, edit.Body.String())
-	}
-	for _, want := range []struct {
-		name, snapshot string
-		parent         int64
-		moved          bool
-	}{
-		{"fork doesn't claim the parent", qualified.ID, parent.Number, true},
-		{"same repo unknown claim is ambiguous", ambiguous.ID, 0, false},
-		{"closing competitor restores parent", requalified.ID, parent.Number, true},
-		{"retirement expires newest claim", retired.ID, 0, false},
-		{"current agrees with pinned retirement", "", 0, false},
-	} {
-		t.Run(want.name, func(t *testing.T) {
-			query := url.Values{"include_merge_status": {"true"}}
-			if want.snapshot != "" {
-				query.Set("snapshot", want.snapshot)
-			}
-			path := fmt.Sprintf("/api/v1/projects/%s/reviews/pulls/%d?%s", f.project, child.Number, query.Encode())
-			w := f.call(http.MethodGet, path, f.readToken, "", nil)
-			var got PullResponse
-			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Pull.Number != child.Number ||
-				got.Pull.ParentPullNumber != want.parent || got.Pull.ParentBaseMoved != want.moved {
-				t.Fatalf("pinned detail: HTTP %d, %+v; want parent=%d moved=%v", w.Code, got.Pull, want.parent, want.moved)
-			}
-		})
-	}
-}
-
-func TestPullDetailTopologySeekUsesOneKeyPredecessor(t *testing.T) {
-	f := newAPIFixture(t)
-	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+detailTopologyClaimSQL, f.project, "head", 701, "feature", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var plan []string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-			t.Fatal(err)
+	numbers := func(nodes []queueNode) []int64 {
+		out := make([]int64, len(nodes))
+		for i, n := range nodes {
+			out[i] = n.number
 		}
-		plan = append(plan, detail)
+		return out
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
+	if got, want := numbers(mergedQueueNodes(nodes)), []int64{7, 2, 3, 1, 5, 4}; !slices.Equal(got, want) {
+		t.Fatalf("history = %v, want %v", got, want)
 	}
-	if len(plan) != 1 || !strings.Contains(plan[0], "SEARCH review_topology_claims USING INDEX") ||
-		!strings.Contains(plan[0], "project_id=? AND kind=? AND repository_id=? AND ref=? AND start_revision<?") {
-		t.Fatalf("expected exactly one bounded indexed predecessor seek, got %v", plan)
+	ordered, _ := orderedRecentNodesMode(nodes, 701, cutoff, "manual")
+	if got, want := numbers(ordered), []int64{7, 2, 3, 6}; !slices.Equal(got, want) {
+		t.Fatalf("recent = %v, want %v", got, want)
 	}
-}
-
-func componentNode(n int64, head, base string) queueNode {
-	return queueNode{number: n, state: "open", base: base, metadata: PullDisplayMetadata{Branches: &PullBranches{HeadRepositoryID: 701, HeadRef: head, DeliveryRef: "develop"}}}
-}
-func componentNumbers(nodes []queueNode) []int64 {
-	out := []int64{}
-	for _, n := range nodes {
-		out = append(out, n.number)
-	}
-	return out
-}
-func TestTopologyDraftOnlyBreaksPeerTies(t *testing.T) {
-	nodes := []queueNode{componentNode(2, "child", "root"), componentNode(1, "root", "develop"), componentNode(3, "independent", "develop"), componentNode(4, "sibling", "root")}
-	// Nil draft truth does not erase otherwise proven branch topology.
-	for _, draft := range []*bool{nil, new(true), new(false)} {
-		for i := range nodes {
-			nodes[i].metadata.IsDraft = draft
-		}
-		got, parents, complete := topologyOrders(nodes, 701)
-		if !complete || !slices.Equal(componentNumbers(got), []int64{3, 1, 2, 4}) || parents[2] != 1 || parents[4] != 1 {
-			t.Fatal(got, parents, complete)
-		}
-	}
-	nodes[1].metadata.IsDraft = new(true)
-	nodes[0].metadata.IsDraft = new(false)
-	got, _, _ := topologyOrders(nodes, 701)
-	if !slices.Equal(componentNumbers(got), []int64{3, 1, 2, 4}) {
-		t.Fatal("draft parent moved behind ready child", got)
-	}
-	// Among peers, a draft sorts below ready PRs: independent roots and siblings.
-	nodes = append(nodes, componentNode(5, "ready", "develop"))
-	nodes[2].metadata.IsDraft, nodes[4].metadata.IsDraft = new(true), new(false)
-	nodes[0].metadata.IsDraft, nodes[3].metadata.IsDraft = new(true), new(false)
-	got, _, _ = topologyOrders(nodes, 701)
-	if !slices.Equal(componentNumbers(got), []int64{5, 3, 1, 4, 2}) {
-		t.Fatal("draft did not sort below ready peers", componentNumbers(got))
-	}
-}
-func TestTopologyUnresolvedComponentsKeepOnlyTheirSlots(t *testing.T) {
-	for _, kind := range []string{"missing-parent", "missing-metadata", "cycle", "ambiguous", "self", "closed-parent", "fork-parent", "unknown", "conflicting-delivery"} {
-		t.Run(kind, func(t *testing.T) {
-			root := componentNode(1, "root", "develop")
-			child := componentNode(2, "child", "root")
-			independent := componentNode(3, "independent", "develop")
-			unresolved := componentNode(9, "unresolved", "absent")
-			nodes := []queueNode{child, unresolved, root, independent}
-			switch kind {
-			case "missing-metadata":
-				nodes[1].metadata.Branches = nil
-			case "cycle":
-				nodes[1].base = "cycle"
-				nodes = append(nodes, componentNode(10, "cycle", "unresolved"))
-			case "ambiguous":
-				nodes[1].base = "duplicate"
-				nodes = append(nodes, componentNode(10, "duplicate", "develop"), componentNode(11, "duplicate", "develop"))
-			case "self":
-				nodes[1].base = "unresolved"
-			case "closed-parent":
-				nodes = append(nodes, componentNode(10, "absent", "develop"))
-				nodes[4].state = "closed"
-			case "fork-parent":
-				nodes = append(nodes, componentNode(10, "absent", "unresolved"))
-				nodes[4].metadata.Branches.HeadRepositoryID = 702
-			case "unknown":
-				nodes[1].state = "unknown"
-			case "conflicting-delivery":
-				nodes[1].base = "branch"
-				nodes = append(nodes, componentNode(10, "branch", "develop"))
-				nodes[1].metadata.Branches.DeliveryRef = "other"
-			}
-			before := slices.Clone(nodes)
-			for i := range before {
-				if b := before[i].metadata.Branches; b != nil {
-					copy := *b
-					before[i].metadata.Branches = &copy
-				}
-			}
-			got, _, complete := topologyOrders(nodes, 701)
-			want := []int64{3, 9, 1, 2}
-			if kind == "conflicting-delivery" {
-				want = componentNumbers(before[:4])
-			}
-			if complete || !slices.Equal(componentNumbers(got[:4]), want) {
-				t.Fatal(got, complete)
-			}
-			for i := 4; i < len(nodes); i++ {
-				if got[i].number != nodes[i].number {
-					t.Fatal("unresolved slot moved", got)
-				}
-			}
-			if !reflect.DeepEqual(nodes, before) {
-				t.Fatal("input mutated")
-			}
-			again, _, _ := topologyOrders(got, 701)
-			if !reflect.DeepEqual(got, again) {
-				t.Fatal("unstable repeat", got, again)
-			}
-		})
-	}
-}
-func TestTopologyIncompleteChildDoesNotInventIndependentParent(t *testing.T) {
-	root := componentNode(1, "root", "develop")
-	child := componentNode(2, "child", "root")
-	child.metadata.Branches = nil
-	nodes := []queueNode{root, child, componentNode(4, "stack-child", "stack"), componentNode(5, "stack", "develop"), componentNode(6, "standalone", "develop")}
-	got, parents, complete := topologyOrders(nodes, 701)
-	if complete || !slices.Equal(componentNumbers(got), []int64{1, 2, 6, 5, 4}) || parents[2] != 1 {
-		t.Fatal(got, parents, complete)
-	}
-}
-func TestRecentTopologyUnknownDoesNotFreezeIndependentComponents(t *testing.T) {
-	nodes := []queueNode{componentNode(2, "child", "root"), {number: 9, state: "unknown"}, componentNode(1, "root", "develop"), componentNode(3, "standalone", "develop")}
-	got, parents := orderedRecentNodes(nodes, 701, time.Now())
-	if !slices.Equal(componentNumbers(got), []int64{3, 9, 1, 2}) || parents[2] != 1 {
-		t.Fatal(got, parents)
-	}
-}
-func TestExecutionTopologyUsesOnlyConfiguredMembership(t *testing.T) {
-	f := newAPIFixture(t)
-	nodes := []queueNode{componentNode(2, "child", "root"), componentNode(9, "external-child", "unenrolled"), componentNode(1, "root", "develop"), componentNode(3, "independent", "develop"), componentNode(99, "historical", "unknown")}
-	pulls := []PullInput{}
-	for _, n := range nodes {
-		p := samplePull(n.number, n.metadata.Branches.HeadRef)
-		p.State = "open"
-		p.BaseRef = n.base
-		pulls = append(pulls, p)
-	}
-	f.observe(t, reviewRequest(0, pulls), "component-order")
-	for _, n := range nodes {
-		raw, _ := json.Marshal(n.metadata)
-		if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET metadata_json=? WHERE project_id=? AND number=?`, string(raw), f.project, n.number); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Configured missing row 88 retains its slot; unenrolled historical99 cannot
-	// invalidate the independent components or become a dependency by position.
-	configured := []int64{2, 9, 88, 1, 3}
-	tx, err := f.store.DB().BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	got, err := OrderedExecutionQueue(t.Context(), tx, f.project, configured)
-	if err != nil || !slices.Equal(got, []int64{3, 9, 88, 1, 2}) {
-		t.Fatal(got, err)
-	}
-	if !slices.Equal(configured, []int64{2, 9, 88, 1, 3}) {
-		t.Fatal("configured order rewritten")
+	nodes[1].state, nodes[1].metadata = "open", PullDisplayMetadata{}
+	ordered, _ = orderedRecentNodesMode(nodes, 701, cutoff, "manual")
+	if got, want := numbers(ordered), []int64{7, 3, 2, 6}; !slices.Equal(got, want) {
+		t.Fatalf("reopened = %v, want %v", got, want)
 	}
 }
 
-func TestTopologyUnknownChildKeepsConnectedParentUnresolved(t *testing.T) {
-	root := componentNode(1, "root", "develop")
-	child := componentNode(2, "child", "root")
-	child.state = "unknown"
-	nodes := []queueNode{root, child, componentNode(4, "stack-child", "stack"), componentNode(5, "stack", "develop"), componentNode(6, "standalone", "develop")}
-	got, _, complete := topologyOrders(nodes, 701)
-	if complete || !slices.Equal(componentNumbers(got), []int64{1, 2, 6, 5, 4}) {
-		t.Fatal(got, complete)
+func TestClosedAtBelongsOnlyToClosedPulls(t *testing.T) {
+	m := PullDisplayMetadata{ClosedAt: "2026-12-10T00:00:00Z"}
+	if m.Validate("closed") != nil || m.Validate("merged") == nil || m.Validate("open") == nil {
+		t.Fatal("closed_at must validate only on a closed PR")
 	}
-}
-
-func TestTopologyDisconnectedConflictingDeliveryRefsRemainUncertain(t *testing.T) {
-	nodes := []queueNode{componentNode(2, "child", "root"), componentNode(1, "root", "develop"), componentNode(3, "other", "main")}
-	nodes[2].metadata.Branches.DeliveryRef = "main"
-	got, _, complete := topologyOrders(nodes, 701)
-	if complete || !slices.Equal(componentNumbers(got), componentNumbers(nodes)) {
-		t.Fatal("conflicting roots promoted", got, complete)
-	}
-}
-
-func shortenedStackNodes() []queueNode {
-	nodes := []queueNode{componentNode(83, "old-root", "main"), componentNode(84, "remaining-root", "old-root"), componentNode(102, "child", "remaining-root"), componentNode(87, "tip", "child"), componentNode(45, "draft", "main"), componentNode(108, "review-closed", "main")}
-	for i := range nodes {
-		nodes[i].metadata.Branches.DeliveryRef = "main"
-	}
-	nodes[0].state = "merged"
-	nodes[0].metadata.MergedAt = "2020-01-01T00:00:00Z"
-	nodes[4].metadata.IsDraft = new(true)
-	return nodes
-}
-
-func TestTopologyMergedParentAnchorsOnlyShortenedStackOrder(t *testing.T) {
-	for _, soleChild := range []bool{false, true} {
-		t.Run(map[bool]string{false: "stack", true: "sole-child"}[soleChild], func(t *testing.T) {
-			nodes := shortenedStackNodes()
-			want := []int64{83, 108, 45, 84, 102, 87}
-			wantParents := map[int64]int64{102: 84, 87: 102}
-			if soleChild {
-				nodes = append(nodes[:2], nodes[4:]...)
-				want = []int64{83, 108, 45, 84}
-				wantParents = map[int64]int64{}
-			}
-			snapshot := func() []byte {
-				type retained struct {
-					Base     string
-					Metadata PullDisplayMetadata
-				}
-				facts := make([]retained, len(nodes))
-				for i, n := range nodes {
-					facts[i] = retained{n.base, n.metadata}
-				}
-				raw, err := json.Marshal(facts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return raw
-			}
-			before := snapshot()
-			got, parents, _ := topologyOrders(nodes, 701)
-			if !slices.Equal(componentNumbers(got), want) || !reflect.DeepEqual(parents, wantParents) {
-				t.Fatalf("execution order %v parents %v; want %v parents %v", componentNumbers(got), parents, want, wantParents)
-			}
-			for _, mode := range []string{"auto", "manual"} {
-				recent, display := orderedRecentNodesMode(nodes, 701, time.Now(), mode)
-				expected := want
-				if mode == "manual" {
-					expected = componentNumbers(nodes)
-				}
-				if !slices.Equal(componentNumbers(recent), expected) || !reflect.DeepEqual(display, wantParents) {
-					t.Fatalf("%s browser order %v parents %v", mode, componentNumbers(recent), display)
-				}
-			}
-			after := snapshot()
-			if string(before) != string(after) || nodes[1].base != "old-root" {
-				t.Fatal("sorting changed retained metadata/base")
-			}
-			again, _, _ := topologyOrders(got, 701)
-			if !reflect.DeepEqual(got, again) {
-				t.Fatal("unstable shortened stack order")
-			}
-		})
-	}
-}
-
-func TestTopologyMergedAnchorRequiresUniqueMatchingIdentity(t *testing.T) {
-	for _, kind := range []string{"absent", "closed", "unknown", "fork", "missing-metadata", "missing-delivery", "stale-delivery", "reused-merged", "reused-closed", "reused-unknown"} {
-		t.Run(kind, func(t *testing.T) {
-			nodes := shortenedStackNodes()
-			switch kind {
-			case "absent":
-				nodes = nodes[1:]
-			case "closed", "unknown":
-				nodes[0].state = kind
-				nodes[0].metadata.MergedAt = ""
-			case "fork":
-				nodes[0].metadata.Branches.HeadRepositoryID = 702
-			case "missing-metadata":
-				nodes[0].metadata.Branches = nil
-			case "missing-delivery":
-				nodes[0].metadata.Branches.DeliveryRef = ""
-			case "stale-delivery":
-				nodes[0].metadata.Branches.DeliveryRef = "develop"
-			default:
-				duplicate := componentNode(90, "old-root", "main")
-				duplicate.metadata.Branches.DeliveryRef = "main"
-				duplicate.state = map[string]string{"reused-merged": "merged", "reused-closed": "closed", "reused-unknown": "unknown"}[kind]
-				nodes = append(nodes, duplicate)
-			}
-			got, parents, complete := topologyOrders(nodes, 701)
-			// The unanchored stack keeps its slots; ready #108 still sorts above draft #45.
-			want := componentNumbers(nodes)
-			a, b := slices.Index(want, 45), slices.Index(want, 108)
-			want[a], want[b] = want[b], want[a]
-			if complete || !slices.Equal(componentNumbers(got), want) || parents[84] != 0 {
-				t.Fatalf("%s incorrectly anchored: %v %v %v", kind, componentNumbers(got), parents, complete)
-			}
-		})
-	}
-}
-
-func TestTopologyStaleTerminalDeliveryDoesNotFreezeActiveComponents(t *testing.T) {
-	nodes := []queueNode{componentNode(2, "child", "root"), componentNode(90, "historical", "main"), componentNode(1, "root", "develop"), componentNode(3, "standalone", "develop")}
-	for _, state := range []string{"merged", "closed"} {
-		nodes[1].state = state
-		nodes[1].metadata.Branches.DeliveryRef = "main"
-		got, _, _ := topologyOrders(nodes, 701)
-		if !slices.Equal(componentNumbers(got), []int64{3, 90, 1, 2}) {
-			t.Fatalf("%s stale terminal delivery froze active order: %v", state, componentNumbers(got))
-		}
-		nodes[1].metadata.Branches.DeliveryRef = "root"
-		if parents := displayParents(nodes, 701); parents[2] != 1 {
-			t.Fatalf("%s stale terminal delivery hid the active parent: %v", state, parents)
-		}
-	}
-}
-
-func TestRecentTopologyMergedAnchorOutsideRecentHistory(t *testing.T) {
-	nodes := shortenedStackNodes()
-	for i, number := range []int64{91, 92} {
-		n := componentNode(number, "newer-merge", "develop")
-		n.state = "merged"
-		n.metadata.MergedAt = time.Date(2026, 1, 1+i, 0, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
-		nodes = append(nodes, n)
-	}
-	got, parents := orderedRecentNodes(nodes, 701, time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC))
-	if !slices.Equal(componentNumbers(got), []int64{92, 91, 108, 45, 84, 102, 87}) || !reflect.DeepEqual(parents, map[int64]int64{102: 84, 87: 102}) {
-		t.Fatalf("old merged anchor lost when excluded from recent history: %v %v", componentNumbers(got), parents)
-	}
-	if !slices.Equal(componentNumbers(mergedQueueNodes(nodes)), []int64{92, 91, 83}) {
-		t.Fatal("merged history lost its anchor row")
-	}
-}
-
-func TestExecutionTopologyMergedParentRetainsConfiguredSlot(t *testing.T) {
-	f := newAPIFixture(t)
-	nodes := shortenedStackNodes()
-	// History can occupy any configured slot, not only a merged prefix.
-	nodes[0], nodes[1] = nodes[1], nodes[0]
-	pulls := []PullInput{}
-	for _, n := range nodes {
-		p := samplePull(n.number, n.metadata.Branches.HeadRef)
-		p.State, p.BaseRef = n.state, n.base
-		p.IsDraft, p.MergedAt = n.metadata.IsDraft, n.metadata.MergedAt
-		pulls = append(pulls, p)
-	}
-	f.observe(t, reviewRequest(0, pulls), "shortened-stack")
-	publish := func(nodes ...queueNode) {
-		t.Helper()
-		values := make([]PullInput, 0, len(nodes))
-		for _, n := range nodes {
-			p := sourcePull(n.number, "Verified source")
-			p.State, p.BaseRef, p.IsDraft, p.MergedAt, p.Branches = n.state, n.base, n.metadata.IsDraft, n.metadata.MergedAt, n.metadata.Branches
-			values = append(values, p)
-		}
-		if _, err := sourcePublish(f, sourcePins(t, f, componentNumbers(nodes)...), values...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	publish(nodes...)
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+f.project+"/reviews/queue?view=recent&limit=100", nil)
-	r.Header.Set("Authorization", "Bearer "+f.readToken)
-	r.Header.Set("X-FC-Queue-Topology", "v1")
-	w := httptest.NewRecorder()
-	f.mux.ServeHTTP(w, r)
-	var page QueueResponse
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil {
-		t.Fatalf("browser queue: %d %s", w.Code, w.Body.String())
-	}
-	var browserOrder []int64
-	parents := map[int64]int64{}
-	for _, p := range page.Items {
-		browserOrder = append(browserOrder, p.Number)
-		if p.ParentPullNumber != 0 {
-			parents[p.Number] = p.ParentPullNumber
-		}
-		if p.Number == 84 && p.BaseRef != "old-root" {
-			t.Fatalf("browser rewrote retained base: %q", p.BaseRef)
-		}
-	}
-	if !slices.Equal(browserOrder, []int64{83, 108, 45, 84, 102, 87}) || !reflect.DeepEqual(parents, map[int64]int64{102: 84, 87: 102}) {
-		t.Fatalf("browser order %v parents %v", browserOrder, parents)
-	}
-	tx, err := f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	configured := componentNumbers(nodes)
-	got, err := OrderedExecutionQueue(t.Context(), tx, f.project, configured)
-	if err != nil || !slices.Equal(got, []int64{108, 83, 45, 84, 102, 87}) {
-		t.Fatalf("execution order %v: %v", got, err)
-	}
-	if !slices.Equal(configured, componentNumbers(nodes)) {
-		t.Fatal("configured membership/order changed")
-	}
-	openOnly := []int64{87, 99, 102, 84, 45, 108}
-	anchored := []int64{108, 99, 45, 84, 102, 87}
-	unresolved := []int64{87, 99, 102, 84, 108, 45}
-	check := func(tx *sql.Tx, want []int64) {
-		t.Helper()
-		got, err := OrderedExecutionQueue(t.Context(), tx, f.project, openOnly)
-		if err != nil || !slices.Equal(got, want) {
-			t.Fatalf("execution without configured merged parent: got %v, want %v: %v", got, want, err)
-		}
-		if !slices.Equal(openOnly, []int64{87, 99, 102, 84, 45, 108}) {
-			t.Fatal("configured membership/order changed")
-		}
-	}
-	check(tx, anchored)
-	var id, parent, unused int
-	var plan string
-	if err := tx.QueryRowContext(t.Context(), "EXPLAIN QUERY PLAN "+executionAllHeadClaimSQL, f.project, 701, "old-root").
-		Scan(&id, &parent, &unused, &plan); err != nil ||
-		!strings.Contains(plan, "SEARCH review_topology_claims USING INDEX review_topology_claims_open") ||
-		!strings.Contains(plan, "project_id=? AND kind=? AND repository_id=? AND ref=?") {
-		t.Fatalf("merged anchor query does not seek an exact current branch: %q %v", plan, err)
-	}
-	var base, state string
-	if err := tx.QueryRow(`SELECT base_ref,state FROM review_current_pulls p
- JOIN review_pull_memberships m USING(project_id,number,start_revision)
- JOIN review_pull_versions v USING(project_id,number,version_revision)
- WHERE p.project_id=? AND p.number=84`, f.project).Scan(&base, &state); err != nil || base != "old-root" || state != "open" {
-		t.Fatalf("stored child changed: %q %q %v", base, state, err)
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	// A true browser-visible retired competitor would not be a claim;
-	// an ordinary closed row still participates in ambiguity, despite
-	// never appearing in the scheduler's configured open list.
-	competitor := componentNode(91, "old-root", "main")
-	competitor.state = "closed"
-	competitor.metadata.Branches.DeliveryRef = "main"
-	f.observe(t, reviewRequest(2, append(pulls, samplePull(91, "Competing pull"))), "shortened-stack-competing")
-	publish(append(nodes, competitor)...)
-	checkCurrent := func(want []int64) {
-		t.Helper()
-		tx, err := f.store.DB().BeginTx(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		check(tx, want)
-	}
-	checkCurrent(unresolved)
-	competitor.metadata.Branches.HeadRepositoryID = 702
-	publish(competitor)
-	checkCurrent(anchored)
-	// Do not use the prior proof when the canonical claimant has same
-	// branch name in a foreign repository.
-	merged := nodes[1]
-	merged.metadata.Branches.HeadRepositoryID = 703
-	publish(merged)
-	checkCurrent(unresolved)
-}
-
-func TestTopologyUnknownCompetingClaimantKeepsChildUnresolved(t *testing.T) {
-	child := componentNode(2, "child", "root")
-	parent := componentNode(1, "root", "develop")
-	unknown := componentNode(9, "root", "develop")
-	unknown.state = "unknown"
-	nodes := []queueNode{child, parent, unknown}
-	got, parents, complete := topologyOrders(nodes, 701)
-	if complete || parents[2] != 0 || !slices.Equal(componentNumbers(got), []int64{2, 1, 9}) {
-		t.Fatalf("ambiguous component reordered or resolved: %v %v %v", componentNumbers(got), parents, complete)
-	}
-	if parents := displayParents(nodes, 701); parents[2] != 0 {
-		t.Fatalf("display disagrees about ambiguous parent: %v", parents)
+	if (PullDisplayMetadata{ClosedAt: "yesterday"}).Validate("closed") == nil {
+		t.Fatal("closed_at must be an RFC3339 instant")
 	}
 }

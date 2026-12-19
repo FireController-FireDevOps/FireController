@@ -3,7 +3,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -15,8 +14,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewsize"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const (
@@ -83,24 +84,26 @@ type ReviewRunDetail struct {
 }
 
 type ReviewPullSummary struct {
-	Observation    *ReviewPullObservationHealth `json:"observation,omitempty"`
-	Diff           *ReviewPullDiff              `json:"diff,omitempty"`
-	IsDraft        *bool                        `json:"is_draft,omitempty"`
-	MergedAt       string                       `json:"merged_at,omitempty"`
-	Number         int64                        `json:"number"`
-	Title          string                       `json:"title"`
-	State          string                       `json:"state"`
-	HeadSHA        string                       `json:"head_sha"`
-	BaseRef        string                       `json:"base_ref"`
-	BaseSHA        string                       `json:"base_sha"`
-	CIState        string                       `json:"ci_state"`
-	Mergeability   string                       `json:"mergeability"`
-	Complete       bool                         `json:"complete"`
-	RunCount       int64                        `json:"run_count"`
-	RunCounts      ReviewChannelRunCounts       `json:"run_counts"`
-	AttemptCount   int64                        `json:"attempt_count"`
-	RecentRuns     []ReviewRunSummary           `json:"recent_runs"`
-	LatestAttempts []ReviewAttempt              `json:"latest_attempts"`
+	ParentPullNumber int64                        `json:"parent_pull_number,omitempty"`
+	ReviewSize       *reviewsize.Assessment       `json:"review_size,omitempty"`
+	Observation      *ReviewPullObservationHealth `json:"observation,omitempty"`
+	Diff             *ReviewPullDiff              `json:"diff,omitempty"`
+	IsDraft          *bool                        `json:"is_draft,omitempty"`
+	MergedAt         string                       `json:"merged_at,omitempty"`
+	Number           int64                        `json:"number"`
+	Title            string                       `json:"title"`
+	State            string                       `json:"state"`
+	HeadSHA          string                       `json:"head_sha"`
+	BaseRef          string                       `json:"base_ref"`
+	BaseSHA          string                       `json:"base_sha"`
+	CIState          string                       `json:"ci_state"`
+	Mergeability     string                       `json:"mergeability"`
+	Complete         bool                         `json:"complete"`
+	RunCount         int64                        `json:"run_count"`
+	RunCounts        ReviewChannelRunCounts       `json:"run_counts"`
+	AttemptCount     int64                        `json:"attempt_count"`
+	RecentRuns       []ReviewRunSummary           `json:"recent_runs"`
+	LatestAttempts   []ReviewAttempt              `json:"latest_attempts"`
 }
 
 // Completed review outcomes only; RunCount retains the full history inventory.
@@ -158,14 +161,6 @@ type ReviewAttempt struct {
 	TriggerID        string `json:"trigger_id"`
 	ProviderReviewID string `json:"provider_review_id"`
 	Reason           string `json:"reason,omitempty"`
-}
-
-// ReviewOperationalProof attests remediation that does not require a code commit.
-type ReviewOperationalProof struct {
-	Digest     string `json:"digest"`
-	Note       string `json:"note"`
-	ActorID    string `json:"actor_id"`
-	RecordedAt string `json:"recorded_at"`
 }
 
 type ReviewFinding struct {
@@ -277,61 +272,69 @@ func (c *Client) ReviewRuns(ctx context.Context, number int64, options ReviewRun
 	return value, nil
 }
 
-// ReviewRun returns one explicit full run detail, including its bounded findings.
+// ReviewRun assembles the pinned pages of one retained run, including every finding.
 func (c *Client) ReviewRun(ctx context.Context, id, snapshot string) (ReviewRunDetail, error) {
-	return c.reviewRun(ctx, id, snapshot, nil)
-}
-
-// ReviewRunPage reads a bounded canonical page. Keep the same id, snapshot
-// and limit on continuation; canonical run totals describe the whole run.
-func (c *Client) ReviewRunPage(ctx context.Context, id, snapshot string, options PageOptions) (ReviewRunDetail, error) {
-	return c.reviewRun(ctx, id, snapshot, &options)
-}
-
-func (c *Client) reviewRun(ctx context.Context, id, snapshot string, page *PageOptions) (ReviewRunDetail, error) {
 	if !validReviewRunID(id) || snapshot != "" && !validReviewSnapshot(snapshot) {
 		return ReviewRunDetail{}, validation()
 	}
-	query := make(url.Values)
-	if page != nil {
-		var err error
-		query, err = reviewPageQuery(*page)
-		if err != nil {
-			return ReviewRunDetail{}, err
-		}
-		query.Set("page", "true")
-	}
+	path := c.projectPath("reviews", "runs", id)
+	query := url.Values{"page": {"true"}}
 	if snapshot != "" {
 		query.Set("snapshot", snapshot)
 	}
-	var value ReviewRunDetail
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "runs", id), query, true, "", nil, http.StatusOK, false, &value, maxReviewRunResponse, decodeReviewResponse); err != nil {
-		return ReviewRunDetail{}, err
-	}
-	if !c.validReviewMeta(value.ProjectID, value.Revision, value.SnapshotID, value.Source, value.ObservedAt, value.RecordedAt, true) || snapshot != "" && value.SnapshotID != snapshot || !validPullNumber(value.PullNumber) || !validReviewRunSummary(value.Run) || value.Run.PullNumber != value.PullNumber || value.Run.ID != id || value.Findings == nil || len(value.Findings) > maxReviewFindings || int64(len(value.Findings)) > value.Run.Found {
-		return ReviewRunDetail{}, invalidResponse()
-	}
-	seen := make(map[string]struct{}, len(value.Findings))
+	var result ReviewRunDetail
+	seen := make(map[string]struct{})
+	cursors := make(map[string]struct{})
 	fixed := int64(0)
-	for _, finding := range value.Findings {
-		if !validReviewFinding(finding, value.Run.Channel) || value.Run.Source == "native-executor" && ((finding.Disposition == "routed") != (finding.Route != nil) || finding.Route != nil && (finding.Route.State != "active" || finding.Route.TargetPullNumber == value.PullNumber)) {
+	for {
+		var page ReviewRunDetail
+		if err := c.requestBounded(ctx, http.MethodGet, path, query, true, "", nil, http.StatusOK, false, &page, maxReviewRunResponse, decodeReviewResponse); err != nil {
+			return ReviewRunDetail{}, err
+		}
+		if !c.validReviewMeta(page.ProjectID, page.Revision, page.SnapshotID, page.Source, page.ObservedAt, page.RecordedAt, true) ||
+			snapshot != "" && page.SnapshotID != snapshot || !validPullNumber(page.PullNumber) ||
+			!validReviewRunSummary(page.Run) || page.Run.PullNumber != page.PullNumber || page.Run.ID != id || page.Findings == nil ||
+			len(seen)+len(page.Findings) > maxReviewFindings || int64(len(seen)+len(page.Findings)) > page.Run.Found {
 			return ReviewRunDetail{}, invalidResponse()
 		}
-		if _, exists := seen[finding.SourceFindingID]; exists {
+		if result.SnapshotID == "" {
+			result = page
+			result.Findings = []ReviewFinding{}
+			result.Cursor = ""
+		} else if page.Revision != result.Revision || page.Source != result.Source ||
+			page.ObservedAt != result.ObservedAt || page.RecordedAt != result.RecordedAt ||
+			!reflect.DeepEqual(page.Run, result.Run) || len(page.Findings) == 0 {
 			return ReviewRunDetail{}, invalidResponse()
 		}
-		seen[finding.SourceFindingID] = struct{}{}
-		if finding.FixSHA != "" || finding.OperationalProof != nil {
-			fixed++
+		for _, finding := range page.Findings {
+			if !validReviewFinding(finding) || page.Run.Source == "native-executor" && ((finding.Disposition == "routed") != (finding.Route != nil) || finding.Route != nil && (finding.Route.State != "active" || finding.Route.TargetPullNumber == page.PullNumber)) {
+				return ReviewRunDetail{}, invalidResponse()
+			}
+			if _, exists := seen[finding.SourceFindingID]; exists {
+				return ReviewRunDetail{}, invalidResponse()
+			}
+			seen[finding.SourceFindingID] = struct{}{}
+			if finding.FixSHA != "" || finding.OperationalProof != nil {
+				fixed++
+			}
 		}
+		result.Findings = append(result.Findings, page.Findings...)
+		if page.Cursor == "" {
+			break
+		}
+		if _, exists := cursors[page.Cursor]; exists || !validReviewCursor(page.Cursor) || len(page.Findings) == 0 ||
+			len(seen) == maxReviewFindings || int64(len(seen)) == page.Run.Found {
+			return ReviewRunDetail{}, invalidResponse()
+		}
+		cursors[page.Cursor] = struct{}{}
+		snapshot = result.SnapshotID
+		query.Set("snapshot", snapshot)
+		query.Set("cursor", page.Cursor)
 	}
-	if page == nil && value.Cursor != "" || page != nil && (!validReviewPage(value.Findings, value.Cursor, value.Cursor != "", *page) || fixed > value.Run.Fixed || page.Cursor != "" && len(value.Findings) == 0) {
+	if result.Run.Complete && int64(len(result.Findings)) != result.Run.Found || fixed != result.Run.Fixed {
 		return ReviewRunDetail{}, invalidResponse()
 	}
-	if (page == nil || page.Cursor == "" && value.Cursor == "") && (value.Run.Complete && int64(len(value.Findings)) != value.Run.Found || fixed != value.Run.Fixed) {
-		return ReviewRunDetail{}, invalidResponse()
-	}
-	return value, nil
+	return result, nil
 }
 
 func (c *Client) validReviewMeta(project string, revision int64, snapshot, source, observed, recorded string, configured bool) bool {
@@ -339,6 +342,12 @@ func (c *Client) validReviewMeta(project string, revision int64, snapshot, sourc
 }
 
 func (c *Client) validReviewPull(value ReviewPullSummary) bool {
+	if value.ParentPullNumber != 0 && (!validPullNumber(value.ParentPullNumber) || value.ParentPullNumber == value.Number) {
+		return false
+	}
+	if value.ReviewSize != nil && !reviewsize.Valid(*value.ReviewSize, value.Number) {
+		return false
+	}
 	if !validPullObservationHealth(value.Observation) {
 		return false
 	}
@@ -447,15 +456,14 @@ func validReviewAttemptReason(state, reason string) bool {
 	return true
 }
 
-func validReviewFinding(value ReviewFinding, channel string) bool {
-	if value.Route != nil && (value.Disposition != "routed" || !validCompactFindingRoute(*value.Route)) {
+func validReviewFinding(value ReviewFinding) bool {
+	if value.OperationalProof != nil && (value.Disposition != "accepted" || value.FixSHA != "" || value.ProofNote != "" || value.ResolvedAt != "" || !validReviewOperationalProof(value.OperationalProof)) {
 		return false
 	}
-	titleLimit := 500
-	if channel == "cli" {
-		titleLimit = reviewprovider.MaxFindingTitleBytes
+	if value.Route != nil && (value.Disposition != "routed" || !validFindingRoute(*value.Route)) {
+		return false
 	}
-	if !cleanReviewText(value.SourceFindingID, 256, true) || !cleanReviewText(value.Title, titleLimit, true) || !cleanReviewText(value.Detail, reviewprovider.MaxFindingDetailBytes, false) ||
+	if !cleanReviewText(value.SourceFindingID, 256, true) || !cleanReviewText(value.Title, reviewprovider.MaxFindingTitleBytes, true) || !cleanReviewText(value.Detail, reviewprovider.MaxFindingDetailBytes, false) ||
 		!oneReviewOf(value.Severity, "info", "low", "medium", "high", "critical", "unknown") || !oneReviewOf(value.Disposition, "unadjudicated", "accepted", "routed", "rejected", "deferred") ||
 		!cleanReviewText(value.DecisionReason, 2<<10, false) || !cleanReviewText(value.Actor, 128, false) || !validReviewSHA(value.FixSHA) || !cleanReviewText(value.ProofNote, 2<<10, false) {
 		return false
@@ -463,24 +471,7 @@ func validReviewFinding(value ReviewFinding, channel string) bool {
 	if value.DecidedAt != "" && !validTimestamp(value.DecidedAt) || value.ResolvedAt != "" && !validTimestamp(value.ResolvedAt) {
 		return false
 	}
-	if proof := value.OperationalProof; proof != nil {
-		return value.Disposition == "accepted" && value.FixSHA == "" && value.ProofNote == "" && value.ResolvedAt == "" && validReviewOperationalProof(*proof)
-	}
 	return (value.FixSHA == "" && value.ProofNote == "" || value.Disposition == "accepted") && (value.ResolvedAt == "" || value.FixSHA != "")
-}
-
-func validReviewOperationalProof(proof ReviewOperationalProof) bool {
-	validText := func(value string, max int) bool {
-		return cleanReviewText(value, max, true) && strings.IndexFunc(value, func(r rune) bool {
-			return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n'
-		}) < 0
-	}
-	if !validText(proof.Note, 2<<10) || !validText(proof.ActorID, 128) || !validTimestamp(proof.RecordedAt) {
-		return false
-	}
-	recorded, _ := time.Parse(time.RFC3339Nano, proof.RecordedAt)
-	digest := sha256.Sum256([]byte(proof.Note))
-	return !recorded.IsZero() && proof.Digest == hex.EncodeToString(digest[:])
 }
 
 func validReviewPage[T any](items []T, cursor string, hasMore bool, options PageOptions) bool {
@@ -574,6 +565,29 @@ func reviewShape(data []byte, typ reflect.Type) bool {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(trimmed, &fields) != nil || fields == nil {
 			return false
+		}
+		if typ == reflect.TypeOf(ReviewAllowanceObservation{}) {
+			var kind string
+			if json.Unmarshal(fields["kind"], &kind) != nil {
+				return false
+			}
+			var required []string
+			switch kind {
+			case "cli_exhausted":
+				required = []string{"kind", "observed_at", "remaining", "limit", "full_capacity_in_ms", "rolling_window_ms"}
+			case "hosted_cooldown", "hosted_chat_cooldown":
+				required = []string{"kind", "observed_at", "retry_not_before"}
+			default:
+				return false
+			}
+			if len(fields) != len(required) {
+				return false
+			}
+			for _, name := range required {
+				if _, ok := fields[name]; !ok {
+					return false
+				}
+			}
 		}
 		for i := 0; i < typ.NumField(); i++ {
 			field := typ.Field(i)

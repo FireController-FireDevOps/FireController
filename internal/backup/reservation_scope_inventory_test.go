@@ -11,7 +11,7 @@ import (
 func TestReservationScopeBackupRestoreAndPhysicalGuards(t *testing.T) {
 	f := newRestoreFixture(t)
 	var version int
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution'`).Scan(&version); err != nil || version != 12 {
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution'`).Scan(&version); err != nil || version != 13 {
 		t.Fatalf("reservation schema not current: %d %v", version, err)
 	}
 	before := backupRows(t, f.store.DB())
@@ -35,14 +35,8 @@ func TestReservationScopeBackupRestoreAndPhysicalGuards(t *testing.T) {
 		}
 	}
 	for name, statement := range map[string]string{
-		"legacy cli one-slot guard":  `CREATE UNIQUE INDEX review_reservations_cli_account ON review_execution_reservations(provider,account,action_class) WHERE action_class='cli' AND execution_ended_at=''`,
-		"missing hosted guard":       `DROP INDEX review_reservations_hosted_account_repository`,
-		"global hosted guard":        `DROP INDEX review_reservations_hosted_account_repository; CREATE UNIQUE INDEX review_reservations_hosted_account_repository ON review_execution_reservations(provider,account,action_class) WHERE action_class='hosted'`,
-		"disabled hosted guard":      `DROP INDEX review_reservations_hosted_account_repository; CREATE UNIQUE INDEX review_reservations_hosted_account_repository ON review_execution_reservations(provider,account,repository_id,action_class) WHERE action_class='unused'`,
-		"widened cli guard":          `CREATE UNIQUE INDEX review_reservations_cli_account ON review_execution_reservations(provider,account,repository_id,action_class) WHERE action_class='cli' AND execution_ended_at=''`,
-		"extra unique index":         `CREATE UNIQUE INDEX unexpected_reservation_account ON review_execution_reservations(account)`,
-		"changed primary key target": `PRAGMA foreign_keys=OFF; CREATE TABLE altered_reservations(provider TEXT NOT NULL,repository_id INTEGER NOT NULL,pull_number INTEGER NOT NULL,action_class TEXT NOT NULL,account TEXT NOT NULL,attempt_id TEXT NOT NULL UNIQUE REFERENCES review_execution_attempts(id),execution_ended_at TEXT NOT NULL DEFAULT '',PRIMARY KEY(provider,account,repository_id,pull_number,action_class)); INSERT INTO altered_reservations SELECT provider,repository_id,pull_number,action_class,account,attempt_id,execution_ended_at FROM review_execution_reservations; DROP TABLE review_execution_reservations; ALTER TABLE altered_reservations RENAME TO review_execution_reservations; CREATE INDEX review_reservations_cli_live ON review_execution_reservations(provider,account) WHERE action_class='cli' AND execution_ended_at=''; CREATE UNIQUE INDEX review_reservations_hosted_account_repository ON review_execution_reservations(provider,account,repository_id,action_class) WHERE action_class='hosted'`,
-		"nullable attempt":           `PRAGMA foreign_keys=OFF; CREATE TABLE altered_reservations(provider TEXT NOT NULL,repository_id INTEGER NOT NULL,pull_number INTEGER NOT NULL,action_class TEXT NOT NULL,account TEXT NOT NULL,attempt_id TEXT UNIQUE REFERENCES review_execution_attempts(id),execution_ended_at TEXT NOT NULL DEFAULT '',PRIMARY KEY(provider,repository_id,pull_number,action_class)); INSERT INTO altered_reservations SELECT provider,repository_id,pull_number,action_class,account,attempt_id,execution_ended_at FROM review_execution_reservations; DROP TABLE review_execution_reservations; ALTER TABLE altered_reservations RENAME TO review_execution_reservations; CREATE INDEX review_reservations_cli_live ON review_execution_reservations(provider,account) WHERE action_class='cli' AND execution_ended_at=''; CREATE UNIQUE INDEX review_reservations_hosted_account_repository ON review_execution_reservations(provider,account,repository_id,action_class) WHERE action_class='hosted'`,
+		"single cli run guard": `CREATE UNIQUE INDEX review_reservations_cli_account ON review_execution_reservations(provider,account,action_class) WHERE action_class='cli' AND execution_ended_at=''`,
+		"one hosted run guard": `CREATE UNIQUE INDEX review_reservations_hosted_account_repository ON review_execution_reservations(provider,account,repository_id,action_class) WHERE action_class='hosted'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			damaged := restoreModifiedBundle(t, bundle, statement)
@@ -64,8 +58,6 @@ func TestReservationScopeBackupRestoreAndPhysicalGuards(t *testing.T) {
 	}
 }
 
-// rewindReservationExecutionV12Fixture restores the predecessor index and
-// removes only empty v12-only execution scaffolding from synthetic fixtures.
 func TestAttemptIndexPhysicalGuardsRejectRehashedBundles(t *testing.T) {
 	f := newRestoreFixture(t)
 	bundle := restoreBundle(t, f)

@@ -58,16 +58,15 @@ func advanceRoundReplayMode(ctx context.Context, q EvidenceQuery, c *roundRecord
 				return roundUnavailable()
 			}
 			if v.batch != "" {
-				late := isInstalledV7LateHostedCredit(v.batch)
-				if !identifier.MatchString(v.batch) || !late && validatePolicy && (v.revision != c.Revision || checkRoundOpen(c.RoundControl) != nil) {
+				if !identifier.MatchString(v.batch) || validatePolicy && (v.revision != c.Revision || !isLateHostedCredit(v.batch) && checkRoundOpen(c.RoundControl) != nil) {
 					return roundUnavailable()
 				}
 				members, err := externalRoundMembers(ctx, q, c.ProjectID, v.batch)
 				if err != nil {
 					return err
 				}
-				if late {
-					err = validateInstalledV7LateHostedCredit(ctx, q, c, v.batch, v.revision, v.ordinal, v.accepted, members)
+				if isLateHostedCredit(v.batch) {
+					err = validateLateHostedRound(ctx, q, c.ProjectID, c.PullNumber, c.Epoch, v.batch, members, v.accepted)
 				} else {
 					err = validateExternalRoundAccepted(ctx, q, c.ProjectID, c.PullNumber, members, v.accepted)
 				}
@@ -106,8 +105,8 @@ func advanceRoundReplayMode(ctx context.Context, q EvidenceQuery, c *roundRecord
 func sameRoundBaseline(a, b RoundControl) bool {
 	return a.ProjectID == b.ProjectID && a.PullNumber == b.PullNumber && a.Channel == b.Channel && a.Epoch == b.Epoch && a.CreatedAt == b.CreatedAt && a.Taper == b.Taper && a.InitialDry == b.InitialDry && a.InitiallyTapered == b.InitiallyTapered && a.OriginSource == b.OriginSource && a.OriginKey == b.OriginKey && a.OriginSHA256 == b.OriginSHA256
 }
-func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, project string, pull int64, channel string) error {
-	current, err := readRoundRecord(ctx, q, project, pull, channel)
+func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, project string, pull int64, channel string, version int) error {
+	current, err := readRoundRecordVersion(ctx, q, project, pull, channel, version)
 	if err != nil {
 		return err
 	}
@@ -144,7 +143,7 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 			if err != nil || v.revision != revision+1 || c.ProjectID != project || c.PullNumber != pull || c.Channel != channel || c.Revision != v.revision || c.Epoch != v.epoch || v.worker != "" && !identifier.MatchString(v.worker) {
 				return roundUnavailable()
 			}
-			record := roundRecord{RoundControl: c, cumulative: cumulative, grantRevision: previous.grantRevision, taperSet: previous.taperSet, external: true}
+			record := roundRecord{RoundControl: c, cumulative: cumulative, grantRevision: previous.grantRevision, taperSet: previous.taperSet, external: version >= 6}
 			first := revision == 0
 			newEpoch := !first && c.Epoch != previous.Epoch
 			if first || newEpoch {
@@ -197,7 +196,7 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 					}
 				} else if v.action == "taper" {
 					record.taperSet = true
-					if !cumulative || c.Closed != previous.Closed || c.Minimum != previous.Minimum || c.Maximum != previous.Maximum || c.MaximumUnbounded != previous.MaximumUnbounded || c.Tapered != (effectiveRoundTapered(record) && roundTaperBoundary(activeGrant, c.Used)) {
+					if version < 5 || !cumulative || c.Closed != previous.Closed || c.Minimum != previous.Minimum || c.Maximum != previous.Maximum || c.MaximumUnbounded != previous.MaximumUnbounded || c.Tapered != (effectiveRoundTapered(record) && roundTaperBoundary(activeGrant, c.Used)) {
 						return roundUnavailable()
 					}
 				} else if v.action == "grant" {

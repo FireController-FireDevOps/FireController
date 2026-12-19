@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	domain "github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	domain "github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func importDocument() json.RawMessage {
@@ -84,50 +84,46 @@ func TestReviewImportClientPublicPreviewApplyAndSharedReceipt(t *testing.T) {
 	}
 }
 
-func TestReviewImportClientPreviewKeepsLongIntegratedQueue(t *testing.T) {
-	const count = 103
-	revision := int64(7)
-	want := importPreview()
-	want.ExpectedRevision = revision
-	want.Counts.Pulls = count
-	pulls := make([]domain.PullInput, count)
-	for i := range pulls {
-		pulls[i] = domain.PullInput{
-			Number: int64(count - i), Title: fmt.Sprintf("Current PR %d", count-i),
-			State: "open", HeadSHA: strings.Repeat("a", 40), BaseRef: "main",
-			BaseSHA: strings.Repeat("b", 40), CIState: "pending", Mergeability: "unknown",
+func TestReviewImportClientPreviewsLargeObservation(t *testing.T) {
+	f := newReviewClientFixture(t)
+	if _, err := f.store.DB().Exec(`UPDATE credentials SET is_admin=1 WHERE id='review-client-credential'`); err != nil {
+		t.Fatal(err)
+	}
+	var zero int64
+	observation := domain.ObservationRequest{
+		ExpectedRevision: &zero, RepositoryID: 701, Source: "prepared export", ObservedAt: "2026-10-15T00:00:00Z",
+		Queue: make([]domain.PullInput, 250),
+	}
+	for i := range observation.Queue {
+		observation.Queue[i] = domain.PullInput{
+			Number: int64(i + 1), Title: "Synthetic observation", State: "open",
+			CIState: "unknown", Mergeability: "unknown",
 		}
 	}
-	document, err := json.Marshal(domain.ObservationRequest{
-		ExpectedRevision: &revision, RepositoryID: want.RepositoryID, Source: want.Source,
-		ObservedAt: want.ObservedAt, Queue: pulls,
-	})
+	preview := func(expected client.ReviewImportCounts) (json.RawMessage, client.ReviewImportPreview) {
+		t.Helper()
+		body, err := json.Marshal(observation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := f.client.PreviewReviewImport(t.Context(), body)
+		if err != nil || value.Counts != expected {
+			t.Fatalf("preview counts %+v, expected %+v: %v", value.Counts, expected, err)
+		}
+		return body, value
+	}
+	body, value := preview(client.ReviewImportCounts{Pulls: 250})
+	receipt, err := f.client.ApplyReviewImport(t.Context(), "seed-large-observation", value.PreviewSHA256, body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/instance" {
-			handshake(w)
-			return
-		}
-		calls.Add(1)
-		body, readErr := io.ReadAll(r.Body)
-		if readErr != nil || !bytes.Equal(body, document) ||
-			r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/project-one/reviews/import/preview" {
-			t.Errorf("guided preview did not send the exact observed queue: %v", readErr)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(want); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer server.Close()
-	c := newClient(t, server)
-	preview, err := c.PreviewReviewImport(t.Context(), document)
-	if err != nil || preview != want || calls.Load() != 1 {
-		t.Fatalf("guided long queue preview: got %+v, want %+v, calls=%d, err=%v", preview, want, calls.Load(), err)
+	for _, pull := range observation.Queue[100:] {
+		observation.Retired = append(observation.Retired, domain.RetiredPull{Number: pull.Number, Reason: "defunct"})
 	}
+	observation.ExpectedRevision = &receipt.Revision
+	observation.ObservedAt = "2026-10-15T00:00:01Z"
+	observation.Queue = observation.Queue[:100]
+	preview(client.ReviewImportCounts{Pulls: 100, Retirements: 150})
 }
 
 func TestReviewImportClientStrictPreviewAndUnknownApply(t *testing.T) {
@@ -330,5 +326,51 @@ func TestReviewImportClientPreviewApplyWireBudget(t *testing.T) {
 	receipt, err := f.client.ApplyReviewImport(t.Context(), "near-wire-bound", preview.PreviewSHA256, within)
 	if err != nil || receipt.Revision != 1 {
 		t.Fatal("same near-bound file could not apply", receipt, err)
+	}
+}
+
+func TestReviewImportClientPreviewKeepsLongIntegratedQueue(t *testing.T) {
+	const count = 103
+	revision := int64(7)
+	want := importPreview()
+	want.ExpectedRevision = revision
+	want.Counts.Pulls = count
+	pulls := make([]domain.PullInput, count)
+	for i := range pulls {
+		pulls[i] = domain.PullInput{
+			Number: int64(count - i), Title: fmt.Sprintf("Current PR %d", count-i),
+			State: "open", HeadSHA: strings.Repeat("a", 40), BaseRef: "main",
+			BaseSHA: strings.Repeat("b", 40), CIState: "pending", Mergeability: "unknown",
+		}
+	}
+	document, err := json.Marshal(domain.ObservationRequest{
+		ExpectedRevision: &revision, RepositoryID: want.RepositoryID, Source: want.Source,
+		ObservedAt: want.ObservedAt, Queue: pulls,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		calls.Add(1)
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil || !bytes.Equal(body, document) ||
+			r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/project-one/reviews/import/preview" {
+			t.Errorf("guided preview did not send the exact observed queue: %v", readErr)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(want); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	c := newClient(t, server)
+	preview, err := c.PreviewReviewImport(t.Context(), document)
+	if err != nil || preview != want || calls.Load() != 1 {
+		t.Fatalf("guided long queue preview: got %+v, want %+v, calls=%d, err=%v", preview, want, calls.Load(), err)
 	}
 }

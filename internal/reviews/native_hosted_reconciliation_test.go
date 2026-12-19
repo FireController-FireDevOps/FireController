@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func hostedReconciliationRun(id string) RunInput {
@@ -144,7 +144,6 @@ func TestNativeHostedReconciliationRequiresExactCurrentReplacement(t *testing.T)
 			if kind == "other-producer" {
 				pull := nativePull(1)
 				external = externalRun(99)
-				external.HeadSHA = strings.Repeat("a", 40)
 				external.SourceRunID = "publication:00000000-0000-0000-0000-000000000099"
 				pull.Runs = []RunInput{external}
 				historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "other-import-producer")

@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
-	"strings"
-	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // ProjectMapChanges contains only selected edits. Nil omits a field; explicit
@@ -59,9 +57,7 @@ func DecodeProjectMapChanges(data []byte) (ProjectMapChanges, error) {
 	}
 	delete(candidate, "trigger")
 	encoded, _ := json.Marshal(candidate)
-	// These placeholders permit shared field validation only. The server
-	// checks the actual merged kind and serialized size, not this shape.
-	normalized, err := decodeProjectMapEditableFields(encoded)
+	normalized, err := DecodeProjectMapEditable(encoded)
 	if err != nil || changes.Trigger != nil && !noteText(*changes.Trigger, 8<<10, false, true) {
 		return ProjectMapChanges{}, mutationValidation()
 	}
@@ -77,56 +73,11 @@ func DecodeProjectMapChanges(data []byte) (ProjectMapChanges, error) {
 	return changes, nil
 }
 
-// json.Marshal replaces invalid UTF-8 in Go strings rather than rejecting it.
-func validProjectMapChangeText(c ProjectMapChanges) bool {
-	for _, text := range []*string{c.Title, c.Description, c.State, c.Where, c.Next, c.Trigger} {
-		if text != nil && !utf8.ValidString(*text) {
-			return false
-		}
-	}
-	if c.Phases != nil {
-		for _, p := range *c.Phases {
-			if !utf8.ValidString(p.ID) || !utf8.ValidString(p.Name) || !utf8.ValidString(p.State) {
-				return false
-			}
-		}
-	}
-	if c.Links != nil {
-		for _, l := range *c.Links {
-			if !utf8.ValidString(l.Label) || !utf8.ValidString(l.URL) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// Typed updates have no raw input document. Trim only the selected fields
-// before enforcing the same encoded budget used by their outgoing request.
-func normalizeTypedProjectMapChanges(c ProjectMapChanges) ProjectMapChanges {
-	if c.Title != nil {
-		title := strings.TrimSpace(*c.Title)
-		c.Title = &title
-	}
-	if c.Phases != nil && *c.Phases != nil {
-		phases := normalizeProjectMap(ProjectMapEditable{Phases: *c.Phases}).Phases
-		c.Phases = &phases
-	}
-	if c.Links != nil && *c.Links != nil {
-		links := normalizeProjectMap(ProjectMapEditable{Links: *c.Links}).Links
-		c.Links = &links
-	}
-	return c
-}
-
 func ValidateUpdateProjectMapEntryRequest(request UpdateProjectMapEntryRequest) error {
 	if request.ExpectedRevision < 1 || request.ExpectedRevision == math.MaxInt64 {
 		return fail("invalid_revision", "Supply a writable expected map-entry revision.", "Read the entry and supply its revision explicitly.", 400)
 	}
-	if !validProjectMapChangeText(request.Changes) {
-		return mutationValidation()
-	}
-	encoded, err := json.Marshal(normalizeTypedProjectMapChanges(request.Changes))
+	encoded, err := json.Marshal(request.Changes)
 	if err != nil {
 		return mutationValidation()
 	}
@@ -141,7 +92,7 @@ func (c *Client) UpdateProjectMapEntry(ctx context.Context, key, id string, requ
 	if err := ValidateUpdateProjectMapEntryRequest(request); err != nil {
 		return ProjectMapReceipt{}, err
 	}
-	encoded, _ := json.Marshal(normalizeTypedProjectMapChanges(request.Changes))
+	encoded, _ := json.Marshal(request.Changes)
 	request.Changes, _ = DecodeProjectMapChanges(encoded)
 	var result ProjectMapReceipt
 	if err := c.mutate(ctx, http.MethodPatch, c.projectMapPath(id), key, request, http.StatusOK, &result); err != nil {

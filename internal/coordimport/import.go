@@ -15,11 +15,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/coordimportmodel"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 type Batch = coordimportmodel.Batch
@@ -30,29 +30,8 @@ type Mapping = coordimportmodel.Mapping
 type Receipt = coordimportmodel.Receipt
 type MessageMapping = coordimportmodel.MessageMapping
 
-const Domain = "coordination_import"
-const SchemaVersion = 2
-
-var currentSchema = []core.SchemaObject{
-	{Type: "table", Name: "coordination_import_state", Table: "coordination_import_state", SQL: `CREATE TABLE coordination_import_state(project_id TEXT PRIMARY KEY REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>=1))`},
-	{Type: "table", Name: "coordination_import_records", Table: "coordination_import_records", SQL: `CREATE TABLE coordination_import_records(project_id TEXT NOT NULL,source TEXT NOT NULL,source_key TEXT NOT NULL,job_id TEXT NOT NULL,import_revision INTEGER NOT NULL,item_sha256 TEXT NOT NULL,source_sha256 TEXT NOT NULL,item_json TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(project_id,source,source_key),UNIQUE(project_id,job_id),FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id),FOREIGN KEY(project_id,import_revision) REFERENCES coordination_import_batches(project_id,revision) DEFERRABLE INITIALLY DEFERRED)`},
-	{Type: "table", Name: "coordination_import_batches", Table: "coordination_import_batches", SQL: `CREATE TABLE coordination_import_batches(project_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>=1),source TEXT NOT NULL,source_sha256 TEXT NOT NULL,payload_sha256 TEXT NOT NULL,actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(project_id,revision),FOREIGN KEY(project_id) REFERENCES projects(id))`},
-	{Type: "table", Name: "coordination_import_messages", Table: "coordination_import_messages", SQL: messageSchemaSQL},
-}
-
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, SchemaVersion, currentSchema, matchSchemaDDL, func(ctx context.Context, conn *sql.Conn) error {
-		// A first installation writes the canonical TEXT stamp before this
-		// callback; a retained BLOB must not pass through string scanning.
-		if err := validateCurrentStamp(ctx, conn); err != nil {
-			return err
-		}
-		return validateOwnedIndexes(ctx, conn)
-	})
-}
-
-func matchSchemaDDL(actual, expected string) bool {
-	return actual == expected
+	return store.EnsureSchema(ctx, "coordination_import")
 }
 
 func Register(mux apiroutes.Registrar, store *core.Store) {
@@ -66,22 +45,12 @@ func conflict() error {
 	return core.Fail("coordination_import_conflict", "The destination revision or a retained source mapping conflicts; inspect the destination and preview again.", 409)
 }
 func digest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
-
-// SQLite stores TEXT as UTF-8 or UTF-16. Bound bytes before scanning,
-// then keep the canonical UTF-8 checks on the projected values.
-const importStorageTextScale = `(SELECT CASE encoding WHEN 'UTF-8' THEN 1 WHEN 'UTF-16le' THEN 2 WHEN 'UTF-16be' THEN 2 END FROM pragma_encoding)`
-
-func validHash(s string) bool { return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == "" }
-
-func validSource(source string) bool {
-	return source != "" && len(source) <= 200 && utf8.ValidString(source) &&
-		strings.TrimSpace(source) == source && strings.IndexFunc(source, unicode.IsControl) < 0
-}
+func validHash(s string) bool   { return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == "" }
 
 // Normalize checks the eventual apply wrapper as well as individual records,
 // so a valid preview cannot produce an oversized follow-up request.
 func Normalize(batch Batch) (Batch, []byte, error) {
-	if batch.Version != 1 || batch.RepositoryID <= 0 || batch.ExpectedRevision == nil || *batch.ExpectedRevision < 0 || *batch.ExpectedRevision == int64(^uint64(0)>>1) || !validSource(batch.Source) || !validHash(batch.SourceSHA256) || len(batch.Jobs)+len(batch.Messages) < 1 || len(batch.Jobs) > 25 || len(batch.Messages) > 100 {
+	if batch.Version != 1 || batch.RepositoryID <= 0 || batch.ExpectedRevision == nil || *batch.ExpectedRevision < 0 || *batch.ExpectedRevision == int64(^uint64(0)>>1) || batch.Source == "" || strings.TrimSpace(batch.Source) != batch.Source || len(batch.Source) > 200 || !utf8.ValidString(batch.Source) || strings.IndexFunc(batch.Source, unicode.IsControl) >= 0 || !validHash(batch.SourceSHA256) || len(batch.Jobs)+len(batch.Messages) < 1 || len(batch.Jobs) > 25 || len(batch.Messages) > 100 {
 		return Batch{}, nil, invalid("Provide a version-one prepared batch, repository identity, expected revision, source and digest, and up to twenty-five jobs and one hundred selected messages.")
 	}
 	batch.Jobs = append([]jobs.PreparedJob{}, batch.Jobs...)
@@ -128,7 +97,7 @@ func Normalize(batch Batch) (Batch, []byte, error) {
 
 func revision(ctx context.Context, tx *sql.Tx, project string) (int64, error) {
 	var n int64
-	err := tx.QueryRowContext(ctx, `SELECT revision FROM coordination_import_state WHERE project_id COLLATE BINARY=?`, project).Scan(&n)
+	err := tx.QueryRowContext(ctx, `SELECT revision FROM coordination_import_state WHERE project_id=?`, project).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -177,27 +146,16 @@ func admit(ctx context.Context, tx *sql.Tx, scope core.Scope, batch Batch) (Coun
 		counts.Checkpoints += len(item.Checkpoints)
 		body, _ := json.Marshal(item)
 		id := resourceID(scope.ProjectID, batch.Source, "job", "", item.SourceKey)
-		var oldID string
-		var oldHash, oldBody sql.NullString
-		var original bool
-		err := tx.QueryRowContext(ctx, `SELECT job_id,CASE WHEN typeof(item_sha256)='text' AND length(CAST(item_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN item_sha256 END,
-CASE WHEN typeof(item_json)='text' AND length(CAST(item_json AS BLOB))<=262144*`+importStorageTextScale+` THEN item_json END,
-EXISTS(SELECT 1 FROM coordination_import_batches b
- WHERE b.project_id COLLATE BINARY=r.project_id AND b.revision=r.import_revision
- AND b.source COLLATE BINARY=r.source AND b.source_sha256 COLLATE BINARY=r.source_sha256
- AND b.created_at COLLATE BINARY=r.created_at)
-FROM coordination_import_records r WHERE r.project_id COLLATE BINARY=? AND r.source COLLATE BINARY=? AND r.source_key COLLATE BINARY=?`, scope.ProjectID, batch.Source, item.SourceKey).Scan(&oldID, &oldHash, &oldBody, &original)
+		var oldID, oldHash string
+		err := tx.QueryRowContext(ctx, `SELECT job_id,CASE WHEN length(CAST(item_sha256 AS BLOB))=64 THEN item_sha256 END FROM coordination_import_records WHERE project_id COLLATE BINARY=? AND source COLLATE BINARY=? AND source_key COLLATE BINARY=?`, scope.ProjectID, batch.Source, item.SourceKey).Scan(&oldID, &oldHash)
 		if err == nil {
-			if !original || oldID != id || !oldHash.Valid || oldHash.String != digest(body) || !oldBody.Valid || oldBody.String != string(body) {
+			if oldID != id || oldHash != digest(body) {
 				return Counts{}, nil, conflict()
 			}
 			counts.UnchangedJobs++
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return Counts{}, nil, err
-		}
-		if err := jobs.ValidatePreparedJobDestination(scope.ProjectID, id); err != nil {
 			return Counts{}, nil, err
 		}
 		if item.WorkerID != "" && item.Status != "completed" {
@@ -227,7 +185,7 @@ func fingerprint(store *core.Store, scope core.Scope, batch Batch, body []byte, 
 }
 
 func selectedScope(store *core.Store, r *http.Request) (core.Scope, error) {
-	scope, err := store.AdminScope(r)
+	scope, err := apiroutes.Authorize(store, r)
 	if err != nil {
 		return scope, err
 	}
@@ -345,9 +303,8 @@ func apply(store *core.Store) http.HandlerFunc {
 			countMessages(&counts, plans)
 			receipt := Receipt{Revision: *batch.ExpectedRevision, Outcome: "unchanged", Counts: counts, Mappings: make([]Mapping, 0, len(batch.Jobs))}
 			now := time.Now().UTC().Format(time.RFC3339Nano)
-			// Insert the owner before its mappings so the live write does not
-			// depend on deferred enforcement. Restore still requires the
-			// canonical deferred foreign key layout.
+			// Insert the owning batch before its mappings, including on restores
+			// whose equivalent foreign key checks immediately.
 			if counts.NewJobs+counts.NewMessages > 0 {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO coordination_import_batches(project_id,revision,source,source_sha256,payload_sha256,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?)`, scope.ProjectID, receipt.Revision+1, batch.Source, batch.SourceSHA256, digest(body), scope.PrincipalID, scope.WorkerID, now); err != nil {
 					return nil, err
@@ -384,7 +341,7 @@ func apply(store *core.Store) http.HandlerFunc {
 				if counts.NewMessages > 0 {
 					eventCounts["messages"] = counts.NewMessages
 				}
-				if err := core.AppendEvent(ctx, tx, scope, core.CoordinationImportedEvent, scope.ProjectID, receipt.Revision, eventCounts); err != nil {
+				if err := core.AppendEvent(ctx, tx, scope, "coordination.imported", scope.ProjectID, receipt.Revision, eventCounts); err != nil {
 					return nil, err
 				}
 				// A pending item changes a recipient's snapshot, not their history

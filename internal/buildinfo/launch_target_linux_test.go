@@ -3,7 +3,6 @@
 package buildinfo
 
 import (
-	"io"
 	"path/filepath"
 	"runtime/debug"
 	"syscall"
@@ -15,7 +14,7 @@ func TestLaunchTargetRefusesFIFOBeforeMetadataOpen(t *testing.T) {
 	if err := syscall.Mkfifo(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := launchTarget(path, func(io.ReaderAt) (*debug.BuildInfo, error) { t.Fatal("FIFO reached metadata opener"); return nil, nil }); ok {
+	if _, ok := launchTarget(path, func(string) (*debug.BuildInfo, error) { t.Fatal("FIFO reached metadata opener"); return nil, nil }); ok {
 		t.Fatal("FIFO became launch target metadata")
 	}
 }

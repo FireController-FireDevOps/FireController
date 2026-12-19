@@ -1,14 +1,15 @@
 package backup
 
 import (
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
 func TestHostedWaitCanonicalBackupRestore(t *testing.T) {
@@ -19,7 +20,7 @@ func TestHostedWaitCanonicalBackupRestore(t *testing.T) {
 
 func testHostedWaitCanonicalBackupRestore(t *testing.T, duration string) {
 	f := newRestoreFixture(t)
-	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}})
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +110,3 @@ func testHostedWaitCanonicalBackupRestore(t *testing.T, duration string) {
 		t.Fatal("timer proof altered source or bundle")
 	}
 }
-
-// Daemon startup validates the source after schema initialization. Rebuilding
-// a parent table removes its attached triggers even when every row survives.

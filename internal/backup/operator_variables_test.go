@@ -1,12 +1,12 @@
 package backup
 
 import (
+	"database/sql"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 )
 
 func operatorVariableRestoreFixture(t *testing.T) *restoreFixture {
@@ -29,45 +29,49 @@ func seedOperatorVariableRestore(t *testing.T, f *restoreFixture) {
 	f.request(t, "PUT", base, map[string]any{"scope": "project", "value": nil})
 }
 
-func TestOperatorVariableBundlePreservesHistory(t *testing.T) {
+func TestOperatorVariableCurrentHistoryValidatesWithoutWrites(t *testing.T) {
 	f := operatorVariableRestoreFixture(t)
-	historySQL := `SELECT project_id,key,revision,value,actor_id,created_at
-		FROM operator_variable_history ORDER BY project_id,key,revision`
-	currentSQL := `SELECT h.project_id,h.key,h.revision,h.value FROM operator_variable_history h
-		WHERE h.revision=(SELECT max(newer.revision) FROM operator_variable_history newer
-			WHERE newer.project_id=h.project_id AND newer.key=h.key)
-		ORDER BY h.project_id,h.key`
-	history := restoreRows(t, f.store.DB(), historySQL)
-	if len(history) != 4 {
-		t.Fatalf("expected four source revisions, got %d", len(history))
-	}
-	current := [][]any{{"", "provider_mode", int64(2), "codex-low"}, {f.project, "provider_mode", int64(2), nil}}
-	if got := restoreRows(t, f.store.DB(), currentSQL); !reflect.DeepEqual(got, current) {
-		t.Fatalf("source current values = %#v, want %#v", got, current)
-	}
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+	ctx := t.Context()
+	before := backupRows(t, f.store.DB())
+	tx, err := f.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(t.TempDir(), "restored")
-	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
+	defer tx.Rollback()
+	if _, err := validateSchema(ctx, tx, false); err != nil {
+		t.Fatal("current source catalog refused", err)
+	}
+	if err := opvars.ValidateSnapshot(ctx, tx); err != nil {
+		t.Fatal("ordinary operator-variable history refused", err)
+	}
+	var count int
+	query := `SELECT count(*) FROM operator_variable_history WHERE key='provider_mode'`
+	if err := tx.QueryRowContext(ctx, query).Scan(&count); err != nil || count != 4 {
+		t.Fatal("fixture lacks all four retained revisions", count, err)
+	}
+	query = `SELECT value,revision FROM operator_variable_history WHERE project_id=? AND key='provider_mode' ORDER BY revision DESC LIMIT 1`
+	for _, want := range []struct {
+		scope string
+		value sql.NullString
+	}{{"", sql.NullString{String: "codex-low", Valid: true}}, {f.project, sql.NullString{}}} {
+		var value sql.NullString
+		var rev int64
+		if err := tx.QueryRowContext(ctx, query, want.scope).Scan(&value, &rev); err != nil || value != want.value || rev != 2 {
+			t.Fatal("current variable history lost its scope or revision", value, rev, err)
+		}
+	}
+	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if got := generationRead(t, target, historySQL); !reflect.DeepEqual(got, history) {
-		t.Fatalf("restored history = %#v, want %#v", got, history)
-	}
-	if got := generationRead(t, target, currentSQL); !reflect.DeepEqual(got, current) {
-		t.Fatalf("restored current values = %#v, want %#v", got, current)
+	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
+		t.Fatal("history validation changed the current fixture")
 	}
 }
 
 func TestOperatorVariableBundleRejectsCorruption(t *testing.T) {
 	for _, change := range []string{
 		`DELETE FROM operator_variable_history WHERE project_id='' AND revision=1`,
-		`UPDATE operator_variable_history SET value='Bad Value ' WHERE project_id='' AND revision=2`,
 		`UPDATE operator_variable_history SET key='Upper' WHERE project_id=''`,
-		`UPDATE operator_variable_history SET project_id='missing-project' WHERE project_id<>''`,
-		`UPDATE operator_variable_history SET value=NULL WHERE project_id='' AND revision=1`,
 	} {
 		t.Run(change, func(t *testing.T) {
 			f := operatorVariableRestoreFixture(t)

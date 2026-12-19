@@ -4,8 +4,9 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/benhook1013/FireController/internal/opvarsmodel"
-	"github.com/benhook1013/FireController/internal/settingsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+
+	"github.com/FireController-FireDevOps/FireController/internal/opvarsmodel"
 )
 
 // ValidateSnapshot checks every retained operator-variable revision in the
@@ -13,7 +14,7 @@ import (
 // one, no repeated consecutive state, a set first revision, known projects and
 // the per-scope set-variable bound.
 func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT project_id,key,typeof(key)='text',CASE WHEN typeof(revision)='integer' THEN revision END,`+storedValue+`,actor_id,created_at
+	rows, err := tx.QueryContext(ctx, `SELECT project_id,key,revision,`+storedValue+`,actor_id,created_at
         FROM operator_variable_history ORDER BY project_id,key,revision`)
 	if err != nil {
 		return err
@@ -34,35 +35,24 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		var p, k, actor, at string
-		var storedRevision sql.NullInt64
+		var rev int64
 		var value sql.NullString
-		var textKey, unset bool
-		if err = rows.Scan(&p, &k, &textKey, &storedRevision, &value, &unset, &actor, &at); err != nil {
+		var unset bool
+		if err = rows.Scan(&p, &k, &rev, &value, &unset, &actor, &at); err != nil {
 			return err
 		}
-		descriptor, typed := settingsmodel.StoredDescriptor(k)
-		if !textKey || !storedRevision.Valid || !typed && !opvarsmodel.ValidKey(k) || !value.Valid && !unset {
+		if !validStoredKey(k) || !value.Valid && !unset {
 			return unavailable()
 		}
-		if typed {
+		if desc, typed := settingsmodel.StoredDescriptor(k); typed {
 			scope := opvarsmodel.ScopeProject
 			if p == "" {
 				scope = opvarsmodel.ScopeInstance
 			}
-			if !descriptor.ValidScope(scope) || value.Valid && !descriptor.ValidValue(value.String) {
+			if !desc.ValidScope(scope) || value.Valid && !desc.ValidValue(value.String) {
 				return unavailable()
 			}
-			if descriptor.WorkerID != "" {
-				var exists bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workers WHERE project_id=? AND id=?)`, p, descriptor.WorkerID).Scan(&exists); err != nil {
-					return err
-				}
-				if !exists {
-					return unavailable()
-				}
-			}
 		}
-		rev := storedRevision.Int64
 		if _, err = scanEntry(value, rev, actor, at); err != nil {
 			return err
 		}
@@ -91,6 +81,17 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	}
 	var orphans int
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM operator_variable_history h LEFT JOIN projects p ON p.id=h.project_id WHERE h.project_id<>'' AND p.id IS NULL`).Scan(&orphans); err != nil {
+		return err
+	}
+	if orphans != 0 {
+		return unavailable()
+	}
+	workerPrefix := settingsmodel.RoutineWakeStoragePrefix()
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM operator_variable_history h LEFT JOIN workers w
+		ON w.project_id=h.project_id AND w.id=substr(h.key,?)
+		WHERE h.key GLOB ? AND w.id IS NULL
+	)`, len(workerPrefix)+1, workerPrefix+"*").Scan(&orphans); err != nil {
 		return err
 	}
 	if orphans != 0 {

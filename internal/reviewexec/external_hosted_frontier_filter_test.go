@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func frontierFilterSeed(t *testing.T, f *attemptFixture, source string, at time.Time) reviews.Receipt {
@@ -51,7 +51,7 @@ func TestExternalHostedFrontierFilterBoundaries(t *testing.T) {
 			}
 			run := reviewprovider.ExternalHostedRun{SourceID: "publication:11111111-1111-1111-1111-111111111111", HeadSHA: strings.Repeat("a", 40), FinishedAt: tc.finished, Inventory: reviewprovider.HostedFindingInventory{Complete: tc.complete, Findings: make([]reviewprovider.HostedFinding, tc.findings), Publication: reviewprovider.HostedPublication{PublicationID: "11111111-1111-1111-1111-111111111111"}}}
 			err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				inputs, held, err := f.e.externalHostedInputs(ctx, tx, lifecycleTarget{project: attemptProject, repository: 801, number: 2}, []reviewprovider.ExternalHostedRun{run}, 100)
+				inputs, _, held, err := f.e.externalHostedInputs(ctx, tx, lifecycleTarget{project: attemptProject, repository: 801, number: 2}, []reviewprovider.ExternalHostedRun{run}, 100)
 				if err == nil && (held != tc.wantHeld || len(inputs) != tc.wantRuns) {
 					return fmt.Errorf("got inputs=%d held=%t; want inputs=%d held=%t", len(inputs), held, tc.wantRuns, tc.wantHeld)
 				}

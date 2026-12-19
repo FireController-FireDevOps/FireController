@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type waiter struct {
@@ -72,7 +72,7 @@ func (e *Engine) acceptedWaitDetached(ctx context.Context, scope core.Scope, id 
 }
 
 func observableTerminalCollectionState(state string) bool {
-	return terminalCollectionState(state) || state == "paused"
+	return state == "completed" || state == "paused" || state == "canceled"
 }
 
 // Wait subscribes before reading, so completion between admission and the first
@@ -188,6 +188,11 @@ func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id
 	observationCtx, cancelObservation := clock.withDeadline(waitCtx, deadline)
 	defer cancelObservation()
 	for {
+		// A notification can win the select at the deadline, before the
+		// observation context's timer has propagated its cancellation.
+		if !clock.now().Before(deadline) || observationCtx.Err() != nil {
+			return readAfterExpiry()
+		}
 		value, finished, err := read(observationCtx, deadline)
 		if err := stopped(); err != nil {
 			return Operation{}, false, err

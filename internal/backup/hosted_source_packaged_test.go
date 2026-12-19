@@ -22,11 +22,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
 // Following tools/packagedsmoke's supplied-binary/private-fixture pattern, trusted
@@ -245,27 +245,18 @@ func TestPackagedHostedSubmittedSourceRetention(t *testing.T) {
 // Use the real retainer and native APIs for both heads. No cached proof is seeded.
 func packagedCompletionEvidence(t *testing.T, f *restoreFixture, original reviewexec.ReviewEvidence, raw []byte) reviewexec.ReviewEvidence {
 	t.Helper()
-	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}})
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)}}, reviewexec.WithNativeProjection())
 	if err != nil {
 		t.Fatal(err)
 	}
 	scope := routePolicyInventoryScope(t, f)
-	if read, err := e.ReadReviewEvidence(t.Context(), scope, original.ID); err != nil || read.ID != original.ID {
-		t.Fatal("fixture scope did not read the retained hosted source", err)
-	}
 	revision := int64(0)
 	if _, err := e.DecideReviewFinding(t.Context(), scope, "packaged-original-reject", original.ID, reviewexec.FindingDecisionRequest{ExpectedRevision: &revision, Finding: 0, Disposition: "rejected", Reason: "Explicit synthetic false-positive decision"}); err != nil {
 		t.Fatal(err)
 	}
-	revision = 1
-	finalization, err := e.FinalizeReviewEvidence(t.Context(), scope, "packaged-original-finalize", original.ID, reviewexec.FinalizeReviewRequest{ExpectedRevision: &revision})
-	var finalized reviewexec.Receipt
-	if err != nil || json.Unmarshal(finalization, &finalized) != nil || finalized.ID != original.ID || finalized.State != "finalized" || finalized.Revision != revision+1 {
-		t.Fatal("could not finalize the settled hosted source", finalized, err)
-	}
 	state, err := e.ReadReviewAdjudication(t.Context(), scope, original.ID)
-	if err != nil || !state.Finalized || state.Revision != finalized.Revision || state.FrozenCounts == nil || *state.FrozenCounts != (reviewexec.FindingCounts{Found: 1}) {
-		t.Fatal("finalization did not freeze the settled hosted source counts", state, err)
+	if err != nil || !state.Finalized || state.Revision != 1 || state.FrozenCounts == nil || *state.FrozenCounts != (reviewexec.FindingCounts{Found: 1}) {
+		t.Fatal("last decision did not finalize the settled hosted source", state, err)
 	}
 	head := strings.Repeat("9", 40)
 	body, err := e.Enqueue(t.Context(), scope, "packaged-later-head", reviewexec.Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: head})

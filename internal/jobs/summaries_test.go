@@ -1,15 +1,14 @@
 package jobs_test
 
 import (
-	"context"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func summaryBody(job, revision int64, title, body string) map[string]any {
@@ -37,7 +36,7 @@ func TestSummaryIndependentHistoryReplayAndDelivery(t *testing.T) {
 	var noopReceipt client.ChecklistReceipt
 	decodeResponse(t, initialNoop, &noopReceipt)
 	if noopReceipt != (client.ChecklistReceipt{ID: initial.JobID, JobRevision: initial.JobRevision, Revision: initial.Revision, Outcome: "unchanged"}) {
-		t.Fatal("summary no-op receipt misreported the unchanged job", noopReceipt)
+		t.Fatalf("summary no-op changed the job or summary identity: %+v", noopReceipt)
 	}
 	request := summaryBody(1, 0, "Deliberate public title 雪", "A concise **Markdown** account.\nNo private excerpt.")
 	first := a.callWorker("PUT", base+"/summary", token, worker, "set-1", request)
@@ -113,17 +112,6 @@ func TestSummaryIndependentHistoryReplayAndDelivery(t *testing.T) {
 		t.Fatal(page)
 	}
 	progressOK(t, a.call("GET", base+"/summary/history/3", token, "", nil), 404)
-	if _, err := a.store.DB().ExecContext(t.Context(), `UPDATE job_summary_history SET job_revision=3 WHERE job_id=? AND revision=2`, initial.JobID); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"/summary/history", "/summary/history/2"} {
-		r := a.call("GET", base+path, token, "", nil)
-		progressOK(t, r, 500)
-		if !strings.Contains(r.Body.String(), "storage_unavailable") {
-			t.Fatal(r.Body.String())
-		}
-	}
-	progressOK(t, a.call("GET", base+"/summary/history/1", token, "", nil), 200)
 	if a.lookups != lookups {
 		t.Fatal("summary contacted repository provider")
 	}
@@ -190,25 +178,46 @@ func TestSummaryAuthorizationValidationCASAndRollback(t *testing.T) {
 	}
 }
 
-func TestSummarySchemaStartupPreservesPrivateRows(t *testing.T) {
+func TestSummaryHistoryOpaqueWorkerAttribution(t *testing.T) {
 	a, _, token, _, base := progressFixture(t)
-	before := a.call("GET", base, token, "", nil).Body.String()
-	history := a.call("GET", base+"/history", token, "", nil).Body.String()
-	if err := jobs.EnsureSchema(context.Background(), a.store); err != nil {
+	progressOK(t, a.call("PUT", base+"/summary", token, "summary-attribution", summaryBody(1, 0, "Title", "Body")), 200)
+	worker := "retained/worker\t雪"
+	if _, err := a.store.DB().Exec(`UPDATE job_summary_history SET worker_id=?`, worker); err != nil {
 		t.Fatal(err)
 	}
-	if a.call("GET", base, token, "", nil).Body.String() != before || a.call("GET", base+"/history", token, "", nil).Body.String() != history {
-		t.Fatal("startup rewrote private data")
+	exact := a.call("GET", base+"/summary/history/1", token, "", nil)
+	progressOK(t, exact, 200)
+	var revision jobs.SummaryRevision
+	decodeResponse(t, exact, &revision)
+	if revision.WorkerID != worker {
+		t.Fatal("opaque worker attribution did not round trip")
 	}
-	if s := summaryRead(t, a, base, token); s.Revision != 0 || s.Title != "" || s.Body != "" {
-		t.Fatal(s)
+	list := a.call("GET", base+"/summary/history", token, "", nil)
+	progressOK(t, list, 200)
+	var page struct {
+		Items []jobs.SummaryRevision `json:"items"`
 	}
-	var version int
-	if err := a.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&version); err != nil || version != jobs.SchemaVersion {
-		t.Fatal(version, err)
+	decodeResponse(t, list, &page)
+	if len(page.Items) != 1 || page.Items[0].WorkerID != worker {
+		t.Fatal("opaque worker attribution did not round trip through list")
 	}
-	var retentionDDL string
-	if err := a.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE name='job_progress_history_retention'`).Scan(&retentionDDL); err != nil || retentionDDL != jobs.ProgressRetentionIndexSQL {
-		t.Fatal("progress retention index missing after restart", retentionDDL, err)
+	if _, err := a.store.DB().Exec(`UPDATE job_summary_history SET actor_id=?`, worker); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"/summary/history", "/summary/history/1"} {
+		progressOK(t, a.call("GET", base+suffix, token, "", nil), 500)
+	}
+}
+
+func TestStoredSummaryWorkerBounds(t *testing.T) {
+	for _, worker := range []string{"", "retained/worker\t雪", strings.Repeat("雪", 42) + "ab"} {
+		if !jobs.ValidSummaryWorkerID(worker) {
+			t.Fatalf("refused bounded attribution %q", worker)
+		}
+	}
+	for _, worker := range []string{"worker\x00", "worker\n", "worker\x7f", "\xff", strings.Repeat("雪", 43)} {
+		if jobs.ValidSummaryWorkerID(worker) {
+			t.Fatalf("accepted invalid attribution %q", worker)
+		}
 	}
 }

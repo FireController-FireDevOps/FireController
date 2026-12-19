@@ -88,6 +88,7 @@ class PublishedRecoveryContracts(unittest.TestCase):
         self.nodes.update({work: inode(2, directory=True), data: inode(3, directory=True),
                            pending: inode(4), canonical: inode(5), terminal: inode(6),
                            work / bounded.SUCCESS_INTENT: inode(7),
+                           # The recovered output, whose identity checked_digest reports.
                            data / "firecontroller.sqlite": inode(9)})
         self.children[data] = [data / "firecontroller.sqlite"]
         for outcome in ("matching", "different-terminal", "unverified-disposition"):
@@ -308,6 +309,10 @@ class PublishedRecoveryContracts(unittest.TestCase):
                     if outcome == "matching":
                         storage.publish_scoped_launch_failure(self.work, launcher, evidence, **args)
                         self.retire.assert_called_once_with(pending)
+                        # Once at the handoff boundary before scaffold removal,
+                        # once after the intent is retired.
+                        self.assertEqual(operation.sync_directory.call_args_list,
+                                         [call(self.work), call(self.work)])
                         self.assertEqual(ordering.mock_calls, [call.sync_directory(self.work),
                                                                call.unlink(pending),
                                                                call.sync_directory(self.work)])

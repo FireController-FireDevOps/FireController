@@ -1,0 +1,172 @@
+package reviewexec
+
+import (
+	"context"
+	"database/sql"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+)
+
+// routedThreadResolver is the GitHub write a routed Hosted finding needs.
+type routedThreadResolver interface {
+	ResolveCommentThread(ctx context.Context, repository string, number, commentID int64) (bool, error)
+}
+
+// routeThreadReaders holds the lifecycle readers by capability, so routing a
+// finding can resolve its GitHub conversation with the project's own client.
+type routeThreadReaders struct {
+	mu      sync.RWMutex
+	readers map[string]TargetReader
+}
+
+func (e *Engine) setRouteThreadReaders(readers map[string]TargetReader) {
+	e.routeThreads.mu.Lock()
+	e.routeThreads.readers = readers
+	e.routeThreads.mu.Unlock()
+}
+
+func (e *Engine) routeThreadReader(capability string) TargetReader {
+	e.routeThreads.mu.RLock()
+	defer e.routeThreads.mu.RUnlock()
+	return e.routeThreads.readers[capability]
+}
+
+// resolveRoutedThread resolves the GitHub conversation of a routed inline
+// Hosted finding. Routing means the finding is handled elsewhere, so its
+// conversation must not keep blocking this PR's merge; the route record is
+// where it went.
+func (e *Engine) resolveRoutedThread(project, evidenceID string, finding int64) {
+	e.resolveFindingThreads(project, evidenceID, []int64{finding})
+}
+
+// inlineThreadComments maps findings to the root comment of their GitHub
+// conversation. Only inline Hosted findings have one; CLI, summary and
+// outside-diff findings map to nothing.
+func inlineThreadComments(hosted *HostedEvidenceMetadata, findings []int64) map[int64]int64 {
+	out := map[int64]int64{}
+	if hosted == nil {
+		return out
+	}
+	for _, finding := range findings {
+		if finding >= 0 && finding < int64(len(hosted.Sources)) && hosted.Sources[finding].Kind == "inline" && hosted.Sources[finding].CommentID > 0 {
+			out[finding] = hosted.Sources[finding].CommentID
+		}
+	}
+	return out
+}
+
+// resolveFindingThreads resolves, without replying, the GitHub conversations of
+// inline Hosted findings that need nothing more on this PR: routed, fixed,
+// rejected or deferred. A repository that requires conversation resolution
+// otherwise blocks the merge on threads FireController already settled
+// (#168, 12 Dec 2026). It is best effort after the decision commits: a
+// failure is logged and leaves the thread for the worker, and resolving an
+// already resolved thread writes nothing. It never posts in the thread:
+// every reply in a CodeRabbit thread counts against the account's hourly
+// CodeRabbit chat allowance (12 Dec 2026).
+func (e *Engine) resolveFindingThreads(project, evidenceID string, findings []int64) {
+	if len(findings) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var repository, capability string
+	var number int64
+	comments := map[int64]int64{}
+	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		evidence, _, err := sourceRouteState(ctx, tx, project, evidenceID)
+		if err != nil {
+			return err
+		}
+		if comments = inlineThreadComments(evidence.Capture.Hosted, findings); len(comments) == 0 {
+			return nil
+		}
+		c, _, err := readConfiguration(ctx, tx, project)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT repository FROM projects WHERE id=?`, project).Scan(&repository); err != nil {
+			return err
+		}
+		capability, number = c.CapabilityID, evidence.Anchor.PullNumber
+		return nil
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "finding conversation not resolved", "evidence_id", evidenceID, "reason", "source_unreadable")
+		return
+	}
+	if len(comments) == 0 {
+		return
+	}
+	resolver, ok := e.routeThreadReader(capability).(routedThreadResolver)
+	if !ok {
+		slog.WarnContext(ctx, "finding conversation not resolved", "evidence_id", evidenceID, "reason", "resolver_unavailable")
+		return
+	}
+	ordered := make([]int64, 0, len(comments))
+	for finding := range comments {
+		ordered = append(ordered, finding)
+	}
+	slices.Sort(ordered)
+	for _, finding := range ordered {
+		if _, err := resolver.ResolveCommentThread(ctx, repository, number, comments[finding]); err != nil {
+			slog.WarnContext(ctx, "finding conversation not resolved", "evidence_id", evidenceID, "finding", finding, "reason", lifecycleErrorCode(err))
+		}
+	}
+}
+
+// ResolveRoutedThreads resolves the GitHub conversation of every active route
+// from the last 30 days whose source PR is open. A daemon start (every deploy)
+// runs it once after the readers are set, so a failed or older route is
+// retried; an already resolved conversation costs one read and no write.
+func (e *Engine) ResolveRoutedThreads(ctx context.Context) int {
+	if e == nil || e.store == nil {
+		return 0
+	}
+	type routed struct {
+		project, evidence string
+		finding           int64
+	}
+	var routes []routed
+	since := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
+	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT r.project_id,r.id FROM (SELECT project_id,id,source_pull_number AS pull_number,state,created_at FROM review_finding_routes) r
+ WHERE r.state='active' AND r.created_at>=? AND NOT `+hostedPullClosedFor("r")+` ORDER BY r.created_at,r.id LIMIT 200`, since)
+		if err != nil {
+			return err
+		}
+		var ids [][2]string
+		for rows.Next() {
+			var project, id string
+			if err := rows.Scan(&project, &id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, [2]string{project, id})
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, pair := range ids {
+			route, err := readFindingRoute(ctx, tx, pair[0], pair[1])
+			if err != nil {
+				continue
+			}
+			routes = append(routes, routed{pair[0], route.SourceEvidenceID, route.Finding})
+		}
+		return nil
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "routed finding conversations not swept", "reason", "routes_unreadable")
+		return 0
+	}
+	for _, r := range routes {
+		if ctx.Err() != nil {
+			break
+		}
+		e.resolveRoutedThread(r.project, r.evidence, r.finding)
+	}
+	return len(routes)
+}

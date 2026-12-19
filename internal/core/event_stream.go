@@ -18,36 +18,13 @@ func (s *Store) streamMessageEvents(ctx context.Context, scope Scope, cursor str
 	if scope.WorkerID == "" || cursor == "" || limit < 1 || limit > 100 || deliver == nil || heartbeat == nil {
 		return Fail("validation_failed", "Use a selected worker, snapshot cursor, limit 1-100 and stream callbacks.", 400)
 	}
-	assignments := len(includeAssignments) > 0 && includeAssignments[0]
-	return streamWithPosition(s, ctx, scope, cursor,
-		messageNotificationTopic(scope, assignments, IncludesControllerInbox(ctx)),
-		func(cursor string) (messageReplayPosition, error) {
-			return s.messageReplayPosition(scope, cursor, assignments)
-		},
-		func(after messageReplayPosition) (streamEventPage, error) {
-			page, err := s.readMessageEvents(ctx, scope, after, limit, assignments)
+	assignments, ready := feedSelection(includeAssignments)
+	return s.streamEvents(ctx, scope, cursor, messageFeed+scope.WorkerID,
+		messageNotificationTopic(scope, assignments),
+		func(after int64) (streamEventPage, error) {
+			page, err := s.readMessageEvents(ctx, scope, after, limit, assignments, ready)
 			return streamEventPage{page.Cursor, page.HasMore, len(page.Items), func() error { return deliver(page) }}, err
 		}, heartbeat, heartbeatInterval)
-}
-
-// StreamFeedPage is a bounded, typed host projection read outside network writes.
-type StreamFeedPage struct {
-	Cursor  string
-	HasMore bool
-	Count   int
-	Deliver func() error
-}
-
-// StreamHostWakeAttention shares the native commit-backed stream loop but
-// retains its independent manager scope and signed project/host cursor.
-func (s *Store) StreamHostWakeAttention(ctx context.Context, scope Scope, cursor, feed string, read func(int64) (StreamFeedPage, error), heartbeat func() error) error {
-	if !scope.Administrative() || scope.BrowserSession() || scope.ProjectID == "" {
-		return Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
-	}
-	return s.streamEvents(ctx, scope, cursor, feed, hostWakeTopic(scope.ProjectID), func(after int64) (streamEventPage, error) {
-		p, err := read(after)
-		return streamEventPage{p.Cursor, p.HasMore, p.Count, p.Deliver}, err
-	}, heartbeat, 15*time.Second)
 }
 
 // Both feeds share subscription ownership, authorization heartbeats and delivery
@@ -59,17 +36,8 @@ type streamEventPage struct {
 	deliver func() error
 }
 
-// Optional tracking must not hold transport progress until disconnection.
-const streamContactTrackerTimeout = 10 * time.Millisecond
-
 func (s *Store) streamEvents(ctx context.Context, scope Scope, cursor, feed string, topic messageTopic, read func(int64) (streamEventPage, error), heartbeat func() error, heartbeatInterval time.Duration) error {
-	return streamWithPosition(s, ctx, scope, cursor, topic,
-		func(cursor string) (int64, error) { return s.eventPosition(scope, feed, cursor) },
-		read, heartbeat, heartbeatInterval)
-}
-
-func streamWithPosition[P any](s *Store, ctx context.Context, scope Scope, cursor string, topic messageTopic, position func(string) (P, error), read func(P) (streamEventPage, error), heartbeat func() error, heartbeatInterval time.Duration) error {
-	after, err := position(cursor)
+	after, err := s.eventPosition(scope, feed, cursor)
 	if err != nil {
 		return err
 	}
@@ -78,29 +46,6 @@ func streamWithPosition[P any](s *Store, ctx context.Context, scope Scope, curso
 		return err
 	}
 	defer release()
-	contactCtx := ctx
-	if scope.workerContact == nil {
-		// Own only registrations recovered by this stream. A registration
-		// already in scope remains owned by its caller's lifetime.
-		var cancelContact context.CancelFunc
-		contactCtx, cancelContact = context.WithCancel(ctx)
-		defer cancelContact()
-	}
-	observeContact := func() {
-		if scope.workerContact == nil {
-			trackerWait, cancel := workerContactBudget(contactCtx, streamContactTrackerTimeout, ctx.Done(), nil)
-			defer cancel()
-			// A successful authorized transport contact can recover admission
-			// after temporary pressure without erasing the coverage gap.
-			scope.workerContact = s.observeWorkerContactWithAdmission(trackerWait, contactCtx, scope)
-			return
-		}
-		// Skipping a contended refresh must not detach the caller's
-		// registration or hold replay/heartbeats until disconnect.
-		trackerWait, cancel := workerContactBudget(contactCtx, streamContactTrackerTimeout, ctx.Done(), scope.workerContact.lifetime.Done())
-		defer cancel()
-		s.touchWorkerContactWithAdmission(trackerWait, contactCtx, scope, time.Now)
-	}
 	heartbeats := time.NewTicker(heartbeatInterval)
 	defer heartbeats.Stop()
 	initial := true
@@ -109,11 +54,6 @@ func streamWithPosition[P any](s *Store, ctx context.Context, scope Scope, curso
 			return err
 		}
 		page, err := read(after)
-		// The read layer can classify an interrupted snapshot as a storage
-		// error. At the stream boundary, a canceled caller owns termination.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
 		if err != nil {
 			return err
 		}
@@ -124,14 +64,14 @@ func streamWithPosition[P any](s *Store, ctx context.Context, scope Scope, curso
 			// Advance only after delivery. The client still owns its processed
 			// cursor and may reconnect with an older one for at-least-once replay.
 			cursor = page.cursor
-			after, err = position(cursor)
+			after, err = s.eventPosition(scope, feed, cursor)
 			if err != nil {
 				return err
 			}
 			// A busy stream may deliver pages without waiting for a heartbeat.
 			// Count successful non-empty deliveries, never attempted ones.
 			if page.count > 0 {
-				observeContact()
+				s.touchWorkerContact(scope)
 			}
 		}
 		initial = false
@@ -139,9 +79,6 @@ func streamWithPosition[P any](s *Store, ctx context.Context, scope Scope, curso
 			continue
 		}
 		for {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -150,23 +87,58 @@ func streamWithPosition[P any](s *Store, ctx context.Context, scope Scope, curso
 			case <-heartbeats.C:
 				// Check current authorization, without replay/domain scans, and
 				// close the read transaction before touching a slow transport.
-				readAuthorization := s.Read
-				if topic == hostWakeTopic(scope.ProjectID) {
-					readAuthorization = s.ReadWakeManager
-				}
-				err = readAuthorization(ctx, scope, func(context.Context, *sql.Tx) error { return nil })
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return ctxErr
-				}
-				if err != nil {
+				if err = s.Read(ctx, scope, func(context.Context, *sql.Tx) error { return nil }); err != nil {
 					return err
 				}
 				if err = heartbeat(); err != nil {
 					return err
 				}
-				observeContact()
+				s.touchWorkerContact(scope)
 			}
 		}
 	read:
 	}
+}
+
+// hostWakeAttentionTopic is the hint topic for every message.sent and job.ready
+// in a project. The host wake stream reads its own filtered projection on
+// each hint, through the same subscription and heartbeat path as the
+// selected-worker feed.
+const hostWakeAttentionTopic = "events:host-wake-attention"
+
+// StreamFeedPage is one durable read of a caller-owned feed projection.
+type StreamFeedPage struct {
+	Cursor  string
+	HasMore bool
+	Count   int
+	Deliver func() error
+}
+
+// StreamHostWakeAttention streams a project-wide attention projection whose
+// cursor is signed for feed. read returns the page after a position; it runs
+// on every project message.sent or job.ready commit hint, and the shared
+// stream loop owns subscription, delivery advancement and heartbeats.
+func (s *Store) StreamHostWakeAttention(ctx context.Context, scope Scope, cursor, feed string, read func(after int64) (StreamFeedPage, error), heartbeat func() error) error {
+	if scope.ProjectID == "" || cursor == "" || feed == "" || read == nil || heartbeat == nil {
+		return Fail("validation_failed", "Use a project, snapshot cursor and stream callbacks.", 400)
+	}
+	return s.streamEvents(ctx, scope, cursor, feed, messageTopic{project: scope.ProjectID, feed: hostWakeAttentionTopic}, func(after int64) (streamEventPage, error) {
+		page, err := read(after)
+		return streamEventPage{page.Cursor, page.HasMore, page.Count, page.Deliver}, err
+	}, heartbeat, 15*time.Second)
+}
+
+// HostWakeStreamFunc serves one host's enrolled Codex attention over the event
+// stream. The jobs domain owns the projection and registers it here, so the
+// transport (internal/server) needs no dependency on that domain.
+type HostWakeStreamFunc func(ctx context.Context, scope Scope, host, cursor string, limit int, includeJobIDs bool, deliver func(cursor string, data []byte) error, heartbeat func() error) error
+
+func (s *Store) SetHostWakeStream(f HostWakeStreamFunc) { s.hostWakeStream.Store(&f) }
+
+// HostWakeStream returns the registered host wake projection, or nil.
+func (s *Store) HostWakeStream() HostWakeStreamFunc {
+	if f := s.hostWakeStream.Load(); f != nil {
+		return *f
+	}
+	return nil
 }

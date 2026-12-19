@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -15,10 +14,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/opvars"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type fixture struct {
@@ -73,6 +72,16 @@ func setup(t *testing.T) *fixture {
 
 func (f *fixture) call(method, path, token string, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
+	key := ""
+	if method != http.MethodGet {
+		f.keys++
+		key = fmt.Sprintf("key-%d", f.keys)
+	}
+	return f.callKey(method, path, token, key, body)
+}
+
+func (f *fixture) callKey(method, path, token, key string, body any) *httptest.ResponseRecorder {
+	f.t.Helper()
 	var raw []byte
 	if body != nil {
 		var err error
@@ -83,9 +92,8 @@ func (f *fixture) call(method, path, token string, body any) *httptest.ResponseR
 	r := httptest.NewRequest(method, path, bytes.NewReader(raw))
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("X-FC-Instance", f.store.InstanceID())
-	if method != http.MethodGet {
-		f.keys++
-		r.Header.Set("Idempotency-Key", fmt.Sprintf("key-%d", f.keys))
+	if key != "" {
+		r.Header.Set("Idempotency-Key", key)
 	}
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
@@ -332,63 +340,32 @@ func TestEffectiveIgnoresRetiredLatestRevisions(t *testing.T) {
 	}
 }
 
-func TestVariableChangesAdvanceBackupOrderWithoutPublishingValues(t *testing.T) {
+func TestExactVariableRetryReturnsOldReceiptAfterLaterUpdate(t *testing.T) {
 	f := setup(t)
-	var before, after, unchanged int64
-	maxSeq := func(dst *int64) {
-		t.Helper()
-		if err := f.store.DB().QueryRowContext(t.Context(), "SELECT coalesce(max(sequence),0) FROM events").Scan(dst); err != nil {
-			t.Fatal(err)
-		}
+	path := f.path(f.project, "provider_mode")
+	const key = "first-variable-update"
+	firstBody := map[string]any{"scope": "instance", "value": "both", "expected_revision": 0}
+	first := f.callKey(http.MethodPut, path, f.admin, key, firstBody)
+	if got := receipt(t, first); got.Revision != 1 || got.Outcome != "updated" {
+		t.Fatal(got)
 	}
-	maxSeq(&before)
-	const value = "private-fixture-value"
-	receipt(t, f.set(f.manager, f.project, "fixture", "project", value, nil))
-	maxSeq(&after)
-	var payload string
-	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT payload_json FROM events WHERE sequence=?", after).Scan(&payload); err != nil {
-		t.Fatal(err)
+	later := f.set(f.admin, f.project, "provider_mode", "instance", "codex-low", map[string]any{"expected_revision": 1})
+	if got := receipt(t, later); got.Revision != 2 || got.Outcome != "updated" {
+		t.Fatal(got)
 	}
-	receipt(t, f.set(f.manager, f.project, "fixture", "project", value, nil))
-	maxSeq(&unchanged)
-	if after <= before || unchanged != after || payload != "{}" {
-		t.Fatalf("backup order/privacy changed: %d %d %d, payload=%q", before, after, unchanged, payload)
+	replayed := f.callKey(http.MethodPut, path, f.admin, key, firstBody)
+	expect(t, replayed, http.StatusOK)
+	if replayed.Body.String() != first.Body.String() {
+		t.Fatalf("replayed receipt differs: got %q want %q", replayed.Body.String(), first.Body.String())
 	}
-}
-
-func TestOperatorVariableReadsAndSnapshotAllowUTF16(t *testing.T) {
-	ctx := t.Context()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "utf16.sqlite"))
-	if err != nil {
-		t.Fatal(err)
+	if got := effective(t, f, f.reader, f.project)["provider_mode"]; got.Revision != 2 || got.Value != "codex-low" {
+		t.Fatalf("exact replay changed current value: %+v", got)
 	}
-	defer db.Close()
-	if _, err = db.ExecContext(ctx, "PRAGMA encoding='UTF-16le'; CREATE TABLE projects(id TEXT PRIMARY KEY)"); err != nil {
-		t.Fatal(err)
-	}
-	for _, ddl := range opvars.SchemaSQL() {
-		if _, err = db.ExecContext(ctx, ddl); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var encoding string
-	if err = db.QueryRowContext(ctx, "PRAGMA encoding").Scan(&encoding); err != nil || encoding != "UTF-16le" {
-		t.Fatalf("fixture encoding %q (%v)", encoding, err)
-	}
-	value := strings.Repeat("a", 121)
-	if _, err = db.ExecContext(ctx, "INSERT INTO operator_variable_history VALUES('','fixture',1,?,'actor','2026-01-01T00:00:00Z')", value); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	got, err := opvars.Effective(ctx, tx, "fixture_project")
-	if err != nil || len(got) != 1 || got[0].Value != value {
-		t.Fatalf("did not read valid decoded variable: %v, %v", got, err)
-	}
-	if err = opvars.ValidateSnapshot(ctx, tx); err != nil {
-		t.Fatal(err)
+	history := f.call(http.MethodGet, path+"/history?scope=instance", f.reader, nil)
+	expect(t, history, http.StatusOK)
+	var page opvars.Page
+	decode(t, history, &page)
+	if len(page.Items) != 2 || page.Items[0].Revision != 2 || page.Items[1].Revision != 1 || page.HasMore {
+		t.Fatalf("exact replay changed variable history: %+v", page)
 	}
 }

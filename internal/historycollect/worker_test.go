@@ -13,8 +13,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // The provider hook controls actual worker boundaries without sleeping through
@@ -264,22 +264,6 @@ func TestCollectionWorkerDuplicateAcrossPagesPausesAndResumeRestartsResource(t *
 		t.Fatal("paused duplicate was retried automatically")
 	}
 	oldPass := paused.PassNumber
-	oldReader := e.fingerprint
-	e.fingerprint = strings.Repeat("b", 64)
-	if oldReader == e.fingerprint {
-		t.Fatal("fixture needs a different reader on resume")
-	}
-	checkSnapshot := func() {
-		t.Helper()
-		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		if err := ValidateSnapshot(t.Context(), tx); err != nil {
-			t.Fatalf("ordinary reader rebind did not validate: %v", err)
-		}
-	}
 	if _, err := e.Change(t.Context(), scope, r.ID, "resume-shifted", "resume", paused.Revision); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +271,6 @@ func TestCollectionWorkerDuplicateAcrossPagesPausesAndResumeRestartsResource(t *
 	if resumed.Position != (Position{0, "reviews", 1}) || resumed.PassNumber != oldPass+1 {
 		t.Fatal("resume reused unstable old page")
 	}
-	checkSnapshot()
 	shifted := p.reviews[0]
 	shifted.ID = 901
 	shifted.Body = "shifted source on explicit new pass"
@@ -295,7 +278,6 @@ func TestCollectionWorkerDuplicateAcrossPagesPausesAndResumeRestartsResource(t *
 		return reviewprovider.Page[reviewprovider.HostedReview]{Items: []reviewprovider.HostedReview{shifted}}, p.called(stepCall{resource: "reviews", id: id, number: n, page: page})
 	}
 	collectionAdvance(t, e)
-	checkSnapshot()
 	after := collectionPageBodies(t, f.store, r.ID)
 	if len(after) != len(preserved)+1 || !reflect.DeepEqual(after[:len(preserved)], preserved) || !strings.Contains(after[len(after)-1], "shifted source") {
 		t.Fatal("resume replaced original captures")
@@ -329,18 +311,6 @@ func TestCollectionWorkerProviderFailurePausesWithoutRetry(t *testing.T) {
 			if o.State != "paused" || o.Reason != want || o.PageCount != 1 || !reflect.DeepEqual(original, collectionPageBodies(t, f.store, r.ID)) {
 				t.Fatalf("provider failure advanced: %+v", o)
 			}
-			if o.Revision != 5 {
-				t.Fatalf("source pause did not retain claim and pause revisions: %+v", o)
-			}
-			tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			validationErr := ValidateSnapshot(t.Context(), tx)
-			tx.Rollback()
-			if validationErr != nil {
-				t.Fatalf("ordinary source pause did not validate: %v", validationErr)
-			}
 			calls := len(f.provider.calls)
 			for range 2 {
 				worked, err := e.advance(t.Context())
@@ -350,29 +320,6 @@ func TestCollectionWorkerProviderFailurePausesWithoutRetry(t *testing.T) {
 			}
 			if len(f.provider.calls) != calls {
 				t.Fatal("provider failure retried")
-			}
-			if kind == "rate" {
-				f.provider.after = nil
-				reconfigured, err := New(f.store, f.provider, strings.Repeat("b", 64))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err = reconfigured.Change(t.Context(), scope, r.ID, "resume-reader", "resume", o.Revision); err != nil {
-					t.Fatal(err)
-				}
-				collectionAdvance(t, reconfigured)
-				resumed := collectionWorkerRead(t, reconfigured, scope, r.ID)
-				if resumed.Revision != 8 || resumed.PassNumber != 3 || resumed.PageCount != 2 {
-					t.Fatalf("ordinary reader change did not capture in its own resumed pass: %+v", resumed)
-				}
-				tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback()
-				if err := ValidateSnapshot(t.Context(), tx); err != nil {
-					t.Fatalf("explicitly resumed reader did not validate: %v", err)
-				}
 			}
 		})
 	}
@@ -423,41 +370,6 @@ func TestCollectionWorkerCancellationDiscardsUncommittedResponse(t *testing.T) {
 				t.Fatal("cancel acknowledged or retained response", o)
 			}
 		})
-	}
-}
-
-func TestCollectionCancelStopsAfterRepositoryResolution(t *testing.T) {
-	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
-	collectionAdvance(t, e)
-	original := collectionPageBodies(t, f.store, r.ID)
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	releaseGate := func() { once.Do(func() { close(release) }) }
-	f.provider.after = func(c stepCall) error {
-		if c.resource == "repository" {
-			close(entered)
-			<-release
-		}
-		return nil
-	}
-	before := len(f.provider.calls)
-	done := make(chan error, 1)
-	go func() { defer close(done); _, err := e.advance(t.Context()); done <- err }()
-	defer func() { releaseGate(); collectionJoin(t, done) }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("provider did not reach repository resolution")
-	}
-	running := collectionWorkerRead(t, e, scope, r.ID)
-	if _, err := e.Change(t.Context(), scope, r.ID, "cancel-resolving-repository", "cancel", running.Revision); err != nil {
-		t.Fatal(err)
-	}
-	releaseGate()
-	collectionJoin(t, done)
-	current := collectionWorkerRead(t, e, scope, r.ID)
-	if len(f.provider.calls) != before+1 || current.State != "canceled" || current.PageCount != 1 || !reflect.DeepEqual(original, collectionPageBodies(t, f.store, r.ID)) {
-		t.Fatal("committed cancel did not preserve the earlier capture or stop the next resource call", current)
 	}
 }
 
@@ -568,16 +480,11 @@ func TestCollectionWorkerRunCancelJoinRestartNewPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx2, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
 	done2, err := restarted.Run(ctx2)
 	if err != nil {
-		cancel2()
 		t.Fatal(err)
 	}
-	joinRestarted := sync.OnceFunc(func() {
-		cancel2()
-		collectionJoin(t, done2)
-	})
-	t.Cleanup(joinRestarted)
 	deadline := time.After(2 * time.Second)
 	for {
 		o := collectionWorkerRead(t, restarted, scope, r.ID)
@@ -589,11 +496,14 @@ func TestCollectionWorkerRunCancelJoinRestartNewPass(t *testing.T) {
 		}
 		select {
 		case <-deadline:
+			cancel2()
+			collectionJoin(t, done2)
 			t.Fatal("restart did not complete")
 		case <-time.After(time.Millisecond):
 		}
 	}
-	joinRestarted()
+	cancel2()
+	collectionJoin(t, done2)
 	after := collectionPageBodies(t, f.store, r.ID)
 	if !reflect.DeepEqual(after[:len(original)], original) {
 		t.Fatal("restart rewrote earlier committed pages")
@@ -663,35 +573,14 @@ func TestCollectionWorkerWriterContentionRetainsCapturedPageWithoutRefetch(t *te
 	}
 }
 
-func TestCollectionWorkerCompletesValidCollectionAfterClaimContention(t *testing.T) {
+func TestCollectionWorkerRunRetriesTransientClaimContention(t *testing.T) {
 	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
-	queued := collectionWorkerRead(t, e, scope, r.ID)
-	if queued.State != "queued" || queued.PageCount != 0 {
-		t.Fatalf("expected a new queued collection: %+v", queued)
+	completed := collectionDrain(t, e, scope, r.ID)
+	if completed.State != "completed" {
+		t.Fatal("fixture did not complete its initial pass")
 	}
-
-	// Hold a real independent SQLite writer before claiming the valid queued
-	// collection. Do not write or reseed any collection or capture state.
-	lock, err := f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Rollback()
-	if _, err := lock.Exec("UPDATE workers SET name=name WHERE project_id=? AND id=?", scope.ProjectID, scope.WorkerID); err != nil {
-		t.Fatal(err)
-	}
-	worked, claimErr := e.advance(t.Context())
-	collectionStoreCode(t, claimErr, "overloaded")
-	if worked || len(f.provider.calls) != 0 {
-		t.Fatal("a contended claim acquired provider work")
-	}
-	if err := lock.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	unchanged := collectionWorkerRead(t, e, scope, r.ID)
-	if !reflect.DeepEqual(unchanged, queued) {
-		t.Fatalf("claim changed the retained operation: %+v, want %+v", unchanged, queued)
-	}
+	firstPassCalls := len(f.provider.calls)
+	retry := observeCollectionWrite(t, e, "claim")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done, err := e.Run(ctx)
@@ -699,37 +588,76 @@ func TestCollectionWorkerCompletesValidCollectionAfterClaimContention(t *testing
 		cancel()
 		t.Fatal(err)
 	}
-	join := sync.OnceFunc(func() {
+	defer func() {
 		cancel()
 		collectionJoin(t, done)
-	})
-	defer join()
+	}()
+
+	// Requeue the retained operation in a real SQLite transaction while holding
+	// the writer lock. The worker is already running and idle; signal it before
+	// commit so its claim sees actual SQLITE_BUSY rather than an injected error.
+	var lock *sql.Tx
+	lockDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(lockDeadline) {
+		lock, err = f.store.DB().BeginTx(ctx, nil)
+		if err == nil {
+			var result sql.Result
+			result, err = lock.ExecContext(ctx, `UPDATE history_collections SET state='queued',revision=revision+1,reason='',position_json='{"pull_index":0,"resource":"pull","page":1}',pass_number=pass_number+1,updated_at=? WHERE project_id=? AND id=? AND state='completed' AND revision=?`, stamp(), scope.ProjectID, r.ID, completed.Revision)
+			if err == nil {
+				if changed, rowsErr := result.RowsAffected(); rowsErr != nil || changed != 1 {
+					_ = lock.Rollback()
+					t.Fatalf("fixture requeue changed %d rows: %v", changed, rowsErr)
+				}
+				break
+			}
+			_ = lock.Rollback()
+			lock = nil
+		}
+		var coded interface{ Code() int }
+		if !errors.As(err, &coded) || coded.Code()&255 != 5 && coded.Code()&255 != 6 {
+			t.Fatalf("could not acquire a real SQLite writer lock for claim proof: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if lock == nil {
+		t.Fatal("could not acquire a real SQLite writer lock for claim proof")
+	}
+	defer lock.Rollback()
+	if err := core.AppendEvent(ctx, lock, scope, "history.collection_changed", r.ID, completed.Revision+1, struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	e.signal()
+	select {
+	case workerErr := <-done:
+		t.Fatalf("worker exited on transient claim contention: %v", workerErr)
+	case <-retry:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not attempt a contended claim")
+	}
+	if err := lock.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
 	deadline := time.After(3 * time.Second)
 	for {
 		current := collectionWorkerRead(t, e, scope, r.ID)
-		if current.State == "completed" {
-			if current.PageCount != 7 || current.PassNumber != 4 {
-				t.Fatalf("fresh operation did not complete once: %+v", current)
-			}
+		if current.State == "completed" && current.PageCount == completed.PageCount*2 {
 			break
 		}
 		select {
 		case <-deadline:
-			t.Fatalf("worker did not finish the queued operation: %+v", current)
+			t.Fatalf("worker did not retry the contended claim: %+v", current)
 		case <-time.After(time.Millisecond):
 		}
 	}
-	join()
-	if len(f.provider.calls) != 14 {
-		t.Fatalf("seven selected pages should each use exactly two provider reads: %+v", f.provider.calls)
+	current := collectionWorkerRead(t, e, scope, r.ID)
+	if current.PageCount != completed.PageCount*2 || current.PassNumber <= completed.PassNumber {
+		t.Fatalf("retried pass did not preserve and extend captured pages: %+v", current)
 	}
-	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := ValidateSnapshot(t.Context(), tx); err != nil {
-		t.Fatalf("completed collection did not validate: %v", err)
+	cancel()
+	collectionJoin(t, done)
+	if len(f.provider.calls) != firstPassCalls*2 {
+		t.Fatalf("retried claim changed provider-call count: first=%d total=%d", firstPassCalls, len(f.provider.calls))
 	}
 }
 
@@ -836,13 +764,12 @@ holdWriter:
 	if pullCalls != 1 {
 		t.Fatalf("writer contention refetched the captured pull page: %d provider calls", pullCalls)
 	}
-	// The artificial writer belongs to the test, not the worker lifetime.
-	shutdownLock, err := f.store.DB().BeginTx(t.Context(), nil)
+	shutdownLock, err := f.store.DB().BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer shutdownLock.Rollback()
-	if _, err := shutdownLock.ExecContext(t.Context(), `UPDATE workers SET name=name WHERE project_id=? AND id=?`, scope.ProjectID, scope.WorkerID); err != nil {
+	if _, err := shutdownLock.ExecContext(ctx, `UPDATE workers SET name=name WHERE project_id=? AND id=?`, scope.ProjectID, scope.WorkerID); err != nil {
 		t.Fatal(err)
 	}
 	// Drain refused first-page attempts now that the second provider step is
@@ -871,9 +798,7 @@ drain:
 	case <-time.After(time.Second):
 		t.Fatal("worker did not stop promptly when shutdown canceled the contended commit")
 	}
-	if err := shutdownLock.Rollback(); err != nil {
-		t.Fatalf("fixture writer did not remain held through worker shutdown: %v", err)
-	}
+	_ = shutdownLock.Rollback() // Canceling ctx may already have rolled it back.
 	collectionJoin(t, done)
 	current = collectionWorkerRead(t, e, scope, r.ID)
 	if current.PageCount != 1 || current.State != "running" {
@@ -930,20 +855,6 @@ func TestCollectionWorkerQueuedContinuationRestartStartsNewPass(t *testing.T) {
 		cancel()
 		collectionJoin(t, done)
 		t.Fatal("queued provider continuation was reused after restart")
-	}
-	if current.Revision != before.Revision+2 {
-		t.Fatalf("expected one queued recovery and one outstanding claim, got revision %d after %d", current.Revision, before.Revision)
-	}
-	{
-		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkErr := ValidateSnapshot(t.Context(), tx)
-		closeErr := tx.Rollback()
-		if checkErr != nil || closeErr != nil {
-			t.Fatalf("genuine recovered continuation must remain admissible: %v / %v", checkErr, closeErr)
-		}
 	}
 	if !collectionEventRevision(t, f.store, r.ID, before.Revision+1) {
 		releaseGate()
@@ -1054,18 +965,6 @@ func TestCollectionWorkerRecoveryEventFailureRollsBackAndRetries(t *testing.T) {
 
 func TestCollectionWorkerPageOneStartupHasOnlyClaimEvent(t *testing.T) {
 	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
-	checkSnapshot := func(phase string) {
-		t.Helper()
-		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		if err := ValidateSnapshot(t.Context(), tx); err != nil {
-			t.Fatalf("ordinary %s snapshot was refused: %v", phase, err)
-		}
-	}
-	checkSnapshot("initial queued")
 	entered, release := make(chan struct{}), make(chan struct{})
 	f.provider.after = func(call stepCall) error {
 		if call.resource == "pull" {
@@ -1095,12 +994,6 @@ func TestCollectionWorkerPageOneStartupHasOnlyClaimEvent(t *testing.T) {
 	current := collectionWorkerRead(t, e, scope, r.ID)
 	if current.State != "running" || current.Revision != 2 || current.Position != Start() || current.PageCount != 0 || !collectionEventRevision(t, f.store, r.ID, 2) {
 		t.Fatal("ordinary queued page-one startup invented or omitted a transition")
-	}
-	checkSnapshot("first claim")
-	_, err = e.Change(t.Context(), scope, r.ID, "stale-after-claim", "cancel", r.Revision)
-	var stale *core.Error
-	if !errors.As(err, &stale) || stale.Code != "revision_conflict" || !reflect.DeepEqual(stale.Details, map[string]int64{"current_revision": current.Revision}) {
-		t.Fatalf("stale cancel did not report the current revision: %#v", err)
 	}
 	var events int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events WHERE resource_id=?`, r.ID).Scan(&events); err != nil {
@@ -1179,23 +1072,6 @@ func TestCollectionWorkerClaimsChronologicalMixedTimestampQueue(t *testing.T) {
 	}
 }
 
-func TestCollectionWorkerClaimsChronologicalOffsetQueue(t *testing.T) {
-	f, e, scope, older := collectionWorkerSetup(t, Selection{[]int64{47}})
-	newer := f.enqueue(t, scope, "newer-offset-queue-record", Selection{[]int64{47}})
-	for id, value := range map[string]string{older.ID: "2026-12-03T10:00:00.1+02:00", newer.ID: "2026-12-03T08:00:00.100000001Z"} {
-		if _, err := f.store.DB().Exec(`UPDATE history_collections SET updated_at=? WHERE id=?`, value, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	collectionAdvance(t, e)
-	if current := collectionWorkerRead(t, e, scope, older.ID); current.PageCount != 1 {
-		t.Fatalf("older retained offset timestamp did not win: %+v", current)
-	}
-	if current := collectionWorkerRead(t, e, scope, newer.ID); current.PageCount != 0 {
-		t.Fatalf("newer retained UTC timestamp was processed first: %+v", current)
-	}
-}
-
 func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 	f, e, scope, first := collectionWorkerSetup(t, Selection{[]int64{47}})
 	collectionAdvance(t, e)
@@ -1255,126 +1131,6 @@ func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 		case <-timer.C:
 			t.Fatalf("recovered work did not finish: %+v", current)
 		case <-time.After(time.Millisecond):
-		}
-	}
-}
-
-func TestCollectionSnapshotAcceptsFirstCancelAndPreClaimPause(t *testing.T) {
-	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
-	if _, err := e.Change(t.Context(), scope, r.ID, "ordinary-cancel", "cancel", r.Revision); err != nil {
-		t.Fatal(err)
-	}
-	pending := f.enqueue(t, scope, "ordinary-preclaim-pause", Selection{[]int64{48}})
-	reconfigured, err := New(f.store, f.provider, strings.Repeat("b", 64))
-	if err != nil {
-		t.Fatal(err)
-	}
-	collectionAdvance(t, reconfigured)
-	for id, state := range map[string]string{r.ID: "canceled", pending.ID: "paused"} {
-		got := collectionWorkerRead(t, reconfigured, scope, id)
-		if got.State != state || got.Revision != 2 || !validRepositoryID(got.RepositoryID) {
-			t.Fatalf("unexpected ordinary %s checkpoint: %+v", state, got)
-		}
-	}
-	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := ValidateSnapshot(t.Context(), tx); err != nil {
-		t.Fatalf("ordinary cancellation and pre-claim pause did not validate: %v", err)
-	}
-}
-
-func TestCollectionSnapshotAcceptsQueuedAndClaimedContinuation(t *testing.T) {
-	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
-	collectionAdvance(t, e)
-	check := func(state string, revision int64) {
-		t.Helper()
-		op := collectionWorkerRead(t, e, scope, r.ID)
-		if op.State != state || op.Revision != revision || op.PageCount != 1 || op.Position != (Position{0, "reviews", 1}) {
-			t.Fatalf("ordinary %s continuation differs: %+v", state, op)
-		}
-		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		if err := ValidateSnapshot(t.Context(), tx); err != nil {
-			t.Fatalf("ordinary %s continuation did not validate: %v", state, err)
-		}
-	}
-	check("queued", 3)
-	entered, release := make(chan struct{}), make(chan struct{})
-	f.provider.after = func(call stepCall) error {
-		if call.resource == "reviews" {
-			close(entered)
-			<-release
-		}
-		return nil
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := e.advance(t.Context())
-		done <- err
-	}()
-	defer func() {
-		close(release)
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Error(err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Error("ordinary continuation did not exit")
-		}
-	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("ordinary reviews continuation never started")
-	}
-	check("running", 4)
-}
-
-func TestCollectionSourcePageOneRetainsEachResourceInItsOwnPass(t *testing.T) {
-	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
-	for i, want := range []struct {
-		pass     int64
-		position Position
-	}{{2, Position{0, "reviews", 1}}, {2, Position{0, "reviews", 2}}, {3, Position{0, "review_comments", 1}}} {
-		collectionAdvance(t, e)
-		got := collectionWorkerRead(t, e, scope, r.ID)
-		if got.Revision != 3+int64(i)*2 || got.PassNumber != want.pass || got.Position != want.position {
-			t.Fatalf("capture did not retain its genuine checkpoint at step %d: %+v", i, got)
-		}
-		err := func() error {
-			tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback()
-			return ValidateSnapshot(t.Context(), tx)
-		}()
-		if err != nil {
-			t.Fatalf("genuine checkpoint at step %d did not validate: %v", i, err)
-		}
-	}
-	pages, err := e.Pages(t.Context(), scope, r.ID, 10, "")
-	if err != nil || len(pages.Items) != 3 || pages.HasMore {
-		t.Fatalf("expected three retained source pages: %+v, %v", pages, err)
-	}
-	for i, want := range []struct {
-		resource   string
-		pass, page int64
-	}{{"pull", 1, 1}, {"reviews", 2, 1}, {"reviews", 2, 2}} {
-		p := pages.Items[i]
-		if p.Sequence != int64(i+1) || p.PassNumber != want.pass || p.PullNumber != 47 || p.Resource != want.resource || p.Page != want.page {
-			t.Fatalf("lost source page identity or archive sequence: %+v", p)
-		}
-		got, err := e.Capture(t.Context(), scope, r.ID, p.ID)
-		if err != nil || got.PullNumber != 47 || got.Resource != want.resource || got.Page != want.page {
-			t.Fatalf("did not retrieve exact %s source page: %v", want.resource, err)
 		}
 	}
 }

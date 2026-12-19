@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 type workerRetirementItems struct {
@@ -16,15 +18,15 @@ type workerRetirementItems struct {
 	IDs   []string `json:"ids"`
 }
 type workerRetirementBlockers struct {
-	Jobs     workerRetirementItems `json:"jobs"`
-	Notes    workerRetirementItems `json:"notes"`
-	Messages workerRetirementItems `json:"messages"`
+	Jobs  workerRetirementItems `json:"jobs"`
+	Notes workerRetirementItems `json:"notes"`
 }
 type workerRetirementStatus struct {
-	WorkerID  string                   `json:"worker_id"`
-	Retired   bool                     `json:"retired"`
-	CanRetire bool                     `json:"can_retire"`
-	Blockers  workerRetirementBlockers `json:"blockers"`
+	WorkerID          string                   `json:"worker_id"`
+	Retired           bool                     `json:"retired"`
+	CanRetire         bool                     `json:"can_retire"`
+	Blockers          workerRetirementBlockers `json:"blockers"`
+	MessagesToForward workerRetirementItems    `json:"messages_to_forward"`
 }
 
 // Drive each arm from the target worker's own index range. The jobs-first
@@ -40,9 +42,8 @@ const workerRetirementPendingNotes = `SELECT id,count(*) OVER() FROM (
  WHERE j.project_id=? AND j.worker_id=? AND n.status='pending'
 )`
 
-func retirementItems(ctx context.Context, tx *sql.Tx, query string, args ...any) (workerRetirementItems, error) {
+func retirementItems(rows *sql.Rows, err error) (workerRetirementItems, error) {
 	items := workerRetirementItems{IDs: []string{}}
-	rows, err := tx.QueryContext(ctx, query+` ORDER BY id LIMIT 20`, args...)
 	if err != nil {
 		return items, err
 	}
@@ -66,21 +67,20 @@ func readWorkerRetirement(ctx context.Context, tx *sql.Tx, project, worker strin
 		return status, err
 	}
 	var err error
-	status.Blockers.Jobs, err = retirementItems(ctx, tx, `SELECT id,count(*) OVER() FROM jobs WHERE project_id=? AND worker_id=? AND status<>'completed'`, project, worker)
+	status.Blockers.Jobs, err = retirementItems(tx.QueryContext(ctx, `SELECT id,count(*) OVER() FROM jobs WHERE project_id=? AND worker_id=? AND status<>'completed' ORDER BY id LIMIT 20`, project, worker))
 	if err != nil {
 		return status, err
 	}
-	status.Blockers.Notes, err = retirementItems(ctx, tx, workerRetirementPendingNotes, project, worker, project, worker)
+	status.Blockers.Notes, err = retirementItems(tx.QueryContext(ctx, workerRetirementPendingNotes+` ORDER BY id LIMIT 20`, project, worker, project, worker))
 	if err != nil {
 		return status, err
 	}
-	status.Blockers.Messages, err = retirementItems(ctx, tx, `SELECT m.id,count(*) OVER() FROM inbox_messages m LEFT JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id WHERE m.project_id=? AND m.recipient_worker_id=? AND COALESCE(r.acknowledged,0)=0`, project, worker)
-	status.CanRetire = !status.Retired && status.Blockers.Jobs.Count == 0 && status.Blockers.Notes.Count == 0 && status.Blockers.Messages.Count == 0
-	return status, err
+	status.CanRetire = !status.Retired && status.Blockers.Jobs.Count == 0 && status.Blockers.Notes.Count == 0
+	return status, nil
 }
 
 func (a *api) workerRetirement(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -93,68 +93,33 @@ func (a *api) workerRetirement(w http.ResponseWriter, r *http.Request) {
 	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		status, err = readWorkerRetirement(ctx, tx, scope.ProjectID, r.PathValue("worker_id"))
+		if err != nil {
+			return err
+		}
+		status.MessagesToForward, err = retirementItems(inbox.RetirementPendingMessages(ctx, tx, scope.ProjectID, status.WorkerID))
 		return err
 	})
 	complete(w, status, err)
 }
 
-func retirementAuthorizationFailed(err error) bool {
-	var failure *core.Error
-	return errors.As(err, &failure) && failure.Code == "unauthorized"
-}
-
 func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
-	scope, scopeErr := a.store.ScopeForWorkerControl(r)
-	if scopeErr != nil && !core.IsRetiredConnectorBindingRefusal(scopeErr) {
-		core.WriteError(w, scopeErr)
+	scope, err := apiroutes.Authorize(a.store, r)
+	if err != nil {
+		core.WriteError(w, err)
 		return
 	}
-	if scopeErr != nil {
-		// Keep authentication ahead of consuming the body. This preflight
-		// discards the receipt; recoverReceipt rechecks current access after
-		// the handler has validated the exact request.
-		k, err := key(r)
-		if err != nil {
-			core.WriteError(w, scopeErr)
-			return
-		}
-		if _, err = a.store.ReplayRetiredConnectorRetirement(r, scopeErr, k); err != nil {
-			if retirementAuthorizationFailed(err) {
-				err = scopeErr
-			}
-			core.WriteError(w, err)
-			return
-		}
-	}
-	invalid := func(err error) {
-		if scopeErr != nil {
-			err = scopeErr
-		}
-		core.WriteError(w, err)
-	}
 	if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
-		invalid(err)
+		core.WriteError(w, err)
 		return
 	}
 	var request struct{}
 	if err := core.ReadJSON(w, r, &request); err != nil {
-		invalid(err)
+		core.WriteError(w, err)
 		return
 	}
 	k, err := key(r)
 	if err != nil {
-		invalid(err)
-		return
-	}
-	recoverReceipt := func(req *http.Request, original error) {
-		result, err := a.store.ReplayRetiredConnectorRetirement(req, original, k)
-		if retirementAuthorizationFailed(err) {
-			err = original
-		}
-		complete(w, result, err)
-	}
-	if scopeErr != nil {
-		recoverReceipt(r, scopeErr)
+		core.WriteError(w, err)
 		return
 	}
 	id := r.PathValue("worker_id")
@@ -166,47 +131,59 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 		outcome := "unchanged"
 		if !status.Retired {
 			if !status.CanRetire {
-				var actions []string
-				hasNotes := status.Blockers.Notes.Count > 0
-				hasMessages := status.Blockers.Messages.Count > 0
-				if status.Blockers.Jobs.Count > 0 {
-					if hasNotes {
-						actions = append(actions, "Complete or reassign listed jobs.")
-					} else {
-						actions = append(actions, "Complete or reassign the listed jobs, then refresh the retirement preview.")
-					}
-				}
-				if hasNotes {
-					actions = append(actions, "Inspect notes; reassign linked completed jobs if needed. Refresh; clear only listed, stable-owner notes.")
-				}
-				if hasMessages {
-					actions = append(actions, "Acknowledge listed messages using Idempotency-Key. Read Controller notices with X-FC-Inbox-Origin: controller-v1 and check origin_kind. Recipients acknowledge with {} when selected with X-FC-Worker. If direct selection is unavailable, a project manager sets X-FC-Worker to the acting worker and puts the recipient ID in body field worker_id.")
-				}
-				if hasNotes || hasMessages || status.Blockers.Jobs.Count == 0 {
-					actions = append(actions, "Refresh the retirement preview.")
-				}
-				return nil, &core.Error{Code: "worker_retirement_blocked", Message: strings.Join(actions, " "), Status: 409, Details: status.Blockers}
+				return nil, &core.Error{Code: "worker_retirement_blocked", Message: "Finish or reassign the listed jobs and resolve or reassign the listed notes before retiring this worker.", Status: 409, Details: status.Blockers}
+			}
+			if err := inbox.ForwardOnRetirement(ctx, tx, scope, id); err != nil {
+				return nil, err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`, scope.ProjectID, id, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID); err != nil {
 				return nil, err
 			}
-			if err := core.RetireWorkerEventSubscriptions(ctx, tx, scope.ProjectID, id); err != nil {
+			if err := recordWorkerLifecycle(ctx, tx, scope, id, "retired", 2); err != nil {
 				return nil, err
 			}
-			// The project feed identifies the worker by resource ID; do not
-			// duplicate an admitted retained identity in the bounded payload.
-			if err := core.AppendEvent(ctx, tx, scope, "workers.retired", id, 2, struct{}{}); err != nil {
+			// Roles the worker held become vacant; tell the contact.
+			if err := inbox.NotifyRolesVacated(ctx, tx, scope, id); err != nil {
 				return nil, err
 			}
 			outcome = "retired"
 		}
 		return map[string]any{"id": id, "revision": 2, "outcome": outcome}, nil
 	})
-	// A concurrent exact request may have retired the caller after request
-	// authorization but before the mutation transaction started.
-	if core.IsRetiredConnectorBindingRefusal(err) {
-		recoverReceipt(r, err)
-		return
-	}
 	complete(w, result, err)
+}
+
+func recordWorkerLifecycle(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, transition string, revision int64) error {
+	if err := core.AppendEvent(ctx, tx, scope, "workers."+transition, worker, revision, map[string]string{"worker_id": worker}); err != nil {
+		return err
+	}
+	var name, kind, target string
+	var hostWake bool
+	var sequence int64
+	// The event just appended identifies this transition, even when the same
+	// worker completes multiple retire and restore cycles.
+	err := tx.QueryRowContext(ctx, `SELECT w.name,l.kind,l.target,
+ (SELECT max(sequence) FROM events WHERE project_id=w.project_id),
+ EXISTS(SELECT 1 FROM worker_host_wake_claims h WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id)
+ FROM worker_wake_locations l JOIN workers w ON w.project_id=l.project_id AND w.id=l.worker_id
+ WHERE l.project_id=? AND l.worker_id=?`, scope.ProjectID, worker).Scan(&name, &kind, &target, &sequence, &hostWake)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if core.WakeHelperManagesChatArchive(kind, hostWake) {
+		return nil
+	}
+	contact, err := inbox.RoleHolder(ctx, tx, scope.ProjectID, inbox.RoleContact)
+	if err != nil || contact == "" || contact == worker {
+		return err
+	}
+	body := fmt.Sprintf("Worker retired: %s (%s). Its chat (%s, %s) is no longer needed; archive it if your client allows.", name, worker, kind, target)
+	if transition == "restored" {
+		body = fmt.Sprintf("Worker restored: %s (%s). Its chat (%s, %s) is needed again; restore it if your client allows.", name, worker, kind, target)
+	}
+	_, err = inbox.PublishControllerMessage(ctx, tx, scope, fmt.Sprintf("worker-chat-lifecycle:%d", sequence), contact, body)
+	return err
 }

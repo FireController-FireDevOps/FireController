@@ -5,13 +5,14 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 var routeHTTPID = regexp.MustCompile(`^review_route_[0-9a-f]{32}$`)
 
 func (e *Engine) createFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -44,8 +45,8 @@ func (e *Engine) createFindingRouteHTTP(w http.ResponseWriter, r *http.Request) 
 	core.WriteJSON(w, http.StatusOK, value)
 }
 
-func (e *Engine) routeHTTPScope(w http.ResponseWriter, r *http.Request, permission string) (core.Scope, string, bool) {
-	scope, err := e.store.Scope(r, permission)
+func (e *Engine) routeHTTPScope(w http.ResponseWriter, r *http.Request) (core.Scope, string, bool) {
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return core.Scope{}, "", false
@@ -63,8 +64,22 @@ func (e *Engine) routeHTTPScope(w http.ResponseWriter, r *http.Request, permissi
 }
 
 func (e *Engine) readFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.routeHTTPScope(w, r, "read")
+	scope, id, ok := e.routeHTTPScope(w, r)
 	if !ok {
+		return
+	}
+	if entry, err := e.routeIsEntry(r.Context(), scope, id); err != nil {
+		core.WriteError(w, err)
+		return
+	} else if entry {
+		value, err := e.ReadRouteEntry(r.Context(), scope, id)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, struct {
+			Entry RouteEntry `json:"entry"`
+		}{value})
 		return
 	}
 	value, err := e.ReadFindingRoute(r.Context(), scope, id)
@@ -81,7 +96,7 @@ func (e *Engine) readFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) listFindingRoutesHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -114,7 +129,7 @@ func (e *Engine) listFindingRoutesHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) decideFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.routeHTTPScope(w, r, "write")
+	scope, id, ok := e.routeHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -145,7 +160,7 @@ func (e *Engine) decideFindingRouteHTTP(w http.ResponseWriter, r *http.Request) 
 }
 
 func (e *Engine) fixFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.routeHTTPScope(w, r, "write")
+	scope, id, ok := e.routeHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -169,6 +184,46 @@ func (e *Engine) fixFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value, err := e.RecordFindingRouteFix(r.Context(), scope, key, id, FindingRouteFixRequest{ExpectedRevision: wire.ExpectedRevision, ExpectedSHA: wire.ExpectedSHA, FixSHA: *wire.FixSHA, ProofNote: *wire.ProofNote})
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, value)
+}
+
+func (e *Engine) createRouteEntryHTTP(w http.ResponseWriter, r *http.Request) {
+	scope, err := apiroutes.Authorize(e.store, r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var wire struct {
+		RouteID          string  `json:"route_id,omitempty"`
+		ExpectedRevision int64   `json:"expected_revision,omitempty"`
+		Title            string  `json:"title,omitempty"`
+		Detail           string  `json:"detail,omitempty"`
+		OriginPullNumber int64   `json:"origin_pull_number,omitempty"`
+		TargetPullNumber *int64  `json:"target_pull_number"`
+		Reason           *string `json:"reason"`
+	}
+	if err := core.ReadJSON(w, r, &wire); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if wire.TargetPullNumber == nil || wire.Reason == nil {
+		core.WriteError(w, invalid())
+		return
+	}
+	key, err := core.IdempotencyKey(r, "idempotency_key_required")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	value, err := e.CreateRouteEntry(r.Context(), scope, key, RouteEntryRequest{Unassigned: *wire.TargetPullNumber == 0, RouteID: wire.RouteID, ExpectedRevision: wire.ExpectedRevision, Title: wire.Title, Detail: wire.Detail, OriginPullNumber: wire.OriginPullNumber, TargetPullNumber: *wire.TargetPullNumber, Reason: *wire.Reason})
 	if err != nil {
 		core.WriteError(w, err)
 		return

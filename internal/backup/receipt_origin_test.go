@@ -2,185 +2,176 @@ package backup
 
 import (
 	"database/sql"
-	"net/url"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-func currentReceiptSource(t *testing.T) (*restoreFixture, *sql.DB) {
+const receiptsV1Fixture = `CREATE TABLE receipts(principal_id TEXT NOT NULL,project_id TEXT NOT NULL,operation TEXT NOT NULL,target TEXT NOT NULL,key TEXT NOT NULL,fingerprint TEXT NOT NULL,response_json TEXT NOT NULL,PRIMARY KEY(principal_id,project_id,operation,target,key))`
+
+// Reconstruct the authentic predecessor layout after closing its actual owner.
+// This never calls core.Open on a historical snapshot or migrates it to inspect.
+func preFloorReceiptOriginSource(t *testing.T, version int) (*restoreFixture, *sql.DB) {
 	t.Helper()
 	f := newRestoreFixture(t)
 	if err := f.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	path, err := filepath.Abs(filepath.Join(f.dir, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=rw"}
-	if !strings.HasPrefix(u.Path, "/") {
-		u.Path = "/" + u.Path
-	}
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "firecontroller.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	if version == 3 {
+		if _, err = db.Exec(`DROP TABLE connector_credentials; PRAGMA user_version=3`); err != nil {
+			t.Fatal(err)
+		}
+		return f, db
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`ALTER TABLE receipts RENAME TO previous_receipts`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(receiptsV1Fixture); err != nil {
+		t.Fatal(err)
+	}
+	columns := "principal_id,project_id,operation,target,key,fingerprint,response_json"
+	if _, err = tx.Exec(`INSERT INTO receipts(` + columns + `) SELECT ` + columns + ` FROM previous_receipts`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(`DROP TABLE previous_receipts; DROP TABLE connector_credentials; PRAGMA user_version=` + fmt.Sprint(version)); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	return f, db
 }
 
-func TestCurrentReceiptOriginsSurviveBackupAndRestore(t *testing.T) {
-	f, db := currentReceiptSource(t)
-	response := " {\n \"retained\":\"<origin> & 雪\"\n } "
-	if _, err := db.Exec(`INSERT INTO receipts SELECT ?,principal_id,project_id,operation,target,key,fingerprint,?,created_at FROM receipts LIMIT 1`, core.NewID("instance"), response); err != nil {
+func TestReceiptOriginBackupInspectRestoreWithoutRelabeling(t *testing.T) {
+	f := newRestoreFixture(t)
+	db := f.store.DB()
+	// Identical old mutation key dimensions can coexist across origins.
+	const response = ` { "literal":"<retained> & 雪", "revision":0 } `
+	_, err := db.Exec(`INSERT INTO receipts(instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json,created_at)
+		SELECT ?,principal_id,project_id,operation,target,key,fingerprint,?,? FROM receipts LIMIT 1`,
+		core.NewID("instance"), response, core.ReceiptTimestamp(time.Unix(1_800_000_000, 123)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	const receipts = `SELECT * FROM receipts ORDER BY instance_id,principal_id,project_id,operation,target,key`
-	before := restoreRows(t, db, receipts)
-	var origins int
-	if err := db.QueryRow(`SELECT count(DISTINCT instance_id) FROM receipts`).Scan(&origins); err != nil || origins != 2 {
-		t.Fatal("expected two distinct receipt origins", origins, err)
+	before := restoreRows(t, db, `SELECT * FROM receipts ORDER BY rowid`)
+	if len(before) < 2 {
+		t.Fatal("fixture lacks genuine mutation receipts")
 	}
-	if err := db.Close(); err != nil {
+	var oldKey string
+	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='signing_key'`).Scan(&oldKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	bundle, err := CreateFromDirectory(t.Context(), f.dir, filepath.Join(t.TempDir(), "bundles"))
 	if err != nil {
+		t.Fatal("current source rejected", err)
+	}
+	bundleBefore := restoreTree(t, bundle.Path)
+	sourceBefore := restoreTree(t, f.dir)
+	if _, err = Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
+	if !reflect.DeepEqual(bundleBefore, restoreTree(t, bundle.Path)) || !reflect.DeepEqual(sourceBefore, restoreTree(t, f.dir)) {
+		t.Fatal("inspection changed source or bundle")
 	}
 	destination := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	restored, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
+	restored, err := Restore(t.Context(), bundle.Path, destination)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer restored.Close()
-	if got := restoreRows(t, restored, receipts); !reflect.DeepEqual(got, before) {
-		t.Fatal("restore changed retained receipt identities or bytes")
+	if restored.State != "inactive" || restored.InstanceID == f.store.InstanceID() || restored.SourceInstanceID != f.store.InstanceID() {
+		t.Fatal(restored)
 	}
-}
-
-func TestProjectHandleBackupPreservesOpaqueIdentity(t *testing.T) {
-	ctx := t.Context()
-	f, db := currentReceiptSource(t)
-	const projectID = "retained/project name"
-	if core.ValidRetainedProjectID(projectID) {
-		t.Fatal("fixture must differ from accepted browser session identifiers")
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Retained Opaque',992,'synthetic/opaque');
-		INSERT INTO workers VALUES(?,'retained-worker','Retained Worker');
-		INSERT INTO project_handles VALUES(?,'retained-opaque')`, projectID, projectID, projectID); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	assertIdentity := func(db *sql.DB) {
-		t.Helper()
-		var owner, workerProject string
-		if err := db.QueryRowContext(ctx, `SELECT p.id,w.project_id FROM projects p
-			JOIN workers w ON w.project_id=p.id WHERE w.id='retained-worker'`).Scan(&owner, &workerProject); err != nil ||
-			owner != projectID || workerProject != projectID {
-			t.Fatalf("retained project identity or worker ownership changed: %q %q %v", owner, workerProject, err)
-		}
-	}
-	destination := filepath.Join(t.TempDir(), "bundles")
-	predecessor, err := CreateFromDirectory(ctx, f.dir, destination)
-	if err != nil {
-		t.Fatal("current source could not be backed up", err)
-	}
-	predecessorBefore := restoreTree(t, predecessor.Path)
-	inactive := filepath.Join(t.TempDir(), "restored")
-	if restored, err := Restore(ctx, predecessor.Path, inactive); err != nil || restored.State != "inactive" {
-		t.Fatal("source bundle could not be restored inactively", err)
-	}
-	copyDB, err := openSnapshot(ctx, filepath.Join(inactive, "firecontroller.sqlite"))
+	copyDB, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer copyDB.Close()
-	assertIdentity(copyDB)
-	var handle string
-	if err := copyDB.QueryRowContext(ctx, `SELECT handle FROM project_handles WHERE project_id=?`, projectID).Scan(&handle); err != nil || handle != "retained-opaque" {
-		t.Fatalf("restore changed the retained handle: %q: %v", handle, err)
+	var copiedVersion int
+	if err = copyDB.QueryRow(`PRAGMA user_version`).Scan(&copiedVersion); err != nil || copiedVersion != 7 {
+		t.Fatalf("restore migrated base schema: %d %v", copiedVersion, err)
 	}
-	if !reflect.DeepEqual(predecessorBefore, restoreTree(t, predecessor.Path)) {
-		t.Fatal("restore changed the immutable source bundle")
+	if !reflect.DeepEqual(before, restoreRows(t, copyDB, `SELECT * FROM receipts ORDER BY rowid`)) {
+		t.Fatal("restore altered receipt origins, keys, fingerprints or exact response bytes")
+	}
+	var newKey, predecessor string
+	if err = copyDB.QueryRow(`SELECT value FROM metadata WHERE key='signing_key'`).Scan(&newKey); err != nil || oldKey == newKey {
+		t.Fatal("signing identity did not rotate", err)
+	}
+	if err = copyDB.QueryRow(`SELECT value FROM metadata WHERE key='restore:source_instance_id'`).Scan(&predecessor); err != nil || predecessor != f.store.InstanceID() {
+		t.Fatal("original receipt origin unavailable", err)
+	}
+	var active int
+	if err = copyDB.QueryRow(`SELECT count(*) FROM credentials WHERE revoked!=1`).Scan(&active); err != nil || active != 0 {
+		t.Fatal("restored access survived", err)
+	}
+	var origins, relabeled int
+	if err = copyDB.QueryRow(`SELECT count(DISTINCT instance_id) FROM receipts`).Scan(&origins); err != nil || origins != 2 {
+		t.Fatal("mixed origins lost", err)
+	}
+	if err = copyDB.QueryRow(`SELECT count(*) FROM receipts WHERE instance_id=?`, restored.InstanceID).Scan(&relabeled); err != nil || relabeled != 0 {
+		t.Fatal("old receipts relabeled to restored identity", err)
+	}
+	if !reflect.DeepEqual(bundleBefore, restoreTree(t, bundle.Path)) || !reflect.DeepEqual(sourceBefore, restoreTree(t, f.dir)) {
+		t.Fatal("restore changed source or original bundle")
 	}
 }
 
-func TestReceiptOriginInventoryAllowsEquivalentIdentifierCase(t *testing.T) {
-	ctx := t.Context()
-	f, db := currentReceiptSource(t)
+func TestReceiptOriginInventoryRejectsWrongVersionedSchema(t *testing.T) {
+	f := newRestoreFixture(t)
 	var ddl string
-	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='receipts'`).Scan(&ddl); err != nil {
+	if err := f.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE name='receipts'`).Scan(&ddl); err != nil {
 		t.Fatal(err)
 	}
-	ddl = strings.ReplaceAll(ddl, "receipts", "RECEIPTS")
-	ddl = strings.ReplaceAll(ddl, "key TEXT NOT NULL", "key TEXT /* retained lookup */ NOT NULL COLLATE BINARY")
-	if _, err := db.Exec(`ALTER TABLE receipts RENAME TO previous_receipts; ` + ddl + `;
-		INSERT INTO receipts SELECT * FROM previous_receipts; DROP TABLE previous_receipts;
-		ALTER TABLE receipts RENAME COLUMN key TO "KEY"`); err != nil {
-		t.Fatal(err)
+	if rows := restoreRows(t, f.store.DB(), `SELECT instance_id FROM receipts LIMIT 1`); len(rows) != 1 || rows[0][0] != f.store.InstanceID() {
+		t.Fatal("fixture must retain a genuine current receipt")
 	}
-	before := restoreRows(t, db, `SELECT instance_id, principal_id, project_id, operation, target, key, fingerprint, response_json FROM receipts ORDER BY rowid`)
-	if len(before) < 2 {
-		t.Fatal("fixture lacks genuine mutation receipts")
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	backupDir := filepath.Join(t.TempDir(), "bundles")
-	checkBundle := func(source string) {
-		t.Helper()
-		bundle, err := CreateFromDirectory(ctx, source, backupDir)
-		if err != nil {
-			t.Fatal("inventory refused the startup-compatible receipt identifiers", err)
-		}
-		if _, err := Inspect(ctx, bundle.Path); err != nil {
-			t.Fatal(err)
-		}
-		dest := filepath.Join(t.TempDir(), "inactive")
-		if _, err := Restore(ctx, bundle.Path, dest); err != nil {
-			t.Fatal(err)
-		}
-		retained, err := openSnapshot(ctx, filepath.Join(dest, "firecontroller.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer retained.Close()
-		var receiptDefinition string
-		if err := retained.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='receipts' COLLATE NOCASE`).Scan(&receiptDefinition); err != nil || !strings.Contains(receiptDefinition, "/* retained lookup */ NOT NULL COLLATE BINARY") {
-			t.Fatalf("backup lost the explicit default receipt collation: %v", err)
-		}
-		var name string
-		if err := retained.QueryRow(`SELECT name FROM pragma_table_xinfo('receipts') WHERE lower(name)='key'`).Scan(&name); err != nil || name != "KEY" {
-			t.Fatalf("backup rewrote retained identifier: %q %v", name, err)
-		}
-		after := restoreRows(t, retained, `SELECT instance_id, principal_id, project_id, operation, target, key, fingerprint, response_json FROM receipts ORDER BY rowid`)
-		if !reflect.DeepEqual(before, after) {
-			t.Fatal("restore changed retained receipt identity or bytes")
-		}
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatalf("current receipt prerequisite failed inspection: %v", err)
 	}
 
-	checkBundle(f.dir)
-	started, err := core.Open(ctx, f.dir)
-	if err != nil {
-		t.Fatal("startup refused the equivalent current identifier", err)
+	const columnsAfterOrigin = "principal_id,project_id,operation,target,key,fingerprint,response_json,created_at"
+	const allColumns = "instance_id," + columnsAfterOrigin
+	rebuild := func(definition, columns string) string {
+		if definition == ddl {
+			t.Fatal("receipt definition was not mutated")
+		}
+		return `ALTER TABLE receipts RENAME TO previous_receipts; ` + definition +
+			`; INSERT INTO receipts(` + columns + `) SELECT ` + columns + ` FROM previous_receipts; DROP TABLE previous_receipts`
 	}
-	if err := started.Close(); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct{ name, statement string }{
+		{"missing_timestamp", `ALTER TABLE receipts DROP COLUMN created_at`},
+		{"wrong_timestamp_default", rebuild(strings.Replace(ddl, "DEFAULT ''", "DEFAULT 'wrong'", 1), allColumns)},
+		{"missing_origin", rebuild(strings.NewReplacer("instance_id TEXT NOT NULL,", "", "PRIMARY KEY(instance_id,", "PRIMARY KEY(").Replace(ddl), columnsAfterOrigin)},
+		{"unexpected_origin_column", `ALTER TABLE receipts ADD COLUMN unexpected_origin TEXT NOT NULL DEFAULT ''`},
+		{"origin_not_in_pk", rebuild(strings.Replace(ddl, "PRIMARY KEY(instance_id,", "PRIMARY KEY(", 1), allColumns)},
+		{"origin_wrong_pk_order", rebuild(strings.Replace(ddl, "PRIMARY KEY(instance_id,principal_id,", "PRIMARY KEY(principal_id,instance_id,", 1), allColumns)},
+		{"origin_nullable", rebuild(strings.Replace(ddl, "instance_id TEXT NOT NULL", "instance_id TEXT", 1), allColumns)},
+		{"origin_wrong_type", rebuild(strings.Replace(ddl, "instance_id TEXT NOT NULL", "instance_id BLOB NOT NULL", 1), allColumns)},
+		{"empty_origin", `UPDATE receipts SET instance_id=''`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertResealedSchemaRefused(t, restoreModifiedBundle(t, bundle, tc.statement))
+		})
 	}
-	checkBundle(f.dir)
 }
 
 func assertResealedSchemaRefused(t *testing.T, path string) {

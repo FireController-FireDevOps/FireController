@@ -2,23 +2,19 @@ package cli
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestHistoryExportPathsKeepRegularDestination(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "report.json")
-	got, parent, ok := historyExportPaths(file)
-	if !ok || got != file || parent != dir {
-		t.Fatalf("export paths got %q, %q, %t", got, parent, ok)
+func TestHistoryExportPreflightRequiresFileForm(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ordinary-capture.json")
+	if err := prepareHistoryExport(path); err != nil {
+		t.Fatalf("ordinary export file path rejected: %v", err)
 	}
-}
-
-func TestHistoryExportPathsRejectDirectoryForm(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "report.json")
-	for _, suffix := range []string{"/", string(filepath.Separator)} {
-		if _, _, ok := historyExportPaths(file + suffix); ok {
-			t.Fatalf("accepted a directory-form export destination ending in %q", suffix)
+	for _, sep := range []string{"/", string(filepath.Separator)} {
+		err := prepareHistoryExport(path + sep)
+		if err == nil || !strings.Contains(err.Error(), "must name a file") {
+			t.Fatalf("directory-form path did not return the file-path diagnostic: %v", err)
 		}
 	}
 }

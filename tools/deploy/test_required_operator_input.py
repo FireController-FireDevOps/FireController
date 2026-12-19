@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import artifact_operation
 import artifact_retention
-import artifact_schedule
+import artifact_inspect
 import rehearsal_storage_contract
 
 
@@ -25,9 +25,9 @@ class RequiredOperatorInputTest(unittest.TestCase):
         argv = ["inspection", "--config", "/unused", "--lock-file", "/unused"]
         stderr = io.StringIO()
         with (patch("sys.argv", argv), patch("sys.stdout", None), patch("sys.stderr", stderr),
-              patch.object(artifact_schedule, "inspect") as inspect,
+              patch.object(artifact_inspect, "inspect") as inspect,
               self.assertRaises(SystemExit) as stopped):
-            artifact_schedule.main()
+            artifact_inspect.main()
         inspect.assert_not_called()
         self.assertEqual(stopped.exception.code, 1)
         self.assertIn("writable stdout", stderr.getvalue())
@@ -40,10 +40,10 @@ class RequiredOperatorInputTest(unittest.TestCase):
             stdout, stderr = io.StringIO(), io.StringIO()
             with (self.subTest(argv=argv), patch("sys.argv", argv),
                   patch("sys.stdout", stdout), patch("sys.stderr", stderr),
-                  patch.object(artifact_schedule, "inspect") as inspect,
-                  patch.object(artifact_schedule, "require_entrypoint_stdio") as check,
+                  patch.object(artifact_inspect, "inspect") as inspect,
+                  patch.object(artifact_inspect, "require_entrypoint_stdio") as check,
                   self.assertRaises(SystemExit) as stopped):
-                artifact_schedule.main()
+                artifact_inspect.main()
             inspect.assert_not_called()
             check.assert_not_called()
             self.assertEqual(stopped.exception.code, status)
@@ -52,14 +52,14 @@ class RequiredOperatorInputTest(unittest.TestCase):
         for alert in (False, True):
             stdout = io.StringIO()
             with (self.subTest(headroom_alert=alert), patch("sys.argv", valid),
-                  patch("sys.stdout", stdout), patch.object(artifact_schedule, "require_entrypoint_stdio"),
-                  patch.object(artifact_schedule, "inspect", return_value={"headroom_alert": alert}) as inspect):
+                  patch("sys.stdout", stdout), patch.object(artifact_inspect, "require_entrypoint_stdio"),
+                  patch.object(artifact_inspect, "inspect", return_value={"headroom_alert": alert}) as inspect):
                 if alert:
                     with self.assertRaises(SystemExit) as stopped:
-                        artifact_schedule.main()
+                        artifact_inspect.main()
                     self.assertEqual(stopped.exception.code, 2)
                 else:
-                    self.assertIsNone(artifact_schedule.main())
+                    self.assertIsNone(artifact_inspect.main())
                 inspect.assert_called_once()
                 self.assertEqual(json.loads(stdout.getvalue()), {"headroom_alert": alert})
 

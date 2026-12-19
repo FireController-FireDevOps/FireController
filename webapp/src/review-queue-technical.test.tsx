@@ -1,0 +1,152 @@
+import { describe, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ReviewPullView, ReviewQueueView, reviewQueueQuery } from './review-workspace';
+import { WorkspaceContext, type Session } from './workspace';
+import type { ReviewQueue } from './types';
+
+vi.mock('./review-routed-findings', () => ({
+  ReviewRoutedFindings: ({ number }: { number?: number }) => <p>Routed findings for {number ?? 'queue'}</p>,
+}));
+vi.mock('./review-obligations', () => ({
+  ReviewObligations: ({ number }: { number: number }) => <p>Obligations for {number}</p>,
+}));
+
+function queueMarkup(configured = true, history = false) {
+  const key = ['queue-technical'],
+    api = { reviewQueue: vi.fn(), reviewRuns: vi.fn(), reviewFronts: vi.fn() };
+  const session = {
+    api,
+    controller: new AbortController(),
+    project: { id: 'project', repository: 'example/project' },
+  } as unknown as Session;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queue: ReviewQueue = {
+    items: [],
+    configured,
+    has_more: false,
+    project_id: 'project',
+    snapshot_id: 'snapshot<literal>',
+    revision: 7,
+    source: 'retained <source>',
+    observed_at: '2026-10-21T10:00:00Z',
+    recorded_at: '2026-10-21T11:00:00Z',
+  };
+  client.setQueryData(reviewQueueQuery(session, key, history ? 'merged' : 'recent').queryKey, queue);
+  try {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <WorkspaceContext.Provider
+            value={{ session, key, home: '/projects/project', ready: true, fail: () => {}, selectWorker: () => {} }}
+          >
+            <ReviewQueueView history={history} />
+          </WorkspaceContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(api.reviewQueue).not.toHaveBeenCalled();
+    expect(api.reviewRuns).not.toHaveBeenCalled();
+    expect(api.reviewFronts).not.toHaveBeenCalled();
+    return html;
+  } finally {
+    client.clear();
+  }
+}
+
+describe('queue-only technical details control', () => {
+  it.each([false, true])(
+    'keeps diagnostics in a closed heading control rather than a body row (history=%s)',
+    (history) => {
+      const html = queueMarkup(true, history);
+      const control = html.indexOf('<details class="review-technical-details"'),
+        body = html.indexOf('panel review-page-body');
+      expect(control).toBeGreaterThan(0);
+      expect(control).toBeLessThan(body);
+      expect(html).toContain(
+        '<summary aria-label="Technical details" title="Technical details"><svg aria-hidden="true"',
+      );
+      expect(html).not.toContain('ⓘ');
+      expect(html).not.toContain('review-technical-details" open');
+      expect(html).not.toContain('review-freshness');
+      expect(html).toContain('Snapshot origin timestamp');
+      expect(html).toContain('individual PR facts can have different ages.');
+      expect(html).toContain('Saved locally');
+      expect(html).toContain('2026-10-21T10:00:00Z');
+      expect(html).toContain('2026-10-21T11:00:00Z');
+      expect(html).toContain('snapshot&lt;literal&gt;');
+      expect(html).toContain('retained &lt;source&gt;');
+      expect(html).toContain('revision 7');
+      expect(html.slice(body)).not.toContain('Snapshot origin timestamp');
+      expect(html.slice(body)).not.toContain('Saved locally');
+      expect(html).toContain(history ? 'Back to review queue ↗' : 'Queue history ↗');
+    },
+  );
+  it('does not fabricate diagnostics when there is no configured queue', () => {
+    const html = queueMarkup(false);
+    expect(html).not.toContain('review-technical-details');
+    expect(html).toContain('No review queue yet');
+  });
+});
+
+function pullMarkup(path: string) {
+  const key = ['pull-panels'];
+  const session = {
+    api: { reviewPull: vi.fn(), reviewFronts: vi.fn() },
+    controller: new AbortController(),
+    project: { id: 'project', repository: 'example/project' },
+  } as unknown as Session;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    return renderToStaticMarkup(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={client}>
+          <WorkspaceContext.Provider
+            value={{ session, key, home: '/projects/project', ready: true, fail: () => {}, selectWorker: () => {} }}
+          >
+            <Routes>
+              <Route path="/reviews/pulls/:number" element={<ReviewPullView />} />
+            </Routes>
+          </WorkspaceContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+  } finally {
+    client.clear();
+  }
+}
+
+describe('review workspace actionable panels', () => {
+  it('keeps queue panels available before a review queue is configured, not in history', () => {
+    const active = queueMarkup(false);
+    expect(active).toContain('No review queue yet');
+    expect(active).toContain('Routed findings for queue');
+    const history = queueMarkup(true, true);
+    expect(history).not.toContain('Routed findings for queue');
+  });
+
+  it('shows live panels for current PRs without an optional PR detail response', () => {
+    const html = pullMarkup('/reviews/pulls/7');
+    expect(html).toContain('Routed findings for 7');
+    expect(html).toContain('Obligations for 7');
+  });
+
+  it.each(['?snapshot=old', '?snapshot=', '?snapshot=old&snapshot=new'])(
+    'keeps explicitly snapshot-bound routes separate from current findings (%s)',
+    (search) => {
+      const html = pullMarkup(`/reviews/pulls/7${search}`);
+      expect(html).toContain('href="/projects/project/reviews/pulls/7"');
+      expect(html).toContain('See current finding follow-through');
+      expect(html).not.toContain('Routed findings for 7');
+      expect(html).not.toContain('Obligations for 7');
+    },
+  );
+
+  it.each(['0', '01', '1e3', '9007199254740993', '7%0A'])('rejects invalid PR identifiers (%s)', (number) => {
+    const html = pullMarkup(`/reviews/pulls/${number}`);
+    expect(html).toContain('Invalid pull request number.');
+    expect(html).not.toContain('Routed findings for');
+    expect(html).not.toContain('Obligations for');
+  });
+});

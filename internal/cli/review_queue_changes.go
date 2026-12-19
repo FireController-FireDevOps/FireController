@@ -7,21 +7,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 type reviewQueueChangeInvocation struct {
 	action, key string
 	input       client.ReviewQueueChange
-}
-
-func isReviewQueueChangeCommand(command string) bool {
-	switch command {
-	case "queue-add", "queue-move", "queue-remove", "queue-restore", "queue-reorder":
-		return true
-	default:
-		return false
-	}
 }
 
 func parseReviewQueueChange(call invocation, args []string) (invocation, bool) {

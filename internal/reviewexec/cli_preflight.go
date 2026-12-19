@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // CLIAllowanceObservation records successfully observed included allowance and
@@ -42,13 +42,15 @@ func validCLIAllowance(input CLIAllowanceObservation) bool {
 	return validCLIAllowanceObservation(input) && input.Remaining > 0
 }
 
+const maxCLIRollingWindow = 24 * time.Hour
+
 func validCLIAllowanceObservation(input CLIAllowanceObservation) bool {
 	if len(input.ObservedAt) > 64 || len(input.Anchor.ObservedAt) > 64 {
 		return false
 	}
 	observed, err := time.Parse(time.RFC3339Nano, input.ObservedAt)
 	return err == nil && !observed.IsZero() && observed.Year() >= 1 && observed.Year() <= 9999 && input.ObservedAt == observed.UTC().Format(time.RFC3339Nano) && validEvidenceAnchor(input.Anchor) &&
-		input.Remaining >= 0 && input.Limit >= 1 && input.Limit <= 10000 && input.Remaining <= input.Limit && input.FullCapacityInMS >= 0 && input.FullCapacityInMS <= 86400000 && input.RollingWindowMS >= 1 && input.RollingWindowMS <= 86400000 && input.ChangedFiles >= 1 && input.ChangedFiles <= 100000
+		input.Remaining >= 0 && input.Limit >= 1 && input.Limit <= 10000 && input.Remaining <= input.Limit && input.FullCapacityInMS >= 0 && input.FullCapacityInMS <= 86400000 && input.RollingWindowMS >= 1 && input.RollingWindowMS <= maxCLIRollingWindow.Milliseconds() && input.ChangedFiles >= 1 && input.ChangedFiles <= 100000
 }
 
 func freshAllowanceObservation(value string, now time.Time) bool {
@@ -86,7 +88,7 @@ func (e *Engine) recordCLIAllowance(ctx context.Context, project, attemptID stri
 		err := tx.QueryRowContext(ctx, `SELECT body_json FROM review_cli_preflight WHERE project_id=? AND attempt_id=?`, project, attemptID).Scan(&body)
 		if err == nil {
 			var retained cliAllowanceRecord
-			if len(body) > 8192 || strictjson.Decode([]byte(body), &retained) != nil || encoded(retained) != body || retained.ProjectID != project || retained.AttemptID != attemptID || !identifier.MatchString(retained.OperationID) || !identifier.MatchString(retained.ActorID) || retained.WorkerID != "" && !identifier.MatchString(retained.WorkerID) || retained.AttemptRevision != 1 || retained.ConfigurationRevision < 1 || retained.PolicyRevision < 1 || !hash.MatchString(retained.CapabilityFingerprint) || !identifier.MatchString(retained.Provider) || !identifier.MatchString(retained.Account) || !validCLIAllowanceObservation(retained.Observation) {
+			if len(body) > 8192 || strictjson.Decode([]byte(body), &retained) != nil || retained.ProjectID != project || retained.AttemptID != attemptID || !identifier.MatchString(retained.OperationID) || !identifier.MatchString(retained.ActorID) || retained.WorkerID != "" && !identifier.MatchString(retained.WorkerID) || retained.AttemptRevision != 1 || retained.ConfigurationRevision < 1 || retained.PolicyRevision < 1 || !hash.MatchString(retained.CapabilityFingerprint) || !identifier.MatchString(retained.Provider) || !identifier.MatchString(retained.Account) || !validCLIAllowanceObservation(retained.Observation) {
 				return core.Fail("storage_unavailable", "Stored CLI allowance observation is unavailable.", 500)
 			}
 			if retained.AttemptRevision != expectedRevision || retained.Observation != input {
@@ -135,7 +137,7 @@ func (e *Engine) recordCLIAllowance(ctx context.Context, project, attemptID stri
 			return err
 		}
 		capability := e.capabilities[current.Configuration.CapabilityID]
-		if attempt.Provider != capability.Provider || attempt.Account != capability.Account || input.Anchor.RepositoryID != current.RepositoryID {
+		if !capability.matchesAttempt(operation, attempt) || input.Anchor.RepositoryID != current.RepositoryID {
 			return conflict()
 		}
 		now := time.Now()
@@ -313,24 +315,13 @@ func (e *Engine) reconcileCLIExhaustions(ctx context.Context, skipped map[string
 	return nil
 }
 
-func ValidateCLIExhaustionRecovery(r CLIExhaustionRecovery) error {
-	in := r.Observation
-	original := r.Operation
-	captured := r.Attempt
-	if in.Remaining != 0 || !validCLIAllowanceObservation(in) || captured.Revision != 1 || captured.State != "preparing" || captured.Anchor != nil || captured.Intent != "" || captured.ExternalID != "" || original.State != "preparing" || original.Channel != "cli" || original.AttemptID != captured.ID || original.ID != captured.OperationID || original.ProjectID != captured.ProjectID {
-		return invalid()
-	}
-
-	if !hostedObservationID(captured.ID, "review_attempt_") || !hostedObservationID(original.ID, "review_operation_") || !identifier.MatchString(original.ProjectID) || !identifier.MatchString(original.ActorID) || original.WorkerID != "" && !identifier.MatchString(original.WorkerID) || !identifier.MatchString(captured.Provider) || !identifier.MatchString(captured.Account) || !hash.MatchString(original.CapabilityFingerprint) || original.ConfigurationRevision < 1 || original.PolicyRevision < 1 || original.Revision < 2 {
-		return invalid()
-	}
-	return nil
-}
-
 // Only startup's interrupted CLI preparations belong to this retry owner.
 // Never scan/recover preparations or active attempts created by live workers.
 // A single supervisor goroutine serializes retries, with bounded source calls.
 func (e *Engine) retrySkippedCLIPreparations(ctx context.Context, skipped map[string]bool) error {
+	if e.cliExhaustionRecovery == nil {
+		return nil
+	}
 	pending := make(map[string]bool)
 	for id := range skipped {
 		var channel string
@@ -377,6 +368,20 @@ func (e *Engine) retryCLIPreparations(ctx context.Context, pending map[string]bo
 			return err
 		}
 		delete(pending, id)
+	}
+	return nil
+}
+
+func ValidateCLIExhaustionRecovery(r CLIExhaustionRecovery) error {
+	in := r.Observation
+	original := r.Operation
+	captured := r.Attempt
+	if in.Remaining != 0 || !validCLIAllowanceObservation(in) || captured.Revision != 1 || captured.State != "preparing" || captured.Anchor != nil || captured.Intent != "" || captured.ExternalID != "" || original.State != "preparing" || original.Channel != "cli" || original.AttemptID != captured.ID || original.ID != captured.OperationID || original.ProjectID != captured.ProjectID {
+		return invalid()
+	}
+
+	if !hostedObservationID(captured.ID, "review_attempt_") || !hostedObservationID(original.ID, "review_operation_") || !identifier.MatchString(original.ProjectID) || !identifier.MatchString(original.ActorID) || original.WorkerID != "" && !identifier.MatchString(original.WorkerID) || !identifier.MatchString(captured.Provider) || !identifier.MatchString(captured.Account) || !hash.MatchString(original.CapabilityFingerprint) || original.ConfigurationRevision < 1 || original.PolicyRevision < 1 || original.Revision < 2 {
+		return invalid()
 	}
 	return nil
 }

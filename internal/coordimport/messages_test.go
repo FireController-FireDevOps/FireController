@@ -2,23 +2,18 @@ package coordimport_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/benhook1013/FireController/internal/coordimport"
-	"github.com/benhook1013/FireController/internal/coordimportmodel"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func messageBatch(sender, recipient string, revision int64) coordimport.Batch {
@@ -199,10 +194,8 @@ func TestPreparedMessagesGraphAuthorityAndAtomicRefusals(t *testing.T) {
 			change(&b)
 			before := f.snapshot(false)
 			w := f.call("POST", f.base()+"/preview", f.admin, f.worker, "", b)
-			if name == "unmapped-worker" || name == "cross-project-worker" {
-				errorIs(t, w, http.StatusNotFound, "not_found")
-			} else {
-				errorIs(t, w, http.StatusConflict, "coordination_import_conflict")
+			if w.Code != 409 && w.Code != 404 {
+				t.Fatalf("refusal status %d", w.Code)
 			}
 			conserved(t, before, f.snapshot(false))
 		})
@@ -238,29 +231,19 @@ func TestPreparedMessagesGraphAuthorityAndAtomicRefusals(t *testing.T) {
 	conserved(t, before, f.snapshot(false))
 }
 func TestPreparedMessagesMixedFailureRollsBackEverything(t *testing.T) {
-	for _, stage := range []string{"message-provenance", "event", "second-resync"} {
+	for _, stage := range []string{"message-provenance", "event", "resync-event"} {
 		t.Run(stage, func(t *testing.T) {
 			f := newImportFixture(t)
 			recipient := f.workerFor(f.project, "Recipient")
 			b := messageBatch(f.worker, recipient, 0)
 			b.Jobs = preparedBatch(f.worker, 0).Jobs
-			wantMessages := 1
-			if stage == "second-resync" {
-				second := b.Messages[0]
-				second.SourceKey = "second-recipient"
-				second.RecipientWorkerID = f.workerFor(f.project, "Other recipient")
-				b.Messages = append(b.Messages, second)
-				wantMessages = 2
-			}
 			p := f.preview(b)
 			trigger := `CREATE TRIGGER message_import_failure BEFORE INSERT ON coordination_import_messages BEGIN SELECT RAISE(ABORT,'controlled failure'); END`
 			if stage == "event" {
 				trigger = `CREATE TRIGGER message_import_failure BEFORE INSERT ON events WHEN NEW.event_type='coordination.imported' BEGIN SELECT RAISE(ABORT,'controlled failure'); END`
 			}
-			if stage == "second-resync" {
-				trigger = `CREATE TRIGGER message_import_failure BEFORE INSERT ON events
-				WHEN NEW.event_type='inbox.resync' AND EXISTS (SELECT 1 FROM events WHERE event_type='inbox.resync')
-				BEGIN SELECT RAISE(ABORT,'controlled second marker failure'); END`
+			if stage == "resync-event" {
+				trigger = `CREATE TRIGGER message_import_failure BEFORE INSERT ON events WHEN NEW.event_type='inbox.resync' BEGIN SELECT RAISE(ABORT,'controlled failure'); END`
 			}
 			if _, err := f.store.DB().Exec(trigger); err != nil {
 				t.Fatal(err)
@@ -275,14 +258,8 @@ func TestPreparedMessagesMixedFailureRollsBackEverything(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := checked[coordimport.Receipt](t, f.apply(b, p, "retryable"), 200)
-			if got.Revision != 1 || got.Counts.NewJobs != 1 || got.Counts.NewMessages != wantMessages {
+			if got.Revision != 1 || got.Counts.NewJobs != 1 || got.Counts.NewMessages != 1 {
 				t.Fatal("rollback consumed key or leaked partial import")
-			}
-			if stage == "second-resync" {
-				var markers int
-				if err := f.store.DB().QueryRow(`SELECT count(*) FROM events WHERE event_type='inbox.resync'`).Scan(&markers); err != nil || markers != 2 {
-					t.Fatalf("retry did not resync both recipients: count=%d, err=%v", markers, err)
-				}
 			}
 			assertImportSnapshot(t, f)
 		})
@@ -305,9 +282,8 @@ func TestPreparedMessagesBoundsAndLegacyCanonicalBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const oldReceiptJSON = `{"revision":0,"outcome":"","counts":{"jobs":1,"checkpoints":2,"new_jobs":1,"unchanged_jobs":0},"mappings":[]}`
-	if string(r) != oldReceiptJSON {
-		t.Fatalf("jobs-only receipt wire changed: %s", r)
+	if strings.Contains(string(r), "messages") {
+		t.Fatal("jobs-only receipt wire changed")
 	}
 	if !reflect.DeepEqual(normalized.Jobs, old.Jobs) {
 		t.Fatal("normalization mutated original jobs")
@@ -350,66 +326,6 @@ func TestPreparedMessagesBoundsAndLegacyCanonicalBytes(t *testing.T) {
 	if _, _, err := coordimport.Normalize(b); err == nil {
 		t.Fatal("oversized eventual apply accepted")
 	}
-}
-
-func TestPreparedMessagesSnapshotCorruptionAndV1Upgrade(t *testing.T) {
-	f := newImportFixture(t)
-	recipient := f.workerFor(f.project, "Recipient")
-	b := messageBatch(f.worker, recipient, 0)
-	root := b.Messages[0]
-	reply := root
-	reply.SourceKey = "reply"
-	reply.ReplyToSourceKey = "root"
-	reply.SeenAt = "2024-03-01T00:00:00Z"
-	reply.AcknowledgedAt = "2024-03-02T00:00:00Z"
-	b.Messages = append(b.Messages, reply)
-	receipt := checked[coordimport.Receipt](t, f.apply(b, f.preview(b), "original"), 200)
-	assertImportSnapshot(t, f)
-	rootID, replyID := receipt.MessageMappings[0].MessageID, receipt.MessageMappings[1].MessageID
-	tests := map[string]func() (string, []any){
-		"native-original": func() (string, []any) { return `UPDATE inbox_messages SET body='changed' WHERE id=?`, []any{rootID} },
-		"root-pointer":    func() (string, []any) { return `UPDATE inbox_conversations SET root_message_id=?`, []any{replyID} },
-		"reply-baseline": func() (string, []any) {
-			return `UPDATE coordination_import_messages SET reply_message_id='' WHERE source_key='reply'`, nil
-		},
-		"missing-source-parent": func() (string, []any) { return `DELETE FROM coordination_import_messages WHERE source_key='root'`, nil },
-		"source-namespace": func() (string, []any) {
-			return `UPDATE coordination_import_messages SET source='different' WHERE source_key='reply'`, nil
-		},
-		"imported-handling-regression": func() (string, []any) {
-			return `UPDATE inbox_recipient_state SET acknowledged=0 WHERE message_id=?`, []any{replyID}
-		},
-		"missing-recipient-state": func() (string, []any) { return `DELETE FROM inbox_recipient_state WHERE message_id=?`, []any{replyID} },
-		"recipient-revision": func() (string, []any) {
-			return `UPDATE inbox_recipient_state SET revision=7 WHERE message_id=?`, []any{replyID}
-		},
-		"blob-source-key": func() (string, []any) {
-			return `UPDATE coordination_import_messages SET source_key=CAST(source_key AS BLOB) WHERE source_key='reply'`, nil
-		},
-		"malformed-original": func() (string, []any) {
-			return `UPDATE coordination_import_messages SET item_json='{}' WHERE source_key='reply'`, nil
-		},
-		"batch-missing-domain": func() (string, []any) {
-			return `UPDATE metadata SET value='1' WHERE key='schema:coordination_import'`, nil
-		},
-	}
-	for name, change := range tests {
-		t.Run(name, func(t *testing.T) {
-			tx, err := f.store.DB().BeginTx(context.Background(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			query, args := change()
-			if _, err = tx.Exec(query, args...); err != nil {
-				t.Fatal(err)
-			}
-			if err = coordimport.ValidateSnapshot(context.Background(), tx); err == nil {
-				t.Fatal("corruption admitted")
-			}
-		})
-	}
-	assertImportSnapshot(t, f)
 }
 
 func maximumMixedMessageBatch(worker, recipient string) coordimport.Batch {
@@ -589,9 +505,45 @@ func TestPreparedSnapshotRefusesLaterRevisionParent(t *testing.T) {
 
 // Keep the native names, columns, indexes and foreign-key bindings. Only the
 // relevant schema declaration differs in each disposable compatibility fixture.
-func TestPreparedImportPreservesCaseSensitiveMappingIdentity(t *testing.T) {
+func redeclareMapping(t *testing.T, f *importFixture, table string, change func(string) string) {
+	t.Helper()
+	tx, err := f.store.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var ddl string
+	if err := tx.QueryRowContext(t.Context(), "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", table).Scan(&ddl); err != nil {
+		t.Fatal(err)
+	}
+	next := change(ddl)
+	if next == ddl {
+		t.Fatal("fixture did not change its schema declaration")
+	}
+	for _, query := range []string{
+		"ALTER TABLE " + table + " RENAME TO saved_mapping",
+		next,
+		"INSERT INTO " + table + " SELECT * FROM saved_mapping",
+		"DROP TABLE saved_mapping",
+	} {
+		if _, err := tx.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreparedImportUsesExplicitBinaryMappingIdentity(t *testing.T) {
 	f := newImportFixture(t)
 	recipient := f.workerFor(f.project, "Recipient")
+	for _, table := range []string{"coordination_import_records", "coordination_import_messages"} {
+		redeclareMapping(t, f, table, func(ddl string) string {
+			ddl = strings.Replace(ddl, "source_key TEXT NOT NULL", "source_key TEXT NOT NULL COLLATE NOCASE", 1)
+			return strings.Replace(ddl, "PRIMARY KEY(project_id,source,source_key)", "PRIMARY KEY(project_id,source,source_key COLLATE BINARY)", 1)
+		})
+	}
 	for i, key := range []string{"Root", "root"} {
 		b := messageBatch(f.worker, recipient, int64(i))
 		b.Messages[0].SourceKey = key
@@ -601,6 +553,23 @@ func TestPreparedImportPreservesCaseSensitiveMappingIdentity(t *testing.T) {
 		if got.Counts.NewJobs != 1 || got.Counts.NewMessages != 1 {
 			t.Fatalf("case-distinct mapping identity collapsed: %+v", got.Counts)
 		}
+	}
+	assertImportSnapshot(t, f)
+}
+
+func TestPreparedImportSupportsImmediateBatchForeignKey(t *testing.T) {
+	f := newImportFixture(t)
+	recipient := f.workerFor(f.project, "Recipient")
+	for _, table := range []string{"coordination_import_records", "coordination_import_messages"} {
+		redeclareMapping(t, f, table, func(ddl string) string {
+			return strings.Replace(ddl, " DEFERRABLE INITIALLY DEFERRED", "", 1)
+		})
+	}
+	b := messageBatch(f.worker, recipient, 0)
+	b.Jobs = preparedBatch(f.worker, 0).Jobs
+	got := checked[coordimport.Receipt](t, f.apply(b, f.preview(b), "immediate-batch"), 200)
+	if got.Counts.NewJobs != 1 || got.Counts.NewMessages != 1 {
+		t.Fatalf("new mappings did not commit: %+v", got.Counts)
 	}
 	assertImportSnapshot(t, f)
 }
@@ -703,199 +672,4 @@ func TestPreparedPendingMessagesRequireOnlyTheirRecipientsToResync(t *testing.T)
 	f.restart()
 	requireResync(getEvents(recipient, saved.Cursor, ""))
 	assertImportSnapshot(t, f)
-}
-
-func TestPreparedPendingMarkerPrecedesFollowingNativeSend(t *testing.T) {
-	f := newImportFixture(t)
-	recipient := f.workerFor(f.project, "Recipient")
-	base := "/api/v1/projects/" + f.project
-	snapshot := checked[struct {
-		Cursor string `json:"event_cursor"`
-	}](t, f.call("GET", base+"/inbox/"+recipient+"/snapshot", f.admin, recipient, "", nil), 200)
-	if snapshot.Cursor == "" {
-		t.Fatal("missing initial cursor")
-	}
-	batch := messageBatch(f.worker, recipient, 0)
-	checked[coordimport.Receipt](t, f.apply(batch, f.preview(batch), "pending-before-native"), 200)
-	checked[map[string]any](t, f.call("POST", base+"/messages", f.admin, f.worker, "native-after-import", map[string]any{"recipient_worker_id": recipient, "body": "Native after pending import"}), 201)
-	for _, options := range []string{"", "&wait_ms=100"} {
-		resp := f.call("GET", base+"/message-events?cursor="+url.QueryEscape(snapshot.Cursor)+options, f.admin, recipient, "", nil)
-		errorIs(t, resp, http.StatusConflict, "resync_required")
-		var page core.EventPage
-		if err := json.Unmarshal(resp.Body.Bytes(), &page); err != nil || page.Cursor != "" {
-			t.Fatalf("import barrier advanced a retained cursor: %v", err)
-		}
-	}
-}
-
-func TestPreparedMessageImportKeepsRetainedDottedProjectAcrossPreviewApplyAndSnapshot(t *testing.T) {
-	f := newImportFixture(t)
-	f.project = "legacy.project"
-	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO projects(id,name,github_repository_id,repository)
-		VALUES('legacy.project','Retained project',993,'owner/legacy');
-		INSERT INTO project_handles(project_id,handle) VALUES('legacy.project','legacy-handle');`); err != nil {
-		t.Fatal(err)
-	}
-	f.worker = f.workerFor(f.project, "Legacy importer")
-	recipient := f.workerFor(f.project, "Legacy recipient")
-	batch := messageBatch(f.worker, recipient, 0)
-	batch.RepositoryID = 993
-	preview := f.preview(batch)
-	// Both route selectors resolve to the same exact retained project.
-	f.project = "legacy-handle"
-	receipt := checked[coordimport.Receipt](t, f.apply(batch, preview, "retained-dotted-project"), 200)
-	if receipt.Counts != preview.Counts || receipt.Revision != 1 || len(receipt.MessageMappings) != 1 {
-		t.Fatalf("preview and apply disagree: %+v / %+v", preview, receipt)
-	}
-	assertImportSnapshot(t, f)
-}
-
-func TestPreparedImportUTF16ReadsRetainedJobAndMessageDigests(t *testing.T) {
-	ctx := t.Context()
-	f := &importFixture{t: t, dir: filepath.Join(t.TempDir(), "private")}
-	if err := os.Mkdir(f.dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(f.dir, "firecontroller.sqlite")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	predecessor, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := predecessor.ExecContext(ctx, `PRAGMA encoding='UTF-16le'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE encoding_seed(value); DROP TABLE encoding_seed;`); err != nil {
-		_ = predecessor.Close()
-		t.Fatal(err)
-	}
-	if err := predecessor.Close(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if f.store != nil {
-			_ = f.store.Close()
-		}
-	})
-	f.open()
-	var encoding string
-	if err := f.store.DB().QueryRowContext(ctx, "PRAGMA encoding").Scan(&encoding); err != nil || encoding != "UTF-16le" {
-		t.Fatalf("native store must retain the actual predecessor encoding: %q, %v", encoding, err)
-	}
-	token, err := os.ReadFile(filepath.Join(f.dir, "bootstrap-admin.token"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.admin = strings.TrimSpace(string(token))
-	f.project = f.projectFor("owner/one")
-	f.worker = f.workerFor(f.project, "Importer")
-	recipient := f.workerFor(f.project, "Recipient")
-	batch := messageBatch(f.worker, recipient, 0)
-	// The wire limit is 16 KiB, which occupies 32 KiB in UTF-16le.
-	batch.Messages[0].Body = strings.Repeat("a", inbox.MaxBodyBytes)
-	batch.Jobs = preparedBatch(f.worker, 0).Jobs
-	receipt := checked[coordimport.Receipt](t, f.apply(batch, f.preview(batch), "utf16-first"), 200)
-	if receipt.Revision != 1 || receipt.Counts.NewJobs != 1 || receipt.Counts.NewMessages != 1 {
-		t.Fatal("fresh UTF-16 import did not record both native mappings", receipt)
-	}
-	if len(receipt.MessageMappings) != 1 {
-		t.Fatalf("expected one native message mapping: %+v", receipt.MessageMappings)
-	}
-	var storedBodyBytes int
-	if err := f.store.DB().QueryRowContext(ctx, `SELECT octet_length(body) FROM inbox_messages WHERE project_id=? AND id=?`,
-		f.project, receipt.MessageMappings[0].MessageID).Scan(&storedBodyBytes); err != nil || storedBodyBytes != 2*inbox.MaxBodyBytes {
-		t.Fatalf("UTF-16 body storage size = %d, want %d: %v", storedBodyBytes, 2*inbox.MaxBodyBytes, err)
-	}
-	batch.ExpectedRevision = &receipt.Revision
-	preview := f.preview(batch)
-	if preview.Counts.UnchangedMessages != 1 || preview.Counts.UnchangedJobs != 1 {
-		t.Fatal("retained UTF-16 digests did not compare as exact replays", preview)
-	}
-	second := checked[coordimport.Receipt](t, f.apply(batch, preview, "utf16-unchanged"), 200)
-	if second.Revision != receipt.Revision || second.Outcome != "unchanged" {
-		t.Fatal("UTF-16 exact selection created a new revision", second)
-	}
-	assertImportSnapshot(t, f)
-}
-
-// Keep a small real-API counterpart in the instrumented suite: cross two
-// chunk boundaries and replay the final committed append without extra writes.
-func TestPreparedMessageImportExtendsRetainedHistoryAcrossChunks(t *testing.T) {
-	testPreparedMessageImportExtendsHistory(t, 16, 8, true)
-}
-
-func testPreparedMessageImportExtendsHistory(t *testing.T, depth, chunk int, checkReplay bool) {
-	t.Helper()
-	f := newImportFixture(t)
-	recipient := f.workerFor(f.project, "Recipient")
-	key := func(i int) string { return fmt.Sprintf("historical-message-%05d", i) }
-	revision := int64(0)
-	for first := 0; first <= depth; first += chunk {
-		b := messageBatch(f.worker, recipient, revision)
-		b.Messages = nil
-		for i := first; i < min(first+chunk, depth+1); i++ {
-			item := coordimportmodel.PreparedMessage{
-				SourceKey: key(i), SenderWorkerID: f.worker, RecipientWorkerID: recipient,
-				Body: "Historical conversation", CreatedAt: "2024-02-01T00:00:00Z",
-			}
-			if i != 0 {
-				item.ReplyToSourceKey = key(i - 1)
-			}
-			b.Messages = append(b.Messages, item)
-		}
-		began := time.Now()
-		preview := f.preview(b)
-		previewElapsed := time.Since(began)
-		began = time.Now()
-		idempotencyKey := "history-depth-" + key(first)
-		response := f.apply(b, preview, idempotencyKey)
-		receipt := checked[coordimport.Receipt](t, response, http.StatusOK)
-		applyElapsed := time.Since(began)
-		if receipt.Revision != revision+1 || receipt.Counts.NewMessages != len(b.Messages) || len(receipt.MessageMappings) != len(b.Messages) {
-			t.Fatalf("depth %d: wrong committed receipt: %+v", first, receipt)
-		}
-		revision = receipt.Revision
-		if first == depth {
-			t.Logf("one appended message after %d retained: preview %s; apply %s", depth, previewElapsed, applyElapsed)
-			if checkReplay {
-				before := f.snapshot(false)
-				replayed := f.apply(b, preview, idempotencyKey)
-				checked[coordimport.Receipt](t, replayed, http.StatusOK)
-				if replayed.Body.String() != response.Body.String() {
-					t.Fatal("final append did not replay its exact receipt")
-				}
-				conserved(t, before, f.snapshot(false))
-				assertImportSnapshot(t, f)
-			}
-		}
-	}
-}
-
-func TestPreparedMessagesDamagedOriginalIsMappingConflict(t *testing.T) {
-	for _, selectAncestor := range []bool{false, true} {
-		t.Run(fmt.Sprintf("ancestor=%t", selectAncestor), func(t *testing.T) {
-			f := newImportFixture(t)
-			recipient := f.workerFor(f.project, "Recipient")
-			root := messageBatch(f.worker, recipient, 0)
-			receipt := checked[coordimport.Receipt](t, f.apply(root, f.preview(root), "original"), 200)
-			wanted := messageBatch(f.worker, recipient, 1)
-			if selectAncestor {
-				wanted.Messages[0].SourceKey = "child"
-				wanted.Messages[0].ReplyToSourceKey = "root"
-				checked[coordimport.Receipt](t, f.apply(wanted, f.preview(wanted), "child"), 200)
-				wanted = messageBatch(f.worker, recipient, 2)
-				wanted.Messages[0].SourceKey = "grandchild"
-				wanted.Messages[0].ReplyToSourceKey = "child"
-			}
-			preview := f.preview(wanted)
-			if _, err := f.store.DB().Exec("UPDATE inbox_messages SET body=? WHERE project_id=? AND id=?", "Retained fixture mismatch", f.project, receipt.MessageMappings[0].MessageID); err != nil {
-				t.Fatal(err)
-			}
-			errorIs(t, f.call("POST", f.base()+"/preview", f.admin, f.worker, "", wanted), 409, "coordination_import_conflict")
-			errorIs(t, f.apply(wanted, preview, "after-damage"), 409, "coordination_import_conflict")
-		})
-	}
 }

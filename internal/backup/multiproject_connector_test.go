@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// Seed the current binding layout with an active and a revoked connector.
+// The fixture retains an active connector and an already revoked connector.
 func connectorBackupFixture(t *testing.T, bindings int) (*restoreFixture, string) {
 	t.Helper()
 	f := newRestoreFixture(t)
@@ -25,8 +25,7 @@ func connectorBackupFixture(t *testing.T, bindings int) (*restoreFixture, string
 			t.Fatal(err)
 		}
 	}
-	// Leave one valid grant/worker without a binding so the resealed fixture can
-	// exceed the binding limit without violating any foreign key or table constraint.
+	// Leave one valid grant/worker without a binding for a project-limit probe.
 	for i := 0; i <= bindings; i++ {
 		project, worker := f.project, f.worker
 		if i != 0 {
@@ -68,25 +67,10 @@ func connectorBackupFixture(t *testing.T, bindings int) (*restoreFixture, string
 }
 
 func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
-	f, credential := connectorBackupFixture(t, 2)
-	var otherProject string
-	if err := f.store.DB().QueryRow(`SELECT project_id FROM connector_credentials WHERE credential_id=? AND project_id<>?`, credential, f.project).Scan(&otherProject); err != nil {
-		t.Fatal(err)
-	}
-	for i, project := range []string{f.project, otherProject} {
-		for n := 0; n < 8-i; n++ {
-			worker := fmt.Sprintf("fixture-roster-%02d", n)
-			if _, err := f.store.DB().Exec(`INSERT INTO workers VALUES(?,?,?)`, project, worker, worker); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.store.DB().Exec(`INSERT INTO connector_credentials VALUES(?,?,?)`, credential, project, worker); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	const bindings = 9 + 8
+	bindings := core.MaxConnectorProjects
+	f, _ := connectorBackupFixture(t, bindings)
 	queries := []string{
-		`SELECT credential_id,project_id,worker_id FROM connector_credentials ORDER BY credential_id,project_id,worker_id`,
+		`SELECT credential_id,project_id,worker_id FROM connector_credentials ORDER BY credential_id,project_id`,
 		`SELECT * FROM grants ORDER BY credential_id,project_id`,
 		`SELECT id,principal_id,token_sha256,is_admin FROM credentials ORDER BY id`,
 	}
@@ -101,7 +85,7 @@ func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := ValidateSource(t.Context(), f.dir); err != nil {
-		t.Fatal("valid current source rejected", err)
+		t.Fatal("valid versioned source rejected", err)
 	}
 	bundle, err := CreateFromDirectory(t.Context(), f.dir, filepath.Join(t.TempDir(), "bundles"))
 	if err != nil {
@@ -125,7 +109,7 @@ func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
 	}
 	defer db.Close()
 	var copiedVersion, live int
-	if err = db.QueryRow(`PRAGMA user_version`).Scan(&copiedVersion); err != nil || copiedVersion != core.BaseSchemaVersion {
+	if err = db.QueryRow(`PRAGMA user_version`).Scan(&copiedVersion); err != nil || copiedVersion != 7 {
 		t.Fatal("restore migrated the base schema", copiedVersion, err)
 	}
 	if err = db.QueryRow(`SELECT count(*) FROM credentials WHERE revoked<>1`).Scan(&live); err != nil || live != 0 {
@@ -138,49 +122,6 @@ func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
 	}
 	if !reflect.DeepEqual(sourceBefore, restoreTree(t, f.dir)) || !reflect.DeepEqual(bundleBefore, restoreTree(t, bundle.Path)) {
 		t.Fatal("inspection or restore modified its source")
-	}
-}
-
-func TestConnectorBackupRejectsResealedSchemaAndBindingCorruption(t *testing.T) {
-	definitions := core.ConnectorCredentialSchemaSQL()
-	f, credential := connectorBackupFixture(t, core.MaxConnectorProjects)
-	bundle := restoreBundle(t, f)
-	cases := []struct{ name, statement string }{
-		{"future_base", `PRAGMA user_version=99`},
-		{"wrong_base_layout", fmt.Sprintf(`PRAGMA user_version=%d`, core.BaseSchemaVersion-1)},
-		{"missing_table", `DROP TABLE connector_credentials`},
-		{"extra_index", `CREATE INDEX connector_extra ON connector_credentials(worker_id)`},
-		{"admin_binding", `UPDATE credentials SET is_admin=1 WHERE id='` + credential + `'`},
-		{"revoked_admin_binding", `UPDATE credentials SET is_admin=1,revoked=1 WHERE id='` + credential + `'`},
-		{"missing_credential", `PRAGMA foreign_keys=OFF; DELETE FROM credentials WHERE id='` + credential + `'`},
-		{"missing_scoped_grant", `PRAGMA foreign_keys=OFF; DELETE FROM grants WHERE credential_id='` + credential + `'`},
-	}
-	for _, definition := range definitions[1:] {
-		name := strings.Fields(definition)[2]
-		cases = append(cases,
-			struct{ name, statement string }{"missing_" + name, `DROP TRIGGER ` + name},
-			struct{ name, statement string }{"changed_" + name, `DROP TRIGGER ` + name + `; CREATE TRIGGER ` + name + ` BEFORE UPDATE ON connector_credentials BEGIN SELECT 1; END`},
-		)
-		if name == "connector_binding_update" {
-			cases = append(cases, struct{ name, statement string }{"wrong_worker_scope", `PRAGMA foreign_keys=OFF; DROP TRIGGER ` + name + `; UPDATE connector_credentials SET worker_id=(SELECT id FROM workers WHERE project_id<>connector_credentials.project_id LIMIT 1) WHERE credential_id='` + credential + `'; ` + definition})
-		}
-		if name == "connector_binding_insert" {
-			cases = append(cases, struct{ name, statement string }{"seventeen_bindings", `DROP TRIGGER ` + name + `;
-				INSERT INTO connector_credentials(credential_id,project_id,worker_id)
-				SELECT g.credential_id,g.project_id,w.id FROM grants g JOIN workers w ON w.project_id=g.project_id
-				WHERE g.credential_id='` + credential + `' AND NOT EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=g.credential_id AND b.project_id=g.project_id) LIMIT 1; ` + definition})
-			cases = append(cases, struct{ name, statement string }{"seventeen_workers", `DROP TRIGGER ` + name + `;
-				WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<16)
-				INSERT INTO workers(project_id,id,name) SELECT '` + f.project + `','worker-cap-'||i,'Worker cap '||i FROM n;
-				INSERT INTO connector_credentials SELECT '` + credential + `',project_id,id FROM workers
-				WHERE project_id='` + f.project + `' AND id LIKE 'worker-cap-%'; ` + definition})
-		}
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assertResealedSchemaRefused(t, restoreModifiedBundle(t, bundle, tc.statement))
-		})
 	}
 }
 

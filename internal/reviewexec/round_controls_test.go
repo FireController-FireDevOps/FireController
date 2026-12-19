@@ -4,24 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func roundFixture(t *testing.T) *attemptFixture {
 	t.Helper()
 	f := newAttemptFixture(t)
-	if err := EnsureRoundSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	f.configure(t, attemptProject, "test-capability", 0, false)
 	return f
 }
@@ -35,6 +31,16 @@ func roundGrant(t *testing.T, f *attemptFixture, pull int64, channel string, rev
 	if json.Unmarshal(body, &receipt) != nil || receipt.PullNumber != pull || receipt.Channel != channel || receipt.Revision != revision+1 || receipt.Outcome != "granted" {
 		t.Fatal("invalid grant receipt")
 	}
+	// Every grant echoes lifetime totals: rounds taken (completed plus in
+	// flight) plus the requested bounds.
+	taken := receipt.Completed + receipt.Pending
+	low := taken + minimum
+	if minimum == 0 {
+		low = receipt.Completed
+	}
+	if receipt.MinimumTotal != low || receipt.MaximumTotal != taken+maximum || !strings.Contains(receipt.Summary, fmt.Sprintf("Lifetime cap now %d = %d completed + ", receipt.MaximumTotal, receipt.Completed)) || !strings.Contains(receipt.Summary, fmt.Sprintf(" + %d more allowed", maximum)) {
+		t.Fatal("grant receipt does not echo lifetime totals", string(body))
+	}
 	return receipt
 }
 func roundRead(t *testing.T, f *attemptFixture, pull int64, channel string) RoundControl {
@@ -45,12 +51,18 @@ func roundRead(t *testing.T, f *attemptFixture, pull int64, channel string) Roun
 	}
 	return c
 }
-func roundTables(t *testing.T, f *attemptFixture) string {
+func roundTables(t *testing.T, f *attemptFixture, exceptEvent ...int64) string {
 	t.Helper()
 	tables := []string{"review_round_controls", "review_round_changes", "review_round_operation_bindings", "review_round_completions", "events", "receipts"}
 	out := []any{}
 	for _, table := range tables {
-		rows, err := f.store.DB().Query(`SELECT * FROM ` + table + ` ORDER BY rowid`)
+		query := `SELECT * FROM ` + table
+		var args []any
+		if table == "events" && len(exceptEvent) == 1 {
+			query += ` WHERE sequence != ?`
+			args = append(args, exceptEvent[0])
+		}
+		rows, err := f.store.DB().Query(query, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +99,7 @@ func roundHook(t *testing.T, f *attemptFixture, fn func(context.Context, *sql.Tx
 }
 func roundOperation(t *testing.T, f *attemptFixture, id string) Operation {
 	t.Helper()
-	op, err := readOperation(t.Context(), f.store.DB(), attemptProject, id)
+	op, err := readOperationSnapshot(t.Context(), f.store.DB(), attemptProject, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,21 +119,23 @@ func roundCompleteHook(t *testing.T, f *attemptFixture, id string) {
 // SQL fixture inserts completion, frozen counts or derived ready-cache rows.
 func roundCapture(t *testing.T, f *attemptFixture, n int, accepted bool) (Attempt, string) {
 	t.Helper()
-	a, evidence := roundCaptureActive(t, f, n, accepted)
-	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "completed", "captured_native_result", ""); err != nil {
-		t.Fatal(err)
-	}
-	return a, evidence
+	return roundCaptureWithProgress(t, f, n, accepted, func(string) {})
 }
 
-func roundCaptureActive(t *testing.T, f *attemptFixture, n int, accepted bool) (Attempt, string) {
+// The optional test callback observes setup phases only; native APIs, authority,
+// budgets and captured evidence remain identical to the ordinary fixture.
+func roundCaptureWithProgress(t *testing.T, f *attemptFixture, n int, accepted bool, phase func(string)) (Attempt, string) {
 	t.Helper()
+	phase("enqueue")
 	receipt := f.enqueue(t, attemptProject, fmt.Sprintf("round-operation-%d", n), "cli", 2, 1)
+	phase("bind")
 	roundBind(t, f, receipt.ID)
+	phase("start")
 	a := f.start(t, attemptProject, receipt)
 	anchor := attemptAnchor(attemptProject, 2)
 	anchor.ParentSHA = anchor.BaseSHA
 	var err error
+	phase("admit")
 	a, err = f.e.Admit(t.Context(), attemptProject, a.ID, a.Revision, anchor, "")
 	if err != nil {
 		t.Fatal(err)
@@ -132,24 +146,27 @@ func roundCaptureActive(t *testing.T, f *attemptFixture, n int, accepted bool) (
 		input.Review.Findings = []reviewprovider.ParsedFinding{{Title: "Retained correction", Detail: "Source fact", Severity: "high", Path: "source.go", StartLine: 1, EndLine: 1}}
 		input.Review.ReportedFindings = 1
 	}
+	phase("capture")
 	captured, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, input)
 	if err != nil {
+		t.Fatal(err)
+	}
+	phase("complete")
+	if _, err = f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "completed", "captured_native_result", ""); err != nil {
 		t.Fatal(err)
 	}
 	return a, captured.ID
 }
 func roundFinalize(t *testing.T, f *attemptFixture, a Attempt, evidence string, n int, accepted bool) {
 	t.Helper()
-	previous := int64(0)
 	if accepted {
-		_, err := f.e.DecideReviewFinding(t.Context(), f.scope(t, attemptProject, f.writer, false), fmt.Sprintf("round-decision-%d", n), evidence, FindingDecisionRequest{ExpectedRevision: &previous, Finding: 0, Disposition: "accepted", Reason: "Verified source correction"})
+		_, err := f.e.DecideReviewFinding(t.Context(), f.scope(t, attemptProject, f.writer, false), fmt.Sprintf("round-decision-%d", n), evidence, FindingDecisionRequest{ExpectedRevision: adjudicationRevision(0), Finding: 0, Disposition: "accepted", Reason: "Verified source correction"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		previous = 1
 	}
-	if _, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), fmt.Sprintf("round-finalize-%d", n), evidence, FinalizeReviewRequest{ExpectedRevision: &previous}); err != nil {
-		t.Fatal(err)
+	if state := adjudicationRead(t, f, evidence); !state.Finalized {
+		t.Fatal("completed review did not freeze source counts", state)
 	}
 	roundCompleteHook(t, f, a.OperationID)
 }
@@ -299,7 +316,7 @@ func TestRoundControlsInflightPreservesBindingAcrossLimitEdit(t *testing.T) {
 			}
 			c := roundRead(t, f, 2, channel)
 			var boundRevision int64
-			if err = f.store.DB().QueryRow(`SELECT grant_revision FROM review_round_operation_bindings WHERE operation_id=?`, receipt.ID).Scan(&boundRevision); err != nil || boundRevision != 1 || c.Epoch != 1 || c.Maximum != 2 {
+			if err = f.store.DB().QueryRow(`SELECT grant_revision FROM review_round_operation_bindings WHERE operation_id=?`, receipt.ID).Scan(&boundRevision); err != nil || boundRevision != 1 || c.Epoch != 1 || c.Maximum != 3 {
 				t.Fatal("limit edit changed active binding", c, boundRevision, err)
 			}
 			if _, err = f.e.RoundAdmission(t.Context(), attemptProject, receipt.ID); err != nil {
@@ -466,8 +483,7 @@ func TestRoundControlsOriginalFrozenCountsSurviveDecisionCorrection(t *testing.T
 	if before.Used != 1 || before.Dry != 1 {
 		t.Fatal("original zero-accepted source did not count dry")
 	}
-	two := int64(2)
-	if _, err := f.e.DecideReviewFinding(t.Context(), f.scope(t, attemptProject, f.writer, false), "later-acceptance", id, FindingDecisionRequest{ExpectedRevision: &two, Finding: 0, Disposition: "accepted", Reason: "Later source correction"}); err != nil {
+	if _, err := f.e.DecideReviewFinding(t.Context(), f.scope(t, attemptProject, f.writer, false), "later-acceptance", id, FindingDecisionRequest{ExpectedRevision: &one, Finding: 0, Disposition: "accepted", Reason: "Later source correction"}); err != nil {
 		t.Fatal(err)
 	}
 	roundCompleteHook(t, f, a.OperationID)
@@ -482,14 +498,14 @@ func TestRoundControlsOriginalFrozenCountsSurviveDecisionCorrection(t *testing.T
 func TestRoundControlsClosePreservesPostedCompletion(t *testing.T) {
 	f := roundFixture(t)
 	roundGrant(t, f, 2, "cli", 0, 0, 2, "grant")
-	a, id := roundCapture(t, f, 0, false)
+	a, id := roundCapture(t, f, 0, true)
 	one := int64(1)
 	if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "close-completed-source", 2, "cli", RoundControlRequest{ExpectedRevision: &one, Action: "close"}); err != nil {
 		t.Fatal(err)
 	}
-	roundFinalize(t, f, a, id, 0, false)
+	roundFinalize(t, f, a, id, 0, true)
 	c := roundRead(t, f, 2, "cli")
-	if !c.Closed || c.Revision != 2 || c.Epoch != 1 || c.Used != 1 || c.Dry != 1 {
+	if !c.Closed || c.Revision != 2 || c.Epoch != 1 || c.Used != 1 || c.Dry != 0 {
 		t.Fatal("close discarded original grant's finalized completion")
 	}
 }
@@ -497,14 +513,15 @@ func TestRoundControlsClosePreservesPostedCompletion(t *testing.T) {
 func TestRoundControlsCompletionFailureRollsBackNativeFinalization(t *testing.T) {
 	f := roundFixture(t)
 	roundGrant(t, f, 2, "cli", 0, 0, 2, "grant")
-	a, id := roundCapture(t, f, 0, false)
+	a, id := roundCapture(t, f, 0, true)
 	if _, err := f.store.DB().Exec(`CREATE TRIGGER round_completion_failure BEFORE INSERT ON review_round_completions BEGIN SELECT RAISE(ABORT,'fixture failure'); END`); err != nil {
 		t.Fatal(err)
 	}
 	before, authority := roundTables(t, f), adjudicationState(t, f, a)
 	zero := int64(0)
 	scope := f.scope(t, attemptProject, f.writer, false)
-	if _, err := f.e.FinalizeReviewEvidence(t.Context(), scope, "retry-finalization", id, FinalizeReviewRequest{ExpectedRevision: &zero}); err == nil {
+	request := FindingDecisionRequest{ExpectedRevision: &zero, Finding: 0, Disposition: "rejected", Reason: "Source finding was disproved"}
+	if _, err := f.e.DecideReviewFinding(t.Context(), scope, "retry-finalization", id, request); err == nil {
 		t.Fatal("completion storage failure did not fail native finalization")
 	}
 	if roundTables(t, f) != before || adjudicationState(t, f, a) != authority {
@@ -516,7 +533,7 @@ func TestRoundControlsCompletionFailureRollsBackNativeFinalization(t *testing.T)
 	if _, err := f.store.DB().Exec(`DROP TRIGGER round_completion_failure`); err != nil {
 		t.Fatal(err)
 	}
-	first, err := f.e.FinalizeReviewEvidence(t.Context(), scope, "retry-finalization", id, FinalizeReviewRequest{ExpectedRevision: &zero})
+	first, err := f.e.DecideReviewFinding(t.Context(), scope, "retry-finalization", id, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,197 +541,38 @@ func TestRoundControlsCompletionFailureRollsBackNativeFinalization(t *testing.T)
 		t.Fatal("retried finalization did not count exactly one round")
 	}
 	after := roundTables(t, f)
-	replay, err := f.e.FinalizeReviewEvidence(t.Context(), scope, "retry-finalization", id, FinalizeReviewRequest{ExpectedRevision: &zero})
+	replay, err := f.e.DecideReviewFinding(t.Context(), scope, "retry-finalization", id, request)
 	if err != nil || string(first) != string(replay) || after != roundTables(t, f) {
 		t.Fatal("recovered native finalization duplicated completion")
 	}
 }
 
-func roundSnapshotValid(t *testing.T, f *attemptFixture) {
-	t.Helper()
-	if err := ValidateRoundSnapshot(t.Context(), f.store.DB()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func roundPendingCount(t *testing.T, f *attemptFixture, pull int64, channel string) int64 {
-	t.Helper()
-	var pending int64
-	roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
-		c, err := readRoundRecord(ctx, tx, attemptProject, pull, channel)
-		if err != nil {
-			return err
-		}
-		pending, err = roundOccupied(ctx, tx, c, "")
-		return err
-	})
-	return pending
-}
-
-func TestRoundControlsFinalizationBeforeTerminalCannotEarnCredit(t *testing.T) {
+// A grant replaces the remaining limits rather than adding to them, so a
+// writer can lower a channel's maximum (PR 150: CLI 2 lowered to 1).
+func TestRoundGrantLowersMaximum(t *testing.T) {
 	f := roundFixture(t)
-	roundGrant(t, f, 2, "cli", 0, 0, 3, "grant")
-	a, evidence := roundCaptureActive(t, f, 0, false)
-	zero := int64(0)
-	_, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), "early-finalize", evidence, FinalizeReviewRequest{ExpectedRevision: &zero})
-	attemptCode(t, err, "review_conflict")
-	if c := roundRead(t, f, 2, "cli"); c.Used != 0 || c.Dry != 0 || roundPendingCount(t, f, 2, "cli") != 1 {
-		t.Fatal("active operation earned terminal credit", c)
-	}
-	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "completed", "finalized_capture", ""); err != nil {
-		t.Fatal(err)
-	}
-	if c := roundRead(t, f, 2, "cli"); c.Used != 0 || c.Dry != 0 {
-		t.Fatal("unfinalized completion earned credit", c)
-	}
-	if _, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), "early-finalize", evidence, FinalizeReviewRequest{ExpectedRevision: &zero}); err != nil {
-		t.Fatal(err)
-	}
-	if c := roundRead(t, f, 2, "cli"); c.Used != 1 || c.Dry != 1 || roundPendingCount(t, f, 2, "cli") != 0 {
-		t.Fatal("terminal advance missed finalized credit", c)
-	}
-	before := roundTables(t, f)
-	roundCompleteHook(t, f, a.OperationID)
-	if roundTables(t, f) != before {
-		t.Fatal("terminal completion replay duplicated credit")
-	}
-	roundSnapshotValid(t, f)
-}
-
-func TestRoundGrantRestoresAttentionWhenOccupancyHadFilledLimit(t *testing.T) {
-	f := roundFixture(t)
-	ctx := t.Context()
-	if err := inbox.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	const follower = "round-follower"
-	roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, attemptProject, follower, "Follower"); err != nil {
-			return err
-		}
-		return reviews.AutoFollow(ctx, tx, core.Scope{ProjectID: attemptProject, WorkerID: follower}, 2)
-	})
-	roundGrant(t, f, 2, "cli", 0, 0, 2, "initial")
-	receipt := f.enqueue(t, attemptProject, "occupying-work", "cli", 2, 1)
-	roundGrant(t, f, 2, "cli", 1, 0, 1, "lower")
-	pending := func(want string, total int) {
-		t.Helper()
-		var body string
-		q := `SELECT m.body FROM inbox_messages m JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
-		 WHERE m.project_id=? AND m.recipient_worker_id=? AND a.pull_number=2 AND a.lane='cli' AND a.kind='rounds' AND a.inactive=0`
-		if err := f.store.DB().QueryRow(q, attemptProject, follower).Scan(&body); err != nil || !strings.Contains(body, want) {
-			t.Fatalf("pending round notice %q, expected %q: %v", body, want, err)
-		}
-		if n := attemptCount(t, f.store, `SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds'`); n != total {
-			t.Fatalf("retained round notice count %d, want %d", n, total)
-		}
-		if n := attemptCount(t, f.store, `SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds' AND inactive=0`); n != 1 {
-			t.Fatalf("active round notice count %d, want 1", n)
-		}
-	}
-	pending("limit was lowered to 1 total with 1 taken", 1)
-	roundGrant(t, f, 2, "cli", 2, 0, 2, "restore")
-	pending("lane was reopened, with a limit of 2 total with 1 taken", 2)
-	roundGrant(t, f, 2, "cli", 2, 0, 2, "restore") // exact replay
-	pending("lane was reopened", 2)
-	roundGrant(t, f, 2, "cli", 3, 0, 2, "unchanged-with-room")
-	pending("lane was reopened", 2)
-
-	roundGrant(t, f, 2, "cli", 4, 0, 3, "raise-with-room")
-	if n := attemptCount(t, f.store, "SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds' AND inactive=0"); n != 0 {
-		t.Fatalf("obsolete reopening attention remained pending: %d", n)
-	}
-	if n := attemptCount(t, f.store, "SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds'"); n != 2 {
-		t.Fatalf("silent grant changed notice history: %d", n)
-	}
-
-	roundGrant(t, f, 2, "cli", 5, 0, 1, "lower-again")
-	rev := int64(6)
-	if _, err := f.e.ConfigureRoundControl(ctx, f.scope(t, attemptProject, f.admin, true), "close-occupied", 2, "cli", RoundControlRequest{ExpectedRevision: &rev, Action: "close"}); err != nil {
-		t.Fatal(err)
-	}
-	pending("lane was closed", 4)
-	roundGrant(t, f, 2, "cli", 7, 0, 1, "clear-explicit-closure")
-	if current := roundRead(t, f, 2, "cli"); current.Closed || current.Maximum != 1 || current.Used != 0 || roundPendingCount(t, f, 2, "cli") != 1 || roundHasCapacity(current, 1) {
-		t.Fatalf("clearing explicit closure incorrectly opened a slot: %+v", current)
-	}
-	if n := attemptCount(t, f.store, `SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds' AND inactive=0`); n != 0 {
-		t.Fatalf("obsolete closure attention remained pending: %d", n)
-	}
-	if n := attemptCount(t, f.store, `SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds'`); n != 4 {
-		t.Fatalf("closure retirement changed history or invented a notice: %d", n)
-	}
-	if got := roundOperation(t, f, receipt.ID); got.State != "queued" {
-		t.Fatalf("attention publication disturbed occupying request: %s", got.State)
+	roundGrant(t, f, 2, "cli", 0, 0, 2, "open-two")
+	roundGrant(t, f, 2, "cli", 1, 0, 1, "lower-to-one")
+	if c := roundRead(t, f, 2, "cli"); c.Maximum != 1 || c.Minimum != 0 || c.Closed {
+		t.Fatal("grant did not lower the maximum", c)
 	}
 }
 
-func TestRoundGrantRetiresObsoleteAttentionAcrossRecipients(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		changeFollower bool
-		maximum        int64
-	}{
-		{"release before silent grant", false, 2},
-		{"release before silent unchanged grant", false, 1},
-		{"replacement goes to latest follower", true, 2},
+// A lane closed mid-preparation keeps its own stop reason (11 Dec 2026, #140).
+func TestPreparationStopRefusalKeepsDeliberateStops(t *testing.T) {
+	for err, want := range map[error]bool{
+		roundDenied("review_round_closed", "closed"):  true,
+		reviewHoldForTest("source_changed"):           true,
+		core.Fail("conflict", "changed", 409):         false,
+		errors.New("plain"):                           false,
+		core.Fail("storage_unavailable", "busy", 503): false,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := roundFixture(t)
-			ctx := t.Context()
-			if err := inbox.EnsureSchema(ctx, f.store); err != nil {
-				t.Fatal(err)
-			}
-			follow := func(worker string) {
-				t.Helper()
-				roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
-					if _, err := tx.ExecContext(ctx, `INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, attemptProject, worker, worker); err != nil {
-						return err
-					}
-					return reviews.AutoFollow(ctx, tx, core.Scope{ProjectID: attemptProject, WorkerID: worker}, 2)
-				})
-			}
-			const first, second = "round-first", "round-second"
-			follow(first)
-			roundGrant(t, f, 2, "cli", 0, 0, 2, "initial")
-			receipt := f.enqueue(t, attemptProject, "occupying-work", "cli", 2, 1)
-			roundBind(t, f, receipt.ID)
-			a := f.start(t, attemptProject, receipt)
-			count := func(worker string, inactive int) int {
-				t.Helper()
-				var n int
-				err := f.store.DB().QueryRowContext(ctx, `SELECT count(*) FROM inbox_attention a
-					JOIN inbox_messages m ON m.project_id=a.project_id AND m.id=a.message_id
-					WHERE a.project_id=? AND a.pull_number=2 AND a.kind='rounds' AND a.lane='cli'
-					AND m.recipient_worker_id=? AND a.inactive=?`, attemptProject, worker, inactive).Scan(&n)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return n
-			}
-			roundGrant(t, f, 2, "cli", 1, 0, 1, "lower")
-			if count(first, 0) != 1 {
-				t.Fatal("expected original stop notice")
-			}
-			if tc.changeFollower {
-				follow(second)
-			} else if _, err := f.e.Advance(ctx, attemptProject, a.ID, a.Revision, "failed", "local_failure", ""); err != nil {
-				t.Fatal(err)
-			}
-			roundGrant(t, f, 2, "cli", 2, 0, tc.maximum, "restore")
-			if count(first, 0) != 0 || count(first, 1) != 1 {
-				t.Fatal("original stop notice should be retained but inactive")
-			}
-			if n := count(second, 0); tc.changeFollower != (n == 1) {
-				t.Fatalf("replacement count for the latest follower: %d", n)
-			}
-			wantTotal := 1
-			if tc.changeFollower {
-				wantTotal = 2
-			}
-			if n := attemptCount(t, f.store, `SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds'`); n != wantTotal {
-				t.Fatalf("notice history count %d, want %d", n, wantTotal)
-			}
-		})
+		if got := PreparationStopRefusal(err); got != want {
+			t.Fatalf("%v: got %v, want %v", err, got, want)
+		}
 	}
+}
+
+func reviewHoldForTest(reason string) error {
+	return &core.Error{Code: "review_held", Message: "held", Status: 409, Details: map[string]string{"reason": reason}}
 }

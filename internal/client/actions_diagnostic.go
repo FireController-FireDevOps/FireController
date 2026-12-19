@@ -5,17 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 const ActionsDiagnosticBudget = 25 * time.Second
-
-// ActionsDiagnosticCommandBudget includes one identity bootstrap and one
-// diagnostic read. Their individual limits and earlier caller deadlines apply.
-func ActionsDiagnosticCommandBudget() time.Duration {
-	return bootstrapTimeout + ActionsDiagnosticBudget
-}
 
 type ActionsDiagnosticOptions struct {
 	AgeHours int `json:"age_hours,omitempty"`
@@ -51,13 +46,13 @@ type ActionsDiagnostic struct {
 
 func ValidateActionsDiagnosticOptions(options ActionsDiagnosticOptions) error {
 	if options.AgeHours < 0 || options.AgeHours > 720 || options.Limit < 0 || options.Limit > 20 {
-		return fail("validation_failed", "The Actions diagnostic requires a bounded age and run limit.", "Use an age from 1 to 720 hours and a limit from 1 to 20 runs. Zero uses the defaults (24 hours and 10 runs).", http.StatusBadRequest)
+		return validation()
 	}
 	return nil
 }
 func (c *Client) ActionsLiveness(ctx context.Context, options ActionsDiagnosticOptions) (ActionsDiagnostic, error) {
-	if err := ValidateActionsDiagnosticOptions(options); err != nil {
-		return ActionsDiagnostic{}, err
+	if ValidateActionsDiagnosticOptions(options) != nil {
+		return ActionsDiagnostic{}, validation()
 	}
 	if options.AgeHours == 0 {
 		options.AgeHours = 24
@@ -79,8 +74,9 @@ func (c *Client) ActionsLiveness(ctx context.Context, options ActionsDiagnosticO
 	return out, nil
 }
 func validActionsDiagnostic(out ActionsDiagnostic, project string, options ActionsDiagnosticOptions) bool {
+	parts := strings.Split(out.Repository, "/")
 	observed, err := time.Parse(time.RFC3339Nano, out.ObservedAt)
-	if out.ProjectID != project || out.RepositoryID <= 0 || !repositoryPattern.MatchString(out.Repository) || err != nil || observed.IsZero() || out.AgeHours != options.AgeHours || out.Limit != options.Limit || out.Scanned < 0 || out.Scanned > 1000 || out.Aged < 0 || out.Aged > out.Scanned || out.Omitted != out.Aged-len(out.Runs) || out.Omitted < 0 || out.Capacity != "unknown" || out.Completeness != "non_atomic_status_buckets" || out.Runs == nil || len(out.Runs) > options.Limit {
+	if out.ProjectID != project || out.RepositoryID <= 0 || len(parts) != 2 || !hostedQueryRepositoryPart(parts[0]) || !hostedQueryRepositoryPart(parts[1]) || err != nil || observed.IsZero() || out.AgeHours != options.AgeHours || out.Limit != options.Limit || out.Scanned < 0 || out.Scanned > 1000 || out.Aged < 0 || out.Aged > out.Scanned || out.Omitted != out.Aged-len(out.Runs) || out.Omitted < 0 || out.Capacity != "unknown" || out.Completeness != "non_atomic_status_buckets" || out.Runs == nil || len(out.Runs) > options.Limit {
 		return false
 	}
 	seen := map[int64]bool{}
@@ -116,18 +112,6 @@ func actionsDiagnosticEvent(value string) bool {
 		}
 	}
 	return true
-}
-
-// Keep the wire enum narrow: the provider failure mapper emits these
-// bounded categories rather than provider response text.
-func actionsDiagnosticRefusalReason(reason string) bool {
-	switch reason {
-	case "provider_unavailable", "provider_rate_limited", "provider_unauthorized", "provider_not_found",
-		"provider_invalid_response", "provider_response_too_large", "provider_inventory_incomplete", "provider_observation_changed":
-		return true
-	default:
-		return false
-	}
 }
 
 func actionsDiagnosticFailure(err error) error {

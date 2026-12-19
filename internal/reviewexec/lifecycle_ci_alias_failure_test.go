@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/githubhook"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestLifecycleCICollectionFailurePreservesOnlyCurrentCommitAlias(t *testing.T) {
@@ -42,8 +42,10 @@ func TestLifecycleCICollectionFailurePreservesOnlyCurrentCommitAlias(t *testing.
 			if got := s.due[key].ciCommit; got != alias {
 				t.Fatal("failed same-comparison collection discarded known commit alias", got)
 			}
+			// A webhook hint says CI moved, so its failed collection clears the
+			// stored verdict; only a periodic failure keeps it (see lifecycle_ci_failure_test.go).
 			if got := lifecycleRead(t, f).CIState; got != "unknown" {
-				t.Fatal("retained alias incorrectly preserved CI success", got)
+				t.Fatal("webhook-forced failed collection preserved CI success", got)
 			}
 			wanted := s.due[key].hints[lifecycleEnrichment].wanted
 			hintLifecycle(t, f, hint)

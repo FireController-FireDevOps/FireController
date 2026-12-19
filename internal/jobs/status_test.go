@@ -8,11 +8,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
-func TestJobStatusBoundedAuthorizedReadAndConservation(t *testing.T) {
-	a, project, token, worker, base := progressFixture(t)
+func TestJobStatusReturnsExplicitEmptyProjectionFields(t *testing.T) {
+	a, _, token, _, base := progressFixture(t)
+	before := contextState(t, a)
 	initial := a.call("GET", base+"/status", token, "", nil)
 	progressOK(t, initial, 200)
 	var fields map[string]json.RawMessage
@@ -25,6 +26,15 @@ func TestJobStatusBoundedAuthorizedReadAndConservation(t *testing.T) {
 			t.Errorf("initial status field %q = %q, want explicit JSON %s", name, got, want)
 		}
 	}
+	if !reflect.DeepEqual(before, contextState(t, a)) {
+		t.Fatal("ordinary status projection changed stored records")
+	}
+}
+
+func TestJobStatusBoundedAuthorizedReadAndConservation(t *testing.T) {
+	a, project, token, worker, base := progressFixture(t)
+	initial := a.call("GET", base+"/status", token, "", nil)
+	progressOK(t, initial, 200)
 	var empty client.JobStatus
 	decodeResponse(t, initial, &empty)
 	if empty.Revision != 1 || empty.Status != "active" || empty.WorkerID != "" || empty.ProgressSummary != "" || empty.Next != "" || empty.Blocker != "" || empty.EvidenceCount != 0 || empty.ProgressTruncated || empty.NextTruncated || empty.BlockerTruncated {
@@ -34,7 +44,7 @@ func TestJobStatusBoundedAuthorizedReadAndConservation(t *testing.T) {
 	for i := range refs {
 		refs[i] = fmt.Sprintf("private-evidence-%d-", i) + strings.Repeat("e", 480)
 	}
-	progressOK(t, a.call("PATCH", base, token, "status-large", map[string]any{"expected_revision": 1, "title": strings.Repeat("<", 240), "brief": strings.Repeat("PRIVATE-BRIEF", 2500), "worker_id": worker, "status": "blocked", "progress": map[string]any{"summary": strings.Repeat("<", 5000), "next": strings.Repeat("<", 3000), "blocker": strings.Repeat("<", 1000), "evidence": refs}}), 200)
+	progressOK(t, a.call("PATCH", base, token, "status-large", map[string]any{"expected_revision": 1, "title": strings.Repeat("<", 240), "brief": strings.Repeat("PRIVATE-BRIEF", 2500), "worker_id": worker, "add_blocker": map[string]any{"kind": "text", "text": strings.Repeat("<", 1000)}, "progress": map[string]any{"summary": strings.Repeat("<", 5000), "next": strings.Repeat("<", 3000), "evidence": refs}}), 200)
 	readOnly := a.grant(project, "status-reader", "read")
 	other := a.createProject("status-other", "example/status-other")
 	foreign := a.grant(other, "status-foreign", "read")
@@ -67,7 +77,7 @@ func TestJobStatusBoundedAuthorizedReadAndConservation(t *testing.T) {
 	if len(full.Brief) != 32500 || len(full.Progress.Summary) != 5000 || !reflect.DeepEqual(full.Progress.Evidence, refs) {
 		t.Fatal("compact read changed full job")
 	}
-	progressOK(t, a.call("PATCH", base, token, "status-unicode", map[string]any{"expected_revision": 2, "progress": map[string]any{"summary": strings.Repeat("a", 1023) + "雪", "next": strings.Repeat("雪", 171), "blocker": ""}}), 200)
+	progressOK(t, a.call("PATCH", base, token, "status-unicode", map[string]any{"expected_revision": 2, "clear_blocker": map[string]any{"id": full.Blockers[0].ID}, "progress": map[string]any{"summary": strings.Repeat("a", 1023) + "雪", "next": strings.Repeat("雪", 171)}}), 200)
 	response = a.call("GET", base+"/status", token, "", nil)
 	progressOK(t, response, 200)
 	var unicodeStatus client.JobStatus
@@ -97,7 +107,7 @@ func TestJobStatusCoherentDuringAtomicUpdates(t *testing.T) {
 		defer close(done)
 		for revision := int64(1); revision <= 20; revision++ {
 			marker := fmt.Sprintf("state-%d", revision+1)
-			r := a.call("PATCH", base, token, marker, map[string]any{"expected_revision": revision, "title": marker, "progress": map[string]any{"summary": marker, "next": marker, "blocker": marker}})
+			r := a.call("PATCH", base, token, marker, map[string]any{"expected_revision": revision, "title": marker, "progress": map[string]any{"summary": marker, "next": marker}})
 			if revision == 1 {
 				started <- r.Code == 200
 			}
@@ -119,7 +129,7 @@ func TestJobStatusCoherentDuringAtomicUpdates(t *testing.T) {
 			t.Fatal("invalid status JSON")
 		}
 		marker := fmt.Sprintf("state-%d", out.Revision)
-		if out.Revision < 2 || out.Title != marker || out.ProgressSummary != marker || out.Next != marker || out.Blocker != marker {
+		if out.Revision < 2 || out.Title != marker || out.ProgressSummary != marker || out.Next != marker || out.Blocker != "" {
 			t.Fatal("mixed or stale job/progress snapshot", out)
 		}
 		select {
@@ -147,33 +157,19 @@ func TestJobStatusRefusesCorruptCurrentProgress(t *testing.T) {
 }
 
 func TestJobStatusWorstEscapedEnvelope(t *testing.T) {
-	a, project, token, _, base := progressFixture(t)
-	// Drive the real serializer with an existing opaque owner and maximal
-	// escaped title and previews. The assignment event still fits its bound.
-	worker := strings.Repeat("<", 660)
-	if _, err := a.store.DB().ExecContext(t.Context(), "INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", project, worker, "Retained owner"); err != nil {
-		t.Fatal(err)
-	}
-	// This is a retained predecessor assignment, not a new selector.
-	id := strings.TrimPrefix(base, "/api/v1/projects/"+project+"/jobs/")
-	for _, query := range []string{
-		`UPDATE jobs SET worker_id=? WHERE project_id=? AND id=?`,
-		`UPDATE job_history SET state_json=json_set(state_json,'$.worker_id',?) WHERE project_id=? AND job_id=? AND revision=1`,
-	} {
-		if _, err := a.store.DB().ExecContext(t.Context(), query, worker, project, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	progress := map[string]any{"summary": strings.Repeat("<", 1025), "next": strings.Repeat("<", 513), "blocker": strings.Repeat("<", 513)}
-	progressOK(t, a.call("PATCH", base, token, "max-escaped", map[string]any{"expected_revision": 1, "title": strings.Repeat("<", 240), "worker_id": worker, "status": "completed", "progress": progress}), 200)
+	a, _, token, worker, base := progressFixture(t)
+	// Drive the real response serializer with maximal escaped title and
+	// previews. The legitimate identifiers do not need escaping.
+	progress := map[string]any{"summary": strings.Repeat("<", 1025), "next": strings.Repeat("<", 513)}
+	progressOK(t, a.call("PATCH", base, token, "max-escaped", map[string]any{"expected_revision": 1, "title": strings.Repeat("<", 240), "worker_id": worker, "add_blocker": map[string]any{"kind": "text", "text": strings.Repeat("<", 513)}, "progress": progress}), 200)
 	response := a.call("GET", base+"/status", token, "", nil)
 	progressOK(t, response, 200)
 	var status client.JobStatus
 	decodeResponse(t, response, &status)
-	if status.WorkerID != worker || status.Title != strings.Repeat("<", 240) || strings.Count(response.Body.String(), `\u003c`) != len(worker)+240+1024+512+512 {
+	if status.Title != strings.Repeat("<", 240) || strings.Count(response.Body.String(), `\u003c`) != 240+1024+512+512 {
 		t.Fatal("fixture did not produce maximum escaped text fields")
 	}
-	if response.Body.Len() <= 16<<10 || response.Body.Len() >= 20<<10 {
-		t.Fatal("fixture did not exercise the bounded extension past 16 KiB", response.Body.Len())
+	if response.Body.Len() >= 16<<10 {
+		t.Fatal("maximum escaped server envelope exceeds budget", response.Body.Len())
 	}
 }

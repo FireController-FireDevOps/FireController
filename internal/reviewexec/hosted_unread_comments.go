@@ -3,10 +3,10 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"net/http"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // HostedUnreadComment is one raw provider comment of a finished Hosted review
@@ -50,21 +50,14 @@ func WithHostedUnreadReader(reader HostedUnreadReader) EngineOption {
 	return func(e *Engine) { e.hostedUnreadReader = reader }
 }
 
-const hostedUnreadNextAction = "Inspect the retained comments and record and adjudicate the findings for this head before releasing the hold. Include the retained evidence reference in the release reason."
-
-func hostedUnreadGuidance(released bool) string {
-	if released {
-		return "The capture hold was already released. No release action is needed."
-	}
-	return hostedUnreadNextAction
-}
+const hostedUnreadNextAction = "FireController could not read this CodeRabbit review. Read the comments below and record each finding by hand with review_subagent_record (CLI reviews subagent-record) on this head_sha, reviewer \"CodeRabbit (recorded by hand)\", scope \"Hosted round N couldn't read\", and adjudicate them as usual. Then release the hold with review_hosted_release, naming the recorded run in the reason, and report health_issue_report kind controller_fault with this operation_id as reference so the parser is fixed."
 
 func hostedUnreadUnavailable() error {
 	return core.Fail("hosted_unread_unavailable", "Only a finished Hosted review that could not be read (failed / hosted_finished_incomplete) has unread comments.", 409)
 }
 
 func (e *Engine) readUnreadHostedHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -108,11 +101,10 @@ func (e *Engine) ReadUnreadHosted(ctx context.Context, scope core.Scope, attempt
 		// The round is this review's place among the PR's Hosted reviews
 		// that reached a result, counting this one.
 		var round int64
-		createdOrder, anchorOrder := hostedReplyCreatedOrder("created_at"), hostedReplyCreatedOrder("?3")
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_operations WHERE project_id=?1 AND pull_number=?2 AND channel='hosted' AND state IN ('completed','failed') AND (`+createdOrder+`<`+anchorOrder+` OR (`+createdOrder+`=`+anchorOrder+` AND id<=?4))`, scope.ProjectID, o.PullNumber, o.CreatedAt, o.ID).Scan(&round); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_operations WHERE project_id=? AND pull_number=? AND channel='hosted' AND state IN ('completed','failed') AND (created_at<? OR created_at=? AND id<=?)`, scope.ProjectID, o.PullNumber, o.CreatedAt, o.CreatedAt, o.ID).Scan(&round); err != nil {
 			return err
 		}
-		result = HostedUnreadComments{Status: "couldnt_read", AttemptID: a.ID, AttemptRevision: a.Revision, OperationID: o.ID, PullNumber: o.PullNumber, Round: round, HeadSHA: o.HeadSHA, Released: reason.Valid, ReleaseReason: reason.String, Comments: []HostedUnreadComment{}, NextAction: hostedUnreadGuidance(reason.Valid)}
+		result = HostedUnreadComments{Status: "couldnt_read", AttemptID: a.ID, AttemptRevision: a.Revision, OperationID: o.ID, PullNumber: o.PullNumber, Round: round, HeadSHA: o.HeadSHA, Released: reason.Valid, ReleaseReason: reason.String, Comments: []HostedUnreadComment{}, NextAction: hostedUnreadNextAction}
 		return nil
 	})
 	if err != nil {
@@ -127,16 +119,9 @@ func (e *Engine) ReadUnreadHosted(ctx context.Context, scope core.Scope, attempt
 	}
 	// Keep one response well inside client limits; the rest stay counted.
 	const maxComments, maxBytes = 200, 2 << 20
-	if err := e.store.Read(ctx, scope, func(context.Context, *sql.Tx) error { return nil }); err != nil {
-		return HostedUnreadComments{}, err
-	}
 	total := 0
 	for i, c := range comments {
-		raw, err := json.Marshal(c)
-		if err != nil {
-			return HostedUnreadComments{}, err
-		}
-		total += len(raw) + 1
+		total += len(c.Body) + len(c.Path)
 		if i >= maxComments || total > maxBytes {
 			result.CommentsOmitted = int64(len(comments) - i)
 			break

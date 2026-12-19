@@ -11,14 +11,14 @@ function safeHref(value: string | undefined): value is string {
 type HeadingBase = 3 | 4 | 5;
 type MarkdownNode = { type: string; tagName?: string; children?: MarkdownNode[] };
 
-// Anchor the shallowest authored heading below its containing section and
-// keep relative ranks until HTML's final heading level.
+// Start at the section's child depth, keeping relative authored ranks
+// until the last heading level supported by HTML.
 function headingRanks(base: HeadingBase) {
   return () => (tree: MarkdownNode) => {
     const headings: { node: MarkdownNode; rank: number }[] = [];
     const pending = [tree];
     let shallowest = 6;
-    while (pending.length) {
+    while (pending.length > 0) {
       const node = pending.pop()!;
       if (node.type === 'element' && /^h[1-6]$/u.test(node.tagName ?? '')) {
         const rank = Number(node.tagName?.slice(1));
@@ -31,33 +31,74 @@ function headingRanks(base: HeadingBase) {
   };
 }
 
-const headingsBelowSection = headingRanks(3);
-const headingsBelowTitle = headingRanks(4);
-const headingsBelowSubsection = headingRanks(5);
+const rankedHeadings = { 3: headingRanks(3), 4: headingRanks(4), 5: headingRanks(5) };
+
+const legacyHeadings: Components = {
+  h1: ({ children }) => <h4>{children}</h4>,
+  h2: ({ children }) => <h4>{children}</h4>,
+  h3: ({ children }) => <h5>{children}</h5>,
+  h4: ({ children }) => <h6>{children}</h6>,
+  h5: ({ children }) => <h6>{children}</h6>,
+  h6: ({ children }) => <h6>{children}</h6>,
+};
 
 const components: Components = {
-  a: ({ href, children }) => safeHref(href)
-    ? <a href={href} {...(href.startsWith('#') ? {} : { target: '_blank', rel: 'noreferrer noopener' })}>{children}</a>
-    : <span className="editorial-unsafe-link">{children}</span>,
+  a: ({ href, children }) =>
+    safeHref(href) ? (
+      <a href={href} {...(href.startsWith('#') ? {} : { target: '_blank', rel: 'noreferrer noopener' })}>
+        {children}
+      </a>
+    ) : (
+      <span className="editorial-unsafe-link">{children}</span>
+    ),
   img: ({ alt }) => <span className="editorial-image-alt">{alt ? `Image: ${alt}` : 'Image omitted'}</span>,
   ul: ({ children }) => <ul className="editorial-list editorial-list-unordered">{children}</ul>,
-  ol: ({ children, start }) => <ol className="editorial-list editorial-list-ordered" start={start}>{children}</ol>,
+  ol: ({ children, start }) => (
+    <ol className="editorial-list editorial-list-ordered" start={start}>
+      {children}
+    </ol>
+  ),
   blockquote: ({ children }) => <blockquote className="editorial-quote">{children}</blockquote>,
   pre: ({ children }) => <pre className="editorial-code-block">{children}</pre>,
   code: ({ children, className }) => <code className={className}>{children}</code>,
 };
 
-// Published prose does not authorize navigation. Keep link labels as ordinary
-// text; public destinations come from the separately approved structured links.
-const passiveComponents: Components = {
-  ...components,
-  a: ({ children }) => <span>{children}</span>,
+const compactComponents: Components = {
+  ...legacyHeadings,
+  h1: ({ children }) => <h5>{children}</h5>,
+  h2: ({ children }) => <h5>{children}</h5>,
+  h3: ({ children }) => <h6>{children}</h6>,
 };
 
-export function EditorialMarkdown({ children, className = '', passiveLinks = false, headingBase = 4 }: {
-  children: string; className?: string; passiveLinks?: boolean; headingBase?: HeadingBase;
+// Published prose is not a navigation approval. Links from the publication's
+// separately approved structured references are rendered by the caller.
+const passiveLinksOnly: Components = { a: ({ children }) => <span>{children}</span> };
+
+export function EditorialMarkdown({
+  children,
+  className = '',
+  compact = false,
+  headingBase,
+  passiveLinks = false,
+}: {
+  children: string;
+  className?: string;
+  compact?: boolean;
+  headingBase?: HeadingBase;
+  passiveLinks?: boolean;
 }) {
-  return <div className={`editorial-markdown ${className}`.trim()}><ReactMarkdown
-    components={passiveLinks ? passiveComponents : components}
-    rehypePlugins={[headingBase === 3 ? headingsBelowSection : headingBase === 5 ? headingsBelowSubsection : headingsBelowTitle]}>{children}</ReactMarkdown></div>;
+  return (
+    <div className={`editorial-markdown ${className}`.trim()}>
+      <ReactMarkdown
+        components={{
+          ...components,
+          ...(headingBase ? {} : compact ? compactComponents : legacyHeadings),
+          ...(passiveLinks ? passiveLinksOnly : {}),
+        }}
+        rehypePlugins={headingBase ? [rankedHeadings[headingBase]] : []}
+      >
+        {children}
+      </ReactMarkdown>
+    </div>
+  );
 }

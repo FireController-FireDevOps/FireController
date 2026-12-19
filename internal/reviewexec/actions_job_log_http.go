@@ -2,11 +2,11 @@ package reviewexec
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func (e *Engine) actionsJobLogHTTP(w http.ResponseWriter, r *http.Request) {
@@ -20,7 +20,7 @@ func (e *Engine) actionsJobLogHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithDeadline(lifetime, started.Add(actionsDiagnosticBudget))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -30,33 +30,31 @@ func (e *Engine) actionsJobLogHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		JobID    *int64          `json:"job_id"`
-		Offset   json.RawMessage `json:"offset,omitempty"`
-		ScanFrom json.RawMessage `json:"scan_from,omitempty"`
+		JobID    *int64 `json:"job_id"`
+		Offset   *int64 `json:"offset"`
+		ScanFrom *int64 `json:"scan_from"`
 	}
-	err = readActionsDiagnosticJSON(w, r, &input)
+	finished := make(chan struct{})
+	stop := context.AfterFunc(r.Context(), func() { defer close(finished); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
+	err = core.ReadJSONLimitWithTimeout(w, r, &input, 4096)
+	if !stop() {
+		<-finished
+	}
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if input.JobID == nil || input.Offset != nil && input.ScanFrom != nil {
+	offset := int64(-1)
+	if input.Offset != nil {
+		offset = *input.Offset
+	}
+	scanFrom := int64(-1)
+	if input.ScanFrom != nil {
+		scanFrom = *input.ScanFrom
+	}
+	if input.JobID == nil || input.Offset != nil && offset < 0 || input.ScanFrom != nil && (scanFrom < 0 || input.Offset != nil) {
 		core.WriteError(w, invalid())
 		return
-	}
-	offset, scanFrom := int64(-1), int64(-1)
-	for _, field := range []struct {
-		raw    json.RawMessage
-		target *int64
-	}{{input.Offset, &offset}, {input.ScanFrom, &scanFrom}} {
-		if field.raw == nil {
-			continue
-		}
-		var value *int64
-		if json.Unmarshal(field.raw, &value) != nil || value == nil || *value < 0 {
-			core.WriteError(w, invalid())
-			return
-		}
-		*field.target = *value
 	}
 	result, err := e.ObserveActionsJobLog(r.Context(), scope, *input.JobID, offset, scanFrom)
 	if err != nil {

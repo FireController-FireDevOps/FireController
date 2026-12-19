@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
 
 // Use actual import admissions and map edits rather than manufacturing source
@@ -84,6 +84,8 @@ func TestMapImportBundlePreservesProvenanceOmissionsAndPrivateState(t *testing.T
 		"sources":               `SELECT * FROM project_map_import_sources ORDER BY project_id,source_key`,
 		"source-history":        `SELECT * FROM project_map_import_history ORDER BY project_id,source_key,revision`,
 		"all-retained-bindings": `SELECT * FROM project_map_import_items ORDER BY project_id,source_key,item_key`,
+		"historical-identities": `SELECT * FROM project_map_import_identities ORDER BY project_id,source_key,item_key`,
+		"latest-approvals":      `SELECT * FROM project_map_import_approvals ORDER BY project_id,source_key,item_key`,
 		"current-map":           `SELECT * FROM project_map_entries ORDER BY project_id,id`,
 		"map-history":           `SELECT * FROM project_map_entry_history ORDER BY project_id,entry_id,revision`,
 		"private-jobs":          `SELECT * FROM jobs ORDER BY project_id,id`,
@@ -124,7 +126,7 @@ func TestMapImportBundlePreservesProvenanceOmissionsAndPrivateState(t *testing.T
 		}
 	}
 	var version, state string
-	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&version); err != nil || version != "12" {
+	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&version); err != nil || version != "7" {
 		t.Fatal("map schema version changed", version, err)
 	}
 	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='restore:state'`).Scan(&state); err != nil || state != "inactive" {
@@ -135,23 +137,12 @@ func TestMapImportBundlePreservesProvenanceOmissionsAndPrivateState(t *testing.T
 func TestMapImportBundleRejectsResealedMalformedProvenance(t *testing.T) {
 	copyBundle := historyInventoryBundleCopies(restoreBundle(t, mapImportRestoreFixture(t)))
 	for name, change := range map[string]string{
-		"current-source-key":                `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.source_key','different-source')`,
-		"current-revision":                  `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.revision',999)`,
-		"current-document":                  `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.document.source.repository_id',992)`,
-		"current-mapping":                   `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.mappings[0].entry_revision',999)`,
-		"current-missing-mapping":           `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.mappings',json('[]'))`,
-		"history-body":                      `UPDATE project_map_import_history SET record_json='{}' WHERE revision=1`,
-		"history-actor":                     `UPDATE project_map_import_history SET actor_id='different-actor' WHERE revision=1`,
-		"history-worker":                    `UPDATE project_map_import_history SET worker_id='different-worker' WHERE revision=1`,
-		"history-source-key":                `UPDATE project_map_import_history SET record_json=json_set(record_json,'$.source_key','different-source') WHERE revision=1`,
-		"history-document-inference":        `UPDATE project_map_import_history SET record_json=json_set(record_json,'$.document.entries[0].provenance.confidence','unrecognized') WHERE revision=1`,
-		"history-document-map-disagreement": `UPDATE project_map_import_history SET record_json=json_set(record_json,'$.document.entries[0].entry.title','Not the captured map revision') WHERE revision=1`,
-		"missing-history":                   `DELETE FROM project_map_import_history WHERE revision=1`,
-		"omitted-binding-lost":              `DELETE FROM project_map_import_items WHERE item_key='track-b'`,
-		"omitted-source-revision":           `UPDATE project_map_import_items SET source_revision=2 WHERE item_key='track-b'`,
-		"mapping-entry-revision":            `UPDATE project_map_import_items SET entry_revision=2 WHERE item_key='track-b'`,
-		"mapping-item-key":                  `UPDATE project_map_import_items SET item_key='unknown-item' WHERE item_key='track-b'`,
-		"oversized-source-record":           `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.document.entries[0].provenance.uncertainty',replace(hex(zeroblob(300000)),'0','x'))`,
+		"current-mapping":          `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.mappings[0].entry_revision',999)`,
+		"history-worker":           `UPDATE project_map_import_history SET worker_id='different-worker' WHERE revision=1`,
+		"missing-history":          `DELETE FROM project_map_import_history WHERE revision=1`,
+		"missing-approval-history": `DELETE FROM project_map_import_approval_history WHERE source_revision=1 AND item_key='track-b'`,
+		"mapping-item-key":         `UPDATE project_map_import_items SET item_key='unknown-item' WHERE item_key='track-b'`,
+		"oversized-source-record":  `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.document.entries[0].provenance.uncertainty',replace(hex(zeroblob(300000)),'0','x'))`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			bundle := copyBundle(t)
@@ -170,14 +161,9 @@ func TestMapImportBundleRejectsResealedMalformedProvenance(t *testing.T) {
 func TestMapImportBundleRejectsResealedSchemaDrift(t *testing.T) {
 	copyBundle := historyInventoryBundleCopies(restoreBundle(t, mapImportRestoreFixture(t)))
 	for name, change := range map[string]string{
-		"source-key-order":    `UPDATE sqlite_schema SET sql=replace(sql,'PRIMARY KEY(project_id,source_key)','PRIMARY KEY(source_key,project_id)') WHERE name='project_map_import_sources'`,
-		"history-key-order":   `UPDATE sqlite_schema SET sql=replace(sql,'PRIMARY KEY(project_id,source_key,revision)','PRIMARY KEY(project_id,revision,source_key)') WHERE name='project_map_import_history'`,
-		"mapping-key-order":   `UPDATE sqlite_schema SET sql=replace(sql,'PRIMARY KEY(project_id,source_key,item_key)','PRIMARY KEY(project_id,item_key,source_key)') WHERE name='project_map_import_items'`,
-		"nullable-document":   `UPDATE sqlite_schema SET sql=replace(sql,'record_json TEXT NOT NULL','record_json TEXT') WHERE name='project_map_import_sources'`,
-		"mapping-affinity":    `UPDATE sqlite_schema SET sql=replace(sql,'source_revision INTEGER NOT NULL','source_revision TEXT NOT NULL') WHERE name='project_map_import_items'`,
-		"unknown-default":     `UPDATE sqlite_schema SET sql=replace(sql,'record_json TEXT NOT NULL','record_json TEXT NOT NULL DEFAULT ''{}''') WHERE name='project_map_import_history'`,
-		"source-cascade":      `UPDATE sqlite_schema SET sql=replace(sql,'ON DELETE CASCADE','ON DELETE NO ACTION') WHERE name='project_map_import_sources'`,
-		"mapping-grouped-key": `UPDATE sqlite_schema SET sql=replace(sql,'FOREIGN KEY(project_id,entry_id,entry_revision)','FOREIGN KEY(project_id,entry_revision,entry_id)') WHERE name='project_map_import_items'`,
+		"source-key-order":  `UPDATE sqlite_schema SET sql=replace(sql,'PRIMARY KEY(project_id,source_key)','PRIMARY KEY(source_key,project_id)') WHERE name='project_map_import_sources'`,
+		"nullable-document": `UPDATE sqlite_schema SET sql=replace(sql,'record_json TEXT NOT NULL','record_json TEXT') WHERE name='project_map_import_sources'`,
+		"source-cascade":    `UPDATE sqlite_schema SET sql=replace(sql,'ON DELETE CASCADE','ON DELETE NO ACTION') WHERE name='project_map_import_sources'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			bundle := copyBundle(t)

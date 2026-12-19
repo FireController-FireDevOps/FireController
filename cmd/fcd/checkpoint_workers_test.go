@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // One operator-owned reader supplies both source reads and publication I/O.
@@ -124,6 +124,8 @@ func TestCheckpointWorkersStartupFailureCancelsAndJoinsStartedSiblings(t *testin
 }
 
 func TestCheckpointWorkersRuntimeFailureCancelsAndJoinsStartedSiblings(t *testing.T) {
+	// A persistent failure exhausts the restart budget and stays fatal.
+	shortWorkerRestarts(t, 1)
 	store, engine := sourceWorkersFixture(t)
 	provider := &checkpointWorkerProvider{}
 	driver := &sourceStartupObserver{sourceBoundDriver: sourceBoundDriver{reader: provider}, canceled: make(chan struct{}), release: make(chan struct{})}

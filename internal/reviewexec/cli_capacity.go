@@ -4,10 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
+
+// cliAdmissionMargin treats still-live runs admitted shortly before an
+// allowance observation as not yet reflected in it.
+const cliAdmissionMargin = 5 * time.Minute
 
 const cliCapacityObservationCandidates = 8
 
@@ -68,6 +76,43 @@ func (e *Engine) cliLimit() int64 {
 	return e.cliParallelLimit
 }
 
+// maxCLIWorkerSlots bounds the supervisor's CLI workers. The live
+// settings.review.cli_slots value (default 4: CLI processes share the
+// controller's 1536 MiB memory limit, one review peaked at 215 MiB; Ben,
+// 11 Dec 2026) gates how many of them may start a run.
+const maxCLIWorkerSlots = 16
+
+// cliWorkerSlots is the parallel limit times the distinct CLI logins across
+// capabilities, capped at maxCLIWorkerSlots. The instance slot setting,
+// per-login limits and allowance still gate each start.
+func (e *Engine) cliWorkerSlots() int64 {
+	type login struct{ provider, account string }
+	logins := map[login]bool{}
+	for _, capability := range e.capabilities {
+		if !slices.Contains(capability.Channels, "cli") {
+			continue
+		}
+		for _, account := range capability.cliAccounts(capability.cliPooled("cli")) {
+			logins[login{account.Provider, account.Account}] = true
+		}
+	}
+	return min(e.cliLimit()*int64(max(len(logins), 1)), maxCLIWorkerSlots)
+}
+
+// cliInstanceFull reports whether the instance already runs as many CLI
+// reviews as settings.review.cli_slots allows.
+func cliInstanceFull(ctx context.Context, q EvidenceQuery) (bool, error) {
+	slots := 4
+	if tx, ok := q.(*sql.Tx); ok {
+		slots, _ = opvars.IntSetting(ctx, tx, "", settingsmodel.CLISlots)
+	}
+	var live int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM review_execution_reservations WHERE action_class='cli' AND execution_ended_at=''`).Scan(&live); err != nil {
+		return false, err
+	}
+	return live >= slots, nil
+}
+
 // cliAccountFree returns how many more CLI runs the account may start. It is
 // read in the caller's transaction; a write transaction makes it atomic.
 func (e *Engine) cliAccountFree(ctx context.Context, q EvidenceQuery, provider, account string) (int64, error) {
@@ -93,41 +138,30 @@ func (e *Engine) cliAccountFree(ctx context.Context, q EvidenceQuery, provider, 
 		return 0, err
 	}
 	quota := allowance - admitted - preparing
-	// A stale forecast may admit one new preparation, not a review run.
-	// The normal account cooldown and final attempt-bound allowance
-	// still apply. StartAttempt's writer serializes the reservation, so
-	// any already preparing peer owns this single observation opportunity.
-	now := e.sampleExecutionTime()
-	stale := at.Before(now) && !freshAllowanceObservation(at.Format(time.RFC3339Nano), now)
-	if quota < 1 && preparing == 0 && (live == 0 || stale) {
+	// With nothing running, one preparation may refresh a stale observation;
+	// its own allowance check still refuses an exhausted account.
+	if live == 0 && quota < 1 {
 		quota = 1
 	}
 	return min(free, quota), nil
 }
 
+// cliObservedSQL is the indexed observation time, qualified for alias p.
+var cliObservedSQL = strings.ReplaceAll(core.ReviewCLIPreflightObservedSQL, "body_json", "p.body_json")
+
 // The newest candidate is not necessarily valid or still bound to the
 // account. Validate a bounded set with the authoritative allowance reader,
 // skipping damaged records rather than laundering them into account state.
 func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, account string) (int64, time.Time, error) {
-	rows, err := q.QueryContext(ctx, `WITH candidates AS (
-		SELECT a.project_id, a.id, CASE WHEN json_valid(p.body_json) AND length(CAST(p.body_json AS BLOB))<=8192
-			THEN json_extract(p.body_json,'$.observation.observed_at') END AS observed
-		FROM review_cli_preflight p JOIN review_execution_attempts a ON a.id=p.attempt_id
-		WHERE a.provider=? AND a.account=?
-		-- An unused preparation detached by a pause keeps its historical
-		-- observation, but must not replace a live account forecast.
-		AND NOT (a.state='held' AND a.revision=2 AND a.anchor_json='null' AND a.intent='' AND a.external_id=''
-		    AND EXISTS(SELECT 1 FROM review_operations o WHERE o.id=a.operation_id AND o.project_id=a.project_id
-		        AND o.channel='cli' AND o.attempt_id<>a.id)
-		    AND EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=a.id AND t.revision=a.revision
-		        AND t.state='held' AND t.reason='pull_scheduling_paused' AND t.external_id='')
-		    AND NOT EXISTS(SELECT 1 FROM review_execution_reservations r WHERE r.attempt_id=a.id)
-		    AND NOT EXISTS(SELECT 1 FROM review_execution_evidence v WHERE v.attempt_id=a.id))
-	)
-	SELECT project_id,id FROM candidates WHERE typeof(observed)='text' AND julianday(observed) IS NOT NULL AND substr(observed,-1)='Z'
-	-- Dropping the canonical UTC suffix puts whole seconds before their
-	-- fractional forms, retaining all digits before applying the limit.
-	ORDER BY rtrim(observed,'Z') COLLATE BINARY DESC, id LIMIT ?`, provider, account, cliCapacityObservationCandidates)
+	// Walk the observation-time index newest first; the outer ordering keeps
+	// the exact tie-break among a margin of the newest records.
+	rows, err := q.QueryContext(ctx, `SELECT project_id,id FROM (
+		SELECT a.project_id, a.id, `+cliObservedSQL+` AS observed, json_extract(p.body_json,'$.observation.observed_at') AS text
+		FROM review_cli_preflight p INDEXED BY review_cli_preflight_observed
+		CROSS JOIN review_execution_attempts a ON a.id=p.attempt_id
+		WHERE a.provider=? AND a.account=? AND `+cliObservedSQL+` IS NOT NULL
+		ORDER BY `+cliObservedSQL+` DESC LIMIT ?
+	) ORDER BY observed DESC, text DESC, id LIMIT ?`, provider, account, 4*cliCapacityObservationCandidates, cliCapacityObservationCandidates)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -165,7 +199,7 @@ func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, 
 		}
 		record, err := readCLIAllowanceRecord(ctx, q, o, a)
 		if err != nil {
-			if storedAllowanceUnavailable(err) || isWaitUnavailable(err) || errors.Is(err, errAllowanceObservationAbsent) {
+			if storedAllowanceUnavailable(err) || errors.Is(err, errAllowanceObservationAbsent) {
 				continue
 			}
 			return 0, time.Time{}, err
@@ -180,28 +214,23 @@ func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, 
 
 func cliAdmittedSince(ctx context.Context, q EvidenceQuery, provider, account, except string, at time.Time) (int64, error) {
 	var count int64
-	// An earlier admission may still be running at the observation. Keep
-	// accounting for it across process exit and settlement unless journal
+	// A just-admitted run may start after the observation. Keep accounting
+	// for it across process exit and settlement unless bounded journal
 	// evidence places completion strictly before the observation.
-	// Stored local times are canonical UTC RFC3339Nano. Drop the terminal Z
-	// so exact whole seconds sort before their fractional forms, preserving
-	// all nine digits without changing persisted or wire timestamps.
-	cutoff := at.UTC().Format("2006-01-02T15:04:05.999999999")
+	cutoff := at.UTC().Format(time.RFC3339Nano)
 	err := q.QueryRowContext(ctx, `SELECT count(*) FROM review_execution_transitions t
 		JOIN review_execution_attempts a ON a.id=t.attempt_id JOIN review_operations o ON o.id=a.operation_id
 		WHERE t.reason='admitted' AND o.channel='cli' AND a.provider=? AND a.account=? AND a.id<>?
-		AND julianday(t.created_at) IS NOT NULL
-		AND (rtrim(t.created_at,'Z')>=? OR (
-			NOT EXISTS (SELECT 1 FROM review_execution_reservations r
+		AND (julianday(t.created_at)>=julianday(?) OR (
+			julianday(t.created_at)>julianday(?)
+			AND NOT EXISTS (SELECT 1 FROM review_execution_reservations r
 				WHERE r.attempt_id=a.id AND r.action_class='cli'
-				AND julianday(r.execution_ended_at) IS NOT NULL
-					AND rtrim(r.execution_ended_at,'Z')>=rtrim(t.created_at,'Z') AND rtrim(r.execution_ended_at,'Z')<?)
+				AND julianday(r.execution_ended_at)>=julianday(t.created_at) AND julianday(r.execution_ended_at)<julianday(?))
 			AND NOT EXISTS (SELECT 1 FROM review_execution_transitions completed
 				WHERE completed.attempt_id=a.id AND completed.revision=a.revision AND completed.revision>t.revision
 				AND completed.state=a.state AND completed.state IN ('completed','failed','cancelled','rate_limited')
-				AND julianday(completed.created_at) IS NOT NULL
-					AND rtrim(completed.created_at,'Z')>=rtrim(t.created_at,'Z') AND rtrim(completed.created_at,'Z')<?)
-		))`, provider, account, except, cutoff, cutoff, cutoff).Scan(&count)
+				AND julianday(completed.created_at)>=julianday(t.created_at) AND julianday(completed.created_at)<julianday(?))
+		))`, provider, account, except, cutoff, at.Add(-cliAdmissionMargin).UTC().Format(time.RFC3339Nano), cutoff, cutoff).Scan(&count)
 	return count, err
 }
 
@@ -229,11 +258,6 @@ func (e *Engine) requireCLIAdmissionCapacity(ctx context.Context, tx *sql.Tx, o 
 	at, err := time.Parse(time.RFC3339Nano, record.Observation.ObservedAt)
 	if err != nil {
 		return allowanceUnavailable()
-	}
-	// Recheck the original attempt-bound measurement at final admission.
-	// Forecast freshness and time spent publishing preparation are not proof.
-	if !freshAllowanceObservation(record.Observation.ObservedAt, time.Now()) {
-		return sourceHold("allowance_unavailable")
 	}
 	admitted, err := cliAdmittedSince(ctx, tx, a.Provider, a.Account, a.ID, at)
 	if err != nil {

@@ -1,7 +1,6 @@
 package offsite
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,14 +55,8 @@ func InspectBatchInstallation(path string) (BatchInstallationInspection, error) 
 func installationPathState(path, kind string, private bool) string {
 	// Refuse aliases in every component rather than inspecting a different target
 	// from the one the installation manifest appears to name.
-	ancestors := []string{path}
-	for p := filepath.Dir(path); p != ancestors[len(ancestors)-1]; p = filepath.Dir(p) {
-		ancestors = append(ancestors, p)
-	}
-	var info fs.FileInfo
-	for i := len(ancestors) - 1; i >= 0; i-- {
-		var err error
-		info, err = os.Lstat(ancestors[i])
+	for p := path; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return "missing"
@@ -73,9 +66,16 @@ func installationPathState(path, kind string, private bool) string {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return "symlink"
 		}
-		if i != 0 && !info.IsDir() {
+		if p != path && !info.IsDir() {
 			return "wrong_type"
 		}
+		if filepath.Dir(p) == p {
+			break
+		}
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "unavailable"
 	}
 	if kind == "directory" {
 		if !info.IsDir() {

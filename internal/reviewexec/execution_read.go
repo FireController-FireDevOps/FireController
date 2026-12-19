@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // ExecutionConfiguration describes stored project settings, not capability
@@ -30,10 +30,7 @@ func (e *Engine) ReadExecutionConfiguration(ctx context.Context, scope core.Scop
 		if err != nil {
 			return err
 		}
-		if revision < 1 || validateConfigurationShape(configuration) != nil {
-			return core.Fail("storage_unavailable", "Stored review configuration is unavailable.", 500)
-		}
-		result = ExecutionConfiguration{ProjectID: scope.ProjectID, Revision: revision, CapabilityID: configuration.CapabilityID, Mode: configuration.Mode, QueueSortMode: queueSortMode(configuration), Queue: configuration.Queue, Channels: configuration.Channels, Paused: configuration.Paused}
+		result = ExecutionConfiguration{ProjectID: scope.ProjectID, Revision: revision, CapabilityID: configuration.CapabilityID, Mode: configuration.Mode, QueueSortMode: configuration.QueueSortMode, Queue: configuration.Queue, Channels: configuration.Channels, Paused: configuration.Paused}
 		return nil
 	})
 	if err != nil {

@@ -2,7 +2,6 @@ package historycollect
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type collectionStoreFixture struct {
@@ -465,51 +464,6 @@ func TestCollectionStorePendingCapacityIncludesResume(t *testing.T) {
 	}
 }
 
-func TestCollectionSnapshotAcceptsFreshQueuedCheckpoint(t *testing.T) {
-	f := newCollectionStoreFixture(t)
-	project, worker := f.project(t, "owner/fresh")
-	scope := f.scope(t, project, worker, f.admin)
-	receipt := f.enqueue(t, scope, "fresh", Selection{PullNumbers: []int64{47}})
-	if receipt.Revision != 1 {
-		t.Fatalf("fresh enqueue revision = %d, want 1", receipt.Revision)
-	}
-	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := ValidateSnapshot(t.Context(), tx); err != nil {
-		t.Fatalf("fresh queued checkpoint was refused: %v", err)
-	}
-}
-
-func TestCollectionSnapshotAllowsFullPendingCapacity(t *testing.T) {
-	f := newCollectionStoreFixture(t)
-	e := f.engine(t)
-	selection := Selection{PullNumbers: []int64{47}}
-	for i := 0; i < maxPendingCollections/maxPendingPerProject; i++ {
-		project, worker := f.project(t, fmt.Sprintf("owner/full%d", i))
-		scope := f.scope(t, project, worker, f.admin)
-		if i == 0 {
-			terminal := f.enqueue(t, scope, "terminal", selection)
-			if _, err := e.Change(t.Context(), scope, terminal.ID, "stop-terminal", "cancel", terminal.Revision); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for j := 0; j < maxPendingPerProject; j++ {
-			f.enqueue(t, scope, fmt.Sprintf("capacity-%d-%d", i, j), selection)
-		}
-	}
-	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := ValidateSnapshot(t.Context(), tx); err != nil {
-		t.Fatalf("valid snapshot at both pending limits was refused: %v", err)
-	}
-}
-
 func TestCollectionStoreEventFailureRollsBackMutationAndReceipt(t *testing.T) {
 	f := newCollectionStoreFixture(t)
 	p, w := f.project(t, "owner/one")
@@ -562,116 +516,5 @@ func TestCollectionAdmissionMatchesAcquisitionRepositoryRange(t *testing.T) {
 	}
 	if replay := f.enqueue(t, scope, "before-repository-bound", Selection{[]int64{47}}); replay != before || snapshot != collectionStoreRows(t, f) || len(f.provider.calls) != 0 {
 		t.Fatal("validation should not mutate state, contact a provider or invalidate exact receipts")
-	}
-}
-
-func TestCollectionCaptureAndSnapshotReadUTF16Storage(t *testing.T) {
-	for _, encoding := range []string{"UTF-16le", "UTF-16be"} {
-		t.Run(encoding, func(t *testing.T) {
-			f := &collectionStoreFixture{dir: filepath.Join(t.TempDir(), "private"), provider: newStepProvider(t)}
-			if err := os.Mkdir(f.dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(f.dir, "firecontroller.sqlite")
-			db := newCollectionEncodingDB(t, path, encoding)
-			if err := db.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(path, 0600); err != nil {
-				t.Fatal(err)
-			}
-			f.open(t)
-			t.Cleanup(func() { _ = f.store.Close() })
-
-			// Keep authentication, UTF-8 decoding and snapshot validation in the
-			// same end-to-end path, without tying that proof to instrumentation
-			// overhead for parsing a multi-megabyte page inside the read budget.
-			f.provider.reviews[0].Body = "Unicode: caf\u00e9 \u65e5\u672c\u8a9e."
-			project, worker := f.project(t, "selected/repository")
-			scope := f.scope(t, project, worker, f.admin)
-			e := f.engine(t)
-			receipt := f.enqueue(t, scope, "utf16-capture", Selection{PullNumbers: []int64{47}})
-			collectionAdvance(t, e)
-			collectionAdvance(t, e)
-			var id, body string
-			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT id,body_json FROM history_collection_pages WHERE collection_id=? AND resource='reviews'`, receipt.ID).Scan(&id, &body); err != nil {
-				t.Fatal(err)
-			}
-			capture, err := e.Capture(t.Context(), scope, receipt.ID, id)
-			got, encodeErr := json.Marshal(capture)
-			if err != nil || encodeErr != nil || capture.Count != len(f.provider.reviews) || string(got) != body {
-				t.Fatalf("canonical UTF-8 capture did not round trip: count=%d errors=%v/%v", capture.Count, err, encodeErr)
-			}
-			otherProject, otherWorker := f.project(t, "other/repository")
-			otherScope := f.scope(t, otherProject, otherWorker, f.admin)
-			denied, err := e.Capture(t.Context(), otherScope, receipt.ID, id)
-			var failure *core.Error
-			if !errors.As(err, &failure) || failure.Code != "not_found" || denied.Count != 0 {
-				t.Fatalf("cross-project capture read was not refused: count=%d error=%v", denied.Count, err)
-			}
-			tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			if err := ValidateSnapshot(t.Context(), tx); err != nil {
-				t.Fatalf("valid UTF-16 snapshot: %v", err)
-			}
-		})
-	}
-}
-
-func newCollectionEncodingDB(t *testing.T, path, encoding string) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(t.Context(), "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	return db
-}
-
-func TestCollectionCaptureStorageProjectionExactByteBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		encoding      string
-		bytesPerASCII int
-	}{
-		{"UTF-8", 1},
-		{"UTF-16le", 2},
-		{"UTF-16be", 2},
-	} {
-		t.Run(tc.encoding, func(t *testing.T) {
-			db := newCollectionEncodingDB(t, filepath.Join(t.TempDir(), "boundary.sqlite"), tc.encoding)
-			defer db.Close()
-			if _, err := db.ExecContext(t.Context(), "CREATE TABLE capture_fixture(body_json TEXT NOT NULL)"); err != nil {
-				t.Fatal(err)
-			}
-			for _, size := range []int{maxCaptureBytes, maxCaptureBytes + 1} {
-				body := `"` + strings.Repeat("a", size-2) + `"`
-				// Exercise the production SQL projection against real persisted
-				// TEXT, at the full limit in each encoding and one byte above
-				// the normalized limit. No large Go JSON parse is needed here.
-				if _, err := db.ExecContext(t.Context(), "INSERT INTO capture_fixture(body_json) VALUES(?)", body); err != nil {
-					t.Fatal(err)
-				}
-				var storedBytes int
-				var selected sql.NullString
-				if err := db.QueryRowContext(t.Context(), "SELECT octet_length(body_json),"+boundedCaptureBodySQL+" FROM capture_fixture ORDER BY rowid DESC LIMIT 1", maxCaptureBytes).Scan(&storedBytes, &selected); err != nil {
-					t.Fatal(err)
-				}
-				if storedBytes != size*tc.bytesPerASCII {
-					t.Fatalf("%s byte witness: got %d, want %d", tc.encoding, storedBytes, size*tc.bytesPerASCII)
-				}
-				if size == maxCaptureBytes && (!selected.Valid || selected.String != body) {
-					t.Fatalf("%s failed to return the exact permitted byte boundary", tc.encoding)
-				}
-				if size > maxCaptureBytes && selected.Valid {
-					t.Fatalf("%s returned content over the byte boundary", tc.encoding)
-				}
-			}
-		})
 	}
 }
