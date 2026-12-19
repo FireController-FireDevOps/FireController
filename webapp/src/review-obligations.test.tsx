@@ -315,6 +315,36 @@ describe('private carried review work', () => {
     }
   });
 
+  it('describes missing original and resolution evidence independently', () => {
+    const f = fixture();
+    try {
+      const resolved: AdoptionObligationDetail = {
+        ...detail,
+        status: 'resolved',
+        revision: 2,
+        resolution: {
+          revision: 2, reason: 'Verified after cutover', evidence: [],
+          actor_id: 'principal_two', worker_id: 'worker_two', resolved_at: '2026-10-23T01:00:00Z',
+        },
+      };
+      const missingResolution = f.render(<CarriedObligationContent value={resolved} />);
+      expect(missingResolution).toContain('source:run-1/finding-1');
+      expect(missingResolution).toContain('No evidence pointers were recorded for this resolution.');
+      expect(missingResolution).not.toContain('No original evidence pointers were retained.');
+
+      const missingOriginal = f.render(<CarriedObligationContent value={{
+        ...resolved,
+        original: { ...resolved.original, evidence: [] },
+        resolution: { ...resolved.resolution!, evidence: ['commit:verified-current-head'] },
+      }} />);
+      expect(missingOriginal).toContain('No original evidence pointers were retained.');
+      expect(missingOriginal).toContain('commit:verified-current-head');
+      expect(missingOriginal).not.toContain('No evidence pointers were recorded for this resolution.');
+    } finally {
+      f.client.clear();
+    }
+  });
+
   it('keeps original pending evidence distinct from later native resolution', () => {
     const f = fixture();
     try {
