@@ -137,7 +137,7 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatalf("cooldown retried the provider: %d, calls=%d", r.Code, fake.registrations)
 	}
 	fake.registrationErr = nil
-	f.e.namedCIWatches.cooldown = time.Time{}
+	clear(f.e.namedCIWatches.cooldown)
 
 	var revision int64
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT max(revision) FROM review_execution_config WHERE project_id=?`, attemptProject).Scan(&revision); err != nil {
@@ -218,5 +218,24 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	step()
 	if fake.observations != 4 {
 		t.Fatal("project configuration changed; retained watch must not poll")
+	}
+}
+
+func TestNamedCIWatchCooldownIsPerReaderAccount(t *testing.T) {
+	clock := time.Now()
+	n := &namedCIWatchRuntime{now: func() time.Time { return clock }}
+	limited := &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120}
+	if !n.backoff(16, limited) || !n.cooling(16) || n.cooling(17) {
+		t.Fatal("rate limit on one reader account must cool only that account")
+	}
+	if n.backoff(17, &reviewprovider.Error{Code: "provider_unavailable"}) || n.cooling(17) {
+		t.Fatal("non-rate-limit error cooled an account")
+	}
+	if !n.backoff(16, &reviewprovider.Error{Code: "provider_rate_limited"}) || !n.cooling(16) {
+		t.Fatal("shorter repeat limit shortened the account's delay")
+	}
+	clock = clock.Add(2 * time.Minute)
+	if n.cooling(16) {
+		t.Fatal("account cooldown did not elapse on the fake clock")
 	}
 }

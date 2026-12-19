@@ -27,12 +27,14 @@ type namedCIWatchReader struct {
 	account     int64
 }
 type namedCIWatchRuntime struct {
-	readers  map[string]namedCIWatchReader
-	flight   chan struct{}
-	start    sync.Once
-	cursor   core.NamedCIWatchCursor // only the one sweep goroutine advances it
-	cooldown time.Time               // guarded by flight, shared across named reads only
-	now      func() time.Time        // optional deterministic clock, set before use
+	readers map[string]namedCIWatchReader
+	flight  chan struct{}
+	start   sync.Once
+	cursor  core.NamedCIWatchCursor // only the one sweep goroutine advances it
+	// Guarded by flight. Keyed by the reader account that was rate limited, so
+	// capabilities sharing one account share its delay and other accounts do not.
+	cooldown map[int64]time.Time
+	now      func() time.Time // optional deterministic clock, set before use
 }
 
 // SetNamedCIWatchReader is boot-only. Only the explicitly enabled existing
@@ -77,7 +79,10 @@ func (n *namedCIWatchRuntime) clock() time.Time {
 	}
 	return time.Now()
 }
-func (n *namedCIWatchRuntime) backoff(err error) bool {
+func (n *namedCIWatchRuntime) cooling(account int64) bool {
+	return n.clock().Before(n.cooldown[account])
+}
+func (n *namedCIWatchRuntime) backoff(account int64, err error) bool {
 	var refusal *reviewprovider.Error
 	if !errors.As(err, &refusal) || refusal.Code != "provider_rate_limited" {
 		return false
@@ -89,8 +94,11 @@ func (n *namedCIWatchRuntime) backoff(err error) bool {
 	} else if refusal.RetryAfterSeconds > 60 {
 		next = now.Add(time.Duration(min(refusal.RetryAfterSeconds, 86400)) * time.Second)
 	}
-	if next.After(n.cooldown) {
-		n.cooldown = next
+	if n.cooldown == nil {
+		n.cooldown = make(map[int64]time.Time)
+	}
+	if next.After(n.cooldown[account]) {
+		n.cooldown[account] = next
 	}
 	return true
 }
@@ -191,14 +199,14 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 	if replay() {
 		return
 	}
-	if e.namedCIWatches.clock().Before(e.namedCIWatches.cooldown) {
+	if e.namedCIWatches.cooling(reader.account) {
 		core.WriteError(w, core.Fail("overloaded", "The named CI reader is cooling down; retry the same enrollment later.", 429))
 		return
 	}
 	identity, proof, err := reader.provider.QualifyNamedWatchRegistration(ctx, reviewprovider.CITarget{Repository: owner.Repository,
 		RepositoryID: owner.RepositoryID, PullNumber: input.PullNumber, HeadSHA: input.HeadSHA, BaseSHA: input.BaseSHA}, selector, reader.account)
 	if err != nil || !identity.Valid() {
-		if e.namedCIWatches.backoff(err) {
+		if e.namedCIWatches.backoff(reader.account, err) {
 			core.WriteError(w, core.Fail("provider_rate_limited", "The named CI reader was rate limited; retry the same enrollment later.", http.StatusTooManyRequests))
 			return
 		}
@@ -255,9 +263,6 @@ func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {
 		return nil
 	}
 	defer func() { <-n.flight }()
-	if n.clock().Before(n.cooldown) {
-		return nil
-	}
 	candidate, next, err := e.store.NextNamedCIWatch(ctx, n.cursor)
 	n.cursor = next
 	if err != nil {
@@ -270,11 +275,16 @@ func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {
 	if !ok || reader.fingerprint != candidate.ReaderPin.Fingerprint || reader.account != candidate.ReaderPin.Account {
 		return nil
 	}
+	// The cursor already moved on: a cooling account's watch stays retained and
+	// comes round again, while other accounts' watches keep being observed.
+	if n.cooling(reader.account) {
+		return nil
+	}
 	readCtx, cancel := context.WithTimeout(ctx, reviewprovider.CIObservationTimeout)
 	defer cancel()
 	proof, ok, err := reader.provider.QualifyNamedWatchSuccess(readCtx, candidate.Identity, reader.account)
 	if err != nil {
-		return n.namedCIWatchObservationError(ctx, err)
+		return n.namedCIWatchObservationError(ctx, reader.account, err)
 	}
 	if !ok {
 		return nil
@@ -286,8 +296,8 @@ func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {
 // A removed provider object or canceled sweep proves no result. Report other
 // unexpected failures through the daemon diagnostic sink without leaking raw
 // request or transport details, and do not settle or retry inside this sweep.
-func (n *namedCIWatchRuntime) namedCIWatchObservationError(ctx context.Context, err error) error {
-	if n.backoff(err) || ctx.Err() != nil {
+func (n *namedCIWatchRuntime) namedCIWatchObservationError(ctx context.Context, account int64, err error) error {
+	if n.backoff(account, err) || ctx.Err() != nil {
 		return nil
 	}
 	var missing *reviewprovider.Error

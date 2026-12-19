@@ -107,3 +107,7 @@ the test merge it checks out. Registration and settlement therefore prove the
 named job on that exact head while the PR keeps the same head, base and
 verified test merge. They do not claim which merge commit the run tested;
 merge coverage stays with the required gate.
+
+A rate limit on one reader account delays only that account's registrations and
+watches. Capabilities configured with the same account share its delay; watches
+for a delayed account stay retained and are observed once it is available.
