@@ -410,15 +410,23 @@ func TestMilestoneListSignedContinuation(t *testing.T) {
 		}
 		f.decode(f.call("POST", f.base()+"/batch", f.writer, map[string]any{"milestones": ms}), 200, nil)
 	}
+	f.receipt(f.call("PUT", f.base()+"/items/on-first-page", f.writer, map[string]any{"item": map[string]any{"title": "First page work", "status": "active", "milestone": "m-199"}}), 1, "created")
+	f.receipt(f.call("PUT", f.base()+"/items/on-next-page", f.writer, map[string]any{"item": map[string]any{"title": "Next page work", "status": "done", "milestone": "m-200"}}), 1, "created")
 	var first, last tracking.Page[tracking.MilestoneSummary]
 	f.decode(f.call("GET", f.base()+"/milestones?state=open", f.reader, nil), 200, &first)
 	if len(first.Items) != 200 || first.Items[0].Key != "m-000" || first.Items[199].Key != "m-199" || !first.HasMore || first.Cursor == "" {
 		t.Fatalf("first milestone page: %d %v %q", len(first.Items), first.HasMore, first.Cursor)
 	}
+	if empty, active := first.Items[198].Counts, first.Items[199].Counts; empty != (tracking.Counts{}) || active.Total != 1 || active.Active != 1 {
+		t.Fatalf("first page counts for empty and populated milestones: %+v %+v", empty, active)
+	}
 	cursor := "&cursor=" + url.QueryEscape(first.Cursor)
 	f.decode(f.call("GET", f.base()+"/milestones?state=open"+cursor, f.reader, nil), 200, &last)
 	if len(last.Items) != 1 || last.Items[0].Key != "m-200" || last.HasMore || last.Cursor != "" {
 		t.Fatalf("last milestone page: %+v", last)
+	}
+	if done := last.Items[0].Counts; done.Total != 1 || done.Done != 1 {
+		t.Fatalf("next page milestone counts: %+v", done)
 	}
 	if got := f.call("GET", f.base()+"/milestones?state=closed"+cursor, f.reader, nil); got.Code != 400 {
 		t.Fatalf("cursor crossed filter: %d %s", got.Code, got.Body)

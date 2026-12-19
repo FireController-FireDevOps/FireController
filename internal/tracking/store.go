@@ -57,28 +57,35 @@ func readItem(ctx context.Context, tx *sql.Tx, project, key string) (Item, bool,
 	return item, true, nil
 }
 
+const milestoneReadColumns = `state,revision,CASE WHEN length(CAST(record_json AS BLOB))<=? THEN record_json ELSE NULL END`
+
 func readMilestone(ctx context.Context, tx *sql.Tx, project, key string) (Milestone, bool, error) {
 	var state string
 	var revision int64
 	var raw sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT state,revision,CASE WHEN length(CAST(record_json AS BLOB))<=? THEN record_json ELSE NULL END FROM tracking_milestones WHERE project_id=? AND key=?`, maxRecordBytes, project, key).Scan(&state, &revision, &raw)
+	err := tx.QueryRowContext(ctx, `SELECT `+milestoneReadColumns+` FROM tracking_milestones WHERE project_id=? AND key=?`, maxRecordBytes, project, key).Scan(&state, &revision, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Milestone{}, false, nil
 	}
 	if err != nil {
 		return Milestone{}, false, err
 	}
+	m, err := decodeMilestoneRow(project, key, state, revision, raw)
+	return m, err == nil, err
+}
+
+func decodeMilestoneRow(project, key, state string, revision int64, raw sql.NullString) (Milestone, error) {
 	if !raw.Valid {
-		return Milestone{}, false, unavailable()
+		return Milestone{}, unavailable()
 	}
 	m, err := decodeMilestone(raw.String)
 	if err != nil {
-		return Milestone{}, false, err
+		return Milestone{}, err
 	}
 	if m.ProjectID != project || m.Key != key || m.State != state || m.Revision != revision {
-		return Milestone{}, false, unavailable()
+		return Milestone{}, unavailable()
 	}
-	return m, true, nil
+	return m, nil
 }
 
 // guard applies the optional revision guard: nil skips it, 0 requires

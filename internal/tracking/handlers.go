@@ -833,8 +833,8 @@ func listMilestones(store *core.Store) http.HandlerFunc {
 		const orderPosition = "COALESCE(json_extract(record_json,'$.position'),0)"
 		result := Page[MilestoneSummary]{Items: []MilestoneSummary{}}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			query := `SELECT key FROM tracking_milestones WHERE project_id=?`
-			args := []any{scope.ProjectID}
+			query := `SELECT key,` + milestoneReadColumns + ` FROM tracking_milestones WHERE project_id=?`
+			args := []any{maxRecordBytes, scope.ProjectID}
 			if state != "" {
 				query += ` AND state=?`
 				args = append(args, state)
@@ -847,32 +847,36 @@ func listMilestones(store *core.Store) http.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			var keys []string
+			var milestones []Milestone
 			for rows.Next() {
-				var k string
-				if err := rows.Scan(&k); err != nil {
-					rows.Close()
-					return err
+				if len(milestones) == limit {
+					result.HasMore = true
+					break
 				}
-				keys = append(keys, k)
+				var key, state string
+				var revision int64
+				var raw sql.NullString
+				if err := rows.Scan(&key, &state, &revision, &raw); err != nil {
+					rows.Close()
+					return unavailable()
+				}
+				m, err := decodeMilestoneRow(scope.ProjectID, key, state, revision, raw)
+				if err != nil {
+					rows.Close()
+					return unavailable()
+				}
+				milestones = append(milestones, m)
 			}
 			rows.Close()
 			if err := rows.Err(); err != nil {
 				return err
 			}
-			if len(keys) > limit {
-				keys, result.HasMore = keys[:limit], true
+			counts, err := milestonePageCounts(ctx, tx, scope.ProjectID, milestones)
+			if err != nil {
+				return err
 			}
-			for _, k := range keys {
-				m, exists, err := readMilestone(ctx, tx, scope.ProjectID, k)
-				if err != nil || !exists {
-					return unavailable()
-				}
-				counts, err := countBy(ctx, tx, `SELECT status,count(*) FROM tracking_items WHERE project_id=? AND milestone_key=? GROUP BY status`, scope.ProjectID, k)
-				if err != nil {
-					return err
-				}
-				result.Items = append(result.Items, MilestoneSummary{Key: m.Key, Title: m.Title, State: m.State, TargetDate: m.TargetDate, Revision: m.Revision, Counts: counts})
+			for _, m := range milestones {
+				result.Items = append(result.Items, MilestoneSummary{Key: m.Key, Title: m.Title, State: m.State, TargetDate: m.TargetDate, Revision: m.Revision, Counts: counts[m.Key]})
 				position, key = m.Position, m.Key
 			}
 			if result.HasMore {
@@ -882,6 +886,40 @@ func listMilestones(store *core.Store) http.HandlerFunc {
 		})
 		respond(w, result, err, http.StatusOK)
 	}
+}
+
+// Only count the emitted page, not lookahead or other project milestones.
+func milestonePageCounts(ctx context.Context, tx *sql.Tx, project string, milestones []Milestone) (map[string]Counts, error) {
+	counts := make(map[string]Counts, len(milestones))
+	if len(milestones) == 0 {
+		return counts, nil
+	}
+	args := make([]any, 1, len(milestones)+1)
+	args[0] = project
+	for _, m := range milestones {
+		args = append(args, m.Key)
+		counts[m.Key] = Counts{}
+	}
+	placeholders := strings.Repeat("?,", len(milestones)-1) + "?"
+	rows, err := tx.QueryContext(ctx, `SELECT milestone_key,status,count(*) FROM tracking_items WHERE project_id=? AND milestone_key IN (`+placeholders+`) GROUP BY milestone_key,status`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, status string
+		var n int64
+		if err := rows.Scan(&key, &status, &n); err != nil {
+			return nil, err
+		}
+		c, ok := counts[key]
+		if !ok || !validStatus(status) {
+			return nil, unavailable()
+		}
+		c.Add(status, n)
+		counts[key] = c
+	}
+	return counts, rows.Err()
 }
 
 func getMilestone(store *core.Store) http.HandlerFunc {
