@@ -22,6 +22,8 @@ import (
 // replacement is an owned blocked-review condition for the PR's review owner
 // (BlockedPulls).
 const (
+	HostedReplyCallTimeout     = 30 * time.Second // Existing per-check provider timeout.
+	HostedReplyCooldownElapsed = "reply_cooldown_window_elapsed"
 	HostedReplyWaitReason      = "hosted_allowance_reply_pending"
 	hostedReplyWaitWindow      = 2 * time.Hour
 	hostedReplyWaitGenerations = 3
@@ -165,32 +167,34 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 		if err := e.adoptHostedReplyWaits(ctx, tx, now); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT operation_id,project_id,attempt_id,pull_number,head_sha,checks,next_check_at FROM review_hosted_reply_waits WHERE state='waiting' AND capability_fingerprint=? ORDER BY next_check_at,operation_id`, capability.Fingerprint)
+		rows, err := tx.QueryContext(ctx, `SELECT operation_id,project_id,attempt_id,pull_number,head_sha,checks,next_check_at,deadline_at,outcome FROM review_hosted_reply_waits WHERE state='waiting' AND capability_fingerprint=? ORDER BY next_check_at,operation_id`, capability.Fingerprint)
 		if err != nil {
 			return err
 		}
 		type waiting struct {
-			check   HostedReplyCheck
-			attempt string
-			next    time.Time
+			check          HostedReplyCheck
+			attempt        string
+			next, deadline time.Time
+			outcome        string
 		}
 		var all []waiting
 		for rows.Next() {
 			var w waiting
-			var next string
-			if err := rows.Scan(&w.check.OperationID, &w.check.ProjectID, &w.attempt, &w.check.PullNumber, &w.check.HeadSHA, &w.check.Checks, &next); err != nil {
+			var next, deadline string
+			if err := rows.Scan(&w.check.OperationID, &w.check.ProjectID, &w.attempt, &w.check.PullNumber, &w.check.HeadSHA, &w.check.Checks, &next, &deadline, &w.outcome); err != nil {
 				rows.Close()
 				return err
 			}
-			w.next = replyWaitTime(next)
+			w.next, w.deadline = replyWaitTime(next), replyWaitTime(deadline)
 			all = append(all, w)
 		}
 		if err := rows.Close(); err != nil {
 			return err
 		}
+		settled := 0
 		for _, w := range all {
 			// The last check is scheduled at the deadline; its result ends the wait.
-			if now.Before(w.next) || len(result) >= hostedReplyWaitBatch {
+			if now.Before(w.next) || len(result)+settled >= hostedReplyWaitBatch {
 				continue
 			}
 			o, err := readOperationBase(ctx, tx, w.check.ProjectID, w.check.OperationID)
@@ -200,6 +204,17 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 			if o.State != "held" || o.Reason != HostedReplyWaitReason || o.AttemptID != w.attempt {
 				if err := endHostedReplyWait(ctx, tx, o.ID, "superseded", "operation_changed", "", now); err != nil {
 					return err
+				}
+				continue
+			}
+			if w.outcome == HostedReplyCooldownElapsed {
+				// A known reply left no full provider call slot. Settle without a
+				// read or re-ask, and never before the retained deadline.
+				if !w.deadline.IsZero() && !now.Before(w.deadline) {
+					if err := endHostedReplyWait(ctx, tx, o.ID, "expired", w.outcome, "", now); err != nil {
+						return err
+					}
+					settled++
 				}
 				continue
 			}
@@ -343,11 +358,14 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 		if seen.RetryNotBefore.After(now) {
 			next := seen.RetryNotBefore.UTC().Format(time.RFC3339Nano)
 			end := deadline
-			if seen.RetryNotBefore.After(replyWaitTime(deadline)) {
+			cutoff := replyWaitTime(deadline)
+			if seen.RetryNotBefore.After(cutoff) {
 				end = seen.RetryNotBefore.Add(time.Minute).UTC().Format(time.RFC3339Nano)
+			} else if cutoff.Sub(seen.RetryNotBefore) < HostedReplyCallTimeout {
+				next, result.Outcome = deadline, HostedReplyCooldownElapsed
 			}
 			result.Checks, result.NextCheckAt, result.DeadlineAt = checks+1, next, end
-			_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET checks=?,next_check_at=?,deadline_at=?,updated_at=? WHERE operation_id=? AND state='waiting' AND checks=?`, checks+1, next, end, now.Format(time.RFC3339Nano), check.OperationID, checks)
+			_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET checks=?,next_check_at=?,deadline_at=?,outcome=?,updated_at=? WHERE operation_id=? AND state='waiting' AND checks=?`, checks+1, next, end, result.Outcome, now.Format(time.RFC3339Nano), check.OperationID, checks)
 			return err
 		}
 		// End the wait first so the request guard below does not refuse its

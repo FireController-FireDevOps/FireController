@@ -63,7 +63,7 @@ func (d *HostedDriver) checkReplyWaits(ctx context.Context) {
 // attributed to this query is ignored, so a late answer to another query never
 // drives this wait.
 func (d *HostedDriver) observeReply(ctx context.Context, check reviewexec.HostedReplyCheck) (reviewexec.HostedReplyObservation, error) {
-	ctx, cancel := context.WithTimeout(reviewprovider.WithGitHubCaller(ctx, "hosted_recovery"), 30*time.Second)
+	ctx, cancel := context.WithTimeout(reviewprovider.WithGitHubCaller(ctx, "hosted_recovery"), reviewexec.HostedReplyCallTimeout)
 	defer cancel()
 	query := check.Query
 	repository := query.Anchor.Repository

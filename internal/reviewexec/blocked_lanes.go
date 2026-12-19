@@ -22,8 +22,9 @@ type BlockedPull struct {
 	Lanes       []string
 	// Recipient, when set, is who must act instead of the PR's review owner:
 	// the worker whose explicit request went stale.
-	Recipient       string
-	RestackConflict string
+	Recipient          string
+	RestackConflict    string
+	HostedReplyOutcome string
 }
 
 // ownerFixedHolds are lane holds only the PR's owner can clear. A
@@ -208,7 +209,7 @@ const unansweredHostedReplyAge = 7 * 24 * time.Hour
 // a new head or closing the PR clears it.
 func unansweredHostedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPull, error) {
 	cutoff := since.Add(-unansweredHostedReplyAge).UTC().Format(time.RFC3339Nano)
-	rows, err := tx.QueryContext(ctx, `SELECT o.project_id,p.name,o.pull_number,o.head_sha FROM review_operations o JOIN projects p ON p.id=o.project_id
+	rows, err := tx.QueryContext(ctx, `SELECT o.project_id,p.name,o.pull_number,o.head_sha,w.outcome FROM review_operations o JOIN projects p ON p.id=o.project_id
  JOIN review_hosted_reply_waits w ON w.operation_id=o.id
  WHERE o.channel='hosted' AND o.state='held' AND o.reason=? AND w.state IN ('expired','replied') AND w.replacement_operation_id='' AND w.updated_at>=?
  AND NOT `+HostedPullClosedSQL("o")+`
@@ -221,7 +222,7 @@ func unansweredHostedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]
 	var out []BlockedPull
 	for rows.Next() {
 		var b BlockedPull
-		if err := rows.Scan(&b.ProjectID, &b.ProjectName, &b.PullNumber, &b.Head); err != nil {
+		if err := rows.Scan(&b.ProjectID, &b.ProjectName, &b.PullNumber, &b.Head, &b.HostedReplyOutcome); err != nil {
 			return nil, err
 		}
 		if !sha.MatchString(b.Head) {

@@ -181,3 +181,77 @@ func TestHostedReplyWaitPositiveDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedReplyCooldownWithNoFullCallSlotSettlesAtDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		gap      time.Duration
+		wantHold bool
+	}{
+		{"just under call timeout", HostedReplyCallTimeout - time.Nanosecond, true},
+		{"at deadline", 0, true},
+		{"exact call timeout", HostedReplyCallTimeout, false},
+		{"strictly later floor retains extension", -time.Nanosecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAttemptFixture(t)
+			f.configure(t, attemptProject, "test-capability", 0, false)
+			o := f.enqueue(t, attemptProject, "floor-wait", "hosted", 2, 1)
+			a := f.start(t, attemptProject, o)
+			if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", HostedReplyWaitReason, ""); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().UTC().Truncate(time.Second).Add(2 * time.Minute)
+			now := deadline.Add(-time.Minute)
+			e, err := New(f.store, attemptCapabilities, WithExecutionClock(func() time.Time { return now }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp := deadline.Format(time.RFC3339Nano)
+			if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_hosted_reply_waits
+				(operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,updated_at)
+				SELECT id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,0,'waiting',0,?,?,? FROM review_operations WHERE id=?`, stamp, stamp, stamp, o.ID); err != nil {
+				t.Fatal(err)
+			}
+			floor := deadline.Add(-tc.gap)
+			wait, err := e.RecordHostedReplyCheck(t.Context(), HostedReplyCheck{OperationID: o.ID, ProjectID: attemptProject, PullNumber: 2, HeadSHA: strings.Repeat("a", 40)}, HostedReplyObservation{Open: true, CurrentHeadSHA: strings.Repeat("a", 40), Replied: true, RetryNotBefore: floor})
+			if err != nil || wait.State != "waiting" || wait.Checks != 1 || wait.ReplacementOperationID != "" {
+				t.Fatalf("recorded wait=%+v err=%v", wait, err)
+			}
+			wantNext, wantEnd, wantOutcome := floor, deadline, ""
+			if tc.wantHold {
+				wantNext, wantOutcome = deadline, HostedReplyCooldownElapsed
+			}
+			if tc.gap < 0 {
+				wantEnd = floor.Add(time.Minute)
+			}
+			if wait.NextCheckAt != wantNext.Format(time.RFC3339Nano) || wait.DeadlineAt != wantEnd.Format(time.RFC3339Nano) || wait.Outcome != wantOutcome {
+				t.Fatalf("scheduled wait=%+v; want %v %v %s", wait, wantNext, wantEnd, wantOutcome)
+			}
+			if !tc.wantHold {
+				return
+			}
+			for _, elapsed := range []bool{false, true, true} {
+				now = deadline
+				if !elapsed {
+					now = now.Add(-time.Nanosecond)
+				}
+				due, err := e.DueHostedReplyChecks(t.Context(), "test-capability")
+				if err != nil || len(due) != 0 {
+					t.Fatalf("dispatch=%+v err=%v", due, err)
+				}
+				var state, outcome, replacement, updated string
+				if err := f.store.DB().QueryRowContext(t.Context(), `SELECT state,outcome,replacement_operation_id,updated_at FROM review_hosted_reply_waits WHERE operation_id=?`, o.ID).Scan(&state, &outcome, &replacement, &updated); err != nil {
+					t.Fatal(err)
+				}
+				want := "waiting"
+				if elapsed {
+					want = "expired"
+				}
+				if state != want || outcome != HostedReplyCooldownElapsed || replacement != "" || (elapsed && updated != stamp) {
+					t.Fatalf("state=%q outcome=%q replacement=%q updated=%q; want %q", state, outcome, replacement, updated, want)
+				}
+			}
+		})
+	}
+}

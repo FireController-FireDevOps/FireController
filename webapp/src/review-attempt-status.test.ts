@@ -141,6 +141,16 @@ describe('attempt activity is separate from a PR review verdict', () => {
         reply_wait: { ...replyWait, state: 'expired', next_check_at: undefined, outcome: 'generation_limit' },
       }),
     ).toMatchObject({ text: 'Allowance retry limit reached', kind: 'attention' });
+    const cooldownWindow = { ...replyWait, outcome: 'reply_cooldown_window_elapsed' };
+    expect(reviewAttemptStatus(pending, { ...hostedProgress, reply_wait: cooldownWindow })).toMatchObject({
+      text: 'Allowance cooldown reaches deadline',
+    });
+    expect(
+      reviewAttemptStatus(pending, {
+        ...hostedProgress,
+        reply_wait: { ...cooldownWindow, state: 'expired', next_check_at: undefined },
+      }),
+    ).toMatchObject({ text: 'Allowance cooldown outlasted the check window', kind: 'attention' });
     expect(reviewAttemptStatus({ ...held, trigger_id: '1234' }, hostedProgress)).toMatchObject({
       text: 'Last stop · Hosted allowance unproven',
     });

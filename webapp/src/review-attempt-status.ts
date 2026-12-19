@@ -134,6 +134,20 @@ function replyWaitStatus(
 ): ReviewAttemptStatus | undefined {
   const wait = progress?.reply_wait;
   if (!wait || wait.attempt_id !== attempt.source_attempt_id) return undefined;
+  if (wait.outcome === 'reply_cooldown_window_elapsed' && (wait.state === 'waiting' || wait.state === 'expired')) {
+    return wait.state === 'waiting'
+      ? {
+          text: 'Allowance cooldown reaches deadline',
+          description:
+            'CodeRabbit replied, but there is no time left for another check before the deadline. No review has started.',
+        }
+      : {
+          text: 'Allowance cooldown outlasted the check window',
+          kind: 'attention',
+          description:
+            'CodeRabbit replied, but FireController could not check again before the deadline. No review started. Check CodeRabbit before requesting again.',
+        };
+  }
   if (wait.state === 'waiting') {
     const minutes = Math.ceil((Date.parse(wait.next_check_at ?? '') - now) / 60000);
     const when = !(minutes > 0)
