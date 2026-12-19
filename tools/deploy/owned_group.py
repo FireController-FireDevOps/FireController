@@ -4,9 +4,11 @@ The leader stays unreaped (waitid with WNOWAIT) until every other member has
 exited. While it is unreaped its PID, and so the group ID, cannot be reused,
 so signalling the group can only reach processes this owner launched.
 
-Every way out of wait() settles the group before returning or raising:
-normal exit, timeout, cancellation, Ctrl-C and errors. A caller that holds a
-lease around wait() therefore keeps it until no member is left running.
+wait() attempts settlement before returning or propagating an error. Only
+successful settlement confirms that the group is empty; an Unsettled error
+may leave members running. During Ctrl-C or exit, Unsettled may instead be
+the cause of the propagated exception. Returning or raising from wait()
+alone is not proof that it is safe to release a caller's lease.
 """
 
 import contextlib
