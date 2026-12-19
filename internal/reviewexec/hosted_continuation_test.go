@@ -206,6 +206,33 @@ func TestHostedContinuationConsumesOneSelectionAndPreservesOriginal(t *testing.T
 	}
 
 }
+func TestHostedContinuationExplicitSelectionAtAcceptedEventFloor(t *testing.T) {
+	f := selectionFixture(t)
+	const pull int64 = 2
+	expected := pull
+	receipt, _ := selectionEnqueue(t, f, "explicit-selection-at-floor", "hosted", &expected)
+	if run := selectionRead(t, f, receipt.ID); run.OperationID != "" {
+		t.Fatalf("explicit selection unexpectedly owns a native operation: %+v", run)
+	}
+	var accepted int64
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT sequence FROM events
+		WHERE project_id=? AND resource_id=? AND event_type='review.selection_requested'`, attemptProject, receipt.ID).Scan(&accepted); err != nil || accepted <= 0 {
+		t.Fatalf("missing explicit selection event: sequence=%d err=%v", accepted, err)
+	}
+	err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, offset := range []int64{-1, 0, 1} {
+			got, err := hostedContinuationSuperseded(ctx, tx, &hostedContinuation{Project: attemptProject, Event: accepted + offset}, pull)
+			if want := offset < 0; err != nil || got != want {
+				t.Fatalf("floor offset=%d: superseded=%t want=%t err=%v", offset, got, want, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHostedContinuationSupersessionAndAuthorization(t *testing.T) {
 	for _, mode := range []string{"manual cancelled", "disabled", "configuration", "root evidence", "capture"} {
 		t.Run(mode, func(t *testing.T) {

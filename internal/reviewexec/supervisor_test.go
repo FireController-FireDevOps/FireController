@@ -204,11 +204,31 @@ func TestSupervisorPendingCLIQuotaDeadlineLeavesUnknownCandidates(t *testing.T) 
 	if state := supervisorOperationState(t, f, cli.ID); state != "queued" {
 		t.Fatalf("quota refusal changed CLI operation: %s", state)
 	}
-	check(time.Second, false)
+	// Check real retained reservations directly; the scanner's per-account
+	// timeout is covered with a fake clock in TestPendingCLIQuotaBudgetsIsolateSlowAccounts.
+	checkAccount := func(wantBusy bool) {
+		t.Helper()
+		err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			now := f.e.sampleExecutionTime()
+			got, _, err := f.e.availableCLIAccount(ctx, tx, f.e.capabilities["test-capability"], false, now, "")
+			if err != nil || (got == "") != wantBusy {
+				t.Fatalf("busy account availability=%q want busy=%t err=%v", got, wantBusy, err)
+			}
+			got, _, err = f.e.availableCLIAccount(ctx, tx, f.e.capabilities["other-account"], false, now, "")
+			if err != nil || got == "" {
+				t.Fatalf("independent account availability=%q err=%v", got, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkAccount(true)
 	if _, err := f.e.Advance(t.Context(), attemptProject, busy.ID, busy.Revision, "cancelled", "synthetic_release", ""); err != nil {
 		t.Fatal(err)
 	}
-	check(time.Second, true)
+	checkAccount(false)
 }
 
 func TestSupervisorPendingUsesRetainedAccountAndStableTarget(t *testing.T) {
