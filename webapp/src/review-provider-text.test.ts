@@ -1,3 +1,4 @@
+import { fromMarkdown } from 'mdast-util-from-markdown';
 import { describe, expect, it } from 'vitest';
 import { reviewProviderText, reviewTextExcerpt } from './review-provider-text';
 
@@ -558,6 +559,26 @@ describe('provider text respects Markdown containers', () => {
   ])('keeps the Markdown marker only when block-comment suffix prose remains', (text, expected) => {
     expect(reviewProviderText(text, 'Title')).toEqual({ full: expected, rationale: expected });
   });
+});
+
+it('preserves distinct escaped tags in repeated-heading comparison', () => {
+  const detail = '## Render \\<input>\n\nKeep this.';
+  expect(reviewProviderText(detail, 'Render \\<button>')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText(detail, 'Render \\<input>')).toEqual({ full: 'Keep this.', rationale: 'Keep this.' });
+});
+
+it.each([
+  ['Use <code>a</code><code>b</code>.', ['a', 'b']],
+  ['Use <code>a</code> <code>b</code>.', ['a', 'b']],
+  ['Use <code>a</code>.', ['a']],
+])('preserves separate rendered HTML code spans in %s', (detail, expected) => {
+  const value = reviewProviderText(detail, 'Title');
+  for (const output of [value.full, value.rationale]) {
+    const paragraph = fromMarkdown(output).children[0];
+    expect(paragraph?.type).toBe('paragraph');
+    if (paragraph?.type !== 'paragraph') throw new Error('Expected a paragraph');
+    expect(paragraph.children.flatMap((child) => child.type === 'inlineCode' ? [child.value] : [])).toEqual(expected);
+  }
 });
 
 it('compares repeated headings with exact inline literals', () => {

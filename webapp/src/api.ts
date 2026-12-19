@@ -22,6 +22,9 @@ const maxBytes = 1 << 20;
 // encoding/json escaping, plus the envelope and a retained path without its
 // own byte limit. Match the finite core.WriteJSON ceiling for this route only.
 const reviewRouteResponseMaxBytes = 16 << 20;
+// Deferred pages retain up to 100 escaped titles and decision reasons.
+// Match the server's finite JSON ceiling only for this paged read.
+const reviewDeferredResponseMaxBytes = 16 << 20;
 const maxItems = 100;
 // Up to eight retained labels at 4096 UTF-8 bytes each, including worst-case
 // JSON escaping, plus bounded project IDs, handles and cookie metadata.
@@ -1132,7 +1135,7 @@ export class Api {
     const limit = options.limit ?? 20;
     const query = pageOptions({ ...options, limit });
     if (options.pullNumber !== undefined) query.set('pull_number', String(options.pullNumber));
-    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/deferred'), query), signal);
+    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/deferred'), query), signal, undefined, reviewDeferredResponseMaxBytes);
     if (
       !validFindingsPage(value, limit) ||
       value.project_id !== this.projectId ||
