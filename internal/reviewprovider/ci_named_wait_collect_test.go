@@ -107,3 +107,43 @@ func TestNamedWaitCollectorRechecksComparisonAfterHeadEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedWaitCollectorRechecksLatestRunAcrossSuites(t *testing.T) {
+	for _, fixture := range []string{"merge", "fallback"} {
+		for _, changed := range []bool{false, true} {
+			name := fixture + "/stable"
+			if changed {
+				name = fixture + "/newer-suite"
+			}
+			t.Run(name, func(t *testing.T) {
+				rechecked := false
+				f := newNamedWaitInMemoryFixture(t, fixture, func(f *ciObservationFixture, req *http.Request) *http.Response {
+					_, counts := f.snapshot()
+					// Only the last exact-head walk, after the second named
+					// snapshot's final policy check, sees the new suite. The
+					// current attempt and selected suite remain unchanged.
+					if req.URL.Path != actionsRunsPath || req.URL.Query().Get("head_sha") != candidateHead ||
+						req.URL.Query().Get("check_suite_id") != "" ||
+						counts["/repos/owner/repo/branches/main/protection"] != 6 {
+						return nil
+					}
+					rechecked = true
+					rows := []map[string]any{f.run(50, candidateHead), f.run(60, candidateHead)}
+					if changed {
+						rows = append(rows, f.run(51, candidateHead))
+					}
+					out := httptest.NewRecorder()
+					_ = json.NewEncoder(out).Encode(actionsEnvelope("workflow_runs", rows, len(rows)))
+					return out.Result()
+				})
+				request := namedWaitRequest{target: ciObservationTarget(), gate: "main", merge: candidateMerge,
+					selector: CIMainJobSelector{WorkflowID: 30, Name: "test [linux]"}, run: 50, attempt: 2, checkName: "build", checkApp: 10, readerAccount: 112}
+				identity := namedWaitIdentity{job: 70, check: 1070, suite: 40}
+				proof, ok, err := f.g.observeSuccessfulNamedWait(t.Context(), request, identity)
+				if err != nil || ok == changed || (proof.witness != nil) != ok || !rechecked {
+					t.Fatalf("expected final exact-head inventory check: changed=%v proof=%v rechecked=%v err=%v", changed, ok, rechecked, err)
+				}
+			})
+		}
+	}
+}

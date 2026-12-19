@@ -88,7 +88,7 @@ func (g *GitHub) QualifyNamedWatchRegistration(ctx context.Context, target CITar
 	if first, err = g.headKeyedNamedWaitEvidence(ctx, first); err != nil {
 		return zero, denied, err
 	}
-	runs, err := latestNamedWaitRuns(*first.Actions)
+	runs, err := latestNamedWaitRuns(*first.Actions, target)
 	if err != nil {
 		return zero, denied, err
 	}

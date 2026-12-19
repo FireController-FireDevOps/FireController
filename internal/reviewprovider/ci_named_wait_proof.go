@@ -56,7 +56,7 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 	// Protected-gate authority and named-job evidence are separate. The
 	// named check need not be protected itself and never contributes credit
 	// to the ordinary gate; the provider must prove its exact native link.
-	latest, err := latestNamedWaitRuns(*o.Actions)
+	latest, err := latestNamedWaitRuns(*o.Actions, p.target)
 	if err != nil {
 		return z, false
 	}

@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 )
@@ -57,24 +58,80 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	}
 	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
 	defer cancel()
-	o, failures, err := g.observeCIGateWithWorkflowAttention(ctx, target, gate, workflows, heads, historical)
-	if err != nil || len(selectors) == 0 || o.Candidate == nil || !matchesCITarget(*o.Candidate, target) || o.Actions == nil ||
-		o.State != o.Assessment.State || o.Reason != o.Assessment.Reason || o.State == "satisfied" || o.State == "failed" || o.State == "not_required" {
+	var rows []CIMainJobObservation
+	var inventories []ActionsHeadInventory
+	var mainErr error
+	collected := false
+	mainCurrent := func(o CIObservation, attempts []ActionsAttempt) ([]ActionsAttempt, error) {
+		if !canCollectCIMainJobs(o, target, selectors) {
+			return attempts, nil
+		}
+		collected = true
+		rows, inventories, attempts, mainErr = g.collectCurrentCIMainJobs(ctx, o, target, selectors, attempts)
+		return attempts, mainErr
+	}
+	o, failures, err := g.observeCIGateWithWorkflowAttention(ctx, target, gate, workflows, heads, historical, mainCurrent)
+	if err != nil && !errors.Is(err, ErrCIWorkflowAttemptLimit) {
 		return o, failures, err
+	}
+	if !collected && err == nil {
+		mainCurrent(o, append(append([]ActionsAttempt(nil), o.Attempts...), o.WorkflowAttempts...))
+	}
+	if mainErr != nil {
+		if err != nil {
+			return o, failures, err
+		}
+		return o, failures, mainErr
+	}
+	if len(rows) == 0 {
+		return o, failures, err
+	}
+	for i, inventory := range inventories {
+		current, readErr := g.ActionsRunsForHead(ctx, inventory.Repository, inventory.RepositoryID, inventory.HeadSHA)
+		if readErr != nil {
+			return o, failures, &CIWorkflowAttentionError{Cause: readErr}
+		}
+		if !sameCIActions(inventory, current) {
+			return o, failures, err
+		}
+		headOnly := len(inventories) == 2 && i == 0
+		before, beforeErr := latestMainJobRuns(inventory, headOnly, target.PullNumber)
+		after, afterErr := latestMainJobRuns(current, headOnly, target.PullNumber)
+		if beforeErr != nil || afterErr != nil || !sameCIActions(before, after) {
+			return o, failures, err
+		}
+	}
+	final, readErr := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
+	if readErr != nil {
+		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
+	}
+	if sameCICandidate(*o.Candidate, final) && matchesCITarget(final, target) {
+		o.MainJobs = rows
+	}
+	return o, failures, err
+}
+
+func canCollectCIMainJobs(o CIObservation, target CITarget, selectors []CIMainJobSelector) bool {
+	if len(selectors) == 0 || o.Candidate == nil || !matchesCITarget(*o.Candidate, target) || o.Actions == nil ||
+		o.State != o.Assessment.State || o.Reason != o.Assessment.Reason || o.State == "satisfied" || o.State == "failed" || o.State == "not_required" {
+		return false
 	}
 	for _, check := range o.Assessment.Checks {
 		if check.State == "failed" {
-			return o, failures, nil
+			return false
 		}
 	}
-	attempts := append(append([]ActionsAttempt(nil), o.Attempts...), o.WorkflowAttempts...)
+	return true
+}
+
+func (g *GitHub) collectCurrentCIMainJobs(ctx context.Context, o CIObservation, target CITarget, selectors []CIMainJobSelector, attempts []ActionsAttempt) ([]CIMainJobObservation, []ActionsHeadInventory, []ActionsAttempt, error) {
 	var rows []CIMainJobObservation
 	headWorkflows := map[int64]bool{}
 	inventories := []ActionsHeadInventory{*o.Actions}
 	if o.Actions.HeadSHA != target.HeadSHA {
 		head, readErr := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, target.HeadSHA)
 		if readErr != nil {
-			return o, failures, &CIWorkflowAttentionError{Cause: readErr}
+			return rows, inventories, attempts, &CIWorkflowAttentionError{Cause: readErr}
 		}
 		inventories = append([]ActionsHeadInventory{head}, inventories...)
 	}
@@ -82,7 +139,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 		headOnly := len(inventories) == 2 && i == 0
 		latest, err := latestMainJobRuns(inventory, headOnly, target.PullNumber)
 		if err != nil {
-			return o, failures, &CIWorkflowAttentionError{Cause: err}
+			return rows, inventories, attempts, &CIWorkflowAttentionError{Cause: err}
 		}
 		for _, run := range latest.Runs {
 			selected := false
@@ -108,7 +165,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 			if matches == 0 && len(attempts) < 32 {
 				attempt, err = g.CurrentActionsAttempt(ctx, inventory.Repository, inventory.HeadSHA, run.CheckSuiteID)
 				if err != nil {
-					return o, failures, &CIWorkflowAttentionError{Cause: err}
+					return rows, inventories, attempts, &CIWorkflowAttentionError{Cause: err}
 				}
 				attempts = append(attempts, attempt)
 			}
@@ -119,32 +176,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 			}
 		}
 	}
-	if len(rows) == 0 {
-		return o, failures, nil
-	}
-	for i, inventory := range inventories {
-		current, err := g.ActionsRunsForHead(ctx, inventory.Repository, inventory.RepositoryID, inventory.HeadSHA)
-		if err != nil {
-			return o, failures, &CIWorkflowAttentionError{Cause: err}
-		}
-		if !sameCIActions(inventory, current) {
-			return o, failures, nil
-		}
-		headOnly := len(inventories) == 2 && i == 0
-		before, beforeErr := latestMainJobRuns(inventory, headOnly, target.PullNumber)
-		after, afterErr := latestMainJobRuns(current, headOnly, target.PullNumber)
-		if beforeErr != nil || afterErr != nil || !sameCIActions(before, after) {
-			return o, failures, nil
-		}
-	}
-	final, err := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
-	if err != nil {
-		return o, failures, &CIWorkflowAttentionError{Cause: err}
-	}
-	if sameCICandidate(*o.Candidate, final) && matchesCITarget(final, target) {
-		o.MainJobs = rows
-	}
-	return o, failures, nil
+	return rows, inventories, attempts, nil
 }
 
 func projectCIMainJob(run ActionsHeadRun, attempt ActionsAttempt, selector CIMainJobSelector) CIMainJobObservation {
