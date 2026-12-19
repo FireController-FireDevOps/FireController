@@ -521,8 +521,9 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       result.push({ line, code: true });
       continue;
     }
-    const metadata = !shape.code.some((range) => !range.block && range.startLine <= number && number <= range.endLine)
-      && providerMetadata(line);
+    const metadata =
+      !shape.code.some((range) => !range.block && range.startLine <= number && number <= range.endLine) &&
+      providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
     if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {

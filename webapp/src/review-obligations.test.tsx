@@ -218,17 +218,25 @@ describe('private carried review work', () => {
     const page = { items: [selected, sibling], next_cursor: 'old-next' };
     const refreshed = { items: [sibling], next_cursor: 'new-next' };
     const resolved: AdoptionObligationDetail = {
-      ...detail, status: 'resolved', revision: 2,
+      ...detail,
+      status: 'resolved',
+      revision: 2,
       resolution: {
-        revision: 2, reason: 'Confirmed in the active comparison.', evidence: [],
-        actor_id: 'principal_one', worker_id: 'worker_one', resolved_at: '2026-10-16T01:05:00Z',
+        revision: 2,
+        reason: 'Confirmed in the active comparison.',
+        evidence: [],
+        actor_id: 'principal_one',
+        worker_id: 'worker_one',
+        resolved_at: '2026-10-16T01:05:00Z',
       },
     };
     const otherPageKey = [...key, 'reviews', 'current', 'adoption-obligations', 3251, 'other'];
     const detailKey = [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision];
     const f = fixture(page);
     let finishRefresh!: (value: AdoptionObligationPage) => void;
-    const pendingRefresh = new Promise<AdoptionObligationPage>((resolve) => { finishRefresh = resolve; });
+    const pendingRefresh = new Promise<AdoptionObligationPage>((resolve) => {
+      finishRefresh = resolve;
+    });
     f.api.reviewObligations.mockReturnValue(pendingRefresh);
     f.api.reviewObligation.mockResolvedValue(resolved);
     f.client.setQueryData(otherPageKey, page);
@@ -362,8 +370,12 @@ describe('private carried review work', () => {
         status: 'resolved',
         revision: 2,
         resolution: {
-          revision: 2, reason: 'Verified after cutover', evidence: [],
-          actor_id: 'principal_two', worker_id: 'worker_two', resolved_at: '2026-10-23T01:00:00Z',
+          revision: 2,
+          reason: 'Verified after cutover',
+          evidence: [],
+          actor_id: 'principal_two',
+          worker_id: 'worker_two',
+          resolved_at: '2026-10-23T01:00:00Z',
         },
       };
       const missingResolution = f.render(<CarriedObligationContent value={resolved} />);
@@ -371,11 +383,15 @@ describe('private carried review work', () => {
       expect(missingResolution).toContain('No evidence pointers were recorded for this resolution.');
       expect(missingResolution).not.toContain('No original evidence pointers were retained.');
 
-      const missingOriginal = f.render(<CarriedObligationContent value={{
-        ...resolved,
-        original: { ...resolved.original, evidence: [] },
-        resolution: { ...resolved.resolution!, evidence: ['commit:verified-current-head'] },
-      }} />);
+      const missingOriginal = f.render(
+        <CarriedObligationContent
+          value={{
+            ...resolved,
+            original: { ...resolved.original, evidence: [] },
+            resolution: { ...resolved.resolution!, evidence: ['commit:verified-current-head'] },
+          }}
+        />,
+      );
       expect(missingOriginal).toContain('No original evidence pointers were retained.');
       expect(missingOriginal).toContain('commit:verified-current-head');
       expect(missingOriginal).not.toContain('No evidence pointers were recorded for this resolution.');

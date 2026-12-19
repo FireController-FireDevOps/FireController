@@ -13,7 +13,8 @@ describe('provider finding presentation', () => {
 
   it('normalizes closing hashes only for the parsed ATX technical heading label', () => {
     const value = reviewProviderText(
-      'Keep this rationale.\n\n## Diagnostics ##\nTechnical detail.\n\n## C#\nKeep the C# text.', '',
+      'Keep this rationale.\n\n## Diagnostics ##\nTechnical detail.\n\n## C#\nKeep the C# text.',
+      '',
     );
     expect(value.rationale).not.toContain('Technical detail.');
     expect(value.full).toContain('## Diagnostics ##');
