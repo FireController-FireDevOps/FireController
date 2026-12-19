@@ -314,7 +314,11 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             self.assertTrue((self.root / 'worker-success').is_file(), 'leaf did not exit successfully')
             self.assertFalse(any(p.name.endswith('.json') for p in self.root.iterdir()))
         finally:
-            finish.touch(exist_ok=True)
+            try:
+                finish.touch(exist_ok=True)
+            except OSError as marker_error:
+                # Teardown below still runs; the leaf's own timeout ends it.
+                print("finish marker not written:", marker_error, file=sys.stderr)
             # The worker is a separate session and can outlive a reaped wrapper.
             # Give its foreground leaf a chance to see finish before removing root.
             deadline = time.monotonic() + 3
