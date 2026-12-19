@@ -9,10 +9,15 @@ import (
 // unadorned indexed columns as one range without changing the ordering.
 const snapshotMessageMappingPageSQL = `SELECT CASE WHEN length(CAST(project_id AS BLOB))<=128 THEN project_id END,CASE WHEN length(CAST(source AS BLOB))<=200 THEN source END,CASE WHEN length(CAST(source_key AS BLOB))<=200 THEN source_key END,import_revision,CASE WHEN length(CAST(source_sha256 AS BLOB))=64 THEN source_sha256 END,CASE WHEN length(CAST(created_at AS BLOB))<=64 THEN created_at END FROM coordination_import_messages WHERE (project_id,source,source_key)>(? COLLATE BINARY,? COLLATE BINARY,? COLLATE BINARY) ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`
 
-func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[string]int64) error {
-	type ref struct {
-		project, source, key, hash, at string
-		revision                       int64
+func validateMessageMappingBudget(ctx context.Context, db SnapshotReader) error {
+	// Apply the same stored-byte bound as the page projection before grouping
+	// raw project keys. Keep the existing binary per-revision cardinality check.
+	var oversizedKey bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM coordination_import_messages WHERE length(CAST(project_id AS BLOB))>128)`).Scan(&oversizedKey); err != nil {
+		return err
+	}
+	if oversizedKey {
+		return conflict()
 	}
 	var oversized bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM coordination_import_messages GROUP BY project_id COLLATE BINARY,import_revision HAVING count(*)>100)`).Scan(&oversized); err != nil {
@@ -20,6 +25,17 @@ func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[s
 	}
 	if oversized {
 		return conflict()
+	}
+	return nil
+}
+
+func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[string]int64) error {
+	type ref struct {
+		project, source, key, hash, at string
+		revision                       int64
+	}
+	if err := validateMessageMappingBudget(ctx, db); err != nil {
+		return err
 	}
 	// The native writers use msg_, while prepared coordination imports alone
 	// mint deterministic message_ identifiers. A retained native row in that
