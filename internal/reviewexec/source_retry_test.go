@@ -919,3 +919,80 @@ func checkRetainedSourceGate(t *testing.T, channel string) {
 		t.Fatal("the first actual provider refusal did not receive the first slot")
 	}
 }
+
+func TestRetainedSourceGatePreservesConfirmedAllowanceQuery(t *testing.T) {
+	f := supervisorFixture(t)
+	f.configure(t, otherAttemptProject, "test-capability", 0, false)
+	operation := f.enqueue(t, attemptProject, "hosted-one-query", "hosted", 2, 1)
+	peer := f.enqueue(t, otherAttemptProject, "peer-synthetic-gate", "cli", 4, 1)
+	now := time.Now().UTC().Add(time.Second)
+	f.e.schedulingNow = func() time.Time { return now }
+	f.e.attemptNow = func() time.Time { return now }
+	group := strings.Repeat("a", 64)
+	f.e.sourceReadGroups = map[string]string{"test-capability": group}
+	floor := now.Add(30 * time.Minute) // Longer than the ordinary initial reply window.
+	var issued HostedAllowanceQuery
+	dummyPosts := 0
+	driver := &controlledDriver{prepare: func(ctx context.Context, o Operation, _ Configuration, a Attempt) (Preparation, error) {
+		if o.ID != operation.ID {
+			t.Fatal("unexpected preparation", o.ID)
+		}
+		poster := reviewprovider.Author{ID: 12, Login: "poster", Kind: "User"}
+		bot := reviewprovider.Author{ID: 30, Login: "coderabbitai[bot]", Kind: "Bot"}
+		query, created, err := f.e.BeginHostedAllowanceQuery(ctx, o.ProjectID, a.ID, a.Revision, attemptAnchor(attemptProject, 2), poster, bot)
+		if err != nil || !created {
+			t.Fatal("synthetic ordinary query not created", err)
+		}
+		dummyPosts++
+		issued, err = f.e.ConfirmHostedAllowanceQuery(ctx, o.ProjectID, a.ID, query.Revision, hostedQueryComment(t, query))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := f.start(t, otherAttemptProject, peer)
+		failure := PreparationFailureAt("source_resolution", &reviewprovider.Error{Code: "provider_rate_limited", Status: 429,
+			RetryTiming: reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: now, NotBefore: floor}})
+		if ok, err := f.e.ScheduleSourceRetry(ctx, p.ProjectID, p.ID, p.Revision, failure); err != nil || !ok {
+			t.Fatal("synthetic peer gate not retained", ok, err)
+		}
+		blocked := f.e.SourceReadGate(ctx, group)
+		if blocked == nil {
+			t.Fatal("synthetic read gate did not close")
+		}
+		if got := PreserveIssuedHostedAllowanceGate(query, blocked); got != blocked {
+			t.Fatal("an unconfirmed query acquired reply recovery")
+		}
+		ordinary := errors.New("synthetic unavailable history read")
+		if got := PreserveIssuedHostedAllowanceGate(issued, ordinary); got != ordinary {
+			t.Fatal("ordinary history failure changed")
+		}
+		return Preparation{}, PreserveIssuedHostedAllowanceGate(issued, blocked)
+	}}
+	if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
+		t.Fatal(err)
+	}
+	paused, err := readOperation(t.Context(), f.store.DB(), attemptProject, operation.ID)
+	if err != nil || paused.State != "held" || paused.Reason != HostedReplyWaitReason || paused.AttemptID != issued.AttemptID ||
+		(paused.Wait != nil && paused.Wait.SourceRetry != nil) || driver.calls.Load() != 0 {
+		t.Fatalf("query wait did not preserve custody without spending a retry: %#v %v", paused, err)
+	}
+	// A new Engine instance samples the same fake clock from the durable wait.
+	e, err := New(f.store, attemptCapabilities, WithExecutionClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = floor.Add(-time.Nanosecond)
+	if due, err := e.DueHostedReplyChecks(t.Context(), "test-capability"); err != nil || len(due) != 0 {
+		t.Fatalf("reply observation started before the original deadline: %+v %v", due, err)
+	}
+	now = floor
+	due, err := e.DueHostedReplyChecks(t.Context(), "test-capability")
+	if err != nil || len(due) != 1 || due[0].Query.ID != issued.ID ||
+		due[0].Query.Comment == nil || due[0].Query.Comment.ID != issued.Comment.ID || due[0].Checks != 0 {
+		t.Fatalf("due wait did not return the original confirmed query: %+v %v", due, err)
+	}
+	check := due[0]
+	wait, err := e.RecordHostedReplyCheck(t.Context(), check, HostedReplyObservation{CurrentHeadSHA: check.HeadSHA, Open: true})
+	if err != nil || wait.State != "waiting" || wait.Checks != 1 || wait.ReplacementOperationID != "" || dummyPosts != 1 {
+		t.Fatalf("first observation treated the gate as silence or reposted: %+v %v", wait, err)
+	}
+}

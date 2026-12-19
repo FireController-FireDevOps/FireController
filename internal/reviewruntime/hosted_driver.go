@@ -331,6 +331,10 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 		last := pass == 15 || remaining <= 0
 		delay := min(hostedAllowancePollDelay(pass), remaining)
 		if err != nil {
+			var issuedGate *reviewexec.IssuedHostedAllowanceGateError
+			if errors.As(err, &issuedGate) {
+				return preparation, err
+			}
 			var refusal *core.Error
 			if errors.As(err, &refusal) && refusal.Code == reviewexec.DispatchHeldReason {
 				return preparation, err

@@ -100,13 +100,9 @@ func (e *Engine) adoptHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time
 	if err != nil {
 		return err
 	}
-	type candidate struct {
-		id, project, attempt, head, fingerprint, updated, created string
-		pull                                                      int64
-	}
-	var found []candidate
+	var found []hostedReplyCandidate
 	for rows.Next() {
-		var c candidate
+		var c hostedReplyCandidate
 		if err := rows.Scan(&c.id, &c.project, &c.attempt, &c.pull, &c.head, &c.fingerprint, &c.updated, &c.created); err != nil {
 			rows.Close()
 			return err
@@ -117,39 +113,59 @@ func (e *Engine) adoptHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time
 		return err
 	}
 	for _, c := range found {
-		held := replyWaitTime(c.updated)
-		if held.IsZero() {
-			continue
-		}
-		generation := int64(0)
-		var parent int64
-		var parentOutcome string
-		window := hostedReplyFirstWait
-		err := tx.QueryRowContext(ctx, `SELECT generation,outcome FROM review_hosted_reply_waits WHERE replacement_operation_id=?`, c.id).Scan(&parent, &parentOutcome)
-		if err == nil {
-			generation = parent + 1
-			if parentOutcome == hostedReplyReasked {
-				window = hostedReplyReaskWait
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		if err := e.adoptHostedReplyCandidate(ctx, tx, c, now, time.Time{}); err != nil {
 			return err
 		}
-		var newer bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel='hosted' AND id<>? AND (`+hostedReplyCreatedOrder("created_at")+`>`+hostedReplyCreatedOrder("?4")+` OR `+hostedReplyCreatedOrder("created_at")+`=`+hostedReplyCreatedOrder("?5")+` AND id>?))`, c.project, c.pull, c.id, c.created, c.created, c.id).Scan(&newer); err != nil {
-			return err
+	}
+	return nil
+}
+
+type hostedReplyCandidate struct {
+	id, project, attempt, head, fingerprint, updated, created string
+	pull                                                      int64
+}
+
+func (e *Engine) adoptHostedReplyCandidate(ctx context.Context, tx *sql.Tx, c hostedReplyCandidate, now, floor time.Time) error {
+	held := replyWaitTime(c.updated)
+	if held.IsZero() {
+		return nil
+	}
+	generation := int64(0)
+	var parent int64
+	var parentOutcome string
+	window := hostedReplyFirstWait
+	err := tx.QueryRowContext(ctx, `SELECT generation,outcome FROM review_hosted_reply_waits WHERE replacement_operation_id=?`, c.id).Scan(&parent, &parentOutcome)
+	if err == nil {
+		generation = parent + 1
+		if parentOutcome == hostedReplyReasked {
+			window = hostedReplyReaskWait
 		}
-		state, outcome := "waiting", ""
-		if newer {
-			state, outcome = "superseded", "newer_request"
-		} else if generation >= hostedReplyWaitGenerations {
-			state, outcome = "expired", "generation_limit"
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var newer bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel='hosted' AND id<>? AND (`+hostedReplyCreatedOrder("created_at")+`>`+hostedReplyCreatedOrder("?4")+` OR `+hostedReplyCreatedOrder("created_at")+`=`+hostedReplyCreatedOrder("?5")+` AND id>?))`, c.project, c.pull, c.id, c.created, c.created, c.id).Scan(&newer); err != nil {
+		return err
+	}
+	state, outcome := "waiting", ""
+	if newer {
+		state, outcome = "superseded", "newer_request"
+	} else if generation >= hostedReplyWaitGenerations {
+		state, outcome = "expired", "generation_limit"
+	}
+	deadline := held.Add(window)
+	next := nextReplyCheck(0, held, deadline)
+	if state == "waiting" && floor.After(next) {
+		// A closed source gate is not silence. Preserve the ordinary bound
+		// unless needed to leave one scheduled read slot after the floor.
+		next = floor
+		if afterGate := floor.Add(time.Minute); afterGate.After(deadline) {
+			deadline = afterGate
 		}
-		deadline := held.Add(window)
-		next := nextReplyCheck(0, held, deadline)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_hosted_reply_waits(operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,outcome,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,?,?,?)`,
-			c.id, c.project, c.attempt, c.pull, c.head, c.fingerprint, generation, state, next.UTC().Format(time.RFC3339Nano), deadline.UTC().Format(time.RFC3339Nano), outcome, now.UTC().Format(time.RFC3339Nano)); err != nil {
-			return err
-		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO review_hosted_reply_waits(operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,outcome,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,?,?,?)`,
+		c.id, c.project, c.attempt, c.pull, c.head, c.fingerprint, generation, state, next.UTC().Format(time.RFC3339Nano), deadline.UTC().Format(time.RFC3339Nano), outcome, now.UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
 	}
 	return nil
 }

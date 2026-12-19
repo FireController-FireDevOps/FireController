@@ -657,6 +657,13 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if errors.As(err, &recoverable) {
 				return err
 			}
+			var issuedGate *IssuedHostedAllowanceGateError
+			if errors.As(err, &issuedGate) {
+				if ctx.Err() != nil {
+					return &PreparationRecoveryError{Err: ctx.Err()}
+				}
+				return e.deferIssuedHostedAllowanceGate(ctx, a, issuedGate)
+			}
 			if ctx.Err() == nil {
 				deferred, gateErr := e.deferRetainedSourceGate(ctx, a, err)
 				if gateErr != nil {

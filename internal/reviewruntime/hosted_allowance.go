@@ -92,7 +92,7 @@ func ObserveHostedAllowance(ctx context.Context, provider HostedAllowanceProvide
 	comments, err := provider.IssueComments(ctx, repository.FullName, query.Anchor.PullNumber)
 	if err != nil {
 		result.Reason = "query_history_incomplete"
-		return result, err
+		return result, reviewexec.PreserveIssuedHostedAllowanceGate(query, err)
 	}
 	observedAt := time.Now().UTC()
 	earliest, err := time.Parse(time.RFC3339Nano, query.EarliestPosting)

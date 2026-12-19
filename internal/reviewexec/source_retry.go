@@ -27,6 +27,70 @@ type retainedSourceGate struct {
 func (r *retainedSourceGate) Error() string { return r.provider.Error() }
 func (r *retainedSourceGate) Unwrap() error { return r.provider }
 
+// IssuedHostedAllowanceGateError carries only a proven existing local read gate
+// and the confirmed query it interrupted. It grants no posting or admission.
+type IssuedHostedAllowanceGateError struct {
+	gate    *retainedSourceGate
+	queryID string
+}
+
+func (r *IssuedHostedAllowanceGateError) Error() string { return r.gate.Error() }
+func (r *IssuedHostedAllowanceGateError) Unwrap() error { return r.gate }
+
+func PreserveIssuedHostedAllowanceGate(query HostedAllowanceQuery, failure error) error {
+	var gate *retainedSourceGate
+	if query.Comment != nil && query.ID != "" && errors.As(failure, &gate) &&
+		gate.provider.RetryTiming.State == "proven" {
+		return &IssuedHostedAllowanceGateError{gate: gate, queryID: query.ID}
+	}
+	return failure
+}
+
+func (e *Engine) deferIssuedHostedAllowanceGate(ctx context.Context, a Attempt, gate *IssuedHostedAllowanceGateError) error {
+	_, err := e.advanceGuarded(ctx, a.ProjectID, a.ID, a.Revision, "held", HostedReplyWaitReason, "", nil,
+		func(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
+			if a.Revision != 1 || a.State != "preparing" || o.State != "preparing" || o.AttemptID != a.ID ||
+				o.Channel != "hosted" || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" {
+				return waitUnavailable()
+			}
+			c, revision, err := readConfiguration(ctx, tx, o.ProjectID)
+			if err != nil {
+				return err
+			}
+			if revision != o.ConfigurationRevision || e.sourceReadGroups[c.CapabilityID] != gate.gate.group ||
+				e.capabilities[c.CapabilityID].Fingerprint != o.CapabilityFingerprint {
+				return waitUnavailable()
+			}
+			query, err := readHostedQuery(ctx, tx, a, o)
+			if err != nil {
+				return err
+			}
+			if query.ID != gate.queryID || query.Comment == nil {
+				return waitUnavailable()
+			}
+			retry, err := sourceGroupRetry(ctx, tx, gate.gate.group, time.Time{})
+			if err != nil {
+				return err
+			}
+			if retry == nil || *retry != gate.gate.retry {
+				return waitUnavailable()
+			}
+			now := e.sampleExecutionTime().UTC()
+			at, err := attemptRecordingStamp(ctx, tx, o, &a, e.sampleAttemptTime())
+			if err != nil {
+				return err
+			}
+			return e.adoptHostedReplyCandidate(ctx, tx, hostedReplyCandidate{
+				id: o.ID, project: o.ProjectID, attempt: a.ID, head: o.HeadSHA, fingerprint: o.CapabilityFingerprint,
+				updated: at, created: o.CreatedAt, pull: o.PullNumber,
+			}, now, gate.gate.provider.RetryTiming.NotBefore)
+		})
+	if err != nil {
+		return &PreparationRecoveryError{Err: err}
+	}
+	return nil
+}
+
 // RFC3339Nano omits trailing zeros; SQLite julianday loses submillisecond
 // precision. Pad the canonical fractional part for exact indexed floor order.
 const sourceRetryOrder = `substr(retry_not_before,1,19) DESC,CASE WHEN substr(retry_not_before,20,1)='.' THEN substr(substr(retry_not_before,21,length(retry_not_before)-21)||'000000000',1,9) ELSE '000000000' END DESC`
