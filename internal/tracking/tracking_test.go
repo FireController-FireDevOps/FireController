@@ -335,16 +335,21 @@ func TestBatchIsAtomicAndReapplyable(t *testing.T) {
 			t.Fatalf("reapply changed %+v", r)
 		}
 	}
-	bad := map[string]any{"items": []map[string]any{
-		{"key": "Q", "item": map[string]any{"title": "New"}},
-		{"key": "R", "item": map[string]any{"title": "Broken", "parent": "missing"}},
-	}}
+	bad := map[string]any{
+		"milestones": []map[string]any{{"key": "v2", "milestone": map[string]any{"title": "Uncommitted milestone"}}},
+		"items": []map[string]any{
+			{"key": "Q", "item": map[string]any{"title": "New", "milestone": "v2"}},
+			{"key": "R", "item": map[string]any{"title": "Broken", "parent": "missing"}},
+		},
+	}
 	w := f.call("POST", f.base()+"/batch", f.writer, bad)
 	f.code(w, 400, "validation_failed")
 	if !strings.Contains(w.Body.String(), "item R") {
 		t.Fatalf("batch error does not name the record: %s", w.Body.String())
 	}
 	f.code(f.call("GET", f.base()+"/items/Q", f.reader, nil), 404, "not_found")
+	f.code(f.call("GET", f.base()+"/milestones/v2", f.reader, nil), 404, "not_found")
+	f.snapshot()
 }
 
 func TestReviewRegressions(t *testing.T) {
@@ -392,7 +397,7 @@ func TestMilestoneListSignedContinuation(t *testing.T) {
 		ms := make([]map[string]any, 0, 20)
 		for i := lo; i < min(lo+20, 201); i++ {
 			key := fmt.Sprintf("m-%03d", i)
-			ms = append(ms, map[string]any{"key": key, "milestone": map[string]any{"title": key, "position": i / 200}})
+			ms = append(ms, map[string]any{"key": key, "milestone": map[string]any{"title": key, "position": i / 199}})
 		}
 		f.decode(f.call("POST", f.base()+"/batch", f.writer, map[string]any{"milestones": ms}), 200, nil)
 	}
