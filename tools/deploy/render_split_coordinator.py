@@ -60,6 +60,19 @@ def _literal_path_expression(node, *, in_join=False):
         if not isinstance(node.right, ast.Constant) or not isinstance(node.right.value, str):
             raise ValueError('unsupported coordinator literal Path join')
         return posixpath.join(left, node.right.value)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'joinpath'
+    ):
+        left = _literal_path_expression(node.func.value, in_join=True)
+        if left is None:
+            return None
+        if node.keywords or not all(
+            isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args
+        ):
+            raise ValueError('unsupported coordinator literal Path join')
+        return posixpath.join(left, *(arg.value for arg in node.args))
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'Path'):
         return None
     if not in_join and len(node.args) < 2:

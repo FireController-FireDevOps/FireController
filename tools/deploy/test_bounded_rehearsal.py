@@ -21,6 +21,18 @@ from artifact_test_fixtures import captured_report
 
 
 class BoundedProofChecks(unittest.TestCase):
+    def test_disposition_intent_lookup_requires_proven_absence(self):
+        import errno
+
+        path = Mock()
+        self.assertTrue(bounded._disposition_intent_present(path))
+        path.lstat.side_effect = FileNotFoundError(errno.ENOENT, 'missing')
+        self.assertFalse(bounded._disposition_intent_present(path))
+        path.lstat.side_effect = OSError(errno.EIO, 'lookup unavailable')
+        with self.assertRaises(OSError) as error:
+            bounded._disposition_intent_present(path)
+        self.assertEqual(error.exception.errno, errno.EIO)
+
     def test_source_lease_setup_transfers_or_closes_only_its_owned_descriptor(self):
         from types import SimpleNamespace
         import stat
@@ -219,21 +231,31 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                '--source-lease', str(self.source_lock), '--budget-lease', str(self.budget), '--lease', str(self.lease)]
         if prepare_disposition:
             cli.insert(1, '--prepare-equivalent-disposition')
+        def assert_original_launcher():
+            if before_launcher:
+                wrapper = work / 'write-scope'
+                current = wrapper.lstat()
+                self.assertEqual([current.st_dev, current.st_ino], result['launcher_identity'])
+                self.assertEqual(wrapper.read_bytes(), b'original synthetic launcher')
+
         with patch.object(sys, 'argv', cli), patch.object(op, 'execute') as rerun:
             wrong_lock = self.base / 'wrong-lock'
             wrong_lock.touch(mode=0o600)
             with captured_report(), patch.object(sys, 'argv', cli[:cli.index('--budget-lease')+1] + [str(wrong_lock)] + cli[-2:]):
                 with self.assertRaisesRegex(Refuse, 'custody changed'):
                     bounded.main()
+            assert_original_launcher()
             self.assertTrue(staged.exists())
             self.assertFalse((work / 'terminal.json').exists())
             with patch("rehearsal_storage_contract.report_mount_identity", return_value=result["mount_identity"] + 1):
                 with captured_report(), self.assertRaisesRegex(Refuse, "scoped report mount changed"):
                     bounded.main()
+            assert_original_launcher()
             if supervised:
                 with patch.object(supervisor, "scoped_report_command_sha256", return_value="0" * 64):
                     with captured_report(), self.assertRaisesRegex(Refuse, "original scoped supervisor report witness changed"):
                         bounded.main()
+                assert_original_launcher()
                 self.assertTrue(staged.exists())
                 self.assertFalse((work / 'terminal.json').exists())
             original_link = os.link

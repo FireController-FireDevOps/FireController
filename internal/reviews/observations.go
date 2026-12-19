@@ -76,7 +76,11 @@ func validateObservationContent(queue []PullInput, retirements []RetiredPull, re
 // Its admission checks equality with exact retained rows and its writer skips
 // the entire group; this does not authorize another producer to write proof.
 func validateObservationRecords(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver bool) error {
-	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false, parseCanonicalObservationTime)
+	parseTime := parseCanonicalObservationTime
+	if compareRetainedObserver {
+		parseTime = parseTimestamp
+	}
+	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false, parseTime)
 }
 
 func boundedObservationCount() error {

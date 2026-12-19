@@ -1044,10 +1044,14 @@ function ReviewLane({ channel, title, runs, attempts, snapshot, head, loading, f
   const date = attempt?.finished_at || attempt?.started_at;
   return <section className="review-lane" aria-label={title}><div className="review-lane-heading"><h4>{title}</h4><span title="Historical completed outcomes; no coverage or policy credit">{loading ? 'Loading…' : failed ? 'History unavailable' : `${laneRuns.filter(run => run.outcome === 'completed').length} completed${partial ? ' on this page' : ''}`}</span></div>{attempt && <p className="review-lane-attempt">Latest attempt: <strong>{channel === 'hosted' ? hostedAttemptLabel(attempt, head) : attempt.state.replaceAll('_', ' ')}</strong>{date && <> · <time dateTime={date} title={`${time(date)} (${date})`}>{roundAge(date)}</time></>}</p>}{loading ? <p className="review-lane-empty" role="status">Loading retained rounds…</p> : failed ? <p className="review-lane-empty">Round history could not be loaded.</p> : laneRuns.length ? <div className="review-round-pills">{laneRuns.map(run => <CompactRunPill key={run.id} run={run} snapshot={snapshot} head={head} />)}</div> : partial ? <p className="review-lane-empty">No rounds on this page.</p> : null}</section>;
 }
+// Coverage text alone can occupy 96 KiB per run after JSON escaping.
+// Leave space for run metadata and the cursor under the API's 1 MiB limit.
+const reviewRunsPageSize = 8;
+
 function ReviewRunsView({ number, snapshot, head, attempts, expected, detail = false }: { number: number; snapshot: string; head: string; attempts: ReviewAttemptSummary[]; expected: number; detail?: boolean }) {
   const { session, key } = useWorkspace();
-  const read = useCallback((cursor: string, signal: AbortSignal) => session.api.reviewRuns(number, { snapshot, limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), [session, number, snapshot]);
-  const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'runs', 100, 'source-newest-first'], queryFn: ({ signal }) => read('', signal), enabled: expected > 0, staleTime: Infinity });
+  const read = useCallback((cursor: string, signal: AbortSignal) => session.api.reviewRuns(number, { snapshot, limit: reviewRunsPageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), [session, number, snapshot]);
+  const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'runs', reviewRunsPageSize, 'source-newest-first'], queryFn: ({ signal }) => read('', signal), enabled: expected > 0, staleTime: Infinity });
   const archive = useReviewArchive(read, roundArchiveIdentity, detail ? query.data : undefined);
   const errors = archiveReadErrors(query.error, !!query.data);
   // Retain producer order with the newest pill on the right, even after appending older evidence.

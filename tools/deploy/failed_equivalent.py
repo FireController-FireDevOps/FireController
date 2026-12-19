@@ -197,6 +197,26 @@ def dispose(args, failure, held_locks, *, _consumer=None):
         return info.st_size
 
 
+def same_json_record(left, right):
+    """Compare decoded JSON without Python's bool/int/float coercions."""
+    pending = [(left, right)]
+    while pending:
+        a, b = pending.pop()
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            if a.keys() != b.keys():
+                return False
+            pending.extend((a[key], b[key]) for key in a)
+        elif isinstance(a, list):
+            if len(a) != len(b):
+                return False
+            pending.extend(zip(a, b))
+        elif a != b:
+            return False
+    return True
+
+
 def verify_disposed(work):
     require_unmounted_disposition_workspace(work)
     receipt=read_record(work/'failed-equivalent-disposal.json')
@@ -213,7 +233,8 @@ def verify_disposed(work):
             or receipt['state']!='failed_equivalent_output_removed'
             or receipt['evidence']!=proof or type(receipt['bytes']) is not int or receipt['bytes']<0
             or (receipt['bytes']==0 and proof['output_sha256']!=hashlib.sha256(b'').hexdigest())
-            or type(intent.get('version')) is not int or intent!=dict(receipt,state='failed_equivalent_disposal_prepared')
+            or type(intent.get('version')) is not int
+            or not same_json_record(intent, dict(receipt, state='failed_equivalent_disposal_prepared'))
             or proof.get('operation')!=work.name or proof.get('root')!=str(work.parent)
             or proof.get('work_identity')!=identity(work)
             or proof.get('state')!='failed_foreground_reaped'
