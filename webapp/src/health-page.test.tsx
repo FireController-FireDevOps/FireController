@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type HealthIssue, type HealthIssueDetail, type HealthIssueList } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
-import { applyConfirmedHealthResolution, HealthPage } from './health-page';
+import { applyConfirmedHealthResolution, HealthBrowsePanel, HealthPage } from './health-page';
 import { WorkspaceContext, type Session } from './workspace';
 
 const open: HealthIssue = {
@@ -86,6 +86,84 @@ function render(
     client.clear();
   }
 }
+
+function renderBrowse(list: HealthIssueList, related = new Set<string>()) {
+  const client = new QueryClient();
+  const session = {
+    nonce: 'one',
+    instanceId: 'instance_one',
+    project: { id: 'project_home' },
+    worker: { id: 'worker_one' },
+  } as unknown as Session;
+  const key = healthQueryKey(session);
+  const home = '/projects/project_home';
+  client.setQueryData([...key.slice(0, -1), 'health-browse', false, ''], list);
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+          <MemoryRouter>
+            <HealthBrowsePanel detailSearch="?status=resolved" related={related} />
+          </MemoryRouter>
+        </WorkspaceContext.Provider>
+      </QueryClientProvider>,
+    );
+  } finally {
+    client.clear();
+  }
+}
+
+describe('Opt-in health issue browser', () => {
+  it('keeps the legacy list visible and paging closed by default', () => {
+    const html = render('?status=resolved');
+    expect(html).toContain('Offsite backup (Backblaze)');
+    expect(html).toContain('aria-expanded="false">Browse more health issues');
+    expect(html).not.toContain('Paged issue browser');
+  });
+
+  it('keeps the original detail return filter and avoids duplicate resolve forms', () => {
+    const html = renderBrowse({
+      visible: true,
+      operators_configured: true,
+      operations_home_project_id: 'project_home',
+      issues: [open],
+      page: { has_more: true, next_cursor: 'fixture.cursor' },
+    });
+    expect(html).toContain(`/health/${open.id}?status=resolved`);
+    expect(html).not.toContain('Resolve issue');
+    expect(html).not.toMatch(/aria-label="Next health issues"[^>]*disabled/u);
+  });
+
+  it('preserves next on a filtered-empty page without surfacing the associated issue', () => {
+    const html = renderBrowse(
+      {
+        visible: true,
+        operators_configured: true,
+        operations_home_project_id: 'project_home',
+        issues: [{ ...open, kind: 'controller_fault' }],
+        page: { has_more: true, next_cursor: 'fixture.cursor' },
+      },
+      new Set([open.id]),
+    );
+    expect(html).toContain('No issues to display on this page.');
+    expect(html).not.toContain(open.id);
+    expect(html).toContain('aria-label="Next health issues"');
+    expect(html).not.toMatch(/aria-label="Next health issues"[^>]*disabled/u);
+  });
+
+  it('does not show another home project’s rows or continuation', () => {
+    const html = renderBrowse({
+      visible: true,
+      operators_configured: true,
+      operations_home_project_id: 'project_other',
+      issues: [open],
+      page: { has_more: true, next_cursor: 'fixture.cursor' },
+    });
+    expect(html).toContain('Paged browsing is unavailable');
+    expect(html).not.toContain(open.id);
+    expect(html).toMatch(/aria-label="Next health issues"[^>]*disabled/u);
+  });
+});
 
 describe('Health page', () => {
   it.each([

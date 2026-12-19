@@ -17,7 +17,7 @@ import {
   useHealthIssue,
 } from './health-banner';
 import { RelativeTime } from './relative-time';
-import { ReadState, useWorkspace } from './workspace';
+import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
 function handoff(issue: HealthIssue): string {
   return [
@@ -244,9 +244,75 @@ function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session
   });
 }
 
+export function HealthBrowsePanel({ related, detailSearch }: { related: Set<string>; detailSearch: string }) {
+  const { home, session } = useWorkspace();
+  const [all, setAll] = useState(false);
+  // Separate from the banner/recent keys: browsing does not poll or share a cursor with them.
+  const browseKey = [...healthQueryKey(session).slice(0, -1), 'health-browse', all];
+  const paging = usePaging(JSON.stringify(browseKey));
+  const query = useQuery({
+    queryKey: [...browseKey, paging.cursor],
+    queryFn: ({ signal }) =>
+      session.api.healthIssuesPage(
+        { all, limit: 25, cursor: paging.cursor },
+        signalFor(session, signal),
+        session.worker?.id,
+      ),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  });
+  const list = healthVisible(query.data, session.project.id) ? query.data : undefined;
+  const issues = (list?.issues ?? []).filter((issue) => isIndependentHealthIssue(issue, related));
+  // Keep pagination even when the ordinary display filter hides every row on a page.
+  const page = list?.page ? { items: issues, has_more: list.page.has_more, cursor: list.page.next_cursor } : undefined;
+  return (
+    <section className="panel" aria-label="Paged issue browser">
+      <label>
+        Browse status
+        <select value={all ? 'all' : 'open'} onChange={(event) => setAll(event.target.value === 'all')}>
+          <option value="open">Open issues</option>
+          <option value="all">All issues</option>
+        </select>
+      </label>
+      <ReadState error={query.error} loading={query.isPending} empty={false}>
+        {list ? (
+          issues.length === 0 ? (
+            <p className="empty">No issues to display on this page.</p>
+          ) : (
+            <ul className="job-list">
+              {issues.map((issue) => (
+                <li key={issue.id}>
+                  <div>
+                    <Link className="job-title" to={`${home}/health/${encodeURIComponent(issue.id)}${detailSearch}`}>
+                      {healthIssueLabel(issue)}
+                    </Link>
+                    <span className="badge neutral">{issue.state === 'resolved' ? 'Resolved' : 'Open'}</span>
+                    <Facts issue={issue} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )
+        ) : (
+          <p className="empty">Paged browsing is unavailable for this connection. The regular list is unchanged.</p>
+        )}
+      </ReadState>
+      {query.isError && !(query.error instanceof ApiError && terminalBrowserSession(query.error)) && (
+        <button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>
+          Retry this page
+        </button>
+      )}
+      <Pager paging={paging} page={query.isError ? undefined : page} label="health issues" busy={query.isFetching} />
+    </section>
+  );
+}
+
 function HealthList({ open, related }: { open: HealthIssue[]; related: Set<string> }) {
   const { home, session } = useWorkspace();
   const [search, setSearch] = useSearchParams();
+  const [browse, setBrowse] = useState(false);
   const selected = search.get('status');
   const status = selected === 'all' || selected === 'resolved' ? selected : 'open';
   const query = useRecentHealthIssues(session, status !== 'open');
@@ -298,6 +364,10 @@ function HealthList({ open, related }: { open: HealthIssue[]; related: Set<strin
           </ul>
         </ReadState>
       </section>
+      <button type="button" aria-expanded={browse} onClick={() => setBrowse((shown) => !shown)}>
+        {browse ? 'Close paged browser' : 'Browse more health issues'}
+      </button>
+      {browse && <HealthBrowsePanel related={related} detailSearch={detailSearch} />}
     </>
   );
 }
