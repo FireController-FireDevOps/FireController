@@ -63,6 +63,11 @@ func validateObservationShapeWithInheritedTime(req *ObservationRequest, retained
 		parseObservedTime = parseTimestamp
 	}
 	observed, err := parseObservedTime(req.ObservedAt, true)
+	if err != nil && !retainedTime && !inheritedObservedAt {
+		if suggestion := observedAtHourSuggestion(req.ObservedAt, time.Now().Add(5*time.Minute)); suggestion != "" {
+			return validationError("observed_at has a single-digit hour; for a new import, resend observed_at as " + suggestion + ".")
+		}
+	}
 	if err != nil || !retainedTime && observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
@@ -315,6 +320,24 @@ func oneOf(value string, options ...string) bool {
 		}
 	}
 	return false
+}
+
+// observedAtHourSuggestion only explains a strict rejection. Do not rewrite
+// a request: timestamp spelling participates in preview and receipt identity.
+func observedAtHourSuggestion(value string, latest time.Time) string {
+	if len(value) < 19 || len(value) >= 64 || value[11] < '0' || value[11] > '9' || value[12] != ':' {
+		return ""
+	}
+	suggestion := value[:11] + "0" + value[11:]
+	canonical, err := parseCanonicalObservationTime(suggestion, true)
+	if err != nil || canonical.After(latest) {
+		return ""
+	}
+	legacy, err := parseTimestamp(value, true)
+	if err != nil || !legacy.Equal(canonical) {
+		return ""
+	}
+	return suggestion
 }
 
 func parseCanonicalObservationTime(value string, required bool) (time.Time, error) {
