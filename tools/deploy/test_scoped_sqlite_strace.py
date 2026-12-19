@@ -133,6 +133,30 @@ class ScopedSqliteStraceTest(unittest.TestCase):
         self.assertIsNotNone(decode("write", ("0x1234", "8")))
         self.assertIsNone(decode("writev", (r'[{iov_base="a,b", iov_len=3}', "1")))
 
+    def test_pwritev2_requires_complete_flags_before_scope_callbacks(self):
+        seen = []
+
+        def decode(flags):
+            return decode_capacity_write(
+                f'41 10.000000035 pwritev2(9</fixture/test-wal>, NULL, 1, -1, {flags})'
+                ' = -1 ENOSPC (No space left on device)',
+                trace_to_monotonic=lambda ns: (seen.append(ns) or ns),
+                observe_descriptor=lambda *args: (seen.append(args) or (2, 3, 4)),
+            )
+
+        for flags in ("0", "RWF_DSYNC", "RWF_HIPRI|RWF_DSYNC", "0x20",
+                      "0x20 /* RWF_??? */", "RWF_DSYNC|0x20"):
+            with self.subTest(flags=flags):
+                seen.clear()
+                self.assertIsNotNone(decode(flags))
+                self.assertEqual(len(seen), 2)
+
+        seen.clear()
+        for flags in ("...", "RWF_DSYNC|", "RWF_UNKNOWN", "0x", "0x20 /* RWF_???"):
+            with self.subTest(flags=flags):
+                self.assertIsNone(decode(flags))
+        self.assertEqual(seen, [])
+
     def test_numeric_bounds_refuse_before_scope_callbacks(self):
         line = ('{pid} {seconds}.000000035 pwrite64({fd}</fixture/test-wal>, '
                 '"x", 1, 0) = -1 ENOSPC (No space left on device)')

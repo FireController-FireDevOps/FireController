@@ -5,7 +5,7 @@ import stat
 
 def _birth(task):
     # comm is parenthesized and may contain spaces or closing parentheses.
-    fields = (task / "stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
+    fields = (task / "stat").read_bytes().rsplit(b")", 1)[1].decode("ascii").split()
     return fields[0], int(fields[19])
 
 

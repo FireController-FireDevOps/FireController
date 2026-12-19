@@ -70,3 +70,29 @@ class ScopedSqliteTraceTest(unittest.TestCase):
                 require_current_pin=require_pin,
             )
         self.assertEqual(calls, ["verify", "capture", "read", "verify"])
+
+    def test_mock_foreground_capture_propagates_post_capture_pin_refusal(self):
+        from scoped_sqlite_trace import ScopedTracePin, ScopedTraceReceipt, qualify_scoped_capture
+
+        event = WriteObservation(41, 2, 35, 3, 4, "pwrite64", -1, errno.ENOSPC)
+        pin = ScopedTracePin((41, 2), (3, 4), 3, (30, 40))
+        refusal = ValueError("synthetic post-capture pin refusal")
+        calls = []
+
+        def require_pin(current):
+            self.assertEqual(current, pin)
+            calls.append("verify")
+            if calls == ["verify", "read", "verify"]:
+                raise refusal
+
+        def capture(current):
+            self.assertEqual(current, pin)
+            calls.append("read")
+            yield event
+
+        with self.assertRaises(ValueError) as error:
+            qualify_scoped_capture(
+                pin, ScopedTraceReceipt(13), read_events=capture, require_current_pin=require_pin
+            )
+        self.assertIs(error.exception, refusal)
+        self.assertEqual(calls, ["verify", "read", "verify"])

@@ -30,6 +30,10 @@ class ScopeRefused(RuntimeError):
     """Trace did not establish qualified fixture write evidence."""
 
 
+class _ConsumedStopDeadlineExpired(ScopeRefused):
+    """A stop was consumed too late for qualification, but is still owned."""
+
+
 class _SyscallInfo(ctypes.Structure):
     _fields_ = [
         ("op", ctypes.c_ubyte), ("pad", ctypes.c_ubyte * 3),
@@ -92,7 +96,11 @@ class LinuxFixtureTraceOS:
     def detach_after_refusal(self, deadline):
         if self.stopped is None:
             self.interrupt()
-            self.wait_stop(deadline)
+            try:
+                self.wait_stop(deadline)
+            except _ConsumedStopDeadlineExpired:
+                # Refusal cleanup can use the already-consumed stop below.
+                pass
         if self.stopped in (_INTERRUPT_STOP, _SYSCALL_STOP):
             deliver = 0
         elif self.stopped is not None and self.stopped[1] == 0 and self.stopped[0] in _REFUSAL_DELIVERY_SIGNALS:
@@ -116,6 +124,8 @@ class LinuxFixtureTraceOS:
                 self.stopped = os.WSTOPSIG(status), status >> 16
                 if check_cancelled is not None:
                     check_cancelled()
+                if time.monotonic() >= deadline:
+                    raise _ConsumedStopDeadlineExpired("fixture syscall observation deadline expired")
                 return self.stopped
             time.sleep(0.001)
         raise ScopeRefused("fixture syscall observation deadline expired")
