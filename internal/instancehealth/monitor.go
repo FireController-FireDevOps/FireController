@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -72,9 +73,10 @@ type Config struct {
 
 // Monitor runs the periodic health detectors on one goroutine.
 type Monitor struct {
-	quietProject string
-	store        *core.Store
-	config       Config
+	quietProject   string
+	store          *core.Store
+	config         Config
+	openCgroupFile func(string) (io.ReadCloser, error)
 
 	mu                   sync.Mutex
 	unknownSince         map[string]time.Time
@@ -363,7 +365,11 @@ func (m *Monitor) disk(limits thresholds) finding {
 }
 
 func (m *Monitor) memory(limits thresholds) finding {
-	used, limit, err := cgroupMemory(m.config.CgroupDir)
+	used, limit, err := cgroupMemoryWithOpen(m.config.CgroupDir, m.openCgroupFile)
+	if errors.Is(err, errIncoherentCgroupMemory) {
+		// No observation: retain both streaks and leave the warning unevaluated.
+		return finding{kind: "memory_high"}
+	}
 	return m.memoryEstimate(limits, used, limit, err == nil)
 }
 
@@ -403,9 +409,17 @@ func (m *Monitor) memoryEstimate(limits thresholds, used, limit uint64, availabl
 // file) counted SQLite's hot page cache as pressure: on 12 Dec 2026 it showed
 // 1308 of 1536 MiB while the process held about 180 MiB of anonymous memory,
 // and the kernel reclaims active file pages too before any OOM kill.
-func cgroupMemory(dir string) (uint64, uint64, error) {
+func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) (uint64, uint64, error) {
+	if open == nil {
+		open = func(path string) (io.ReadCloser, error) { return os.Open(path) }
+	}
 	read := func(name string) (string, error) {
-		body, err := os.ReadFile(filepath.Join(dir, name))
+		f, err := open(filepath.Join(dir, name))
+		if err != nil {
+			return "", errors.New("unavailable")
+		}
+		defer f.Close()
+		body, err := io.ReadAll(io.LimitReader(f, 65))
 		if err != nil || len(body) > 64 {
 			return "", errors.New("unavailable")
 		}
@@ -427,7 +441,7 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	if stat, err := os.Open(filepath.Join(dir, "memory.stat")); err == nil {
+	if stat, err := open(filepath.Join(dir, "memory.stat")); err == nil {
 		var file, shmem uint64
 		scanner := bufio.NewScanner(stat)
 		for lines := 0; scanner.Scan() && lines < 64; lines++ {
@@ -443,12 +457,21 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 			}
 		}
 		stat.Close()
-		if file > shmem && file-shmem < used {
-			used -= file - shmem
+		if file > shmem {
+			cache := file - shmem
+			if cache > used {
+				// This adjustment cannot belong to the earlier usage read.
+				return 0, 0, errIncoherentCgroupMemory
+			}
+			if cache < used {
+				used -= cache
+			}
 		}
 	}
 	return used, limit, nil
 }
+
+var errIncoherentCgroupMemory = errors.New("incoherent cgroup memory sample")
 
 // stuckOperations reads only the pending-state index and per-operation keys.
 func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds) (finding, error) {

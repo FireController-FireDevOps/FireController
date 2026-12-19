@@ -1,8 +1,10 @@
 package instancehealth
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -23,7 +25,7 @@ func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		used, limit, err := cgroupMemory(dir)
+		used, limit, err := cgroupMemoryWithOpen(dir, nil)
 		if err != nil || used != c.want || limit != 1610 {
 			t.Fatal(c.stat, used, limit, err)
 		}
@@ -51,4 +53,50 @@ func TestMemoryWarningRequiresConsecutiveLowEstimates(t *testing.T) {
 	step("first low after unavailable keeps", 85, 100, true, true, true, false)
 	step("second low clears", 85, 100, true, true, false, false)
 	step("continued low stays clear", 85, 100, true, true, false, false)
+}
+
+func TestMemorySampleCoherence(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		current   string
+		stat      string
+		ok, keep  bool
+		high, low int
+	}{
+		{"stable low", "95", "file 15\nshmem 5\n", true, false, 0, 2},
+		{"incoherent cache", "95", "file 101\nshmem 5\n", false, false, 3, 1},
+		{"ordinary read failure", "", "file 15\nshmem 5\n", false, false, 3, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var reads []string
+			m := Monitor{memoryHigh: 3, memoryLow: 1}
+			m.openCgroupFile = func(path string) (io.ReadCloser, error) {
+				var data string
+				name := filepath.Base(path)
+				reads = append(reads, name)
+				switch name {
+				case "memory.max":
+					data = "100"
+				case "memory.current":
+					if tt.current == "" {
+						return nil, os.ErrNotExist
+					}
+					data = tt.current
+				case "memory.stat":
+					data = tt.stat
+				default:
+					t.Fatalf("unexpected read: %s", path)
+				}
+				return io.NopCloser(strings.NewReader(data)), nil
+			}
+			f := m.memory(thresholds{memoryWarn: memoryWarnPercent})
+			wantReads := "memory.max,memory.current,memory.stat"
+			if tt.current == "" {
+				wantReads = "memory.max,memory.current"
+			}
+			if strings.Join(reads, ",") != wantReads || f.ok != tt.ok || f.keep[""] != tt.keep || len(f.problems) != 0 || m.memoryHigh != tt.high || m.memoryLow != tt.low {
+				t.Fatalf("got reads=%v finding=%+v high=%d low=%d", reads, f, m.memoryHigh, m.memoryLow)
+			}
+		})
+	}
 }
