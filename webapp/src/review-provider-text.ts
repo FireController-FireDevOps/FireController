@@ -165,11 +165,11 @@ interface ProviderTag {
 
 // Advance through input and quoted attributes once. A new opener outside
 // quotes abandons the previous candidate without retrying its suffix.
-function providerTags(text: string, comment?: (start: number) => number): ProviderTag[] {
+function providerTags(text: string, comment?: (start: number) => number, from = 0, limit = text.length): ProviderTag[] {
   const head = /<(\/?)([a-z][\w-]*)(?=[\s/>])/iuy;
   const tags: ProviderTag[] = [];
-  let scan = 0;
-  while ((scan = text.indexOf('<', scan)) >= 0) {
+  let scan = from;
+  while (scan < limit && (scan = text.indexOf('<', scan)) >= 0 && scan < limit) {
     const start = scan++;
     if (comment && text.startsWith('<!--', start)) {
       scan = comment(start);
@@ -179,7 +179,7 @@ function providerTags(text: string, comment?: (start: number) => number): Provid
     const match = head.exec(text);
     if (!match) continue;
     let quote = '';
-    for (scan = head.lastIndex; scan < text.length; scan++) {
+    for (scan = head.lastIndex; scan < limit; scan++) {
       const char = text[scan];
       if (quote) {
         if (char === quote) quote = '';
@@ -200,11 +200,30 @@ type Edit = { start: number; end: number; text: string };
 
 class Edits {
   private items: Edit[] = [];
+  private readonly coverage: Int32Array | undefined;
+
+  constructor(coverageLength?: number) {
+    if (coverageLength !== undefined) this.coverage = new Int32Array(coverageLength + 2);
+  }
+
   add(start: number, end: number, text = '') {
     this.items.push({ start, end, text });
+    if (this.coverage && end > start) {
+      this.adjustCoverage(start, 1);
+      this.adjustCoverage(end, -1);
+    }
+  }
+  // Range boundaries in a Fenwick tree answer the number of active covering
+  // edits at an offset. Applying overlaps still follows the edit sort below.
+  private adjustCoverage(offset: number, delta: number) {
+    const coverage = this.coverage!;
+    for (let i = offset + 1; i < coverage.length; i += i & -i) coverage[i] += delta;
   }
   covers(offset: number): boolean {
-    return this.items.some((item) => item.end > item.start && item.start <= offset && offset < item.end);
+    const coverage = this.coverage!;
+    let total = 0;
+    for (let i = offset + 1; i > 0; i -= i & -i) total += coverage[i];
+    return total > 0;
   }
   // Earlier, wider edits win; an edit inside one already taken is dropped.
   apply(source: string): string {
@@ -302,14 +321,13 @@ function removeComments(text: string): { text: string; restore: (value: string) 
 function cleanHTML(text: string, compact: boolean): string {
   const shape = outline(text);
   const mask = masked(text, shape.code);
-  const edits = new Edits();
-  let nextHTML = 0;
-  const tags = providerTags(mask).filter(({ start }) => {
-    // HTML leaves are nonoverlapping; both lists are in source order.
-    while (nextHTML < shape.html.length && shape.html[nextHTML].end <= start) nextHTML++;
-    const node = shape.html[nextHTML];
-    return node !== undefined && node.start <= start;
-  });
+  const edits = new Edits(text.length);
+  const tags: ProviderTag[] = [];
+  // Start only inside parsed HTML leaves. A quote in ordinary Markdown
+  // cannot consume tags in a later leaf, and quotes within HTML stay literal.
+  for (const node of shape.html) {
+    for (const tag of providerTags(mask, undefined, node.start, node.end)) tags.push(tag);
+  }
 
   // Container bounds follow full CommonMark: an HTML block takes no lazy
   // continuation, so a quoted disclosure ends with its own quote. The outline
