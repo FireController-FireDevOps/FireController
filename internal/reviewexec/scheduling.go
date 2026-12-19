@@ -148,6 +148,14 @@ func (c *schedulingBasisCache) put(key schedulingBasisKey, basis [2]int64) {
 	c.entries[key] = basis
 }
 
+// A legacy event can omit the CLI choice only when the retained state is off.
+func retainedSchedulingCLIMatches(value json.RawMessage, enabled bool) bool {
+	if len(value) == 0 {
+		return !enabled
+	}
+	return string(value) == strconv.FormatBool(enabled)
+}
+
 // Channel basis revisions are carried in the current scheduling event, not in
 // the authorization revision. Legacy events retain the shared revision verbatim:
 // deploying this change must not regenerate cancelled or failed intent digests.
@@ -180,11 +188,11 @@ func schedulingBasisRevisions(ctx context.Context, tx *sql.Tx, s schedulingRecor
 		}
 		var event struct {
 			Hosted      *bool           `json:"automatic_hosted"`
-			CLI         *bool           `json:"automatic_cli"`
+			CLI         json.RawMessage `json:"automatic_cli"`
 			HostedBasis json.RawMessage `json:"hosted_basis_revision"`
 			CLIBasis    json.RawMessage `json:"cli_basis_revision"`
 		}
-		if count != 1 || actor != s.actor || !payload.Valid || strictjson.Decode([]byte(payload.String), &event) != nil || event.Hosted == nil || *event.Hosted != s.AutomaticHosted || event.CLI == nil && s.AutomaticCLI || event.CLI != nil && *event.CLI != s.AutomaticCLI {
+		if count != 1 || actor != s.actor || !payload.Valid || strictjson.Decode([]byte(payload.String), &event) != nil || event.Hosted == nil || *event.Hosted != s.AutomaticHosted || !retainedSchedulingCLIMatches(event.CLI, s.AutomaticCLI) {
 			return 0, 0, schedulingUnavailable()
 		}
 		hosted, cli = s.Revision, s.Revision
