@@ -197,10 +197,16 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	var unreadable map[string]bool
 	states, stored := map[string]branchState{}, map[string]string{}
 	redHeads := map[string]string{}
+	contacts := map[string]string{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		if watches, unreadable, err = core.WatchedBranchRoster(ctx, tx); err != nil {
 			return err
+		}
+		for _, w := range watches {
+			if contacts[w.ProjectID], err = inbox.RoleHolder(ctx, tx, w.ProjectID, inbox.RoleContact); err != nil {
+				return err
+			}
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT key,value FROM metadata WHERE key LIKE 'instance\_health:branch\_ci:%' ESCAPE '\'`)
 		if err != nil {
@@ -263,7 +269,13 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				changed := len(state.Failed) > 0 && !slices.Equal(state.Failed, v.failed)
 				state.Failed = v.failed
 				redHeads[subject] = head
-				f.problems = append(f.problems, observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.failed)})
+				o := observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.failed)}
+				if contact := contacts[w.ProjectID]; contact != "" {
+					// A red branch is the project's work, not an instance
+					// fault: its contact owns it, with no banner and no push.
+					o.project, o.recipient, o.escalate = w.ProjectID, contact, 0
+				}
+				f.problems = append(f.problems, o)
 			case v.pending || !v.passed:
 				f.keep[subject] = true
 			default:

@@ -175,9 +175,26 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || got[subject+"/open"].Severity != "warning" {
 		t.Fatal("want one open develop issue", got)
 	}
-	notices := pending(t, f.store, f.operator)
-	if len(notices) != before+1 || !strings.Contains(notices[len(notices)-1], "Smoke Gate failed") || strings.Contains(notices[len(notices)-1], "Validation") || !strings.Contains(notices[len(notices)-1], "example/game/compare/"+green[:12]+"..."+red[:12]) {
-		t.Fatal("notice", notices[before:])
+	// The project's contact owns it: no operator notice, banner or push. The
+	// contact feed already told the contact, so the condition adds only
+	// reminders (19 Dec 2026: a project's red branch is not an instance fault).
+	owner := func(subject string) (project, recipient string) {
+		_ = f.store.DB().QueryRow(`SELECT project_id,recipient FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'`, subject).Scan(&project, &recipient)
+		return project, recipient
+	}
+	if project, recipient := owner(game + " develop"); project != game || recipient != contact {
+		t.Fatal("not owned by the project contact", project, recipient)
+	}
+	if notices := pending(t, f.store, f.operator); len(notices) != before {
+		t.Fatal("operators told about a project's branch", notices[before:])
+	}
+	if d := detail(game + " develop"); !strings.Contains(d, "Smoke Gate failed") || strings.Contains(d, "Validation") || !strings.Contains(d, "example/game/compare/"+green[:12]+"..."+red[:12]) {
+		t.Fatal("detail", d)
+	}
+	for _, body := range pending(t, f.store, contact) {
+		if strings.Contains(body, "this project's contact") {
+			t.Fatal("contact told twice", body)
+		}
 	}
 	assertContact(1, 1, "Smoke Gate")
 	// A restarted controller (every deploy) still knows the last green head,
@@ -194,15 +211,14 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	}
 	assertContact(1, 1, "Smoke Gate")
 	// A different set of failed checks is a new break and is notified again
-	// (7e26126 then a474836 sat silent for an hour, 12 Dec 2026). Still red,
-	// running or unreadable keeps the one issue; after an hour it is critical.
+	// through the contact feed (7e26126 then a474836 sat silent for an hour,
+	// 12 Dec 2026). Still red, running or unreadable keeps the one issue; an
+	// owned condition never turns critical.
 	reader.heads["develop"] = redder
 	now = now.Add(2 * time.Hour)
 	_ = m.Check(t.Context())
-	notices = pending(t, f.store, f.operator)
-	// The new notice replaces the issue's earlier one in the inbox.
-	if got := branchIssues(); len(got) != 1 || got[subject+"/open"].Severity != "critical" || len(notices) != before+1 || !strings.Contains(notices[len(notices)-1], "issue changed") || !strings.Contains(notices[len(notices)-1], "Compile failed") {
-		t.Fatal("changed failures not notified", got, notices[before:])
+	if got := branchIssues(); len(got) != 1 || got[subject+"/open"].Severity != "warning" || len(pending(t, f.store, f.operator)) != before || !strings.Contains(detail(game+" develop"), "Compile failed") {
+		t.Fatal("changed failures", got)
 	}
 	assertContact(1, 2, "Compile")
 	at := countNotices()
@@ -288,8 +304,29 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	// An operator holding the home project's contact role gets one notice:
+	// the owned condition's, not a contact feed copy.
 	var duplicate int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_contact_notices WHERE project_id=?`, f.home).Scan(&duplicate); err != nil || duplicate != 0 || countNotices() != opened+1 {
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_contact_notices WHERE project_id=?`, f.home).Scan(&duplicate); err != nil || duplicate != 0 || countNotices() != opened {
 		t.Fatalf("operator routing lost precedence: contact copies=%d error=%v", duplicate, err)
+	}
+	owned := 0
+	for _, body := range pending(t, f.store, f.operator) {
+		if strings.Contains(body, "this project's contact") {
+			owned++
+		}
+	}
+	if owned != 1 {
+		t.Fatal("home contact notices", owned)
+	}
+	// A project with no contact has nobody to own it, so its red branch stays
+	// an operator issue: someone must see it.
+	tool := f.create("/api/v1/projects", map[string]any{"name": "Tool", "repository": "example/tool", "watched_branches": []string{"main"}})
+	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=43 WHERE id=?", tool); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.Check(t.Context())
+	if project, recipient := owner(tool + " main"); project != "" || recipient != "" || detail(tool+" main") == "" || countNotices() != opened+1 {
+		t.Fatal("contactless project not an operator issue", project, recipient, countNotices()-opened)
 	}
 }

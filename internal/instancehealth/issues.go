@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -402,6 +403,18 @@ func notifyIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, ke
 		}
 		return notify(ctx, tx, ops, issue, key, body)
 	}
+	if issue.Kind == branchCIKind && key == "open" {
+		// With the contact feed on, its red-branch notice already told this
+		// contact; the condition adds only the reminders.
+		// The feed skips an operator of the operations home project.
+		feed, _, err := inbox.ContactFeedRecipient(ctx, tx, issue.ProjectID)
+		if err != nil {
+			return false, err
+		}
+		if feed == issue.Recipient && !(issue.ProjectID == ops.home && slices.Contains(ops.workers, feed)) {
+			return true, nil
+		}
+	}
 	id, err := inbox.PublishHealthNotice(ctx, tx, core.Scope{ProjectID: issue.ProjectID, PrincipalID: servicePrincipal}, "health:"+issue.ID+":"+key, issue.Recipient, ownerNoticeBody(issue, key, now), issue.ID, true)
 	return id != "", err
 }
@@ -416,6 +429,9 @@ func ownerNoticeBody(issue Issue, key string, now time.Time) string {
 	}
 	if issue.Kind == jobBlockedKind {
 		return fmt.Sprintf("%s %s FireController reminds you after one hour, then every four hours until the condition clears.", lead, issue.Detail)
+	}
+	if issue.Kind == branchCIKind {
+		return short(fmt.Sprintf("FireController: %s You are this project's contact, so this is yours, not an operator alert. It repeats after one hour, then every four hours, and clears itself once the branch is green. Condition %s.", issue.Detail, issue.ID), 2000)
 	}
 	return short(fmt.Sprintf("%s %s This notice repeats an hour after it opens and then every four hours until the condition clears. It is your work, not an instance fault: it never goes to the operators' health alerts, but if it holds up the front of a queue for many hours the operators see it as stuck work. Condition %s.", lead, issue.Detail, issue.ID), 2000)
 }
