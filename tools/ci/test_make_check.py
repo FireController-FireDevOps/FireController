@@ -31,14 +31,26 @@ class MakeCheckTest(unittest.TestCase):
             "    calls.write('lock\\n')\n"
             "sys.exit(subprocess.call(sys.argv[sys.argv.index('--') + 1:]))\n"
         )
-        (self.root / "tools/ci/test_marker.py").write_text(
-            "import unittest\n"
-            "from pathlib import Path\n"
-            "class MarkerTest(unittest.TestCase):\n"
-            "    def test_ci_selection(self):\n"
-            "        with Path('calls').open('a') as calls:\n"
-            "            calls.write('ci-selection\\n')\n"
-        )
+        for suite, marker in (("ci", "ci-selection"), ("deploy", "deploy-selection")):
+            directory = self.root / "tools" / suite
+            directory.mkdir(exist_ok=True)
+            verify_deploy_environment = (
+                "        self.assertTrue(Path(os.environ['TMPDIR']).is_symlink())\n"
+                "        self.assertNotEqual(Path(os.environ['TMPDIR']), Path(os.environ['TMPDIR']).resolve())\n"
+                "        previous = os.umask(0o022)\n"
+                "        os.umask(previous)\n"
+                "        self.assertEqual(previous, 0o022)\n"
+            ) if suite == "deploy" else ""
+            (directory / "test_marker.py").write_text(
+                "import os\n"
+                "import unittest\n"
+                "from pathlib import Path\n"
+                "class MarkerTest(unittest.TestCase):\n"
+                "    def test_discovery(self):\n"
+                + verify_deploy_environment
+                + "        with Path('calls').open('a') as calls:\n"
+                f"            calls.write({(marker + chr(10))!r})\n"
+            )
         for name in ("go", "gofmt", "actionlint", "npm"):
             command = self.root / name
             script = f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> calls\n'
@@ -79,7 +91,7 @@ class MakeCheckTest(unittest.TestCase):
 
     def test_check_shares_all_explicit_check_steps(self):
         goals = ("check-steps", "workflow-check", "ci-selection-check", "browser-check", "fmt-check", "test", "docs-check", "test-race", "test-budgets", "vet")
-        expected = sorted(("lock", "actionlint", "ci-selection", "npm --prefix webapp run check", "gofmt -l cmd internal tools", "go test", "go vet ./...", "npm run docs:check", *BUDGET_STEPS))
+        expected = sorted(("lock", "actionlint", "ci-selection", "deploy-selection", "npm --prefix webapp run check", "gofmt -l cmd internal tools", "go test", "go vet ./...", "npm run docs:check", *BUDGET_STEPS))
         for args in (("check",), ("-j2", "check", "test-race"), ("-j2", "test-race", "check"), ("-j4", "check", *goals), ("-j4", *goals, "check")):
             with self.subTest(args=args):
                 self.assertEqual(self.read_steps(*args), expected)
@@ -87,7 +99,7 @@ class MakeCheckTest(unittest.TestCase):
     def test_check_steps_still_work_without_check(self):
         expected = {
             "workflow-check": ["actionlint"],
-            "ci-selection-check": ["ci-selection"],
+            "ci-selection-check": ["ci-selection", "deploy-selection"],
             "browser-check": ["npm --prefix webapp run check"],
             "fmt-check": ["gofmt -l cmd internal tools"],
             "test": ["go test", "go vet ./...", *BUDGET_STEPS],

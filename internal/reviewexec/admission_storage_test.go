@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,6 +157,84 @@ func TestFrontOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
 	}
 }
 
+// observedReadDeadline models caller deadline expiration at an observed pool wait.
+type observedReadDeadline struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+	err  error
+}
+
+func newObservedReadDeadline(parent context.Context) (*observedReadDeadline, func() bool) {
+	c := &observedReadDeadline{Context: parent, done: make(chan struct{})}
+	propagate := func() { c.finish(parent.Err()) }
+	if parent.Err() != nil {
+		propagate()
+	}
+	return c, context.AfterFunc(parent, propagate)
+}
+
+func (c *observedReadDeadline) finish(err error) {
+	c.once.Do(func() {
+		c.err = err
+		close(c.done)
+	})
+}
+
+func (c *observedReadDeadline) expire() { c.finish(context.DeadlineExceeded) }
+
+func (c *observedReadDeadline) Done() <-chan struct{} { return c.done }
+
+func (c *observedReadDeadline) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
+func TestObservedReadDeadlineLatchesFirstError(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		deadlineFirst bool
+		want          error
+	}{
+		{"deadline first", true, context.DeadlineExceeded},
+		{"cancellation first", false, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx, stop := newObservedReadDeadline(parent)
+			defer stop()
+			if err := ctx.Err(); err != nil {
+				t.Fatal("unsettled context has an error", err)
+			}
+			awaitDone := func() {
+				t.Helper()
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+					t.Fatal("context did not settle")
+				}
+			}
+			if tc.deadlineFirst {
+				ctx.expire()
+				awaitDone()
+				cancel()
+			} else {
+				cancel()
+				awaitDone()
+				ctx.expire()
+			}
+			if err := ctx.Err(); err != tc.want {
+				t.Fatalf("Err after both signals = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // Hold the actual read pool through its first two-second snapshot deadline.
 // The supervisor must call Prepare once, while the execution-context read alone
 // retries; provider preparation and dispatch must remain outside that retry.
@@ -169,7 +248,12 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				f.store.DB().SetMaxOpenConns(1)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				entered := make(chan *sql.Conn, 1)
+				type readStart struct {
+					conn      *sql.Conn
+					waitCount int64
+					expire    func()
+				}
+				entered := make(chan readStart, 1)
 				var providerPreparation atomic.Int32
 				driver := &controlledDriver{prepare: func(ctx context.Context, operation Operation, _ Configuration, attempt Attempt) (Preparation, error) {
 					conn, err := f.store.DB().Conn(ctx)
@@ -177,12 +261,16 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 						return Preparation{}, err
 					}
 					defer conn.Close()
+					var expire func()
 					if outcome == "deadline" {
-						var deadlineCancel context.CancelFunc
-						ctx, deadlineCancel = context.WithTimeout(ctx, 100*time.Millisecond)
-						defer deadlineCancel()
+						deadline, stop := newObservedReadDeadline(ctx)
+						defer stop()
+						ctx, expire = deadline, deadline.expire
 					}
-					entered <- conn
+					// This per-case read pool has no other consumer until the
+					// supervisor settles. Observe only waits after Prepare owns
+					// its connection and immediately before the read starts.
+					entered <- readStart{conn, f.store.DB().Stats().WaitCount, expire}
 					current, err := f.e.ExecutionContext(ctx, operation.ProjectID, operation.ID)
 					if err != nil {
 						return Preparation{}, err
@@ -217,23 +305,33 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 						t.Error("execution-context retry leaked its supervisor")
 					}
 				})
-				var conn *sql.Conn
+				var start readStart
 				select {
-				case conn = <-entered:
+				case start = <-entered:
 				case err := <-done:
 					t.Fatal("preparation did not reach local read", err)
 				case <-time.After(3 * time.Second):
 					t.Fatal("preparation did not start")
 				}
+				conn := start.conn
 				defer conn.Close()
-				waitSupervisor(t, "execution read entered pool", func() bool { return f.store.DB().Stats().WaitCount >= 1 })
-				if outcome == "recovered" || outcome == "revoked" || outcome == "cancelled" {
+				readWaits := func() int64 { return f.store.DB().Stats().WaitCount - start.waitCount }
+				waitSupervisor(t, "execution read entered pool", func() bool { return readWaits() >= 1 })
+				if outcome == "deadline" {
+					// Expire the caller only after the read is waiting on the pool.
+					start.expire()
+				}
+				if outcome == "cancelled" {
+					// Observe the second pool acquisition without assuming when its
+					// goroutine or the durable writer will be scheduled under -race.
+					waitSupervisor(t, "execution read retried", func() bool { return readWaits() >= 2 })
+				} else if outcome == "recovered" || outcome == "revoked" {
 					select {
 					case err := <-done:
 						t.Fatal("transient local read became terminal instead of retrying", err)
 					case <-time.After(2200 * time.Millisecond):
 					}
-					if driver.prepares.Load() != 1 || providerPreparation.Load() != 0 || driver.calls.Load() != 0 || f.store.DB().Stats().WaitCount < 2 {
+					if driver.prepares.Load() != 1 || providerPreparation.Load() != 0 || driver.calls.Load() != 0 || readWaits() < 2 {
 						t.Fatal("retry repeated preparation, reached provider work or never retried the read")
 					}
 					if outcome == "revoked" {
@@ -244,14 +342,16 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if outcome == "cancelled" {
-						cancel()
-					} else if err := conn.Close(); err != nil {
+					if err := conn.Close(); err != nil {
 						t.Fatal(err)
 					}
 				}
+				if outcome == "cancelled" {
+					cancel()
+				}
+				// Completion includes an independent, bounded journal write.
 				completionBudget := 4 * time.Second
-				if outcome == "cancelled" || outcome == "deadline" {
+				if outcome == "deadline" {
 					completionBudget = time.Second
 				}
 				select {
@@ -260,8 +360,10 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 						t.Fatal("supervisor failed to retain local-read outcome", err)
 					}
 				case <-time.After(completionBudget):
-					t.Fatal("local-read retry exceeded aggregate or caller bound")
+					t.Fatal("supervisor did not record the local-read outcome within the test budget")
 				}
+				// The retry primitive counts actual callback entries on cancellation
+				// in TestRunSelectionContentionBackoffCancellationAndFatalBoundary.
 				conn.Close()
 				var state, reason string
 				if err := f.store.DB().QueryRow(`SELECT state,reason FROM review_operations WHERE id=?`, receipt.ID).Scan(&state, &reason); err != nil {
