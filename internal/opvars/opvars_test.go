@@ -72,6 +72,16 @@ func setup(t *testing.T) *fixture {
 
 func (f *fixture) call(method, path, token string, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
+	key := ""
+	if method != http.MethodGet {
+		f.keys++
+		key = fmt.Sprintf("key-%d", f.keys)
+	}
+	return f.callKey(method, path, token, key, body)
+}
+
+func (f *fixture) callKey(method, path, token, key string, body any) *httptest.ResponseRecorder {
+	f.t.Helper()
 	var raw []byte
 	if body != nil {
 		var err error
@@ -82,9 +92,8 @@ func (f *fixture) call(method, path, token string, body any) *httptest.ResponseR
 	r := httptest.NewRequest(method, path, bytes.NewReader(raw))
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("X-FC-Instance", f.store.InstanceID())
-	if method != http.MethodGet {
-		f.keys++
-		r.Header.Set("Idempotency-Key", fmt.Sprintf("key-%d", f.keys))
+	if key != "" {
+		r.Header.Set("Idempotency-Key", key)
 	}
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
@@ -328,5 +337,35 @@ func TestEffectiveIgnoresRetiredLatestRevisions(t *testing.T) {
 	got := effective(t, f, f.reader, f.project)
 	if len(got) != 1 || got["keep"].Value != "fallback" || got["keep"].Scope != "instance" {
 		t.Fatalf("unexpected effective values: %+v", got)
+	}
+}
+
+func TestExactVariableRetryReturnsOldReceiptAfterLaterUpdate(t *testing.T) {
+	f := setup(t)
+	path := f.path(f.project, "provider_mode")
+	const key = "first-variable-update"
+	firstBody := map[string]any{"scope": "instance", "value": "both", "expected_revision": 0}
+	first := f.callKey(http.MethodPut, path, f.admin, key, firstBody)
+	if got := receipt(t, first); got.Revision != 1 || got.Outcome != "updated" {
+		t.Fatal(got)
+	}
+	later := f.set(f.admin, f.project, "provider_mode", "instance", "codex-low", map[string]any{"expected_revision": 1})
+	if got := receipt(t, later); got.Revision != 2 || got.Outcome != "updated" {
+		t.Fatal(got)
+	}
+	replayed := f.callKey(http.MethodPut, path, f.admin, key, firstBody)
+	expect(t, replayed, http.StatusOK)
+	if replayed.Body.String() != first.Body.String() {
+		t.Fatalf("replayed receipt differs: got %q want %q", replayed.Body.String(), first.Body.String())
+	}
+	if got := effective(t, f, f.reader, f.project)["provider_mode"]; got.Revision != 2 || got.Value != "codex-low" {
+		t.Fatalf("exact replay changed current value: %+v", got)
+	}
+	history := f.call(http.MethodGet, path+"/history?scope=instance", f.reader, nil)
+	expect(t, history, http.StatusOK)
+	var page opvars.Page
+	decode(t, history, &page)
+	if len(page.Items) != 2 || page.Items[0].Revision != 2 || page.Items[1].Revision != 1 || page.HasMore {
+		t.Fatalf("exact replay changed variable history: %+v", page)
 	}
 }
