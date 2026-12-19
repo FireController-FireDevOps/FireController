@@ -546,7 +546,16 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     signal.signal(signum, handler)
             # owned_group stopped any member that outlived the leader.
             require_foreground_outcome(cancelled=cancelled, left_members=process.left_members)
-            staged_runner.unlink()
+            try:
+                staged_runner.unlink()
+            except OSError as error:
+                if code != 0:
+                    diagnostic = f"Settled foreground runner exit code: {code}"
+                    if hasattr(error, "add_note"):
+                        error.add_note(diagnostic)
+                    else:
+                        raise error from RuntimeError(diagnostic)
+                raise
         if code != 0:
             # A systemd client exit does not prove the external unit is gone.
             # Only a reaped foreground child with no remaining process group

@@ -66,8 +66,8 @@ def deferred_interrupt():
 
 
 def require_waitable_child():
-    """An ignored SIGCHLD may discard the leader before the owner can wait."""
-    if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+    """Only the default SIGCHLD disposition preserves exclusive wait ownership."""
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
         raise Unsettled("owned child requires a waitable SIGCHLD disposition")
 
 
