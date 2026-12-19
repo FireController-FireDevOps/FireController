@@ -77,6 +77,33 @@ def shell_command_index(argv, index, *, shell_text=False):
     return None
 
 
+_SHELL_LEXEME = re.compile(
+    r'''[ \t]+|[();<>|&]+|(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^ \t();<>|&'"\\])+'''
+)
+
+
+def _shell_boundary_provenance(value, tokens):
+    """Classify raw punctuation only after matching the existing token stream."""
+    raw = [match.group() for match in _SHELL_LEXEME.finditer(value)]
+    if ''.join(raw) != value:
+        raise ValueError('unsupported successor shell tokenization')
+    words = [word for word in raw if not all(ch in ' \t' for ch in word)]
+    # Keep shlex authoritative for decoding. Unmodeled or mismatched
+    # tokenization must not turn a real shell separator into an argument.
+    if len(words) != len(tokens):
+        raise ValueError('unsupported successor shell tokenization')
+    boundaries = []
+    for raw_word, token in zip(words, tokens):
+        is_operator = all(ch in '();<>|&' for ch in raw_word)
+        if is_operator:
+            if raw_word != token:
+                raise ValueError('unsupported successor shell tokenization')
+        elif shlex.split(raw_word) != [token]:
+            raise ValueError('unsupported successor shell tokenization')
+        boundaries.append(is_operator and all(ch in '();|&' for ch in raw_word))
+    return boundaries
+
+
 def shell_operands(value, depth=0):
     """Inspect bounded literal shell operands, never evaluate or execute text."""
     if depth > _MAX_SHELL_NESTING:
@@ -89,6 +116,7 @@ def shell_operands(value, depth=0):
     lexer.whitespace_split = True
     lexer.commenters = ""
     tokens = list(lexer)
+    boundaries = _shell_boundary_provenance(value, tokens)
     operands = []
     command_position = True
     i = 0
@@ -97,7 +125,7 @@ def shell_operands(value, depth=0):
         following = tokens[i + 1] if i + 1 < len(tokens) else ''
         _require_supported_redirection(token, following, command_position)
         operands.append(token)
-        if token and all(char in '();|&' for char in token):
+        if boundaries[i]:
             command_position = True
         elif command_position and token.split('=', 1)[0].isidentifier() and '=' in token:
             pass  # A literal environment assignment precedes the command.

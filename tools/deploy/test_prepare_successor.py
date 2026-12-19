@@ -10,6 +10,17 @@ import prepare_successor
 
 
 class SuccessorPathTests(unittest.TestCase):
+    def test_shell_boundaries_distinguish_quoted_argument_text(self):
+        for text in (
+            '/bin/printf "%s" "&&" "time"',
+            "/bin/printf '%s' '&&' time",
+            r'/bin/printf "%s" \&\& time',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(prepare_successor.shell_operands(text), ['/bin/printf', '%s', '&&', 'time'])
+        with self.assertRaisesRegex(ValueError, 'unsupported successor command prefix'):
+            prepare_successor.shell_operands('/bin/printf "%s" placeholder && time')
+
     def test_bounded_publication_directory_is_outside_rehearsal_root(self):
         root = '/fixture/rehearsals'
         template = b'pass\n'
