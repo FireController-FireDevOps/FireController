@@ -46,6 +46,7 @@ const (
 	diskCriticalPercent = 5
 	memoryWarnPercent   = 85
 	memoryWarnTicks     = 3
+	memoryClearTicks    = 2
 	restoreProofMaxAge  = 8 * 24 * time.Hour
 	reportEscalate      = 24 * time.Hour
 	// A lane decision older than this means the lane stopped scanning.
@@ -78,6 +79,7 @@ type Monitor struct {
 	mu                   sync.Mutex
 	unknownSince         map[string]time.Time
 	memoryHigh           int
+	memoryLow            int
 	lastTestPush         time.Time
 	branchClearanceAfter struct{ at, id string }
 	normalPushAfter      string // process-local progress past held normal notices
@@ -361,19 +363,31 @@ func (m *Monitor) disk(limits thresholds) finding {
 }
 
 func (m *Monitor) memory(limits thresholds) finding {
-	f := finding{kind: "memory_high", keep: map[string]bool{}}
 	used, limit, err := cgroupMemory(m.config.CgroupDir)
-	if err != nil || limit == 0 {
+	return m.memoryEstimate(limits, used, limit, err == nil)
+}
+
+func (m *Monitor) memoryEstimate(limits thresholds, used, limit uint64, available bool) finding {
+	f := finding{kind: "memory_high", keep: map[string]bool{}}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !available || limit == 0 {
+		m.memoryLow = 0
 		return f
 	}
 	f.ok = true
 	percent := float64(used) * 100 / float64(limit)
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if percent <= float64(limits.memoryWarn) {
 		m.memoryHigh = 0
+		if m.memoryLow < memoryClearTicks {
+			m.memoryLow++
+		}
+		if m.memoryLow < memoryClearTicks {
+			f.keep[""] = true
+		}
 		return f
 	}
+	m.memoryLow = 0
 	m.memoryHigh++
 	if m.memoryHigh >= memoryWarnTicks {
 		f.problems = append(f.problems, observation{kind: "memory_high", severity: "warning", detail: fmt.Sprintf("Controller memory working set is %.0f%% of its limit (%d of %d MiB) for %d checks.", percent, used>>20, limit>>20, m.memoryHigh)})

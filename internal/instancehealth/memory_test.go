@@ -29,3 +29,26 @@ func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
 		}
 	}
 }
+
+// A keep result retains a previously open warning without creating a new one.
+func TestMemoryWarningRequiresConsecutiveLowEstimates(t *testing.T) {
+	var m Monitor
+	limits := thresholds{memoryWarn: memoryWarnPercent}
+	step := func(name string, used, limit uint64, available, ok, keep, problem bool) {
+		t.Helper()
+		f := m.memoryEstimate(limits, used, limit, available)
+		if f.ok != ok || f.keep[""] != keep || (len(f.problems) == 1) != problem {
+			t.Fatalf("%s: unexpected memory finding: %+v", name, f)
+		}
+	}
+	step("first high", 90, 100, true, true, true, false)
+	step("second high", 90, 100, true, true, true, false)
+	step("third high opens", 90, 100, true, true, false, true)
+	step("first low keeps", 85, 100, true, true, true, false)
+	step("high resets recovery", 90, 100, true, true, true, false)
+	step("first low after high keeps", 85, 100, true, true, true, false)
+	step("unavailable resets recovery", 0, 0, false, false, false, false)
+	step("first low after unavailable keeps", 85, 100, true, true, true, false)
+	step("second low clears", 85, 100, true, true, false, false)
+	step("continued low stays clear", 85, 100, true, true, false, false)
+}
