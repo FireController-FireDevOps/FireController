@@ -637,12 +637,12 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         if enrolled_identities is not None and enrolled_identities[e["path"]] != artifact_identity(source_stat):
             item["reason"] = "artifact_instance_not_enrolled"
             continue
-        recovery, recovery_stat = regular(root, e["recovery_path"])
-        if (recovery_stat.st_dev, recovery_stat.st_ino) in source_identities:
-            raise Refuse("recovery copy aliases a deletion candidate")
         if reference_index.contains(path, source_stat):
             item["reason"] = "active_reference"
             continue
+        recovery, recovery_stat = regular(root, e["recovery_path"])
+        if (recovery_stat.st_dev, recovery_stat.st_ino) in source_identities:
+            raise Refuse("recovery copy aliases a deletion candidate")
         cost = source_stat.st_size + recovery_stat.st_size
         if cost > max_verify_bytes:
             item["reason"] = "pair_exceeds_verification_budget"
@@ -766,6 +766,16 @@ def main():
     try:
         write_report(result)
     except (OSError, ValueError):
+        message = "Artifact retention could not deliver its JSON report."
+        if a.apply:
+            message += " Files may already have been removed. Inspect the original enrollment; do not rerun automatically."
+        # One short, generic diagnostic; never copy a private error or retry stdout.
+        try:
+            if sys.stderr is not None:
+                sys.stderr.write(message + "\n")
+                sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
         raise SystemExit(1) from None
     if result.get("removal_failed") or result.get("headroom_unavailable"):
         raise SystemExit(1)

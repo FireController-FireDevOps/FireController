@@ -58,7 +58,7 @@ def require_unmounted_case(root, work):
     if (not stat.S_ISDIR(root_info.st_mode) or not stat.S_ISDIR(work_info.st_mode)
             or root_info.st_dev != work_info.st_dev or work_info.st_uid != os.geteuid()):
         raise RuntimeError("disposable case custody changed")
-    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape", newline="\n") as table:
         mounts = parse_mounts(table)
     if not any(m.target == root and m.filesystem == "ext4"
                and m.device == (os.major(root_info.st_dev), os.minor(root_info.st_dev)) for m in mounts):

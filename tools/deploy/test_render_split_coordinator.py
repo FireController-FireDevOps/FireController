@@ -130,6 +130,21 @@ class RenderTest(unittest.TestCase):
                     render(template, '/root/firecontroller-operations/release-fresh',
                            hashlib.sha256(template).hexdigest(), OLD_ROOT)
 
+    def test_helper_parameters_cannot_bind_root(self):
+        entry = b"if __name__=='__main__':"
+        fresh = '/root/firecontroller-operations/release-fresh'
+        for parameters in (b'R', b'R, /', b'*, R', b'*R', b'**R'):
+            with self.subTest(parameters=parameters):
+                helper = b'def fixture_helper(' + parameters + b'):\n    return None\n'
+                raw = TEMPLATE.replace(entry, helper + entry)
+                with self.assertRaisesRegex(ValueError, 'exact original operation root'):
+                    render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+
+        helper = b'def fixture_helper(snapshot):\n    return snapshot.label\n'
+        raw = TEMPLATE.replace(entry, helper + entry)
+        rendered = render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+        self.assertIn(helper.decode(), rendered)
+
     def test_helper_global_root_declaration_remains_refused(self):
         raw = TEMPLATE.replace(b"if __name__=='__main__':",
                                b"def fixture_helper():\n    global R\nif __name__=='__main__':")

@@ -25,11 +25,14 @@ type CIMainJobObservation struct {
 }
 
 // Filter eligibility before ranking, while the shared selector validates every row.
-func latestMainJobRuns(in ActionsHeadInventory, headOnly bool) (ActionsHeadInventory, error) {
-	if headOnly {
-		return latestActionsRuns(in, "pull_request")
+func latestMainJobRuns(in ActionsHeadInventory, headOnly bool, pullNumber int64) (ActionsHeadInventory, error) {
+	eligible := func(run ActionsHeadRun) bool {
+		return run.namedPull.number == 0 || run.namedPull.number == pullNumber
 	}
-	return latestActionsRuns(in, "pull_request", "push")
+	if headOnly {
+		return latestActionsRunsMatching(in, eligible, "pull_request")
+	}
+	return latestActionsRunsMatching(in, eligible, "pull_request", "push")
 }
 
 // ObserveCIGateWithMainJobs shares the ordinary gate and attention budget.
@@ -77,7 +80,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	}
 	for i, inventory := range inventories {
 		headOnly := len(inventories) == 2 && i == 0
-		latest, err := latestMainJobRuns(inventory, headOnly)
+		latest, err := latestMainJobRuns(inventory, headOnly, target.PullNumber)
 		if err != nil {
 			return o, failures, &CIWorkflowAttentionError{Cause: err}
 		}
@@ -119,12 +122,18 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	if len(rows) == 0 {
 		return o, failures, nil
 	}
-	for _, inventory := range inventories {
+	for i, inventory := range inventories {
 		current, err := g.ActionsRunsForHead(ctx, inventory.Repository, inventory.RepositoryID, inventory.HeadSHA)
 		if err != nil {
 			return o, failures, &CIWorkflowAttentionError{Cause: err}
 		}
 		if !sameCIActions(inventory, current) {
+			return o, failures, nil
+		}
+		headOnly := len(inventories) == 2 && i == 0
+		before, beforeErr := latestMainJobRuns(inventory, headOnly, target.PullNumber)
+		after, afterErr := latestMainJobRuns(current, headOnly, target.PullNumber)
+		if beforeErr != nil || afterErr != nil || !sameCIActions(before, after) {
 			return o, failures, nil
 		}
 	}

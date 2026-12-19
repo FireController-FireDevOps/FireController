@@ -9,6 +9,8 @@ import re
 def _mentions_binding(node, names):
     if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
         return node.id in names
+    if isinstance(node, ast.arg):
+        return node.arg in names
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
         return node.name in names
     if type(node).__name__ in {'MatchAs', 'MatchStar'}:

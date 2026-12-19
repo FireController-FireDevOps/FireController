@@ -19,6 +19,9 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     '2026-11-01T1:00:00,123456789-01:00',
     '2026-11-02T01:00:00+24:00',
     '2026-10-31T1:00:00,1-24:00',
+    '2026-11-02T01:30:00+24:30',
+    '2026-10-31T1:00:00,1-23:60',
+    '2026-11-02T02:00:00+24:60',
   ];
   const items = timestamps.map((decided_at, finding) => ({
     pull_number: 27,
@@ -58,6 +61,7 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
       '2026-11-01T1:00:00,1',
       '2026-02-30T01:00:00+24:00',
       '2026-11-01T01:00:00+25:00',
+      '2026-11-01T01:00:00+24:61',
     ]) {
       vi.stubGlobal(
         'fetch',
@@ -73,6 +77,9 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
 it('renders retained spellings as relative ages, including a numeric offset', () => {
   const now = Date.parse('2026-11-01T02:03:00.123Z');
   expect(relativeAge('2026-11-02T01:00:00+24:00', now)).toBe('1h 3m ago');
+  expect(relativeAge('2026-11-02T01:30:00+24:30', now)).toBe('1h 3m ago');
+  expect(relativeAge('2026-10-31T1:00:00,1-23:60', now)).toBe('1h 3m ago');
+  expect(relativeAge('2026-11-02T02:00:00+24:60', now)).toBe('1h 3m ago');
   expect(relativeAge('2026-10-31T1:00:00,1-24:00', now)).toBe('1h 3m ago');
   expect(relativeAge('2026-11-01T01:00:00,1Z', now)).toBe('1h 3m ago');
   expect(relativeAge('2026-11-01T1:00:00.123456789Z', now)).toBe('1h 3m ago');

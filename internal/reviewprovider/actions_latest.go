@@ -24,6 +24,11 @@ func latestNamedWaitRuns(in ActionsHeadInventory) (ActionsHeadInventory, error) 
 }
 
 func latestActionsRuns(in ActionsHeadInventory, events ...string) (ActionsHeadInventory, error) {
+	return latestActionsRunsMatching(in, nil, events...)
+}
+
+// The optional filter affects ranking only. Validate every run in the source.
+func latestActionsRunsMatching(in ActionsHeadInventory, eligible func(ActionsHeadRun) bool, events ...string) (ActionsHeadInventory, error) {
 	if !validRepositorySelector(in.Repository) || in.RepositoryID <= 0 || !validSHA(in.HeadSHA) || strings.ToLower(in.HeadSHA) != in.HeadSHA {
 		return ActionsHeadInventory{}, invalidSelector()
 	}
@@ -46,7 +51,7 @@ func latestActionsRuns(in ActionsHeadInventory, events ...string) (ActionsHeadIn
 	}
 	latest := make(map[int64]ActionsHeadRun)
 	for _, run := range in.Runs {
-		if len(events) != 0 && !slices.Contains(events, run.Event) {
+		if len(events) != 0 && !slices.Contains(events, run.Event) || eligible != nil && !eligible(run) {
 			continue
 		}
 		if previous, exists := latest[run.WorkflowID]; !exists || run.RunNumber > previous.RunNumber {

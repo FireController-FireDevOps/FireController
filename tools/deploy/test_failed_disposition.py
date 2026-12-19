@@ -116,7 +116,7 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
 
     def test_supervisor_nonzero_is_not_known_foreground_failure(self):
         with patch.object(operation.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as launch:
-            with self.assertRaises(Refuse) as caught:
+            with self.assertRaisesRegex(Refuse, r"^rehearsal failed$") as caught:
                 self.run_operation(supervised=True)
         launch.assert_called_once()
         work = self.root / 'first'

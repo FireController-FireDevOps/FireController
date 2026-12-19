@@ -14,15 +14,6 @@ import artifact_operation as operation
 from artifact_retention import Refuse, lease_environment, open_lease
 
 
-def process_start(pid):
-    """Return the kernel start time of pid, or None once it has gone."""
-    try:
-        with open(f"/proc/{pid}/stat", "rb") as stat:
-            return int(stat.read().rpartition(b")")[2].split()[19])
-    except (FileNotFoundError, ProcessLookupError):
-        return None
-
-
 def start_tracked_fixture(spawn, marker, terminate_group, *args, **kwargs):
     if kwargs.get("start_new_session") is not True:
         raise ValueError("tracked fixture requires its own session")
@@ -31,9 +22,7 @@ def start_tracked_fixture(spawn, marker, terminate_group, *args, **kwargs):
     process = spawn(*args, **kwargs)
     try:
         pending = marker.with_suffix(".tmp")
-        # The unreaped child's PID and start time name it uniquely, so teardown
-        # can tell whether this group leader still exists.
-        pending.write_text(f"{process.pid} {process_start(process.pid)}")
+        pending.write_text(str(process.pid))
         pending.replace(marker)
     except OSError as publication:
         # This is the fresh session leader returned by spawn. Nothing has
@@ -87,11 +76,10 @@ class FixtureMarkerPublicationTests(unittest.TestCase):
     def test_success_returns_child_without_termination_or_wait(self):
         process = Mock(pid=7)
         spawn, marker, terminate = Mock(return_value=process), Mock(), Mock()
-        with patch(__name__ + ".process_start", return_value=1234):
-            self.assertIs(start_tracked_fixture(
-                spawn, marker, terminate, ["inert"], start_new_session=True), process)
+        self.assertIs(start_tracked_fixture(
+            spawn, marker, terminate, ["inert"], start_new_session=True), process)
         pending = marker.with_suffix.return_value
-        pending.write_text.assert_called_once_with("7 1234")
+        pending.write_text.assert_called_once_with("7")
         pending.replace.assert_called_once_with(marker)
         terminate.assert_not_called()
         process.wait.assert_not_called()
@@ -314,42 +302,43 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             self.assertTrue((self.root / 'worker-success').is_file(), 'leaf did not exit successfully')
             self.assertFalse(any(p.name.endswith('.json') for p in self.root.iterdir()))
         finally:
+            notified = False
             try:
                 finish.touch(exist_ok=True)
-            except OSError as marker_error:
-                # Teardown below still runs; the leaf's own timeout ends it.
-                print("finish marker not written:", marker_error, file=sys.stderr)
-            # The worker is a separate session and can outlive a reaped wrapper.
-            # Give its foreground leaf a chance to see finish before removing root.
-            deadline = time.monotonic() + 3
-            worker_finished = self.root / 'worker-finished'
-            while (wrapper.poll() is None or (leader.exists() and not worker_finished.exists())):
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(.01)
-            if wrapper.poll() is None:
-                wrapper.kill()
-                wrapper.wait(timeout=3)
-            if leader.exists() and not worker_finished.exists():
-                # The leader is not this test's child, so signal its group only
-                # while that same process still exists and holds the group ID.
-                pid, started = map(int, leader.read_text().split())
-                if process_start(pid) == started:
-                    try:
-                        os.killpg(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-            # Wait for the inherited lease to close, including after forced teardown.
-            deadline = time.monotonic() + 3
-            while True:
-                with open_lease(self.lock) as lease:
-                    try:
-                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
+                notified = True
+            finally:
+                worker_finished = self.root / 'worker-finished'
+                if notified:
+                    # The worker is a separate session and can outlive a reaped wrapper.
+                    # Give its foreground leaf a chance to see finish before removing root.
+                    deadline = time.monotonic() + 3
+                    while (wrapper.poll() is None or (leader.exists() and not worker_finished.exists())):
                         if time.monotonic() >= deadline:
-                            self.fail('fixture worker retained the lease after teardown')
-                time.sleep(.01)
+                            break
+                        time.sleep(.01)
+                try:
+                    if wrapper.poll() is None:
+                        wrapper.kill()
+                        wrapper.wait(timeout=3)
+                finally:
+                    try:
+                        if leader.exists() and not worker_finished.exists():
+                            try:
+                                os.killpg(int(leader.read_text()), signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                    finally:
+                        # Wait for the inherited lease to close, including after forced teardown.
+                        deadline = time.monotonic() + 3
+                        while True:
+                            with open_lease(self.lock) as lease:
+                                try:
+                                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                    break
+                                except BlockingIOError:
+                                    if time.monotonic() >= deadline:
+                                        self.fail('fixture worker retained the lease after teardown')
+                            time.sleep(.01)
 
 
 if __name__ == '__main__':

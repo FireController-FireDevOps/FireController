@@ -66,11 +66,11 @@ def qualify(root, outside, wrapper, runner, *, observed=False):
                 time.sleep(.025)
             if time.monotonic() >= give_up:
                 raise RuntimeError("original producer never reached fixture rendezvous")
-        except RuntimeError as exc:
+            with release.open("xb") as handle:
+                handle.write(b"release")
+        except (RuntimeError, OSError) as exc:
             rendezvous_error = exc
             raise
-        with release.open("xb") as handle:
-            handle.write(b"release")
         return original_wait(process, groupfd, events, identity, invocation, deadline)
 
     def interrupt_staged(path, *args, **kw):

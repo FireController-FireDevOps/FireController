@@ -250,9 +250,23 @@ class PublishedRecoveryContracts(unittest.TestCase):
                 stack.enter_context(patch.object(self.path, "rmdir", remove_empty_output, create=True))
                 stack.enter_context(patch.dict("sys.modules", {"rehearsal_operation": io}))
                 unchanged = [self.nodes[p] for p in (source, runner, data / "firecontroller.sqlite")]
-                actual = bounded.recover_scoped_report(
-                    root=self.root, budget_lease=lease, source_lease=lease,
-                    lease=lease, operation_name=work.name)
+                recover = dict(root=self.root, budget_lease=lease, source_lease=lease,
+                               lease=lease, operation_name=work.name)
+                if (has_output, has_staged, has_canonical, has_terminal) == (False, False, True, False):
+                    publication_error = OSError("synthetic terminal publication failed")
+                    io.new_json.side_effect = publication_error
+                    with self.assertRaisesRegex(OSError, "synthetic terminal publication failed"):
+                        bounded.recover_scoped_report(**recover)
+                    io.new_json.assert_called_once_with(terminal, ordinary_terminal)
+                    io.execute.assert_not_called()
+                    self.assertIn(pending, self.nodes)
+                    self.assertEqual(records[pending], intent)
+                    self.assertEqual((self.nodes[canonical].st_ino, self.nodes[canonical].st_nlink), (5, 1))
+                    self.assertNotIn(terminal, self.nodes)
+                    self.assertNotIn(terminal, records)
+                    io.new_json.reset_mock()
+                    io.new_json.side_effect = publish_receipt
+                actual = bounded.recover_scoped_report(**recover)
                 self.assertEqual(actual, dict(state="passed", operation=work.name, enrolled=False,
                                               retention="explicit_disposition_required"))
                 self.assertEqual(records[terminal], ordinary_terminal)

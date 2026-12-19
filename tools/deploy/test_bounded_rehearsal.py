@@ -222,17 +222,17 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
         with patch.object(sys, 'argv', cli), patch.object(op, 'execute') as rerun:
             wrong_lock = self.base / 'wrong-lock'
             wrong_lock.touch(mode=0o600)
-            with patch.object(sys, 'argv', cli[:cli.index('--budget-lease')+1] + [str(wrong_lock)] + cli[-2:]):
+            with captured_report(), patch.object(sys, 'argv', cli[:cli.index('--budget-lease')+1] + [str(wrong_lock)] + cli[-2:]):
                 with self.assertRaisesRegex(Refuse, 'custody changed'):
                     bounded.main()
             self.assertTrue(staged.exists())
             self.assertFalse((work / 'terminal.json').exists())
             with patch("rehearsal_storage_contract.report_mount_identity", return_value=result["mount_identity"] + 1):
-                with self.assertRaisesRegex(Refuse, "scoped report mount changed"):
+                with captured_report(), self.assertRaisesRegex(Refuse, "scoped report mount changed"):
                     bounded.main()
             if supervised:
                 with patch.object(supervisor, "scoped_report_command_sha256", return_value="0" * 64):
-                    with self.assertRaisesRegex(Refuse, "original scoped supervisor report witness changed"):
+                    with captured_report(), self.assertRaisesRegex(Refuse, "original scoped supervisor report witness changed"):
                         bounded.main()
                 self.assertTrue(staged.exists())
                 self.assertFalse((work / 'terminal.json').exists())
@@ -259,7 +259,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 self.assertEqual(report['retention'],
                                  'equivalent_disposition_prepared')
             receipt = (work / 'terminal.json').read_bytes()
-            with self.assertRaises(FileNotFoundError):
+            with captured_report(), self.assertRaises(FileNotFoundError):
                 bounded.main()
             self.assertEqual((work / 'terminal.json').read_bytes(), receipt)
             rerun.assert_not_called()
@@ -368,7 +368,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 for later in (dict(manager, LoadState="not-found"), dict(manager, InvocationID="d"*32)):
                     with (patch.object(sys, "argv", cli),
                           patch.object(supervisor, "properties", side_effect=(manager, manager, later)),
-                          self.assertRaisesRegex(Refuse, "exact supervised failure no longer observable")):
+                          captured_report(), self.assertRaisesRegex(Refuse, "exact supervised failure no longer observable")):
                         bounded.main()
                     self.assertTrue(launcher.exists())
                     self.assertFalse(completion.exists())
@@ -385,12 +385,12 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 with (patch.object(sys, "argv", cli),
                       patch("rehearsal_storage_contract.publish_scoped_launch_failure",
                             side_effect=publish_with_unavailable_mount),
-                      self.assertRaisesRegex(Refuse, "fixture mount check unavailable")):
+                      captured_report(), self.assertRaisesRegex(Refuse, "fixture mount check unavailable")):
                     bounded.main()
                 self.assertTrue(launcher.exists())
                 self.assertTrue((work / "scoped-failure-intent.json").is_file())
                 self.assertFalse(completion.exists())
-            with patch.object(sys, "argv", mismatched), self.assertRaisesRegex(Refuse, "custody changed"):
+            with captured_report(), patch.object(sys, "argv", mismatched), self.assertRaisesRegex(Refuse, "custody changed"):
                 bounded.main()
             self.assertTrue(launcher.exists())
             self.assertFalse(completion.exists())
