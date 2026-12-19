@@ -60,7 +60,7 @@ Deploy support for `change-v3` before installing clients that request it. A new-
 
 Overlapping watches share the existing observation workers and provider-account limits. A new subscriber requires a collection started after its registration, without withholding an already fresh verdict from another subscriber. A subscriber that returns or cancels leaves no freshness demand behind. An in-flight collection stops when no remaining subscriber, CI hint or due fallback check needs it, without replacing previously completed observations. Actual CI hints still request shared fresh proof. The observer supports optional trusted GitHub hints with five-second event coalescing. SHA-only CI hints received during a collection are reconciled with its selected CI commit before publishing the verdict. This holds at most thirty-two distinct unmatched commit hints per active collection; overflow conservatively requires a refresh, and completion or cancellation releases those hints. This slice does not register a signed webhook endpoint; active watches use the shared sixty-second fallback. These are scheduling intervals, not completion deadlines: provider time, account backoff and worker capacity still apply. No per-wait provider polling loop is started. Subscriptions are process-local and bounded; a service restart ends the HTTP subscription, while a capable client's original positive wait can reconnect when every base pin is explicit. A replacement observer never supplies results for a subscription owned by its stopped predecessor.
 
-### Optional exact job progress
+## Optional exact job progress
 
 Use `--main-job PR:WORKFLOW_ID:EXACT_NAME` on a CI-wait target. Quote job names containing spaces. Add `--return-on-start PR` only if you want the watch to end when that exact job starts. For example:
 
@@ -72,7 +72,6 @@ fc reviews ci-wait --target 42:FULL_HEAD_SHA:FULL_BASE_SHA \
 MCP and HTTP accept `main_job: {workflow_id, name, return_on_start}` on the target. HTTP callers need one `X-FC-CI-Watch: change-v3` and one `X-FC-CI-Workflow-Details: 4` header. The result names the exact workflow, run, numbered attempt and job when proven. A `started` result leaves required CI pending. Required terminal outcomes and selected workflow-failure attention take precedence. To wait for the required verdict, keep the comparison pins and omit return-on-start.
 
 `queued` describes the workflow run, while `waiting_for_runner` describes the exact named job reporting queued. `running` and `completed` describe only that job. `not_observed` means the run was identified but the exact job state was not proven. This watch never dispatches or reruns CI and does not grant merge permission.
-
 
 ### Durable success notice (operator opt-in; off by default)
 
