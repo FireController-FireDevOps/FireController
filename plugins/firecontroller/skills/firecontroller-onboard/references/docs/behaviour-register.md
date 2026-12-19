@@ -116,11 +116,11 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin:** Ben, 12 Dec 2026.
 - **Pinned by:** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch`.
 
-### B16 Full race runs on the deepest ready stack PR, protected PRs and every push
+### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository middle stack PR with a ready descendant, and a stack draft, run the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS. The deepest ready stack PR, every PR into `main` or `develop` and every `develop` and `main` push run all twelve race shards and macOS. Any uncertain topology falls back to full. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/7adf3f6701d02d46a1f5cc2714173b6a2ffd68cf/tools/ci/README.md#go-race-scope) defines eligibility.
-- **Why:** the deepest ready PR's full run contains every middle PR's code, so racing each middle PR repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
-- **Origin:** Ben approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/6711c7ddbcec725d3817069b1ece9a92ad2bf243/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
+- **Origin:** Ben approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 Ben approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
 
 ### B17 A proven-ended CLI attempt releases its PR when its capture cannot be decoded
@@ -268,6 +268,13 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why:** a migration that walked all review history took ~9 minutes on 4 Dec 2026, overran the pod's 30 s per-domain startup deadline and caused an outage that rollback could not fix.
 - **Origin:** this change (19 Dec 2026), job_771d4e59.
 - **Pinned by:** `internal/core/backfill_test.go`: `TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect`, `TestBackfillResumesFromCursorAfterRestart`, `TestCheckBackfillsFailsClosedOnUnknownMarkers`; `cmd/fcd/migrate_test.go`: `TestMigrateRefusesUnknownPendingBackfill`.
+
+### B34 Deploys hand over without a gap
+
+- **Rule:** a deploy starts the new instance beside the old one. The new fcd holds requests, runs its read-only startup checks and reports ready, then waits for the daemon lock. The old fcd releases the lock when it exits, after a 1 s `preStop` while the ingress drops it. Requests are delayed by the handover, never refused. Only one daemon ever has the database open ([zero-gap handover](hosting.md#zero-gap-handover)). A rollout whose target or running image lacks the lock uses `Recreate`.
+- **Why:** the 19 Dec 2026 deploy of 8da92daf had a 13 s gap of 502 and 503 responses while the old pod stopped and the new one started.
+- **Origin:** Ben, 19 Dec 2026, job_e64bf13a.
+- **Pinned by:** `cmd/fcd/handover_test.go`: `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; `tools/deploy/test_kubernetes.py`: `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`.
 
 ### Back from PR review history resumes the queue's reading position
 
