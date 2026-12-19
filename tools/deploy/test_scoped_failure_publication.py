@@ -131,20 +131,40 @@ class ScopedFailurePublicationTest(unittest.TestCase):
                 stat = Path(root).stat()
                 stat = Mock(st_nlink=1, st_dev=stat.st_dev, st_ino=stat.st_ino, st_mode=stat.st_mode,
                             st_size=0, st_mtime_ns=stat.st_mtime_ns, st_ctime_ns=stat.st_ctime_ns)
+                failure_path = Path("/unit-operation/failure.json")
+                published = {}
+                pre_retirement_lookup = iter([stat])
+                pre_retirement_sync = iter([None])
+
+                def write_record(path, record):
+                    published[path] = json.dumps(record).encode()
+
+                def fail_retirement(*_args, **_kwargs):
+                    self.assertEqual(json.loads(published[failure_path]), self.evidence)
+                    raise error
+
+                def checked_lstat(*_args, **_kwargs):
+                    return next(pre_retirement_lookup, None) or fail_retirement()
+
+                def checked_sync(*args):
+                    if next(pre_retirement_sync, False) is False:
+                        fail_retirement(*args)
+
                 with (patch.object(Path, "exists", new=lambda path: path.name.endswith("intent.json")),
                       patch.object(Path, "is_symlink", return_value=False),
                       patch.object(op, "verified_file", return_value=("", stat, json.dumps(pending).encode())),
                       patch.object(storage, "_resume_failed_scaffold"),
-                      patch.object(op, "new_json") as publish,
+                      patch.object(op, "new_json", side_effect=write_record) as publish,
                       patch.object(op, "file_identity", return_value=(1, 2)),
-                      patch.object(Path, "lstat", side_effect=[stat, error] if stage == "lstat" else None,
+                      patch.object(Path, "lstat", side_effect=checked_lstat if stage == "lstat" else None,
                                    return_value=stat),
-                      patch.object(Path, "unlink", side_effect=error if stage == "unlink" else None),
-                      patch.object(op, "sync_directory", side_effect=[None, error] if stage == "sync" else None)):
+                      patch.object(Path, "unlink", side_effect=fail_retirement if stage == "unlink" else None),
+                      patch.object(op, "sync_directory", side_effect=checked_sync if stage == "sync" else None)):
                     # The first lookup/sync protects the already checked intent;
                     # inject at retirement, after completion publication.
                     self.assert_reaped_cause(error)
-                    publish.assert_called_once_with(Path("/unit-operation/failure.json"), self.evidence)
+                    publish.assert_called_once_with(failure_path, self.evidence)
+                    self.assertEqual(json.loads(published[failure_path]), self.evidence)
 
     def test_record_limit_checks_writer_bytes_before_any_publication(self):
         evidence = {**self.evidence, "ordinary_label": "caf\u00e9"}

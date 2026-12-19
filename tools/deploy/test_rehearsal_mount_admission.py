@@ -1,5 +1,5 @@
 """Inert checks for executable-mount qualification, without a launcher."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import stat
 from types import SimpleNamespace
@@ -37,9 +37,10 @@ class RehearsalMountAdmissionTests(unittest.TestCase):
             f"71 22 8:12 / {root} rw,nodev,nosuid,noexec - ext4 /dev/fixture rw",
         ])
 
+        @contextmanager
         def topology(path, *, protected_root, max_bytes, require_exec=False):
             pinned = storage.require_topology(mounts, path, 71, (8, 12), (8, 11), require_exec=require_exec)
-            return nullcontext(pinned.id)
+            yield pinned.id
 
         with (patch.object(operation, "checked_file", return_value=(launcher, launcher_info)),
               patch.object(contract.subprocess, "run"),

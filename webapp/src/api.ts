@@ -1681,7 +1681,8 @@ function validRoutedFindingsPage(
         ['open', 'fixed', 'rejected', 'deferred', 'resolved'].includes(String(item.state)) &&
         ['open', 'closed', 'merged', 'unknown', 'unassigned'].includes(String(item.target_state)) &&
         numbers(item.source_pull_numbers) &&
-        (item.kind === 'native' ? item.source_pull_numbers.length === 1 && typeof item.source_evidence_id === 'string' && /^review_evidence_[a-f0-9]{32}$/u.test(item.source_evidence_id) : item.source_pull_numbers.length === 0 && item.source_evidence_id === undefined),
+        (item.kind === 'native' ? item.source_pull_numbers.length === 1 && typeof item.source_evidence_id === 'string' && /^review_evidence_[a-f0-9]{32}$/u.test(item.source_evidence_id) : item.source_pull_numbers.length === 0 && item.source_evidence_id === undefined) &&
+        (item.kind !== 'native' || options.pullNumber === undefined || item.source_pull_numbers.includes(options.pullNumber) || item.target_pull_number === options.pullNumber),
     )
   );
 }

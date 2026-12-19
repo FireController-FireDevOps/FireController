@@ -13,7 +13,7 @@ WORKFLOW_SUPERSESSION = """concurrency:
 """
 STACK_GATE_NAME = (
     "${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop'"
-    " && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true')"
+    " && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true')"
     " && 'stack-validate' || 'validate' }}"
 )
 VERIFIER_DEPENDENT_ADMISSION = (
@@ -24,15 +24,12 @@ VERIFIER_DEPENDENT_ADMISSION = (
 
 VERIFIER_DEPENDENT_EXPRESSION = VERIFIER_DEPENDENT_ADMISSION.removeprefix("    if: ${{ ").removesuffix(" }}")
 
-DISPATCH_DOCS_ONLY = (
-    "      docs_only: ${{ github.event_name == 'workflow_dispatch' && 'false'"
-    " || steps.select.outputs.docs_only }}"
-)
+DISPATCH_DOCS_ONLY = "      docs_only: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop'))) && 'false' || steps.select.outputs.docs_only }}"
 
 
 DOWNSTREAM_ADMISSION = "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'"
 PACKAGED_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.heavy_reuse != 'true'"
-RACE_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.heavy_reuse != 'true'"
+RACE_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.race_mode != 'light' && needs.changes.outputs.heavy_reuse != 'true'"
 
 
 def job_admission(block):
