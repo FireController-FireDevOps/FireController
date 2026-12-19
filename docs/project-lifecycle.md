@@ -16,10 +16,11 @@ A manager is a credential with a `manage` grant on a project. The instance admin
 | List a project's credentials | Manager | `credentials list` | `project_credentials_list` |
 | Label a credential | Manager, for a credential with access to that project | `credentials label` | `project_credential_label` |
 | Add an existing credential | Manager, for their own credential or one in another project they manage | `credentials add` | `project_credential_add` |
+| Change a credential's access (read, read and write, or manage) | Manager, for another credential with access to that project | `credentials update` | `project_credential_update` |
 | Restore a retired worker | Project writer | `workers restore` | `worker_restore` |
 | Clear a wake claim | Project writer | `workers wake-clear` | `worker_wake_location_clear` |
 
-The browser settings page offers archive, restore and delete, the access list with revoke and add, worker creation and worker restore to a manager's browser session. Registering a project stays an `fc` or MCP operation because a browser session is scoped to one project. A browser session reaches these routes only when it was opened with manage access; any other session gets 403, which the settings panels report as "cannot manage this project" without ending the session.
+The browser settings page offers archive, restore and delete, the access list with label, change access, revoke and add, worker creation and worker restore to a manager's browser session. Registering a project stays an `fc` or MCP operation because a browser session is scoped to one project. A browser session reaches these routes only when it was opened with manage access; any other session gets 403, which the settings panels report as "cannot manage this project" without ending the session.
 
 ## Registering a project
 
@@ -34,6 +35,12 @@ Setup calls in the new project use the same credential. `fc` and MCP address it 
 `GET /api/v1/projects/{project_id}/credentials` lists active grants for a manager: ID, label, `kind` (`personal` or `connector`), permissions, connector worker IDs, OAuth app name, whether it is the caller, and the handles of the credential's other projects that the caller can also read. Credentials carry no secrets or labels in this list.
 
 A browser sign-in fixes its project list when it signs in, so it sees a newly added project after signing in again. A connector sees it on its next call through `connector_projects`.
+
+## Changing access
+
+`PUT /api/v1/projects/{project_id}/credentials/{credential_id}` with `{expected_permissions, permissions}` replaces a grant's permissions in this project and keeps its token, worker binding and other projects' grants. `manage` implies `read` and `write`, so the three levels are read, read and write, and manage. `expected_permissions` is the set the caller last saw; if the grant changed since, the server refuses with `409 credential_permissions_changed` and the current set. [Local API](local-api.md) owns the wire details.
+
+The Access panel's **Change access** control on each row sends this request with the row's listed permissions as `expected_permissions`, and refreshes the list after a change or a `credential_permissions_changed` refusal. Your own row has no such control, so a manager cannot lower their own access from the browser and lose these panels; use `fc credentials update` from another manager for that.
 
 ## Labels
 

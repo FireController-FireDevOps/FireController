@@ -93,7 +93,8 @@ func browserManagerRoute(r *http.Request, project string) bool {
 	case http.MethodGet:
 		return r.URL.Path == base+"credentials"
 	case http.MethodPut:
-		return inProject && len(parts) == 3 && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1]) && parts[2] == "label"
+		// credentials/{id} changes a grant's permissions; credentials/{id}/label names it.
+		return inProject && (len(parts) == 2 || len(parts) == 3 && parts[2] == "label") && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1])
 	case http.MethodDelete:
 		return r.URL.Path == root || inProject && len(parts) == 2 && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1])
 	case http.MethodPost:

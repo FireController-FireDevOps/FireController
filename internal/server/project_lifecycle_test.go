@@ -198,7 +198,7 @@ func TestBrowserManagerLifecycleRoutes(t *testing.T) {
 	writerID := f.grantWith(t, project, writer, `"permissions":["read","write"]`)
 	base := "/api/v1/projects/" + project
 	writerCookie := browserActionsLogin(t, f, project, writer, strings.Repeat("a", 32), false)
-	for _, call := range [][2]string{{"GET", base + "/credentials"}, {"POST", base + "/archive"}, {"POST", base + "/workers"}, {"DELETE", base + "/credentials/" + writerID}} {
+	for _, call := range [][2]string{{"GET", base + "/credentials"}, {"POST", base + "/archive"}, {"POST", base + "/workers"}, {"DELETE", base + "/credentials/" + writerID}, {"PUT", base + "/credentials/" + writerID}} {
 		require(t, serveBrowserAction(f, browserActionRequest(f, call[0], call[1], strings.Repeat("a", 32), writerCookie, "", "w-"+call[0]+call[1][len(base):], `{"name":"X"}`)), 403)
 	}
 	cookie := browserActionsLogin(t, f, project, manager, strings.Repeat("b", 32), true)
@@ -214,6 +214,10 @@ func TestBrowserManagerLifecycleRoutes(t *testing.T) {
 	act("POST", base+"/workers", "m3", `{"name":"Other"}`, 409)
 	act("POST", base+"/restore", "m4", `{}`, 200)
 	act("PUT", base+"/credentials/"+writerID+"/label", "m45", `{"label":"Writer"}`, 200)
+	if got := act("PUT", base+"/credentials/"+writerID, "m46", `{"expected_permissions":["read","write"],"permissions":["manage"]}`, 200); got["outcome"] != "updated" {
+		t.Fatal("browser access change:", got)
+	}
+	act("PUT", base+"/credentials/"+writerID, "m47", `{"expected_permissions":["read","write"],"permissions":["read"]}`, 409)
 	act("DELETE", base+"/credentials/"+writerID, "m5", `{}`, 200)
 	act("POST", base+"/workers/"+worker+"/retire", "m6", `{}`, 200)
 	act("POST", base+"/workers/"+worker+"/restore", "m7", `{}`, 200)

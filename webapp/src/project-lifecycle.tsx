@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import type { ProjectCredential } from './api';
+import { useEffect, useState } from 'react';
+import { ApiError, type ProjectCredential } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
@@ -105,7 +105,7 @@ function CredentialRow({ item }: { item: ProjectCredential }) {
   return (
     <li>
       {item.label && <strong>{item.label}</strong>} <code>{item.id}</code> <span>{describe(item)}</span>{' '}
-      <CredentialLabelEditor item={item} />{' '}
+      <CredentialLabelEditor item={item} /> {!item.yours && <CredentialAccessEditor item={item} />}{' '}
       {!item.yours &&
         (confirming ? (
           <>
@@ -129,6 +129,88 @@ function CredentialRow({ item }: { item: ProjectCredential }) {
         Access revoked.
       </ActionNotice>
     </li>
+  );
+}
+
+// Access levels a manager can pick; each implies the ones before it, the way the
+// server stores them (manage implies read and write).
+const accessLevels = [
+  { value: 'read', label: 'Read', permissions: ['read'] },
+  { value: 'write', label: 'Read and write', permissions: ['read', 'write'] },
+  { value: 'manage', label: 'Manage', permissions: ['read', 'write', 'manage'] },
+] as const;
+
+function accessLevel(permissions: string[]): string {
+  if (permissions.includes('manage')) return 'manage';
+  return permissions.includes('write') ? 'write' : 'read';
+}
+
+// Your own row has no access control: lowering it could lock you out of these panels.
+function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
+  const { session, key } = useWorkspace();
+  const client = useQueryClient();
+  const current = accessLevel(item.permissions);
+  const [editing, setEditing] = useState(false);
+  const [level, setLevel] = useState(current);
+  const action = useBrowserAction<{ permissions: string[]; actor: string }, unknown>(
+    JSON.stringify(['credential-access', item.id, item.permissions]),
+    (input, actionKey, signal) =>
+      session.api.updateProjectCredentialPermissions(
+        item.id,
+        item.permissions,
+        input.permissions,
+        input.actor,
+        actionKey,
+        signal,
+      ),
+    async () => {
+      setEditing(false);
+      await client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
+    },
+  );
+  const stale = action.error instanceof ApiError && action.error.code === 'credential_permissions_changed';
+  useEffect(() => {
+    // Someone else changed this grant first: show its current access.
+    if (stale) void client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
+  }, [stale, client, key]);
+  if (!editing)
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setLevel(current);
+          setEditing(true);
+        }}
+      >
+        Change access
+      </button>
+    );
+  const chosen = accessLevels.find((option) => option.value === level) ?? accessLevels[0];
+  return (
+    <form
+      className="inline-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void action.run({ permissions: [...chosen.permissions], actor: session.worker?.id ?? '' });
+      }}
+    >
+      <select aria-label="Access" value={level} onChange={(event) => setLevel(event.target.value)}>
+        {accessLevels.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <button type="submit" disabled={action.busy || level === current}>
+        {action.busy ? 'Saving…' : 'Save'}
+      </button>
+      <button type="button" onClick={() => setEditing(false)}>
+        Cancel
+      </button>
+      <ActionNotice error={action.error} done={action.done}>
+        Access changed.
+      </ActionNotice>
+    </form>
   );
 }
 

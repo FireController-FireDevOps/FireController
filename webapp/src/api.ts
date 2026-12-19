@@ -104,6 +104,7 @@ const serverErrorCodes = new Set([
   'bootstrap_failed',
   'configuration_invalid',
   'credential_already_configured',
+  'credential_permissions_changed',
   'empty_edit',
   'forbidden',
   'idempotency_conflict',
@@ -2348,6 +2349,48 @@ export class Api {
         { label },
         200,
         (value): value is { id: string; outcome: string } => record(value) && value.id === credentialId,
+        signal,
+        true,
+      ),
+    );
+  }
+  // Replaces a grant's permissions here; expected is the list the manager saw,
+  // so a concurrent change is refused (credential_permissions_changed).
+  updateProjectCredentialPermissions(
+    credentialId: string,
+    expected: string[],
+    permissions: string[],
+    actingWorker: string,
+    key: string,
+    signal?: AbortSignal,
+  ) {
+    const level = (values: string[]) =>
+      Array.isArray(values) &&
+      values.length >= 1 &&
+      values.length <= 3 &&
+      new Set(values).size === values.length &&
+      values.every((value) => value === 'read' || value === 'write' || value === 'manage');
+    if (
+      !id(credentialId) ||
+      !level(expected) ||
+      !level(permissions) ||
+      (actingWorker !== '' && !id(actingWorker)) ||
+      !mutationKey(key)
+    )
+      throw new ApiError('invalid_request', 'Choose read, write or manage access for a listed credential.');
+    return this.panel(
+      this.browserMutation(
+        this.projectRoute(`credentials/${encodeURIComponent(credentialId)}`),
+        'PUT',
+        actingWorker,
+        key,
+        { expected_permissions: expected, permissions },
+        200,
+        (value): value is { id: string; outcome: 'updated' | 'unchanged'; permissions: string[] } =>
+          record(value) &&
+          value.id === credentialId &&
+          (value.outcome === 'updated' || value.outcome === 'unchanged') &&
+          Array.isArray(value.permissions),
         signal,
         true,
       ),
