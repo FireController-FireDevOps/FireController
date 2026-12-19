@@ -37,6 +37,11 @@ func validateObservation(req *ObservationRequest) error {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
 	observed, err := parseTimestamp(req.ObservedAt, true)
+	if err != nil {
+		if suggestion := observedAtHourSuggestion(req.ObservedAt, time.Now().Add(5*time.Minute)); suggestion != "" {
+			return validationError("observed_at has a single-digit hour; resend observed_at as " + suggestion + ".")
+		}
+	}
 	if err != nil || observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
@@ -257,6 +262,20 @@ func oneOf(value string, options ...string) bool {
 		}
 	}
 	return false
+}
+
+// observedAtHourSuggestion only explains a strict rejection. Do not rewrite
+// a request: timestamp spelling participates in preview and receipt identity.
+func observedAtHourSuggestion(value string, latest time.Time) string {
+	if len(value) < 19 || len(value) >= 64 || value[10] != 'T' || value[11] < '0' || value[11] > '9' || value[12] != ':' {
+		return ""
+	}
+	suggestion := value[:11] + "0" + value[11:]
+	canonical, err := parseTimestamp(suggestion, true)
+	if err != nil || canonical.After(latest) {
+		return ""
+	}
+	return suggestion
 }
 
 func parseTimestamp(value string, required bool) (time.Time, error) {
