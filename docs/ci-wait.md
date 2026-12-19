@@ -108,6 +108,9 @@ named job on that exact head while the PR keeps the same head, base and
 verified test merge. They do not claim which merge commit the run tested;
 merge coverage stays with the required gate.
 
-A rate limit on one reader account delays only that account's registrations and
-watches. Capabilities configured with the same account share its delay; watches
-for a delayed account stay retained and are observed once it is available.
+When GitHub reports that a reader's own primary quota is used up
+(`X-RateLimit-Remaining: 0`), only that reader account's registrations and
+watches wait; capabilities configured with the same account share the delay.
+Any other rate limit, such as a secondary limit, delays every named reader.
+Watches for a delayed account stay retained and are observed once it is
+available.

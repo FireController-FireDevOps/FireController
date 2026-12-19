@@ -17,9 +17,13 @@ type Error struct {
 	// RetryTiming preserves the exact provider floor independently of the legacy hint.
 	RetryTiming    RetryTimingEvidence
 	OutcomeUnknown bool
-	cause          error
-	transport      bool
-	retryDirected  bool
+	// PrimaryQuotaExhausted: the response said this credential's own primary
+	// bucket is empty (one X-RateLimit-Remaining: 0), not a shared or
+	// secondary limit.
+	PrimaryQuotaExhausted bool
+	cause                 error
+	transport             bool
+	retryDirected         bool
 }
 
 func (e *Error) Error() string { return e.Message }

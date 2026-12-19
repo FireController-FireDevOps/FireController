@@ -31,8 +31,9 @@ type namedCIWatchRuntime struct {
 	flight  chan struct{}
 	start   sync.Once
 	cursor  core.NamedCIWatchCursor // only the one sweep goroutine advances it
-	// Guarded by flight. Keyed by the reader account that was rate limited, so
-	// capabilities sharing one account share its delay and other accounts do not.
+	// Guarded by flight. A limit the provider attributed to one credential's own
+	// primary quota is keyed by that reader account (capabilities sharing the
+	// account share it); any other rate limit is keyed 0 and delays every reader.
 	cooldown map[int64]time.Time
 	now      func() time.Time // optional deterministic clock, set before use
 }
@@ -80,7 +81,8 @@ func (n *namedCIWatchRuntime) clock() time.Time {
 	return time.Now()
 }
 func (n *namedCIWatchRuntime) cooling(account int64) bool {
-	return n.clock().Before(n.cooldown[account])
+	now := n.clock()
+	return now.Before(n.cooldown[0]) || now.Before(n.cooldown[account])
 }
 func (n *namedCIWatchRuntime) backoff(account int64, err error) bool {
 	var refusal *reviewprovider.Error
@@ -94,11 +96,15 @@ func (n *namedCIWatchRuntime) backoff(account int64, err error) bool {
 	} else if refusal.RetryAfterSeconds > 60 {
 		next = now.Add(time.Duration(min(refusal.RetryAfterSeconds, 86400)) * time.Second)
 	}
+	key := int64(0)
+	if refusal.PrimaryQuotaExhausted {
+		key = account
+	}
 	if n.cooldown == nil {
 		n.cooldown = make(map[int64]time.Time)
 	}
-	if next.After(n.cooldown[account]) {
-		n.cooldown[account] = next
+	if next.After(n.cooldown[key]) {
+		n.cooldown[key] = next
 	}
 	return true
 }

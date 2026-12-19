@@ -520,6 +520,8 @@ func statusError(response *http.Response, mutation bool) error {
 		for _, remaining := range response.Header.Values("X-RateLimit-Remaining") {
 			result.retryDirected = result.retryDirected || strings.TrimSpace(remaining) == "0"
 		}
+		remaining := response.Header.Values("X-RateLimit-Remaining")
+		result.PrimaryQuotaExhausted = len(remaining) == 1 && strings.TrimSpace(remaining[0]) == "0"
 		if code == "provider_rate_limited" && !mutation {
 			result.RetryTiming = sourceRetryTiming(response.Header, now)
 		}

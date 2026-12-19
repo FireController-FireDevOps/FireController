@@ -94,3 +94,24 @@ func TestStatusErrorRetainsTimingWithoutChangingSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusErrorMarksOnlyAnExhaustedOwnPrimaryQuota(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		header http.Header
+		own    bool
+	}{
+		{429, http.Header{"X-Ratelimit-Remaining": {"0"}}, true},
+		{403, http.Header{"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"30"}}, true},
+		{429, http.Header{"Retry-After": {"30"}}, false},                                  // secondary limit
+		{429, http.Header{"X-Ratelimit-Remaining": {"12"}, "Retry-After": {"30"}}, false}, // quota left
+		{429, http.Header{"X-Ratelimit-Remaining": {"0", "0"}}, false},                    // ambiguous
+		{403, http.Header{"Retry-After": {"30"}}, false},
+	} {
+		var failure *Error
+		if err := statusError(&http.Response{StatusCode: tc.status, Header: tc.header}, false); !errors.As(err, &failure) ||
+			failure.Code != "provider_rate_limited" || failure.PrimaryQuotaExhausted != tc.own {
+			t.Fatalf("%d %v: %+v", tc.status, tc.header, failure)
+		}
+	}
+}

@@ -221,21 +221,29 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	}
 }
 
-func TestNamedCIWatchCooldownIsPerReaderAccount(t *testing.T) {
+func TestNamedCIWatchCooldownIsPerAccountOnlyForItsOwnQuota(t *testing.T) {
 	clock := time.Now()
 	n := &namedCIWatchRuntime{now: func() time.Time { return clock }}
-	limited := &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120}
-	if !n.backoff(16, limited) || !n.cooling(16) || n.cooling(17) {
-		t.Fatal("rate limit on one reader account must cool only that account")
+	own := &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120, PrimaryQuotaExhausted: true}
+	if !n.backoff(16, own) || !n.cooling(16) || n.cooling(17) {
+		t.Fatal("an account's own exhausted quota must cool only that account")
 	}
 	if n.backoff(17, &reviewprovider.Error{Code: "provider_unavailable"}) || n.cooling(17) {
 		t.Fatal("non-rate-limit error cooled an account")
 	}
-	if !n.backoff(16, &reviewprovider.Error{Code: "provider_rate_limited"}) || !n.cooling(16) {
+	if !n.backoff(16, &reviewprovider.Error{Code: "provider_rate_limited", PrimaryQuotaExhausted: true}) || !n.cooling(16) {
 		t.Fatal("shorter repeat limit shortened the account's delay")
 	}
 	clock = clock.Add(2 * time.Minute)
 	if n.cooling(16) {
 		t.Fatal("account cooldown did not elapse on the fake clock")
+	}
+	// A secondary, shared or unattributed limit stays conservative: every reader waits.
+	if !n.backoff(16, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120}) || !n.cooling(16) || !n.cooling(17) {
+		t.Fatal("unattributed rate limit did not delay every reader account")
+	}
+	clock = clock.Add(2 * time.Minute)
+	if n.cooling(16) || n.cooling(17) {
+		t.Fatal("shared cooldown did not elapse on the fake clock")
 	}
 }
