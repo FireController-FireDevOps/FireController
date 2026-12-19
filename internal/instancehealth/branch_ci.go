@@ -235,6 +235,17 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	// Verdicts are applied only after every branch was read; judged records
+	// the head each was judged on, so a branch that moved meanwhile is kept.
+	type judgedHead struct {
+		w       core.ProjectBranchWatch
+		branch  string
+		head    string
+		before  branchState
+		had     bool
+		problem int
+	}
+	var judged []judgedHead
 	for _, w := range watches {
 		reader := m.config.BranchCI(ctx, w.ProjectID)
 		for _, branch := range w.Branches {
@@ -253,12 +264,14 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				f.keep[subject] = true
 				continue
 			}
-			state := states[subject]
+			state, had := states[subject]
+			record := judgedHead{w: w, branch: branch, head: head, before: state, had: had, problem: -1}
 			if len(v.failed) == 0 && (v.pending || !v.passed) && len(state.Failed) > 0 {
 				// A red branch whose head is still running: judge it by the
 				// newest finished commit behind the head instead.
 				if green, found := recoveredBehind(ctx, reader, w, branch, head, state.Green); found {
 					states[subject] = branchState{Green: green}
+					judged = append(judged, record)
 					continue
 				}
 			}
@@ -275,6 +288,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 					// fault: its contact owns it, with no banner and no push.
 					o.project, o.recipient, o.escalate = w.ProjectID, contact, 0
 				}
+				record.problem = len(f.problems)
 				f.problems = append(f.problems, o)
 			case v.pending || !v.passed:
 				f.keep[subject] = true
@@ -282,7 +296,45 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				state = branchState{Green: head}
 			}
 			states[subject] = state
+			if !f.keep[subject] {
+				judged = append(judged, record)
+			}
 		}
+	}
+	// Late fail-closed check: a branch that moved while later branches were
+	// read keeps its issue and state as they were; the next pass judges its
+	// new head. This narrows the window; it is not provider atomicity.
+	dropped := map[int]bool{}
+	for _, j := range judged {
+		subject := branchSubject(j.w.ProjectID, j.branch)
+		reader := m.config.BranchCI(ctx, j.w.ProjectID)
+		var head string
+		var err error
+		if reader != nil && ctx.Err() == nil {
+			head, err = reader.BranchHead(ctx, j.w.Repository, j.branch)
+		}
+		if reader != nil && ctx.Err() == nil && err == nil && head == j.head {
+			continue
+		}
+		f.keep[subject] = true
+		if j.had {
+			states[subject] = j.before
+		} else {
+			delete(states, subject)
+		}
+		delete(redHeads, subject)
+		if j.problem >= 0 {
+			dropped[j.problem] = true
+		}
+	}
+	if len(dropped) > 0 {
+		kept := f.problems[:0]
+		for i, o := range f.problems {
+			if !dropped[i] {
+				kept = append(kept, o)
+			}
+		}
+		f.problems = kept
 	}
 	f.branches = &branchFindings{watches, states, stored, redHeads, unreadable}
 	f.ok = true

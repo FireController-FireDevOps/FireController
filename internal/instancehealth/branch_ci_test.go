@@ -330,3 +330,64 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 		t.Fatal("contactless project not an operator issue", project, recipient, countNotices()-opened)
 	}
 }
+
+// movingBranches moves one branch's head when another branch is read, as a
+// push landing during a pass would.
+type movingBranches struct {
+	*fakeBranches
+	when, branch, to string
+}
+
+func (m *movingBranches) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	head, err := m.fakeBranches.BranchHead(ctx, repo, branch)
+	if branch == m.when && m.to != "" {
+		m.heads[m.branch], m.to = m.to, ""
+	}
+	return head, err
+}
+
+// A branch that moves while a later branch is read keeps its issue as it
+// was: its verdict was for a head that is no longer the branch tip. The next
+// pass judges the new head.
+func TestWatchedBranchCIDropsVerdictOfABranchThatMovedDuringThePass(t *testing.T) {
+	f := setup(t)
+	f.route()
+	game := f.create("/api/v1/projects", map[string]any{"name": "Game", "repository": "example/game", "watched_branches": []string{"main", "develop"}})
+	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", game); err != nil {
+		t.Fatal(err)
+	}
+	green, red := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	t0 := time.Now().UTC().Add(-time.Hour)
+	reader := &movingBranches{fakeBranches: &fakeBranches{heads: map[string]string{"main": red, "develop": green}, results: map[string]reviewprovider.CIResultInventory{
+		green: {Checks: []reviewprovider.CICheckRun{checkRun(1, "Validation", "completed", "success", t0)}},
+		red:   {Checks: []reviewprovider.CICheckRun{checkRun(2, "Validation", "completed", "failure", t0)}},
+	}, runs: map[string]reviewprovider.ActionsHeadInventory{}}, when: "develop", branch: "main", to: green}
+	for _, head := range []string{green, red} {
+		reader.runs[head] = reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{{CheckSuiteID: 1, Event: "push"}}}
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: time.Now, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return reader }})
+	open := func() int {
+		var n int
+		_ = f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'`, game+" main").Scan(&n)
+		return n
+	}
+	_ = m.Check(t.Context())
+	if open() != 0 {
+		t.Fatal("a red verdict for a head main had already moved past opened an issue")
+	}
+	// Main is now stably green; red again and stable, it alerts.
+	reader.heads["main"] = red
+	_ = m.Check(t.Context())
+	if open() != 1 {
+		t.Fatal("a stable red head did not alert")
+	}
+	// A green verdict whose head moved does not clear the issue either.
+	reader.when, reader.branch, reader.to = "develop", "main", red
+	reader.heads["main"] = green
+	_ = m.Check(t.Context())
+	if open() != 1 {
+		t.Fatal("a green verdict for a superseded head cleared the issue")
+	}
+}
