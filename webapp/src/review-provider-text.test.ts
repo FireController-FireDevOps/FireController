@@ -581,7 +581,7 @@ it.each([
     const paragraph = fromMarkdown(output).children[0];
     expect(paragraph?.type).toBe('paragraph');
     if (paragraph?.type !== 'paragraph') throw new Error('Expected a paragraph');
-    expect(paragraph.children.flatMap((child) => child.type === 'inlineCode' ? [child.value] : [])).toEqual(expected);
+    expect(paragraph.children.flatMap((child) => (child.type === 'inlineCode' ? [child.value] : []))).toEqual(expected);
   }
 });
 

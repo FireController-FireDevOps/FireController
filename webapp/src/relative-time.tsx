@@ -42,5 +42,9 @@ export function RelativeTime({ value, label }: { value: string; label?: string }
   const age = relativeAgeFromStamp(stamp, Date.now());
   const title = label ? `${label}: ${age}` : undefined;
   if (!Number.isFinite(stamp)) return <span title={title}>{age}</span>;
-  return <time dateTime={new Date(stamp).toISOString().replace(/\.000Z$/u, 'Z')} title={title}>{age}</time>;
+  return (
+    <time dateTime={new Date(stamp).toISOString().replace(/\.000Z$/u, 'Z')} title={title}>
+      {age}
+    </time>
+  );
 }
