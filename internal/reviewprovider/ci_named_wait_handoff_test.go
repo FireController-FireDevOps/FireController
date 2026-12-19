@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/cimodel"
@@ -78,23 +79,29 @@ func TestNamedWaitHandoff(t *testing.T) {
 			t.Fatalf("wrong retained identity qualified: %+v", wrong)
 		}
 	}
-	var passed atomic.Int32
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		copy := proof
-		wg.Go(func() {
-			if got, ok := copy.ConsumeExact(exact); ok {
-				if got != exact {
-					t.Errorf("extracted wrong identity: %+v", got)
+	synctest.Test(t, func(t *testing.T) {
+		// Start a fresh single-use witness on the bubble's virtual clock.
+		fresh := NamedWaitSuccess{witness: &namedWaitSuccessWitness{
+			exact: proof.witness.exact, observedAt: time.Now(),
+		}}
+		var passed atomic.Int32
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			copy := fresh
+			wg.Go(func() {
+				if got, ok := copy.ConsumeExact(exact); ok {
+					if got != exact {
+						t.Errorf("extracted wrong identity: %+v", got)
+					}
+					passed.Add(1)
 				}
-				passed.Add(1)
-			}
-		})
-	}
-	wg.Wait()
-	if n := passed.Load(); n != 1 {
-		t.Fatalf("successful consumes=%d; want one", n)
-	}
+			})
+		}
+		wg.Wait()
+		if n := passed.Load(); n != 1 {
+			t.Fatalf("successful consumes=%d; want one", n)
+		}
+	})
 }
 
 func TestClaimFreshNamedWaitChecksAgeAfterClaim(t *testing.T) {
@@ -135,24 +142,26 @@ func TestClaimFreshNamedWaitChecksAgeAfterClaim(t *testing.T) {
 }
 
 func TestNamedWaitRegistrationConsumeExact(t *testing.T) {
-	exact := cimodel.NamedWatchIdentity{JobID: 42}
-	mismatch := cimodel.NamedWatchIdentity{JobID: 43}
-	proof := NamedWaitRegistration{&namedWaitRegistrationWitness{exact: exact, at: time.Now()}}
-	if proof.ConsumeExact(mismatch) || proof.witness.used.Load() {
-		t.Fatal("mismatched identity consumed the witness")
-	}
-	var passed atomic.Int32
-	var wg sync.WaitGroup
-	for range 8 {
-		copy := proof
-		wg.Go(func() {
-			if copy.ConsumeExact(exact) {
-				passed.Add(1)
-			}
-		})
-	}
-	wg.Wait()
-	if n := passed.Load(); n != 1 {
-		t.Fatalf("successful registration claims=%d; want one", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		exact := cimodel.NamedWatchIdentity{JobID: 42}
+		mismatch := cimodel.NamedWatchIdentity{JobID: 43}
+		proof := NamedWaitRegistration{&namedWaitRegistrationWitness{exact: exact, at: time.Now()}}
+		if proof.ConsumeExact(mismatch) || proof.witness.used.Load() {
+			t.Fatal("mismatched identity consumed the witness")
+		}
+		var passed atomic.Int32
+		var wg sync.WaitGroup
+		for range 8 {
+			copy := proof
+			wg.Go(func() {
+				if copy.ConsumeExact(exact) {
+					passed.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if n := passed.Load(); n != 1 {
+			t.Fatalf("successful registration claims=%d; want one", n)
+		}
+	})
 }
