@@ -1,5 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
+import errno
 import os
 import subprocess
 import sys
@@ -12,8 +13,56 @@ from artifact_test_fixtures import temporary_directory
 
 
 class ForegroundHookTest(unittest.TestCase):
+    def require_pidfd_open_runtime(self):
+        try:
+            probe = os.pidfd_open(os.getpid())
+        except OSError as exc:
+            if exc.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EPERM):
+                self.skipTest("pidfd_open unavailable in this test environment")
+            raise
+        else:
+            os.close(probe)
+
+    def test_pidfd_runtime_probe_closes_available_descriptor(self):
+        from unittest.mock import patch
+
+        with (
+            patch.object(os, "getpid", return_value=812),
+            patch.object(os, "pidfd_open", return_value=41, create=True) as open_pidfd,
+            patch.object(os, "close") as close_fd,
+        ):
+            self.require_pidfd_open_runtime()
+        open_pidfd.assert_called_once_with(812)
+        close_fd.assert_called_once_with(41)
+
+    def test_pidfd_runtime_probe_skips_only_unavailable_syscall(self):
+        from unittest.mock import patch
+
+        for code in (errno.ENOSYS, errno.ENOTSUP, errno.EPERM):
+            with (
+                self.subTest(code=code),
+                patch.object(os, "pidfd_open", side_effect=OSError(code, "test"), create=True),
+                patch.object(os, "close") as close_fd,
+                self.assertRaisesRegex(unittest.SkipTest, "pidfd_open unavailable"),
+            ):
+                self.require_pidfd_open_runtime()
+            close_fd.assert_not_called()
+
+    def test_pidfd_runtime_probe_keeps_unexpected_error(self):
+        from unittest.mock import patch
+
+        with (
+            patch.object(os, "pidfd_open", side_effect=OSError(errno.EIO, "test"), create=True),
+            patch.object(os, "close") as close_fd,
+            self.assertRaises(OSError) as caught,
+        ):
+            self.require_pidfd_open_runtime()
+        self.assertEqual(caught.exception.errno, errno.EIO)
+        close_fd.assert_not_called()
+
     @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "real pidfd required")
     def test_exact_child_and_reap_even_when_observer_refuses(self):
+        self.require_pidfd_open_runtime()
         for reject in (False, True):
             with self.subTest(reject=reject), temporary_directory() as temp:
                 calls = []
@@ -142,6 +191,7 @@ class ForegroundHookTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "real pidfd required")
     def test_reaper_refusal_retains_observer_cause(self):
+        self.require_pidfd_open_runtime()
         with temporary_directory() as temp:
             cause = ValueError("owned observer refused the original case")
             def reap(child, timeout, cancelled):
