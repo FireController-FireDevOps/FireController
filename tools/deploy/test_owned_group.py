@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import mock_open, patch
 
 import owned_group
 
@@ -61,6 +62,44 @@ class OwnedGroupTests(unittest.TestCase):
         process.wait()
         process.stdout.close()
         self.assertEqual(owned_group.settle(process), 0)
+
+
+class RunningMembersEvidenceTests(unittest.TestCase):
+    """Only proven absence counts as an empty group."""
+
+    def scan(self, stat_for):
+        def fake_open(path, mode="r"):
+            result = stat_for(path.split("/")[2])
+            if isinstance(result, BaseException):
+                raise result
+            return mock_open(read_data=result)()
+        with patch.object(owned_group.os, "listdir", return_value=["self", "41", "42"]), \
+                patch("builtins.open", side_effect=fake_open):
+            return owned_group.running_members(7)
+
+    def test_vanished_entries_count_as_absent(self):
+        for gone in (FileNotFoundError(), ProcessLookupError()):
+            with self.subTest(gone=type(gone).__name__):
+                self.assertFalse(self.scan(lambda pid: gone if pid == "41" else b"42 (x) S 1 8 8"))
+
+    def test_running_and_zombie_members(self):
+        self.assertTrue(self.scan(lambda pid: b"41 (a b) S 1 7 7" if pid == "41" else b"42 (x) S 1 8 8"))
+        self.assertFalse(self.scan(lambda pid: b"41 (a) Z 1 7 7" if pid == "41" else b"42 (x) S 1 8 8"))
+
+    def test_unreadable_entry_is_uncertain(self):
+        for error in (PermissionError(), OSError(5, "I/O error")):
+            with self.subTest(error=type(error).__name__), self.assertRaises(owned_group.Unsettled):
+                self.scan(lambda pid: error if pid == "41" else b"42 (x) S 1 8 8")
+
+    def test_malformed_entry_is_uncertain(self):
+        for raw in (b"", b"41 no parenthesis S 1 7 7", b"41 (a) S", b"41 (a) S 1 seven 7"):
+            with self.subTest(raw=raw), self.assertRaises(owned_group.Unsettled):
+                self.scan(lambda pid: raw if pid == "41" else b"42 (x) S 1 8 8")
+
+    def test_unreadable_table_is_uncertain(self):
+        with patch.object(owned_group.os, "listdir", side_effect=PermissionError()), \
+                self.assertRaises(owned_group.Unsettled):
+            owned_group.running_members(7)
 
 
 if __name__ == "__main__":

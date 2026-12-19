@@ -29,7 +29,11 @@ def leader_exited(process):
 
 
 def running_members(pgid):
-    """Report whether any process other than a zombie is in group pgid."""
+    """Report whether any process other than a zombie is in group pgid.
+
+    Only a process that has gone counts as absent. An entry that cannot be
+    read or parsed is uncertain, so the group is never reported empty on it.
+    """
     try:
         entries = os.listdir("/proc")
     except OSError as error:
@@ -39,9 +43,15 @@ def running_members(pgid):
             continue
         try:
             with open(f"/proc/{entry}/stat", "rb") as stat:
-                fields = stat.read().rsplit(b")", 1)[1].split()
-        except (OSError, IndexError):
+                raw = stat.read()
+        except (FileNotFoundError, ProcessLookupError):
             continue  # exited while scanning
+        except OSError as error:
+            raise Unsettled("process entry unreadable: " + entry) from error
+        head, close, tail = raw.rpartition(b")")
+        fields = tail.split()
+        if not close or len(fields) < 3 or not fields[2].lstrip(b"-").isdigit():
+            raise Unsettled("process entry malformed: " + entry)
         if int(fields[2]) == pgid and fields[0] not in (b"Z", b"X"):
             return True
     return False
