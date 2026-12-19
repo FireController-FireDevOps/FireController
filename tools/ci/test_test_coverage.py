@@ -12,7 +12,9 @@ spec.loader.exec_module(coverage)
 
 class TestCoverage(unittest.TestCase):
     def repo(self, files: dict[str, str]) -> Path:
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
         for path, text in files.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(text, encoding='utf-8')
