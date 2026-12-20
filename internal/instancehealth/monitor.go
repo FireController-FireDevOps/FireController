@@ -491,6 +491,19 @@ func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) 
 				// This adjustment cannot belong to the earlier usage read.
 				return 0, 0, errIncoherentCgroupMemory
 			}
+			// The cache may have grown after the first usage read. Bracket
+			// the stat read and subtract from the larger observed total
+			// instead of applying a newer cache size to the older total.
+			// This is a conservative estimate, not an atomic snapshot.
+			after, err := read("memory.current")
+			if err != nil {
+				return 0, 0, errIncoherentCgroupMemory
+			}
+			later, err := strconv.ParseUint(after, 10, 64)
+			if err != nil {
+				return 0, 0, errIncoherentCgroupMemory
+			}
+			used = max(used, later)
 			if cache < used {
 				used -= cache
 			}

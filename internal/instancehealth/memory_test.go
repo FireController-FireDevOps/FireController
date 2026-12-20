@@ -59,18 +59,24 @@ func TestMemoryWarningRequiresConsecutiveLowEstimates(t *testing.T) {
 
 func TestMemorySampleCoherence(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		current   string
-		stat      string
-		ok, keep  bool
-		high, low int
+		name              string
+		current, later    string
+		stat              string
+		ok, keep, problem bool
+		high, low         int
 	}{
-		{"stable low", "95", "file 15\nshmem 5\n", true, false, 0, 2},
-		{"incoherent cache", "95", "file 101\nshmem 5\n", false, false, 3, 1},
-		{"ordinary read failure", "", "file 15\nshmem 5\n", false, false, 3, 0},
+		{"stable low", "95", "95", "file 15\nshmem 5\n", true, false, false, 0, 2},
+		{"growth stays high", "95", "115", "file 25\nshmem 5\n", true, false, true, 4, 0},
+		{"small growth still clears", "95", "96", "file 17\nshmem 5\n", true, false, false, 0, 2},
+		{"decrease does not hide high", "98", "94", "file 15\nshmem 5\n", true, false, true, 4, 0},
+		{"incoherent cache", "95", "", "file 101\nshmem 5\n", false, false, false, 3, 1},
+		{"missing bracket", "95", "", "file 15\nshmem 5\n", false, false, false, 3, 1},
+		{"invalid bracket", "95", "invalid", "file 15\nshmem 5\n", false, false, false, 3, 1},
+		{"ordinary read failure", "", "", "file 15\nshmem 5\n", false, false, false, 3, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var reads []string
+			var currentReads int
 			m := Monitor{memoryHigh: 3, memoryLow: 1}
 			m.openCgroupFile = func(path string) (io.ReadCloser, error) {
 				var data string
@@ -80,10 +86,14 @@ func TestMemorySampleCoherence(t *testing.T) {
 				case "memory.max":
 					data = "100"
 				case "memory.current":
-					if tt.current == "" {
+					currentReads++
+					data = tt.current
+					if currentReads > 1 {
+						data = tt.later
+					}
+					if data == "" {
 						return nil, os.ErrNotExist
 					}
-					data = tt.current
 				case "memory.stat":
 					data = tt.stat
 				default:
@@ -92,11 +102,14 @@ func TestMemorySampleCoherence(t *testing.T) {
 				return io.NopCloser(strings.NewReader(data)), nil
 			}
 			f := m.memory(thresholds{memoryWarn: memoryWarnPercent})
-			wantReads := "memory.max,memory.current,memory.stat"
+			wantReads := "memory.max,memory.current,memory.stat,memory.current"
+			if tt.name == "incoherent cache" {
+				wantReads = "memory.max,memory.current,memory.stat"
+			}
 			if tt.current == "" {
 				wantReads = "memory.max,memory.current"
 			}
-			if strings.Join(reads, ",") != wantReads || f.ok != tt.ok || f.keep[""] != tt.keep || len(f.problems) != 0 || m.memoryHigh != tt.high || m.memoryLow != tt.low {
+			if strings.Join(reads, ",") != wantReads || f.ok != tt.ok || f.keep[""] != tt.keep || (len(f.problems) == 1) != tt.problem || m.memoryHigh != tt.high || m.memoryLow != tt.low {
 				t.Fatalf("got reads=%v finding=%+v high=%d low=%d", reads, f, m.memoryHigh, m.memoryLow)
 			}
 		})
