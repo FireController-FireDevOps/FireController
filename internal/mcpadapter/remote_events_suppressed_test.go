@@ -1,6 +1,9 @@
 package mcpadapter
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestSuppressedAttentionPageAdvancesBeforeWaiting(t *testing.T) {
 	type page struct {
@@ -61,5 +64,25 @@ func TestSuppressedAttentionPageRespectsScanBudgetAndProgress(t *testing.T) {
 	advanceSuppressedAttentionPage(&rereads, 1, cursor, cursor+1, advance, wait)
 	if waits != 3 || rereads != 0 || advances != eventSuppressedMaxRereads+2 {
 		t.Fatalf("short scan did not persist and wait: waits=%d rereads=%d advances=%d", waits, rereads, advances)
+	}
+}
+
+func TestSuppressedAttentionPageWaitsWhenCursorWriteFails(t *testing.T) {
+	cursor := int64(100)
+	rereads, waits, attempts := 2, 0, 0
+	advanceSuppressedAttentionPage(&rereads, eventPageLimit, cursor, cursor+eventPageLimit, func(head int64) error {
+		attempts++
+		if head != 200 {
+			t.Fatalf("unexpected cursor target %d", head)
+		}
+		return errors.New("synthetic cursor write failure")
+	}, func() {
+		waits++
+		if rereads != 0 || cursor != 100 {
+			t.Fatalf("waiting without resetting immediate reads or after unexpected cursor movement: %d, %d", rereads, cursor)
+		}
+	})
+	if attempts != 1 || waits != 1 {
+		t.Fatalf("failed save retried immediately or skipped waiting: attempts=%d waits=%d", attempts, waits)
 	}
 }

@@ -127,6 +127,33 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.target.stat().st_nlink, 1)
         self.assertFalse(self.staged.parent.exists())
 
+    def test_report_link_is_directory_synced_before_real_staged_unlink(self):
+        sync_directory, unlink = op.sync_directory, Path.unlink
+        synced = []
+        staged_removals = []
+
+        def observe_successful_sync(directory):
+            sync_directory(directory)
+            if directory == self.root and self.staged.exists() and self.target.exists():
+                synced.append(self.target.stat())
+
+        def check_staged_removal(path, *args, **kwargs):
+            if path == self.staged:
+                self.assertEqual(len(synced), 1)
+                current = self.staged.stat()
+                self.assertEqual((synced[0].st_dev, synced[0].st_ino, synced[0].st_nlink),
+                                 (current.st_dev, current.st_ino, 2))
+                staged_removals.append(path)
+            return unlink(path, *args, **kwargs)
+
+        with (patch.object(op, "sync_directory", side_effect=observe_successful_sync),
+              patch.object(Path, "unlink", check_staged_removal)):
+            self._publish_through_owner_handoff(self.revision)
+
+        self.assertEqual(staged_removals, [self.staged])
+        self.assertEqual(self.target.stat().st_nlink, 1)
+        self.assertFalse(self.staged.exists())
+
     def test_existing_report_not_overwritten(self):
         self.target.write_text("original")
         with self.assertRaisesRegex(Refuse, "report handoff identity or bytes changed"):
