@@ -195,6 +195,35 @@ func TestBoundReadsPreservePrefixHeadersQueriesAndTypedFields(t *testing.T) {
 	}
 }
 
+func TestListProjectsPreservesOpaqueResponseIdentityAndCursor(t *testing.T) {
+	want := client.ProjectList{
+		Items: []client.ProjectSummary{
+			{ID: "project-one", Handle: "first-project", Name: "First", RepositoryID: 1, Repository: "example/first"},
+			{ID: "retained/world 雪", Handle: "retained-world", Name: "Retained", RepositoryID: 2, Repository: "example/retained"},
+		},
+		Cursor: "next-page", HasMore: true,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/instance":
+			handshake(w)
+		case "/api/v1/projects":
+			if r.Method != http.MethodGet || r.URL.Query().Get("limit") != "2" {
+				t.Error("project list request changed")
+			}
+			write(w, http.StatusOK, want)
+		default:
+			t.Errorf("unexpected list request path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	got, err := newClient(t, server).ListProjects(context.Background(), false, client.PageOptions{Limit: 2})
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("project list = %#v, %v; want intact IDs and cursor %#v", got, err, want)
+	}
+}
+
 func TestIdentityMismatchAndRedirectDoNotExposeCredentials(t *testing.T) {
 	var forwarded atomic.Int64
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { forwarded.Add(1) }))
