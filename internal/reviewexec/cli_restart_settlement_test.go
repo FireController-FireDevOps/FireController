@@ -105,8 +105,13 @@ func TestRunnerExitSettlesSupervisorInterruptedCLIWithoutRestartProof(t *testing
 	if pending, err := f.e.RestartedCLIAttempts(t.Context(), "test-capability", ""); err != nil || len(pending) != 0 {
 		t.Fatal("unproven exit listed", pending, err)
 	}
-	if err := f.e.RecordCLIProcessExit(t.Context(), a.ProjectID, a.ID, recordedExit(t, f, a)); err != nil {
+	ended := recordedExit(t, f, a)
+	if err := f.e.RecordCLIProcessExit(t.Context(), a.ProjectID, a.ID, ended); err != nil {
 		t.Fatal(err)
+	}
+	f.e = restartedEngine(t, f, false)
+	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=? AND execution_ended_at=?`, a.ID, ended.UTC().Format(time.RFC3339Nano)) != 1 {
+		t.Fatal("restart without process-end authority changed the retained exit")
 	}
 	pending, err := f.e.RestartedCLIAttempts(t.Context(), "test-capability", "")
 	if err != nil || len(pending) != 1 || pending[0].AttemptID != a.ID || !pending[0].HasEvidence {
@@ -117,6 +122,9 @@ func TestRunnerExitSettlesSupervisorInterruptedCLIWithoutRestartProof(t *testing
 	}
 	if attemptCount(t, f.store, `SELECT count(*) FROM review_operations WHERE attempt_id=? AND state='failed' AND reason='cli_restart_settled'`, a.ID) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, a.ID) != 0 {
 		t.Fatal("operation not settled or PR reservation retained")
+	}
+	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, a.ID) != 1 {
+		t.Fatal("retained evidence was removed during settlement")
 	}
 
 	// Operator-owned interruption classes keep their manual settlement path.

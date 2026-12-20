@@ -1,6 +1,8 @@
 package instancehealth
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -43,5 +45,66 @@ func TestWatchedBranchObservationRetainsIndependentRed(t *testing.T) {
 		if got := verdictOf(filtered); !pending || !reflect.DeepEqual(got.failed, []string{"Independent status"}) {
 			t.Fatalf("wrong/unavailable Actions inventory invalidated exact status: %+v", got)
 		}
+	}
+}
+
+type statusOnlyBranchReader struct {
+	BranchCIReader
+	inventory reviewprovider.CIResultInventory
+	runs      reviewprovider.ActionsHeadInventory
+	err       error
+	calls     int
+}
+
+func (r *statusOnlyBranchReader) CIResults(context.Context, string, string) (reviewprovider.CIResultInventory, error) {
+	return r.inventory, nil
+}
+
+func (r *statusOnlyBranchReader) ActionsRunsForHead(context.Context, string, int64, string) (reviewprovider.ActionsHeadInventory, error) {
+	r.calls++
+	return r.runs, r.err
+}
+
+func TestWatchedBranchStatusOnlyGreenConfirmsExactPushInventory(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	watch := core.ProjectBranchWatch{Repository: "example/project", RepositoryID: 7}
+	empty := reviewprovider.ActionsHeadInventory{Repository: watch.Repository, RepositoryID: watch.RepositoryID, HeadSHA: head}
+	run := reviewprovider.ActionsHeadRun{
+		ID: 1, WorkflowID: 1, RunNumber: 1, RunAttempt: 1, CheckSuiteID: 2,
+		Repository: watch.Repository, RepositoryID: watch.RepositoryID,
+		HeadSHA: head, HeadBranch: "main", Event: "push", Status: "queued",
+	}
+	queued := empty
+	queued.Runs = []reviewprovider.ActionsHeadRun{run}
+	run.Status, run.Conclusion = "completed", "success"
+	finished := empty
+	finished.Runs = []reviewprovider.ActionsHeadRun{run}
+	for _, tc := range []struct {
+		name, status string
+		runs         reviewprovider.ActionsHeadInventory
+		err          error
+		pending      bool
+		calls        int
+	}{
+		{name: "confirmed status-only green", status: "success", runs: empty, calls: 1},
+		{name: "queued push before first check", status: "success", runs: queued, pending: true, calls: 1},
+		{name: "completed push missing exact check", status: "success", runs: finished, pending: true, calls: 1},
+		{name: "inventory unavailable", status: "success", err: errors.New("unavailable fixture"), pending: true, calls: 1},
+		{name: "already pending", status: "pending", pending: true},
+		{name: "exact status failure", status: "failure"},
+		{name: "empty feed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := reviewprovider.CIResultInventory{Repository: watch.Repository, HeadSHA: head}
+			if tc.status != "" {
+				inv.Statuses = []reviewprovider.CICommitStatus{{ID: 1, Context: "External CI", State: tc.status}}
+			}
+			reader := &statusOnlyBranchReader{inventory: inv, runs: tc.runs, err: tc.err}
+			got, ok := headVerdict(t.Context(), reader, watch, "main", head)
+			if !ok || got.pending != tc.pending || reader.calls != tc.calls ||
+				got.passed != (tc.status == "success") || (len(got.failed) != 0) != (tc.status == "failure") {
+				t.Fatalf("verdict = %+v, readable = %v, Actions reads = %d", got, ok, reader.calls)
+			}
+		})
 	}
 }

@@ -261,10 +261,18 @@ func ReadHealthRecord(ctx context.Context, tx *sql.Tx) (backuphealth.LocalRecord
 	if checkContext(ctx) != nil || tx == nil {
 		return backuphealth.LocalRecord{}, unavailable()
 	}
-	status, err := readStoredStatus(ctx, tx)
+	recovery, err := readRecoveryStatus(ctx, tx)
 	if err != nil {
 		return backuphealth.LocalRecord{}, err
 	}
+	status, err := readStoredStatusForRecovery(ctx, tx, recovery)
+	if err != nil {
+		return backuphealth.LocalRecord{}, err
+	}
+	return projectLocalHealth(status, recovery), nil
+}
+
+func projectLocalHealth(status Status, recovery RecoveryStatus) backuphealth.LocalRecord {
 	interval, _ := time.ParseDuration(status.Interval)
 	timeout, _ := time.ParseDuration(status.Timeout)
 	r := backuphealth.LocalRecord{Configured: status.State != "unconfigured" && status.State != "disabled", State: status.State, Interval: interval, Timeout: timeout, RetentionWarning: status.Retention != nil && status.Retention.State == "failed"}
@@ -274,6 +282,11 @@ func ReadHealthRecord(ctx context.Context, tx *sql.Tx) (backuphealth.LocalRecord
 	if status.LastAttempt != nil {
 		a := status.LastAttempt
 		r.AttemptState, r.AttemptInstance, r.LastAttemptAt = a.State, a.SourceInstanceID, a.FinishedAt
+		// Match the scheduler's attribution of omitted legacy origins. A
+		// recovered generation must not claim its predecessor's attempt.
+		if r.AttemptInstance == "" && recovery.State == "ordinary" {
+			r.AttemptInstance = recovery.InstanceID
+		}
 		if a.State == "running" {
 			r.LastAttemptAt = a.StartedAt
 		} else if r.State == "running" {
@@ -283,7 +296,7 @@ func ReadHealthRecord(ctx context.Context, tx *sql.Tx) (backuphealth.LocalRecord
 			r.State = "scheduled"
 		}
 	}
-	return r, nil
+	return r
 }
 
 // Managed status is a read-only projection. Validate its owner without
@@ -309,6 +322,10 @@ func readStoredStatus(ctx context.Context, reader sqlReader) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	return readStoredStatusForRecovery(ctx, reader, recovery)
+}
+
+func readStoredStatusForRecovery(ctx context.Context, reader sqlReader, recovery RecoveryStatus) (Status, error) {
 	if recovery.State == "inactive" {
 		return Status{}, core.Fail("restore_inactive", "The restored installation is inactive; use restore-activate after fencing its predecessor before reading managed backup status.", 409)
 	}

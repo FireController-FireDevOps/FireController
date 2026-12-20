@@ -374,9 +374,11 @@ func headVerdict(ctx context.Context, reader BranchCIReader, w core.ProjectBranc
 		return branchVerdict{}, false
 	}
 	v := verdictOf(inv)
-	if len(inv.Checks) > 0 {
-		// A check run only counts after exact push attribution, including
-		// a candidate-green head. Use the existing bounded inventory once.
+	if len(inv.Checks) > 0 || w.RepositoryID > 0 && v.passed && !v.pending && len(v.failed) == 0 {
+		// A candidate-green status-only sample can precede the first check
+		// of a queued push. For a bound repository, confirm Actions once also
+		// in that case; an already red, pending or empty status-only sample
+		// cannot clear a warning and needs no extra read.
 		runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
 		if err != nil {
 			runs = reviewprovider.ActionsHeadInventory{}

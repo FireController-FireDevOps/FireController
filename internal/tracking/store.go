@@ -32,12 +32,18 @@ func projectRepository(ctx context.Context, tx *sql.Tx, project string) (string,
 	return repository, err
 }
 
+// Preserve SQL NULL for a missing relation. Invalid non-NULL values use an
+// empty sentinel so the caller can refuse them without scanning their bytes.
+// 128 stored bytes allow all 64 ASCII key characters in UTF-8 or UTF-16.
+const milestoneKeyReadColumn = `CASE WHEN milestone_key IS NULL THEN NULL WHEN typeof(milestone_key)='text' AND length(CAST(milestone_key AS BLOB))<=128 THEN milestone_key ELSE '' END`
+const parentKeyReadColumn = `CASE WHEN parent_key IS NULL THEN NULL WHEN typeof(parent_key)='text' AND length(CAST(parent_key AS BLOB))<=128 THEN parent_key ELSE '' END`
+
 func readItem(ctx context.Context, tx *sql.Tx, project, key string) (Item, bool, error) {
 	var status string
 	var milestone, parent sql.NullString
 	var position, revision int64
 	var raw sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT status,milestone_key,parent_key,position,revision,CASE WHEN length(CAST(record_json AS BLOB))<=? THEN record_json ELSE NULL END FROM tracking_items WHERE project_id=? AND key=?`, maxRecordBytes, project, key).Scan(&status, &milestone, &parent, &position, &revision, &raw)
+	err := tx.QueryRowContext(ctx, `SELECT status,`+milestoneKeyReadColumn+`,`+parentKeyReadColumn+`,position,revision,CASE WHEN length(CAST(record_json AS BLOB))<=? THEN record_json ELSE NULL END FROM tracking_items WHERE project_id=? AND key=?`, maxRecordBytes, project, key).Scan(&status, &milestone, &parent, &position, &revision, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Item{}, false, nil
 	}
@@ -244,7 +250,7 @@ func checkParentChain(ctx context.Context, tx *sql.Tx, project, key, parent stri
 			return invalid("Item nesting is limited to 32 levels.")
 		}
 		var next sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT parent_key FROM tracking_items WHERE project_id=? AND key=?`, project, current).Scan(&next)
+		err := tx.QueryRowContext(ctx, `SELECT `+parentKeyReadColumn+` FROM tracking_items WHERE project_id=? AND key=?`, project, current).Scan(&next)
 		if errors.Is(err, sql.ErrNoRows) {
 			if current == parent {
 				return invalid("Parent " + parent + " does not exist in this project; create it first.")
@@ -256,6 +262,9 @@ func checkParentChain(ctx context.Context, tx *sql.Tx, project, key, parent stri
 		}
 		if !next.Valid {
 			return nil
+		}
+		if !validKey(next.String) {
+			return unavailable()
 		}
 		current = next.String
 	}

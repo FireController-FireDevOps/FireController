@@ -351,8 +351,22 @@ func TestExternalHostedSettlementWithoutCreditUsesProjectWriteScope(t *testing.T
 	if got := f.request("POST", path, f.reader, "reader-refused", encoded(request)); got.Code != 403 {
 		t.Fatal("reader must not settle results", got.Code)
 	}
-	if got := f.request("POST", path, f.writer, "settle-without-credit", encoded(request)); got.Code != 200 {
+	got := f.request("POST", path, f.writer, "settle-without-credit", encoded(request))
+	if got.Code != 200 {
 		t.Fatal("project writer could not settle without consuming allocation", got.Code, got.Body.String())
+	}
+	var receipt struct {
+		RoundCounted *bool `json:"round_counted"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &receipt); err != nil || receipt.RoundCounted == nil || *receipt.RoundCounted {
+		t.Fatalf("no-credit settlement did not explicitly report round_counted=false: %s (%v)", got.Body.String(), err)
+	}
+	replay := f.request("POST", path, f.writer, "settle-without-credit", encoded(request))
+	if replay.Code != 200 || !bytes.Equal(got.Body.Bytes(), replay.Body.Bytes()) {
+		t.Fatalf("no-credit replay changed the settlement receipt: %d %s", replay.Code, replay.Body.String())
+	}
+	if err := ValidateRoundSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatalf("round snapshot rejected the valid no-credit settlement: %v", err)
 	}
 	if state := roundRead(t, f, 2, "hosted"); state.Used != 0 || state.Dry != 0 {
 		t.Fatal("no-credit settlement changed accounting", state)

@@ -39,3 +39,24 @@ func TestManagedHealthUsesExistingSnapshotWithoutDestinationIO(t *testing.T) {
 		t.Fatal("status read changed backup or coordination rows")
 	}
 }
+
+func TestManagedHealthProjectsLegacyAttemptOnlyForOrdinaryInstance(t *testing.T) {
+	const current = "instance_00000000000000000000000000000001"
+	const predecessor = "instance_00000000000000000000000000000002"
+	for _, tc := range []struct {
+		name, recovery, stored, want string
+	}{
+		{"ordinary legacy", "ordinary", "", current},
+		{"restored legacy", "coordination_active", "", ""},
+		{"explicit predecessor", "coordination_active", predecessor, predecessor},
+		{"explicit current", "coordination_active", current, current},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempt := &AttemptStatus{State: "failed", SourceInstanceID: tc.stored, FinishedAt: "2026-12-01T08:00:00Z"}
+			got := projectLocalHealth(Status{State: "scheduled", LastAttempt: attempt}, RecoveryStatus{State: tc.recovery, InstanceID: current})
+			if got.AttemptState != attempt.State || got.AttemptInstance != tc.want || got.LastAttemptAt != attempt.FinishedAt || attempt.SourceInstanceID != tc.stored {
+				t.Fatal(got, attempt)
+			}
+		})
+	}
+}
