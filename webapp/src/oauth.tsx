@@ -381,7 +381,15 @@ function AppProjectWorkers({
         <td data-label="Access">{project.access === 'write' ? 'Read and write' : 'Read only'}</td>
         <td>
           {project.available_workers && !editing && (
-            <button type="button" className="link-button" onClick={() => setEditing(true)}>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                setAll(project.all_workers);
+                setChosen(project.worker_ids);
+                setEditing(true);
+              }}
+            >
               Change workers
             </button>
           )}
