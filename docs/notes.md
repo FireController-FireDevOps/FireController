@@ -62,3 +62,7 @@ An initial harness assertion counted four total HTTP calls for four note reads; 
 The lost-response case corrupted a post-commit HTTP result rather than disconnecting TCP. That checkpoint does not establish the separately delivered [browser note views](browser-coordination.md) or [combined resume context](job-context.md). [Installed QA proof](hosting.md#appearance-and-coordination-qa-upgrade) covers empty notes; nonempty installed note mutations, actual agent-host wakeup and operational cutover remain outside these checks. The retained development controller and website remain primary.
 
 The platform file-input correction passed focused Linux CLI tests and race tests, plus the actual CLI test executable cross-built for Windows and run natively through Windows interop. The native run accepted ordinary Windows files and exact-bound UTF-8 input and refused oversized/invalid text, missing files, directories and symlinks without skipping the symlink check. This is focused native file-input proof, not a claim that these tests establish Windows filesystem ACL enforcement or a complete installed Windows workflow.
+
+### Pending notes in context
+
+A job detail shows its own pending notes using the page already returned with the job. Additional pages keep the exact job selector, and history opens the same job with all statuses. A current worker detail shows only notes addressed directly to that worker; it excludes notes selected by an assigned job. Reading a preview or opening a note never changes its status.
