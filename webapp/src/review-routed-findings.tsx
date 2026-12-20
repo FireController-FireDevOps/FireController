@@ -200,7 +200,7 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
 
 export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFindingItem }) {
   const { session, key, fail } = useWorkspace();
-  const content = useRef<HTMLParagraphElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const retryRef = useReplacementFocus(() => content.current);
   const query = useQuery({
     queryKey: [...key, 'reviews', 'current', 'routed-findings', 'detail', item.kind, item.id, item.revision],
@@ -238,39 +238,35 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
   useEffect(() => {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
-  if (query.error)
-    return (
-      <ReadFailure
-        error={query.error}
-        retry={() => {
-          void query.refetch();
-        }}
-        busy={query.isFetching}
-        controlRef={retryRef}
-        detail
-      />
-    );
-  if (!query.data)
-    return (
-      <p className="review-routed-checking" role="status">
-        Loading finding details…
-      </p>
-    );
-  const detailRevision = query.data.kind === 'native' ? query.data.value.route.revision : query.data.value.revision;
-  if (detailRevision !== item.revision)
-    return (
-      <p ref={content} tabIndex={-1} className="review-routed-error" role="status">
-        This summary is out of date. Refresh routed findings to check the current receiver and details.
-      </p>
-    );
+  const data = query.data;
+  const detailRevision = data?.kind === 'native' ? data.value.route.revision : data?.value.revision;
+  const staleDetail = data && detailRevision !== item.revision;
   return (
     <>
-      <p ref={content} tabIndex={-1} className="item-meta">This assignment reflects the last loaded snapshot.</p>
-      {query.data.kind === 'native' ? (
-        <NativeRoutedFindingContent value={query.data.value} />
+      <div ref={content} tabIndex={-1} role="group" aria-label="Routed finding details">
+        {query.error ? (
+          <ReadFailure
+            error={query.error}
+            retry={() => void query.refetch()}
+            busy={query.isFetching}
+            controlRef={retryRef}
+            detail
+          />
+        ) : !data ? (
+          <p className="review-routed-checking" role="status">Loading finding details…</p>
+        ) : staleDetail ? (
+          <p className="review-routed-error" role="status">
+            This summary is out of date. Refresh routed findings to check the current receiver and details.
+          </p>
+        ) : (
+          <p className="item-meta">This assignment reflects the last loaded snapshot.</p>
+        )}
+      </div>
+      {!query.error && data && !staleDetail && (data.kind === 'native' ? (
+        <NativeRoutedFindingContent value={data.value} />
       ) : (
-        <CarriedObligationContent value={query.data.value} receiverSnapshot />
-      )}
+        <CarriedObligationContent value={data.value} receiverSnapshot />
+      ))}
     </>
   );
 }
@@ -412,7 +408,8 @@ function RoutedFindingsList({ number }: { number?: number }) {
     });
     void query.refetch();
   };
-  if (number === undefined && !query.error && !hasNavigated) {
+  // A first error reveals this view; keep its retry focus target mounted.
+  if (number === undefined && !query.error && !hasNavigated && query.errorUpdateCount === 0) {
     if (!page) return null;
     if (
       paging.number === 1 &&

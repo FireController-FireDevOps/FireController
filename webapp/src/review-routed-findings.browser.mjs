@@ -45,6 +45,13 @@ const session = {
     },
     reviewRoutedFindings: async ({ cursor }) => {
       reads.list++;
+      if (scenario === 'first-attention-retry') {
+        if (reads.list === 1) {
+          await new Promise((resolve) => { window.releaseInitialRead = resolve; });
+          throw new ApiError('store_unavailable', 'fixture first list unavailable', 503);
+        }
+        await new Promise((resolve) => { window.releaseRetryRead = resolve; });
+      }
       if (scenario === 'keyboard-routes' && cursor) {
         await new Promise((resolve) => { window.releaseKeyboardPage = resolve; });
       }
@@ -67,6 +74,10 @@ const session = {
     },
     reviewRoute: async (id) => {
       reads.detail++;
+      if (scenario === 'first-detail-retry') {
+        if (reads.detail === 1) throw new ApiError('store_unavailable', 'fixture first detail unavailable', 503);
+        await new Promise((resolve) => { window.releaseRetryRead = resolve; });
+      }
       if (scenario === 'detail-error' && id === 'route-12')
         throw new ApiError('store_unavailable', 'fixture detail unavailable', 503);
       return {
@@ -83,7 +94,7 @@ createRoot(document.getElementById('fixture')).render(
     h(MemoryRouter, null,
       h(WorkspaceContext.Provider, { value: workspace }, scenario === 'keyboard-obligations'
         ? h(ReviewObligations, { number: 9 })
-        : h(ReviewRoutedFindings, { number: scenario === 'empty-attention' ? undefined : 9 })))),
+        : h(ReviewRoutedFindings, { number: scenario === 'empty-attention' || scenario === 'first-attention-retry' ? undefined : 9 })))),
 );
 `;
 
@@ -276,3 +287,37 @@ for (const [scenario, headingName, nextLabel, loading] of [
     });
   });
 }
+
+test('first failed attention read keeps the heading focused through retry', async () => {
+  await withRoutedFixture('first-attention-retry', async (page) => {
+    const panel = page.getByRole('region', { name: 'Routed findings requiring attention' });
+    await page.waitForFunction(() => Boolean(window.releaseInitialRead));
+    assert.equal(await panel.count(), 0);
+    await page.evaluate(() => window.releaseInitialRead());
+
+    const retry = panel.getByRole('button', { name: 'Retry routed findings' });
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await panel.getByText('Checking routed findings…', { exact: true }).waitFor();
+    const heading = panel.getByRole('heading', { name: 'Routed Findings', exact: true });
+    assert.ok(await heading.evaluate((node) => document.activeElement === node));
+    await page.evaluate(() => window.releaseRetryRead());
+    await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
+    assert.ok(await heading.evaluate((node) => document.activeElement === node));
+  });
+});
+
+test('first failed detail read keeps one focus anchor through retry and success', async () => {
+  await withRoutedFixture('first-detail-retry', async (page) => {
+    await page.getByRole('button', { name: 'Fixture finding' }).click();
+    const details = page.getByRole('group', { name: 'Routed finding details' });
+    await details.getByRole('button', { name: 'Retry routed detail' }).focus();
+    await page.keyboard.press('Enter');
+    await details.getByText('Loading finding details…', { exact: true }).waitFor();
+    const pendingAnchor = await details.elementHandle();
+    assert.ok(await pendingAnchor.evaluate((node) => document.activeElement === node));
+    await page.evaluate(() => window.releaseRetryRead());
+    await page.getByRole('heading', { name: 'Original finding' }).waitFor();
+    assert.ok(await pendingAnchor.evaluate((node) => node.isConnected && document.activeElement === node));
+  });
+});
