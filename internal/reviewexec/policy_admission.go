@@ -99,7 +99,7 @@ func (e *Engine) executionContext(ctx context.Context, tx *sql.Tx, operation Ope
 	if reason != "" {
 		return ExecutionContext{}, policyAdmissionConflict()
 	}
-	if err := checkIncomingRoutesForReview(ctx, tx, operation.ProjectID, operation.PullNumber, policy.Policy); err != nil {
+	if err := checkIncomingRoutesForExecution(ctx, tx, operation.ProjectID, operation.PullNumber, policy.Policy, retainCooldown); err != nil {
 		return ExecutionContext{}, err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, operation.ProjectID).Scan(&result.RepositoryID); err != nil {
