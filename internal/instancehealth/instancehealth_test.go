@@ -847,7 +847,7 @@ VALUES(?,7,'fixture-route')`, f.other); err != nil {
 			t.Fatal(err)
 		}
 	}
-	setDetail(strings.TrimSuffix(ciDetail, ciReason) + "handle incoming findings; " + ciReason)
+	setDetail(strings.Replace(ciDetail, ": "+ciReason, ": handle incoming findings; "+ciReason, 1))
 	step(26 * time.Hour)
 	var mixed string
 	if err := f.store.DB().QueryRow("SELECT detail FROM instance_health_issues" + issueFilter).Scan(&mixed); err != nil ||

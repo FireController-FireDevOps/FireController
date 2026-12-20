@@ -20,6 +20,8 @@ type PRActionableDebt struct {
 	CIFailureSince, UndecidedSince, UnfixedSince time.Time
 	IncomingRouteSince                           time.Time
 	CIComplete, FindingsComplete, RoutesComplete bool
+	// Item counts behind each onset, so a reminder can say what is waiting.
+	Undecided, Unfixed, IncomingRoutes int
 }
 
 const (
@@ -100,7 +102,7 @@ WHERE p.project_id=? AND p.number=? AND NOT EXISTS(SELECT 1 FROM review_current_
 	if err := collectPROwnDebt(ctx, tx, project, number, repository, &d); err != nil {
 		return d, err
 	}
-	if d.IncomingRouteSince, d.RoutesComplete, err = readPRIncomingDebt(ctx, tx, project, number, repository); err != nil {
+	if d.IncomingRouteSince, d.IncomingRoutes, d.RoutesComplete, err = readPRIncomingDebt(ctx, tx, project, number, repository); err != nil {
 		return d, err
 	}
 	return d, nil
@@ -246,8 +248,10 @@ FROM body`, project, number, debtEvidenceLimit+1, evidenceInputLimit+8192)
 			var ok bool
 			switch {
 			case finding.Disposition == "unadjudicated":
+				d.Undecided++
 				d.UndecidedSince, ok = oldestPRDebt(d.UndecidedSince, evidence.RecordedAt)
 			case finding.Disposition == "accepted" && finding.FixSHA == "" && finding.OperationalProof == nil:
+				d.Unfixed++
 				d.UnfixedSince, ok = oldestPRDebt(d.UnfixedSince, finding.DecidedAt)
 			default:
 				ok = true
@@ -259,40 +263,41 @@ FROM body`, project, number, debtEvidenceLimit+1, evidenceInputLimit+8192)
 	return nil
 }
 
-func readPRIncomingDebt(ctx context.Context, tx *sql.Tx, project string, number, repository int64) (time.Time, bool, error) {
+func readPRIncomingDebt(ctx context.Context, tx *sql.Tx, project string, number, repository int64) (time.Time, int, bool, error) {
 	var dirty bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_route_policy_invalidations WHERE project_id=? AND target_pull_number=?)`, project, number).Scan(&dirty); err != nil || dirty {
-		return time.Time{}, false, err
+		return time.Time{}, 0, false, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT route_id FROM review_route_policy_facts
 WHERE project_id=? AND target_pull_number=? AND active=1 AND pending=1 ORDER BY route_id LIMIT ?`, project, number, debtRouteLimit+1)
 	if err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, 0, false, err
 	}
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return time.Time{}, false, err
+			return time.Time{}, 0, false, err
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, 0, false, err
 	}
 	if err := rows.Close(); err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, 0, false, err
 	}
 	complete := len(ids) <= debtRouteLimit
 	if !complete {
 		ids = ids[:debtRouteLimit]
 	}
 	var since time.Time
+	count := 0
 	for _, id := range ids {
 		route, err := readFindingRoute(ctx, tx, project, id)
 		if err != nil {
-			return time.Time{}, false, err
+			return time.Time{}, 0, false, err
 		}
 		if route.RepositoryID != repository || route.TargetPullNumber != number || route.State != "active" ||
 			(route.Disposition != "unadjudicated" && (route.Disposition != "accepted" || route.FixSHA != "")) {
@@ -306,6 +311,7 @@ WHERE project_id=? AND target_pull_number=? AND active=1 AND pending=1 ORDER BY 
 		var ok bool
 		since, ok = oldestPRDebt(since, stamp)
 		complete = complete && ok
+		count++
 	}
-	return since, complete, nil
+	return since, count, complete, nil
 }

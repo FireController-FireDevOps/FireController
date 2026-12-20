@@ -115,14 +115,15 @@ func TestPRActionableDebtKeepsFindingsAndRoutesAcrossComparisonChanges(t *testin
 		t.Fatal(err)
 	}
 	source := readPRDebt(t, f, 2)
-	if !source.FindingsComplete || !source.UndecidedSince.Equal(before.UndecidedSince) || source.UnfixedSince.IsZero() || !source.IncomingRouteSince.IsZero() {
+	if !source.FindingsComplete || !source.UndecidedSince.Equal(before.UndecidedSince) || source.UnfixedSince.IsZero() || !source.IncomingRouteSince.IsZero() ||
+		source.Unfixed != 1 || source.IncomingRoutes != 0 {
 		t.Fatalf("own findings and handoff weren't separated: %+v", source)
 	}
 	wanted, err := time.Parse(time.RFC3339Nano, routeRead(t, f, route.ID).Route.CreatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := readPRDebt(t, f, 4); !got.RoutesComplete || !got.IncomingRouteSince.Equal(wanted) || !got.UndecidedSince.IsZero() {
+	if got := readPRDebt(t, f, 4); !got.RoutesComplete || !got.IncomingRouteSince.Equal(wanted) || !got.UndecidedSince.IsZero() || got.IncomingRoutes != 1 {
 		t.Fatalf("receiving route wrong: %+v", got)
 	}
 	// Draft is not a barrier to pending findings or incoming routes. Even

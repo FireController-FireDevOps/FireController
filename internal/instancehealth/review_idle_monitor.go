@@ -16,28 +16,28 @@ const reviewIdleBatch = 24
 const reviewIdlePrefix = "owner-idle PR #"
 
 // reviewUnownedPrefix marks the same work wait on a PR with no review owner:
-// subject "unowned <project> #<pr> <head>".
+// subject "unowned <project> #<pr>".
 const reviewUnownedPrefix = "unowned "
 
 func isReviewIdle(kind, subject string) bool {
 	return kind == reviewIdleKind && strings.HasPrefix(subject, reviewIdlePrefix)
 }
 
-// reviewIdleRef finds the PR an owner-idle or unowned row is about, and the
-// head its subject names.
-func reviewIdleRef(issue Issue) (ref reviewIdleCursor, head string, ok bool) {
+// reviewIdleRef finds the PR an owner-idle or unowned row is about. A row in
+// any other subject shape is not a current episode and is left to clear.
+func reviewIdleRef(issue Issue) (ref reviewIdleCursor, ok bool) {
 	fields := strings.Fields(issue.Subject)
 	switch {
-	case strings.HasPrefix(issue.Subject, reviewIdlePrefix) && issue.ProjectID != "" && len(fields) == 5:
-		ref.project, head = issue.ProjectID, fields[3]
+	case strings.HasPrefix(issue.Subject, reviewIdlePrefix) && issue.ProjectID != "" && len(fields) == 4:
+		ref.project = issue.ProjectID
 		_, err := fmt.Sscanf(fields[2], "#%d", &ref.pull)
 		ok = err == nil && ref.pull > 0
-	case strings.HasPrefix(issue.Subject, reviewUnownedPrefix) && len(fields) == 4:
-		ref.project, head = fields[1], fields[3]
+	case strings.HasPrefix(issue.Subject, reviewUnownedPrefix) && len(fields) == 3:
+		ref.project = fields[1]
 		_, err := fmt.Sscanf(fields[2], "#%d", &ref.pull)
 		ok = err == nil && ref.pull > 0
 	}
-	return ref, head, ok
+	return ref, ok
 }
 
 type reviewIdleCursor struct {
@@ -58,19 +58,12 @@ func (m *Monitor) collectReviewIdle(ctx context.Context, tx *sql.Tx, now time.Ti
 		f.keep = map[string]bool{}
 	}
 	owners := map[reviewIdleCursor][]Issue{}
-	for _, issue := range open {
-		if !strings.HasPrefix(issue.Subject, reviewIdlePrefix) && !strings.HasPrefix(issue.Subject, reviewUnownedPrefix) {
-			continue
-		}
-		// Unknown or unvisited episodes must never clear by omission.
-		f.keep[issue.Subject] = true
-		if ref, _, ok := reviewIdleRef(issue); ok {
-			owners[ref] = append(owners[ref], issue)
-		}
-	}
 	var episodes []Issue
 	for _, issue := range open {
-		if _, _, ok := reviewIdleRef(issue); ok {
+		// Unvisited episodes must never clear by omission.
+		if ref, ok := reviewIdleRef(issue); ok {
+			f.keep[issue.Subject] = true
+			owners[ref] = append(owners[ref], issue)
 			episodes = append(episodes, issue)
 		}
 	}
@@ -112,7 +105,7 @@ ORDER BY p.project_id,p.number LIMIT ?`, cursor.project, cursor.pull, reviewIdle
 	}
 	end := min(len(episodes), openOffset+reviewIdleBatch)
 	for _, issue := range episodes[openOffset:end] {
-		if ref, _, ok := reviewIdleRef(issue); ok {
+		if ref, ok := reviewIdleRef(issue); ok {
 			refs = append(refs, ref)
 		}
 	}
@@ -123,7 +116,7 @@ ORDER BY p.project_id,p.number LIMIT ?`, cursor.project, cursor.pull, reviewIdle
 			continue
 		}
 		seen[ref] = true
-		problem, evaluated, head, owner, ciSettled, err := readReviewIdlePR(ctx, tx, now, ref)
+		problem, evaluated, owner, ciSettled, err := readReviewIdlePR(ctx, tx, now, ref)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -134,13 +127,11 @@ ORDER BY p.project_id,p.number LIMIT ?`, cursor.project, cursor.pull, reviewIdle
 			continue
 		}
 		for _, issue := range owners[ref] {
-			_, oldHead, _ := reviewIdleRef(issue)
-			changedHead := len(head) == 40 && len(oldHead) == 40 && oldHead != head
 			changedOwner := owner != "" && issue.Recipient != owner
 			// An old CI-only condition can clear when that exact reason
 			// is settled even if an unrelated review scan is incomplete.
-			ciOnlySettled := ciSettled && strings.HasSuffix(issue.Detail, " still needs attention: "+reviewIdleCIReason+".")
-			if evaluated || changedHead || changedOwner || ciOnlySettled {
+			ciOnlySettled := ciSettled && strings.Contains(issue.Detail, " still needs attention: "+reviewIdleCIReason+".")
+			if evaluated || changedOwner || ciOnlySettled {
 				delete(f.keep, issue.Subject)
 			}
 		}
@@ -154,23 +145,23 @@ ORDER BY p.project_id,p.number LIMIT ?`, cursor.project, cursor.pull, reviewIdle
 	return nil
 }
 
-func readReviewIdlePR(ctx context.Context, tx *sql.Tx, now time.Time, ref reviewIdleCursor) (*observation, bool, string, string, bool, error) {
+func readReviewIdlePR(ctx context.Context, tx *sql.Tx, now time.Time, ref reviewIdleCursor) (*observation, bool, string, bool, error) {
 	d, err := reviewexec.ReadPRActionableDebt(ctx, tx, ref.project, ref.pull)
 	if err != nil {
-		return nil, false, "", "", false, err
+		return nil, false, "", false, err
 	}
 	if !d.Open || d.Paused {
-		return nil, true, d.HeadSHA, "", false, nil
+		return nil, true, "", false, nil
 	}
 	if !d.DraftKnown {
-		return nil, false, d.HeadSHA, "", false, nil
+		return nil, false, "", false, nil
 	}
 	// While the PR's base branch is itself red (an open branch_ci_failed
 	// issue), the base is the cause: hold the PR's failing-CI reminders.
 	if !d.CIFailureSince.IsZero() && d.BaseRef != "" {
 		var baseRed bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_issues WHERE kind=? AND subject=? AND state='open')`, branchCIKind, branchSubject(ref.project, d.BaseRef)).Scan(&baseRed); err != nil {
-			return nil, false, "", "", false, err
+			return nil, false, "", false, err
 		}
 		if baseRed {
 			d.CIFailureSince = time.Time{}
@@ -185,42 +176,37 @@ func readReviewIdlePR(ctx context.Context, tx *sql.Tx, now time.Time, ref review
 	complete := d.CIComplete && d.FindingsComplete && d.RoutesComplete
 	owner, err := reviews.FollowerNoticeRecipient(ctx, tx, ref.project, ref.pull, false)
 	if err != nil {
-		return nil, false, "", "", false, err
+		return nil, false, "", false, err
 	}
 	if since.IsZero() {
-		return nil, complete, d.HeadSHA, owner, d.CIComplete, nil
+		return nil, complete, owner, d.CIComplete, nil
 	}
-	// An unowned PR has no owner activity; its wait counts from the debt.
-	var activity reviewIdleOwnerActivity
+	// An unowned PR has no assignment; its wait counts from the debt.
+	var assignedAt time.Time
 	if owner != "" {
 		var known bool
-		activity, known, err = readReviewIdleOwnerActivity(ctx, tx, ref.project, ref.pull, owner)
+		assignedAt, known, err = readReviewIdleOwnerAssignment(ctx, tx, ref.project, ref.pull, owner)
 		if err != nil || !known {
-			return nil, false, d.HeadSHA, owner, false, err
+			return nil, false, owner, false, err
 		}
 	}
 	var name string
 	var repository int64
 	err = tx.QueryRowContext(ctx, `SELECT name,github_repository_id FROM projects WHERE id=?`, ref.project).Scan(&name, &repository)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, d.HeadSHA, "", false, nil
+		return nil, false, "", false, nil
 	}
 	if err != nil {
-		return nil, false, "", "", false, err
+		return nil, false, "", false, err
 	}
 	problem, evaluated := reviewIdleObservation(now, reviewIdleFacts{
 		known: true, project: ref.project, projectName: name, repository: repository, pull: ref.pull, head: d.HeadSHA, owner: owner, draft: d.Draft,
-		undecided: !d.UndecidedSince.IsZero(), missingFix: !d.UnfixedSince.IsZero(), incomingDebt: !d.IncomingRouteSince.IsZero(),
-		currentRequiredCIFailed: !d.CIFailureSince.IsZero(), actionableSince: since, ownerWorkAt: activity.workAt, ownerAssignedAt: activity.assignedAt,
+		undecided: d.Undecided, missingFix: d.Unfixed, incomingDebt: d.IncomingRoutes,
+		currentRequiredCIFailed: !d.CIFailureSince.IsZero(), actionableSince: since, ownerAssignedAt: assignedAt,
 	})
 	// Positive debt may be actionable even if another axis is partial. Only a
-	// complete view can prove an older issue is now absent.
-	// Newly witnessed explicit owner work provides a positive reset even
-	// before every unrelated condition axis can be read.
-	lastWork := activity.workAt
-	if activity.assignedAt.After(lastWork) {
-		lastWork = activity.assignedAt
-	}
-	recentWork := !lastWork.IsZero() && !lastWork.After(now) && now.Sub(lastWork) < reviewIdleAfter
-	return problem, evaluated && (complete || recentWork), d.HeadSHA, owner, false, nil
+	// complete view, or a fresh queue assignment, can prove an older issue is
+	// now absent.
+	recentAssignment := !assignedAt.IsZero() && !assignedAt.After(now) && now.Sub(assignedAt) < reviewIdleAfter
+	return problem, evaluated && (complete || recentAssignment), owner, false, nil
 }
