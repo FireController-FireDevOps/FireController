@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -34,6 +35,9 @@ var (
 	jobLogReadLimit = 14 * time.Second // whole read, inside the 20 s diagnostic budget
 	jobLogTailLimit = 6 * time.Second  // the end of the log is read first
 )
+
+// ErrJobLogLineExceedsPageWindow means the bounded page contains no whole line.
+var ErrJobLogLineExceedsPageWindow = errors.New("job log line exceeds the page read window")
 
 // ActionsJobLogLine is one log line and the byte offset where it starts.
 type ActionsJobLogLine struct {
@@ -342,10 +346,22 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1}, nil
 	}
-	ranged := response.StatusCode == http.StatusPartialContent
-	out, end, err := scanJobLog(response.Body, start, offset, false, ranged && start+jobLogPageRead < total)
+	return scanJobLogPage(ctx, response.Body, start, total, offset, response.StatusCode == http.StatusPartialContent)
+}
+
+func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset int64, ranged bool) (ActionsJobLog, error) {
+	cutLast := ranged && total-start > jobLogPageRead
+	var window *io.LimitedReader
+	if cutLast && start == offset {
+		window = &io.LimitedReader{R: body, N: jobLogPageRead}
+		body = window
+	}
+	out, end, err := scanJobLog(body, start, offset, false, cutLast)
 	if err != nil && len(out.Page) == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
+	}
+	if err == nil && window != nil && window.N == 0 && end == offset && len(out.Page) == 0 {
+		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, ErrJobLogLineExceedsPageWindow
 	}
 	if out.NextOffset < 0 && end < total {
 		out.NextOffset = end // the fetched range or the deadline ended first
