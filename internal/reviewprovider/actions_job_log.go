@@ -113,8 +113,12 @@ func ScanActionsJobLog(r io.Reader, offset int64) (ActionsJobLog, error) {
 // the range ended inside it. It returns what it scanned even when the read
 // fails, with end as the first byte not covered by a whole scanned line.
 func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast bool) (ActionsJobLog, int64, error) {
+	return scanJobLogWithin(r, base, offset, skipFirst, cutLast, jobLogStreamLimit)
+}
+
+func scanJobLogWithin(r io.Reader, base, offset int64, skipFirst, cutLast bool, streamLimit int64) (ActionsJobLog, int64, error) {
 	out := ActionsJobLog{NextOffset: -1, ResumeOffset: -1}
-	reader := bufio.NewReaderSize(io.LimitReader(r, jobLogStreamLimit+1), 64<<10)
+	reader := bufio.NewReaderSize(io.LimitReader(r, streamLimit+1), 64<<10)
 	var before []ActionsJobLogLine // ring of recent lines for excerpt context
 	var tail []ActionsJobLogLine
 	var current []ActionsJobLogLine // the open excerpt window
@@ -141,11 +145,11 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast bool) (Actio
 		if size > 0 && whole {
 			start := position
 			position += size
-			out.TotalLines++
-			if position-base > jobLogStreamLimit {
+			if position-base > streamLimit {
 				out.Truncated = true
 				break
 			}
+			out.TotalLines++
 			if offset >= 0 {
 				if start >= offset && out.NextOffset < 0 {
 					text := jobLogText(line)

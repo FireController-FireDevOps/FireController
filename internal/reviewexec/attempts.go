@@ -267,9 +267,30 @@ func holdOperation(ctx context.Context, tx *sql.Tx, o Operation, reason, at stri
 }
 
 func readAttempt(ctx context.Context, tx EvidenceQuery, project, id string) (Attempt, error) {
+	return readAttemptRow(ctx, tx, project, id, false)
+}
+
+// The optional capacity forecast can skip a retained attempt whose revision
+// cannot be decoded. Ordinary attempt reads retain their existing SQL scan.
+type forecastAttemptRevision int64
+
+func (r *forecastAttemptRevision) Scan(value any) error {
+	revision, ok := value.(int64)
+	if !ok {
+		return newStoredUnavailable(storedReviewAdmission, "Stored review admission is unavailable.")
+	}
+	*r = forecastAttemptRevision(revision)
+	return nil
+}
+
+func readAttemptRow(ctx context.Context, tx EvidenceQuery, project, id string, optionalForecast bool) (Attempt, error) {
 	var a Attempt
 	var anchor string
-	err := tx.QueryRowContext(ctx, `SELECT id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts WHERE project_id=? AND id=?`, project, id).Scan(&a.ID, &a.OperationID, &a.ProjectID, &a.Provider, &a.Account, &a.State, &a.Revision, &anchor, &a.Intent, &a.ExternalID)
+	var revision any = &a.Revision
+	if optionalForecast {
+		revision = (*forecastAttemptRevision)(&a.Revision)
+	}
+	err := tx.QueryRowContext(ctx, `SELECT id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts WHERE project_id=? AND id=?`, project, id).Scan(&a.ID, &a.OperationID, &a.ProjectID, &a.Provider, &a.Account, &a.State, revision, &anchor, &a.Intent, &a.ExternalID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, core.Fail("not_found", "The review attempt is unavailable in this project.", 404)
 	}

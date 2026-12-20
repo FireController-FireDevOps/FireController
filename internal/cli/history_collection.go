@@ -258,12 +258,7 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 	cleanupAttempted = true
 	cleanupErr := historyExportCleanupError(os.Remove(file.Name()), true)
 	if runtime.GOOS != "windows" {
-		dir, err := os.Open(filepath.Dir(h.output))
-		if err == nil {
-			err = dir.Sync()
-			_ = dir.Close()
-		}
-		if err != nil && cleanupErr == nil {
+		if err := syncHistoryExportDirectory(filepath.Dir(h.output)); err != nil && cleanupErr == nil {
 			return receipt, &client.Error{Code: "export_uncertain", Message: "The export file was published but directory durability could not be confirmed.", Action: "Inspect the selected output file before choosing a new path."}
 		}
 	}
@@ -273,6 +268,17 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 	hash := sha256.Sum256(data)
 	receipt = historyExportReceipt{CollectionID: h.id, PageID: h.pageID, Path: h.output, Bytes: len(data), SHA256: hex.EncodeToString(hash[:])}
 	return receipt, nil
+}
+
+// syncHistoryExportDirectory confirms that the published directory entry can be
+// persisted on platforms whose ordinary directory handles support Sync.
+func syncHistoryExportDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // Do not expose the underlying filesystem error or the private staging filename.

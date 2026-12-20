@@ -326,8 +326,7 @@ func validateContinuationAudit(ctx context.Context, q EvidenceQuery, c *hostedCo
 	if n != 1 || json.Unmarshal([]byte(body), &release) != nil || release.OperationID != c.Operation || release.CaptureSHA != c.Capture {
 		return waitUnavailable()
 	}
-	released, valid := attemptRecordedTime(release.ReleasedAt)
-	if !valid || released.Add(hostedContinuationDelay).Format(time.RFC3339Nano) != c.Due {
+	if !continuationDueMatchesRelease(release.ReleasedAt, c.Due) {
 		return waitUnavailable()
 	}
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE project_id=? AND sequence=? AND resource_id=? AND event_type='review.requested'`, c.Project, c.Event, c.Operation).Scan(&n); err != nil {
@@ -337,6 +336,13 @@ func validateContinuationAudit(ctx context.Context, q EvidenceQuery, c *hostedCo
 		return waitUnavailable()
 	}
 	return nil
+}
+
+// continuationDueMatchesRelease checks the exact delay independently of the
+// surrounding retained audit identity checks.
+func continuationDueMatchesRelease(releasedAt, due string) bool {
+	released, valid := attemptRecordedTime(releasedAt)
+	return valid && released.Add(hostedContinuationDelay).Format(time.RFC3339Nano) == due
 }
 
 func continuationRefusalReason(err error) string {
