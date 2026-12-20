@@ -72,7 +72,7 @@ export function ReviewAttemptBadge({
             ? { label: 'Preparation began', value: activity.startedAt }
             : undefined;
   return (
-    <ReviewLaneDetailsBadge key={JSON.stringify([channel, status.text, activity])} channel={channel} text={shown} className={kindClass}>
+    <ReviewLaneDetailsBadge channel={channel} text={shown} className={kindClass}>
       {[...new Set([activity.explanation, cause, status.description].filter(Boolean))].map((detail) =>
         <span key={detail}>{detail}</span>)}
       {timing && (
@@ -102,7 +102,10 @@ export function ReviewLaneDetailsBadge({
   const details = useRef<HTMLSpanElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cancelClose = () => {
-    if (closeTimer.current !== undefined) clearTimeout(closeTimer.current);
+    if (closeTimer.current !== undefined) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = undefined;
+    }
   };
   const detailsID = useId();
   useEffect(() => () => cancelClose(), []);
@@ -165,6 +168,7 @@ export function ReviewLaneDetailsBadge({
         aria-controls={detailsID}
         aria-expanded={expanded}
         onFocus={(event) => {
+          cancelClose();
           if (event.currentTarget.matches(':focus-visible')) setExpanded(true);
         }}
         onClick={(event) => {
