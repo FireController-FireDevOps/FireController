@@ -7,15 +7,18 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func batchFixture(t *testing.T) (*fixture, BatchConfig, []Config, []transport) {
@@ -302,6 +305,32 @@ func TestBatchHeadroomRefusesBeforeRemoteEffects(t *testing.T) {
 		}
 	}
 }
+func TestBatchHeadroomReclaimDiagnosticKeepsRefusalSeparate(t *testing.T) {
+	headroom := failure("offsite_storage_headroom")
+	unavailable := failure("offsite_storage_unavailable")
+	if batchHeadroomReclaimDiagnostic(headroom, 1, nil) != headroom ||
+		batchHeadroomReclaimDiagnostic(unavailable, 1, failure("offsite_busy")) != unavailable ||
+		batchHeadroomReclaimDiagnostic(nil, 1, failure("offsite_busy")) != nil {
+		t.Fatal("unrelated recheck outcome changed")
+	}
+	for _, tc := range []struct {
+		err    error
+		reason string
+	}{
+		{failure("offsite_busy"), "offsite_busy"},
+		{errors.New("synthetic private detail"), "offsite_reclaim_failed"},
+	} {
+		err := batchHeadroomReclaimDiagnostic(headroom, 1, tc.err)
+		wantCode(t, err, "offsite_storage_headroom")
+		var detail *core.Error
+		if !errors.As(err, &detail) || !strings.Contains(detail.Message, "destination index 1") ||
+			!strings.Contains(detail.Message, "("+tc.reason+")") ||
+			!strings.Contains(detail.Message, "no transfer started") || strings.Contains(detail.Message, "synthetic private detail") {
+			t.Fatalf("unexpected reclaim diagnostic: %#v", detail)
+		}
+	}
+}
+
 func TestBatchBusyDoesNotReclaimActiveWorkspace(t *testing.T) {
 	_, b, cs, ts := batchFixture(t)
 	if err := privateDir(b.StateDir, true); err != nil {

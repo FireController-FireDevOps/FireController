@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -468,15 +469,20 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		}
 		// A crashed destination may share this volume. Reclaim only owned
 		// interrupted work under one destination lock at a time. Busy or
-		// unrecognized work stays intact and will be reported when visited.
-		for _, c := range configs {
+		// unrecognized work stays intact. Keep only the first failure for a
+		// bounded diagnostic if the batch remains below the floor.
+		var reclaimErr error
+		reclaimIndex := 0
+		for i, c := range configs {
 			if ctx.Err() != nil {
 				return batchCancellation(ctx, result)
 			}
-			_ = reclaimInterruptedDestination(ctx, c)
+			if err := reclaimInterruptedDestination(ctx, c); err != nil && reclaimErr == nil {
+				reclaimErr, reclaimIndex = err, i
+			}
 		}
 		if err := checkBatchHeadroom(space, b.StateDir, b.MinFreeBytes, 0); err != nil {
-			return result, err
+			return result, batchHeadroomReclaimDiagnostic(err, reclaimIndex, reclaimErr)
 		}
 	}
 	work, err := createWork(marker)
@@ -525,6 +531,22 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		return result, failure("offsite_batch_failed")
 	}
 	return result, nil
+}
+
+// Report preparatory reclaim work separately from destination transfer results.
+// No underlying error text, paths or provider data enters the diagnostic.
+func batchHeadroomReclaimDiagnostic(headroomErr error, index int, reclaimErr error) error {
+	var headroom *core.Error
+	if reclaimErr == nil || !errors.As(headroomErr, &headroom) || headroom.Code != "offsite_storage_headroom" {
+		return headroomErr
+	}
+	reason := "offsite_reclaim_failed"
+	var reclaim *core.Error
+	if errors.As(reclaimErr, &reclaim) && reclaim.Code == "offsite_busy" {
+		reason = "offsite_busy"
+	}
+	return core.Fail("offsite_storage_headroom", fmt.Sprintf(
+		"The offsite backup remains below the storage floor. Reclaim for destination index %d could not complete (%s); no transfer started.", index, reason), 503)
 }
 
 // Prospective phase admission, not an atomic reservation against unrelated
