@@ -1555,6 +1555,7 @@ function validObligationItem(value: unknown, number: number): boolean {
     record(value) &&
     keys(value, ['id', 'namespace', 'source_key', 'kind', 'status', 'revision', 'affected_pull_numbers']) &&
     obligationID(value.id) && positive(value.revision) && value.status === 'open' &&
+    typeof value.source_key === 'string' &&
     typeof value.kind === 'string' && ['finding', 'route', 'result'].includes(value.kind) &&
     numbers(value.affected_pull_numbers) &&
     value.affected_pull_numbers.includes(number)
@@ -1567,7 +1568,7 @@ function validObligationDetail(value: unknown, project: string, selected: string
     !timestamp(value.created_at) || !numbers(value.affected_pull_numbers) || !record(value.source) ||
     !checkpointText(value.source.namespace, 200, true) || !positive(value.source.repository_id) ||
     typeof value.source.snapshot_sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.source.snapshot_sha256) ||
-    !record(value.original) || typeof value.original.kind !== 'string' || !['finding', 'route', 'result'].includes(value.original.kind) ||
+    !record(value.original) || typeof value.original.source_key !== 'string' || typeof value.original.kind !== 'string' || !['finding', 'route', 'result'].includes(value.original.kind) ||
     typeof value.original.original_status !== 'string' || !['pending', 'open'].includes(value.original.original_status) ||
     !numbers(value.original.affected_pull_numbers) || !checkpointText(value.original.summary, 16 << 10, true) ||
     !Array.isArray(value.original.evidence) || !value.original.evidence.every(item => checkpointText(item, 4096, false))) return false;

@@ -271,8 +271,8 @@ function emphasisDelimiter(core: string, before: string, after: string, width: n
   if (!opens || !closes) return '';
   // Keep underscores for ordinary emphasis, but use asterisks within a word.
   if (width === 1 && !/[\w\p{L}\p{N}]/u.test(outerLeft) && !/[\w\p{L}\p{N}]/u.test(outerRight) &&
-      !core.startsWith('_') && !core.endsWith('_')) return '_';
-  if (!core.startsWith('*') && !core.endsWith('*') && outerLeft !== '*' && outerRight !== '*') {
+      !core.includes('_')) return '_';
+  if (!core.includes('*') && outerLeft !== '*' && outerRight !== '*') {
     return '*'.repeat(width);
   }
   return '';
@@ -485,7 +485,8 @@ function cleanHTML(text: string, compact: boolean): string {
         edits.covers(tags[index + 1].start) || text.slice(tag.start, tag.end).endsWith('/>')) continue;
     const close = tags[index + 1];
     const body = text.slice(tag.end, close.start);
-    if (tag.name === 'code' && body && !/[<\r\n]/u.test(body)) {
+    // Keep only recognized, adjacent code pairs; a literal comparison `<` is not a tag.
+    if (tag.name === 'code' && !/[\r\n]|<(?![ \t\d]|$)/u.test(body)) {
       codeRuns.set(tag.start, { start: tag.start, end: close.end, value: htmlCodeValue(body, references), html: true });
       inlineTags.add(index);
       inlineTags.add(index + 1);
@@ -539,7 +540,8 @@ function cleanHTML(text: string, compact: boolean): string {
       end = next.end;
       next = codeRuns.get(end);
     }
-    if (containsHTML) edits.add(run.start, end, codeSpan(values.join('')));
+    const value = values.join('');
+    if (containsHTML) edits.add(run.start, end, value ? codeSpan(value) : '');
   }
   for (const [index, tag] of tags.entries()) {
     if (inlineTags.has(index) || edits.covers(tag.start)) continue;
@@ -728,7 +730,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       result.push({ line, code: true });
       continue;
     }
-    const metadata = number > inlineCodeThrough && providerMetadata(line);
+    const metadata = number > inlineCodeThrough && line.trim() !== '' && providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
     if (number > inlineCodeThrough && markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
