@@ -464,6 +464,33 @@ describe('activity timing describes evidence, not inferred provider start', () =
       });
     }
   });
+  it('retains uncertain diagnostics without a current activity clock after the attempt finishes', () => {
+    const uncertain = {
+      ...attempt,
+      source_attempt_id: `review_attempt_${'a'.repeat(32)}`,
+      state: 'uncertain' as const,
+    };
+    const activity_evidence = {
+      kind: 'cli_process_spawned' as const,
+      attempt_id: uncertain.source_attempt_id,
+      head_sha: uncertain.head_sha,
+      observed_at: uncertain.started_at,
+      process_started_at: uncertain.started_at,
+    };
+    const withEvidence = { ...progress, activity_evidence };
+    const finished = reviewAttemptStatus(uncertain, withEvidence);
+    expect(finished).toMatchObject({
+      text: 'Needs agent attention',
+      kind: 'attention',
+      cause: reviewAttemptCause(uncertain),
+      description: expect.stringContaining('Reconcile it before retrying.'),
+    });
+    expect(finished?.activity).toBeUndefined();
+    expect(reviewAttemptStatus({ ...uncertain, finished_at: '' }, withEvidence)?.activity?.evidence).toEqual(
+      activity_evidence,
+    );
+  });
+
   it('does not attach current-activity details to old or finished attempts', () => {
     expect(reviewAttemptStatus(active, progress, undefined, true)?.activity).toBeUndefined();
     expect(reviewAttemptStatus({ ...active, finished_at: attempt.finished_at }, progress)?.activity).toBeUndefined();
