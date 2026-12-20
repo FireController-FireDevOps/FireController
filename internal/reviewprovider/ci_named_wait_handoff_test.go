@@ -53,37 +53,37 @@ func TestNamedWaitHandoff(t *testing.T) {
 			t.Fatalf("invalid observation time qualified: %s", proofTime)
 		}
 	}
-	for _, mutate := range []func(*cimodel.NamedWatchIdentity){
-		func(i *cimodel.NamedWatchIdentity) { i.Repository += "x" },
-		func(i *cimodel.NamedWatchIdentity) { i.RepositoryID++ },
-		func(i *cimodel.NamedWatchIdentity) { i.PullNumber++ },
-		func(i *cimodel.NamedWatchIdentity) { i.HeadSHA = i.BaseSHA },
-		func(i *cimodel.NamedWatchIdentity) { i.BaseSHA = i.HeadSHA },
-		func(i *cimodel.NamedWatchIdentity) { i.MergeSHA = i.HeadSHA },
-		func(i *cimodel.NamedWatchIdentity) { i.BaseRef += "x" },
-		func(i *cimodel.NamedWatchIdentity) { i.GateRef += "x" },
-		func(i *cimodel.NamedWatchIdentity) { i.JobName += "x" },
-		func(i *cimodel.NamedWatchIdentity) { i.CheckName += "x" },
-		func(i *cimodel.NamedWatchIdentity) { i.WorkflowID++ },
-		func(i *cimodel.NamedWatchIdentity) { i.RunID++ },
-		func(i *cimodel.NamedWatchIdentity) { i.Attempt++ },
-		func(i *cimodel.NamedWatchIdentity) { i.JobID++ },
-		func(i *cimodel.NamedWatchIdentity) { i.CheckRunID++ },
-		func(i *cimodel.NamedWatchIdentity) { i.CheckSuiteID++ },
-		func(i *cimodel.NamedWatchIdentity) { i.CheckAppID++ },
-		func(i *cimodel.NamedWatchIdentity) { i.AccountID++ },
-	} {
-		wrong := exact
-		mutate(&wrong)
-		if _, ok := proof.ConsumeExact(wrong); ok {
-			t.Fatalf("wrong retained identity qualified: %+v", wrong)
-		}
-	}
 	synctest.Test(t, func(t *testing.T) {
 		// Start a fresh single-use witness on the bubble's virtual clock.
 		fresh := NamedWaitSuccess{witness: &namedWaitSuccessWitness{
 			exact: proof.witness.exact, observedAt: time.Now(),
 		}}
+		for _, mutate := range []func(*cimodel.NamedWatchIdentity){
+			func(i *cimodel.NamedWatchIdentity) { i.Repository += "x" },
+			func(i *cimodel.NamedWatchIdentity) { i.RepositoryID++ },
+			func(i *cimodel.NamedWatchIdentity) { i.PullNumber++ },
+			func(i *cimodel.NamedWatchIdentity) { i.HeadSHA = i.BaseSHA },
+			func(i *cimodel.NamedWatchIdentity) { i.BaseSHA = i.HeadSHA },
+			func(i *cimodel.NamedWatchIdentity) { i.MergeSHA = i.HeadSHA },
+			func(i *cimodel.NamedWatchIdentity) { i.BaseRef += "x" },
+			func(i *cimodel.NamedWatchIdentity) { i.GateRef += "x" },
+			func(i *cimodel.NamedWatchIdentity) { i.JobName += "x" },
+			func(i *cimodel.NamedWatchIdentity) { i.CheckName += "x" },
+			func(i *cimodel.NamedWatchIdentity) { i.WorkflowID++ },
+			func(i *cimodel.NamedWatchIdentity) { i.RunID++ },
+			func(i *cimodel.NamedWatchIdentity) { i.Attempt++ },
+			func(i *cimodel.NamedWatchIdentity) { i.JobID++ },
+			func(i *cimodel.NamedWatchIdentity) { i.CheckRunID++ },
+			func(i *cimodel.NamedWatchIdentity) { i.CheckSuiteID++ },
+			func(i *cimodel.NamedWatchIdentity) { i.CheckAppID++ },
+			func(i *cimodel.NamedWatchIdentity) { i.AccountID++ },
+		} {
+			wrong := exact
+			mutate(&wrong)
+			if _, ok := fresh.ConsumeExact(wrong); ok {
+				t.Fatalf("wrong retained identity qualified: %+v", wrong)
+			}
+		}
 		var passed atomic.Int32
 		var wg sync.WaitGroup
 		for i := 0; i < 8; i++ {
