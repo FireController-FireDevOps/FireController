@@ -32,7 +32,7 @@ func reviewSchedulingArguments(name string, raw json.RawMessage) (arguments, err
 			Before  *int64 `json:"before,omitempty"`
 			Limit   *int   `json:"limit,omitempty"`
 		}
-		if strictjson.Decode(raw, &wire) != nil || (wire.Channel != "cli" && wire.Channel != "hosted") {
+		if _, err := decodeReviewIntegerArguments(raw, &wire, "before", "limit"); err != nil || (wire.Channel != "cli" && wire.Channel != "hosted") {
 			return args, invalidArguments()
 		}
 		args.roundChannel = wire.Channel

@@ -34,3 +34,18 @@ func TestReviewActivityClientAcceptsSignedHistoricalOffsetSeconds(t *testing.T) 
 		})
 	}
 }
+
+func TestReviewActivityClientAcceptsStJohnsHistoricalOffset(t *testing.T) {
+	const zone = "America/St_Johns" // Standard IANA tzdata; does not require backzone.
+	options := ReviewActivityOptions{Since: "1900-01-01T00:00:00Z", Until: "1900-01-01T01:00:00Z", Timezone: zone}
+	report := ReviewActivity{
+		ProjectID: "project-one", AsOf: options.Until, Since: options.Since, Until: options.Until, Timezone: zone,
+		Coverage: ReviewActivityCoverage{Basis: "current_retained_results", Limits: []string{"Retained source only."}},
+		Buckets: []ReviewActivityBucket{
+			{Since: options.Since, Until: options.Until, Label: "1899-12-31T20:29:08-03:30:52"},
+		},
+	}
+	if !validReviewActivity(report, options) {
+		t.Fatal("did not accept historical signed seconds with the existing UTC bounds")
+	}
+}

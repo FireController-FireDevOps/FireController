@@ -13,12 +13,9 @@ func reviewActivityArguments(raw json.RawMessage) (arguments, error) {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
-	if len(raw) > 4096 || strictjson.Decode(raw, &args.reviewActivity) != nil {
-		return args, invalidArguments()
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return args, invalidArguments()
+	fields, err := decodeReviewIntegerArguments(raw, &args.reviewActivity, "hours", "pull_number")
+	if err != nil {
+		return args, err
 	}
 	for key, value := range fields {
 		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
@@ -32,6 +29,29 @@ func reviewActivityArguments(raw json.RawMessage) (arguments, error) {
 		return args, invalidArguments()
 	}
 	return args, nil
+}
+
+// Validate the original object before normalizing its declared integer
+// lexemes, then enforce the unchanged typed field contract.
+func decodeReviewIntegerArguments(raw json.RawMessage, target any, integerKeys ...string) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if len(raw) > 4096 || strictjson.Validate(raw) != nil || json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, invalidArguments()
+	}
+	for _, key := range integerKeys {
+		if field, present := fields[key]; present && !bytes.Equal(bytes.TrimSpace(field), []byte("null")) {
+			normalized, err := normalizeIntegerArgument(field)
+			if err != nil {
+				return nil, err
+			}
+			fields[key] = normalized
+		}
+	}
+	normalized, err := json.Marshal(fields)
+	if err != nil || strictjson.Decode(normalized, target) != nil {
+		return nil, invalidArguments()
+	}
+	return fields, nil
 }
 
 func reviewActivityDefinition() definition {

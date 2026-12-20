@@ -267,14 +267,26 @@ func (m *Monitor) offsite(now time.Time) finding {
 	if backuphealth.ValidateFiles(m.config.OffsiteFiles) != nil {
 		return finding{kind: "backup_offsite"}
 	}
+	verified := make(map[string]bool, len(m.config.OffsiteFiles))
+	complete := true
 	for i, path := range m.config.OffsiteFiles {
 		row := backuphealth.Unknown()
 		subject := "report " + strconv.Itoa(i+1)
 		if mirror, err := backuphealth.ReadMirror(path); err == nil {
 			row = backuphealth.Offsite(mirror, m.store.InstanceID(), now)
-			subject = mirror.Label
+		}
+		if row.Reason == "report_unavailable" {
+			complete = false
+		} else {
+			subject = row.Label
+			verified[subject] = true
 		}
 		m.backupFinding(&f, "backup_offsite", subject, row, now)
+	}
+	if !complete {
+		// An unreadable report has no verified destination label. Its
+		// positional fallback must not clear an unseen named issue.
+		f.resolveOnly = verified
 	}
 	return f
 }
