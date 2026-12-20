@@ -464,12 +464,27 @@ func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http
 		cached, conditional = g.conditionalRequest(request)
 	}
 	started := time.Now()
+	requestCtx := ctx
+	if singleton, _ := ctx.Value(ciCohortSingletonReadKey{}).(bool); singleton && method == http.MethodGet && client.Timeout > 0 {
+		var finish func(error)
+		requestCtx, finish, err = beginGitHubRead(ctx, path, started, client.Timeout)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		defer func() { finish(resultErr) }()
+		// Keep one timer for this request so its deadline has a single cause.
+		// Preserve transport, cookies and redirect policy without mutating the shared client.
+		bounded := *client
+		bounded.Timeout = 0
+		client = &bounded
+		request = request.WithContext(requestCtx)
+	}
 	phase := "headers"
 	defer func() { g.quota.observeReadCompletion(ctx, time.Now(), path, started, phase, resultErr) }()
 	response, err := client.Do(request)
 	g.quota.observe(ctx, time.Now(), path, response, conditional, false)
 	if err != nil {
-		return nil, nil, 0, providerTransportError(ctx, err, false)
+		return nil, nil, 0, providerTransportError(requestCtx, err, false)
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotModified {
@@ -487,7 +502,7 @@ func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http
 		return nil, nil, 0, invalidResponse(false, response.StatusCode)
 	}
 	if err != nil {
-		return nil, nil, 0, providerTransportError(ctx, err, false)
+		return nil, nil, 0, providerTransportError(requestCtx, err, false)
 	}
 	if allowConditional {
 		g.rememberConditional(request, response, data)

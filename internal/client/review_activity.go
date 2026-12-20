@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -136,6 +137,21 @@ func activityTime(value string) (time.Time, bool) {
 	at, err := time.Parse(time.RFC3339Nano, value)
 	return at, err == nil && !at.IsZero() && value == at.UTC().Format(time.RFC3339Nano)
 }
+
+// Match the service's presentation labels for historical IANA offsets; stored
+// instants and request bounds still use their existing RFC3339 validation.
+func reviewActivityBucketLabel(at time.Time) string {
+	_, offset := at.Zone()
+	if offset%60 != 0 {
+		sign := "+"
+		if offset < 0 {
+			sign, offset = "-", -offset
+		}
+		return fmt.Sprintf("%s%s%02d:%02d:%02d", at.Format("2006-01-02T15:04:05"), sign, offset/3600, (offset/60)%60, offset%60)
+	}
+	return at.Format(time.RFC3339)
+}
+
 func activityCount(n int64) bool { return n >= 0 && n <= 10000 }
 func activityAverage(actual, expected float64) bool {
 	return !math.IsNaN(actual) && !math.IsInf(actual, 0) && math.Abs(actual-expected) <= 1e-9*math.Max(1, math.Abs(expected))
@@ -180,7 +196,7 @@ func validReviewActivity(v ReviewActivity, o ReviewActivityOptions) bool {
 		if until.Before(expectedUntil) {
 			expectedUntil = until
 		}
-		if !ok || !valid || !start.Equal(cursor) || !start.Before(finish) || !finish.Equal(expectedUntil) || bucket.Label != slot.In(location).Format(time.RFC3339) || bucket.Partial != (!start.Equal(slot) || !finish.Equal(slot.Add(time.Hour))) || !activityCount(bucket.Hosted) || !activityCount(bucket.CLI) {
+		if !ok || !valid || !start.Equal(cursor) || !start.Before(finish) || !finish.Equal(expectedUntil) || bucket.Label != reviewActivityBucketLabel(slot.In(location)) || bucket.Partial != (!start.Equal(slot) || !finish.Equal(slot.Add(time.Hour))) || !activityCount(bucket.Hosted) || !activityCount(bucket.CLI) {
 			return false
 		}
 		hosted += bucket.Hosted
