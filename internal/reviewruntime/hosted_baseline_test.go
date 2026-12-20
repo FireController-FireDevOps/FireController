@@ -2,6 +2,7 @@ package reviewruntime
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"testing"
@@ -124,5 +125,35 @@ func TestHostedDriverFullBaselineFailureHoldsBeforeReviewSpend(t *testing.T) {
 				t.Fatal("failed full baseline left a dispatchable prepared permit")
 			}
 		})
+	}
+}
+
+// The baseline row shares the single writer; a write that misses its 2 s
+// deadline under contention must retry the same retained capture rather than
+// hold the review (#217 standing_baseline_unproven, 20 Dec 2026). Slow: holds
+// the writer for 2.5 s.
+func TestHostedDriverFullBaselineRetriesContendedIndexWrite(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	op, a, c := f.startHosted(t)
+	held := make(chan struct{})
+	released := make(chan error, 1)
+	f.provider.baselineHook = func(context.Context, *reviewprovider.HostedPublicationSnapshot) error {
+		go func() {
+			released <- f.store.BackgroundWrite(context.Background(), func(context.Context, *sql.Tx) error {
+				close(held)
+				time.Sleep(2500 * time.Millisecond)
+				return nil
+			})
+		}()
+		<-held
+		return nil
+	}
+	if _, err := f.hosted.Prepare(t.Context(), op, c, a); err != nil {
+		t.Fatal("contended baseline index write held the review", err)
+	}
+	<-released
+	journal, err := f.engine.ReadHostedObservations(t.Context(), f.project, a.ID)
+	if err != nil || len(journal) != 2 || f.provider.baselines != 1 {
+		t.Fatal("baseline not indexed exactly once from one collection", len(journal), f.provider.baselines, err)
 	}
 }
