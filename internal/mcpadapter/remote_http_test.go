@@ -57,8 +57,8 @@ func connectorFixture(t *testing.T) (*mutationAPI, *httptest.Server, <-chan stru
 		if r.Header.Get("Idempotency-Key") == "lost-response" && heldWrite.CompareAndSwap(false, true) {
 			select {
 			case writeCommitted <- struct{}{}:
-				// Only the original write blocks. Signal once after commit, before
-				// the typed client receives the response, and wait for cancellation.
+				// Only the original response is held. Let the test inspect the
+				// stored outcome before canceling the typed client.
 				select {
 				case <-r.Context().Done():
 				case <-time.After(3 * time.Second):
@@ -455,15 +455,35 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 		lost <- err
 	}()
 	waitConnectorSignal(t, committed)
+	type storedJob struct {
+		id, createdAt, updatedAt string
+		revision                 int64
+	}
+	readCommittedJob := func() storedJob {
+		t.Helper()
+		var job storedJob
+		var count int
+		if err := f.store.DB().QueryRow(`SELECT count(*),COALESCE(min(id),''),COALESCE(min(revision),0),
+			COALESCE(min(created_at),''),COALESCE(min(updated_at),'') FROM jobs
+			WHERE project_id=? AND title=? AND worker_id=?`, f.project, "Synthetic lost response", f.sender).
+			Scan(&count, &job.id, &job.revision, &job.createdAt, &job.updatedAt); err != nil || count != 1 {
+			t.Fatalf("expected exactly one committed fixture job: %d %v", count, err)
+		}
+		return job
+	}
+	before := readCommittedJob()
+	if _, err := time.Parse(time.RFC3339Nano, before.createdAt); err != nil ||
+		before.id == "" || before.revision != 1 || before.updatedAt != before.createdAt {
+		t.Fatalf("first write did not commit the expected initial job revision: %+v %v", before, err)
+	}
 	cancel()
 	if err := <-lost; !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected lost response from canceled request: %v", err)
 	}
 	var receipt client.JobReceipt
 	decodeResult(t, call(t, cs, params.Name, params.Arguments), &receipt)
-	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM jobs WHERE project_id=? AND title=? AND worker_id=?`, f.project, "Synthetic lost response", f.sender).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("guarded replay duplicated or lost the job: %d %v", count, err)
+	if after := readCommittedJob(); receipt.ID != before.id || receipt.Revision != before.revision || after != before {
+		t.Fatalf("replay did not retain the first committed job: receipt=%+v before=%+v after=%+v", receipt, before, after)
 	}
 }
 
