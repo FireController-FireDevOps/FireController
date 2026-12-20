@@ -28,6 +28,8 @@ Preparation selects retained source facts deliberately. Existing destination met
 
 ## Operator and agent interfaces
 
+The History catalog is a one-way startup change. Startup installs it even when acquisition is disabled, and a later startup failure does not mean the catalog is unchanged. Disabling acquisition does not remove the catalog. Before the first startup with a History-capable build, keep a verified pre-upgrade recovery point and its matching backup tooling. Do not treat reinstalling the predecessor as a state-preserving rollback. Pre-History backup tooling does not support the upgraded catalog, even if no pages were collected. Follow the [matching-build offline recovery procedure](backups.md#recovery-reader-support-floor) for the older point. Preserve the upgraded database separately and use a compatible current or forward-fixed build to recover later writes; the older point does not contain them.
+
 Enable acquisition explicitly with `fcd --data-dir PRIVATE_DIRECTORY --history-collection [--github-token-file PRIVATE_FILE]`. The selected file supplies the GitHub token; omission permits public reads. No executable catalog or automatic repository discovery is needed. Without the flag, retained reads remain available and new collection returns `collection_unavailable`. A restored provider hold takes precedence over the flag and credential loading. Unexpected termination of the acquisition lane stops the service rather than accepting indefinitely unprocessed work.
 
 Use a project-write profile bound to the intended project and initiating worker:
