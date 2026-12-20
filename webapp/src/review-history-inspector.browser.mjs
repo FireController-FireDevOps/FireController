@@ -18,6 +18,7 @@ const source = [
   "import { MemoryRouter } from 'react-router';",
   "import { ReviewRunsView } from '/src/App.tsx';",
   "import { ApiError } from '/src/api.ts';",
+  "import { ReviewProgressView } from '/src/review-progress-view.tsx';",
   "import { ReviewAttemptBadge } from '/src/review-attempt-badge.tsx';",
   "import { ReviewOperationWaitBadge } from '/src/review-operation-wait.tsx';",
   "import { reviewPillMobileQuery } from '/src/review-pill-capacity.ts';",
@@ -46,6 +47,7 @@ const source = [
   "const wait = { paused:false, baseline_attempt_id:'review_attempt_' + 'c'.repeat(32), retry_not_before:'2026-12-20T00:05:00Z' };",
   "window.renderBadge = (attempt, started) => root.render(h('div', null, h('button', null, 'Before'), h(ReviewAttemptBadge, {key:attempt, channel:'cli', status:{text:started ? 'Reviewing' : 'Requested', activity:{startedAt:'2026-12-20T00:00:00Z', explanation:started ? 'Process observed' : 'Awaiting activity', evidence:started ? {kind:'cli_process_spawned', process_started_at:'2026-12-20T00:00:00Z'} : undefined}}}), h('button', null, 'After')));",
   "if (mode.has('badge-focus')) window.renderBadge('first', false);",
+  "else if (mode.has('lane-summary')) root.render(h('div', null, h('div', {id:'narrow-card', style:{width:'180px'}}, h(ReviewProgressView, {value:rounds, status:h('span', null, 'Active'), after:[{text:'ExtendedLabel'.repeat(8), detail:'Summary details'}]})), h(ReviewAttemptBadge, {channel:'hosted', status:{text:'Queued', description:'Compact badge'}})));",
   "else if (mode.has('quota')) root.render(h(ReviewOperationWaitBadge, {channel:'cli', wait}));",
   "else if (mode.has('hosted-clock')) root.render(h(ReviewOperationWaitBadge, {channel:'hosted', wait:{...wait, queue_ahead_pull_number:40}}));",
   "else root.render(h(MemoryRouter, null, h(QueryClientProvider, {client:query}, h(WorkspaceContext.Provider, {value:context}, h(ReviewRunsView, {number: 41, head, snapshot, detail: true, expected: 1, attempts: [], currentPull: mode.has('historical') ? undefined : pull})))));",
@@ -115,6 +117,7 @@ test('reads current stage counts and opens only the selected retained findings o
     await page.clock.fastForward(5 * 60_000 + 1000);
     await hostedDetails.getByText(/Earliest recheck: now/u).waitFor();
 
+    await page.clock.setSystemTime(new Date('2026-12-20T00:00:00Z'));
     await page.goto(url + '?badge-focus');
     const before = page.getByRole('button', { name: 'Before' });
     const after = page.getByRole('button', { name: 'After' });
@@ -129,6 +132,11 @@ test('reads current stage counts and opens only the selected retained findings o
     const original = await badge.elementHandle();
     await page.evaluate(() => window.renderBadge('first', true));
     await page.getByRole('tooltip').getByText('Process observed').waitFor();
+    await page.getByRole('button', { name: 'cli execution: Reviewing · just now' }).waitFor();
+    await page.getByRole('tooltip').locator('time').getByText('just now').waitFor();
+    await page.clock.fastForward(61_000);
+    await page.getByRole('button', { name: 'cli execution: Reviewing · 1m' }).waitFor();
+    await page.getByRole('tooltip').locator('time').getByText('1m ago').waitFor();
     assert.equal(await original.evaluate(node => node === document.activeElement), true);
     assert.equal(await badge.getAttribute('aria-expanded'), 'true');
     await after.focus();
@@ -139,6 +147,17 @@ test('reads current stage counts and opens only the selected retained findings o
     await page.getByRole('button', { name: 'cli execution: Requested' }).waitFor();
     assert.equal(await original.evaluate(node => node.isConnected), false);
     assert.equal(await badge.getAttribute('aria-expanded'), 'false');
+
+    await page.goto(url + '?lane-summary');
+    const summary = page.locator('.review-lane-state-summary .review-activity-label');
+    await summary.waitFor();
+    assert.equal(await summary.evaluate(node => getComputedStyle(node).whiteSpace), 'normal');
+    assert.equal(await summary.evaluate(node => node.clientHeight > 2 * parseFloat(getComputedStyle(node).lineHeight)), true);
+    assert.equal(await page.locator('#narrow-card').evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    await summary.dispatchEvent('click');
+    await page.getByRole('tooltip').getByText('Summary details').waitFor();
+    const compact = page.getByRole('button', { name: 'hosted execution: Queued' });
+    assert.equal(await compact.evaluate(node => getComputedStyle(node).whiteSpace), 'nowrap');
 
     await page.goto(url + '?quota');
     const quota = page.getByRole('button', { name: 'Quota wait' });
