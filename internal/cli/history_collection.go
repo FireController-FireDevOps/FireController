@@ -209,8 +209,7 @@ var errHistoryExportVolumeACL = errors.New("export volume does not enforce file 
 
 // Publish the completed private file atomically without replacing an existing
 // path, including a symlink. No provider text is written to the agent's stdout.
-func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client.HistoryCapture) (historyExportReceipt, error) {
-	var receipt historyExportReceipt
+func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client.HistoryCapture) (receipt historyExportReceipt, resultErr error) {
 	failure := func(code string) error {
 		return &client.Error{Code: code, Message: "The private capture could not be exported to the selected path.", Action: "Choose a new absolute output path in an existing directory; existing files are never replaced.", Status: 400}
 	}
@@ -230,7 +229,14 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 		return receipt, failure("export_failed")
 	}
 	defer file.Close()
-	defer os.Remove(file.Name())
+	cleanupAttempted := false
+	defer func() {
+		if !cleanupAttempted {
+			if err := historyExportCleanupError(os.Remove(file.Name()), false); err != nil {
+				resultErr = err
+			}
+		}
+	}()
 	_, err = file.Write(data)
 	if err == nil {
 		err = file.Sync()
@@ -248,18 +254,43 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 		}
 		return receipt, failure("export_failed")
 	}
-	// The final path now exists. A later durability failure must preserve it.
+	// The final path now exists. A later cleanup or durability failure must preserve it.
+	cleanupAttempted = true
+	cleanupErr := historyExportCleanupError(os.Remove(file.Name()), true)
 	if runtime.GOOS != "windows" {
 		dir, err := os.Open(filepath.Dir(h.output))
 		if err == nil {
 			err = dir.Sync()
 			_ = dir.Close()
 		}
-		if err != nil {
+		if err != nil && cleanupErr == nil {
 			return receipt, &client.Error{Code: "export_uncertain", Message: "The export file was published but directory durability could not be confirmed.", Action: "Inspect the selected output file before choosing a new path."}
 		}
+	}
+	if cleanupErr != nil {
+		return receipt, cleanupErr
 	}
 	hash := sha256.Sum256(data)
 	receipt = historyExportReceipt{CollectionID: h.id, PageID: h.pageID, Path: h.output, Bytes: len(data), SHA256: hex.EncodeToString(hash[:])}
 	return receipt, nil
+}
+
+// Do not expose the underlying filesystem error or the private staging filename.
+func historyExportCleanupError(err error, published bool) error {
+	if err == nil {
+		return nil
+	}
+	if published {
+		return &client.Error{
+			Code:    "export_uncertain",
+			Message: "The export file was published but private staging cleanup could not be confirmed.",
+			Action:  "Inspect the selected output directory and export file before retrying.",
+		}
+	}
+	return &client.Error{
+		Code:    "export_cleanup_unconfirmed",
+		Message: "The export did not publish a file and private staging cleanup could not be confirmed.",
+		Action:  "Inspect the selected output directory before retrying.",
+		Status:  400,
+	}
 }

@@ -431,7 +431,8 @@ func RefreshForJob(ctx context.Context, tx *sql.Tx, project, job string, reader 
 	}
 	for _, selected := range m.JobRefs {
 		if selected.JobID == job {
-			return Refresh(ctx, tx, project, reader)
+			// This revision and manifest were read in the same transaction.
+			return refreshReadRecord(ctx, tx, project, r, &m, reader)
 		}
 	}
 	return nil
@@ -453,11 +454,17 @@ func Refresh(ctx context.Context, tx *sql.Tx, project string, reader SourceReade
 	if !found || !r.enabled {
 		return nil
 	}
-	if _, err = tx.ExecContext(ctx, `SAVEPOINT public_projection_refresh`); err != nil {
+	return refreshReadRecord(ctx, tx, project, r, nil, reader)
+}
+
+func refreshReadRecord(ctx context.Context, tx *sql.Tx, project string, r record, selected *Manifest, reader SourceReader) error {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT public_projection_refresh`); err != nil {
 		return unavailable()
 	}
-	m, decodeErr := publicsitemodel.DecodeRetainedManifest([]byte(r.manifest))
-	if decodeErr == nil {
+	var err error
+	if selected != nil {
+		err = refresh(ctx, tx, r, *selected, reader)
+	} else if m, decodeErr := publicsitemodel.DecodeRetainedManifest([]byte(r.manifest)); decodeErr == nil {
 		err = refresh(ctx, tx, r, m, reader)
 	} else {
 		err = unavailable()
