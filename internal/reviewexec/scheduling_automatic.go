@@ -87,9 +87,18 @@ func (e *Engine) requireAutomaticRun(ctx context.Context, tx *sql.Tx, r Run) err
 	}
 	c, err := continuationForSelection(ctx, tx, r.ProjectID, r.ID)
 	if err != nil || c == nil {
-		return err
+		return automaticContinuationReadError(err)
 	}
-	return e.validateHostedContinuation(ctx, tx, c)
+	return automaticContinuationReadError(e.validateHostedContinuation(ctx, tx, c))
+}
+
+// Unknown retained continuation evidence fences this automatic selection,
+// not both selection workers. Operational query errors remain unchanged.
+func automaticContinuationReadError(err error) error {
+	if isWaitUnavailable(err) && !automaticProjectRefused(err) {
+		return &automaticProjectStateError{err}
+	}
+	return err
 }
 func automaticOperationSelection(ctx context.Context, tx *sql.Tx, o Operation) (string, error) {
 	lineage, lineageErr := readIntentLineage(ctx, tx, o.ProjectID, o.ID)
