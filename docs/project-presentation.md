@@ -89,12 +89,8 @@ The combined appearance/coordination checkpoint `265af4a5bc48f354516ee73bc578e58
 
 ## Live project view proof
 
-Runtime checkpoint `00d8a2afa40029cf95480c62944598631c712e4b` passed full `make check build`: 226 browser tests, all Go race tests, vet, workflow/formatting/documentation checks, embedded asset regeneration and all three binaries. The combined backup, execution and provider-runtime race packages took 387.158, 436.722 and 145.972 seconds. Focused core checks additionally prove all selected event kinds, bounded replay, project/message isolation, and a background write becoming visible only after successful commit; callback rejection, cancellation and a real deferred-foreign-key commit failure produce no notification.
-
-The actual packaged API/CLI/MCP and upgrade smoke groups passed in 0.441 seconds. The expanded actual Chromium lifecycle workload then passed in 1.884 seconds against that same clean-VCS `fcd`, SHA-256 `6f3bdf3ea6a125dfdf872ed504139a8ac35389ffd65cb5ea886b79634e5dd853`. Thirteen separate authenticated fixture writes exercised live appearance, job creation/list/detail edits, a new worker with selection preserved, worker pause/focus, filtered note list/detail changes and stored review updates with merged history retained. No Refresh click or reload was used to observe those changes. Reload/disconnect and the original credential, blocked-network and narrow-layout protections remained enforced.
-
-Two diagnostic runs caught workload assumptions before the passing run: job creation correctly returned HTTP 201, and deliberately selecting a worker correctly changed the saved tab binding. The corrected driver explicitly checks 201 and compares reload against the newly selected binding. Product behavior and deadlines were not relaxed. The workload does not establish every historical/checklist/checkpoint view, paging saturation, physical-phone behavior, sustained load, remote deployment or operational cutover. The retained controller/site remains primary.
+See the historical [proof record](records/project-presentation.md#live-project-view-proof).
 
 ## Metadata reconnect proof
 
-The metadata reconnect fix has clean packaged proof at source `15f68195aadc4242f820b7b5a3d656766f7de043`, with daemon SHA-256 `11600ee04f2116940bb7845fd799efc25b67e5ebcbf1a2ea1ceb62c0c4a206ab`. All three canonical Chromium groups passed in 11.169 seconds against those clean binaries, including the metadata-failure and explicit reconnect scenario. The earlier uncommitted run reported 230 browser tests and a 1.315-second Chromium workload, but its exact immutable source/build fingerprint was not retained; that timing is unpinned historical diagnostics, not reproducible current-head proof. Its initial failure checkpoint was unavailable and is not claimed as a reproduced root cause.
+See the historical [proof record](records/project-presentation.md#metadata-reconnect-proof).

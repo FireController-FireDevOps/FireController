@@ -61,3 +61,7 @@ All HTTP routes below require current project write authority and explicit insta
 | `GET /{collection_id}/pages/{page_id}` | One explicitly selected capture, bounded to 8 MiB of facts plus envelope overhead. |
 
 The enqueue route also accepts `Prefer: wait=N`. It defaults to two seconds; operation reads default to zero. The bound HTTP client budgets the selected wait plus ten seconds for POST enqueue and plus eight seconds for GET operation reads. The CLI adds another ten seconds to those command deadlines for service identity checks. A shorter caller or MCP host deadline still applies; the client can shorten the enqueue wait to leave room for the receipt. A pending operation receipt is not completion or permission to import anything. Bound MCP clients can enqueue, read, resume and cancel collections with the corresponding `history_collection_*` tools. The read and enqueue tools accept an explicit wait up to 50 seconds. `history_collection_pages` lists capture metadata, and `history_collection_capture_read` reads a selected source body within the 4 MiB tool result limit.
+
+## Historical proof records
+
+See the [historical proof records](records/history-collection.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.

@@ -129,3 +129,7 @@ The independent `review_selection:1` backup domain preserves original historical
 ## Explicit selection proof
 
 Focused SQLite/worker, HTTP, client, CLI and official-SDK MCP tests cover one-child linking, original-key replay, current authority, actual parents, routes, bounded source windows, transient storage contention, safe source failures and restart/cancellation. Backup and daemon tests cover canonical selection bindings, corruption refusal, inactive restore, atomic abandonment and accepted-wait authorization. These local tests do not establish live provider completion, fleet throughput or installed cutover. The [delivery plan](delivery.md) records executable qualification boundaries.
+
+## Historical proof records
+
+See the [historical proof records](records/review-round-controls.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.

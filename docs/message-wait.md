@@ -49,3 +49,7 @@ The typed client, CLI and MCP share input validation and budget calculation; MCP
 The model-facing adapter now caps message waits and source/checkpoint result waits at 50 seconds while preserving CLI and typed-client limits. A boundary regression first failed for all four MCP tools accepting 51 seconds, then passed with matching discovery/parser bounds and a total service budget at most 55 seconds. Official-SDK checks refuse 51/60 before credentials or HTTP and accept/cancel the selected 50-second maximum. Focused race checks passed across adapter/client/CLI packages; normal source validation and ordinary reads retain their existing budgets.
 
 Clean application source `e93a760b73017093ec9fc358cefec932c3fc2e1c` built all three packaged binaries offline. The actual packaged service/CLI/official-SDK smoke passed in 0.223 seconds, selecting the 50-second MCP maximum, completing a concurrent job read, and cancelling/releasing the pending stream. It does not measure a full 50-second quiet timeout or establish an installed host deadline.
+
+## Historical proof records
+
+See the [historical proof records](records/message-wait.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.

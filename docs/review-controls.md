@@ -106,3 +106,7 @@ These are local controlled-provider measurements. The pass did not exercise brow
 A retained zero-finding adjudication is returned as an empty array even if its stored JSON uses `null`. Normalization happens in the ledger read view, does not rewrite stored evidence or history, and applies equally to the API, typed client and local consumers. Focused handler and direct-read tests prove the accepted zero state remains readable without durable writes.
 
 The indexed completion foundation supersedes the historical exact-comparison and 100-operation proof limits above; its current qualification and remaining executable limits are recorded in the [delivery plan](delivery.md#native-channel-completion-foundation).
+
+## Historical proof records
+
+See the [historical proof records](records/review-controls.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.

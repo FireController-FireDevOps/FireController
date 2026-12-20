@@ -67,3 +67,7 @@ The active review view lists routed work needing attention, and a current PR sho
 These views read existing retained records only. They do not start reviews, read GitHub, change decisions or mark fixes. A historical PR snapshot links separately to its current finding follow-through rather than mixing current decisions into an archived snapshot. On the PR history, use **Load older rounds** or **Load older attempts** to append one bounded page from the same snapshot. A nonterminal continuation failure leaves the already loaded records visible. If the failure ends the browser session, the workspace returns to the connection screen and the records are no longer visible.
 
 To read one current deferred page outside the browser, use `reviews deferred [--pr N] [--limit N] [--cursor CURSOR]` or the read-only `review_deferred_list` MCP tool. Filtering by PR includes that PR as source or retained routed receiver. The read does not expand the commands supported by the decision writer.
+
+## Historical proof records
+
+See the [historical proof records](records/review-routes.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.
