@@ -34,12 +34,33 @@ export function reviewProgressQuery(session: Session, key: readonly string[], pu
 type RetainedProgress = {
   scope: string;
   project_id: string;
-  evaluated_at: string;
-  items: Map<number, { comparison: string; item: ReviewProgressItem }>;
+  items: Map<number, { comparison: string; item: ReviewProgressItem; evaluated_at: string }>;
 };
 
 const comparisonOf = ({ head_sha, base_sha, base_ref }: ReviewProgressPull) =>
   JSON.stringify([head_sha, base_sha, base_ref]);
+
+// Progress responses carry validated UTC RFC3339 timestamps. Pad the
+// fractional part so whole seconds and sub-millisecond evaluations sort exactly.
+function evaluationOrder(value: string): string {
+  const [seconds, fraction = ''] = value.slice(0, -1).split('.');
+  return seconds + '.' + fraction.padEnd(9, '0');
+}
+
+export function rememberReviewProgress(
+  scope: string,
+  pulls: readonly ReviewProgressPull[],
+  data: ReviewProgress,
+  previous: RetainedProgress | undefined,
+): RetainedProgress {
+  const comparisons = new Map(pulls.map((pull) => [pull.number, comparisonOf(pull)]));
+  const items = previous?.scope === scope ? new Map(previous.items) : new Map();
+  for (const item of data.items) {
+    const comparison = comparisons.get(item.pull_number);
+    if (comparison) items.set(item.pull_number, { comparison, item, evaluated_at: data.evaluated_at });
+  }
+  return { scope, project_id: data.project_id, items };
+}
 
 // While a changed page or one changed head loads, keep each PR's last progress
 // whose own source comparison is unchanged. A PR whose comparison changed shows
@@ -56,11 +77,16 @@ export function retainedReviewProgress(
       : value;
   if (current) return hold(current);
   if (previous?.scope !== scope) return undefined;
-  const items = pulls.flatMap((pull) => {
+  const items: ReviewProgressItem[] = [];
+  let oldest: string | undefined;
+  for (const pull of pulls) {
     const kept = previous.items.get(pull.number);
-    return kept && kept.comparison === comparisonOf(pull) ? [kept.item] : [];
-  });
-  return items.length ? { project_id: previous.project_id, evaluated_at: previous.evaluated_at, items } : undefined;
+    if (!kept || kept.comparison !== comparisonOf(pull)) continue;
+    items.push(kept.item);
+    if (oldest === undefined || evaluationOrder(kept.evaluated_at) < evaluationOrder(oldest))
+      oldest = kept.evaluated_at;
+  }
+  return oldest === undefined ? undefined : { project_id: previous.project_id, evaluated_at: oldest, items };
 }
 
 export function useReviewProgress(pulls: readonly ReviewProgressPull[]) {
@@ -79,13 +105,7 @@ export function useReviewProgress(pulls: readonly ReviewProgressPull[]) {
   );
   useLayoutEffect(() => {
     if (!query.data || !data) return;
-    const comparisons = new Map(pulls.map((pull) => [pull.number, comparisonOf(pull)]));
-    const items = retained.current?.scope === scope ? new Map(retained.current.items) : new Map();
-    for (const item of data.items) {
-      const comparison = comparisons.get(item.pull_number);
-      if (comparison) items.set(item.pull_number, { comparison, item });
-    }
-    retained.current = { scope, project_id: data.project_id, evaluated_at: data.evaluated_at, items };
+    retained.current = rememberReviewProgress(scope, pulls, data, retained.current);
   }, [scope, query.data, data]);
   return { ...query, data };
 }

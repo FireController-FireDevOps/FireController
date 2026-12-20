@@ -127,7 +127,11 @@ func TestCICandidateCohortSameFacts(t *testing.T) {
 					t.Fatal("error presence", i, got[i].Err, expected[i].Err)
 				}
 				var a, b *Error
-				if errors.As(got[i].Err, &a) && errors.As(expected[i].Err, &b) && (a.Code != b.Code || a.Status != b.Status) {
+				gotProvider, expectedProvider := errors.As(got[i].Err, &a), errors.As(expected[i].Err, &b)
+				if gotProvider != expectedProvider {
+					t.Fatalf("member%d provider error type mismatch: got %T, want %T", i, got[i].Err, expected[i].Err)
+				}
+				if gotProvider && (a.Code != b.Code || a.Status != b.Status) {
 					t.Fatal("error identity", a, b)
 				}
 			}

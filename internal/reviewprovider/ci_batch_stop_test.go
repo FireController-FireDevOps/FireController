@@ -100,6 +100,28 @@ func TestCIBatchFailureScopeAndExemptions(t *testing.T) {
 		t.Fatal("ordinary context changed")
 	}
 }
+func TestCIBatchMemberUnauthorizedKeepsPeerAdmitted(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stop := &ciBatchStop{cancel: cancel}
+	batch := context.WithValue(ctx, ciBatchStopKey{}, stop)
+	member, memberDone := context.WithCancel(batch)
+	defer memberDone()
+	peer, peerDone := context.WithCancel(batch)
+	defer peerDone()
+
+	// Exercise classification only; this is one member result, not a request
+	// or a determination that the shared account has failed.
+	memberErr := &Error{Code: "provider_unauthorized", Status: http.StatusUnauthorized}
+	noteCIBatchFailure(member, memberErr)
+	if stop.failure() != nil || GitHubBackoffEligible(memberErr) {
+		t.Fatal("member error was classified as an account failure")
+	}
+	if err := peer.Err(); err != nil {
+		t.Fatalf("otherwise eligible peer canceled: %v", err)
+	}
+}
+
 func TestCIPreparedInvalidInventoryKeepsPartner(t *testing.T) {
 	var bad bool
 	g, targets, _ := fullCountCohortFixtureHook(t, "", func(w http.ResponseWriter, r *http.Request) bool {

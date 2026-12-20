@@ -52,7 +52,7 @@ func (t *ciFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 		node := func(sha string) map[string]any {
 			return map[string]any{"__typename": "Commit", "oid": sha, "checkSuites": map[string]any{
 				"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false},
-				"nodes": []any{map[string]any{"databaseId": 20, "commit": map[string]string{"oid": sha}, "app": map[string]int{"databaseId": 10}}},
+				"nodes": []any{map[string]any{"id": "fixture-suite-" + sha, "commit": map[string]string{"oid": sha}, "app": map[string]int{"databaseId": 10}}},
 			}}
 		}
 		body = map[string]any{"data": map[string]any{"repository": map[string]any{"nameWithOwner": t.repository, "c0": node(t.heads[0]), "c1": node(t.heads[1])}}}
