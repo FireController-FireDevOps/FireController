@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { sessionExpiry } from './browser-session';
 import { relativeAge } from './relative-time';
-import { ReviewLaneDetailsBadge } from './review-attempt-badge';
+import { listenForReviewDetailsEscape, ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { DetailParts } from './detail-separator';
 
 export interface CLIAllowance {
@@ -165,6 +165,7 @@ export function ReviewOperationWaitBadge({
   const [expanded, setExpanded] = useState(false);
   const detailsID = useId();
   const openedAsPreview = useRef(false);
+  const wrapper = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLSpanElement>(null);
   const panel = useRef<HTMLSpanElement>(null);
   const [placement, setPlacement] = useState({ left: 8, top: 8, maxHeight: 440 });
@@ -194,6 +195,17 @@ export function ReviewOperationWaitBadge({
       window.removeEventListener('scroll', place, true);
     };
   }, [expanded]);
+  useEffect(() => {
+    if (!expanded || behind || channel !== 'cli' || !wait.retry_not_before) return;
+    return listenForReviewDetailsEscape(
+      document,
+      (target) => target instanceof Node && !!wrapper.current?.contains(target),
+      () => {
+        openedAsPreview.current = false;
+        setExpanded(false);
+      },
+    );
+  }, [expanded, behind, channel, wait.retry_not_before]);
   if (behind) {
     const recheck = wait.retry_not_before ? ` Earliest recheck: ${relativeWhen(wait.retry_not_before, now)}.` : '';
     return (
@@ -231,6 +243,7 @@ export function ReviewOperationWaitBadge({
   };
   return (
     <span
+      ref={wrapper}
       className="review-quota-wait"
       onPointerEnter={(event) => {
         if (event.pointerType === 'mouse') {
