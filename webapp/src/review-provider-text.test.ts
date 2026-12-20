@@ -69,6 +69,30 @@ describe('provider finding presentation', () => {
     }
   });
 
+  it('preserves rationale between picture tags beside a provider disclosure', () => {
+    const source = '<details><summary>Notes</summary>\n> <picture>\n\nRetain this rationale.\n\n</picture>\n</details>';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain('Retain this rationale.');
+      expect(output).not.toMatch(/<\/?picture\b/u);
+    }
+  });
+
+  it('keeps a marker-only line inside multiline inline code', () => {
+    const source = 'Use `first\n2)\nlast` here.';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) expect(output).toBe(source);
+  });
+
+  it('retains ordinary summary labels and their rationale', () => {
+    const source = '<details>\n<summary>Implementation notes</summary>\n\nExplain the chosen behavior.\n\n</details>';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain('Implementation notes');
+      expect(output).toContain('Explain the chosen behavior.');
+    }
+  });
+
   it('unwraps provider media and structural HTML while keeping useful issue Markdown', () => {
     const source = `<picture><source srcset="https://example.invalid/badge>2.png"><img src="https://example.invalid/badge.png"></picture>
 _⚠️ Potential issue_ | _🟡 Minor_

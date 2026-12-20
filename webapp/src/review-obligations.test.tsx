@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
 import { WorkspaceContext, type Session } from './workspace';
+import * as reviewProviderText from './review-provider-text';
 import {
   CarriedObligationContent,
   CarriedObligationDetail,
@@ -334,6 +335,27 @@ describe('private carried review work', () => {
         /<script|<img|href="javascript:|Captured comparison|Coverage confirmed|Resolved after cutover/,
       );
     } finally {
+      f.client.clear();
+    }
+  });
+
+  it('renders ordinary summaries as Markdown but shows over-budget summaries as literal text', () => {
+    const f = fixture();
+    const guard = vi.spyOn(reviewProviderText, 'reviewMarkdownNeedsLiteral').mockImplementation((value) => value.length > 32);
+    const small = '**Ordinary**';
+    const overBudget = '**A longer fixture summary**\n\nSecond line with <brackets>';
+    const renderSummary = (summary: string) =>
+      f.render(<CarriedObligationContent value={{ ...detail, original: { ...detail.original, summary } }} />);
+    try {
+      expect(renderSummary(small)).toContain('<strong>Ordinary</strong>');
+      const html = renderSummary(overBudget);
+      expect(html).toContain('<pre class="full-text"');
+      expect(html).toContain('**A longer fixture summary**\n\nSecond line with &lt;brackets&gt;');
+      expect(html).not.toContain('<strong>A longer fixture summary</strong>');
+      expect(guard).toHaveBeenNthCalledWith(1, small);
+      expect(guard).toHaveBeenNthCalledWith(2, overBudget);
+    } finally {
+      guard.mockRestore();
       f.client.clear();
     }
   });

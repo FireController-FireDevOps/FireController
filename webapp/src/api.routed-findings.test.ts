@@ -118,6 +118,7 @@ describe('routed findings API boundary', () => {
     const api = await connected();
     for (const state of ['unadjudicated', 'accepted', 'rejected', 'fixed'] as const) {
       const value = detail();
+      value.source_anchor.observed_at = retainedAt;
       if (state !== 'unadjudicated')
         Object.assign(value.route, {
           disposition: state === 'fixed' ? 'accepted' : state,
@@ -144,6 +145,94 @@ describe('routed findings API boundary', () => {
       expect(new Headers(init.headers).get('x-fc-instance')).toBe('instance_one');
       expect(new Headers(init.headers).has('idempotency-key')).toBe(false);
       expect(url).not.toContain('synthetic-private-token');
+    }
+  });
+
+  it('refuses impossible and zero dates in a retained route anchor', async () => {
+    const api = await connected();
+    for (const observed_at of ['2026-02-29T1:00:00Z', '0001-01-01T0:00:00,0Z']) {
+      const value = detail();
+      value.source_anchor.observed_at = observed_at;
+      vi.stubGlobal('fetch', vi.fn(async () => json(value)));
+      await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
+
+  it('rejects arrays and objects in routed and carried obligation enums', async () => {
+    const api = await connected();
+    const id = `adoption_obligation_${'f'.repeat(32)}`;
+    const carried = {
+      id,
+      kind: 'carried',
+      state: 'open',
+      source_pull_numbers: [],
+      target_state: 'unknown',
+      title: 'Carried finding',
+      revision: 1,
+      created_at: at,
+    };
+    const routedPage = { ...page(), items: [carried] };
+    const obligation = {
+      id,
+      namespace: 'fixture',
+      source_key: 'fixture-source',
+      kind: 'finding',
+      status: 'open',
+      revision: 1,
+      affected_pull_numbers: [27],
+    };
+    const original = {
+      kind: 'finding',
+      original_status: 'pending',
+      affected_pull_numbers: [27],
+      summary: 'Carried finding',
+      evidence: [],
+    };
+    const obligationDetail = {
+      id,
+      project_id: project.id,
+      source: { namespace: 'fixture', repository_id: 17, snapshot_sha256: 'b'.repeat(64) },
+      source_revision: 1,
+      original,
+      affected_pull_numbers: [27],
+      status: 'open',
+      revision: 1,
+      actor_id: 'principal_fixture',
+      worker_id: 'worker_fixture',
+      created_at: at,
+      resolution: null,
+    };
+    const routed = () => api.reviewRoutedFindings({ pullNumber: 27 });
+    const obligations = () => api.reviewObligations(27, { status: 'open' });
+    const detailRead = () => api.reviewObligation(id);
+    const response = (value: unknown) => vi.stubGlobal('fetch', vi.fn(async () => json(value)));
+
+    const validCases = [
+      [routed, routedPage],
+      [obligations, { items: [obligation] }],
+      [detailRead, obligationDetail],
+    ] as const;
+    for (const [read, valid] of validCases) {
+      response(valid);
+      await expect(read()).resolves.toEqual(valid);
+    }
+    const fields = [
+      [routed, 'carried', (value: unknown) => ({ ...routedPage, items: [{ ...carried, kind: value }] })],
+      [routed, 'open', (value: unknown) => ({ ...routedPage, items: [{ ...carried, state: value }] })],
+      [routed, 'unknown', (value: unknown) => ({ ...routedPage, items: [{ ...carried, target_state: value }] })],
+      [obligations, 'finding', (value: unknown) => ({ items: [{ ...obligation, kind: value }] })],
+      [detailRead, 'finding', (value: unknown) => ({ ...obligationDetail, original: { ...original, kind: value } })],
+      [
+        detailRead,
+        'pending',
+        (value: unknown) => ({ ...obligationDetail, original: { ...original, original_status: value } }),
+      ],
+    ] as const;
+    for (const [read, value, invalid] of fields) {
+      for (const wrapped of [[value], { value }]) {
+        response(invalid(wrapped));
+        await expect(read()).rejects.toMatchObject({ code: 'invalid_response' });
+      }
     }
   });
 
