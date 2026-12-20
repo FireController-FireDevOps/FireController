@@ -18,6 +18,7 @@ const source = [
   "import { MemoryRouter } from 'react-router';",
   "import { ReviewRunsView } from '/src/App.tsx';",
   "import { ApiError } from '/src/api.ts';",
+  "import { ReviewAttemptBadge } from '/src/review-attempt-badge.tsx';",
   "import { ReviewOperationWaitBadge } from '/src/review-operation-wait.tsx';",
   "import { reviewPillMobileQuery } from '/src/review-pill-capacity.ts';",
   "import '/src/styles.css';",
@@ -43,7 +44,9 @@ const source = [
   "window.refreshProgress = () => query.invalidateQueries({queryKey:['fixture','reviews','current','round-progress']});",
   "const root = createRoot(document.querySelector('#root'));",
   "const wait = { paused:false, baseline_attempt_id:'review_attempt_' + 'c'.repeat(32), retry_not_before:'2026-12-20T00:05:00Z' };",
-  "if (mode.has('quota')) root.render(h(ReviewOperationWaitBadge, {channel:'cli', wait}));",
+  "window.renderBadge = (attempt, started) => root.render(h('div', null, h('button', null, 'Before'), h(ReviewAttemptBadge, {key:attempt, channel:'cli', status:{text:started ? 'Reviewing' : 'Requested', activity:{startedAt:'2026-12-20T00:00:00Z', explanation:started ? 'Process observed' : 'Awaiting activity', evidence:started ? {kind:'cli_process_spawned', process_started_at:'2026-12-20T00:00:00Z'} : undefined}}}), h('button', null, 'After')));",
+  "if (mode.has('badge-focus')) window.renderBadge('first', false);",
+  "else if (mode.has('quota')) root.render(h(ReviewOperationWaitBadge, {channel:'cli', wait}));",
   "else if (mode.has('hosted-clock')) root.render(h(ReviewOperationWaitBadge, {channel:'hosted', wait:{...wait, queue_ahead_pull_number:40}}));",
   "else root.render(h(MemoryRouter, null, h(QueryClientProvider, {client:query}, h(WorkspaceContext.Provider, {value:context}, h(ReviewRunsView, {number: 41, head, snapshot, detail: true, expected: 1, attempts: [], currentPull: mode.has('historical') ? undefined : pull})))));",
 ].join('\n');
@@ -111,6 +114,31 @@ test('reads current stage counts and opens only the selected retained findings o
     await hostedDetails.getByText(/Earliest recheck: in 5m/u).waitFor();
     await page.clock.fastForward(5 * 60_000 + 1000);
     await hostedDetails.getByText(/Earliest recheck: now/u).waitFor();
+
+    await page.goto(url + '?badge-focus');
+    const before = page.getByRole('button', { name: 'Before' });
+    const after = page.getByRole('button', { name: 'After' });
+    const badge = page.getByRole('button', { name: /^cli execution:/u });
+    await before.focus();
+    await badge.hover();
+    await before.hover();
+    await page.keyboard.press('Tab');
+    await page.clock.fastForward(200);
+    assert.equal(await badge.getAttribute('aria-expanded'), 'true');
+    assert.equal(await badge.evaluate(node => node === document.activeElement), true);
+    const original = await badge.elementHandle();
+    await page.evaluate(() => window.renderBadge('first', true));
+    await page.getByRole('tooltip').getByText('Process observed').waitFor();
+    assert.equal(await original.evaluate(node => node === document.activeElement), true);
+    assert.equal(await badge.getAttribute('aria-expanded'), 'true');
+    await after.focus();
+    assert.equal(await badge.getAttribute('aria-expanded'), 'false');
+    await badge.focus();
+    assert.equal(await badge.getAttribute('aria-expanded'), 'true');
+    await page.evaluate(() => window.renderBadge('second', false));
+    await page.getByRole('button', { name: 'cli execution: Requested' }).waitFor();
+    assert.equal(await original.evaluate(node => node.isConnected), false);
+    assert.equal(await badge.getAttribute('aria-expanded'), 'false');
 
     await page.goto(url + '?quota');
     const quota = page.getByRole('button', { name: 'Quota wait' });
