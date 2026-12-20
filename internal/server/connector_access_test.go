@@ -75,13 +75,20 @@ func TestProvisionMultiProjectConnectorAtomicAndScoped(t *testing.T) {
 		return require(t, request(f.handler, method, path, auth, key, worker, input), status)
 	}
 	beforeCreds, beforeEvents := count(t, f.store, "credentials"), count(t, f.store, "events")
+	beforeGrants, beforeBindings := count(t, f.store, "grants"), count(t, f.store, "connector_credentials")
 	req("POST", multiProjectConnectorPath, manager, "deny-manager", "", body, http.StatusForbidden)
 	req("POST", multiProjectConnectorPath, f.admin, "reject-duplicate-project", "", connectorGrantBody(t, token, project1, project1), http.StatusBadRequest)
-	invalid := project2
-	invalid.WorkerID = worker1
-	req("POST", multiProjectConnectorPath, f.admin, "wrong-project-worker-rollback", "", connectorGrantBody(t, token, project1, invalid), http.StatusNotFound)
-	if count(t, f.store, "credentials") != beforeCreds || count(t, f.store, "events") != beforeEvents {
-		t.Fatal("rejected request committed a partial credential or audit event")
+	// The handler sorts by project ID. Reject the later grant only after
+	// the earlier project's grant, worker binding and audit event are written.
+	valid, invalid := project1, project2
+	if valid.ProjectID > invalid.ProjectID {
+		valid, invalid = invalid, valid
+	}
+	invalid.WorkerID = valid.WorkerID
+	req("POST", multiProjectConnectorPath, f.admin, "wrong-project-worker-rollback", "", connectorGrantBody(t, token, valid, invalid), http.StatusNotFound)
+	if count(t, f.store, "credentials") != beforeCreds || count(t, f.store, "events") != beforeEvents ||
+		count(t, f.store, "grants") != beforeGrants || count(t, f.store, "connector_credentials") != beforeBindings {
+		t.Fatal("rejected request committed a partial credential, grant, worker binding or audit event")
 	}
 
 	receipt := req("POST", multiProjectConnectorPath, f.admin, "create-connector", "", body, http.StatusOK)

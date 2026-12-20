@@ -236,6 +236,22 @@ func TestInventoryAcceptsRetainedHostedPruneSuffix(t *testing.T) {
 	if err := prunedHostedObservations(t.Context(), db); err != nil {
 		t.Fatalf("valid retained observation suffix was rejected: %v", err)
 	}
+	for _, tc := range []struct {
+		name     string
+		through  int
+		prunedAt string
+	}{
+		{"malformed timestamp", 2, "not-a-timestamp"},
+		{"journal resumes after a gap", 1, "2026-01-01T00:00:00Z"},
+		{"marker overlaps retained suffix", 3, "2026-01-01T00:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := db.ExecContext(t.Context(), `UPDATE review_hosted_observation_prunes SET pruned_through=?,pruned_at=?`, tc.through, tc.prunedAt); err != nil {
+				t.Fatal(err)
+			}
+			backupCode(t, prunedHostedObservations(t.Context(), db), "backup_invalid")
+		})
+	}
 }
 
 func TestInventoryAcceptsAgedReleaseOfEveryFinishedHostedCapture(t *testing.T) {
