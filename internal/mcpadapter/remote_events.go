@@ -500,10 +500,6 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 			}
 		}
 	}
-	more := ""
-	if len(items) == eventPageLimit {
-		more = " or more"
-	}
 	inboxSummary := fmt.Sprintf("%d pending, %d over 1h", digest.Pending, digest.OverHour)
 	if digest.OpenQuestions == 1 {
 		inboxSummary += ", 1 open question"
@@ -518,12 +514,27 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 			inboxSummary += fmt.Sprintf(", oldest %dm", age/time.Minute)
 		}
 	}
-	summary := fmt.Sprintf("FireController: %s. %d new message(s)%s and %d job(s) ready. Read them with inbox_list and jobs_assigned (project %s, as_worker %s).", inboxSummary, messages, more, jobs, project, sub.WorkerID)
+	summary := attentionDisplaySummary(inboxSummary, project, sub.WorkerID, messages, jobs, len(items) == eventPageLimit)
 	if digest.OpenQuestions > 0 {
 		summary += " Answer open questions or close them as obsolete with a reason."
 	}
 	return map[string]any{"project": project, "project_id": sub.ProjectID, "worker_id": sub.WorkerID, "messages": messages, "jobs_ready": jobs,
 		"message_ids": messageIDs, "job_ids": jobIDs, "summary": summary}
+}
+
+func attentionDisplaySummary(inboxSummary, project, worker string, messages, readinessUpdates int, pageFull bool) string {
+	messageLabel, readinessLabel := "messages", "updates"
+	if messages == 1 {
+		messageLabel = "message"
+	}
+	if readinessUpdates == 1 {
+		readinessLabel = "update"
+	}
+	summary := fmt.Sprintf("FireController: %s. %d new %s and %d job readiness %s.", inboxSummary, messages, messageLabel, readinessUpdates, readinessLabel)
+	if pageFull {
+		summary += " More activity may be pending."
+	}
+	return summary + fmt.Sprintf(" Read them with inbox_list and jobs_assigned (project %s, as_worker %s).", project, worker)
 }
 
 func containsString(values []string, value string) bool {

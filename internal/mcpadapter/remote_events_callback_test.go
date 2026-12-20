@@ -154,3 +154,25 @@ func TestCallbackFailureClassIsCategorical(t *testing.T) {
 		}
 	}
 }
+
+func TestAttentionDisplayDistinguishesReadinessUpdatesFromJobCount(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		messages, readinessUpdates int
+		pageFull                   bool
+		want                       string
+	}{
+		{"jobs-only full page", 0, eventPageLimit, true, "0 new messages and 100 job readiness updates. More activity may be pending."},
+		{"messages-only full page", eventPageLimit, 0, true, "100 new messages and 0 job readiness updates. More activity may be pending."},
+		{"single message and readiness event", 1, 1, false, "1 new message and 1 job readiness update."},
+		{"inbox reminder without new activity", 0, 0, false, "0 new messages and 0 job readiness updates."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const inbox = "2 pending, 1 over 1h"
+			want := "FireController: " + inbox + ". " + tc.want + " Read them with inbox_list and jobs_assigned (project demo, as_worker fixture)."
+			if got := attentionDisplaySummary(inbox, "demo", "fixture", tc.messages, tc.readinessUpdates, tc.pageFull); got != want {
+				t.Fatalf("summary = %q; want %q", got, want)
+			}
+		})
+	}
+}

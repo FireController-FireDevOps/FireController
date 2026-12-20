@@ -187,17 +187,34 @@ func scanEntry(value sql.NullString, rev int64, actor, at string) (Entry, error)
 
 var storedValue = `CASE WHEN typeof(value)='text' AND length(CAST(value AS BLOB))<=` + strconv.Itoa(opvarsmodel.MaxValueBytes) + ` THEN value END, value IS NULL`
 
-var currentQuery = `SELECT h.project_id,h.key,h.revision,` + storedValue + `,h.actor_id,h.created_at FROM operator_variable_history h
- WHERE h.project_id IN ('',?) AND h.revision=(SELECT max(revision) FROM operator_variable_history m WHERE m.project_id=h.project_id AND m.key=h.key)`
+// Seek past every retained revision for the previous key. This uses the
+// existing (project_id,key,revision) primary key without changing history or
+// its backup format. Work still grows with the number of distinct past keys.
+const currentScopes = `WITH RECURSIVE scopes(project_id) AS (SELECT ?1 UNION SELECT ?2),`
+const currentKeys = `
+ keys(project_id,key) AS (
+   SELECT s.project_id,(SELECT k.key FROM operator_variable_history k WHERE k.project_id=s.project_id ORDER BY k.key LIMIT 1)
+   FROM scopes s
+   UNION ALL
+   SELECT p.project_id,(SELECT k.key FROM operator_variable_history k WHERE k.project_id=p.project_id AND k.key>p.key ORDER BY k.key LIMIT 1)
+   FROM keys p WHERE p.key IS NOT NULL
+ )`
+const currentKey = ` keys(project_id,key) AS (SELECT project_id,?3 FROM scopes)`
+const currentRows = ` FROM keys k CROSS JOIN operator_variable_history h
+ ON h.project_id=k.project_id AND h.key=k.key
+ AND h.revision=(SELECT m.revision FROM operator_variable_history m WHERE m.project_id=k.project_id AND m.key=k.key ORDER BY m.revision DESC LIMIT 1)
+ WHERE k.key IS NOT NULL`
+
+var currentColumns = ` SELECT h.project_id,h.key,h.revision,` + storedValue + `,h.actor_id,h.created_at`
+
+const currentCountQuery = currentScopes + currentKeys + ` SELECT count(*)` + currentRows + ` AND h.key NOT GLOB 'settings.:*' AND h.value IS NOT NULL`
 
 // current returns the latest entry per key for the instance and the project.
 func current(ctx context.Context, tx *sql.Tx, project, key string, setOnly bool) (instance, overrides map[string]Entry, err error) {
-	q, args := currentQuery, []any{project}
+	q, args := currentScopes+currentKeys+currentColumns+currentRows+` AND h.key NOT GLOB 'settings.*'`, []any{"", project}
 	if key != "" {
-		q += ` AND h.key=?`
+		q = currentScopes + currentKey + currentColumns + currentRows
 		args = append(args, key)
-	} else {
-		q += ` AND h.key NOT GLOB 'settings.*'`
 	}
 	if setOnly {
 		q += ` AND h.value IS NOT NULL`
@@ -414,7 +431,7 @@ func writeValue(ctx context.Context, tx *sql.Tx, target, storageKey, actor strin
 	}
 	if req.Value != nil && !value.Valid && storageKey == req.Key {
 		var set int
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM operator_variable_history h WHERE h.project_id=? AND h.key NOT GLOB 'settings.:*' AND h.value IS NOT NULL AND h.revision=(SELECT max(revision) FROM operator_variable_history m WHERE m.project_id=h.project_id AND m.key=h.key)`, target).Scan(&set); err != nil {
+		if err = tx.QueryRowContext(ctx, currentCountQuery, target, target).Scan(&set); err != nil {
 			return Receipt{}, err
 		}
 		if set >= opvarsmodel.MaxKeys {
