@@ -13,11 +13,23 @@ import { formatReviewReason, reviewFixesPending, type ReviewChannelPosition } fr
 
 export interface ReviewAttemptStatus {
   text: string;
+  /** Stable status wording when display text includes a timer. */
+  announcement?: string;
   description?: string;
   cause?: string;
   kind?: 'attention' | 'history';
   waitingOn?: number;
   activity?: { startedAt: string; explanation: string; stage?: string; evidence?: ReviewActivityEvidence };
+}
+
+// The status selector already decides which active, stopped or queued state
+// has precedence. A retained wait fills the lane slot only if it left it empty.
+export function visibleReviewOperationWait(
+  status: ReviewAttemptStatus | undefined,
+  wait: ReviewRoundProgress['wait'],
+  historical: boolean,
+): ReviewRoundProgress['wait'] {
+  return !historical && !status ? wait : undefined;
 }
 
 // Use the same 45-minute window as the local lane policy for the display
@@ -168,6 +180,7 @@ function replyWaitStatus(
         : `recheck in ${minutes}m`;
     return {
       text: `Waiting for CodeRabbit · ${when}`,
+      announcement: 'Waiting for CodeRabbit',
       description:
         'CodeRabbit has not answered the rate-limit check yet. FireController rechecks the same comment without posting again and requests the review when CodeRabbit answers. No review has started.',
     };
@@ -280,14 +293,14 @@ export function isRetainedActiveAttempt(
 ): boolean {
   return Boolean(
     attempt &&
-      attempt.state === 'active' &&
-      !attempt.finished_at &&
-      currentHead &&
-      attempt.head_sha === currentHead &&
-      progress?.configured &&
-      progress.channel === attempt.channel &&
-      progress.pending_execution === 0 &&
-      !activeAttemptStatus(attempt, progress).activity?.evidence,
+    attempt.state === 'active' &&
+    !attempt.finished_at &&
+    currentHead &&
+    attempt.head_sha === currentHead &&
+    progress?.configured &&
+    progress.channel === attempt.channel &&
+    progress.pending_execution === 0 &&
+    !activeAttemptStatus(attempt, progress).activity?.evidence,
   );
 }
 
@@ -350,7 +363,8 @@ export function reviewAttemptStatus(
   const retainedActive = isRetainedActiveAttempt(attempt, progress, currentHead);
   if (
     progress?.retained_adjudication_pending &&
-    (retainedActive || !(attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)))
+    (retainedActive ||
+      !(attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)))
   )
     return {
       text: 'Needs adjudication',
