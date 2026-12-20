@@ -127,9 +127,9 @@ function ProjectEditorial() {
         <div className="editorial-more">
           <button
             type="button"
-            disabled={query.isFetchingNextPage}
+            disabled={query.isFetching}
             onClick={() => {
-              void query.fetchNextPage();
+              void query.fetchNextPage({ cancelRefetch: false });
             }}
           >
             {query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}

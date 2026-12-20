@@ -25,7 +25,7 @@ vi.mock('./browser-session', async (original) => ({
   terminalBrowserSession: fixture.isTerminal,
 }));
 
-function cachedEditorialError(kind: 'refresh' | 'next', terminal: boolean) {
+function cachedEditorialError(kind: 'refresh' | 'next', terminal: boolean, fetching = false) {
   const error = new ApiError('synthetic_read_error', 'Synthetic read error');
   const fail = vi.fn();
   fixture.effects.length = 0;
@@ -48,6 +48,8 @@ function cachedEditorialError(kind: 'refresh' | 'next', terminal: boolean) {
     },
     error,
     isPending: false,
+    hasNextPage: true,
+    isFetching: fetching,
     isRefetchError: kind === 'refresh',
     isFetchNextPageError: kind === 'next',
   });
@@ -74,6 +76,11 @@ describe('cached editorial read errors', () => {
   it.each(['refresh', 'next'] as const)('forwards the original terminal %s error', (kind) => {
     const { error, fail } = cachedEditorialError(kind, true);
     expect(fail).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
+  it('disables continuation while the current editorial query is fetching', () => {
+    const { html } = cachedEditorialError('refresh', false, true);
+    expect(html).toContain('<button type="button" disabled="">Load more Project content</button>');
   });
 
   it('preserves cached content on a nonterminal refresh error', () => {
