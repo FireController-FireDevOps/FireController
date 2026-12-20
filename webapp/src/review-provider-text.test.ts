@@ -619,13 +619,13 @@ it('preserves distinct escaped tags in repeated-heading comparison', () => {
 });
 
 it.each([
-  ['Use <code>a</code><code>b</code>.', ['a', 'b']],
+  ['Use <code>a</code><code>b</code>.', ['ab']],
   ['Use <code>a</code> <code>b</code>.', ['a', 'b']],
-  ['Use <code>a</code>`b`.', ['a', 'b']],
-  ['Use `a`<code>b</code>.', ['a', 'b']],
-  ['Use `a`<code>b</code>`c`.', ['a', 'b', 'c']],
+  ['Use <code>a</code>`b`.', ['ab']],
+  ['Use `a`<code>b</code>.', ['ab']],
+  ['Use `a`<code>b</code>`c`.', ['abc']],
   ['Use <code>a</code>.', ['a']],
-])('preserves separate rendered HTML code spans in %s', (detail, expected) => {
+])('preserves code text without adding separation in %s', (detail, expected) => {
   const value = reviewProviderText(detail, 'Title');
   for (const output of [value.full, value.rationale]) {
     const paragraph = fromMarkdown(output).children[0];
@@ -989,4 +989,63 @@ it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
   expect(full.match(/Tool output \d+\./gu)).toHaveLength(100);
   expect(full.match(/fenced \d+/gu)).toHaveLength(100);
   expect(full).toContain('\x60inline code\x60');
+});
+
+it.each([
+  ['pre<em>fix</em>ed.', 'emphasis', 'fix', 'prefixed.'],
+  ['Text <i>important</i>.', 'emphasis', 'important', 'Text important.'],
+  ['Text:<strong> important </strong>now.', 'strong', 'important', 'Text: important now.'],
+  ['Text:<b> useful </b>now.', 'strong', 'useful', 'Text: useful now.'],
+  ['Use <strong>a</strong><strong>b</strong>.', 'strong', 'ab', 'Use ab.'],
+  ['Use <strong>a</strong><b>b</b><strong>c</strong>.', 'strong', 'abc', 'Use abc.'],
+  ['Use <strong>a</strong><b></b><strong>b</strong>.', 'strong', 'ab', 'Use ab.'],
+  ['pre<em>fix</em><i>ation</i>.', 'emphasis', 'fixation', 'prefixation.'],
+  ['Use <em>quiet </em><i>focus</i>.', 'emphasis', 'quiet focus', 'Use quiet focus.'],
+])('keeps visible text and valid emphasis for %s', (detail, kind, label, visible) => {
+  for (const output of Object.values(reviewProviderText(detail, 'Title'))) {
+    if (typeof output !== 'string') continue;
+    const paragraph = fromMarkdown(output).children[0];
+    expect(paragraph?.type).toBe('paragraph');
+    if (paragraph?.type !== 'paragraph') throw new Error('Expected Markdown paragraph');
+    const rendered = paragraph.children.map((node) => {
+      if (node.type === 'text') return node.value;
+      expect(node.type).toBe(kind);
+      if (node.type !== 'emphasis' && node.type !== 'strong') throw new Error('Expected emphasis');
+      expect(node.children).toMatchObject([{ type: 'text', value: label }]);
+      return label;
+    });
+    expect(rendered.join('')).toBe(visible);
+  }
+});
+
+it('keeps emphasis pairs separate when original text separates them', () => {
+  const { full, rationale } = reviewProviderText('Use <strong>a</strong> <b>b</b>.', 'Title');
+  for (const output of [full, rationale]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [
+        { type: 'text', value: 'Use ' },
+        { type: 'strong', children: [{ type: 'text', value: 'a' }] },
+        { type: 'text', value: ' ' },
+        { type: 'strong', children: [{ type: 'text', value: 'b' }] },
+        { type: 'text', value: '.' },
+      ],
+    });
+  }
+});
+
+it.each([
+  ['Use <code>--</code><code>force</code>.', '--force'],
+  ['Use <code>--</code>' + '\x60force\x60.', '--force'],
+  ['Use \x60--\x60<code>force</code>.', '--force'],
+  ['Use \x60a\x60<code>&amp;</code>\x60b\x60.', 'a&b'],
+  ['Use <code> -- </code><code>force </code>.', ' -- force '],
+])('preserves contiguous visible and copyable code text for %s', (detail, code) => {
+  const { full, rationale } = reviewProviderText(detail, 'Title');
+  for (const output of [full, rationale]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [{ type: 'text', value: 'Use ' }, { type: 'inlineCode', value: code }, { type: 'text', value: '.' }],
+    });
+  }
 });
