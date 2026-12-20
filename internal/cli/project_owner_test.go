@@ -63,6 +63,11 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 	if json.Unmarshal([]byte(invoke("reviews", "policy")), &current) != nil || current.Policy.MaxReviewFiles != 88 || current.Policy.RoundDefaults == nil || current.Policy.RoundDefaults.Hosted.Maximum != 5 || current.Policy.RoundDefaults.CLI.Minimum != 0 {
 		t.Fatal(current)
 	}
+	var effective client.EffectiveReviewPolicyRecord
+	if json.Unmarshal([]byte(invoke("reviews", "policy", "--effective-round-defaults")), &effective) != nil || effective.EffectiveRoundDefaults == nil || effective.EffectiveRoundDefaults.Mode != "fixed" ||
+		effective.EffectiveRoundDefaults.Fallback.CLI.Maximum != 8 || effective.RoundSizeTiers != nil {
+		t.Fatal(effective)
+	}
 	executionFile := file("execution.json", client.ConfigureReviewExecutionRequest{ExpectedRevision: 1, CapabilityID: "fixture", Mode: "independent", Queue: []int64{2}, Channels: []string{"cli", "hosted"}, Paused: true})
 	invoke("reviews", "execution-configure", "--file", executionFile, "--key", "execution-change")
 	var created client.WorkerCreateReceipt

@@ -60,16 +60,17 @@ func validHostedSettings(settings *HostedSettings) bool {
 // The credential is accessible only through GitHubCredential; private paths are
 // omitted when this value is logged or marshaled.
 type OperatorCapability struct {
-	ID                        string            `json:"id"`
-	Account                   string            `json:"account"`
-	Organization              string            `json:"organization"`
-	Channels                  []string          `json:"channels"`
-	GitExecutable             string            `json:"-"`
-	CLIExecutable             string            `json:"-"`
-	AuthenticationEnvironment map[string]string `json:"-"`
-	Fingerprint               string            `json:"fingerprint"`
-	Hosted                    *HostedSettings   `json:"-"`
-	githubCredential          string
+	ID                          string            `json:"id"`
+	Account                     string            `json:"account"`
+	Organization                string            `json:"organization"`
+	Channels                    []string          `json:"channels"`
+	GitExecutable               string            `json:"-"`
+	CLIExecutable               string            `json:"-"`
+	AuthenticationEnvironment   map[string]string `json:"-"`
+	Fingerprint                 string            `json:"fingerprint"`
+	Hosted                      *HostedSettings   `json:"-"`
+	NamedCIWatchReaderAccountID int64             `json:"-"`
+	githubCredential            string
 }
 
 func (c OperatorCapability) String() string           { return fmt.Sprintf("OperatorCapability{id:%q}", c.ID) }
@@ -81,15 +82,16 @@ type catalogFile struct {
 	Capabilities []capabilityFile `json:"capabilities"`
 }
 type capabilityFile struct {
-	ID                        string            `json:"id"`
-	Account                   string            `json:"account"`
-	Organization              string            `json:"organization"`
-	Channels                  []string          `json:"channels"`
-	GitHubCredentialFile      string            `json:"github_credential_file"`
-	GitExecutable             string            `json:"git_executable"`
-	CLIExecutable             string            `json:"cli_executable"`
-	AuthenticationEnvironment map[string]string `json:"authentication_environment"`
-	Hosted                    *HostedSettings   `json:"hosted,omitempty"`
+	ID                          string            `json:"id"`
+	Account                     string            `json:"account"`
+	Organization                string            `json:"organization"`
+	Channels                    []string          `json:"channels"`
+	NamedCIWatchReaderAccountID *int64            `json:"named_ci_watch_reader_account_id,omitempty"`
+	GitHubCredentialFile        string            `json:"github_credential_file"`
+	GitExecutable               string            `json:"git_executable"`
+	CLIExecutable               string            `json:"cli_executable"`
+	AuthenticationEnvironment   map[string]string `json:"authentication_environment"`
+	Hosted                      *HostedSettings   `json:"hosted,omitempty"`
 }
 
 var allowedAuthenticationEnvironment = map[string]bool{
@@ -152,7 +154,7 @@ func validateCapabilityShapes(data []byte, capabilities []capabilityFile) error 
 				return errors.New("shape")
 			}
 		}
-		for _, name := range []string{"github_credential_file", "cli_executable", "authentication_environment", "hosted"} {
+		for _, name := range []string{"github_credential_file", "cli_executable", "authentication_environment", "hosted", "named_ci_watch_reader_account_id"} {
 			if value, ok := fields[name]; ok && isNull(value) {
 				return errors.New("shape")
 			}
@@ -230,6 +232,12 @@ func loadCapability(input capabilityFile, catalogDirectory string) (OperatorCapa
 		return empty, configurationError()
 	}
 	capability := OperatorCapability{ID: input.ID, Account: input.Account, Organization: input.Organization, Channels: channels, GitExecutable: input.GitExecutable, CLIExecutable: input.CLIExecutable, AuthenticationEnvironment: environment, githubCredential: token}
+	if input.NamedCIWatchReaderAccountID != nil {
+		if *input.NamedCIWatchReaderAccountID < 1 || token == "" {
+			return empty, configurationError()
+		}
+		capability.NamedCIWatchReaderAccountID = *input.NamedCIWatchReaderAccountID
+	}
 	if input.Hosted != nil {
 		owned := *input.Hosted
 		capability.Hosted = &owned

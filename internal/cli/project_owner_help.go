@@ -16,13 +16,14 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = []string{"Local review command index; no profile, credential or service access. Use operation --help for permissions and execution guards."}
 	case "reviews policy":
 		out.Documentation = "docs/review-controls.md"
+		out.Optional = []string{"--effective-round-defaults"}
 		out.Semantics = []string{"Read the current configured project review requirements and policy revision. No provider work or source refresh."}
 	case "reviews policy-configure":
 		out.Documentation = "docs/review-controls.md"
 		out.Usage += " --file POLICY_JSON --key KEY"
 		out.Required = []string{"--file (owner-private absolute JSON path)", "--key KEY"}
 		out.FileExample = map[string]any{"expected_revision": 0, "required_channels": []string{"cli", "hosted"}, "paused_channels": []string{}, "max_review_files": 0}
-		out.Semantics = append(out.Semantics, "Project manager; full policy replacement. max_review_files zero disables the optional project ceiling; provider restrictions remain independent. For initial configuration use expected_revision zero; reviews policy returns reviews_policy_unconfigured until configured. For replacement, read reviews policy for the current revision. Optional round_defaults provides hosted/cli objects with explicit minimum/maximum for newly initialized PR controls only. Omission uses product defaults; existing controls and taper are unchanged. See docs/review-round-controls.md. No review request.")
+		out.Semantics = append(out.Semantics, "Project manager; full policy replacement. max_review_files zero disables the optional project ceiling; provider restrictions remain independent. For initial configuration use expected_revision zero; reviews policy returns reviews_policy_unconfigured until configured. For replacement, read reviews policy for the current revision. Optional round_defaults provides hosted/cli objects with explicit minimum/maximum for newly initialized PR controls only. Optional round_size_tiers selects three ascending thresholds for new comparisons with retained exact size and cannot be combined with round_defaults. Omission uses legacy product defaults; existing controls and taper are unchanged. See docs/review-round-controls.md. No review request.")
 	case "reviews execution-configure":
 		out.Usage += " --file CONFIG_JSON --key KEY"
 		out.Required = []string{"--file (owner-private absolute JSON path)", "--key KEY"}

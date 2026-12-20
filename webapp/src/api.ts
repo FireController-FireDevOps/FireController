@@ -39,7 +39,7 @@ const serverErrorCodes = new Set([
   'method_not_allowed', 'not_found', 'note_not_found', 'worker_not_found', 'overloaded', 'provider_unavailable', 'response_too_large', 'review_held', 'review_capacity', 'resync_required', 'schema_invalid',
   'schema_unsupported', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
   'unauthorized', 'validation_failed', 'worker_already_configured',
-  'project_presentation_revision_conflict', 'worker_required',
+  'project_presentation_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
 ]);
 
 export class ApiError extends Error {
@@ -674,13 +674,34 @@ export type HealthIssue = {
   last_reminder_at?: string; last_push_at?: string;
 };
 
+export type StuckReviewWork = {
+  project_id: string; project_name: string; pull_number: number;
+  kind: 'stuck_review_operation'; detail: string; since: string; reminders: number;
+  channel: 'cli' | 'hosted'; operation_id: string; issue_id: string; related_issue_ids?: string[];
+};
+
 export type HealthIssueList = {
-  visible: boolean; operations_home_project_id?: string; operators_configured: boolean; open_count?: number; open_critical_count?: number; issues: HealthIssue[];
+  visible: boolean; operations_home_project_id?: string; operators_configured: boolean; open_count?: number; open_critical_count?: number; issues: HealthIssue[]; stuck_work?: StuckReviewWork[];
 };
 
 // The full Issue includes text fields that can expand sixfold under JSON escaping.
 const healthResolutionResponseMaxBytes = 8 << 10;
 const healthIssueID = /^health_issue_[0-9a-f]{32}$/u;
+
+function validStuckReviewWork(value: unknown): value is StuckReviewWork {
+  return record(value)
+    && keys(value, ['project_id', 'project_name', 'pull_number', 'kind', 'detail', 'since', 'reminders', 'channel', 'operation_id', 'issue_id'], ['related_issue_ids'])
+    && sessionProjectIdentity(value.project_id) && typeof value.project_name === 'string' && positive(value.pull_number)
+    && value.kind === 'stuck_review_operation' && typeof value.detail === 'string'
+    && assessmentTime(value.since) && nonnegative(value.reminders)
+    && (value.channel === 'cli' || value.channel === 'hosted')
+    && typeof value.operation_id === 'string' && /^review_operation_[0-9a-f]{32}$/u.test(value.operation_id)
+    && typeof value.issue_id === 'string' && healthIssueID.test(value.issue_id)
+    && (value.related_issue_ids === undefined || Array.isArray(value.related_issue_ids)
+      && value.related_issue_ids.length <= 100
+      && new Set(value.related_issue_ids).size === value.related_issue_ids.length
+      && value.related_issue_ids.every(id => typeof id === 'string' && id !== value.issue_id && healthIssueID.test(id)));
+}
 
 function validHealthIssue(value: unknown): value is HealthIssue {
   return record(value)
@@ -696,6 +717,85 @@ function validHealthIssue(value: unknown): value is HealthIssue {
     && (value.state === 'resolved' ? assessmentTime(value.resolved_at) : value.resolved_at === undefined)
     && (value.resolution_note === undefined || typeof value.resolution_note === 'string')
     && [value.notified_at, value.last_reminder_at, value.last_push_at].every(time => time === undefined || assessmentTime(time));
+}
+
+type EnrollmentBounds = { minimum: number; maximum: number };
+type EnrollmentFallback = { cli: EnrollmentBounds; hosted: EnrollmentBounds };
+type EnrollmentTier = { max_files: number; cli_minimum: number; cli_maximum: number; hosted_minimum: number; hosted_maximum: number };
+export type EffectiveReviewPolicyResult =
+  EffectiveReviewPolicy | { project_id: string; state: 'unconfigured' };
+
+export type EffectiveReviewPolicy = {
+  project_id: string;
+  revision: number;
+  actor_id: string;
+  recorded_at: string;
+  policy: {
+    paused_channels: ('hosted' | 'cli')[];
+    required_channels: ('hosted' | 'cli')[];
+    max_review_files: number;
+    round_defaults?: EnrollmentFallback;
+    block_reviews_on_incoming_findings?: boolean;
+  };
+  round_size_tiers?: EnrollmentTier[];
+  effective_round_defaults: { mode: 'legacy' | 'fixed' | 'project_tiers' | 'product_tiers'; fallback: EnrollmentFallback; tiers?: EnrollmentTier[] };
+};
+
+function enrollmentBounds(minimum: unknown, maximum: unknown): boolean {
+  return nonnegative(minimum) && nonnegative(maximum) && maximum >= Math.max(1, minimum) && maximum <= 1000;
+}
+
+function enrollmentFallback(v: unknown): v is EnrollmentFallback {
+  return record(v) && keys(v, ['cli', 'hosted']) && [v.cli, v.hosted].every(b =>
+    record(b) && keys(b, ['minimum','maximum']) && enrollmentBounds(b.minimum, b.maximum));
+}
+
+function enrollmentTiers(v: unknown): v is EnrollmentTier[] {
+  if (!Array.isArray(v) || v.length !== 3) return false;
+  let previous = 0;
+  return v.every((tier: unknown) => {
+    if (!record(tier) || !keys(tier, ['max_files','cli_minimum','cli_maximum','hosted_minimum','hosted_maximum']) ||
+        !nonnegative(tier.max_files) || tier.max_files <= previous || tier.max_files > 100_000 ||
+        !enrollmentBounds(tier.cli_minimum, tier.cli_maximum) || !enrollmentBounds(tier.hosted_minimum, tier.hosted_maximum)) return false;
+    previous = tier.max_files;
+    return true;
+  });
+}
+
+function sameEnrollmentTiers(a: EnrollmentTier[], b: EnrollmentTier[]): boolean {
+  return a.every((row, index) => (Object.keys(row) as (keyof EnrollmentTier)[]).every(key => row[key] === b[index][key]));
+}
+
+export function validEffectiveReviewPolicy(value: unknown, project: string): value is EffectiveReviewPolicy {
+  if (!record(value) || !keys(value, ['project_id','revision','actor_id','recorded_at','policy','effective_round_defaults'], ['round_size_tiers']) ||
+      value.project_id !== project || !nonnegative(value.revision) || value.revision < 1 || !id(value.actor_id) || !timestamp(value.recorded_at)) return false;
+  const policy = value.policy;
+  const effective = value.effective_round_defaults;
+  const channels = (v: unknown, minimum: number) => Array.isArray(v) && v.length >= minimum && v.length <= 2 &&
+    new Set(v).size === v.length && v.every(item => item === 'cli' || item === 'hosted');
+  if (!record(policy) || !keys(policy, ['paused_channels','required_channels','max_review_files'], ['round_defaults','block_reviews_on_incoming_findings']) ||
+      !channels(policy.paused_channels,0) || !channels(policy.required_channels,1) ||
+      !nonnegative(policy.max_review_files) || policy.max_review_files > 100_000 ||
+      policy.block_reviews_on_incoming_findings !== undefined && typeof policy.block_reviews_on_incoming_findings !== 'boolean' ||
+      policy.round_defaults !== undefined && !enrollmentFallback(policy.round_defaults) ||
+      !record(effective) || !keys(effective, ['mode','fallback'], ['tiers']) || !enrollmentFallback(effective.fallback) ||
+      effective.tiers !== undefined && !enrollmentTiers(effective.tiers) ||
+      value.round_size_tiers !== undefined && !enrollmentTiers(value.round_size_tiers)) return false;
+  switch (effective.mode) {
+    case 'legacy':
+      return !policy.round_defaults && !value.round_size_tiers && !effective.tiers;
+    case 'fixed': {
+      const fixed = policy.round_defaults;
+      const fallback = effective.fallback;
+      return !!fixed && !value.round_size_tiers && !effective.tiers && (['cli','hosted'] as const).every(lane =>
+        fixed[lane].minimum === fallback[lane].minimum && fixed[lane].maximum === fallback[lane].maximum);
+    }
+    case 'project_tiers':
+      return !policy.round_defaults && !!effective.tiers && !!value.round_size_tiers && sameEnrollmentTiers(effective.tiers, value.round_size_tiers);
+    case 'product_tiers':
+      return !policy.round_defaults && !value.round_size_tiers && !!effective.tiers;
+    default: return false;
+  }
 }
 
 export class Api {
@@ -1354,6 +1454,17 @@ export class Api {
     if (value.findings.length > 100 || value.findings.length > run.found || run.complete && value.findings.length !== run.found || !value.findings.every(item => validReviewFinding(item, run.channel) && (item.route === undefined || item.route.target_pull_number !== value.pull_number) && (run.source !== 'native-executor' || item.disposition !== 'routed' || item.route?.state === 'active')) || new Set(value.findings.map(item => item.source_finding_id)).size !== value.findings.length || value.findings.filter(item => item.fix_sha !== '' || item.operational_proof !== undefined).length !== value.run.fixed) throw new ApiError('invalid_response', 'The service returned an invalid review run detail.');
     return value as unknown as ReviewRunDetail;
   }
+  async effectiveReviewPolicy(signal?: AbortSignal): Promise<EffectiveReviewPolicyResult> {
+    const path = withQuery(this.projectRoute('reviews/policy'), new URLSearchParams({ view: 'effective_round_defaults' }));
+    const value = await this.finiteGet(path, signal, undefined, 8 << 10);
+    if (record(value) && keys(value, ['project_id', 'state']) &&
+        value.project_id === this.projectId && value.state === 'unconfigured') {
+      return { project_id: value.project_id, state: value.state };
+    }
+    if (!validEffectiveReviewPolicy(value, this.projectId))
+      throw new ApiError('invalid_response', 'The service returned invalid project review defaults.');
+    return value;
+  }
   async reviewPolicyAssessment(evidenceId: string, signal?: AbortSignal): Promise<ReviewPolicyAssessment> {
     if (!reviewEvidenceID(evidenceId)) throw new ApiError('invalid_request', 'The native evidence identifier is invalid.');
     const value = await this.finiteGet(this.projectRoute(`reviews/evidence/${evidenceId}/policy`), signal, undefined, 16 << 10, assessmentJSON);
@@ -1365,18 +1476,21 @@ export class Api {
     if (!decoded) throw new ApiError('invalid_response', 'The service returned invalid backup health status.');
     return decoded;
   }
-  async healthIssues(signal?: AbortSignal, worker?: string, all = false): Promise<HealthIssueList> {
+  async healthIssues(signal?: AbortSignal, worker?: string, all = false, withStuck = false): Promise<HealthIssueList> {
     const query = new URLSearchParams({ limit: '100' });
     if (all) query.set('state', 'all');
+    if (withStuck) query.set('stuck_work', 'true');
     const value = await this.finiteGet(withQuery(this.projectRoute('health/issues'), query), signal, worker);
-    if (!record(value) || !keys(value, ['visible', 'operators_configured', 'issues'], ['operations_home_project_id', 'open_count', 'open_critical_count'])
+    if (!record(value) || !keys(value, ['visible', 'operators_configured', 'issues'], ['operations_home_project_id', 'open_count', 'open_critical_count', 'stuck_work'])
       || typeof value.visible !== 'boolean' || typeof value.operators_configured !== 'boolean'
       || value.operations_home_project_id !== undefined && !sessionProjectIdentity(value.operations_home_project_id)
       || !Array.isArray(value.issues) || value.issues.length > 100 || !value.issues.every(validHealthIssue)
+      || value.stuck_work !== undefined && (!withStuck || !Array.isArray(value.stuck_work)
+        || value.stuck_work.length > 50 || !value.stuck_work.every(validStuckReviewWork))
       || (value.open_count !== undefined || value.open_critical_count !== undefined)
         && (!nonnegative(value.open_count) || !nonnegative(value.open_critical_count) || value.open_critical_count > value.open_count)
       || !value.visible && (value.issues.length > 0 || value.operators_configured || value.operations_home_project_id !== undefined
-        || (value.open_count ?? 0) !== 0 || (value.open_critical_count ?? 0) !== 0)) {
+        || (value.open_count ?? 0) !== 0 || (value.open_critical_count ?? 0) !== 0 || value.stuck_work !== undefined)) {
       throw new ApiError('invalid_response', 'The service returned invalid instance health issues.');
     }
     return value as HealthIssueList;

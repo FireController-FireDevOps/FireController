@@ -401,14 +401,14 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // validates its own limit before transport; ordinary request budgets and shared
 // transport state remain unchanged.
 type sourceWaitOptions struct {
-	operationWait                    bool
-	queuedCause                      *string
-	ciWatchChange, ciWorkflowDetails bool
-	hostedObserver                   bool
-	seconds                          int
-	status                           *int
-	budget                           func(int) time.Duration
-	mutationHeadroom                 time.Duration
+	operationWait                                      bool
+	queuedCause                                        *string
+	ciWatchChange, ciWorkflowDetails, ciMainJobDetails bool
+	hostedObserver                                     bool
+	seconds                                            int
+	status                                             *int
+	budget                                             func(int) time.Duration
+	mutationHeadroom                                   time.Duration
 }
 
 func (w *sourceWaitOptions) requestBudget() time.Duration {
@@ -502,7 +502,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if wait.ciWatchChange {
 			r.Header.Set("X-FC-CI-Watch", "change-v3")
 		}
-		if wait.ciWorkflowDetails {
+		if wait.ciMainJobDetails {
+			r.Header.Set("X-FC-CI-Workflow-Details", "4")
+		} else if wait.ciWorkflowDetails {
 			r.Header.Set("X-FC-CI-Workflow-Details", "3")
 		}
 		if wait.operationWait {

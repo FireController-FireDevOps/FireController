@@ -16,6 +16,7 @@ import (
 
 type ownerManagementInvocation struct {
 	operation, key, id, file, credentialFile string
+	includeEffectiveDefaults                 bool
 	policy                                   client.ConfigureReviewPolicyRequest
 	execution                                client.ConfigureReviewExecutionRequest
 	worker                                   client.CreateWorkerRequest
@@ -40,7 +41,8 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		return in, true
 	}
 	if operation == "reviews policy" {
-		return in, len(args) == 0
+		in.includeEffectiveDefaults = len(args) == 1 && args[0] == "--effective-round-defaults"
+		return in, len(args) == 0 || in.includeEffectiveDefaults
 	}
 	positions := []string{}
 	values := map[string]string{}
@@ -202,7 +204,11 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 	var err error
 	switch in.operation {
 	case "reviews policy":
-		v, err = c.ReviewPolicy(ctx)
+		if in.includeEffectiveDefaults {
+			v, err = c.ReadEffectiveReviewPolicy(ctx)
+		} else {
+			v, err = c.ReviewPolicy(ctx)
+		}
 	case "reviews policy-configure":
 		v, err = c.ConfigureReviewPolicy(ctx, in.key, in.policy)
 	case "reviews execution-configure":

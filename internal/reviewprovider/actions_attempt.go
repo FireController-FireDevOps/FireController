@@ -46,6 +46,7 @@ type ActionsAttempt struct {
 }
 
 type githubActionsRun struct {
+	pullRequests json.RawMessage
 	ID           int64   `json:"id,required"`
 	HeadSHA      string  `json:"head_sha,required"`
 	HeadBranch   *string `json:"head_branch"`
@@ -62,6 +63,17 @@ type githubActionsRun struct {
 		ID       int64  `json:"id,required"`
 		FullName string `json:"full_name,required"`
 	} `json:"repository,required"`
+}
+
+// Keep optional PR attribution opaque to standard Actions validation.
+func (r *githubActionsRun) UnmarshalJSON(data []byte) error {
+	type runAlias githubActionsRun
+	if err := json.Unmarshal(data, (*runAlias)(r)); err != nil {
+		return err
+	}
+	fields, _ := jsonObject(data)
+	r.pullRequests = fields["pull_requests"]
+	return nil
 }
 
 type githubActionsJob struct {
