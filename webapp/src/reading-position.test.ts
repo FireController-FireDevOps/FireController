@@ -73,6 +73,7 @@ describe('reading position across layout changes', () => {
       top = -50,
       removed = false,
       nextTop = 450,
+      mutate = () => {},
       resize = () => {};
     const scrollBy = vi.fn();
     const browser = Object.assign(events, { innerHeight: 800, scrollY: 1000, scrollBy });
@@ -91,6 +92,9 @@ describe('reading position across layout changes', () => {
     vi.stubGlobal(
       'MutationObserver',
       class {
+        constructor(callback: () => void) {
+          mutate = callback;
+        }
         observe() {}
         disconnect() {}
       },
@@ -145,8 +149,13 @@ describe('reading position across layout changes', () => {
       if (native)
         browser.scrollY += 300; // Native anchoring already kept the row in place.
       else top += 300;
+      if (!queue) {
+        mutate();
+        mutate();
+        expect(frames.size).toBe(1);
+      }
       resize();
-      flush();
+      expect(frames.size).toBe(0);
       expect(document.documentElement.style.overflowAnchor).toBe(queue ? '' : 'none');
       if (corrects) expect(scrollBy).toHaveBeenCalledWith({ top: 300, left: 0, behavior: 'instant' });
       else {
@@ -158,7 +167,7 @@ describe('reading position across layout changes', () => {
       scrollBy.mockClear();
       top += 200;
       if (!queue) {
-        resize();
+        mutate();
         expect(frames.size).toBe(1);
       }
       notifyReadingNavigation(); // The Project section click precedes its native fragment jump.
@@ -185,6 +194,7 @@ describe('reading position across layout changes', () => {
     let nextFrame = 0,
       top = 438,
       maxScrollY = 1000,
+      ready = !restore,
       resize = () => {};
     const frames = new Map<number, FrameRequestCallback>();
     const browser = Object.assign(events, {
@@ -234,7 +244,7 @@ describe('reading position across layout changes', () => {
     const row = {
       dataset: { readingAnchor: 'review-pr-32' },
       getBoundingClientRect: () => ({ top, bottom: top + 400, height: 400 }),
-      getAttribute: () => 'true',
+      getAttribute: () => (ready ? 'true' : 'false'),
     };
     const root = { querySelector: () => row, querySelectorAll: () => [row] } as unknown as HTMLElement;
     const flush = () => {
@@ -259,9 +269,13 @@ describe('reading position across layout changes', () => {
       // Delivery arrives above the queue and expands the scrollable page.
       maxScrollY += 580;
       top += 200;
+      ready = true;
       resize();
-      flush();
       expect(top).toBe(160);
+      expect(frames.size).toBe(0);
+      resize(); // A repeated notification with unchanged geometry is a no-op.
+      expect(top).toBe(160);
+      expect(frames.size).toBe(0);
 
       // Browser reload restoration emits scroll and more queue data arrives
       // after the explicit target has already reached its offset once.
