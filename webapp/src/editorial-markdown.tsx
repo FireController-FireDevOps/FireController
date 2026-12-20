@@ -33,15 +33,6 @@ function headingRanks(base: HeadingBase) {
 
 const rankedHeadings = { 3: headingRanks(3), 4: headingRanks(4), 5: headingRanks(5) };
 
-const legacyHeadings: Components = {
-  h1: ({ children }) => <h4>{children}</h4>,
-  h2: ({ children }) => <h4>{children}</h4>,
-  h3: ({ children }) => <h5>{children}</h5>,
-  h4: ({ children }) => <h6>{children}</h6>,
-  h5: ({ children }) => <h6>{children}</h6>,
-  h6: ({ children }) => <h6>{children}</h6>,
-};
-
 const components: Components = {
   a: ({ href, children }) =>
     safeHref(href) ? (
@@ -64,10 +55,12 @@ const components: Components = {
 };
 
 const compactComponents: Components = {
-  ...legacyHeadings,
   h1: ({ children }) => <h5>{children}</h5>,
   h2: ({ children }) => <h5>{children}</h5>,
   h3: ({ children }) => <h6>{children}</h6>,
+  h4: ({ children }) => <h6>{children}</h6>,
+  h5: ({ children }) => <h6>{children}</h6>,
+  h6: ({ children }) => <h6>{children}</h6>,
 };
 
 // Published prose is not a navigation approval. Links from the publication's
@@ -87,15 +80,16 @@ export function EditorialMarkdown({
   headingBase?: HeadingBase;
   passiveLinks?: boolean;
 }) {
+  const base = headingBase ?? (compact ? undefined : 4);
   return (
     <div className={`editorial-markdown ${className}`.trim()}>
       <ReactMarkdown
         components={{
           ...components,
-          ...(headingBase ? {} : compact ? compactComponents : legacyHeadings),
+          ...(base === undefined ? compactComponents : {}),
           ...(passiveLinks ? passiveLinksOnly : {}),
         }}
-        rehypePlugins={headingBase ? [rankedHeadings[headingBase]] : []}
+        rehypePlugins={base === undefined ? [] : [rankedHeadings[base]]}
       >
         {children}
       </ReactMarkdown>

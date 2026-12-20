@@ -63,6 +63,23 @@ Paragraph with **emphasis**, \`inline code\`, and https://example.com.
     expect(html).toContain('after');
   });
 
+  it('ranks ordinary headings from level four and clamps deeper headings at level six', () => {
+    const headings = '# Goal\n\n## Plan\n\n### Detail\n\n###### Deep note';
+    const ordinary = renderToStaticMarkup(<EditorialMarkdown>{headings}</EditorialMarkdown>);
+    expect(ordinary).toContain('<h4>Goal</h4>');
+    expect(ordinary).toContain('<h5>Plan</h5>');
+    expect(ordinary).toContain('<h6>Detail</h6>');
+    expect(ordinary).toContain('<h6>Deep note</h6>');
+
+    const explicit = renderToStaticMarkup(
+      <EditorialMarkdown compact headingBase={3}>
+        {headings}
+      </EditorialMarkdown>,
+    );
+    expect(explicit).toContain('<h3>Goal</h3>');
+    expect(explicit).toContain('<h4>Plan</h4>');
+  });
+
   it('keeps compact headings below card titles while sharing the same link and image safety', () => {
     const body =
       '# Goal\n\n## Plan\n\n### Detail\n\n#### Small\n\n**Keep bold inline** and [safe](https://example.com) [unsafe](javascript:alert%281%29).\n\n![private image](https://example.com/private.png)\n\n<img src="https://example.com/private.png">';

@@ -19,9 +19,9 @@ describe('recent merged display order', () => {
   });
   it('preserves nanoseconds and stable order for genuinely equal instants', () => {
     const items = [
-      pull(1, 'merged', '2026-12-10T03:00:00.000000002Z'),
+      pull(1, 'merged', '2026-12-10T03:00:00.0000000020Z'),
       pull(2, 'merged', '2026-12-10T16:00:00.000000001+13:00'),
-      pull(3, 'merged', '2026-12-10T03:00:00.000000001Z'),
+      pull(3, 'merged', '2026-12-10T03:00:00.00000000199Z'),
       pull(4, 'open'),
     ];
     expect(recentMergedDisplayOrder(items).map((p) => p.number)).toEqual([2, 3, 1, 4]);

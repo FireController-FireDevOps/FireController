@@ -297,18 +297,18 @@ export function useReadingPosition(
       schedule();
     };
     const save = () => savePoint(scope, point);
-    const layoutChanged = () => {
-      if (anchorQueue && !pendingRestore && !followingTarget) {
-        // Layout notifications arrive before paint. Correct the row in that frame.
-        cancelAnimationFrame(frame);
-        reconcile();
-      } else {
-        schedule();
-      }
+    const reconcileBeforePaint = () => {
+      cancelAnimationFrame(frame);
+      reconcile();
     };
-    const changes = new MutationObserver(layoutChanged);
+    const changes = new MutationObserver(() => {
+      if (anchorQueue && !pendingRestore && !followingTarget) reconcileBeforePaint();
+      else schedule();
+    });
     changes.observe(element, { childList: true, subtree: true, characterData: true, attributes: true });
-    const sizes = new ResizeObserver(layoutChanged);
+    // ResizeObserver delivers after animation-frame callbacks but before paint.
+    // Reuse any queued reconciliation rather than showing an uncompensated frame.
+    const sizes = new ResizeObserver(reconcileBeforePaint);
     sizes.observe(element);
     // The reachable offset also changes when content below the workspace grows.
     if (anchorQueue && document.body) sizes.observe(document.body);

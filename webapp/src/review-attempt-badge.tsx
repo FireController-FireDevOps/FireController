@@ -3,15 +3,24 @@ import type { ReviewAttemptStatus } from './review-attempt-status';
 import { RelativeTime, relativeAge, useMinuteRefresh } from './relative-time';
 import { DetailGap, DetailParts } from './detail-separator';
 
-export function ReviewAttemptBadge({
-  channel,
-  status,
-  submittedAt,
-}: {
+type ReviewAttemptBadgeProps = {
   channel: string;
   status: ReviewAttemptStatus;
   submittedAt?: string;
-}) {
+};
+
+export function ReviewAttemptBadge(props: ReviewAttemptBadgeProps) {
+  return (
+    <>
+      <span className="visually-hidden" role="status">
+        {`${props.channel} execution: ${props.status.announcement ?? props.status.text}`}
+      </span>
+      <ReviewAttemptBadgeContent {...props} />
+    </>
+  );
+}
+
+function ReviewAttemptBadgeContent({ channel, status, submittedAt }: ReviewAttemptBadgeProps) {
   useMinuteRefresh(Boolean(status.activity?.startedAt || status.activity?.evidence || submittedAt));
   const kindClass = status.kind ? `review-attempt-state review-attempt-${status.kind}` : undefined;
   const className = kindClass ? `badge review-channel-position ${kindClass}` : 'badge review-channel-position';

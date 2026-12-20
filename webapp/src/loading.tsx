@@ -58,8 +58,10 @@ export function PublicProjectSkeleton({ embedded = false }: { embedded?: boolean
           </div>
         </header>
       )}
-      <Layout className="public-layout" role="status">
-        <span className="visually-hidden">Loading published project</span>
+      <Layout className="public-layout">
+        <span className="visually-hidden" role="status">
+          Loading published project
+        </span>
         <div aria-hidden="true">
           <div className="public-hero">
             <div>
