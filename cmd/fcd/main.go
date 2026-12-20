@@ -667,8 +667,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	return 0
 }
 
-func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string) error {
-	return publicsite.RefreshForJob(ctx, tx, project, job, reviews.PublicSiteReviewFacts)
+func refreshJobPublication(ctx context.Context, tx *sql.Tx, project string, jobs []string) error {
+	return publicsite.RefreshForJobs(ctx, tx, project, jobs, reviews.PublicSiteReviewFacts)
 }
 
 // newDaemonRoutes is the shared production composition, also exercised without

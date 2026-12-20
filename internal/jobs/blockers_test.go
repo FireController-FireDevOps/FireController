@@ -68,6 +68,55 @@ func TestJobBlockersBlockAndReleaseOnCompletion(t *testing.T) {
 	}
 }
 
+func TestJobCompletionRefreshesProjectionOnceAfterAllDependents(t *testing.T) {
+	a := setupAPI(t)
+	project := a.createProject("projection-batch", "example/projection-batch")
+	worker := a.createWorker(project, "Assignee")
+	base := "/api/v1/projects/" + project + "/jobs"
+	prerequisite := createBlockedTestJob(t, a, base, "prerequisite", "")
+	dependents := []string{
+		createBlockedTestJob(t, a, base, "first dependent", worker),
+		createBlockedTestJob(t, a, base, "second dependent", worker),
+	}
+	for _, id := range dependents {
+		progressOK(t, a.call("PATCH", base+"/"+id, a.admin, "block-"+id, map[string]any{
+			"expected_revision": 1, "add_blocker": jobblocker.Input{Kind: jobblocker.Job, JobID: prerequisite},
+		}), 200)
+	}
+	slices.Sort(dependents)
+	want := append(append([]string{}, dependents...), prerequisite)
+	calls := 0
+	mux := http.NewServeMux()
+	jobs.Register(mux, a.store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, observed string, ids []string) error {
+		calls++
+		if observed != project || !slices.Equal(ids, want) {
+			t.Fatalf("projection got %s %v, want %s %v", observed, ids, project, want)
+		}
+		for _, id := range ids {
+			status := "active"
+			if id == prerequisite {
+				status = "completed"
+			}
+			var actual string
+			if err := tx.QueryRowContext(ctx, "SELECT status FROM jobs WHERE project_id=? AND id=?", project, id).Scan(&actual); err != nil {
+				return err
+			}
+			if actual != status {
+				t.Fatalf("projection saw status %s for %s, want %s", actual, id, status)
+			}
+		}
+		return nil
+	}))
+	a.mux = mux
+	body := map[string]any{"expected_revision": 1, "status": "completed"}
+	for range 2 {
+		progressOK(t, a.call("PATCH", base+"/"+prerequisite, a.admin, "complete-projection", body), 200)
+	}
+	if calls != 1 {
+		t.Fatalf("projection refreshed %d times, want once before exact replay", calls)
+	}
+}
+
 func TestPullBlockersFollowVerifiedPRFacts(t *testing.T) {
 	a := setupAPI(t)
 	project := a.createProject("pull-waits", "example/pull-waits")
