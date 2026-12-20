@@ -21,6 +21,7 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/unread-comments", e.readUnreadHostedHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/external-hosted/{pull_number}/settlement", e.settleExternalHostedHTTP)
 	e.registerCIWatchHTTP(mux)
+	e.registerNamedCIWatchHTTP(mux)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/actions-liveness/observe", e.actionsDiagnosticHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/actions-run/observe", e.actionsRunDiagnosticHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/actions-job-log/observe", e.actionsJobLogHTTP)

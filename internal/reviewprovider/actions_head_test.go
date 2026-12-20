@@ -584,3 +584,43 @@ func TestActionsRunsForHeadRetainsOnlyExplicitBranchAttribution(t *testing.T) {
 	got, err = g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
 	assertNoHeadRuns(t, got, err)
 }
+
+func TestActionsRunsForHeadAssociationOnlyOverlapDoesNotCorruptCountDrift(t *testing.T) {
+	for _, mode := range []string{"optional drift", "standard drift", "unchanged count"} {
+		t.Run(mode, func(t *testing.T) {
+			origin := "http://127.0.0.1:1"
+			g := &GitHub{baseURL: origin, httpClient: &http.Client{Transport: namedRuntimeRoundTrip(func(req *http.Request) (*http.Response, error) {
+				row := headRunFixture(1)
+				rec := httptest.NewRecorder()
+				count, pull := 2, 7
+				if req.URL.Query().Get("page") == "1" {
+					rec.Header().Set("Link", "<"+origin+headRunsPath+"?page=2&per_page=100&head_sha="+headRunsSHA+">; rel=next")
+				} else {
+					pull = 8
+					if mode != "unchanged count" {
+						count = 3
+					}
+					if mode == "standard drift" {
+						row["run_attempt"] = 3
+					}
+				}
+				row["pull_requests"] = []any{map[string]any{
+					"number": pull,
+					"head":   map[string]any{"sha": headRunsSHA},
+					"base":   map[string]any{"sha": strings.Repeat("b", 40), "ref": "main", "repo": map[string]any{"id": 20}},
+				}}
+				_ = json.NewEncoder(rec).Encode(headRunEnvelope([]map[string]any{row}, count))
+				return rec.Result(), nil
+			})}}
+			got, err := g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
+			assertNoHeadRuns(t, got, err)
+			want := "provider_invalid_response"
+			if mode == "optional drift" {
+				want = "provider_inventory_incomplete"
+			}
+			if typed, ok := err.(*Error); !ok || typed.Code != want {
+				t.Fatalf("got %v; want %s", err, want)
+			}
+		})
+	}
+}

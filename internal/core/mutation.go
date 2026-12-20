@@ -346,12 +346,33 @@ func AppendEventSequence(ctx context.Context, tx *sql.Tx, scope Scope, eventType
 // MaxEventPayloadBytes bounds the UTF-8 JSON stored by event producers.
 const MaxEventPayloadBytes = 4096
 
+// AppendEventAt lets a trusted owning transaction share one timestamp with the
+// durable receipt and its notice. The ordinary event delivery path is unchanged.
+func AppendEventAt(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resourceID string, revision int64, payload any, stamp string) error {
+	if err := RequireCommitAwareWrite(ctx, tx); err != nil {
+		return err
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil || ReceiptTimestamp(parsed) != stamp || parsed.After(time.Now()) {
+		return Fail("validation_failed", "An exact current receipt timestamp is required.", 400)
+	}
+	_, err = appendEventAt(ctx, tx, scope, eventType, resourceID, revision, payload, stamp)
+	return err
+}
+
 func appendEvent(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resourceID string, revision int64, payload any) (sql.Result, error) {
+	return appendEventAt(ctx, tx, scope, eventType, resourceID, revision, payload, "")
+}
+
+func appendEventAt(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resourceID string, revision int64, payload any, stamp string) (sql.Result, error) {
 	data, err := json.Marshal(payload)
 	if err != nil || len(data) > MaxEventPayloadBytes {
 		return nil, Fail("validation_failed", "Event metadata must be compact JSON.", 400)
 	}
-	result, err := tx.ExecContext(ctx, "INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?)", scope.ProjectID, eventType, resourceID, revision, scope.PrincipalID, string(data), time.Now().UTC().Format(time.RFC3339Nano))
+	if stamp == "" {
+		stamp = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	result, err := tx.ExecContext(ctx, "INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?)", scope.ProjectID, eventType, resourceID, revision, scope.PrincipalID, string(data), stamp)
 	if err != nil {
 		return nil, storageError(err)
 	}

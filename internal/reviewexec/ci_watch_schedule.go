@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,7 +30,12 @@ type ciGateHeadWorkflowReader interface {
 
 const ciWatchFallbackInterval = time.Minute
 
+type ciGateMainJobReader interface {
+	ObserveCIGateWithMainJobs(context.Context, reviewprovider.CITarget, string, []int64, []int64, []int64, []reviewprovider.CIMainJobSelector) (reviewprovider.CIObservation, []reviewprovider.CIWorkflowFailure, error)
+}
+
 type ciWatchClaim struct {
+	mainJobs              []reviewprovider.CIMainJobSelector
 	entry                 *ciWatchEntry
 	generation            uint64
 	metadataGeneration    uint64
@@ -74,7 +80,23 @@ func (s *lifecycleSchedule) registerCIWatch(scope core.Scope, binding ciWatchBin
 				}
 			}
 		}
-		if len(ciWatchWorkflowUnion(entry, target.FailureWorkflowIDs)) > 16 {
+		selectors := ciWatchMainJobUnion(entry, target.MainJobRequest)
+		if target.MainJobRequest != nil {
+			reader, ok := s.readers[binding.capability].(ciGateMainJobReader)
+			if !ok {
+				return nil, ciWatchWorkflowUnsupported()
+			}
+			if available, known := reader.(interface{ SupportsCIMainJobs() bool }); known && !available.SupportsCIMainJobs() {
+				return nil, ciWatchWorkflowUnsupported()
+			}
+		}
+		ids := ciWatchWorkflowUnion(entry, target.FailureWorkflowIDs)
+		for _, selector := range selectors {
+			if !slices.Contains(ids, selector.WorkflowID) {
+				ids = append(ids, selector.WorkflowID)
+			}
+		}
+		if len(ids) > 16 || len(selectors) > 16 {
 			return nil, core.Fail("ci_watch_workflow_capacity", "The shared PR watch already selects sixteen attention workflows; no extra observation was started.", 503)
 		}
 		if entry == nil {
@@ -92,6 +114,10 @@ func (s *lifecycleSchedule) registerCIWatch(scope core.Scope, binding ciWatchBin
 	sub := &ciWatchSubscription{scope: scope, changed: make(chan struct{}, 1), targets: append([]CIWatchTarget(nil), targets...)}
 	for i := range sub.targets {
 		sub.targets[i].FailureWorkflowIDs = append([]int64(nil), sub.targets[i].FailureWorkflowIDs...)
+		if request := sub.targets[i].MainJobRequest; request != nil {
+			copy := *request
+			sub.targets[i].MainJobRequest = &copy
+		}
 	}
 	for _, target := range sub.targets {
 		key := ciWatchKey{binding, target.PullNumber}
@@ -164,6 +190,7 @@ func (s *lifecycleSchedule) ciWatchResult(sub *ciWatchSubscription) CIWatchResul
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	result := CIWatchResult{ProjectID: sub.scope.ProjectID, State: "pending", Targets: make([]CIWatchItem, 0, len(sub.targets))}
+	var started bool
 	for i, target := range sub.targets {
 		item := CIWatchItem{State: "pending", Reason: "ci_watch_check_pending", Checks: []SourceCIContext{}}
 		entry := sub.entries[i]
@@ -210,6 +237,16 @@ func (s *lifecycleSchedule) ciWatchResult(sub *ciWatchSubscription) CIWatchResul
 		item.WorkflowFailures, item.WorkflowObservations = nil, nil
 		headOnly := target.AllowHeadAttention && basis == reviewprovider.CIWorkflowHeadOnlyBasis && item.Reason == "ci_merge_base_mismatch" && item.MergeBaseMismatch != nil && item.Selection == "" && item.CICommitSHA == ""
 		applicable := basis == "" && sha.MatchString(item.CICommitSHA) && (item.Selection == "head" || item.Selection == "test_merge")
+		if request := target.MainJobRequest; request != nil && item.State == "pending" && item.Reason != "ci_watch_refresh_pending" && applicable && sha.MatchString(item.ObservedHeadSHA) && sha.MatchString(item.ObservedBaseSHA) {
+			for _, row := range item.mainJobs {
+				if row.CIMainJobSelector == request.CIMainJobSelector {
+					copy := row
+					item.MainJob = &copy
+					break
+				}
+			}
+		}
+		item.mainJobs = nil
 		if item.State == "pending" && item.Reason != "ci_watch_refresh_pending" && sha.MatchString(item.ObservedHeadSHA) && sha.MatchString(item.ObservedBaseSHA) && (applicable || headOnly) && len(target.FailureWorkflowIDs) > 0 {
 			for _, row := range observations {
 				for _, id := range target.FailureWorkflowIDs {
@@ -255,7 +292,13 @@ func (s *lifecycleSchedule) ciWatchResult(sub *ciWatchSubscription) CIWatchResul
 		if result.State == "pending" && len(item.WorkflowFailures) > 0 && !item.WaitingForChange {
 			result.State = "attention"
 		}
+		if target.MainJobRequest != nil && target.MainJobRequest.ReturnOnStart && item.MainJob != nil && item.MainJob.Status == "running" {
+			started = true
+		}
 		result.Targets = append(result.Targets, item)
+	}
+	if result.State == "pending" && started {
+		result.State = "started"
 	}
 	return result
 }
@@ -333,7 +376,7 @@ func (e *Engine) claimCIWatch(ctx context.Context, readers map[string]TargetRead
 		entry.inflightSHAHints, entry.inflightSHAOverflow = nil, false
 		readCtx, cancel := context.WithCancel(ctx)
 		entry.cancel = cancel
-		claim := &ciWatchClaim{entry: entry, generation: entry.wanted, metadataGeneration: entry.metadataWanted, version: entry.started, ctx: readCtx, workflowIDs: ciWatchWorkflowUnion(entry, nil), headWorkflowIDs: ciWatchOptionalWorkflowUnion(entry, false), historicalWorkflowIDs: ciWatchOptionalWorkflowUnion(entry, true)}
+		claim := &ciWatchClaim{entry: entry, generation: entry.wanted, metadataGeneration: entry.metadataWanted, version: entry.started, ctx: readCtx, mainJobs: ciWatchMainJobUnion(entry, nil), workflowIDs: ciWatchWorkflowUnion(entry, nil), headWorkflowIDs: ciWatchOptionalWorkflowUnion(entry, false), historicalWorkflowIDs: ciWatchOptionalWorkflowUnion(entry, true)}
 		lane.projects[b.project], lane.accounts[b.account] = true, true
 		s.mu.Unlock()
 		return &lifecycleTarget{project: b.project, account: b.account, repository: b.repository, number: entry.key.number, fingerprint: b.fingerprint, reader: reader, lane: lifecycleEnrichment, watch: claim}, nil
@@ -456,7 +499,14 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 	source := SourceObservation{RepositoryID: repo.ID, RepositoryName: repo.FullName, PullNumber: pull.Number, HeadSHA: pull.HeadSHA, BaseSHA: pull.BaseSHA, BaseRef: pull.BaseRef, ParentSHA: pull.BaseSHA, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	var observation reviewprovider.CIObservation
 	var workflowFailures []reviewprovider.CIWorkflowFailure
-	if len(claim.workflowIDs) > 0 {
+	if len(claim.mainJobs) > 0 {
+		reader, ok := target.reader.(ciGateMainJobReader)
+		if !ok {
+			item.Reason = "ci_watch_observation_unproven"
+			return nil
+		}
+		observation, workflowFailures, err = reader.ObserveCIGateWithMainJobs(readCtx, sourceCITarget(source), repo.DefaultBranch, claim.workflowIDs, claim.headWorkflowIDs, claim.historicalWorkflowIDs, claim.mainJobs)
+	} else if len(claim.workflowIDs) > 0 {
 		if reader, ok := target.reader.(ciGateHeadWorkflowReader); ok && (len(claim.headWorkflowIDs) > 0 || len(claim.historicalWorkflowIDs) > 0) {
 			observation, workflowFailures, err = reader.ObserveCIGateWithWorkflowAttention(readCtx, sourceCITarget(source), repo.DefaultBranch, claim.workflowIDs, claim.headWorkflowIDs, claim.historicalWorkflowIDs)
 		} else if reader, ok := target.reader.(ciGateWorkflowReader); ok {
@@ -470,7 +520,7 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 	}
 	if err != nil {
 		var warning *reviewprovider.CIWorkflowAttentionError
-		if len(claim.workflowIDs) > 0 && errors.As(err, &warning) && warning.Cause != nil {
+		if (len(claim.workflowIDs) > 0 || len(claim.mainJobs) > 0) && errors.As(err, &warning) && warning.Cause != nil {
 			// Optional observation can fail without invalidating proven gate
 			// facts. A local attempt cap is not a provider-account failure.
 			if !errors.Is(warning.Cause, reviewprovider.ErrCIWorkflowAttemptLimit) {
@@ -530,6 +580,7 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 			item.WorkflowAttentionBasis = reviewprovider.CIWorkflowAttentionBasis(observation)
 		}
 		item.WorkflowObservations = ciWatchWorkflowObservations(observation, claim.workflowIDs)
+		item.mainJobs = observation.MainJobs
 	}
 	return nil
 }
@@ -716,4 +767,32 @@ func (s *lifecycleSchedule) hintCIWatchesLocked(hint githubhook.Hint) {
 			}
 		}
 	}
+}
+
+// Caller holds the scheduler lock; selection remains per admitted subscriber.
+func ciWatchMainJobUnion(entry *ciWatchEntry, additional *ciWatchMainJobRequest) []reviewprovider.CIMainJobSelector {
+	wanted := map[reviewprovider.CIMainJobSelector]bool{}
+	if additional != nil {
+		wanted[additional.CIMainJobSelector] = true
+	}
+	if entry != nil {
+		for owner := range entry.owners {
+			for _, target := range owner.targets {
+				if target.PullNumber == entry.key.number && target.MainJobRequest != nil {
+					wanted[target.MainJobRequest.CIMainJobSelector] = true
+				}
+			}
+		}
+	}
+	result := make([]reviewprovider.CIMainJobSelector, 0, len(wanted))
+	for selector := range wanted {
+		result = append(result, selector)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].WorkflowID != result[j].WorkflowID {
+			return result[i].WorkflowID < result[j].WorkflowID
+		}
+		return result[i].Name < result[j].Name
+	})
+	return result
 }

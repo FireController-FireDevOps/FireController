@@ -1,17 +1,98 @@
 package reviewprovider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/gitref"
 )
 
+// namedRunPull records a single explicit Actions association. Missing, malformed,
+// or ambiguous metadata is not an attribution witness.
+type namedRunPull struct {
+	number, baseRepositoryID int64
+	head, base, baseRef      string
+}
+
+func actionsRunPull(raw githubActionsRun) namedRunPull {
+	if raw.Event != "pull_request" {
+		return namedRunPull{}
+	}
+	type pullRef struct {
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref"`
+		Repo struct {
+			ID int64 `json:"id"`
+		} `json:"repo"`
+	}
+	var rows []struct {
+		Number int64   `json:"number"`
+		Head   pullRef `json:"head"`
+		Base   pullRef `json:"base"`
+	}
+	if decodeProviderJSON(raw.pullRequests, &rows) != nil || len(rows) != 1 {
+		return namedRunPull{}
+	}
+	pull := rows[0]
+	if !validPullNumber(pull.Number) || pull.Base.Repo.ID != raw.Repository.ID ||
+		pull.Head.SHA != raw.HeadSHA || !lowerCISHA(pull.Base.SHA) || !validRequiredBranch(pull.Base.Ref) {
+		return namedRunPull{}
+	}
+	return namedRunPull{pull.Number, pull.Base.Repo.ID, pull.Head.SHA, pull.Base.SHA, pull.Base.Ref}
+}
+
+func (r ActionsHeadRun) attributesNamedPull(target CITarget) bool {
+	return r.namedPull == (namedRunPull{target.PullNumber, target.RepositoryID, target.HeadSHA, target.BaseSHA, target.BaseRef})
+}
+
+// mainJobPullAssociation is informational. It never supplies named-wait
+// attribution or required status credit. Zero means no PR association was supplied.
+const (
+	mainJobPullMixed   int64 = -1
+	mainJobPullUnknown int64 = -2
+)
+
+func mainJobPullAssociation(raw githubActionsRun) int64 {
+	if raw.Event != "pull_request" && raw.Event != "push" {
+		return 0
+	}
+	body := bytes.TrimSpace(raw.pullRequests)
+	if len(body) == 0 || bytes.Equal(body, []byte("null")) {
+		return 0
+	}
+	var rows []struct {
+		Number int64 `json:"number"`
+	}
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return mainJobPullUnknown
+	}
+	var number int64
+	mixed := false
+	for _, row := range rows {
+		if !validPullNumber(row.Number) {
+			return mainJobPullUnknown
+		}
+		if number == 0 {
+			number = row.Number
+		} else if number != row.Number {
+			mixed = true
+		}
+	}
+	if mixed {
+		return mainJobPullMixed
+	}
+	return number
+}
+
 type ActionsHeadRun struct {
+	mainJobPull                                                       int64
+	namedPull                                                         namedRunPull
 	HeadBranch                                                        string `json:"-"`
 	ID, CheckSuiteID, WorkflowID, RunNumber, RunAttempt, RepositoryID int64
 	Repository, HeadSHA, Event, Status, Conclusion                    string
@@ -93,16 +174,19 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			branch := ""
 			if raw.HeadBranch != nil {
 				branch = *raw.HeadBranch
-				if branch != "" && !core.ValidBranchName(branch) {
+				if branch != "" && !gitref.ValidBranchName(branch) {
 					return nil, invalidResponse(false, http.StatusOK)
 				}
 			}
-			row := ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated}
+			row := ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, namedPull: actionsRunPull(raw), mainJobPull: mainJobPullAssociation(raw), Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated}
 			if prior, duplicate := seen[raw.ID]; duplicate {
 				// An identical record on a later page can move across the page
 				// boundary during count drift. Still validate the entire page and
 				// its selector below before reporting the inventory incomplete.
-				if countChanged && prior == row {
+				comparison := row
+				prior.namedPull, comparison.namedPull = namedRunPull{}, namedRunPull{}
+				prior.mainJobPull, comparison.mainJobPull = 0, 0
+				if countChanged && prior == comparison {
 					continue
 				}
 				return nil, invalidResponse(false, http.StatusOK)

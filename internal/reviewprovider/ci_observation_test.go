@@ -21,6 +21,9 @@ type ciObservationFixture struct {
 	paths     []string
 	counts    map[string]int
 	headWalks int
+	// The commit of the latest Actions run query: a run's own resources
+	// carry the commit GitHub recorded it on.
+	runsHead string
 }
 
 func newCIObservationFixture(t *testing.T, mode string) *ciObservationFixture {
@@ -47,6 +50,9 @@ func (f *ciObservationFixture) snapshot() ([]string, map[string]int) {
 func (f *ciObservationFixture) run(id int64, head string) map[string]any {
 	r := actionsRunFixture()
 	r["head_sha"] = head
+	if head == candidateHead {
+		r["pull_requests"] = []any{namedRuntimePullAssociation()}
+	}
 	if id == 60 {
 		r["id"], r["check_suite_id"], r["workflow_id"], r["run_number"] = int64(60), int64(41), int64(31), int64(1)
 	}
@@ -94,7 +100,10 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == actionsRunsPath && r.URL.Query().Get("check_suite_id") == "" {
 		f.headWalks++
 	}
-	headWalk := f.headWalks
+	if r.URL.Path == actionsRunsPath {
+		f.runsHead = r.URL.Query().Get("head_sha")
+	}
+	headWalk, runsHead := f.headWalks, f.runsHead
 	f.mu.Unlock()
 	if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer synthetic-ci-observation-token" {
 		f.t.Error("unrelated mutation or credential binding", r.Method, r.URL.Path)
@@ -108,13 +117,22 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var body any
 	switch {
+	case r.URL.Path == "/user":
+		id, kind := 112, "User"
+		if f.mode == "named_wait_reader_mismatch" || f.mode == "named_wait_reader_moves" && call > 1 {
+			id = 113
+		}
+		if f.mode == "named_wait_reader_wrong_kind" {
+			kind = "Bot"
+		}
+		body = map[string]any{"id": id, "login": "synthetic-reader", "type": kind}
 	case r.URL.Path == "/repos/owner/repo/branches/main/protection":
 		checks := []map[string]any{{"context": "build", "app_id": 10}}
 		if f.mode == "empty" || f.mode == "empty_moved" {
 			body = map[string]any{"required_status_checks": nil}
 			break
 		}
-		if f.mode == "move_authority" && call > 1 {
+		if f.mode == "move_authority" && call > 1 || f.mode == "named_wait_second_authority_moves" && call == 4 || f.mode == "named_wait_final_authority_moves" && call == 6 {
 			checks[0]["context"] = "changed-required-context"
 		}
 		if f.mode == "move_status_order" {
@@ -130,7 +148,8 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 				checks = append(checks, map[string]any{"context": fmt.Sprintf("build-%d", i), "app_id": 10})
 			}
 		}
-		body = map[string]any{"required_status_checks": map[string]any{"strict": true, "checks": checks, "contexts": []string{}}}
+		strict := f.mode != "named_wait_between_snapshots_authority_moves" || call <= 3
+		body = map[string]any{"required_status_checks": map[string]any{"strict": strict, "checks": checks, "contexts": []string{}}}
 	case r.URL.Path == "/repos/owner/repo/rules/branches/main":
 		body = []any{}
 	case r.URL.Path == candidatePullPath:
@@ -256,7 +275,8 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("fetched irrelevant/superseded workflow", r.URL.Path)
 		}
 		head := candidateMerge
-		if f.mode == "fallback" || f.mode == "move_empty_merge" || f.mode == "conflicting" {
+		if f.mode == "fallback" || f.mode == "move_empty_merge" || f.mode == "conflicting" ||
+			runsHead == candidateHead {
 			head = candidateHead
 		}
 		if len(parts) == 1 {
