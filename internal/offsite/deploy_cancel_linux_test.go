@@ -197,7 +197,7 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 			}
 			if phase == "upload" {
 				// Simulate a second deploy already waiting for the next batch.
-				// The last destination must still reach its verified result.
+				// A recent verified copy does not hold the deploy: it cancels again.
 				secondDeploy, err := os.OpenFile(b.PhaseLease, os.O_RDWR, 0)
 				if err != nil {
 					t.Fatal(err)
@@ -206,9 +206,16 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 				if err := unix.FcntlFlock(secondDeploy.Fd(), unix.F_OFD_SETLK, &region); err != nil {
 					t.Fatal(err)
 				}
+				if got, err := pushBatch(ctx, b, configs, providers); err != nil || got.State != backupphase.CancelledByDeploy {
+					t.Fatalf("fresh offsite copy held a waiting deploy: %+v %v", got, err)
+				}
+				// Once deploys have starved the destination, the last
+				// destination must still reach its verified result.
+				batchNow = func() time.Time { return time.Now().Add(offsiteStarvationBound + time.Hour) }
+				defer func() { batchNow = time.Now }()
 				if got, err := pushBatch(ctx, b, configs, providers); err != nil || len(got.Destinations) != len(configs) ||
 					state(t, c).LastSuccess.ID != next.ID {
-					t.Fatalf("second deploy prevented a full retry: %+v %v", got, err)
+					t.Fatalf("second deploy prevented a starved retry: %+v %v", got, err)
 				}
 				if got, err := pushBatch(ctx, b, configs, providers); err != nil || got.State != backupphase.CancelledByDeploy {
 					t.Fatalf("completed retry did not restore normal deploy cancellation: %+v %v", got, err)

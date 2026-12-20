@@ -372,9 +372,18 @@ func pushBatch(ctx context.Context, b BatchConfig, configs []Config, transports 
 	return pushBatchWithSpace(ctx, b, configs, transports, availableBytes)
 }
 
-// Give a batch interrupted by deployment one uninterrupted retry. The batch
-// lock makes the retained attempts the settled results of preceding runs.
-func retryingDeployCancelledDestination(configs []Config) bool {
+// offsiteStarvationBound is how old a destination's last verified copy may get
+// before a deploy-cancelled destination earns one uninterrupted retry. Below it,
+// deploys always cancel: the next hourly batch retries soon enough.
+const offsiteStarvationBound = 6 * time.Hour
+
+var batchNow = time.Now
+
+// Give a batch one uninterrupted retry only when deploys have starved a
+// destination: its last attempt was cancelled by deploy and its last verified
+// copy is older than offsiteStarvationBound. The batch lock makes the retained
+// attempts the settled results of preceding runs.
+func starvedByDeploys(configs []Config) bool {
 	for _, c := range configs {
 		state, err := readState(c)
 		if err != nil || state.LastAttempt == nil || state.LastAttempt.State != backupphase.CancelledByDeploy {
@@ -382,7 +391,14 @@ func retryingDeployCancelledDestination(configs []Config) bool {
 		}
 		attempt := state.LastAttempt
 		finished, err := time.Parse(time.RFC3339Nano, attempt.FinishedAt)
-		if err == nil && !finished.IsZero() && attempt.FinishedAt == finished.UTC().Format(time.RFC3339Nano) && attempt.Reason == "" {
+		if err != nil || finished.IsZero() || attempt.FinishedAt != finished.UTC().Format(time.RFC3339Nano) || attempt.Reason != "" {
+			continue
+		}
+		if state.LastSuccess == nil {
+			return true
+		}
+		copied, err := time.Parse(time.RFC3339Nano, state.LastSuccess.SnapshotFinishedAt)
+		if err != nil || batchNow().Sub(copied) > offsiteStarvationBound {
 			return true
 		}
 	}
@@ -419,7 +435,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
-	if b.PhaseLease != "" && !retryingDeployCancelledDestination(configs) {
+	if b.PhaseLease != "" && !starvedByDeploys(configs) {
 		watched, stop, watchErr := backupphase.WatchDeploy(ctx, b.PhaseLease)
 		if watchErr != nil {
 			return result, failure("offsite_storage_unavailable")
