@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -98,7 +100,9 @@ func TestReviewAttemptReasonBackupPreservesNonwinningHistory(t *testing.T) {
 		t.Fatal("inspection changed source/bundle")
 	}
 	mutateBundleSQL(t, bundle.Path, `UPDATE review_attempt_versions SET reason=? WHERE source_attempt_id='older'`, strings.Repeat("unsafe/", 2))
-	if _, err := Inspect(t.Context(), bundle.Path); err == nil {
-		t.Fatal("rehashed nonwinning diagnostic corruption accepted")
+	_, err = Inspect(t.Context(), bundle.Path)
+	var failure *core.Error
+	if !errors.As(err, &failure) || failure.Code != "backup_invalid" || failure.Status != http.StatusBadRequest {
+		t.Fatalf("rehashed nonwinning diagnostic corruption classification: %v", err)
 	}
 }

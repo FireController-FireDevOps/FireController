@@ -119,3 +119,22 @@ func TestSelectedParentRefusalStrictBindingAndOriginalDiagnostics(t *testing.T) 
 		}
 	}
 }
+
+func TestDraftPredecessorDiagnosticPreservesKnownCause(t *testing.T) {
+	const reason = "predecessor_unfinished"
+	facts := &ReviewSourceRefusal{PullNumber: 4, Cause: "pull_draft"}
+	if !validReviewSourceRefusal(facts, "held", reason, 2) {
+		t.Fatal("authentic draft predecessor diagnostic was refused")
+	}
+	full := AgentReviewOperation(ReviewOperation{Channel: "cli", State: "held", Reason: reason, SourceRefusal: facts})
+	compact := AgentReviewOperationStatus(ReviewOperationStatus{Channel: "cli", State: "held", Reason: reason, SourceRefusal: facts})
+	for _, hint := range []*ReviewOperationDiagnostic{full.Diagnostic, compact.Diagnostic} {
+		if hint == nil || !strings.Contains(hint.Explanation, "predecessor PR #4 because it was a draft pull request") {
+			t.Fatalf("missing original draft fact: %+v", hint)
+		}
+	}
+	unknown := &ReviewSourceRefusal{PullNumber: 4, Cause: "unknown_fixture_cause"}
+	if validReviewSourceRefusal(unknown, "held", reason, 2) {
+		t.Fatal("unrecognized cause was admitted")
+	}
+}

@@ -43,7 +43,7 @@ func validSourceRefusal(v *SourceRefusal, state, reason string, selected int64) 
 	case "parent_unavailable":
 		return v.Cause == "" && v.ParentPullNumber == 0 && v.ObservedBaseSHA == "" && v.ExpectedParentSHA == "" && validRefusalBranch(v.BaseRef) && len(sourceRefusalJSON(v)) <= 512
 	case "predecessor_unfinished":
-		return v.PullNumber != selected && v.ParentPullNumber == 0 && v.ObservedBaseSHA == "" && v.ExpectedParentSHA == "" && v.BaseRef == "" && (v.Cause == "not_in_queue" || v.Cause == "discovery_incomplete" || v.Cause == "incoming_route_pending")
+		return v.PullNumber != selected && v.ParentPullNumber == 0 && v.ObservedBaseSHA == "" && v.ExpectedParentSHA == "" && v.BaseRef == "" && (v.Cause == "not_in_queue" || v.Cause == "discovery_incomplete" || v.Cause == "incoming_route_pending" || v.Cause == "pull_draft")
 	}
 	return false
 }

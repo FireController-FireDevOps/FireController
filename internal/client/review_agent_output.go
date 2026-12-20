@@ -540,6 +540,8 @@ func predecessorUnfinishedDiagnostic(refusal *ReviewSourceRefusal, channel strin
 			cause = "it was absent from the configured execution queue"
 		case "incoming_route_pending":
 			cause = "it had an unresolved incoming receiving route"
+		case "pull_draft":
+			cause = "it was a draft pull request"
 		}
 		explanation = fmt.Sprintf("The selected review was held before provider dispatch by predecessor PR #%d because %s. These are original retained guard facts, not a current observation or a finding on the selected PR.", refusal.PullNumber, cause)
 		action = fmt.Sprintf("Read reviews pull %d and reviews rounds read --pr %d --channel %s for current scoped PR and channel progress; follow their retained evidence, finding and route handles when needed. For not_in_queue, also read reviews execution and inspect its configured queue. These reads perform no provider refresh.", refusal.PullNumber, refusal.PullNumber, channel)
