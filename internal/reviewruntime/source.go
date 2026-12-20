@@ -338,7 +338,7 @@ func actionRefusalReason(err error, fallback string) string {
 		case "review_held":
 			if details, ok := failure.Details.(map[string]string); ok {
 				switch reason := details["reason"]; reason {
-				case "pull_draft", "target_already_covered", "hosted_chat_cooldown", "cli_partial_comparison_already_reviewed", "hosted_capture_needs_attention":
+				case "pull_draft", "target_already_covered", "hosted_chat_cooldown", "cli_partial_comparison_already_reviewed", "hosted_capture_needs_attention", "routed_findings_pending":
 					return reason
 				}
 				if details["reason"] == "target_changed" {
