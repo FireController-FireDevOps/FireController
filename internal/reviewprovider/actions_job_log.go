@@ -524,7 +524,7 @@ func stitchJobLogBoundary(first [][]ActionsJobLogLine, head *ActionsJobLog, head
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the
 // end of the log, again stopping with a resume offset when time runs out.
 func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (ActionsJobLog, error) {
-	response, start, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(from, 10)+"-")
+	response, _, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(from, 10)+"-")
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -535,11 +535,15 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	if response.StatusCode == http.StatusPartialContent {
 		return scanTerminalJobLogExcerpt(response.Body, response.Header.Get("Content-Range"), from)
 	}
-	if response.StatusCode == http.StatusOK {
-		start = 0 // no range support: scan from the start, keeping exact offsets
-	}
-	out, end, err := scanJobLog(response.Body, start, -1, false, false)
-	if err != nil && out.ScannedBytes == 0 {
+	// Storage ignored the Range header: scan from the start with exact offsets.
+	return scanUnrangedJobLogExcerptFrom(ctx, response.Body, from)
+}
+
+func scanUnrangedJobLogExcerptFrom(ctx context.Context, body io.Reader, from int64) (ActionsJobLog, error) {
+	out, end, err := scanJobLog(body, 0, -1, false, false)
+	// No new bytes at the requested resume point: do not advertise a cursor
+	// that would only repeat an earlier or the same scan.
+	if err != nil && (out.ScannedBytes == 0 || end <= from) {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
 	out.ResumeOffset = -1
