@@ -15,6 +15,14 @@ The default window is the preceding 24 hours in UTC. Select an integer `hours` f
 
 The response contains Hosted and CLI totals, averages per elapsed hour, chronological hourly buckets, separate ended-attempt diagnostics and explicit coverage limits. Buckets align to UTC hours and clip to the selected window. Local labels include their UTC offset, so repeated daylight-saving hours remain distinguishable. A partial bucket is marked explicitly; averages use the full selected elapsed duration rather than the number of bucket rows.
 
+CLI and MCP also check the response against their own clock and time-zone
+rules. The reported observation time and any explicit `until` may be at most
+two minutes ahead of the client's clock. The client also verifies each local
+bucket label for the requested zone. If a report is rejected and the clocks or zone data differ, synchronize
+the clocks and update time-zone data on both hosts. For a time-zone mismatch,
+you can request `UTC` without changing the selected instants. The direct HTTP
+endpoint does not apply the CLI and MCP client checks.
+
 ## Counting and coverage
 
 Only complete results with a completed outcome count, including genuine zero-finding reviews and completed results awaiting adjudication. The original review finish time determines the bucket. Later import, observation, adjudication or fix activity does not move the review into a new hour. Current retained identities deduplicate repeated snapshots and reconciled native/observer aliases; unrelated imported producer identities are not guessed equivalent from their text or timestamps.
