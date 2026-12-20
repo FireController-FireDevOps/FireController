@@ -99,7 +99,7 @@ def _recover_refused_detach(ops, refused, check_identity):
 
     # Use the same exact tracer and reserved cleanup budget. A changed identity
     # leaves the owner to retain its unsettled result without another detach.
-    if getattr(ops, "terminal_observed", False):
+    if getattr(ops, "terminal_observed", False) is True:
         return
     recovery_deadline = time.monotonic() + 0.25
     identity_confirmed = False
