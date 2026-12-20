@@ -15,6 +15,11 @@ import (
 
 func TestOffsiteBatchDeployCancellationRequestsServiceRetryOnlyWhenEnabled(t *testing.T) {
 	dir := t.TempDir()
+	// The phase lease's directory must not be writable by others; t.TempDir
+	// follows the process umask, so set the mode explicitly.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	leasePath := filepath.Join(dir, "phase.lock")
 	lease, err := os.OpenFile(leasePath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
