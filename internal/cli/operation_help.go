@@ -70,6 +70,19 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		usage = "<bound launcher> reviews operation-control OPERATION_ID --action pause|resume|cancel --expect-revision N --key KEY"
 		semantics = "Control only a queued, undispatched operation using its current revision and explicit key. Pause retains the retry deadline; resume permits the same request to recheck when due. Cancel withdraws intent, never an issued provider request. Preserve exact request and key after unknown outcome. No changes to grants, taper, findings or project pause."
 	}
+	if operation == "decision-compare" {
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> reviews decision-compare --channel cli|hosted --pr N --older-sequence N --newer-sequence N [--limit N]", Semantics: []string{"Compare two explicit decisions for the same pull in one retained local page; never refetch a provider or run a selection."}, Documentation: "docs/review-history-growth.md"})
+	}
+	if isLaneAuditCommand(operation) {
+		usage := "<bound launcher> reviews " + operation + " --channel cli|hosted"
+		if operation == "decision-history" {
+			usage += " [--before N] [--limit N]"
+		}
+		return emit(stdout, stderr, operationHelpResponse{Usage: usage, Semantics: []string{"Read retained local lane facts only. Does not run or admit a review."}, Documentation: "docs/review-lane-diagnostics.md"})
+	}
+	if operation == "activity" {
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> reviews activity [--hours N | --since TIME --until TIME] [--timezone IANA] [--pr N]", Semantics: []string{"Read bounded retained project activity. Does not call a provider or start a review."}, Documentation: "docs/review-activity.md"})
+	}
 	if operation == "deferred" {
 		return emit(stdout, stderr, operationHelpResponse{
 			Usage:         "<bound launcher> reviews deferred [--pr N] [--limit N] [--cursor CURSOR]",

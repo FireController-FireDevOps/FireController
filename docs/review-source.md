@@ -1,5 +1,7 @@
 # Source Refresh and Observed Policy
 
+A [retained lane audit](review-lane-diagnostics.md) reads the last saved source frame without refreshing it. Treat its timestamps and unknown rows as scope and freshness limits, not as proof of current provider state.
+
 ## Implemented boundary
 
 An explicit source refresh reads the selected GitHub PR and only the repository and actual published base-branch parent needed to identify its comparison. It durably queues the operation before provider work starts. A short default wait returns the completed result in the original call when possible; only work that remains pending returns an operation receipt. It does not request a review, invoke the CLI, inspect allowance or download completed review captures. Ordinary operation and assessment reads use stored records without contacting GitHub.

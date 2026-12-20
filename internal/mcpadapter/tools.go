@@ -28,6 +28,10 @@ type arguments struct {
 	actionsDiagnostic          client.ActionsDiagnosticOptions
 	actionsRunDiagnostic       client.ActionsRunDiagnosticOptions
 	reviewDeferred             client.ReviewDeferredOptions
+	reviewActivity             client.ReviewActivityOptions
+	auditChannel               string
+	auditBefore                int64
+	auditLimit                 int
 	actionsJobLog              client.ActionsJobLogOptions
 	operationControl           client.ReviewOperationControl
 	ciWatchTargets             []client.CIWatchTarget
@@ -108,7 +112,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectMapDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
-	definitions = append(definitions, ciWatchDefinition(), actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition(), reviewDeferredDefinition())
+	definitions = append(definitions, reviewLaneAuditDefinitions()...)
+	definitions = append(definitions, ciWatchDefinition(), actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition(), reviewDeferredDefinition(), reviewActivityDefinition())
 	if remote != nil {
 		definitions = append(definitions, connectorProjectsDefinition())
 	}
@@ -348,6 +353,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.ActionsLiveness(ctx, args.actionsDiagnostic)
 			case "actions_run_read":
 				value, err = service.ActionsRun(ctx, args.actionsRunDiagnostic)
+			case "review_lane_diagnostic":
+				value, err = service.ReviewLaneDiagnostic(ctx, args.auditChannel)
+			case "review_selection_decision_history":
+				value, err = service.ReviewSelectionDecisionHistory(ctx, args.auditChannel, args.auditBefore, args.auditLimit)
+			case "review_activity_read":
+				value, err = service.ReviewActivity(ctx, args.reviewActivity)
 			case "review_deferred_list":
 				value, err = service.ReviewDeferred(ctx, args.reviewDeferred)
 			case "actions_job_log_read":

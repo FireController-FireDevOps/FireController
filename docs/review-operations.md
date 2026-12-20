@@ -1,5 +1,7 @@
 # Retained Review Operations
 
+For an explanation of a lane without operating on it, read the [retained lane audit](review-lane-diagnostics.md). Terminal Hosted action hints explain retained pre-trigger activity or allowance evidence only; they do not establish live provider status or modify the operation.
+
 ## Discovery and compact status
 
 The service exposes provider-free discovery of retained operations through `GET /api/v1/projects/{project_id}/reviews/operations`, the bound CLI `reviews operations`, and MCP `review_operations_list`. Each call reads one newest-first page, defaulting to five pending operations. Pending includes queued, preparing, posting, active and uncertain operations, plus held operations that retain an execution reservation. Use CLI `--all` or MCP `status: all` to include terminal and held history when recovering a lost operation receipt.

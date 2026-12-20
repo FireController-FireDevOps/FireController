@@ -1,5 +1,7 @@
 # Review Orchestration
 
+Use [retained review activity](review-activity.md) for project counts and [retained lane diagnostics](review-lane-diagnostics.md) to explain a configured lane without entering the execution workflow.
+
 ## Implementation status
 
 The packaged daemon supports optional native CLI and hosted review execution, with journaled admission, retained captures and restart recovery described in the [execution boundary](review-execution.md). An explicit [captured-comparison assessment](review-controls.md#captured-comparison-assessment) applies current local policy to retained native evidence. An explicit [source refresh](review-source.md) supplies a retained observed comparison for aggregate local policy assessment, with a short result wait and receipt fallback. Explicit [required CI assessment](review-ci.md) retains CI authority and current-run facts separately. Explicit [observed readiness](review-readiness.md) combines those observations with complete thread/merge-state facts and current local policy; its as-of verdict does not authorize a merge. The [native review workspace](review-workspace.md) implements provider-free stored observations and browser inspection; those historical records do not establish native admission or readiness. Existing source code and tests establish the inherited behaviors catalogued in [source evidence](inherited-evidence.md). This document defines the intended portable boundaries; provider-specific limits and project policy are configuration rather than universal constants.
