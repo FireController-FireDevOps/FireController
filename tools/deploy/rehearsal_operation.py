@@ -290,16 +290,68 @@ class ForegroundCancelled(Refuse):
     pass
 
 
-def wait_foreground(process, timeout, cancelled=lambda: False):
+class ForegroundDescendants(Refuse):
+    """The settled foreground group had outlived its leader."""
+
+
+def finish_foreground_wait(cancelled, descendant_refusal):
+    """Report a recorded cancellation before a settled-descendant refusal."""
+    if cancelled:
+        if descendant_refusal is not None:
+            raise ForegroundCancelled("foreground rehearsal cancelled") from descendant_refusal
+        raise ForegroundCancelled("foreground rehearsal cancelled")
+    if descendant_refusal is not None:
+        raise descendant_refusal
+
+
+def wait_foreground(process, timeout, cancelled=lambda: False, *, settle_observer=None):
     """Wait for the owned foreground group; a refusal can leave cleanup unconfirmed."""
     try:
-        code, process.left_members = owned_group.wait(process, timeout, cancelled)
+        observer = {} if settle_observer is None else {"settle_observer": settle_observer}
+        code, process.left_members = owned_group.wait(process, timeout, cancelled, **observer)
     except owned_group.Cancelled:
         raise ForegroundCancelled("foreground rehearsal cancelled") from None
     except subprocess.TimeoutExpired:
         raise Refuse("rehearsal deadline exceeded") from None
     except owned_group.Unsettled as error:
         raise Refuse("foreground rehearsal owner reap unconfirmed") from error
+    return code
+
+
+def require_foreground_group_gone(process):
+    # owned_group stops the group before it reaps the leader, so a reaped
+    # leader means the group is gone; members that outlived it still refuse.
+    if process.returncode is None:
+        raise Refuse("foreground rehearsal owner reap unconfirmed")
+    if getattr(process, "left_members", False):
+        raise ForegroundDescendants("rehearsal left descendants")
+
+
+def notify_failed_foreground_reap(process, notify):
+    # This exact session leader is the freshly launched Popen. Its owner wait
+    # records returncode only after collecting terminal status.
+    if notify is None or process.returncode is None:
+        return
+    try:
+        require_foreground_group_gone(process)
+        notify(process)
+    except Exception:
+        # Keep ballast on uncertain custody and do not replace the wait error.
+        return
+
+
+def wait_and_notify_foreground(process, timeout, cancelled, notify):
+    """Settle the foreground owner and notify custody under deferred handlers."""
+    try:
+        code = wait_foreground(process, timeout, cancelled)
+        if cancelled():
+            raise ForegroundCancelled("foreground rehearsal cancelled")
+    except BaseException:
+        notify_failed_foreground_reap(process, notify)
+        raise
+    require_foreground_group_gone(process)
+    if notify is not None:
+        notify(process)
     return code
 
 
@@ -358,7 +410,7 @@ def _finish_scoped_report_owned(storage, pending, pending_stat, require_current,
 
 
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
-            operation, *, timeout=180, max_database_bytes=DEFAULT_MAX_DATABASE_BYTES, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None, _before_scoped_disposition=None):
+            operation, *, timeout=180, max_database_bytes=DEFAULT_MAX_DATABASE_BYTES, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, storage_policy=None, _consumer=None, _bounded_report_custody=None, _foreground_group_reaped=None, _before_scoped_disposition=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
         raise Refuse("explicit supervised observation mode required")
     if type(discard_passed_output) is not bool:
@@ -528,6 +580,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
 
             main_thread = threading.current_thread() is threading.main_thread()
             previous = {}
+            descendant_refusal = None
             try:
                 if main_thread:
                     for signum in (signal.SIGTERM, signal.SIGINT):
@@ -545,12 +598,15 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                                            env=dict(os.environ, **lease_environment(lock, exclusive=True)),
                                            stdin=subprocess.DEVNULL if scope else None,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                code = wait_foreground(process, timeout, lambda: cancelled)
+                try:
+                    code = wait_and_notify_foreground(process, timeout, lambda: cancelled, _foreground_group_reaped)
+                except ForegroundDescendants as refusal:
+                    # Keep the refusal pending until deferred handlers are restored.
+                    descendant_refusal = refusal
             finally:
                 for signum, handler in reversed(tuple(previous.items())):
                     signal.signal(signum, handler)
-            # owned_group stopped any member that outlived the leader.
-            require_foreground_outcome(cancelled=cancelled, left_members=process.left_members)
+            finish_foreground_wait(cancelled, descendant_refusal)
             try:
                 staged_runner.unlink()
             except OSError as error:
