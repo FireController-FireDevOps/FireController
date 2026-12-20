@@ -481,3 +481,50 @@ func TestReviewTransferRestartReplayAndPinnedQueueContinuation(t *testing.T) {
 		t.Fatal("revoked replay changed state")
 	}
 }
+
+func TestReviewTransferUsesMatchingClosedDisplayWithoutRewritingCloseTime(t *testing.T) {
+	f := newAPIFixture(t)
+	const closeTime = "2026-12-14T05:11:00.05Z"
+	notDraft := false
+	initial := nativePull(1)
+	initial.State, initial.IsDraft = "open", &notDraft
+	f.observe(t, reviewRequest(0, []PullInput{initial}), "seed-transfer-closed-pull")
+	pins := sourcePins(t, f, 1)
+
+	submitted := initial
+	submitted.State = "closed"
+	observed := submitted
+	observed.CIState, observed.Mergeability, observed.ClosedAt = "", "", closeTime
+	source, err := sourcePublish(f, pins, observed)
+	if err != nil || source.Revision != 2 {
+		t.Fatalf("source closure did not settle: %+v, %v", source, err)
+	}
+	readDisplay := func() string {
+		t.Helper()
+		row, _, err := retainedTransferPullBody(t.Context(), f.store.DB(), f.project, submitted.Number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := row[12].(string)
+		got, err := ReadPullMetadata(raw, submitted.State)
+		if err != nil || got.ClosedAt != closeTime || got.Branches != nil || got.IsDraft == nil || *got.IsDraft {
+			t.Fatalf("unexpected retained display facts: %+v, %v", got, err)
+		}
+		return raw
+	}
+	before := readDisplay()
+
+	bad := submitted
+	isDraft := true
+	bad.IsDraft = &isDraft
+	assertTransferAdmissionRefused(t, f, transferRequest(source.Revision, TransferGroup{Source: "transfer-close-fixture", Pulls: []PullInput{bad}}), 409, "observation_conflict")
+
+	submitted.Runs = []RunInput{{SourceRunID: "transferred-close-fixture-run", Channel: "cli", Scope: "full", Outcome: "unknown"}}
+	transferApplyFor(t, f, transferRequest(source.Revision, TransferGroup{Source: "transfer-close-fixture", Pulls: []PullInput{submitted}}), "transfer-close-fixture")
+	if after := readDisplay(); after != before {
+		t.Fatalf("transfer changed retained display facts: before=%s after=%s", before, after)
+	}
+	if n := countRows(t, f.store, "review_current_runs"); n != 1 {
+		t.Fatalf("expected one admitted run, got %d", n)
+	}
+}

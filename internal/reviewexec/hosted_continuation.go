@@ -174,6 +174,17 @@ func (e *Engine) pendingHostedContinuation(ctx context.Context, tx *sql.Tx, proj
 						continue
 					}
 				}
+				if r.Reason == "routed_findings_pending" {
+					clear, err := continuationRouteWaitClear(r, func() (int64, error) {
+						return pendingIncomingRoutes(ctx, tx, project, pull)
+					})
+					if err != nil {
+						return nil, err
+					}
+					if !clear {
+						continue
+					}
+				}
 				if r.Reason == "source_obligations_pending" {
 					if err := requireSourceObligationsClear(ctx, tx, project, pull); err != nil {
 						var failure *core.Error
@@ -357,10 +368,27 @@ func continuationSelectionWait(r Run) bool {
 		return false
 	}
 	switch r.Reason {
-	case "expected_pr_mismatch", "selection_changed", "source_prefix_incomplete", "source_obligations_pending", "external_hosted_pending", "pull_scheduling_paused":
+	case "expected_pr_mismatch", "selection_changed", "source_prefix_incomplete", "source_obligations_pending", "routed_findings_pending", "external_hosted_pending", "pull_scheduling_paused":
 		return true
 	}
 	return false
+}
+
+// Recheck only the existing route hold. A clear result makes the same
+// operation-free selection eligible for normal validation; it does not grant
+// an operation, bypass front evaluation, or mint a receipt.
+func continuationRouteWaitClear(r Run, pending func() (int64, error)) (bool, error) {
+	if r.Reason != "routed_findings_pending" || !continuationSelectionWait(r) {
+		return false, nil
+	}
+	n, err := pending()
+	var projectFailure *automaticProjectStateError
+	var failure *core.Error
+	if errors.As(err, &projectFailure) && errors.As(err, &failure) && failure.Code == "storage_unavailable" {
+		// An unproven route index holds only its existing receiving pull.
+		return false, nil
+	}
+	return err == nil && n == 0, err
 }
 
 // Ordinary automatic selections must not race a retained continuation for its

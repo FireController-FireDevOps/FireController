@@ -173,7 +173,7 @@ func planTransferPull(ctx context.Context, tx HistoryQuery, project, snapshot st
 		if retired != 0 {
 			return nil, transferConflict("A retired PR requires explicit queue reactivation before historical transfer.")
 		}
-		if mustJSON(pullMetadata(pull)) != "{}" && body[12] != mustJSON(pullMetadata(pull)) {
+		if expected := mustJSON(pullMetadata(pull)); expected != "{}" && body[12] != expected && !matchesClosedTransferDisplay(body[12], body[1], pull.State, expected) {
 			return nil, transferConflict("Selected display metadata differs from the current workspace.")
 		}
 		if !reflect.DeepEqual(body[:7], metadata) {
@@ -189,6 +189,22 @@ func planTransferPull(ctx context.Context, tx HistoryQuery, project, snapshot st
 		return nil, err
 	}
 	return selected, nil
+}
+
+// matchesClosedTransferDisplay compares a canonical copy without the provider's
+// close timestamp, which is not a TransferRequest field. Branch identities
+// and all other display data remain in the comparison; retained bytes are untouched.
+func matchesClosedTransferDisplay(body, retainedState any, suppliedState, expected string) bool {
+	raw, ok := body.(string)
+	if !ok || retainedState != "closed" || suppliedState != "closed" {
+		return false
+	}
+	stored, err := ReadPullMetadata(raw, "closed")
+	if err != nil || stored.ClosedAt == "" {
+		return false
+	}
+	stored.ClosedAt = ""
+	return mustJSON(stored) == expected
 }
 
 // Admission is pinned to the current workspace in this read transaction. Resolve

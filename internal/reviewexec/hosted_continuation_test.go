@@ -669,3 +669,39 @@ func TestHostedContinuationWaitsForExternalSettlementThenResumesSameReceipt(t *t
 		t.Fatal("settlement did not resume exact retained selection", after, selectionRead(t, f, c.Selection))
 	}
 }
+
+// A fake route count clears only the already-retained, operation-free
+// selection. No worker, operation, provider or review is created here.
+func TestHostedContinuationRoutedFindingsClearSameSelection(t *testing.T) {
+	retained := Run{ID: "same-retained-selection", Channel: "hosted", State: "held", Reason: "routed_findings_pending"}
+	r := retained
+	var count int64 = 1
+	calls := 0
+	pending := func() (int64, error) {
+		calls++
+		return count, nil
+	}
+	if clear, err := continuationRouteWaitClear(r, pending); err != nil || clear || calls != 1 {
+		t.Fatalf("unsettled route made selection eligible: clear=%v err=%v reads=%d", clear, err, calls)
+	}
+	count = 0
+	if clear, err := continuationRouteWaitClear(r, pending); err != nil || !clear || calls != 2 ||
+		r.ID != retained.ID || r.OperationID != "" {
+		t.Fatalf("settled route failed to make the same selection eligible: clear=%v err=%v run=%+v", clear, err, r)
+	}
+	unavailable := errors.New("route state unavailable")
+	if clear, err := continuationRouteWaitClear(r, func() (int64, error) {
+		return 0, unavailable
+	}); clear || !errors.Is(err, unavailable) {
+		t.Fatalf("unavailable route state was credited: clear=%v err=%v", clear, err)
+	}
+	if clear, err := continuationRouteWaitClear(r, func() (int64, error) {
+		return 0, &automaticProjectStateError{routeStorageError()}
+	}); clear || err != nil {
+		t.Fatalf("route-local index failure was credited or propagated: clear=%v err=%v", clear, err)
+	}
+	r.OperationID = "already-owned"
+	if clear, err := continuationRouteWaitClear(r, pending); err != nil || clear || calls != 2 {
+		t.Fatalf("selection with an operation was eligible: clear=%v err=%v reads=%d", clear, err, calls)
+	}
+}
