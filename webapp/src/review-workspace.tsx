@@ -1107,7 +1107,7 @@ export function ReviewQueueRow({
 export function reviewQueueQuery(
   session: Session,
   key: readonly string[],
-  view: 'recent' | 'merged',
+  view: 'recent' | 'merged' | 'active' | 'finished',
   cursor = '',
   snapshot = 'current',
   fresh = false,
@@ -1129,19 +1129,30 @@ export function ReviewQueueView({ history = false }: { history?: boolean }) {
   const location = useLocation();
   const { follow } = useContext(ReviewFragmentNavigation);
   const hash = follow ? location.hash : '';
+  const requestedViews = new URLSearchParams(location.search).getAll('view');
+  const requestedView = requestedViews.length === 1 ? requestedViews[0] : undefined;
+  const selectedView = history
+    ? requestedView === 'finished' ? 'finished' : 'merged'
+    : requestedView === 'active' ? 'active' : 'recent';
   const jumpToHead = !history && hash === reviewQueueHeadHash;
   // A head jump starts at the current first page, including repeated clicks
   // and reloads after a reader paginated to retained historical observations.
   return (
     <ReviewQueueWindow
-      key={`${history ? 'merged' : 'recent'}:${jumpToHead ? location.key : ''}`}
+      key={`${selectedView}:${jumpToHead ? location.key : ''}`}
+      view={selectedView}
       history={history}
       jumpToHead={jumpToHead}
       hash={hash}
     />
   );
 }
-function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; jumpToHead: boolean; hash: string }) {
+function ReviewQueueWindow({ history, view, jumpToHead, hash }: {
+  history: boolean;
+  view: 'recent' | 'merged' | 'active' | 'finished';
+  jumpToHead: boolean;
+  hash: string;
+}) {
   const label = useProjectHeading('reviews');
   const location = useLocation();
   const { canFollow } = useContext(ReviewFragmentNavigation);
@@ -1153,7 +1164,7 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
     session.project.id,
     session.binding?.sessionID ?? session.nonce,
     session.worker?.id ?? '',
-    history ? 'merged' : 'recent',
+    view,
   ]);
   const [window, setWindow, windowSaved] = useReloadWindow<QueueWindow>(
     scope,
@@ -1180,7 +1191,7 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
     reviewQueueQuery(
       session,
       key,
-      history ? 'merged' : 'recent',
+      view,
       paging.cursor,
       paging.number === 1 ? 'current' : continuationSnapshot,
       jumpToHead && paging.number === 1,
@@ -1190,7 +1201,7 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
   // A pinned cursor cannot converge to current fronts. Render its latest health
   // overlays without retaining a coherent frame or scheduling futile repairs.
   const frame = useReviewQueueFrame(
-    JSON.stringify([...key, 'review-queue', paging.cursor]),
+    JSON.stringify([...key, 'review-queue', view, paging.cursor]),
     query,
     fronts,
     !history && !paging.cursor,
@@ -1270,7 +1281,7 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
       aria-labelledby="review-queue-title"
     >
       <div className="delivery-section-heading tab-heading">
-        <h2 id="review-queue-title">{history ? 'Queue history' : label}</h2>
+        <h2 id="review-queue-title">{view === 'finished' ? 'Finished PR history' : history ? 'Queue history' : label}</h2>
         <div className="review-queue-tools">
           {!history && <ReviewSchedulingBar />}
           {history ? (
@@ -1280,6 +1291,17 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
           ) : (
             <Link className="review-details-link review-queue-history-link" to={`${home}/reviews/history`}>
               Queue history ↗
+            </Link>
+          )}
+          {history ? (
+            view === 'finished' ? (
+              <Link className="review-details-link" to={`${home}/reviews/history`}>Merged PRs only</Link>
+            ) : (
+              <Link className="review-details-link" to={`${home}/reviews/history?view=finished`}>Finished PR history</Link>
+            )
+          ) : (
+            <Link className="review-details-link" to={`${home}/reviews${view === 'active' ? '' : '?view=active'}`}>
+              {view === 'active' ? 'Recent queue' : 'Active PRs only'}
             </Link>
           )}
           {page?.configured && <ReviewQueueTechnicalDetails value={page} />}
@@ -1345,7 +1367,7 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
                     {page.items.length === 0 && (
                       <p className="empty">
                         {history
-                          ? 'No merged pull requests in queue history.'
+                          ? (view === 'finished' ? 'No finished pull requests in queue history.' : 'No merged pull requests in queue history.')
                           : 'No pull requests in the review queue.'}
                       </p>
                     )}
