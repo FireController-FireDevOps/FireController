@@ -149,7 +149,13 @@ func ciInventoryIncomplete() error {
 	return providerError("provider_inventory_incomplete", "The complete CI result inventory could not be established.", http.StatusOK, 0, false)
 }
 
+type ciCohortSingletonReadKey struct{}
+
 func (g *GitHub) ciSuiteCount(ctx context.Context, path, head string, budget *actionsBudget) (int64, error) {
+	// Only the cohort's single-member REST witness uses the isolated deadline.
+	if stop, _ := ctx.Value(ciBatchStopKey{}).(*ciBatchStop); stop != nil {
+		ctx = context.WithValue(ctx, ciCohortSingletonReadKey{}, true)
+	}
 	budget.pages++
 	if budget.pages > githubMaxPages {
 		return 0, invalidResponse(false, http.StatusOK)
