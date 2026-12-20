@@ -55,7 +55,7 @@ type githubTargetWindow struct {
 // current minute; caller names are the fixed WithGitHubCaller vocabulary.
 func (w *githubTargetWindow) observe(ctx context.Context, caller string, conditional, gated bool, status int) {
 	target, ok := ctx.Value(githubTargetContextKey{}).(githubTargetKey)
-	if !ok {
+	if !ok || target.repository <= 0 || !validPullNumber(target.pull) {
 		return
 	}
 	delta := githubTargetCount{}

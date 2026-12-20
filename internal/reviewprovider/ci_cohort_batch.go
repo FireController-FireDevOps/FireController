@@ -50,6 +50,9 @@ func (c *CIGateCohort) PrepareBatched(ctx context.Context) error {
 		}
 		retained[t] = rows[i]
 	}
+	if err := bounded.Err(); err != nil {
+		return providerTransportError(bounded, err, false)
+	}
 	c.batched = retained
 	return nil
 }
