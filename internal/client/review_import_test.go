@@ -25,7 +25,7 @@ func importPreview() client.ReviewImportPreview {
 	return client.ReviewImportPreview{Version: 1, ProjectID: "project-one", RepositoryID: 701, Source: "prepared export", ObservedAt: "2026-10-15T00:00:00Z", PayloadSHA256: strings.Repeat("a", 64), PreviewSHA256: strings.Repeat("b", 64), ImportedHistory: true}
 }
 
-func TestReviewImportClientPublicPreviewApplyAndSharedReceipt(t *testing.T) {
+func TestReviewImportClientPublicPreviewApplyAndEndpointBoundReceipt(t *testing.T) {
 	f := newReviewClientFixture(t)
 	if _, err := f.store.DB().Exec(`UPDATE credentials SET is_admin=1 WHERE id='review-client-credential'`); err != nil {
 		t.Fatal(err)
@@ -59,7 +59,8 @@ func TestReviewImportClientPublicPreviewApplyAndSharedReceipt(t *testing.T) {
 	if err != nil || receipt.Revision != 1 {
 		t.Fatal(receipt, err)
 	}
-	// Receipts bind their endpoint: the same key on the observation endpoint conflicts.
+	saved := count()
+	// The endpoints share a key namespace, but each receipt is endpoint-bound.
 	request := httptest.NewRequest("POST", "/api/v1/projects/project-one/reviews/observations", strings.NewReader(string(importDocument())))
 	request.Header.Set("Authorization", "Bearer "+testToken)
 	request.Header.Set("X-FC-Instance", f.store.InstanceID())
@@ -67,15 +68,20 @@ func TestReviewImportClientPublicPreviewApplyAndSharedReceipt(t *testing.T) {
 	request.Header.Set("Idempotency-Key", "apply-once")
 	w := httptest.NewRecorder()
 	f.server.Config.Handler.ServeHTTP(w, request)
-	if w.Code != 409 || !strings.Contains(w.Body.String(), "idempotency_conflict") {
-		t.Fatal("cross-endpoint key did not conflict", w.Code, w.Body.String())
+	var refused struct {
+		Error struct{ Code string }
 	}
-	saved := count()
-	// Receipt identity is the typed request before normalization, so recovery
-	// resends the original document.
-	replay, err := f.client.ApplyReviewImport(t.Context(), "apply-once", preview.PreviewSHA256, importDocument())
+	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &refused) != nil ||
+		refused.Error.Code != "idempotency_conflict" || count() != saved {
+		t.Fatal("cross-endpoint receipt use should conflict without changing stored state", w.Code, w.Body.String())
+	}
+	var reformatted bytes.Buffer
+	if err := json.Indent(&reformatted, importDocument(), "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := f.client.ApplyReviewImport(t.Context(), "apply-once", preview.PreviewSHA256, json.RawMessage(reformatted.Bytes()))
 	if err != nil || replay != receipt || count() != saved {
-		t.Fatal("exact replay changed import", replay, err)
+		t.Fatal("same-endpoint exact typed replay changed import", replay, err)
 	}
 	_, err = f.client.ApplyReviewImport(t.Context(), "other-key", strings.Repeat("c", 64), importDocument())
 	checkError(t, err, "import_preview_mismatch")

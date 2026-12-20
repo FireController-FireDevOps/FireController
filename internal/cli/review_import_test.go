@@ -136,12 +136,15 @@ func TestReviewImportCLIPublicPreviewLostResultAndExactRecovery(t *testing.T) {
 	}
 	wrong := append([]string{}, args...)
 	wrong[5] = strings.Repeat("f", 64)
-	// Receipt identity includes the preview hash, so a reused key conflicts;
-	// a fresh key reaches the preview binding check.
-	wrong[7] = "fresh-wrong-preview"
+	code, out, stderr = mutationInvoke(t, profiles, "admin", wrong...)
+	if code != cli.ExitConflict || out != "" || !strings.Contains(stderr, "idempotency_conflict") || strings.Contains(stderr, "outcome_unknown") {
+		t.Fatal("changed request reused its committed key", code, out, stderr)
+	}
+	// A fresh key exercises preview validation instead of the retained request check.
+	wrong[7] = "fresh-mismatch"
 	code, out, stderr = mutationInvoke(t, profiles, "admin", wrong...)
 	if code != cli.ExitConflict || out != "" || !strings.Contains(stderr, "import_preview_mismatch") || !strings.Contains(stderr, "inspect the new preview") || strings.Contains(stderr, "outcome_unknown") {
-		t.Fatal("known mismatch classified as ambiguous", code, out, stderr)
+		t.Fatal("known preview mismatch classified as ambiguous", code, out, stderr)
 	}
 }
 

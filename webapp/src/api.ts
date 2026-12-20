@@ -474,6 +474,15 @@ function validRetainedDecisionTimestamp(value: unknown): boolean {
   // Padding one legacy hour digit may add one character to the bounded parse copy.
   return timestamp(retainedWideOffset(parsed)?.local ?? parsed, maxTimestampLength + 1);
 }
+// A routed finding may retain an older Go spelling. Validate the exact calendar
+// and nonzero instant without rewriting the stored evidence or other anchor readers.
+function retainedRouteAnchorTime(value: string): boolean {
+  if (!validRetainedDecisionTimestamp(value)) return false;
+  const parsed = retainedTimestampForParse(value);
+  const wide = retainedWideOffset(parsed);
+  const millis = Date.parse(wide?.local ?? parsed) - (wide?.offset ?? 0);
+  return millis !== -62135596800000 || /\.\d*[1-9]\d*(?:Z|[+-])/u.test(parsed);
+}
 function pageOptions(options: PageOptions = {}): URLSearchParams {
   if (
     options.limit !== undefined &&
@@ -3947,9 +3956,12 @@ function validRoutedFindingsPage(
         keys(item, ['id', 'kind', 'state', 'source_pull_numbers', 'target_state', 'title', 'revision', 'created_at']) &&
         typeof item.id === 'string' &&
         typeof item.title === 'string' &&
-        ['native', 'carried', 'entry'].includes(String(item.kind)) &&
-        ['open', 'fixed', 'rejected', 'deferred', 'resolved'].includes(String(item.state)) &&
-        ['open', 'closed', 'merged', 'unknown', 'unassigned'].includes(String(item.target_state)) &&
+        typeof item.kind === 'string' &&
+        ['native', 'carried', 'entry'].includes(item.kind) &&
+        typeof item.state === 'string' &&
+        ['open', 'fixed', 'rejected', 'deferred', 'resolved'].includes(item.state) &&
+        typeof item.target_state === 'string' &&
+        ['open', 'closed', 'merged', 'unknown', 'unassigned'].includes(item.target_state) &&
         numbers(item.source_pull_numbers) &&
         (item.kind !== 'native' ||
           options.pullNumber === undefined ||
@@ -3991,6 +4003,7 @@ function validRoutedFindingDetail(
     route.id === selected &&
     route.project_id === project &&
     anchor.repository_id > 0 &&
+    retainedRouteAnchorTime(anchor.observed_at) &&
     route.repository_id === anchor.repository_id &&
     pullNumber(anchor.pull_number) &&
     route.source_pull_number === anchor.pull_number &&
@@ -4034,7 +4047,9 @@ function validObligationItem(value: unknown, number: number): boolean {
     record(value) &&
     keys(value, ['id', 'namespace', 'source_key', 'kind', 'status', 'revision', 'affected_pull_numbers']) &&
     typeof value.id === 'string' &&
-    ['finding', 'route', 'result'].includes(String(value.kind)) &&
+    typeof value.source_key === 'string' &&
+    typeof value.kind === 'string' &&
+    ['finding', 'route', 'result'].includes(value.kind) &&
     numbers(value.affected_pull_numbers) &&
     value.affected_pull_numbers.includes(number)
   );
@@ -4045,11 +4060,14 @@ function validObligationDetail(value: unknown, project: string, selected: string
     keys(value, ['id', 'project_id', 'source', 'original', 'affected_pull_numbers', 'status', 'resolution']) &&
     value.id === selected &&
     value.project_id === project &&
-    ['open', 'resolved'].includes(String(value.status)) &&
+    (value.status === 'open' || value.status === 'resolved') &&
     record(value.source) &&
     boundedContentText(value.source.namespace, 200) &&
     record(value.original) &&
-    ['finding', 'route', 'result'].includes(String(value.original.kind)) &&
+    typeof value.original.source_key === 'string' &&
+    typeof value.original.kind === 'string' &&
+    ['finding', 'route', 'result'].includes(value.original.kind) &&
+    (value.original.original_status === 'pending' || value.original.original_status === 'open') &&
     numbers(value.affected_pull_numbers) &&
     (value.retarget === undefined || (record(value.retarget) && boundedContentText(value.retarget.reason, 4096))) &&
     (value.resolution === null || (record(value.resolution) && boundedContentText(value.resolution.reason, 4096)))

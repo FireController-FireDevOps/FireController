@@ -15,7 +15,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 type Container = { start: number; end: number; startLine: number; endLine: number };
 
 interface Outline {
-  code: { start: number; end: number; startLine: number; endLine: number; block: boolean }[];
+  code: { start: number; end: number; startLine: number; endLine: number; block: boolean; value: string }[];
   html: { start: number; end: number; root: boolean }[];
   containers: Container[];
   liveMarkers: Set<number>;
@@ -37,7 +37,7 @@ function outline(text: string, htmlBlocks = false): Outline {
     switch (node.type) {
       case 'code':
       case 'inlineCode':
-        result.code.push({ ...range, block: node.type === 'code' });
+        result.code.push({ ...range, block: node.type === 'code', value: node.value });
         return;
       case 'html':
         result.html.push({ start: range.start, end: range.end, root });
@@ -238,8 +238,8 @@ class Edits {
 
 const htmlCodeReference = /&(?:#[0-9]{1,7}|#x[A-Fa-f0-9]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});/giu;
 
-function htmlCodeSpan(body: string, references: Map<string, string>): string {
-  const value = body
+function htmlCodeValue(body: string, references: Map<string, string>): string {
+  return body
     .replace(htmlCodeReference, (reference) => {
       const cached = references.get(reference);
       if (cached !== undefined) return cached;
@@ -252,11 +252,33 @@ function htmlCodeSpan(body: string, references: Map<string, string>): string {
       return decoded;
     })
     .replace(/[\r\n]/gu, ' ');
+}
+
+function codeSpan(value: string): string {
   let width = 1;
   for (const run of value.matchAll(/`+/gu)) width = Math.max(width, run[0].length + 1);
   const fence = '`'.repeat(width);
   const pad = value.startsWith('`') || value.endsWith('`') || (/^ .* $/u.test(value) && /[^ ]/u.test(value));
   return pad ? fence + ' ' + value + ' ' + fence : fence + value + fence;
+}
+
+function emphasisDelimiter(core: string, before: string, after: string, width: number): string {
+  const whitespace = (char: string) => !char || /\s/u.test(char);
+  const punctuation = (char: string) => /[\p{P}\p{S}]/u.test(char);
+  const first = Array.from(core.slice(0, 2))[0];
+  const last = Array.from(core.slice(-2)).at(-1)!;
+  const outerLeft = before.trim() ? before : '';
+  const outerRight = after.trim() ? after : '';
+  const opens = !punctuation(first) || whitespace(outerLeft) || punctuation(outerLeft);
+  const closes = !punctuation(last) || whitespace(outerRight) || punctuation(outerRight);
+  if (!opens || !closes) return '';
+  // Keep underscores for ordinary emphasis, but use asterisks within a word.
+  if (width === 1 && !/[\w\p{L}\p{N}]/u.test(outerLeft) && !/[\w\p{L}\p{N}]/u.test(outerRight) && !core.includes('_'))
+    return '_';
+  if (!core.includes('*') && outerLeft !== '*' && outerRight !== '*') {
+    return '*'.repeat(width);
+  }
+  return '';
 }
 
 function tagReplacement(name: string, tag: string): string {
@@ -381,11 +403,22 @@ function cleanHTML(text: string, compact: boolean): string {
     }
   }
 
+  let nextLineBreak = text.indexOf('\n');
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
     if (tag.closing || !['script', 'style', 'picture'].includes(tag.name)) continue;
     const close = closers.get(i);
-    if (close !== undefined) edits.add(tag.start, tags[close].end);
+    if (close === undefined) continue;
+    if (tag.name === 'picture') {
+      // A provider HTML block can absorb Markdown quote markers. Never delete
+      // an intervening Markdown line as picture decoration; unwrap these tags
+      // individually instead. Advance the line cursor only once per newline.
+      while (nextLineBreak !== -1 && nextLineBreak < tag.end) {
+        nextLineBreak = text.indexOf('\n', nextLineBreak + 1);
+      }
+      if (nextLineBreak !== -1 && nextLineBreak < tags[close].start) continue;
+    }
+    edits.add(tag.start, tags[close].end);
   }
 
   const visible = (start: number, end: number) => {
@@ -399,7 +432,10 @@ function cleanHTML(text: string, compact: boolean): string {
     if (tag.closing || tag.name !== 'summary' || edits.covers(tag.start)) continue;
     const close = closers.get(i);
     if (close === undefined) continue;
-    const label = visible(tag.end, tags[close].start).replace(/<\/?(?:picture|source|img)\b[^>]*>/giu, '');
+    // Recognition uses only a short prefix; ordinary summary text is not decoration.
+    // Cap raw source before collecting visible text, even when summaries overlap.
+    const labelEnd = Math.min(tags[close].start, tag.end + 1024);
+    const label = visible(tag.end, labelEnd).replace(/<\/?(?:picture|source|img)\b[^>]*>/giu, '');
     if (decoratedSummary.test(label)) edits.add(tag.start, tags[close].end, '\n\n');
   }
 
@@ -445,30 +481,92 @@ function cleanHTML(text: string, compact: boolean): string {
   }
 
   const references = new Map<string, string>();
-  const inlineCode = shape.code.filter((range) => !range.block);
-  const markdownCodeStarts = new Set(inlineCode.map(({ start }) => start));
-  const markdownCodeEnds = new Set(inlineCode.map(({ end }) => end));
-  let previousCodeEnd = -1;
+  const codeRuns = new Map<number, { start: number; end: number; value: string; html: boolean }>();
+  for (const range of shape.code) {
+    if (!range.block && !edits.covers(range.start)) codeRuns.set(range.start, { ...range, html: false });
+  }
+  const inlineTags = new Set<number>();
+  const emphasisRuns: {
+    open: ProviderTag;
+    close: ProviderTag;
+    body: string;
+    width: number;
+    scope: Container | undefined;
+  }[] = [];
   for (const [index, tag] of tags.entries()) {
-    if (edits.covers(tag.start)) continue;
     if (
-      tag.name === 'code' &&
-      !tag.closing &&
-      closers.get(index) === index + 1 &&
-      tags[index + 1] &&
-      !edits.covers(tags[index + 1].start) &&
-      !text.slice(tag.start, tag.end).endsWith('/>')
-    ) {
-      const close = tags[index + 1];
-      const body = text.slice(tag.end, close.start);
-      if (body && !/[<\r\n]/u.test(body)) {
-        const before = previousCodeEnd === tag.start || markdownCodeEnds.has(tag.start) ? ' ' : '';
-        const after = markdownCodeStarts.has(close.end) ? ' ' : '';
-        edits.add(tag.start, close.end, before + htmlCodeSpan(body, references) + after);
-        previousCodeEnd = close.end;
-        continue;
-      }
+      edits.covers(tag.start) ||
+      tag.closing ||
+      closers.get(index) !== index + 1 ||
+      !tags[index + 1] ||
+      edits.covers(tags[index + 1].start) ||
+      text.slice(tag.start, tag.end).endsWith('/>')
+    )
+      continue;
+    const close = tags[index + 1];
+    const body = text.slice(tag.end, close.start);
+    // Keep only recognized, adjacent code pairs; a literal comparison `<` is not a tag.
+    if (tag.name === 'code' && !/[\r\n]|<(?![ \t\d]|$)/u.test(body)) {
+      codeRuns.set(tag.start, { start: tag.start, end: close.end, value: htmlCodeValue(body, references), html: true });
+      inlineTags.add(index);
+      inlineTags.add(index + 1);
+    } else if (/^(?:strong|b|em|i)$/u.test(tag.name) && !/[<\r\n]/u.test(body)) {
+      const width = tag.name === 'strong' || tag.name === 'b' ? 2 : 1;
+      emphasisRuns.push({ open: tag, close, body, width, scope: scopes[index] });
+      inlineTags.add(index);
+      inlineTags.add(index + 1);
     }
+  }
+  // Touching emphasis pairs of equal width need only one outer delimiter pair.
+  // Remove the intervening tags, not their bodies or whitespace.
+  for (let i = 0; i < emphasisRuns.length; i++) {
+    const first = emphasisRuns[i];
+    const group = [first];
+    let last = first;
+    while (i + 1 < emphasisRuns.length) {
+      const next = emphasisRuns[i + 1];
+      if (last.close.end !== next.open.start || first.scope !== next.scope || first.width !== next.width) break;
+      group.push(next);
+      last = next;
+      i++;
+    }
+    const body = group.map((run) => run.body).join('');
+    const core = body.trim();
+    const before = /^\s/u.test(body)
+      ? ' '
+      : Array.from(text.slice(Math.max(0, first.open.start - 2), first.open.start)).at(-1) || '';
+    const after = /\s$/u.test(body) ? ' ' : Array.from(text.slice(last.close.end, last.close.end + 2))[0] || '';
+    const delimiter = core ? emphasisDelimiter(core, before, after, first.width) : '';
+    const textRuns = delimiter ? group.filter((run) => run.body.trim()) : [];
+    const firstText = textRuns[0];
+    const lastText = textRuns.at(-1);
+    for (const run of group) {
+      const leading = run === firstText ? run.body.slice(0, run.body.length - run.body.trimStart().length) : '';
+      const trailing = run === lastText ? run.body.slice(run.body.trimEnd().length) : '';
+      edits.add(run.open.start, run.open.end + leading.length, run === firstText ? leading + delimiter : '');
+      edits.add(run.close.start - trailing.length, run.close.end, run === lastText ? delimiter + trailing : '');
+    }
+  }
+  // CommonMark cannot place two backtick spans directly next to each other.
+  // Join their already-decoded values without inserting a character in the text.
+  for (const run of [...codeRuns.values()].sort((a, b) => a.start - b.start)) {
+    if (!codeRuns.delete(run.start)) continue;
+    let end = run.end;
+    let containsHTML = run.html;
+    const values = [run.value];
+    let next = codeRuns.get(end);
+    while (next) {
+      codeRuns.delete(end);
+      values.push(next.value);
+      containsHTML ||= next.html;
+      end = next.end;
+      next = codeRuns.get(end);
+    }
+    const value = values.join('');
+    if (containsHTML) edits.add(run.start, end, value ? codeSpan(value) : '');
+  }
+  for (const [index, tag] of tags.entries()) {
+    if (inlineTags.has(index) || edits.covers(tag.start)) continue;
     const raw = text.slice(tag.start, tag.end);
     let replacement = tagReplacement(tag.name, raw);
     if (tag.name === 'p' && scopes[index]) {
@@ -654,10 +752,10 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       result.push({ line, code: true });
       continue;
     }
-    const metadata = number > inlineCodeThrough && providerMetadata(line);
+    const metadata = number > inlineCodeThrough && line.trim() !== '' && providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
-    if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
+    if (number > inlineCodeThrough && markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
       result.push({ line: '', code: false });
       continue;
     }

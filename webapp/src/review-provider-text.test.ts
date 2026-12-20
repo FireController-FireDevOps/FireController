@@ -70,6 +70,30 @@ describe('provider finding presentation', () => {
     }
   });
 
+  it('preserves rationale between picture tags beside a provider disclosure', () => {
+    const source = '<details><summary>Notes</summary>\n> <picture>\n\nRetain this rationale.\n\n</picture>\n</details>';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain('Retain this rationale.');
+      expect(output).not.toMatch(/<\/?picture\b/u);
+    }
+  });
+
+  it('keeps a marker-only line inside multiline inline code', () => {
+    const source = 'Use `first\n2)\nlast` here.';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) expect(output).toBe(source);
+  });
+
+  it('retains ordinary summary labels and their rationale', () => {
+    const source = '<details>\n<summary>Implementation notes</summary>\n\nExplain the chosen behavior.\n\n</details>';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain('Implementation notes');
+      expect(output).toContain('Explain the chosen behavior.');
+    }
+  });
+
   it('unwraps provider media and structural HTML while keeping useful issue Markdown', () => {
     const source = `<picture><source srcset="https://example.invalid/badge>2.png"><img src="https://example.invalid/badge.png"></picture>
 _⚠️ Potential issue_ | _🟡 Minor_
@@ -596,13 +620,13 @@ it('preserves distinct escaped tags in repeated-heading comparison', () => {
 });
 
 it.each([
-  ['Use <code>a</code><code>b</code>.', ['a', 'b']],
+  ['Use <code>a</code><code>b</code>.', ['ab']],
   ['Use <code>a</code> <code>b</code>.', ['a', 'b']],
-  ['Use <code>a</code>`b`.', ['a', 'b']],
-  ['Use `a`<code>b</code>.', ['a', 'b']],
-  ['Use `a`<code>b</code>`c`.', ['a', 'b', 'c']],
+  ['Use <code>a</code>`b`.', ['ab']],
+  ['Use `a`<code>b</code>.', ['ab']],
+  ['Use `a`<code>b</code>`c`.', ['abc']],
   ['Use <code>a</code>.', ['a']],
-])('preserves separate rendered HTML code spans in %s', (detail, expected) => {
+])('preserves code text without adding separation in %s', (detail, expected) => {
   const value = reviewProviderText(detail, 'Title');
   for (const output of [value.full, value.rationale]) {
     const paragraph = fromMarkdown(output).children[0];
@@ -1029,5 +1053,100 @@ describe('inherited container depth', () => {
     const split = Array.from({ length: 33 }, () => '- <!-- c -->').join('') + 'Item.';
     expect(split.split('\n').length).toBe(1);
     raw(split + '\n\n' + note);
+  });
+});
+
+it.each([
+  ['pre<em>fix</em>ed.', 'emphasis', 'fix', 'prefixed.'],
+  ['Text <i>important</i>.', 'emphasis', 'important', 'Text important.'],
+  ['Text:<strong> important </strong>now.', 'strong', 'important', 'Text: important now.'],
+  ['Text:<b> useful </b>now.', 'strong', 'useful', 'Text: useful now.'],
+  ['Use <strong>a</strong><strong>b</strong>.', 'strong', 'ab', 'Use ab.'],
+  ['Use <strong>a</strong><b>b</b><strong>c</strong>.', 'strong', 'abc', 'Use abc.'],
+  ['Use <strong>a</strong><b></b><strong>b</strong>.', 'strong', 'ab', 'Use ab.'],
+  ['pre<em>fix</em><i>ation</i>.', 'emphasis', 'fixation', 'prefixation.'],
+  ['Use <em>quiet </em><i>focus</i>.', 'emphasis', 'quiet focus', 'Use quiet focus.'],
+])('keeps visible text and valid emphasis for %s', (detail, kind, label, visible) => {
+  for (const output of Object.values(reviewProviderText(detail, 'Title'))) {
+    if (typeof output !== 'string') continue;
+    const paragraph = fromMarkdown(output).children[0];
+    expect(paragraph?.type).toBe('paragraph');
+    if (paragraph?.type !== 'paragraph') throw new Error('Expected Markdown paragraph');
+    const rendered = paragraph.children.map((node) => {
+      if (node.type === 'text') return node.value;
+      expect(node.type).toBe(kind);
+      if (node.type !== 'emphasis' && node.type !== 'strong') throw new Error('Expected emphasis');
+      expect(node.children).toMatchObject([{ type: 'text', value: label }]);
+      return label;
+    });
+    expect(rendered.join('')).toBe(visible);
+  }
+});
+
+it('keeps emphasis pairs separate when original text separates them', () => {
+  const { full, rationale } = reviewProviderText('Use <strong>a</strong> <b>b</b>.', 'Title');
+  for (const output of [full, rationale]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [
+        { type: 'text', value: 'Use ' },
+        { type: 'strong', children: [{ type: 'text', value: 'a' }] },
+        { type: 'text', value: ' ' },
+        { type: 'strong', children: [{ type: 'text', value: 'b' }] },
+        { type: 'text', value: '.' },
+      ],
+    });
+  }
+});
+
+it.each([
+  ['Use <code>--</code><code>force</code>.', '--force'],
+  ['Use <code>--</code>' + '\x60force\x60.', '--force'],
+  ['Use \x60--\x60<code>force</code>.', '--force'],
+  ['Use \x60a\x60<code>&amp;</code>\x60b\x60.', 'a&b'],
+  ['Use <code> -- </code><code>force </code>.', ' -- force '],
+])('preserves contiguous visible and copyable code text for %s', (detail, code) => {
+  const { full, rationale } = reviewProviderText(detail, 'Title');
+  for (const output of [full, rationale]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [
+        { type: 'text', value: 'Use ' },
+        { type: 'inlineCode', value: code },
+        { type: 'text', value: '.' },
+      ],
+    });
+  }
+});
+
+it('keeps comparison characters and backticks inside an HTML code pair', () => {
+  const detail = 'Use <code>a < b and `x`</code>.';
+  const { rationale, full } = reviewProviderText(detail, '');
+  for (const output of [rationale, full]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [{ value: 'Use ' }, { type: 'inlineCode', value: 'a < b and `x`' }, { value: '.' }],
+    });
+  }
+});
+
+it('drops an empty HTML code pair without inserting literal backticks', () => {
+  expect(reviewProviderText('Use <code></code>.', '')).toMatchObject({ rationale: 'Use .', full: 'Use .' });
+});
+
+it('uses emphasis delimiters that do not reinterpret literal underscores', () => {
+  const { rationale, full } = reviewProviderText('Use <em>a_ b</em>.', '');
+  for (const output of [rationale, full]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [{ value: 'Use ' }, { type: 'emphasis', children: [{ value: 'a_ b' }] }, { value: '.' }],
+    });
+  }
+});
+
+it('keeps paragraph separation when blank lines skip metadata parsing', () => {
+  expect(reviewProviderText('First.\n \t\n\nSecond.', '')).toMatchObject({
+    rationale: 'First.\n\nSecond.',
+    full: 'First.\n\nSecond.',
   });
 });

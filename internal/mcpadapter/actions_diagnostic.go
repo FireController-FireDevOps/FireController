@@ -1,27 +1,71 @@
 package mcpadapter
 
 import (
-	"bytes"
 	"encoding/json"
+	"math/big"
+	"strconv"
+	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
+
+// Actions selectors use JSON Schema integers (e.g. 2.0 or 2e0).
+// Normalize their number lexemes exactly before the typed strict decoder.
+func actionsIntegerArguments(raw json.RawMessage, target any) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if len(raw) == 0 || len(raw) > 4096 || strictjson.Validate(raw) != nil || json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, invalidArguments()
+	}
+	for key, field := range fields {
+		normalized, err := normalizeIntegerArgument(field)
+		if err != nil {
+			return nil, err
+		}
+		fields[key] = normalized
+	}
+	normalized, err := json.Marshal(fields)
+	if err != nil || strictjson.Decode(normalized, target) != nil {
+		return nil, invalidArguments()
+	}
+	return fields, nil
+}
+
+// normalizeIntegerArgument expects a lexeme from already validated strict JSON.
+func normalizeIntegerArgument(field json.RawMessage) (json.RawMessage, error) {
+	value := strings.TrimSpace(string(field))
+	if value == "" || value[0] != '-' && (value[0] < '0' || value[0] > '9') {
+		return nil, invalidArguments()
+	}
+	// Bound decimal expansion before exact rational parsing.
+	if i := strings.IndexAny(value, "eE"); i >= 0 {
+		// Zero needs no expansion, regardless of its exponent.
+		if strings.Trim(value[:i], "-.0") == "" {
+			return json.RawMessage("0"), nil
+		}
+		exponent, err := strconv.ParseInt(value[i+1:], 10, 32)
+		if err != nil || exponent < -8192 || exponent > 8192 {
+			return nil, invalidArguments()
+		}
+	}
+	exact, ok := new(big.Rat).SetString(value)
+	if !ok || !exact.IsInt() || !exact.Num().IsInt64() {
+		return nil, invalidArguments()
+	}
+	return json.RawMessage(exact.Num().String()), nil
+}
 
 func actionsDiagnosticArguments(raw json.RawMessage) (arguments, error) {
 	var args arguments
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
-	if len(raw) > 4096 || strictjson.Decode(raw, &args.actionsDiagnostic) != nil {
-		return args, invalidArguments()
+	fields, err := actionsIntegerArguments(raw, &args.actionsDiagnostic)
+	if err != nil {
+		return args, err
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return args, invalidArguments()
-	}
-	for key, value := range fields {
-		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) || key == "age_hours" && args.actionsDiagnostic.AgeHours == 0 || key == "limit" && args.actionsDiagnostic.Limit == 0 {
+	for key := range fields {
+		if key == "age_hours" && args.actionsDiagnostic.AgeHours == 0 || key == "limit" && args.actionsDiagnostic.Limit == 0 {
 			return args, invalidArguments()
 		}
 	}
