@@ -1,9 +1,6 @@
 package mcpadapter
 
-import (
-	"encoding/json"
-	"github.com/benhook1013/FireController/internal/strictjson"
-)
+import "encoding/json"
 
 type reviewLaneAudit struct {
 	Channel string `json:"channel"`
@@ -13,8 +10,8 @@ type reviewLaneAudit struct {
 
 func reviewLaneAuditArguments(name string, data json.RawMessage) (arguments, error) {
 	var v reviewLaneAudit
-	var fields map[string]json.RawMessage
-	if len(data) > 4096 || strictjson.Decode(data, &v) != nil || json.Unmarshal(data, &fields) != nil || fields == nil || (v.Channel != "cli" && v.Channel != "hosted") {
+	fields, err := decodeReviewIntegerArguments(data, &v, "before", "limit")
+	if err != nil || (v.Channel != "cli" && v.Channel != "hosted") {
 		return arguments{}, invalidArguments()
 	}
 	a := arguments{auditChannel: v.Channel, auditLimit: 50}
