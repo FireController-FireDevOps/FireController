@@ -50,11 +50,17 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 			writeError(w, r, "method_not_allowed", "Use GET or HEAD for browser resources.", http.StatusMethodNotAllowed)
 			return
 		}
+		if path == "/browser-build.json" {
+			serveBrowserBuild(w, r, files)
+			return
+		}
 		name, contentType, cache := "", "", "no-store"
 		if uiRoute(path) {
 			name, contentType = "index.html", "text/html; charset=utf-8"
 		} else if path == "/third-party-licenses.txt" {
 			name, contentType = "third-party-licenses.txt", "text/plain; charset=utf-8"
+		} else if path == "/assets/site.webmanifest" {
+			name, contentType = "assets/site.webmanifest", "application/manifest+json"
 		} else if strings.HasPrefix(path, "/assets/") {
 			name = strings.TrimPrefix(path, "/")
 			contentType = assetType(name)

@@ -10,6 +10,12 @@ One hosted service serves a public project website and the authenticated workspa
 
 Retain the default fire theme, compact channel-separated review progression, responsive layouts and Powered by FireController attribution. Public navigation includes project overview, selected map/progress, and selected review queue/history. Merged PRs remain visible as completed history. Publication is application state; viewing or refreshing the public site never calls GitHub or launches a review.
 
+## Reading the published view
+
+The reader keeps the project layout stable while the current publication or its history is loading. Loading placeholders show no project identity or work details. Once the published data is available, each worker lane shows only its approved status, headline, and milestones; repeated milestone text is shown once. The project map and progress cards preserve readable heading order, and the published history remains frozen to the selected revision.
+
+The existing shareable address and publication controls are unchanged. The bookmarked view can load its included app icon and font without contacting a font or image provider.
+
 ## Before upgrading a predecessor
 
 On the running predecessor, have an instance administrator compare every configured publication slug with the opaque IDs of all other projects. Include unpublished projects with saved publication settings: turning publication off does not release its slug. The upgraded daemon rejects a retained cross-project slug/ID collision with `schema_invalid` before it listens. Increasing the migration timeout will not resolve it.

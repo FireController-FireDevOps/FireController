@@ -104,7 +104,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
     change(next);
   }
   return <div className="coordination"><div className="page-heading"><p className="eyebrow">Project coordination</p><h2>{label}</h2><p>Project reminders and source notes. Reading leaves their status unchanged.</p></div>
-    <form className="coordination-filters" onSubmit={apply} aria-label="Note filters">
+    <form className="coordination-filters" onSubmit={apply} aria-label="Note filters" data-browser-readonly-filter>
       <label>Worker ID<input value={values.worker_id} onChange={event => update('worker_id', event.target.value)} /></label>
       <label>Job ID<input value={values.job_id} onChange={event => update('job_id', event.target.value)} /></label>
       <label>Phase<input value={values.phase} onChange={event => update('phase', event.target.value)} /></label>
