@@ -15,7 +15,9 @@ import (
 // NewRestacker restacks with one capability's GitHub credential and review
 // workspace. Only a same-repository, open PR whose head is still the held one
 // is touched. A moved parent's current head is merged into the PR; a merged
-// parent's base branch tip is merged in and the PR is then retargeted there. Nothing is pushed or retargeted on a conflict.
+// parent's base branch tip is merged in and the PR is retargeted there just
+// before the push, so the push runs CI against the new base. Nothing is
+// pushed or retargeted on a conflict.
 func NewRestacker(provider *reviewprovider.GitHub, manager *reviewworkspace.Manager, token string) reviewexec.Restacker {
 	return func(ctx context.Context, t reviewexec.RestackTarget) (reviewexec.RestackOutcome, error) {
 		repo, err := provider.Repository(ctx, t.RepositoryID)
@@ -53,18 +55,44 @@ func NewRestacker(provider *reviewprovider.GitHub, manager *reviewworkspace.Mana
 		if outcome.NewBase == pull.BaseSHA && retarget == "" {
 			return reviewexec.RestackOutcome{Outcome: "skipped"}, nil
 		}
-		result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: pull.HeadRef, Head: pull.HeadSHA, NewBase: outcome.NewBase, QuietFor: 15 * time.Minute, BeforePush: t.BeforePush})
+		// Retarget after admission and before the push, so the push's
+		// synchronize event runs CI against the new base. Retargeting after
+		// the push left the new comparison with no CI run at all: a base
+		// change alone starts none.
+		beforePush := t.BeforePush
+		var retargetErr error
+		if retarget != "" {
+			beforePush = retargetBeforePush(t.BeforePush, func(ctx context.Context) error {
+				if _, err := provider.RetargetPull(ctx, repo.FullName, pull.Number, retarget); err != nil {
+					return err
+				}
+				outcome.Retargeted = retarget
+				return nil
+			}, &retargetErr)
+		}
+		result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: pull.HeadRef, Head: pull.HeadSHA, NewBase: outcome.NewBase, QuietFor: 15 * time.Minute, BeforePush: beforePush})
+		if retargetErr != nil {
+			return reviewexec.RestackOutcome{}, retargetErr
+		}
 		if err != nil {
 			return reviewexec.RestackOutcome{}, err
 		}
 		outcome.Outcome, outcome.NewHead, outcome.Conflicts = result.Outcome, result.NewHead, result.Conflicts
-		if result.Outcome == "pushed" && retarget != "" {
-			if _, err = provider.RetargetPull(ctx, repo.FullName, pull.Number, retarget); err != nil {
-				return outcome, err
-			}
-			outcome.Retargeted = retarget
-		}
 		return outcome, nil
+	}
+}
+
+// retargetBeforePush runs the retarget only once the restack is admitted, and
+// refuses the push when the retarget fails, recording that error in failed.
+func retargetBeforePush(admit func(context.Context) bool, retarget func(context.Context) error, failed *error) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		if admit != nil && !admit(ctx) {
+			return false
+		}
+		if *failed = retarget(ctx); *failed != nil {
+			return false
+		}
+		return true
 	}
 }
 

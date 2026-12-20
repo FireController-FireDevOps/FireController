@@ -1,8 +1,9 @@
 name: CI base change notice
 
 # A rerun retains the original event merge SHA and cannot test a new base.
-# Keep the reusable path and input for existing callers; only report the need
-# for a fresh event. See tools/ci/README.md#rerun-ci-on-base-change.
+# Keep the reusable path and input for existing callers. When a retarget
+# leaves the new base without CI, fail on the PR head as the alert.
+# See tools/ci/README.md#rerun-ci-on-base-change.
 on:
   workflow_call:
     inputs:
@@ -29,12 +30,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT_ACTION: ${{ github.event.action }}
           BASE_CHANGED: ${{ github.event.changes.base != null }}
+          BASE_FROM: ${{ github.event.changes.base.ref.from }}
           PULL: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$EVENT_ACTION" != edited ] || [ "$BASE_CHANGED" != true ]; then
+          # Re-setting the same branch only refreshes GitHub's base commit.
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$EVENT_ACTION" != edited ] || [ "$BASE_CHANGED" != true ] || [ "$BASE_FROM" = "$BASE_REF" ]; then
             echo "Not a base change; no CI action." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -49,9 +52,13 @@ jobs:
             echo 'The pull request moved again; the newer event owns CI.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # The head is still the one retargeted, so no CI has run on the new
+          # base. Fail on the head as the alert until a push brings fresh CI.
           if [ "$(jq -r '.mergeable == false' <<<"$pr")" = true ]; then
-            echo 'The pull request conflicts with its new base. Resolve the conflict and synchronize the head to trigger fresh CI.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "::error::PR #$PULL conflicts with its new base $BASE_REF and no CI ran on it. Resolve the conflict and push the head to start fresh CI."
+            echo "PR #$PULL conflicts with its new base \`$BASE_REF\` and no CI ran on it. Resolve the conflict and push the head to start fresh CI." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
-          echo '::warning::No CI was started for the new base. Synchronize the PR head to trigger fresh CI.'
-          echo 'No CI was started for the new base. Rerunning a workflow keeps its original comparison. Synchronize the PR head to trigger fresh CI.' >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::No CI ran for PR #$PULL on its new base $BASE_REF. Push the head (for example merge $BASE_REF into it) to start fresh CI."
+          echo "No CI ran for PR #$PULL on its new base \`$BASE_REF\`. Rerunning a workflow keeps its original comparison. Push the head (for example merge \`$BASE_REF\` into it) to start fresh CI." >> "$GITHUB_STEP_SUMMARY"
+          exit 1

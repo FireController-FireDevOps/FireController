@@ -1,7 +1,7 @@
 name: Base change
 
-# Report when a base retarget needs a fresh PR CI event. Title and body edits
-# still skip the job before any runner starts.
+# Fail on the PR head when a base retarget leaves the new base without CI.
+# Title and body edits still skip the job before any runner starts.
 on:
   pull_request:
     types: [edited]
