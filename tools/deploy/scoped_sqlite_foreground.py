@@ -65,10 +65,12 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
                 os.close(pidfd)
         except BaseException as exc:
             failure = exc
+        settle_observer = getattr(failure, "settle_owned_observer", None)
+        observer = {} if settle_observer is None else {"settle_observer": settle_observer}
         try:
             code = original(
                 process, max(0, end - time.monotonic()),
-                lambda: cancelled() or failure is not None,
+                lambda: cancelled() or failure is not None, **observer,
             )
         except Exception as reap_failure:
             if failure is not None and not isinstance(failure, Exception):
@@ -97,13 +99,22 @@ def _recover_refused_detach(ops, refused, check_identity):
 
     # Use the same exact tracer and reserved cleanup budget. A changed identity
     # leaves the owner to retain its unsettled result without another detach.
+    if getattr(ops, "terminal_observed", False):
+        return
     recovery_deadline = time.monotonic() + 0.25
+    identity_confirmed = False
     try:
         check_identity()
+        identity_confirmed = True
         if time.monotonic() >= recovery_deadline:
             raise ScopeRefused("disposable detach recovery budget expired")
         ops.detach_after_refusal(recovery_deadline)
     except (ScopeRefused, OSError) as detach_failure:
+        if identity_confirmed:
+            # The owner already stops its own process group. Use its existing
+            # budget to collect this originally attached nonleader before
+            # waiting for the leader; do not signal a task by its numeric ID.
+            refused.settle_owned_observer = ops.confirm_terminal
         detail = str(detach_failure) if isinstance(detach_failure, ScopeRefused) else type(detach_failure).__name__
         refused.add_note(f"disposable trace detach unconfirmed: {detail}")
         if isinstance(refused, ScopeRefused):
@@ -257,6 +268,9 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
         elif isinstance(refused, Exception):
             safe = ScopeRefused(f"unexpected observer failure ({type(refused).__name__})")
             safe.stop_counts = f"; final counters: {counts.summary()}"
+            settle_observer = getattr(refused, "settle_owned_observer", None)
+            if settle_observer is not None:
+                safe.settle_owned_observer = settle_observer
             raise safe from refused
         raise
     else:

@@ -117,9 +117,11 @@ def running_members(pgid):
     return False
 
 
-def settle(process, grace=1.0):
+def settle(process, grace=1.0, *, settle_observer=None):
     """Stop any remaining members, then reap the leader. Return its exit code."""
     if process.returncode is not None:
+        if settle_observer is not None:
+            raise Unsettled("leader was reaped before the owned foreground observer settled")
         return process.returncode  # reaped already: never signal by number
     try:
         leader_exited(process)
@@ -130,6 +132,8 @@ def settle(process, grace=1.0):
     except ProcessLookupError:
         pass
     deadline = time.monotonic() + grace
+    if settle_observer is not None and not settle_observer(deadline):
+        raise Unsettled("owned foreground observer did not settle")
     while running_members(process.pid) or not leader_exited(process):
         if time.monotonic() >= deadline:
             raise Unsettled("process group did not stop")
@@ -139,13 +143,14 @@ def settle(process, grace=1.0):
     return process.returncode
 
 
-def wait(process, timeout=None, cancelled=lambda: False, grace=1.0):
+def wait(process, timeout=None, cancelled=lambda: False, grace=1.0, *, settle_observer=None):
     """Wait for the leader, then settle the group.
 
     Return (exit code, whether other members were still running when the
     leader exited). Those members are stopped before this returns.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
+    observer = {} if settle_observer is None else {"settle_observer": settle_observer}
     try:
         while True:
             if cancelled():
@@ -162,10 +167,10 @@ def wait(process, timeout=None, cancelled=lambda: False, grace=1.0):
         left = running_members(process.pid)
     except BaseException as error:
         try:
-            settle(process, grace)
+            settle(process, grace, **observer)
         except Unsettled as unsettled:
             if isinstance(error, Exception):
                 raise unsettled from error
             raise error from unsettled  # Ctrl-C and exit keep propagating
         raise
-    return settle(process, grace), left
+    return settle(process, grace, **observer), left
