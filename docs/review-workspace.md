@@ -154,7 +154,6 @@ The browser restores separate Hosted and CLI rows with all retained rounds order
 
 Four packaged API/integration groups and three browser groups passed again after this restoration, including safe text, links, empty state, grouped channel rows and unchanged read state. The 104-file Go/browser/module/config/asset manifest was `745303f3a2a79a3f91807cc00cd48d76ef5daf572d6ee9a8b30d6e36ec968d68`; the tested service binary was `45901e044fbd3463fff7a5c0a5d896d2b232b40a9ea2f0266404e4e3241e0234`. Synthetic desktop and phone captures were inspected. Native policy indicators, a selected review front and routed/orphan record views still require their corresponding native data; presentation does not infer them from raw counts.
 
-
 ### Inspecting rounds in place
 
 On a current open PR, Review rounds shows the retained allowance and separates requests awaiting a result from decisions awaiting adjudication. Any visible wait is a recorded local scheduling fact, not a provider heartbeat, a review credit, or merge permission. Closing or exhausting rounds does not make a PR reviewed. Older pinned views do not fetch the current allowance.

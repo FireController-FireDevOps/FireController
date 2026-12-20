@@ -1,11 +1,17 @@
-import { useState, type ReactNode } from 'react';
-import { Link, useParams } from 'react-router';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
-import { useProjectHeading } from './presentation-context';
-import { projectMapURL } from './api';
-import { EditorialMarkdown } from './editorial-markdown';
-import { notifyReadingNavigation } from './reading-position';
+import { useState, type ReactNode } from "react";
+import { Link, useParams } from "react-router";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  Pager,
+  ReadState,
+  signalFor,
+  usePaging,
+  useWorkspace,
+} from "./workspace";
+import { useProjectHeading } from "./presentation-context";
+import { projectMapURL } from "./api";
+import { EditorialMarkdown } from "./editorial-markdown";
+import { notifyReadingNavigation } from "./reading-position";
 import type {
   JobWorkstream,
   ProjectMapEntry,
@@ -13,15 +19,16 @@ import type {
   ProjectMapSummary,
   ProjectMapHistorySummary,
   ProjectMapRevision,
-} from './types';
+} from "./types";
 
 const pageSize = 20;
-const entryPath = (home: string, id: string) => `${home}/project/entries/${encodeURIComponent(id)}`;
+const entryPath = (home: string, id: string) =>
+  `${home}/project/entries/${encodeURIComponent(id)}`;
 const date = (value: string) => new Date(value).toLocaleString();
 
 export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
-  const label = useProjectHeading('map');
-  const [kind, setKind] = useState<ProjectMapKind | ''>('');
+  const label = useProjectHeading("map");
+  const [kind, setKind] = useState<ProjectMapKind | "">("");
   const [archived, setArchived] = useState(false);
   const [catalogueOpen, setCatalogueOpen] = useState(false);
   return (
@@ -32,12 +39,15 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
       </header>
       <div className="panel project-map-body">
         <ProjectEditorial />
-        <details className="editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
+        <details
+          className="editorial-catalogue"
+          onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}
+        >
           <summary>Browse the entry catalogue and archive</summary>
           <div className="editorial-catalogue-content">
             <p className="muted">
-              The Project page above follows editorial order. This catalogue is for locating individual entries and
-              archived history.
+              The Project page above follows editorial order. This catalogue is
+              for locating individual entries and archived history.
             </p>
             <div className="filters">
               <label>
@@ -45,7 +55,9 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
                 <select
                   aria-label="Map entry kind"
                   value={kind}
-                  onChange={(event) => setKind(event.target.value as ProjectMapKind | '')}
+                  onChange={(event) =>
+                    setKind(event.target.value as ProjectMapKind | "")
+                  }
                 >
                   <option value="">All kinds</option>
                   <option value="section">Sections</option>
@@ -54,11 +66,21 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
                 </select>
               </label>
               <label className="checkbox-label">
-                <input type="checkbox" checked={archived} onChange={(event) => setArchived(event.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={archived}
+                  onChange={(event) => setArchived(event.target.checked)}
+                />
                 Archived entries
               </label>
             </div>
-            {catalogueOpen && <MapList key={`${kind}/${archived}`} kind={kind} archived={archived} />}
+            {catalogueOpen && (
+              <MapList
+                key={`${kind}/${archived}`}
+                kind={kind}
+                archived={archived}
+              />
+            )}
           </div>
         </details>
       </div>
@@ -69,7 +91,7 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
 function ProjectEditorial() {
   const { session, key } = useWorkspace();
   const query = useInfiniteQuery({
-    queryKey: [...key, 'map-editorial'],
+    queryKey: [...key, "map-editorial"],
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
       session.api.projectMapEditorial(
@@ -79,7 +101,16 @@ function ProjectEditorial() {
     getNextPageParam: (page) => (page.has_more ? page.cursor : undefined),
     staleTime: Infinity,
   });
-  const entries = query.data?.pages.flatMap((page) => page.items) ?? [];
+  // A later page can repeat an entry that moved after the cursor. Keep its
+  // first position and title until the query refreshes, without changing cursors.
+  const seen = new Set<string>();
+  const entries = (query.data?.pages ?? []).flatMap((page) =>
+    page.items.filter((entry) => {
+      if (seen.has(entry.id)) return false;
+      seen.add(entry.id);
+      return true;
+    }),
+  );
   return (
     <>
       {entries.length > 1 && (
@@ -105,7 +136,19 @@ function ProjectEditorial() {
           ))}
         </nav>
       )}
-      <ReadState error={entries.length ? undefined : query.error} loading={query.isPending} empty={false}>
+      {entries.length > 0 &&
+        query.isRefetchError &&
+        !query.isFetchNextPageError && (
+          <p className="notice" role="alert">
+            Project content could not be refreshed. The entries below may be out
+            of date.
+          </p>
+        )}
+      <ReadState
+        error={entries.length ? undefined : query.error}
+        loading={query.isPending}
+        empty={false}
+      >
         {entries.length ? (
           <div className="project-editorial-body">
             {entries.map((entry) => (
@@ -113,7 +156,9 @@ function ProjectEditorial() {
             ))}
           </div>
         ) : (
-          <p className="editorial-empty">No Project content has been added yet.</p>
+          <p className="editorial-empty">
+            No Project content has been added yet.
+          </p>
         )}
       </ReadState>
       {query.hasNextPage && (
@@ -125,7 +170,9 @@ function ProjectEditorial() {
               void query.fetchNextPage();
             }}
           >
-            {query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}
+            {query.isFetchingNextPage
+              ? "Loading more…"
+              : "Load more Project content"}
           </button>
         </div>
       )}
@@ -139,9 +186,9 @@ function ProjectEditorial() {
 }
 
 function kindLabel(kind: ProjectMapKind) {
-  if (kind === 'section') return 'Section';
-  if (kind === 'workstream') return 'Workstream';
-  return 'Return point';
+  if (kind === "section") return "Section";
+  if (kind === "workstream") return "Workstream";
+  return "Return point";
 }
 
 export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
@@ -149,25 +196,39 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
     <article className={`project-editorial-entry ${entry.kind}`} id={entry.id}>
       <div className="editorial-entry-main">
         <header className="editorial-entry-heading">
-          {entry.kind !== 'section' && <span className="editorial-entry-kind">{kindLabel(entry.kind)}</span>}
+          {entry.kind !== "section" && (
+            <span className="editorial-entry-kind">
+              {kindLabel(entry.kind)}
+            </span>
+          )}
           <h3>{entry.title}</h3>
-          {entry.state && <span className="editorial-entry-state">{entry.state}</span>}
+          {entry.state && (
+            <span className="editorial-entry-state">{entry.state}</span>
+          )}
         </header>
-        {entry.description && <EditorialMarkdown headingBase={4}>{entry.description}</EditorialMarkdown>}
-        {entry.kind === 'workstream' && (
+        {entry.description && (
+          <EditorialMarkdown headingBase={4}>
+            {entry.description}
+          </EditorialMarkdown>
+        )}
+        {entry.kind === "workstream" && (
           <>
             {(entry.where || entry.next) && (
               <div className="editorial-entry-detail">
                 {entry.where && (
                   <section>
                     <h4>Where it stands</h4>
-                    <EditorialMarkdown headingBase={5}>{entry.where}</EditorialMarkdown>
+                    <EditorialMarkdown headingBase={5}>
+                      {entry.where}
+                    </EditorialMarkdown>
                   </section>
                 )}
                 {entry.next && (
                   <section>
                     <h4>Next</h4>
-                    <EditorialMarkdown headingBase={5}>{entry.next}</EditorialMarkdown>
+                    <EditorialMarkdown headingBase={5}>
+                      {entry.next}
+                    </EditorialMarkdown>
                   </section>
                 )}
               </div>
@@ -180,8 +241,14 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
                     <li key={phase.id}>
                       <div className="editorial-phase-heading">
                         <strong>{phase.name}</strong>
-                        {phase.archived && <span className="badge neutral">Archived</span>}
-                        {phase.state && <span className="editorial-entry-state">{phase.state}</span>}
+                        {phase.archived && (
+                          <span className="badge neutral">Archived</span>
+                        )}
+                        {phase.state && (
+                          <span className="editorial-entry-state">
+                            {phase.state}
+                          </span>
+                        )}
                       </div>
                     </li>
                   ))}
@@ -190,11 +257,13 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
             )}
           </>
         )}
-        {entry.kind === 'return_point' && entry.trigger && (
+        {entry.kind === "return_point" && entry.trigger && (
           <section className="editorial-entry-detail">
             <div>
               <h4>Reconsider when</h4>
-              <EditorialMarkdown headingBase={5}>{entry.trigger}</EditorialMarkdown>
+              <EditorialMarkdown headingBase={5}>
+                {entry.trigger}
+              </EditorialMarkdown>
             </div>
           </section>
         )}
@@ -205,7 +274,11 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
               {entry.links.map((link, index) => (
                 <li key={`${index}-${link.url}`}>
                   {projectMapURL(link.url) ? (
-                    <a href={link.url} target="_blank" rel="noreferrer noopener">
+                    <a
+                      href={link.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                    >
                       {link.label}
                     </a>
                   ) : (
@@ -221,7 +294,13 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
   );
 }
 
-export function MapSummaryRows({ rows, home }: { rows: ProjectMapSummary[]; home: string }) {
+export function MapSummaryRows({
+  rows,
+  home,
+}: {
+  rows: ProjectMapSummary[];
+  home: string;
+}) {
   return (
     <ul className="job-list">
       {rows.map((entry) => (
@@ -229,7 +308,7 @@ export function MapSummaryRows({ rows, home }: { rows: ProjectMapSummary[]; home
           <div>
             <span className="badge neutral">
               {kindLabel(entry.kind)}
-              {entry.archived ? ' · Archived' : ''}
+              {entry.archived ? " · Archived" : ""}
             </span>
             <Link className="job-title" to={entryPath(home, entry.id)}>
               {entry.title}
@@ -246,24 +325,44 @@ export function MapSummaryRows({ rows, home }: { rows: ProjectMapSummary[]; home
   );
 }
 
-function MapList({ kind, archived }: { kind: ProjectMapKind | ''; archived: boolean }) {
+function MapList({
+  kind,
+  archived,
+}: {
+  kind: ProjectMapKind | "";
+  archived: boolean;
+}) {
   const { session, key, home } = useWorkspace();
   const paging = usePaging();
   const query = useQuery({
-    queryKey: [...key, 'map', kind, archived, paging.cursor],
+    queryKey: [...key, "map", kind, archived, paging.cursor],
     queryFn: ({ signal }) =>
       session.api.projectMapEntries(
-        { limit: pageSize, archived, ...(kind ? { kind } : {}), ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        {
+          limit: pageSize,
+          archived,
+          ...(kind ? { kind } : {}),
+          ...(paging.cursor ? { cursor: paging.cursor } : {}),
+        },
         signalFor(session, signal),
       ),
     staleTime: Infinity,
   });
   return (
     <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length}
+      >
         <MapSummaryRows rows={query.data?.items ?? []} home={home} />
       </ReadState>
-      <Pager paging={paging} page={query.data} label="map entries" busy={query.isFetching} />
+      <Pager
+        paging={paging}
+        page={query.data}
+        label="map entries"
+        busy={query.isFetching}
+      />
     </section>
   );
 }
@@ -273,24 +372,32 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
     <section className="panel brief">
       <span className="badge neutral">
         {kindLabel(entry.kind)}
-        {entry.archived ? ' · Archived' : ''}
+        {entry.archived ? " · Archived" : ""}
       </span>
       <h2 className="map-entry-title">{entry.title}</h2>
       <p className="item-meta">Revision {entry.revision}</p>
       {entry.state && <p className="editorial-entry-state">{entry.state}</p>}
-      {entry.description && <EditorialMarkdown headingBase={3}>{entry.description}</EditorialMarkdown>}
-      {entry.kind === 'workstream' && (
+      {entry.description && (
+        <EditorialMarkdown headingBase={3}>
+          {entry.description}
+        </EditorialMarkdown>
+      )}
+      {entry.kind === "workstream" && (
         <>
           {entry.where && (
             <section className="editorial-detail">
               <h3>Where it stands</h3>
-              <EditorialMarkdown headingBase={4}>{entry.where}</EditorialMarkdown>
+              <EditorialMarkdown headingBase={4}>
+                {entry.where}
+              </EditorialMarkdown>
             </section>
           )}
           {entry.next && (
             <section className="editorial-detail">
               <h3>Next</h3>
-              <EditorialMarkdown headingBase={4}>{entry.next}</EditorialMarkdown>
+              <EditorialMarkdown headingBase={4}>
+                {entry.next}
+              </EditorialMarkdown>
             </section>
           )}
           {entry.phases.length > 0 && (
@@ -301,9 +408,15 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
                   <li key={phase.id}>
                     <div className="editorial-phase-heading">
                       <strong>{phase.name}</strong>
-                      {phase.archived && <span className="badge neutral">Archived</span>}
+                      {phase.archived && (
+                        <span className="badge neutral">Archived</span>
+                      )}
                     </div>
-                    {phase.state && <EditorialMarkdown headingBase={4}>{phase.state}</EditorialMarkdown>}
+                    {phase.state && (
+                      <EditorialMarkdown headingBase={4}>
+                        {phase.state}
+                      </EditorialMarkdown>
+                    )}
                   </li>
                 ))}
               </ol>
@@ -311,7 +424,7 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
           )}
         </>
       )}
-      {entry.kind === 'return_point' && entry.trigger && (
+      {entry.kind === "return_point" && entry.trigger && (
         <section className="editorial-detail">
           <h3>Reconsider when</h3>
           <EditorialMarkdown headingBase={4}>{entry.trigger}</EditorialMarkdown>
@@ -358,12 +471,13 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
 }
 
 export function ProjectMapEntryView() {
-  const { entryId = '' } = useParams();
+  const { entryId = "" } = useParams();
   const { session, key, home } = useWorkspace();
   const [history, setHistory] = useState(false);
   const query = useQuery({
-    queryKey: [...key, 'map-entry', entryId],
-    queryFn: ({ signal }) => session.api.projectMapEntry(entryId, signalFor(session, signal)),
+    queryKey: [...key, "map-entry", entryId],
+    queryFn: ({ signal }) =>
+      session.api.projectMapEntry(entryId, signalFor(session, signal)),
     staleTime: Infinity,
   });
   return (
@@ -376,8 +490,12 @@ export function ProjectMapEntryView() {
           <>
             <MapEntryContent entry={query.data} />
             <section className="panel">
-              <button type="button" aria-expanded={history} onClick={() => setHistory((value) => !value)}>
-                {history ? 'Close map history' : 'Show map history'}
+              <button
+                type="button"
+                aria-expanded={history}
+                onClick={() => setHistory((value) => !value)}
+              >
+                {history ? "Close map history" : "Show map history"}
               </button>
               {history && <MapHistory key={entryId} entryId={entryId} />}
             </section>
@@ -392,24 +510,40 @@ function MapHistory({ entryId }: { entryId: string }) {
   const { session, key, home } = useWorkspace();
   const paging = usePaging();
   const query = useQuery({
-    queryKey: [...key, 'map-history', entryId, paging.cursor],
+    queryKey: [...key, "map-history", entryId, paging.cursor],
     queryFn: ({ signal }) =>
       session.api.projectMapHistory(
         entryId,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        {
+          limit: pageSize,
+          ...(paging.cursor ? { cursor: paging.cursor } : {}),
+        },
         signalFor(session, signal),
       ),
     staleTime: Infinity,
     gcTime: 0,
-    refetchOnMount: 'always',
+    refetchOnMount: "always",
   });
   return (
     <div className="brief">
       <h3>Map revision history</h3>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
-        <MapHistoryRows rows={query.data?.items ?? []} home={home} entryId={entryId} />
+      <ReadState
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length}
+      >
+        <MapHistoryRows
+          rows={query.data?.items ?? []}
+          home={home}
+          entryId={entryId}
+        />
       </ReadState>
-      <Pager paging={paging} page={query.data} label="map history" busy={query.isFetching} />
+      <Pager
+        paging={paging}
+        page={query.data}
+        label="map history"
+        busy={query.isFetching}
+      />
     </div>
   );
 }
@@ -427,9 +561,12 @@ export function MapHistoryRows({
     <ul>
       {rows.map((row) => (
         <li key={row.revision}>
-          <Link to={`${entryPath(home, entryId)}/history/${row.revision}`}>Read revision {row.revision}</Link>
+          <Link to={`${entryPath(home, entryId)}/history/${row.revision}`}>
+            Read revision {row.revision}
+          </Link>
           <p className="item-meta">
-            Recorded by {row.actor_id} · <time dateTime={row.created_at}>{date(row.created_at)}</time>
+            Recorded by {row.actor_id} ·{" "}
+            <time dateTime={row.created_at}>{date(row.created_at)}</time>
           </p>
         </li>
       ))}
@@ -441,10 +578,12 @@ export function MapRevisionContent({ value }: { value: ProjectMapRevision }) {
   return (
     <>
       <div className="notice" role="status">
-        Captured revision {value.revision}. This historical snapshot does not describe current state.
+        Captured revision {value.revision}. This historical snapshot does not
+        describe current state.
       </div>
       <p className="item-meta">
-        Recorded by {value.actor_id} · <time dateTime={value.created_at}>{date(value.created_at)}</time>
+        Recorded by {value.actor_id} ·{" "}
+        <time dateTime={value.created_at}>{date(value.created_at)}</time>
       </p>
       <MapEntryContent entry={value.state} />
     </>
@@ -452,12 +591,17 @@ export function MapRevisionContent({ value }: { value: ProjectMapRevision }) {
 }
 
 export function ProjectMapRevisionView() {
-  const { entryId = '', revision = '' } = useParams();
+  const { entryId = "", revision = "" } = useParams();
   const { session, key, home } = useWorkspace();
   const selected = /^[1-9]\d*$/u.test(revision) ? Number(revision) : NaN;
   const query = useQuery({
-    queryKey: [...key, 'map-revision', entryId, revision],
-    queryFn: ({ signal }) => session.api.projectMapRevision(entryId, selected, signalFor(session, signal)),
+    queryKey: [...key, "map-revision", entryId, revision],
+    queryFn: ({ signal }) =>
+      session.api.projectMapRevision(
+        entryId,
+        selected,
+        signalFor(session, signal),
+      ),
     staleTime: Infinity,
   });
   return (
@@ -472,12 +616,22 @@ export function ProjectMapRevisionView() {
   );
 }
 
-export function WorkstreamReferenceContent({ value, home }: { value: JobWorkstream; home: string }) {
+export function WorkstreamReferenceContent({
+  value,
+  home,
+}: {
+  value: JobWorkstream;
+  home: string;
+}) {
   return value.workstream_id ? (
     <>
       <p className="full-text">Recorded title: {value.workstream_title}</p>
-      <p className="muted">The current workstream title or archive state may have changed.</p>
-      <Link to={entryPath(home, value.workstream_id)}>Open current workstream</Link>
+      <p className="muted">
+        The current workstream title or archive state may have changed.
+      </p>
+      <Link to={entryPath(home, value.workstream_id)}>
+        Open current workstream
+      </Link>
       <p className="item-meta">Association revision {value.revision}</p>
     </>
   ) : (
@@ -491,8 +645,12 @@ export function JobWorkstreamPanel({ jobId }: { jobId: string }) {
     <section className="panel">
       <div className="section-heading">
         <h3>Workstream reference</h3>
-        <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-          {open ? 'Close workstream reference' : 'Show workstream reference'}
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? "Close workstream reference" : "Show workstream reference"}
         </button>
       </div>
       {open && <JobWorkstreamRead jobId={jobId} />}
@@ -503,15 +661,18 @@ export function JobWorkstreamPanel({ jobId }: { jobId: string }) {
 function JobWorkstreamRead({ jobId }: { jobId: string }) {
   const { session, key, home } = useWorkspace();
   const query = useQuery({
-    queryKey: [...key, 'job-workstream', jobId],
-    queryFn: ({ signal }) => session.api.jobWorkstream(jobId, signalFor(session, signal)),
+    queryKey: [...key, "job-workstream", jobId],
+    queryFn: ({ signal }) =>
+      session.api.jobWorkstream(jobId, signalFor(session, signal)),
     staleTime: Infinity,
     gcTime: 0,
-    refetchOnMount: 'always',
+    refetchOnMount: "always",
   });
   return (
     <ReadState error={query.error} loading={query.isPending} empty={false}>
-      {query.data && <WorkstreamReferenceContent value={query.data} home={home} />}
+      {query.data && (
+        <WorkstreamReferenceContent value={query.data} home={home} />
+      )}
     </ReadState>
   );
 }

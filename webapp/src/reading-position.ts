@@ -179,11 +179,15 @@ export function useReadingPosition(
       }
       if (point) {
         const region = point.anchor.startsWith('review-') ? 'reviews' : 'delivery';
-        if (
-          pendingRestore &&
-          element.querySelector(`[data-reading-region="${region}"]`)?.getAttribute('data-reading-ready') !== 'true'
-        )
-          return;
+        if (pendingRestore) {
+          const renderedRegion =
+            element.querySelector(`[data-reading-region="${region}"]`) ??
+            element.querySelector('[data-reading-region="delivery"]');
+          // An anchor from a previous build can name an omitted region. Wait
+          // for the fallback window if it exists, not for a region that cannot
+          // mount here. Once it settles, resume at the nearest surviving row.
+          if (renderedRegion && renderedRegion.getAttribute('data-reading-ready') !== 'true') return;
+        }
         const delta = readingCorrection(point, items, edge());
         if (delta === undefined && (pendingRestore || followingTarget)) {
           // A completed window can legitimately lose every retained landmark

@@ -34,6 +34,53 @@ const progress: ReviewRoundProgress = {
 };
 
 describe('attempt activity is separate from a PR review verdict', () => {
+  it('separates a retained active attempt from a matching lane with no execution', () => {
+    const active = { ...attempt, state: 'active' as const, finished_at: '', reason: undefined };
+    expect(reviewAttemptStatus(active, progress, undefined, false, active.head_sha)).toMatchObject({
+      text: 'Retained attempt',
+      kind: 'history',
+      description: expect.stringContaining('no pending execution'),
+    });
+    const observed = { ...active, source_attempt_id: `review_attempt_${'a'.repeat(32)}` };
+    expect(
+      reviewAttemptStatus(
+        observed,
+        {
+          ...progress,
+          activity_evidence: {
+            kind: 'cli_process_spawned',
+            attempt_id: observed.source_attempt_id,
+            head_sha: observed.head_sha,
+            observed_at: observed.started_at,
+            process_started_at: observed.started_at,
+          },
+        },
+        undefined,
+        false,
+        observed.head_sha,
+      )?.activity?.evidence?.kind,
+    ).toBe('cli_process_spawned');
+    for (const [value, head] of [
+      [{ ...progress, pending: 1, pending_execution: 1 }, active.head_sha],
+      [{ ...progress, pending_execution: undefined }, active.head_sha],
+      [{ ...progress, configured: false }, active.head_sha],
+      [progress, 'b'.repeat(40)],
+    ] as const) {
+      expect(reviewAttemptStatus(active, value, undefined, false, head)?.text).not.toBe('Retained attempt');
+    }
+  });
+
+  it('keeps adopted taper history honest without changing the stopped allowance', () => {
+    expect(reviewAttemptStatus(undefined, { ...progress, tapered: true })).toMatchObject({
+      text: 'Retained taper stop',
+      description: expect.stringContaining('retains an earlier taper stop'),
+    });
+    expect(reviewAttemptStatus(undefined, { ...progress, tapered: true, dry: 2 })).toMatchObject({
+      text: 'Clean streak met',
+      description: expect.stringContaining('2 reviews in a row'),
+    });
+  });
+
   it('shows unresolved process attention, retaining diagnostics without a Failed verdict', () => {
     const value = reviewAttemptStatus(attempt, progress, { text: 'Up next' });
     expect(value).toMatchObject({ text: 'Last stop · Admission changed', kind: 'history' });
@@ -112,17 +159,22 @@ describe('attempt activity is separate from a PR review verdict', () => {
     expect(reviewAttemptStatus(pending, hostedProgress)).toMatchObject({
       text: 'Allowance reply missing',
     });
+    const now = Date.parse('2026-11-01T00:00:00Z');
     const replyWait = {
       operation_id: `review_operation_${'b'.repeat(32)}`,
       attempt_id: pending.source_attempt_id,
       state: 'waiting' as const,
       checks: 1,
-      next_check_at: new Date(Date.now() + 4.5 * 60000).toISOString(),
-      deadline_at: new Date(Date.now() + 3600000).toISOString(),
+      next_check_at: new Date(now + 5 * 60000).toISOString(),
+      deadline_at: new Date(now + 3600000).toISOString(),
     };
-    expect(reviewAttemptStatus(pending, { ...hostedProgress, reply_wait: replyWait })).toMatchObject({
+    const waitingProgress = { ...hostedProgress, reply_wait: replyWait };
+    expect(reviewAttemptStatus(pending, waitingProgress, undefined, false, pending.head_sha, now)).toMatchObject({
       text: 'Waiting for CodeRabbit · recheck in 5m',
     });
+    expect(
+      reviewAttemptStatus(pending, waitingProgress, undefined, false, pending.head_sha, now + 5 * 60000),
+    ).toMatchObject({ text: 'Waiting for CodeRabbit · recheck due' });
     const retained = { text: 'Not scheduled', checkedAt: '2026-11-01T00:00:21Z' };
     const waiting = { ...hostedProgress, reply_wait: replyWait };
     expect(reviewAttemptStatus(pending, waiting, retained, false, pending.head_sha)?.text).toMatch(
@@ -412,6 +464,33 @@ describe('activity timing describes evidence, not inferred provider start', () =
       });
     }
   });
+  it('retains uncertain diagnostics without a current activity clock after the attempt finishes', () => {
+    const uncertain = {
+      ...attempt,
+      source_attempt_id: `review_attempt_${'a'.repeat(32)}`,
+      state: 'uncertain' as const,
+    };
+    const activity_evidence = {
+      kind: 'cli_process_spawned' as const,
+      attempt_id: uncertain.source_attempt_id,
+      head_sha: uncertain.head_sha,
+      observed_at: uncertain.started_at,
+      process_started_at: uncertain.started_at,
+    };
+    const withEvidence = { ...progress, activity_evidence };
+    const finished = reviewAttemptStatus(uncertain, withEvidence);
+    expect(finished).toMatchObject({
+      text: 'Needs agent attention',
+      kind: 'attention',
+      cause: reviewAttemptCause(uncertain),
+      description: expect.stringContaining('Reconcile it before retrying.'),
+    });
+    expect(finished?.activity).toBeUndefined();
+    expect(reviewAttemptStatus({ ...uncertain, finished_at: '' }, withEvidence)?.activity?.evidence).toEqual(
+      activity_evidence,
+    );
+  });
+
   it('does not attach current-activity details to old or finished attempts', () => {
     expect(reviewAttemptStatus(active, progress, undefined, true)?.activity).toBeUndefined();
     expect(reviewAttemptStatus({ ...active, finished_at: attempt.finished_at }, progress)?.activity).toBeUndefined();
