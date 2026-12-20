@@ -3,15 +3,24 @@ import type { ReviewAttemptStatus } from './review-attempt-status';
 import { RelativeTime, relativeAge, useMinuteRefresh } from './relative-time';
 import { DetailGap, DetailParts } from './detail-separator';
 
-export function ReviewAttemptBadge({
-  channel,
-  status,
-  submittedAt,
-}: {
+type ReviewAttemptBadgeProps = {
   channel: string;
   status: ReviewAttemptStatus;
   submittedAt?: string;
-}) {
+};
+
+export function ReviewAttemptBadge(props: ReviewAttemptBadgeProps) {
+  return (
+    <>
+      <span className="visually-hidden" role="status">
+        {`${props.channel} execution: ${props.status.announcement ?? props.status.text}`}
+      </span>
+      <ReviewAttemptBadgeContent {...props} />
+    </>
+  );
+}
+
+function ReviewAttemptBadgeContent({ channel, status, submittedAt }: ReviewAttemptBadgeProps) {
   useMinuteRefresh(Boolean(status.activity?.startedAt || status.activity?.evidence || submittedAt));
   const kindClass = status.kind ? `review-attempt-state review-attempt-${status.kind}` : undefined;
   const className = kindClass ? `badge review-channel-position ${kindClass}` : 'badge review-channel-position';
@@ -22,11 +31,7 @@ export function ReviewAttemptBadge({
     // Tap opens the same detail a mouse hover shows.
     if (description && !submittedAt)
       return (
-        <ReviewLaneDetailsBadge
-          channel={channel}
-          text={status.text}
-          className={kindClass}
-        >
+        <ReviewLaneDetailsBadge channel={channel} text={status.text} className={kindClass}>
           <span>{description}</span>
         </ReviewLaneDetailsBadge>
       );
@@ -74,8 +79,9 @@ export function ReviewAttemptBadge({
             : undefined;
   return (
     <ReviewLaneDetailsBadge channel={channel} text={shown} className={kindClass}>
-      {[...new Set([activity.explanation, cause, status.description].filter(Boolean))].map((detail) =>
-        <span key={detail}>{detail}</span>)}
+      {[...new Set([activity.explanation, cause, status.description].filter(Boolean))].map((detail) => (
+        <span key={detail}>{detail}</span>
+      ))}
       {timing && (
         <span>
           {timing.label}: <time dateTime={timing.value}>{relativeAge(timing.value)}</time>

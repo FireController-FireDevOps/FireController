@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reviewAttemptCause, reviewAttemptStatus } from './review-attempt-status';
+import { reviewAttemptCause, reviewAttemptStatus, visibleReviewOperationWait } from './review-attempt-status';
 import type { ReviewAttemptSummary } from './types';
 import type { ReviewRoundProgress } from './review-progress';
 
@@ -32,6 +32,30 @@ const progress: ReviewRoundProgress = {
   pending_execution: 0,
   pending_adjudication: 0,
 };
+
+describe('retained wait badge precedence', () => {
+  const wait = { paused: false };
+  it.each([
+    { round: { closed: true }, label: 'Closed' },
+    { round: { used: 7 }, label: 'Cap reached' },
+    { round: { tapered: true, dry: 2 }, label: 'Clean streak met' },
+    { round: { tapered: true }, label: 'Retained taper stop' },
+    { round: { used: 7, pending: 1, pending_execution: 1 }, label: 'Queued' },
+  ])('keeps $label instead of a stale retained wait', ({ round, label }) => {
+    const value = { ...progress, ...round, wait };
+    const status = reviewAttemptStatus(undefined, value);
+    expect(status?.text).toBe(label);
+    expect(visibleReviewOperationWait(status, value.wait, false)).toBeUndefined();
+  });
+
+  it('fills the current lane status slot when the helper defers to a wait', () => {
+    const value = { ...progress, wait };
+    const status = reviewAttemptStatus(undefined, value);
+    expect(status).toBeUndefined();
+    expect(visibleReviewOperationWait(status, value.wait, false)).toBe(wait);
+    expect(visibleReviewOperationWait(status, value.wait, true)).toBeUndefined();
+  });
+});
 
 describe('attempt activity is separate from a PR review verdict', () => {
   it('separates a retained active attempt from a matching lane with no execution', () => {
@@ -171,10 +195,11 @@ describe('attempt activity is separate from a PR review verdict', () => {
     const waitingProgress = { ...hostedProgress, reply_wait: replyWait };
     expect(reviewAttemptStatus(pending, waitingProgress, undefined, false, pending.head_sha, now)).toMatchObject({
       text: 'Waiting for CodeRabbit · recheck in 5m',
+      announcement: 'Waiting for CodeRabbit',
     });
     expect(
       reviewAttemptStatus(pending, waitingProgress, undefined, false, pending.head_sha, now + 5 * 60000),
-    ).toMatchObject({ text: 'Waiting for CodeRabbit · recheck due' });
+    ).toMatchObject({ text: 'Waiting for CodeRabbit · recheck due', announcement: 'Waiting for CodeRabbit' });
     const retained = { text: 'Not scheduled', checkedAt: '2026-11-01T00:00:21Z' };
     const waiting = { ...hostedProgress, reply_wait: replyWait };
     expect(reviewAttemptStatus(pending, waiting, retained, false, pending.head_sha)?.text).toMatch(
