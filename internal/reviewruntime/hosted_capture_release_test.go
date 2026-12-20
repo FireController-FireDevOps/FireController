@@ -1,8 +1,10 @@
 package reviewruntime
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -161,5 +163,46 @@ func TestPruneHostedCapturesKeepsUndecidedUnreadReview(t *testing.T) {
 	}
 	if n, err := PruneHostedCaptures(t.Context(), f.store, captures, aged); err != nil || n != 1 || exists() {
 		t.Fatal("released unread capture kept", n, err)
+	}
+}
+
+func TestReleaseHostedCaptureBatchesRewindsBehindCursor(t *testing.T) {
+	row := func(attemptID, capture string) reviewexec.ReleasedHostedCapture {
+		return reviewexec.ReleasedHostedCapture{AttemptID: attemptID, CaptureSHA256: capture}
+	}
+	first := row("same", "0001")
+	tie := row("same", "0002")
+	next := row("same", "0003")
+	behind := row("earlier", "0001")
+	pages := [][]reviewexec.ReleasedHostedCapture{{first, tie}, {next}, {behind}}
+	want := []*reviewexec.ReleasedHostedCapture{nil, &tie, nil}
+	var got []*reviewexec.ReleasedHostedCapture
+	if err := releaseHostedCaptureBatches(t.Context(), 2, 10, func(_ context.Context, after *reviewexec.ReleasedHostedCapture) ([]reviewexec.ReleasedHostedCapture, error) {
+		got = append(got, after)
+		if len(got) > len(pages) {
+			t.Fatal("kept looping after a short head page")
+		}
+		return pages[len(got)-1], nil
+	}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("cursor calls = %v, want %v; error %v", got, want, err)
+	}
+}
+
+func TestReleaseHostedCaptureBatchesKeepsTheBatchCap(t *testing.T) {
+	for _, limit := range []int{1, 2, 3} {
+		var batches int
+		err := releaseHostedCaptureBatches(t.Context(), 1, limit, func(_ context.Context, after *reviewexec.ReleasedHostedCapture) ([]reviewexec.ReleasedHostedCapture, error) {
+			batches++
+			if batches%2 == 0 {
+				return nil, nil // a short seek triggers a bounded rewind
+			}
+			if after != nil {
+				t.Fatal("expected a fresh head after the rewind")
+			}
+			return []reviewexec.ReleasedHostedCapture{{AttemptID: "synthetic", CaptureSHA256: "capture"}}, nil
+		})
+		if err != nil || batches != limit {
+			t.Fatalf("batch count = %d, want %d; error %v", batches, limit, err)
+		}
 	}
 }

@@ -2,9 +2,12 @@ package reviewexec
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
@@ -26,5 +29,13 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 	}
 	if _, err := projectActionsJobLog(request, reviewprovider.ActionsJobLog{JobID: 8}); err == nil {
 		t.Fatal("another job's log was accepted")
+	}
+}
+
+func TestActionsJobLogWindowErrorIsTerminal(t *testing.T) {
+	err := actionsDiagnosticProviderFailure(fmt.Errorf("reader: %w", reviewprovider.ErrJobLogLineExceedsPageWindow))
+	var failure *core.Error
+	if !errors.As(err, &failure) || failure.Status != 422 || failure.Code != "actions_job_log_line_exceeds_page_window" || failure.Details != nil {
+		t.Fatalf("unexpected public error: %#v", err)
 	}
 }

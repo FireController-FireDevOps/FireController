@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -231,6 +232,34 @@ func TestReadActionsJobLogRequiresExactRepositoryBeforeSignedStorage(t *testing.
 			server.Close()
 			if err == nil || got.JobID != 0 || metadata != movedAt || redirect != movedAt-1 || storage != 0 {
 				t.Fatalf("moved binding was trusted: job=%d err=%v reads=%d/%d/%d", got.JobID, err, metadata, redirect, storage)
+			}
+		})
+	}
+}
+
+func TestScanJobLogPageWindow(t *testing.T) {
+	const offset int64 = 17
+	cases := []struct {
+		name, body string
+		extra      int64
+		wantOffset int64
+		wantLines  int
+		wantErr    error
+	}{
+		{"overlong", strings.Repeat("x", jobLogPageRead) + "\nend\n", 0, -1, 0, ErrJobLogLineExceedsPageWindow},
+		{"one complete line before cut", "ok\n" + strings.Repeat("x", jobLogPageRead), 1, offset + 3, 1, nil},
+		{"exact EOF", strings.Repeat("x", jobLogPageRead), 0, -1, 1, nil},
+		{"short response", "partial", jobLogPageRead, offset, 0, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.NewReader(tc.body)
+			out, err := scanJobLogPage(context.Background(), body, offset, offset+int64(len(tc.body))+tc.extra, offset, true)
+			if err != tc.wantErr || out.NextOffset != tc.wantOffset || out.ResumeOffset != -1 || len(out.Page) != tc.wantLines {
+				t.Fatalf("err=%v next=%d resume=%d lines=%d", err, out.NextOffset, out.ResumeOffset, len(out.Page))
+			}
+			if consumed := len(tc.body) - body.Len(); consumed != min(len(tc.body), jobLogPageRead) {
+				t.Fatalf("consumed %d bytes", consumed)
 			}
 		})
 	}
