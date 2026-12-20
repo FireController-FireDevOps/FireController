@@ -584,8 +584,7 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 			slog.Info("mcp_events_delivered", "subscription", sub.ID, "event", eventID)
 			return true
 		case status == http.StatusGone:
-			slog.Info("mcp_events_subscription_dropped", "subscription", sub.ID, "reason", "gone")
-			_ = d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID)
+			logCallbackGoneDrop(slog.Default(), sub.ID, d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID))
 			return false
 		case status == http.StatusRequestEntityTooLarge || attempt >= len(eventRetryDelays):
 			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "failure_class", callbackFailureClass(err))
@@ -600,6 +599,15 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 			sub = current
 		}
 	}
+}
+
+// Report the terminal callback response separately from its local cleanup result.
+func logCallbackGoneDrop(logger *slog.Logger, subscription string, err error) {
+	if err != nil {
+		logger.Warn("mcp_events_subscription_drop_unconfirmed", "subscription", subscription, "reason", "gone")
+		return
+	}
+	logger.Info("mcp_events_subscription_dropped", "subscription", subscription, "reason", "gone")
 }
 
 func maxTimeForReminder(oldest, last time.Time) time.Time {

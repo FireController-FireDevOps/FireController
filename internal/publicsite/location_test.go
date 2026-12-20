@@ -3,6 +3,7 @@ package publicsite
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -283,4 +284,85 @@ func TestLinkedPublicationSnapshotValidationAndStaleDynamicAllowlist(t *testing.
 			t.Fatal("missing pinned source accepted")
 		}
 	})
+}
+
+func TestLinkedBlockerCompletionRetainsEachSelectedJobRevision(t *testing.T) {
+	f := newPublicationFixture(t)
+	jobsURL := f.base() + "/jobs"
+	create := func(title string) string {
+		t.Helper()
+		var result struct {
+			ID string `json:"id"`
+		}
+		w := f.call(t, "POST", jobsURL, f.admin, "create-"+title, map[string]any{"title": title, "worker_id": f.worker})
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return result.ID
+	}
+	blocker, first, second, unselected := create("blocker"), create("first"), create("second"), create("unselected")
+	patch := func(job, key string, body any) {
+		t.Helper()
+		if w := f.call(t, "PATCH", jobsURL+"/"+job, f.admin, key, body); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	for _, id := range []string{first, second, unselected} {
+		patch(id, "blocked-"+id, map[string]any{
+			"expected_revision": 1, "add_blocker": map[string]any{"kind": "job", "job_id": blocker},
+		})
+	}
+	for _, id := range []string{first, second} {
+		w := f.call(t, "PUT", jobsURL+"/"+id+"/summary", f.admin, "summary-"+id, map[string]any{
+			"expected_job_revision": 2, "expected_revision": 0, "title": "Approved milestone", "body": "Approved text",
+		})
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	m := testPublicManifest()
+	m.JobRefs = []JobRef{
+		{Key: "first", JobID: first, SummaryRevision: 1},
+		{Key: "second", JobID: second, SummaryRevision: 1},
+	}
+	if w := f.apply(t, Approved{0, true, m}, "selected-fanout"); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	initial := f.public(t)
+	count := func(s Snapshot, required string) int {
+		t.Helper()
+		if len(s.Content.Progress) != 2 {
+			t.Fatalf("expected only the two selected jobs: %+v", s.Content.Progress)
+		}
+		var n int
+		for _, card := range s.Content.Progress {
+			if card.Title != "Approved milestone" || card.Description != "Approved text" {
+				t.Fatalf("lost the selected summary revision: %+v", card)
+			}
+			if card.Status == required {
+				n++
+			}
+		}
+		return n
+	}
+	if count(initial, "blocked") != 2 {
+		t.Fatal("both initial selections must be blocked", initial)
+	}
+
+	completion := map[string]any{"expected_revision": 1, "status": "completed"}
+	patch(blocker, "finish-shared-blocker", completion)
+	current := f.public(t)
+	if current.Generation != initial.Generation || current.Revision != initial.Revision+2 || count(current, "active") != 2 {
+		t.Fatalf("expected one public snapshot per changed selected job: initial=%+v current=%+v", initial, current)
+	}
+	history := fmt.Sprintf("/api/v1/public/projects/showcase/history/%d?generation=%s", initial.Revision+1, initial.Generation)
+	w := f.call(t, "GET", history, "", "", nil)
+	var intermediate Snapshot
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &intermediate) != nil || count(intermediate, "active") != 1 || count(intermediate, "blocked") != 1 {
+		t.Fatal("the intermediate selected-job revision must remain readable", w.Code, w.Body.String())
+	}
+	patch(blocker, "finish-shared-blocker", completion)
+	if replay := f.public(t); !reflect.DeepEqual(replay, current) {
+		t.Fatal("idempotent blocker replay changed the public snapshot", replay)
+	}
 }
