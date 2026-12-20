@@ -41,6 +41,7 @@ function render(
   exact?: HealthIssueDetail,
   staleBanner = false,
   stuckWork?: HealthIssueList['stuck_work'],
+  staleExact = false,
 ) {
   const client = new QueryClient();
   const session = {
@@ -66,6 +67,14 @@ function render(
     client
       .getQueryCache()
       .find({ queryKey: [...key, 'banner'] })
+      ?.setState({
+        status: 'error',
+        error: new ApiError('storage_unavailable', 'Try again.', 503),
+      });
+  if (staleExact && exact)
+    client
+      .getQueryCache()
+      .find({ queryKey: [...key, 'issue', exact.id] })
       ?.setState({
         status: 'error',
         error: new ApiError('storage_unavailable', 'Try again.', 503),
@@ -271,6 +280,15 @@ describe('Health page', () => {
     const terminalDetail = render(`/${open.id}`, false, [older], 'project_home', history, terminal);
     expect(terminalDetail).toContain('Confirmed resolution.');
     expect(terminalDetail).not.toContain(newer.detail);
+  });
+
+  it('continues rendering one resolve form when the cached banner and detail both fail to refresh', () => {
+    const html = render(`/${open.id}`, true, [open], 'project_home', undefined, open, true, undefined, true);
+    expect(html).toContain('Could not refresh health issues. Showing the last known list.');
+    expect(html).toContain('Could not refresh this issue. Showing the last known details.');
+    expect(html).toContain(open.detail);
+    expect(html.match(/placeholder="What fixed it"/g)).toHaveLength(1);
+    expect(html.match(/>Resolve issue<\/button>/g)).toHaveLength(1);
   });
 
   it('stores confirmed resolution in existing caches without changing other banner fields', () => {
