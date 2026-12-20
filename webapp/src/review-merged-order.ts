@@ -8,9 +8,9 @@ export function finishedAt(pull: ReviewPullSummary): string | undefined {
 }
 
 // Date.parse normalizes UTC offsets but only retains milliseconds. Keep
-// the remaining RFC3339 fractional digits separately to avoid precision loss.
+// up to nine RFC3339 fractional digits separately, matching native precision.
 const finishSubmilliseconds = (timestamp: string) =>
-  Number((/\.(\d{1,9})(?:Z|[+-]\d{2}:\d{2})$/iu.exec(timestamp)?.[1] ?? '').padEnd(9, '0').slice(3));
+  Number((/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/iu.exec(timestamp)?.[1] ?? '').padEnd(9, '0').slice(3, 9));
 
 // Only presentation changes: stored positions, page cursors and the open
 // review order remain authoritative. A loaded merged block reads oldest to
@@ -24,12 +24,10 @@ export function recentMergedDisplayOrder(items: ReviewPullSummary[]): ReviewPull
     }
     let end = start;
     while (end < result.length && finished(result[end])) end++;
-    const block = result
-      .slice(start, end)
-      .map((pull, index) => {
-        const timestamp = finishedAt(pull) ?? '';
-        return { pull, index, time: Date.parse(timestamp), submilliseconds: finishSubmilliseconds(timestamp) };
-      });
+    const block = result.slice(start, end).map((pull, index) => {
+      const timestamp = finishedAt(pull) ?? '';
+      return { pull, index, time: Date.parse(timestamp), submilliseconds: finishSubmilliseconds(timestamp) };
+    });
     block.sort((a, b) => {
       const aKnown = Number.isFinite(a.time),
         bKnown = Number.isFinite(b.time);
