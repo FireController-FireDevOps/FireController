@@ -77,8 +77,10 @@ A single-target CLI wait asks for best-effort failed test names when the require
 
 Use `--main-job PR:WORKFLOW_ID:EXACT_NAME` (quote names containing spaces). It
 adds exact run and job progress to the usual terminal wait; add
-`--return-on-start PR` to end that wait when the named job is running. For
-example:
+`--return-on-start PR` to end that wait when it observes the named job in
+`running` state. If the job starts and completes between observations,
+`completed` alone does not satisfy this option; the wait can stay pending while
+required CI is unsettled. For example:
 
 ```sh
 fc reviews ci-wait --target 42:FULL_HEAD_SHA:FULL_BASE_SHA \
