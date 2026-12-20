@@ -165,7 +165,8 @@ describe('per-PR inline retained review history', () => {
     ).not.toContain('review-history-files');
     const controls = html.match(/aria-controls="([^"]+)"/u)?.[1];
     expect(controls).toBeTruthy();
-    expect(html).toContain(`aria-describedby="${controls}-summary"`);
+    expect(html).toContain(`aria-describedby="${controls}-summary ${controls}-counts"`);
+    expect(html).toContain(`class="review-history-counts" id="${controls}-counts"`);
     expect(html).toContain(`id="${controls}-summary"`);
     expect(html).toContain('<div class="review-history-flags"></div>');
   });

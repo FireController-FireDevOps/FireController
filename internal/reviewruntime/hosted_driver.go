@@ -428,7 +428,11 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 		}
 		return preparation, reviewHold("hosted_allowance_unproven")
 	}
-	if _, err := retainHostedBaseline(ctx, d.provider, d.captures, d.engine, attempt, anchor, actor, d.providerActor()); err != nil {
+	if ref, err := retainHostedBaseline(ctx, d.provider, d.captures, d.engine, attempt, anchor, actor, d.providerActor(), d.wait); err != nil {
+		// Name the failed stage so a hold is classifiable without a database
+		// read: no capture means collection failed; a capture means indexing did.
+		slog.Warn("hosted standing baseline not retained", "operation", operation.ID, "attempt", attempt.ID, "pull", operation.PullNumber,
+			"capture", ref.ID, "cause", hostedFailureCause(err))
 		return preparation, reviewHold("standing_baseline_unproven")
 	}
 	if err := publishPreparedAttempt(ctx, d.engine, operation.ProjectID, attempt.ID, plan); err != nil {

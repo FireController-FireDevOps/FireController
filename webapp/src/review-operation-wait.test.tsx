@@ -34,6 +34,15 @@ const progress: ReviewRoundProgress = {
 afterEach(() => vi.useRealTimers());
 
 describe('retained automatic review waiting', () => {
+  it('accepts real UTC dates and rejects calendar rollover without changing the deadline grammar', () => {
+    for (const channel of ['cli', 'hosted'] as const) {
+      for (const retry_not_before of ['2028-02-29T12:00:00Z', '2028-02-29T12:00:00.123456789Z'])
+        expect(validOperationWait({ ...wait, retry_not_before }, channel)).toBe(true);
+      for (const retry_not_before of ['2026-02-30T12:00:00Z', '2026-02-29T12:00:00Z', '2028-02-29T12:00:00+00:00'])
+        expect(validOperationWait({ ...wait, retry_not_before }, channel)).toBe(false);
+    }
+  });
+
   it('labels future and due deadlines without promising a provider start', () => {
     vi.useFakeTimers();
     vi.setSystemTime('2026-10-30T12:00:00Z');

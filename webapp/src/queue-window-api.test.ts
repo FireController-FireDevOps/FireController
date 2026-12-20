@@ -158,7 +158,10 @@ describe('bounded recent and merged queue reads', () => {
     vi.stubGlobal('fetch', fetch);
     await api.reviewQueue({ view: 'active', limit: 2 });
     await api.reviewQueue({ view: 'finished', limit: 2, cursor: 'history_cursor' });
-    expect(fetch.mock.calls.map(call => new URL(String(call[0])).searchParams.get('view'))).toEqual(['active', 'finished']);
+    expect(fetch.mock.calls.map((call) => new URL(String(call[0])).searchParams.get('view'))).toEqual([
+      'active',
+      'finished',
+    ]);
     expect(new URL(String(fetch.mock.calls[1][0])).searchParams.get('cursor')).toBe('history_cursor');
     api.close();
   });

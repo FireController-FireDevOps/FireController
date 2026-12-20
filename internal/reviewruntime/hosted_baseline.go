@@ -12,11 +12,17 @@ import (
 // retainHostedBaseline collects every hosted body once after available allowance
 // is durably retained. Query-only observations remain diagnostic source; their
 // nil review collections cannot prove absence of an earlier standing Run ID.
-func retainHostedBaseline(ctx context.Context, provider HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, anchor reviewexec.Anchor, postingActor, providerActor reviewprovider.Author) (CaptureReference, error) {
+//
+// The capture file is written before its journal row, and the row write shares
+// the single writer: under writer contention it can miss its 2 s deadline even
+// though the collected history is complete. A retryable refusal re-records the
+// same immutable capture (an exact replay is idempotent by checksum) until the
+// baseline budget ends, instead of holding the review (#217, 20 Dec 2026).
+func retainHostedBaseline(ctx context.Context, provider HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, anchor reviewexec.Anchor, postingActor, providerActor reviewprovider.Author, wait func(context.Context, time.Duration) error) (CaptureReference, error) {
 	fail := func() (CaptureReference, error) {
 		return CaptureReference{}, core.Fail("review_held", "The complete pre-post hosted history is unavailable.", 409)
 	}
-	if ctx == nil || provider == nil || captures == nil || engine == nil || attempt.State != "preparing" || attempt.Revision != 1 {
+	if ctx == nil || provider == nil || captures == nil || engine == nil || wait == nil || attempt.State != "preparing" || attempt.Revision != 1 {
 		return fail()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -60,8 +66,16 @@ func retainHostedBaseline(ctx context.Context, provider HostedRecoveryReader, ca
 	if !retained.Snapshot.Complete || retained.Snapshot.IssueComments == nil || retained.Snapshot.Reviews == nil || retained.Snapshot.ReviewComments == nil || !hostedBaselineQueryPresent(retained.Snapshot, query) {
 		return ref, core.Fail("review_held", "The complete pre-post hosted history is unavailable.", 409)
 	}
-	_, err = engine.RecordHostedObservation(ctx, attempt.ProjectID, attempt.ID, reviewexec.HostedObservationInput{Kind: "allowance_query", CaptureID: ref.ID, CaptureSHA256: ref.SHA256, CaptureBytes: ref.Bytes, StartedAt: retained.StartedAt.Format(time.RFC3339Nano), FinishedAt: retained.FinishedAt.Format(time.RFC3339Nano), ObservedAt: retained.Snapshot.ObservedAt.Format(time.RFC3339Nano), ExpectedAnchor: query.Anchor, Intent: query.Intent})
-	return ref, err
+	input := reviewexec.HostedObservationInput{Kind: "allowance_query", CaptureID: ref.ID, CaptureSHA256: ref.SHA256, CaptureBytes: ref.Bytes, StartedAt: retained.StartedAt.Format(time.RFC3339Nano), FinishedAt: retained.FinishedAt.Format(time.RFC3339Nano), ObservedAt: retained.Snapshot.ObservedAt.Format(time.RFC3339Nano), ExpectedAnchor: query.Anchor, Intent: query.Intent}
+	for {
+		_, err = engine.RecordHostedObservation(ctx, attempt.ProjectID, attempt.ID, input)
+		if err == nil || !retryableHostedRetention(err) || ctx.Err() != nil {
+			return ref, err
+		}
+		if waitErr := wait(ctx, 250*time.Millisecond); waitErr != nil {
+			return ref, err
+		}
+	}
 }
 
 func hostedBaselineQueryPresent(snapshot reviewprovider.HostedPublicationSnapshot, query reviewexec.HostedAllowanceQuery) bool {

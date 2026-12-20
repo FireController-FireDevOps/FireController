@@ -162,62 +162,65 @@ describe('read-only coordination rendering', () => {
 });
 
 describe('worker pending-note placement', () => {
-  it.each(['project_one', 'project_other'])('shows direct pending notes only for the verified worker project (%s)', (workerProject) => {
-    const client = new QueryClient();
-    const key = ['fc', 'connection_one', 'instance_one', 'project_one', ''] as const;
-    const workerId = 'worker_one';
-    client.setQueryData([...key, 'worker', workerId], {
-      id: workerId,
-      project_id: workerProject,
-      name: 'Worker display name',
-    });
-    client.setQueryData([...key, 'worker-pause', workerId], {
-      worker_id: workerId,
-      paused: false,
-      revision: 0,
-      reason: '',
-    });
-    client.setQueryData([...key, 'worker-primary', workerId], { worker_id: workerId, job_id: '', revision: 0 });
-    client.setQueryData(
-      [...key, 'notes', { worker_id: workerId, include_assigned_jobs: false, status: 'pending', limit: 5 }, ''],
-      { items: [{ ...summary, status: 'pending' }], has_more: false },
-    );
-    const session = {
-      controller: new AbortController(),
-      project: { id: 'project_one' },
-      actions: new BrowserActionMemory(),
-      api: { browserCapabilities: { allow_writes: false, can_edit_presentation: false } },
-    } as Session;
-    const router = createMemoryRouter(
-      [{ path: '/projects/project_one/workers/:workerId', element: <WorkerCoordinationView /> }],
-      { initialEntries: [home + '/workers/' + workerId] },
-    );
-    try {
-      const html = renderToStaticMarkup(
-        <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
-          >
-            <RouterProvider router={router} />
-          </WorkspaceContext.Provider>
-        </QueryClientProvider>,
+  it.each(['project_one', 'project_other'])(
+    'shows direct pending notes only for the verified worker project (%s)',
+    (workerProject) => {
+      const client = new QueryClient();
+      const key = ['fc', 'connection_one', 'instance_one', 'project_one', ''] as const;
+      const workerId = 'worker_one';
+      client.setQueryData([...key, 'worker', workerId], {
+        id: workerId,
+        project_id: workerProject,
+        name: 'Worker display name',
+      });
+      client.setQueryData([...key, 'worker-pause', workerId], {
+        worker_id: workerId,
+        paused: false,
+        revision: 0,
+        reason: '',
+      });
+      client.setQueryData([...key, 'worker-primary', workerId], { worker_id: workerId, job_id: '', revision: 0 });
+      client.setQueryData(
+        [...key, 'notes', { worker_id: workerId, include_assigned_jobs: false, status: 'pending', limit: 5 }, ''],
+        { items: [{ ...summary, status: 'pending' }], has_more: false },
       );
-      if (workerProject !== 'project_one') {
-        expect(html).not.toContain('Pending notes');
-        expect(html).not.toContain('Preview &lt;img src=x&gt;');
-        return;
+      const session = {
+        controller: new AbortController(),
+        project: { id: 'project_one' },
+        actions: new BrowserActionMemory(),
+        api: { browserCapabilities: { allow_writes: false, can_edit_presentation: false } },
+      } as Session;
+      const router = createMemoryRouter(
+        [{ path: '/projects/project_one/workers/:workerId', element: <WorkerCoordinationView /> }],
+        { initialEntries: [home + '/workers/' + workerId] },
+      );
+      try {
+        const html = renderToStaticMarkup(
+          <QueryClientProvider client={client}>
+            <WorkspaceContext.Provider
+              value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
+            >
+              <RouterProvider router={router} />
+            </WorkspaceContext.Provider>
+          </QueryClientProvider>,
+        );
+        if (workerProject !== 'project_one') {
+          expect(html).not.toContain('Pending notes');
+          expect(html).not.toContain('Preview &lt;img src=x&gt;');
+          return;
+        }
+        expect(html.indexOf('Worker display name')).toBeLessThan(html.indexOf('Pending notes'));
+        expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('Explicit pause'));
+        expect(html).toContain('Preview &lt;img src=x&gt;');
+        expect(html).toContain('Primary job');
+        expect(html).not.toContain('Notes for this worker');
+        expect(html).toContain('View all notes and history');
+      } finally {
+        router.dispose();
+        client.clear();
       }
-      expect(html.indexOf('Worker display name')).toBeLessThan(html.indexOf('Pending notes'));
-      expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('Explicit pause'));
-      expect(html).toContain('Preview &lt;img src=x&gt;');
-      expect(html).toContain('Primary job');
-      expect(html).not.toContain('Notes for this worker');
-      expect(html).toContain('View all notes and history');
-    } finally {
-      router.dispose();
-      client.clear();
-    }
-  });
+    },
+  );
 });
 
 describe('note URL filter admission', () => {

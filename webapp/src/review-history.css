@@ -551,10 +551,19 @@
     justify-content: flex-start;
     margin: 0;
   }
+  /* The link sits over the title line only, so the lines below it (age, count
+     pills) get the card's full width instead of losing the link's column. */
+  .review-timeline .review-history-row-heading {
+    position: relative;
+  }
+  .review-timeline .review-history-kind {
+    padding-right: 6.5rem;
+  }
   .review-timeline .review-history-details-link {
-    align-self: flex-start;
-    padding-top: 10px;
-    padding-left: 0;
+    position: absolute;
+    top: 0;
+    right: 0;
+    padding: 10px 12px 4px 8px;
     font-size: 0.7rem;
   }
 }
