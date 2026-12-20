@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -107,6 +108,60 @@ func TestCoordinationImportBackupPreservesOriginalAndEvolvedState(t *testing.T) 
 	}
 	if !reflect.DeepEqual(beforeFiles, restoreTree(t, bundle.Path)) || !reflect.DeepEqual(beforeRows, backupRows(t, f.store.DB())) {
 		t.Fatal("inspection or restore changed original bundle or source")
+	}
+}
+
+func TestCoordinationImportBackupRoundTripsAcrossProvenancePages(t *testing.T) {
+	f, batch, _ := coordinationImportRestoreFixture(t)
+	revision := int64(1)
+	batch.ExpectedRevision = &revision
+	template := batch.Jobs[0]
+	template.Checkpoints = nil
+	batch.Jobs = make([]jobs.PreparedJob, 25)
+	for i := range batch.Jobs {
+		batch.Jobs[i] = template
+		batch.Jobs[i].SourceKey = "additional-job-" + strconv.Itoa(i)
+	}
+	path := "/api/v1/projects/" + f.project + "/coordination/imports"
+	preview := f.request(t, "POST", path+"/preview", batch)
+	f.request(t, "POST", path+"/apply", coordimport.ApplyRequest{Batch: batch, PreviewSHA256: preview["preview_sha256"].(string)})
+
+	// The original job makes 26 records, crossing the 25-row provenance page.
+	// Its key sorts after the additional jobs, independently checking the second page.
+	checkPages := func(db *sql.DB) {
+		t.Helper()
+		var count int
+		var lastKey string
+		if err := db.QueryRow(`SELECT COUNT(*), MAX(source_key COLLATE BINARY) FROM coordination_import_records WHERE project_id=? AND source=?`, f.project, batch.Source).Scan(&count, &lastKey); err != nil || count != 26 || lastKey != "source-job" {
+			t.Fatalf("ordinary provenance did not span both pages: count=%d last=%q err=%v", count, lastKey, err)
+		}
+	}
+	checkPages(f.store.DB())
+	sourceRows := backupRows(t, f.store.DB())
+	bundle := restoreBundle(t, f)
+	before := restoreTree(t, bundle.Path)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal("inspect ordinary paged provenance:", err)
+	}
+	target := filepath.Join(t.TempDir(), "restored-pages")
+	receipt, err := Restore(t.Context(), bundle.Path, target)
+	if err != nil || receipt.State != "inactive" {
+		t.Fatal("restore ordinary paged provenance:", err)
+	}
+	restored, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	checkPages(restored)
+	restoredRows := backupRows(t, restored)
+	for _, table := range []string{"coordination_import_state", "coordination_import_records", "coordination_import_batches"} {
+		if sourceRows[table] == "" || restoredRows[table] != sourceRows[table] {
+			t.Fatalf("paged restore changed %s mappings or history", table)
+		}
+	}
+	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) || !reflect.DeepEqual(sourceRows, backupRows(t, f.store.DB())) {
+		t.Fatal("inspect or restore changed the ordinary fixture source or bundle")
 	}
 }
 

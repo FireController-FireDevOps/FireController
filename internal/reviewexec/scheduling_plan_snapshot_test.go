@@ -104,3 +104,72 @@ func TestAutomaticDependencyIndexUsesOnlyRetainedParentIdentity(t *testing.T) {
 		}
 	}
 }
+
+type automaticPlannerContextFixture struct {
+	context.Context
+	err error
+}
+
+func (c automaticPlannerContextFixture) Err() error { return c.err }
+
+func TestAutomaticProjectReadDeadlineIsLocalOnly(t *testing.T) {
+	ok := t.Context()
+	deadline := automaticPlannerContextFixture{ok, context.DeadlineExceeded}
+	canceled := automaticPlannerContextFixture{ok, context.Canceled}
+	shared := core.Fail("overloaded", "storage busy", 503)
+	for _, c := range []struct {
+		name             string
+		parent, snapshot context.Context
+		started          bool
+		readErr          error
+		want             bool
+	}{
+		{"driver deadline may mask shared error", ok, deadline, true, context.DeadlineExceeded, false},
+		{"local deadline at return", ok, deadline, true, nil, true},
+		{"parent canceled", canceled, deadline, true, context.DeadlineExceeded, false},
+		{"parent expired", deadline, deadline, true, context.DeadlineExceeded, false},
+		{"connection not acquired", ok, deadline, false, context.DeadlineExceeded, false},
+		{"shared error concurrent with deadline", ok, deadline, true, shared, false},
+		{"read canceled", ok, canceled, true, context.Canceled, false},
+		{"query reports deadline without local expiry", ok, ok, true, context.DeadlineExceeded, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := projectReadDeadline(c.parent, c.snapshot, c.started, c.readErr); got != c.want {
+				t.Fatalf("project-local deadline = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestAutomaticProjectScanContinuesOnlyAfterLocalDeadline(t *testing.T) {
+	shared := core.Fail("overloaded", "storage busy", 503)
+	local := &automaticProjectDeadlineError{shared}
+	for _, c := range []struct {
+		name        string
+		first       error
+		secondWorks bool
+		wantVisits  []string
+		wantErr     error
+		wantWorked  bool
+	}{
+		{"later project commits", local, true, []string{"a", "b"}, nil, true},
+		{"keep first deadline if nothing commits", local, false, []string{"a", "b", "c"}, local, false},
+		{"do not swallow shared pressure", shared, true, []string{"a"}, shared, false},
+		{"do not swallow unexpected cancellation", context.Canceled, true, []string{"a"}, context.Canceled, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var cursor string
+			var visits []string
+			worked, err := scanAutomaticProjects(t.Context(), []string{"a", "b", "c"}, &cursor, func(project string) (bool, error) {
+				visits = append(visits, project)
+				if project == "a" {
+					return false, c.first
+				}
+				return project == "b" && c.secondWorks, nil
+			})
+			if worked != c.wantWorked || err != c.wantErr || !reflect.DeepEqual(visits, c.wantVisits) || cursor != c.wantVisits[len(c.wantVisits)-1] {
+				t.Fatalf("worked %v error %v visits %v cursor %q", worked, err, visits, cursor)
+			}
+		})
+	}
+}

@@ -559,7 +559,8 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 		return receipt{}, err
 	}
 	next.Revision++
-	next.UpdatedAt = timestamp()
+	changedAt := time.Now().UTC()
+	next.UpdatedAt = changedAt.Format(time.RFC3339Nano)
 	res, err := tx.ExecContext(ctx, `UPDATE jobs SET title=?,brief=?,worker_id=NULLIF(?,''),status=?,revision=?,updated_at=?
 				WHERE project_id=? AND id=? AND revision=?`, next.Title, next.Brief, next.WorkerID, next.Status,
 		next.Revision, next.UpdatedAt, scope.ProjectID, jobID, current.Revision)
@@ -586,7 +587,7 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	if resetQuiet || timeout != previousTimeout {
 		quietSince := int64(0)
 		if resetQuiet {
-			quietSince = time.Now().Unix()
+			quietSince = changedAt.Unix()
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO job_wait_clocks(project_id,job_id,quiet_since_unix,quiet_timeout_seconds)
 			VALUES(?,?,?,?) ON CONFLICT(project_id,job_id) DO UPDATE SET

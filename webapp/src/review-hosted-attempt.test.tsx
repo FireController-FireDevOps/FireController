@@ -27,12 +27,19 @@ describe('selected Hosted attempt', () => {
     expect(render({ ...attempt, channel: 'cli' })).toBe('');
   });
 
-  it('shows no timestamp or liveness for unavailable evidence', () => {
-    const html = renderToStaticMarkup(
-      <HostedAttemptObservation value={{ ...identity, state: 'check_evidence_unavailable' }} />,
-    );
-    expect(html).toContain('No exact observation');
-    expect(html).not.toMatch(/<time|href=|running|finished/);
+  it.each([
+    ['not_observed', 'No stored Hosted diagnostic is available for this attempt.'],
+    ['check_evidence_unavailable', 'No exact observation can be shown for this attempt.'],
+    ['result_unavailable', 'A finished result was reported, but findings were not imported.'],
+    ['abandoned_locally', 'Abandoned locally. The provider’s current status is unknown.'],
+    ['closed_by_administrator', 'Closed by an administrator. This is not a completed review.'],
+  ] as const)('labels stored %s without inventing current activity or a result link', (state, copy) => {
+    const html = renderToStaticMarkup(<HostedAttemptObservation value={{ ...identity, state }} />);
+    expect(html).toContain('aria-label="Original Hosted attempt"');
+    expect(html).toContain(`<p>${copy}</p>`);
+    expect(html).toContain(`Stored attempt head <code>${identity.head_sha.slice(0, 12)}</code>`);
+    expect(html).not.toContain(identity.head_sha);
+    expect(html).not.toMatch(/<time|href=|Provider activity was observed|Review completed|Currently running/u);
   });
 
   it('labels a persisted observation without claiming current activity or completion', () => {
@@ -41,7 +48,7 @@ describe('selected Hosted attempt', () => {
       <HostedAttemptObservation value={{ ...identity, state: 'check_observed', observed_at }} />,
     );
     expect(html).toContain('Provider activity was observed');
-    expect(html).toContain(observed_at);
+    expect(html).toContain(`<time dateTime="${observed_at}">${observed_at}</time>`);
     expect(html).toContain('This does not confirm a review result');
   });
 

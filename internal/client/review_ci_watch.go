@@ -407,6 +407,10 @@ func validCIMainJobObservation(item CIWatchTargetResult, pin CIWatchTarget) bool
 		job.RunID <= 0 || job.RunAttempt <= 0 {
 		return false
 	}
+	// Older servers omit attribution; newer servers report only these exact states.
+	if !oneReviewOf(job.PRAttribution, "", "unproven", "exact_pr_comparison") {
+		return false
+	}
 	url := ciMainJobRunURL.FindStringSubmatch(job.RunURL)
 	if url == nil || !reviewprovider.ValidGitHubRepositoryFullName(url[1]) || url[2] != strconv.FormatInt(job.RunID, 10) {
 		return false

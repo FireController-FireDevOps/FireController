@@ -209,7 +209,7 @@ func TestAgentCIWatchNamesOwnPendingFixesWithoutChangingTheVerdict(t *testing.T)
 }
 
 func TestCIWatchExactJobV4AcknowledgementAndStarted(t *testing.T) {
-	for _, mode := range []string{"started", "ordinary terminal wait", "missing echo", "wrong job", "wrong link", "unrequested wake"} {
+	for _, mode := range []string{"started", "ordinary terminal wait", "exact association", "unproven association", "invalid association", "missing echo", "wrong job", "wrong link", "unrequested wake"} {
 		t.Run(mode, func(t *testing.T) {
 			pin, value := ciWorkflowObservationSample()
 			pin.FailureWorkflowIDs = nil
@@ -217,6 +217,14 @@ func TestCIWatchExactJobV4AcknowledgementAndStarted(t *testing.T) {
 			item := &value.Targets[0]
 			item.WorkflowObservations = nil
 			item.MainJob = &client.CIMainJobObservation{WorkflowID: 301, Name: "Build: Smoke", RunID: 72, RunAttempt: 2, RunURL: "https://github.com/owner/repo/actions/runs/72", JobID: 34, Status: "running"}
+			switch mode {
+			case "exact association":
+				item.MainJob.PRAttribution = "exact_pr_comparison"
+			case "unproven association":
+				item.MainJob.PRAttribution = "unproven"
+			case "invalid association":
+				item.MainJob.PRAttribution = "all_jobs_checked"
+			}
 			if mode != "ordinary terminal wait" {
 				value.State = "started"
 				value.TimedOut = false
@@ -246,7 +254,7 @@ func TestCIWatchExactJobV4AcknowledgementAndStarted(t *testing.T) {
 			}))
 			defer service.Close()
 			got, err := newClient(t, service).WatchCI(t.Context(), []client.CIWatchTarget{pin}, 0)
-			wantOK := mode == "started" || mode == "ordinary terminal wait"
+			wantOK := mode == "started" || mode == "ordinary terminal wait" || mode == "exact association" || mode == "unproven association"
 			if (err == nil) != wantOK {
 				t.Fatalf("got %+v, %v; want success=%t", got, err, wantOK)
 			}
@@ -254,6 +262,10 @@ func TestCIWatchExactJobV4AcknowledgementAndStarted(t *testing.T) {
 				out := client.AgentCIWatch(got)
 				if out.AllTargetsPassed || out.Targets[0].Phase != "running" || got.Targets[0].State != "pending" {
 					t.Fatal(out)
+				}
+				if diagnostic := out.Targets[0].Diagnostic; diagnostic == nil ||
+					strings.Contains(diagnostic.Explanation, "association with the current PR comparison is unproven") != (mode != "exact association") {
+					t.Fatalf("named job diagnostic lost attribution qualification: %+v", diagnostic)
 				}
 			}
 		})

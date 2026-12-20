@@ -125,15 +125,24 @@ func (e *Engine) executionContext(ctx context.Context, tx *sql.Tx, operation Ope
 // readAdmission uses one finite read-only snapshot without retaining credentials
 // or changing any journal state. These methods are for trusted in-process use.
 func (e *Engine) readAdmission(ctx context.Context, read func(context.Context, *sql.Tx) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	return e.readAdmissionWithProjectDeadline(ctx, read, false)
+}
+
+func (e *Engine) readAdmissionWithProjectDeadline(parent context.Context, read func(context.Context, *sql.Tx) error, classifyProjectDeadline bool) error {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	tx, err := e.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err == nil {
+	started := err == nil
+	if started {
 		defer tx.Rollback()
 		err = read(ctx, tx)
 	}
 	if ctx.Err() != nil {
-		return core.Fail("overloaded", "Local review verification could not finish within its bounded request; retry the local check.", 503)
+		overload := core.Fail("overloaded", "Local review verification could not finish within its bounded request; retry the local check.", 503)
+		if classifyProjectDeadline && projectReadDeadline(parent, ctx, started, err) {
+			return &automaticProjectDeadlineError{overload}
+		}
+		return overload
 	}
 	return core.NormalizeStorageError(err)
 }

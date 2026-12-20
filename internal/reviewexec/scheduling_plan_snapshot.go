@@ -44,7 +44,8 @@ func automaticPlanErrorReason(err error) string {
 	if automaticProjectRefused(err) {
 		return "local_planning_state_invalid"
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	var deadline *automaticProjectDeadlineError
+	if errors.As(err, &deadline) || errors.Is(err, context.DeadlineExceeded) {
 		return "local_planning_deadline"
 	}
 	if errors.Is(err, context.Canceled) {
@@ -62,4 +63,50 @@ func automaticPlanErrorReason(err error) string {
 		}
 	}
 	return "local_planning_failed"
+}
+
+// Only expiration of a project's own read, after it got a transaction, can
+// give another project a chance in the same pass. The driver can return a
+// deadline after lock waits or hide another failure once the context expires;
+// require a successful callback instead of inferring locality from its error.
+// Unknown query errors,
+// shared storage pressure and caller cancellation are not project-local.
+type automaticProjectDeadlineError struct{ error }
+
+func (e *automaticProjectDeadlineError) Unwrap() error { return e.error }
+
+func projectReadDeadline(parent, snapshot context.Context, started bool, readErr error) bool {
+	return parent.Err() == nil && errors.Is(snapshot.Err(), context.DeadlineExceeded) &&
+		started && readErr == nil
+}
+
+func scanAutomaticProjects(ctx context.Context, projects []string, cursor *string, generate func(string) (bool, error)) (bool, error) {
+	var firstDeadline error
+	for _, project := range projects {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		*cursor = project
+		worked, err := generate(project)
+		if automaticProjectRefused(err) {
+			continue
+		}
+		var deadline *automaticProjectDeadlineError
+		if errors.As(err, &deadline) {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			if firstDeadline == nil {
+				firstDeadline = err
+			}
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if worked {
+			return true, nil
+		}
+	}
+	return false, firstDeadline
 }

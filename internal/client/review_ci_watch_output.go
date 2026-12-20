@@ -121,6 +121,9 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 			"completed":          "The exact named job completed; required CI still has its separate pending verdict.",
 			"not_observed":       "The run is known but no exact selected job status was proven.",
 		}[job.Status]
+		if job.PRAttribution != "exact_pr_comparison" {
+			explanation += " The run's association with the current PR comparison is unproven."
+		}
 		action := "Open main_job.run_url for this attempt. "
 		if job.Status == "running" {
 			action += "To wait for the required verdict, omit return_on_start. "

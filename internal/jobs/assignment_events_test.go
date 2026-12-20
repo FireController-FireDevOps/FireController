@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
@@ -175,6 +176,21 @@ func TestReadyEventsOnlyForActiveAssignedJobs(t *testing.T) {
 		}
 	}
 
+	wantQuietRevisionTime := func(id string) {
+		t.Helper()
+		var updated string
+		var quiet int64
+		if err := a.store.DB().QueryRow(`SELECT j.updated_at,c.quiet_since_unix
+			FROM jobs j JOIN job_wait_clocks c ON c.project_id=j.project_id AND c.job_id=j.id
+			WHERE j.project_id=? AND j.id=?`, project, id).Scan(&updated, &quiet); err != nil {
+			t.Fatal(err)
+		}
+		revisionTime, err := time.Parse(time.RFC3339Nano, updated)
+		if err != nil || quiet != revisionTime.Unix() {
+			t.Fatalf("quiet clock %d does not track revision time %q: %v", quiet, updated, err)
+		}
+	}
+
 	parked := create("create-parked", map[string]any{"title": "Planned", "worker_id": second, "status": "parked"})
 	want("parked assignment")
 	edit(first, "progress", parked, 1, map[string]any{"progress": map[string]any{"summary": "still planning"}})
@@ -182,11 +198,14 @@ func TestReadyEventsOnlyForActiveAssignedJobs(t *testing.T) {
 	edit(first, "go", parked, 2, map[string]any{"status": "active"})
 	go1 := parked + "@3->" + second
 	want("parked to active", go1)
+	wantQuietRevisionTime(parked)
 	edit(first, "again", parked, 3, map[string]any{"progress": map[string]any{"summary": "started"}})
 	want("edit while active", go1)
+	wantQuietRevisionTime(parked)
 	edit(second, "pause", parked, 4, map[string]any{"status": "parked"})
 	edit(second, "resume", parked, 5, map[string]any{"status": "active"})
 	want("worker resumes its own job", go1)
+	wantQuietRevisionTime(parked)
 	edit(first, "handoff", parked, 6, map[string]any{"worker_id": third})
 	go2 := parked + "@7->" + third
 	want("handoff while active", go1, go2)
@@ -203,4 +222,5 @@ func TestReadyEventsOnlyForActiveAssignedJobs(t *testing.T) {
 	want("assigned while blocked", go1, go2, go3)
 	edit(first, "finish", blocker, 1, map[string]any{"status": "completed"})
 	want("released by its last blocker", go1, go2, go3, dependent+"@3->"+second)
+	wantQuietRevisionTime(dependent)
 }

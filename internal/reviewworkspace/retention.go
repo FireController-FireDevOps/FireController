@@ -14,8 +14,18 @@ import (
 // batches. Renaming before deletion makes interrupted cleanup resumable without
 // a second persistence model. os.Root confines even nested symlinks to this root.
 // Shared Git caches and durable provider captures are outside this directory.
+// A direct pass cannot overlap the scheduled owner or another direct pass.
 func (m *Manager) Prune(ctx context.Context, disposable func(context.Context, string) (bool, error)) (int, error) {
-	if ctx == nil || disposable == nil || m == nil || m.layout() != nil {
+	if m == nil || ctx == nil || disposable == nil || !m.pruning.CompareAndSwap(false, true) {
+		return 0, errConfiguration
+	}
+	defer m.pruning.Store(false)
+	return m.prune(ctx, disposable)
+}
+
+// prune is called only by the current pruning owner.
+func (m *Manager) prune(ctx context.Context, disposable func(context.Context, string) (bool, error)) (int, error) {
+	if m.layout() != nil {
 		return 0, errConfiguration
 	}
 	root, err := os.OpenRoot(filepath.Join(m.root, "workspaces"))
@@ -186,7 +196,7 @@ func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable fu
 		var cachesChecked time.Time
 		for ctx.Err() == nil {
 			pass, cancel := context.WithTimeout(ctx, 20*time.Second)
-			_, err := m.Prune(pass, disposable)
+			_, err := m.prune(pass, disposable)
 			if err == nil && pass.Err() == nil && maintenance != nil {
 				err = maintenance(pass)
 			}

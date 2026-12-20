@@ -322,7 +322,7 @@ func (e *Engine) updateSourceRefresh(ctx context.Context, tx *sql.Tx, r sourceRe
 const sourceRefreshWorkers = 4
 
 const sourceRefreshSelection = `SELECT q.project_id,q.id,q.revision FROM review_source_refreshes q
- WHERE q.state='queued' AND NOT EXISTS (
+ WHERE q.state='queued' AND q.project_id<>? AND NOT EXISTS (
  SELECT 1 FROM review_source_refreshes busy WHERE busy.project_id=q.project_id AND busy.state IN ('queued','running') AND busy.state='running')
  ORDER BY (q.project_id<=?),q.project_id,q.created_at,q.id LIMIT 1`
 
@@ -505,9 +505,14 @@ func (e *Engine) refreshNextScheduled(ctx context.Context, readers map[string]Ta
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+		// The diagnostic can reserve only while holding claim. Its release can
+		// make this snapshot conservative for one pass, never admit an overlap.
+		e.actionsDiagnosticMu.Lock()
+		diagnosticProject := e.actionsDiagnosticProject
+		e.actionsDiagnosticMu.Unlock()
 		// Cycle eligible projects, then take their oldest queued row.
 		err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			err := tx.QueryRowContext(ctx, sourceRefreshSelection, schedule.lastProject).Scan(&project, &id, &expected)
+			err := tx.QueryRowContext(ctx, sourceRefreshSelection, diagnosticProject, schedule.lastProject).Scan(&project, &id, &expected)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -515,13 +520,6 @@ func (e *Engine) refreshNextScheduled(ctx context.Context, readers map[string]Ta
 		})
 		if err != nil || id == "" {
 			return err
-		}
-		e.actionsDiagnosticMu.Lock()
-		diagnosticBusy := e.actionsDiagnosticProject == project
-		e.actionsDiagnosticMu.Unlock()
-		if diagnosticBusy {
-			schedule.lastProject = project
-			return nil
 		}
 		err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			r, err := readSourceRefresh(ctx, tx, project, id)

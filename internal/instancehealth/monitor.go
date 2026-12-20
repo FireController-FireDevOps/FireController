@@ -457,21 +457,23 @@ func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) 
 	}
 	if stat, err := open(filepath.Join(dir, "memory.stat")); err == nil {
 		var file, shmem uint64
+		var haveFile, haveShmem bool
 		scanner := bufio.NewScanner(stat)
 		for lines := 0; scanner.Scan() && lines < 64; lines++ {
 			name, value, _ := strings.Cut(scanner.Text(), " ")
 			if name == "file" || name == "shmem" {
 				if n, err := strconv.ParseUint(value, 10, 64); err == nil {
 					if name == "file" {
-						file = n
+						file, haveFile = n, true
 					} else {
-						shmem = n
+						shmem, haveShmem = n, true
 					}
 				}
 			}
 		}
 		stat.Close()
-		if file > shmem {
+		// A partial stat cannot prove how much of file is reclaimable.
+		if haveFile && haveShmem && file > shmem {
 			cache := file - shmem
 			if cache > used {
 				// This adjustment cannot belong to the earlier usage read.

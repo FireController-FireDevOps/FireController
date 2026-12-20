@@ -217,9 +217,23 @@ func automaticPullBasisAtRevision(ctx context.Context, tx *sql.Tx, project strin
 	if !validChannel(channel) {
 		return "", invalid()
 	}
-	var hasWorkspace bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_current_pulls' AND type='table')`).Scan(&hasWorkspace); err != nil {
+	hasWorkspace, err := automaticWorkspacePresent(ctx, tx)
+	if err != nil {
 		return "", err
+	}
+	return automaticPullBasisWithWorkspace(ctx, tx, project, pull, channel, basisRevision, hasWorkspace)
+}
+
+func automaticWorkspacePresent(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var present bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_current_pulls' AND type='table')`).Scan(&present)
+	return present, err
+}
+
+// The caller supplies the workspace check from this same transaction.
+func automaticPullBasisWithWorkspace(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string, basisRevision int64, hasWorkspace bool) (string, error) {
+	if !validChannel(channel) {
+		return "", invalid()
 	}
 	h := sha256.New()
 	h.Write([]byte(automaticIntentDigestVersion))
@@ -346,17 +360,13 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 	}
 	// Head identities are explicitly retained-source facts in this planning phase.
 	// This does not perform source IO or claim admission freshness.
-	heads := map[int64]string{}
 	frame, found, readErr := readFrontFrame(ctx, tx, project, channel)
+	var byNumber map[int64]frontPull
 	// This context never escapes this plan or its transaction. Writer admission
 	// constructs and validates a new frame when it repeats the plan.
 	if readErr == nil {
-		ctx = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{project, channel, indexAutomaticFrame(frame), found, nil})
-	}
-	if readErr == nil && found {
-		for _, p := range frame.plans() {
-			heads[p.Pull.Number] = p.Pull.HeadSHA
-		}
+		byNumber = indexAutomaticFrame(frame)
+		ctx = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{project, channel, byNumber, found, nil})
 	}
 	var merged map[int64]SourcePlan
 	var mergedBasis string
@@ -368,6 +378,7 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 	}
 	values := make([]any, 0, len(c.Queue))
 	remaining := []int64{}
+	var checkedWorkspace, hasWorkspace bool
 	for position, pull := range c.Queue {
 		if plan, knownMerged := merged[pull]; knownMerged {
 			control, err := readPullScheduling(ctx, tx, project, pull)
@@ -392,14 +403,21 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 			}
 			continue
 		}
-		basis, err := automaticPullBasisAtRevision(ctx, tx, project, pull, channel, revision)
+		if !checkedWorkspace {
+			hasWorkspace, err = automaticWorkspacePresent(ctx, tx)
+			if err != nil {
+				return "", false, err
+			}
+			checkedWorkspace = true
+		}
+		basis, err := automaticPullBasisWithWorkspace(ctx, tx, project, pull, channel, revision, hasWorkspace)
 		if err != nil {
 			return "", false, err
 		}
 		values = append(values, []any{pull, basis})
-		traceDecision(ctx, pull, heads[pull], "candidate", "source_selection_required", 0)
+		traceDecision(ctx, pull, byNumber[pull].HeadSHA, "candidate", "source_selection_required", 0)
 		if position >= limit {
-			traceDecision(ctx, pull, heads[pull], "held", "queued_prefix", 0)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", "queued_prefix", 0)
 			continue
 		}
 		p, err := readPullScheduling(ctx, tx, project, pull)
@@ -407,7 +425,7 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 			return "", false, err
 		}
 		if p.Paused {
-			traceDecision(ctx, pull, heads[pull], "held", "pull_scheduling_paused", 0)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", "pull_scheduling_paused", 0)
 			continue
 		}
 		pending, err := automaticHostedPendingPullChannel(ctx, tx, project, pull, channel)
@@ -415,7 +433,7 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 			return "", false, err
 		}
 		if pending {
-			traceDecision(ctx, pull, heads[pull], "held", "operation_pending", 0)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", "operation_pending", 0)
 			continue
 		}
 		var seen bool
@@ -425,7 +443,7 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 		if !seen {
 			remaining = append(remaining, pull)
 		} else {
-			traceDecision(ctx, pull, heads[pull], "held", "automatic_intent_retained", 0)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", "automatic_intent_retained", 0)
 		}
 	}
 	facts := []any{values, remaining}
@@ -581,20 +599,9 @@ func (e *Engine) generateAutomaticHosted(ctx context.Context, readers map[string
 	}); err != nil {
 		return false, err
 	}
-	for _, project := range projects {
-		e.automaticCursor = project
-		worked, err := e.generateAutomaticProject(ctx, project, "hosted", readers)
-		if automaticProjectRefused(err) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if worked {
-			return true, nil
-		}
-	}
-	return false, nil
+	return scanAutomaticProjects(ctx, projects, &e.automaticCursor, func(project string) (bool, error) {
+		return e.generateAutomaticProject(ctx, project, "hosted", readers)
+	})
 }
 
 // Automatic planning passes are spaced by settings.review.plan_rescan_seconds
@@ -937,11 +944,11 @@ func (e *Engine) generateAutomaticProject(ctx context.Context, project, channel 
 	}()
 
 	var candidate *automaticProjectPlan
-	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.readAdmissionWithProjectDeadline(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		candidate, err = e.planAutomaticProject(ctx, tx, project, channel, readers)
 		return err
-	})
+	}, true)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

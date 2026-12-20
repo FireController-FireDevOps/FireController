@@ -66,6 +66,39 @@ describe('approved public worker lanes', () => {
     expect(input).toEqual(before);
   });
 
+  it('keeps the same approved work title in each distinct worker lane', () => {
+    const html = renderToStaticMarkup(
+      <PublicWorkerLanes
+        lanes={[
+          {
+            ...lane,
+            label: 'Build team',
+            headline: 'Prepare release',
+            milestones: ['Prepare release', 'Compile assets'],
+          },
+          {
+            ...lane,
+            key: 'approved_docs',
+            label: 'Docs team',
+            headline: 'Prepare release',
+            status: 'blocked',
+            milestones: ['Prepare release', 'Review notes'],
+          },
+        ]}
+      />,
+    );
+    const build = html.split('aria-label="Build team published work"')[1].split('</section>')[0];
+    const docs = html.split('aria-label="Docs team published work"')[1].split('</section>')[0];
+    expect(build).toContain('<h4>Prepare release</h4>');
+    expect(build).toContain('>Active</span>');
+    expect(build).toContain('<li>Compile assets</li>');
+    expect(build).not.toContain('Review notes');
+    expect(docs).toContain('<h4>Prepare release</h4>');
+    expect(docs).toContain('>Blocked</span>');
+    expect(docs).toContain('<li>Review notes</li>');
+    expect(docs).not.toContain('Compile assets');
+  });
+
   it.each(['active', 'blocked', 'parked', 'completed'])(
     'uses the corresponding shared badge for approved %s status',
     (status) => {

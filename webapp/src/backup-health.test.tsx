@@ -103,6 +103,22 @@ describe('private recorded backup status', () => {
       cleanup();
     }
   });
+  it('identifies the affected copy when recorded older-copy cleanup needs attention', () => {
+    const reported: BackupHealth = {
+      ...health,
+      local: { ...health.local, state: 'failed', reason: 'retention_failed' },
+      offsite: [{ ...health.offsite[0], state: 'failed', reason: 'last_attempt_failed' }],
+    };
+    const html = renderToStaticMarkup(<BackupHealthView health={reported} now={now} />);
+    const local = html.split('<strong>Local</strong>')[1].split('</li>')[0];
+    const offsite = html.split('<strong>OneDrive</strong>')[1].split('</li>')[0];
+    expect(local).toContain('Older-copy cleanup needs attention');
+    expect(offsite).toContain('Needs attention');
+    expect(offsite).not.toContain('Older-copy cleanup');
+    const stale = renderToStaticMarkup(<BackupHealthView health={reported} now={now + 121000} />);
+    expect(stale).toContain('Current status could not be checked.');
+    expect(stale).not.toContain('Older-copy cleanup');
+  });
   it('gives the popup a semantic heading distinct from copy labels', () => {
     const html = renderToStaticMarkup(<BackupHealthView health={health} now={now} />);
     expect(html).toContain('<h3 class="backup-health-heading">Backup status</h3>');

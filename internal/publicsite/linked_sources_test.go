@@ -99,6 +99,49 @@ func TestResolveLinkedSourcesUsesPinnedPublicProseAndLiveSafeState(t *testing.T)
 	}
 }
 
+func TestResolveLinkedSourcesKeepsEqualTitlesWithTheirAssignedWorkers(t *testing.T) {
+	f := newPublicationFixture(t)
+	firstJob, _ := installLinkedSourceFixture(t, f)
+	secondJob, secondWorker := linkedID("job_", "d"), linkedID("worker_", "e")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, statement := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO workers(project_id,id,name) VALUES(?,?,'Other worker')`, []any{f.project, secondWorker}},
+		{`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,?,?,?,?,'blocked',1,?,?)`, []any{f.project, secondJob, "Other title", "Other brief", secondWorker, now, now}},
+		{`INSERT INTO job_summary_history(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,1,1,'Approved job title','Second approved job body','principal_author',?,?)`, []any{f.project, secondJob, secondWorker, now}},
+	} {
+		if _, err := f.store.DB().Exec(statement.query, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := testPublicManifest()
+	m.JobRefs = []JobRef{
+		{Key: "first", JobID: firstJob, SummaryRevision: 1},
+		{Key: "second", JobID: secondJob, SummaryRevision: 1},
+	}
+	m.WorkerRefs = []WorkerRef{
+		{Key: "first_lane", WorkerID: f.worker, Label: "Build team"},
+		{Key: "second_lane", WorkerID: secondWorker, Label: "Docs team"},
+	}
+	first := WorkerLane{Key: "first_lane", Label: "Build team", Headline: "Approved job title", Status: "active", Milestones: []string{"Approved job title"}}
+	second := WorkerLane{Key: "second_lane", Label: "Docs team", Headline: "Approved job title", Status: "blocked", Milestones: []string{"Approved job title"}}
+	resolved, err := resolveFixture(t, f, m)
+	if err != nil || !reflect.DeepEqual(resolved.WorkerLanes, []WorkerLane{first, second}) {
+		t.Fatalf("same-title jobs did not stay in their assigned lanes: %#v, %v", resolved.WorkerLanes, err)
+	}
+
+	// With only the first job selected, its title does not populate the second lane.
+	m.JobRefs = m.JobRefs[:1]
+	resolved, err = resolveFixture(t, f, m)
+	second.Headline, second.Status, second.Milestones = "", "idle", []string{}
+	if err != nil || !reflect.DeepEqual(resolved.WorkerLanes, []WorkerLane{first, second}) {
+		t.Fatalf("a selected job populated the wrong worker lane: %#v, %v", resolved.WorkerLanes, err)
+	}
+}
+
 func TestResolveLinkedSourcesRejectsUnavailableSources(t *testing.T) {
 	f := newPublicationFixture(t)
 	jobID, mapID := installLinkedSourceFixture(t, f)

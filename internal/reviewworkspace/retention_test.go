@@ -109,6 +109,12 @@ func TestPruningWorkerIsSingleOwnedAndStopsOnCancellation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("initial pass did not run")
 	}
+	if n, err := f.manager.Prune(t.Context(), func(context.Context, string) (bool, error) {
+		t.Fatal("direct pass reached eligibility while the worker owned pruning")
+		return false, nil
+	}); err == nil || n != 0 {
+		t.Fatalf("direct pass overlapped owner: removed=%d err=%v", n, err)
+	}
 	cancel()
 	select {
 	case err = <-done:
@@ -117,6 +123,22 @@ func TestPruningWorkerIsSingleOwnedAndStopsOnCancellation(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("maintenance did not stop")
+	}
+	// The result is sent before the worker's deferred owner release and close.
+	select {
+	case _, open := <-done:
+		if open {
+			t.Fatal("unexpected second worker result")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pruning owner did not exit")
+	}
+	checked := false
+	if n, err := f.manager.Prune(t.Context(), func(context.Context, string) (bool, error) {
+		checked = true
+		return false, nil
+	}); err != nil || n != 0 || !checked {
+		t.Fatalf("direct pass did not resume after ownership ended: checked=%v removed=%d err=%v", checked, n, err)
 	}
 	if _, err = os.Stat(filepath.Join(f.root, "workspaces", id)); err != nil {
 		t.Fatal("protected attempt removed", err)

@@ -178,17 +178,8 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 			extra++
 		}
 	}
-	// Periodic observations may track many PRs. Only outstanding webhook
-	// demand consumes this allowance, and repeat hints share an existing slot.
-	if extra > 0 && len(s.due)+extra > maxPendingWebhookTargets {
-		for _, d := range s.due {
-			if hasPendingLifecycleHint(d) {
-				extra++
-			}
-			if extra > maxPendingWebhookTargets {
-				return lifecycleHintUnavailable()
-			}
-		}
+	if !s.admitLifecycleWebhookDemandLocked(extra, configuredRepository, hint) {
+		return lifecycleHintUnavailable()
 	}
 	// Admission is complete. Mutate both kinds of demand under one lock,
 	// including watches of PRs that are not enrolled in the lifecycle queue.
@@ -208,6 +199,31 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 		s.due[match.key] = due
 	}
 	return nil
+}
+
+// admitLifecycleWebhookDemandLocked checks the enrollment budget. A capacity
+// refusal affects only enrollment; active CI subscriptions have their own
+// bounds and already established reader bindings.
+func (s *lifecycleSchedule) admitLifecycleWebhookDemandLocked(extra int, configuredRepository bool, hint githubhook.Hint) bool {
+	// Periodic observations may track many PRs. Only outstanding webhook
+	// demand consumes this allowance, and repeat hints share an existing slot.
+	if extra > 0 && len(s.due)+extra > maxPendingWebhookTargets {
+		for _, d := range s.due {
+			if hasPendingLifecycleHint(d) {
+				extra++
+			}
+			if extra > maxPendingWebhookTargets {
+				if configuredRepository && hint.CI {
+					// This is only a refresh hint; do not admit metadata or
+					// remember a push observation on the refusal path.
+					hint.Metadata = false
+					s.hintCIWatchesLocked(hint)
+				}
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func lifecycleHintUnavailable() error {

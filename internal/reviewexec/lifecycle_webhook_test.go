@@ -310,6 +310,51 @@ func TestLifecycleWebhookFindsEnrolledPRAfterRetainedHistoryAndIgnoresRetirement
 	}
 }
 
+func TestLifecycleEnrollmentOverflowKeepsExistingCIWatchDemand(t *testing.T) {
+	const repo = 801
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name       string
+		configured bool
+		ci         bool
+		want       uint64
+	}{
+		{name: "configured CI with metadata", configured: true, ci: true, want: 1},
+		{name: "metadata only", configured: true},
+		{name: "no established repository configuration", ci: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options, _ := lifecycleOptions(nil)
+			s := newLifecycleSchedule(options)
+			// Fill enrollment demand, not the separate watch budget.
+			for n := range maxPendingWebhookTargets {
+				d := lifecycleDue{}
+				d.hints[lifecycleMetadata].wanted = 1
+				s.due[lifecycleKey{attemptProject, int64(n + 100)}] = d
+			}
+			watch := func(repository, number int64, branch string) *ciWatchEntry {
+				key := ciWatchKey{ciWatchBinding{project: attemptProject, capability: "test-capability", repository: repository}, number}
+				entry := &ciWatchEntry{key: key, result: CIWatchItem{State: "pending", BaseRef: branch}}
+				if s.watches == nil {
+					s.watches = map[ciWatchKey]*ciWatchEntry{}
+				}
+				s.watches[key] = entry
+				return entry
+			}
+			exact := watch(repo, 9, "main") // Not enrolled.
+			otherBranch := watch(repo, 10, "release")
+			otherRepo := watch(repo+1, 9, "main")
+			hint := githubhook.Hint{RepositoryID: repo, PullNumbers: []int64{9}, Metadata: true, CI: tc.ci, BranchRef: "main", HeadSHA: head}
+			if s.admitLifecycleWebhookDemandLocked(1, tc.configured, hint) {
+				t.Fatal("enrollment exceeded the existing outstanding hint bound")
+			}
+			if len(s.due) != maxPendingWebhookTargets || exact.wanted != tc.want || exact.metadataWanted != 0 || otherBranch.wanted != 0 || otherRepo.wanted != 0 {
+				t.Fatalf("unexpected demand: enrolled=%d existing watch=%d metadata=%d other branch=%d other repo=%d", len(s.due), exact.wanted, exact.metadataWanted, otherBranch.wanted, otherRepo.wanted)
+			}
+		})
+	}
+}
+
 func lifecycleHintOverloaded(err error) bool {
 	var failure *core.Error
 	return errors.As(err, &failure) && failure.Code == "overloaded" && failure.Status == 503

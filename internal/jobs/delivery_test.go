@@ -321,6 +321,61 @@ func TestDeliveryReadsOnlySelectedCollection(t *testing.T) {
 	}
 }
 
+func TestDeliveryCollectionPagesMatchOneShotProjection(t *testing.T) {
+	a := setupAPI(t)
+	project := a.createProject("delivery-pagination", "synthetic/delivery-pagination")
+	token := a.grant(project, "delivery-pagination-client", "read", "write")
+	base := "/api/v1/projects/" + project
+	worker := a.createWorker(project, "First page worker")
+	a.createWorker(project, "Second page worker")
+	a.createWorker(project, "Third page worker")
+	for i := 0; i < 5; i++ {
+		progressOK(t, a.call(http.MethodPost, base+"/jobs", token, fmt.Sprintf("pagination-job-%d", i), map[string]any{
+			"title": fmt.Sprintf("Pagination job %d", i), "worker_id": worker,
+		}), http.StatusCreated)
+	}
+	read := func(query string) deliveryValue {
+		t.Helper()
+		response := a.call(http.MethodGet, base+"/delivery?view=cards"+query, token, "", nil)
+		progressOK(t, response, http.StatusOK)
+		var value deliveryValue
+		decodeResponse(t, response, &value)
+		return value
+	}
+	whole := read("")
+	if len(whole.Workers.Items) != 3 || len(whole.Jobs.Items) != 5 || whole.Workers.HasMore || whole.Jobs.HasMore {
+		t.Fatal("fixture is not a complete one-shot page")
+	}
+	var workers []deliveryWorkerValue
+	var jobs []deliveryJobValue
+	var workerCursor, jobCursor string
+	for i := 0; i < 3; i++ {
+		page := read("&collection=workers&worker_limit=1" + workerCursor)
+		if len(page.Workers.Items) != 1 || !reflect.DeepEqual(page.Jobs, deliveryPageValue[deliveryJobValue]{Items: []deliveryJobValue{}}) {
+			t.Fatalf("unexpected worker page %d: %+v", i, page)
+		}
+		if hasNext := i < 2; page.Workers.HasMore != hasNext || (page.Workers.Cursor != "") != hasNext {
+			t.Fatalf("unexpected worker continuation on page %d: %+v", i, page.Workers)
+		}
+		workers = append(workers, page.Workers.Items...)
+		workerCursor = "&worker_cursor=" + url.QueryEscape(page.Workers.Cursor)
+	}
+	for i := 0; i < 3; i++ {
+		page := read("&collection=jobs&job_limit=2" + jobCursor)
+		if len(page.Jobs.Items) != min(2, 5-i*2) || !reflect.DeepEqual(page.Workers, deliveryPageValue[deliveryWorkerValue]{Items: []deliveryWorkerValue{}}) {
+			t.Fatalf("unexpected job page %d: %+v", i, page)
+		}
+		if hasNext := i < 2; page.Jobs.HasMore != hasNext || (page.Jobs.Cursor != "") != hasNext {
+			t.Fatalf("unexpected job continuation on page %d: %+v", i, page.Jobs)
+		}
+		jobs = append(jobs, page.Jobs.Items...)
+		jobCursor = "&job_cursor=" + url.QueryEscape(page.Jobs.Cursor)
+	}
+	if !reflect.DeepEqual(workers, whole.Workers.Items) || !reflect.DeepEqual(jobs, whole.Jobs.Items) {
+		t.Fatalf("independent pages changed order, projection, or coverage: %+v %+v", workers, jobs)
+	}
+}
+
 func TestDeliveryPreservesAPIAcceptedControlCharactersInNamesAndTitles(t *testing.T) {
 	for _, chars := range []struct{ name, value string }{{"C0", "\x00\x01\x1f"}, {"DEL", "\x7f"}} {
 		for _, operation := range []string{"job-create", "job-edit", "worker-create"} {
