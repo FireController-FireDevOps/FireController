@@ -1108,3 +1108,68 @@ func TestStuckReviewRoutesOnlyExactOpenReviewReports(t *testing.T) {
 		t.Fatalf("legacy list shape changed: %d %s", raw.Code, raw.Body.String())
 	}
 }
+
+func TestStuckReviewDiscoveryReconcilesBoundedPages(t *testing.T) {
+	f := setup(t)
+	worker := f.create("/api/v1/projects/"+f.home+"/workers", map[string]any{"name": "Reviewer"})
+	db := f.store.DB()
+	if err := seedExecutionConfig(t.Context(), db, f.home); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	before := now.Add(-4 * time.Hour).Format(time.RFC3339Nano)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const n = 67
+	for i := 1; i <= n; i++ {
+		exec(`INSERT INTO review_operations (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision) VALUES (?,?,'',?,1,?,'cli',?,'active',1,'','',?,?,'',1)`, fmt.Sprintf("op-page-%03d", i), f.home, worker, i, strings.Repeat("a", 40), before, before)
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }})
+	open := func() map[string]bool {
+		result := map[string]bool{}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "stuck_review_operation" && issue.State == "open" {
+				result[issue.Subject] = true
+			}
+		}
+		return result
+	}
+	check := func() {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TRIGGER fail_stuck_discovery BEFORE INSERT ON instance_health_issues WHEN NEW.kind='stuck_review_operation' BEGIN SELECT RAISE(ABORT,'discovery fixture rollback'); END`)
+	if err := m.Check(t.Context()); err == nil || len(open()) != 0 {
+		t.Fatal("expected rolled-back reconciliation", err, open())
+	}
+	exec(`DROP TRIGGER fail_stuck_discovery`)
+	check()
+	first := open()
+	if len(first) != 9 || !first["op-page-001"] || !first["op-page-009"] {
+		t.Fatalf("rollback advanced cursor or discovery not bounded: %v", first)
+	}
+	check()
+	second := open()
+	if len(second) != 18 || !second["op-page-001"] || !second["op-page-018"] {
+		t.Fatalf("first page lost while discovering second page: %v", second)
+	}
+	exec(`UPDATE review_operations SET updated_at=? WHERE id='op-page-001'`, now.Format(time.RFC3339Nano))
+	for i := 0; i < 6; i++ {
+		check()
+	}
+	all := open()
+	if len(all) != n-1 || all["op-page-001"] || !all["op-page-067"] {
+		t.Fatalf("tail not discovered or existing open not cleared: %v", all)
+	}
+	exec(`UPDATE review_operations SET updated_at=? WHERE id='op-page-001'`, before)
+	check()
+	if got := open(); len(got) != n || !got["op-page-001"] {
+		t.Fatalf("wrap missed row: %v", got)
+	}
+}
