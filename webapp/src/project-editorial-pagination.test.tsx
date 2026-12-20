@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
@@ -52,7 +53,9 @@ function pageWithError(error: ApiError) {
   const html = renderToStaticMarkup(
     <MemoryRouter>
       <WorkspaceContext.Provider value={value}>
-        <ProjectMap />
+        <QueryClientProvider client={new QueryClient()}>
+          <ProjectMap />
+        </QueryClientProvider>
       </WorkspaceContext.Provider>
     </MemoryRouter>,
   );

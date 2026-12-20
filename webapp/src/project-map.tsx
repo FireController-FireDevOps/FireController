@@ -136,7 +136,9 @@ function ProjectEditorial() {
       </ReadState>
       {stale && !terminalCachedQueryError && (
         <div className="editorial-more">
-          <p className="notice" role="alert">Project content may be out of date.</p>
+          <p className="notice" role="alert">
+            Project content may be out of date.
+          </p>
           <button
             type="button"
             disabled={query.isFetching}

@@ -65,7 +65,9 @@ function cachedEditorialError(kind: 'refresh' | 'next', terminal: boolean, fetch
   const html = renderToStaticMarkup(
     <MemoryRouter>
       <WorkspaceContext.Provider value={workspace}>
-        <QueryClientProvider client={new QueryClient()}><ProjectMap /></QueryClientProvider>
+        <QueryClientProvider client={new QueryClient()}>
+          <ProjectMap />
+        </QueryClientProvider>
       </WorkspaceContext.Provider>
     </MemoryRouter>,
   );

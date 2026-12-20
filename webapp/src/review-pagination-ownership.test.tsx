@@ -29,11 +29,13 @@ describe('persistent reload guards for review pagination', () => {
     fixture.number = 1;
     expect(renderToStaticMarkup(<ReviewObligations number={42} />)).not.toContain('data-browser-window-unsafe="true"');
     fixture.number = 2;
-    expect(renderToStaticMarkup(<ReviewObligations number={42} />))
-      .toContain('aria-label="PR #42 carried review work" data-browser-window-unsafe="true"');
+    expect(renderToStaticMarkup(<ReviewObligations number={42} />)).toContain(
+      'aria-label="PR #42 carried review work" data-browser-window-unsafe="true"',
+    );
     fixture.data = undefined;
-    expect(renderToStaticMarkup(<ReviewObligations number={42} />))
-      .toContain('aria-label="PR #42 carried review work" data-browser-window-unsafe="true"');
+    expect(renderToStaticMarkup(<ReviewObligations number={42} />)).toContain(
+      'aria-label="PR #42 carried review work" data-browser-window-unsafe="true"',
+    );
   });
 
   it('protects the terminal deferred continuation when its pager is absent', () => {

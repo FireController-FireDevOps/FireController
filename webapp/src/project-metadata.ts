@@ -27,12 +27,14 @@ const editorialListeners = new WeakMap<QueryClient, Set<() => void>>();
 
 export function subscribeMetadataEditorial(client: QueryClient, listener: () => void) {
   let listeners = editorialListeners.get(client);
-  if (!listeners) editorialListeners.set(client, listeners = new Set());
+  if (!listeners) editorialListeners.set(client, (listeners = new Set()));
   listeners.add(listener);
   const stop = client.getQueryCache().subscribe(listener);
-  return () => { listeners.delete(listener); stop(); };
+  return () => {
+    listeners.delete(listener);
+    stop();
+  };
 }
-
 
 export function isMetadataEditorialStale(client: QueryClient, key: QueryKey): boolean {
   const query = client.getQueryCache().find({ queryKey: [...key, 'map-editorial'], exact: true });
@@ -53,7 +55,9 @@ export async function refreshMetadataEditorial(client: QueryClient, key: QueryKe
   if (!query || signal.aborted) return;
   query.invalidate();
   if (!query.isActive() || typeof query.options.queryFn !== 'function') return;
-  const abort = () => { void query.cancel({ revert: true }); };
+  const abort = () => {
+    void query.cancel({ revert: true });
+  };
   signal.addEventListener('abort', abort, { once: true });
   try {
     await client.fetchInfiniteQuery({
@@ -81,8 +85,13 @@ export async function refreshSessionProjectQueries(client: QueryClient, key: Que
     failures.push(error);
   }
   try {
-    await refreshEventQueries(client, key, signal, false, false, (candidate) =>
-      candidate.length !== key.length + 1 || candidate.at(-1) !== 'map-editorial',
+    await refreshEventQueries(
+      client,
+      key,
+      signal,
+      false,
+      false,
+      (candidate) => candidate.length !== key.length + 1 || candidate.at(-1) !== 'map-editorial',
     );
   } catch (error) {
     failures.push(error);
