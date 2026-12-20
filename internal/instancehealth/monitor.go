@@ -337,6 +337,9 @@ func ago(now time.Time, value string) string {
 	if at.IsZero() {
 		return "at an unknown time"
 	}
+	if at.After(now) {
+		return "at a time ahead of the controller clock"
+	}
 	return duration(now.Sub(at)) + " ago"
 }
 
