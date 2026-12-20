@@ -114,7 +114,7 @@ describe('current round progress', () => {
     const badChannels = [
       { ...current, used: 6 },
       { ...current, pending: -1 },
-      { ...current, pending: 33 },
+      { ...current, pending: Number.MAX_SAFE_INTEGER + 1 },
       { ...current, epoch: 4 },
       { ...current, taper: 0 },
       { ...current, configured: false },
@@ -358,7 +358,7 @@ describe('current round progress', () => {
       { ...value, maximum: Number.MAX_SAFE_INTEGER + 1 },
       { ...value, minimum: value.maximum + 1 },
       { ...value, used: value.maximum + 1 },
-      { ...value, pending: 33 },
+      { ...value, pending: Number.MAX_SAFE_INTEGER + 1 },
       { ...value, epoch: value.revision + 1 },
     ])
       expect(validRoundProgress(bad, 'hosted')).toBe(false);

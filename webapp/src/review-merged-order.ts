@@ -7,6 +7,11 @@ export function finishedAt(pull: ReviewPullSummary): string | undefined {
   return pull.state === 'merged' ? pull.merged_at : pull.state === 'closed' ? pull.closed_at : undefined;
 }
 
+// Date.parse normalizes UTC offsets but only retains milliseconds. Keep
+// the remaining RFC3339 fractional digits separately to avoid precision loss.
+const finishSubmilliseconds = (timestamp: string) =>
+  Number((/\.(\d{1,9})(?:Z|[+-]\d{2}:\d{2})$/iu.exec(timestamp)?.[1] ?? '').padEnd(9, '0').slice(3));
+
 // Only presentation changes: stored positions, page cursors and the open
 // review order remain authoritative. A loaded merged block reads oldest to
 // newest so its newest known merge is adjacent to the following queue head.
@@ -21,12 +26,15 @@ export function recentMergedDisplayOrder(items: ReviewPullSummary[]): ReviewPull
     while (end < result.length && finished(result[end])) end++;
     const block = result
       .slice(start, end)
-      .map((pull, index) => ({ pull, index, time: Date.parse(finishedAt(pull) ?? '') }));
+      .map((pull, index) => {
+        const timestamp = finishedAt(pull) ?? '';
+        return { pull, index, time: Date.parse(timestamp), submilliseconds: finishSubmilliseconds(timestamp) };
+      });
     block.sort((a, b) => {
       const aKnown = Number.isFinite(a.time),
         bKnown = Number.isFinite(b.time);
       if (aKnown !== bKnown) return aKnown ? 1 : -1;
-      return aKnown && a.time !== b.time ? a.time - b.time : a.index - b.index;
+      return (aKnown ? a.time - b.time || a.submilliseconds - b.submilliseconds : 0) || a.index - b.index;
     });
     result.splice(start, end - start, ...block.map((item) => item.pull));
     start = end;

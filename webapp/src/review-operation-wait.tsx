@@ -164,9 +164,10 @@ export function ReviewOperationWaitBadge({
   queue?: ReviewQueueDetails;
 }) {
   const behind = channel === 'hosted' && wait.queue_ahead_pull_number !== undefined && !wait.paused;
-  const now = useReviewWaitNow(behind ? undefined : wait.retry_not_before);
+  const now = useReviewWaitNow(wait.retry_not_before);
   const [expanded, setExpanded] = useState(false);
   const detailsID = useId();
+  const openedAsPreview = useRef(false);
   const trigger = useRef<HTMLSpanElement>(null);
   const panel = useRef<HTMLSpanElement>(null);
   const [placement, setPlacement] = useState({ left: 8, top: 8, maxHeight: 440 });
@@ -235,18 +236,28 @@ export function ReviewOperationWaitBadge({
     <span
       className="review-quota-wait"
       onPointerEnter={(event) => {
-        if (event.pointerType === 'mouse') setExpanded(true);
+        if (event.pointerType === 'mouse') {
+          openedAsPreview.current = true;
+          setExpanded(true);
+        }
       }}
       onPointerLeave={(event) => {
-        if (event.pointerType === 'mouse' && !event.currentTarget.contains(document.activeElement)) setExpanded(false);
+        if (event.pointerType === 'mouse' && !event.currentTarget.contains(document.activeElement)) {
+          openedAsPreview.current = false;
+          setExpanded(false);
+        }
       }}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false);
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          openedAsPreview.current = false;
+          setExpanded(false);
+        }
       }}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           // Return focus to the trigger so closing never strands keyboard focus.
           trigger.current?.focus();
+          openedAsPreview.current = false;
           setExpanded(false);
         }
       }}
@@ -261,20 +272,23 @@ export function ReviewOperationWaitBadge({
         data-lane-label-tone={tone}
         aria-describedby={detailsID}
         onFocus={(event) => {
-          if (event.currentTarget.matches(':focus-visible')) setExpanded(true);
-        }}
-        onPointerUp={(event) => {
-          if (event.pointerType !== 'mouse') {
-            event.stopPropagation();
-            setExpanded((value) => !value);
+          if (event.currentTarget.matches(':focus-visible')) {
+            openedAsPreview.current = true;
+            setExpanded(true);
           }
         }}
-        onClick={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          const preview = openedAsPreview.current;
+          openedAsPreview.current = false;
+          setExpanded((value) => preview || !value);
+        }}
         onKeyDown={(event) => {
           const next = reviewWaitExpandedForKey(event.key, expanded);
           if (next !== undefined) {
             event.preventDefault();
             event.stopPropagation();
+            openedAsPreview.current = false;
             setExpanded(next);
           }
         }}

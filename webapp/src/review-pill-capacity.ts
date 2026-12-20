@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react';
 
 // Matches the shared desktop pill's 76px width and 5px gap. Mobile retains
 // its existing two rows of three; hidden older rounds remain in full history.
+export const reviewPillMobileQuery = '(max-width:760px)';
+
 export function reviewPillCapacity(width: number, mobile: boolean): number {
   return mobile ? 6 : Math.max(1, Math.floor((width + 5) / 81));
 }
@@ -11,7 +13,7 @@ export function useReviewPillCapacity() {
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const mobile = matchMedia('(max-width:650px)');
+    const mobile = matchMedia(reviewPillMobileQuery);
     const update = () => {
       const style = getComputedStyle(element);
       const width = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);

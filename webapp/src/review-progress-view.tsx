@@ -87,7 +87,7 @@ export function useReviewProgress(pulls: readonly ReviewProgressPull[]) {
     }
     retained.current = { scope, project_id: data.project_id, evaluated_at: data.evaluated_at, items };
   }, [scope, query.data, data]);
-  return { ...query, data };
+  return { ...query, data, currentEvaluatedAt: options.enabled ? query.data?.evaluated_at : undefined };
 }
 export type ReviewLaneTone = 'ok' | 'working' | 'waiting' | 'blocked' | 'muted';
 
