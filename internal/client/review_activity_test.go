@@ -64,7 +64,7 @@ func activityClientSample() (client.ReviewActivity, client.ReviewActivityOptions
 }
 
 func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
-	var response client.ReviewActivity
+	var response atomic.Pointer[client.ReviewActivity]
 	var reads atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/instance" {
@@ -75,12 +75,12 @@ func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
 		if r.Method != "GET" || r.URL.Path != "/api/v1/projects/project-one/reviews/activity" || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-FC-Worker") != "worker-one" || r.URL.Query().Get("pull_number") != "7" || r.URL.Query().Get("timezone") != "Europe/Paris" || r.URL.Query().Get("hours") != "" {
 			t.Error("activity gained mutation, extra route or lost query/binding")
 		}
-		write(w, 200, response)
+		write(w, 200, response.Load())
 	}))
 	defer server.Close()
 	c := newClient(t, server)
 	v, options := activityClientSample()
-	response = v
+	response.Store(&v)
 	got, err := c.ReviewActivity(t.Context(), options)
 	if err != nil || !reflect.DeepEqual(got, v) || reads.Load() != 1 {
 		t.Fatal(got, err, reads.Load())
@@ -93,7 +93,9 @@ func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
 		{"pull", func(v *client.ReviewActivity) { v.PullNumber = 8 }},
 		{"zone", func(v *client.ReviewActivity) { v.Timezone = "UTC" }},
 		{"window", func(v *client.ReviewActivity) { v.Since = "2025-10-26T00:00:00Z" }},
-		{"future-clock", func(v *client.ReviewActivity) { v.AsOf = time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) }},
+		{"future-clock", func(v *client.ReviewActivity) {
+			v.AsOf = time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339Nano)
+		}},
 		{"bucket-gap", func(v *client.ReviewActivity) { v.Buckets[1].Since = "2025-10-26T01:01:00Z" }},
 		{"wrong-dst-offset", func(v *client.ReviewActivity) { v.Buckets[1].Label = v.Buckets[0].Label }},
 		{"wrong-partial", func(v *client.ReviewActivity) { v.Buckets[0].Partial = false }},
@@ -110,10 +112,17 @@ func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
 	for _, mutation := range mutations {
 		t.Run(mutation.name, func(t *testing.T) {
 			// Deep-copy slices so each independent malformed response starts intact.
-			body, _ := json.Marshal(v)
-			_ = json.Unmarshal(body, &response)
-			mutation.change(&response)
-			_, err := c.ReviewActivity(t.Context(), options)
+			body, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fresh client.ReviewActivity
+			if err := json.Unmarshal(body, &fresh); err != nil {
+				t.Fatal(err)
+			}
+			mutation.change(&fresh)
+			response.Store(&fresh)
+			_, err = c.ReviewActivity(t.Context(), options)
 			checkError(t, err, "invalid_response")
 		})
 	}
@@ -125,5 +134,53 @@ func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
 	}
 	if reads.Load() != before {
 		t.Fatal("invalid selectors made service requests")
+	}
+}
+
+func TestReviewActivityAcceptsNearServerClockAndRefusesFarFutureSelector(t *testing.T) {
+	asOf := time.Now().UTC().Add(time.Minute)
+	since := asOf.Add(-time.Hour)
+	var buckets []client.ReviewActivityBucket
+	for start := since; start.Before(asOf); {
+		slot := start.Truncate(time.Hour)
+		end := slot.Add(time.Hour)
+		if asOf.Before(end) {
+			end = asOf
+		}
+		buckets = append(buckets, client.ReviewActivityBucket{
+			Since: start.Format(time.RFC3339Nano), Until: end.Format(time.RFC3339Nano),
+			Label: slot.Format(time.RFC3339), Partial: !start.Equal(slot) || !end.Equal(slot.Add(time.Hour)),
+		})
+		start = end
+	}
+	value := client.ReviewActivity{
+		ProjectID: "project-one", Timezone: "UTC", AsOf: asOf.Format(time.RFC3339Nano),
+		Since: since.Format(time.RFC3339Nano), Until: asOf.Format(time.RFC3339Nano), Buckets: buckets,
+		Coverage: client.ReviewActivityCoverage{Basis: "current_retained_results", Limits: []string{"Retained source only."}},
+	}
+	var reads atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		reads.Add(1)
+		write(w, 200, value)
+	}))
+	defer server.Close()
+	c := newClient(t, server)
+	for _, opts := range []client.ReviewActivityOptions{
+		{Hours: 1},
+		{Since: value.Since, Until: value.Until},
+	} {
+		if got, err := c.ReviewActivity(t.Context(), opts); err != nil || !reflect.DeepEqual(got, value) {
+			t.Fatal(got, err)
+		}
+	}
+	far := asOf.Add(10 * time.Minute)
+	if _, err := c.ReviewActivity(t.Context(), client.ReviewActivityOptions{
+		Since: far.Add(-time.Hour).Format(time.RFC3339Nano), Until: far.Format(time.RFC3339Nano),
+	}); err == nil || reads.Load() != 2 {
+		t.Fatal("far-future selector reached the service", err, reads.Load())
 	}
 }

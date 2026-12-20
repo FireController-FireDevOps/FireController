@@ -44,12 +44,6 @@ type LaneCandidateDiagnostic struct {
 	LocalReason        string `json:"local_reason"`
 	BlockingPullNumber int64  `json:"blocking_pull_number"`
 	BlockingReason     string `json:"blocking_reason"`
-	// Selection is present only when the caller opted in with
-	// include_selection=true, so clients that decode strictly keep the
-	// original shape. It mirrors the browser front: automatic, retained or
-	// manual for a locally ready candidate, omitted otherwise or when a pending
-	// operation already explains the lane.
-	Selection string `json:"selection,omitempty"`
 }
 
 func (e *Engine) ReadLaneDiagnostic(ctx context.Context, scope core.Scope, channel string) (LaneDiagnostic, error) {
