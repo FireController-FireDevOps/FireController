@@ -13,6 +13,9 @@ import (
 func newNonstrictHeadFixture(t *testing.T, mode string) *ciObservationFixture {
 	t.Helper()
 	underlying := "fallback"
+	if mode == "main_job_running" {
+		underlying = "newer_pending"
+	}
 	if mode == "wrong_app" || mode == "newer_pending" || mode == "move_results" || mode == "move_actions" || mode == "move_candidate" {
 		underlying = mode
 	}
@@ -74,6 +77,32 @@ func newNonstrictHeadFixture(t *testing.T, mode string) *ciObservationFixture {
 				}
 			}
 			rebind(body)
+		}
+		if mode == "main_job_running" && strings.HasSuffix(r.URL.Path, "/check-runs") {
+			for _, record := range body.(map[string]any)["check_runs"].([]any) {
+				check := record.(map[string]any)
+				if check["id"] == float64(1072) {
+					check["status"], check["started_at"] = "in_progress", "2026-01-01T00:00:01Z"
+				}
+			}
+		}
+		if mode == "main_job_running" && strings.HasPrefix(r.URL.Path, actionsRunsPath) {
+			bodyMap := body.(map[string]any)
+			if jobs, ok := bodyMap["jobs"].([]any); ok {
+				for _, record := range jobs {
+					job := record.(map[string]any)
+					job["status"], job["started_at"] = "in_progress", "2026-01-01T00:00:01Z"
+				}
+			} else if runs, ok := bodyMap["workflow_runs"].([]any); ok {
+				for _, record := range runs {
+					run := record.(map[string]any)
+					if run["id"] == float64(51) {
+						run["status"] = "in_progress"
+					}
+				}
+			} else if bodyMap["id"] == float64(51) {
+				bodyMap["status"] = "in_progress"
+			}
 		}
 		if mode == "failed" || mode == "attention" {
 			if strings.HasSuffix(r.URL.Path, "/check-runs") {
@@ -208,5 +237,24 @@ func TestNonstrictHeadCIEmptyAuthorityNeedsNoResultsOrSelection(t *testing.T) {
 		if strings.HasPrefix(path, "/repos/owner/repo/commits/") || strings.Contains(path, "/actions/") {
 			t.Fatal("empty authority fetched unneeded CI inventory", path)
 		}
+	}
+}
+
+func TestNonstrictHeadReportsExactMainJobWithoutComparisonCredit(t *testing.T) {
+	target := ciObservationTarget()
+	base := newNonstrictHeadFixture(t, "main_job_running")
+	want, err := base.g.ObserveCIGate(t.Context(), target, "main")
+	if err != nil || want.State != "pending" || want.Selection != "head" {
+		t.Fatal("expected pending base gate on the proven head", want.State, want.Selection, err)
+	}
+	f := newNonstrictHeadFixture(t, "main_job_running")
+	got, failures, err := f.g.ObserveCIGateWithMainJobs(t.Context(), target, "main", nil, nil, nil, []CIMainJobSelector{{WorkflowID: 30, Name: "test [linux]"}})
+	if err != nil || len(failures) != 0 || got.State != want.State || got.Reason != want.Reason ||
+		got.Candidate == nil || !NonstrictHeadCICandidate(*got.Candidate, target, got.Authority) || got.TestMergeResults != nil || len(got.MainJobs) != 1 {
+		t.Fatal("head-only progress lost or gate changed", got.State, got.Reason, got.MainJobs, failures, err)
+	}
+	job := got.MainJobs[0]
+	if job.RunID != 51 || job.RunAttempt != 1 || job.JobID != 72 || job.Status != "running" || job.PRAttribution != "unproven" {
+		t.Fatal("inexact job, attempt or comparison attribution", job)
 	}
 }

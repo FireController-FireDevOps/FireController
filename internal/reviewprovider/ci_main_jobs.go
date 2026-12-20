@@ -114,11 +114,12 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	if readErr != nil {
 		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 	}
-	if sameCICandidate(*o.Candidate, final) && matchesCITarget(final, target) {
+	if sameCICandidate(*o.Candidate, final) && mainJobCandidateAllowed(o, final, target) {
+		exactComparison := matchesCITarget(final, target)
 		for i := range rows {
 			row := &rows[i]
 			row.PRAttribution = "unproven"
-			if bound[[3]int64{row.WorkflowID, row.RunID, row.RunAttempt}] {
+			if exactComparison && bound[[3]int64{row.WorkflowID, row.RunID, row.RunAttempt}] {
 				row.PRAttribution = "exact_pr_comparison"
 			}
 		}
@@ -144,8 +145,17 @@ func recordMainJobPRAttribution(bound map[[3]int64]bool, before, after ActionsHe
 	}
 }
 
+// The non-strict exception is head-only and informational. In particular it
+// cannot pass a stale merge inventory to the existing exact-job collector.
+func mainJobCandidateAllowed(o CIObservation, candidate CICandidate, target CITarget) bool {
+	return matchesCITarget(candidate, target) ||
+		o.Selection == "head" && o.SelectedCommitSHA == target.HeadSHA && o.Actions != nil && o.Actions.HeadSHA == target.HeadSHA &&
+			o.Actions.RepositoryID == target.RepositoryID && strings.EqualFold(o.Actions.Repository, target.Repository) &&
+			NonstrictHeadCICandidate(candidate, target, o.Authority)
+}
+
 func canCollectCIMainJobs(o CIObservation, target CITarget, selectors []CIMainJobSelector) bool {
-	if len(selectors) == 0 || o.Candidate == nil || !matchesCITarget(*o.Candidate, target) || o.Actions == nil ||
+	if len(selectors) == 0 || o.Candidate == nil || o.Actions == nil || !mainJobCandidateAllowed(o, *o.Candidate, target) ||
 		o.State != o.Assessment.State || o.Reason != o.Assessment.Reason || o.State == "satisfied" || o.State == "failed" || o.State == "not_required" {
 		return false
 	}
