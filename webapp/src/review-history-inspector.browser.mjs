@@ -17,6 +17,15 @@ const source = [
   "import { QueryClient, QueryClientProvider } from '@tanstack/react-query';",
   "import { MemoryRouter } from 'react-router';",
   "import { ReviewRunsView } from '/src/App.tsx';",
+  "import { ApiError } from '/src/api.ts';",
+  "import { ReviewOperationWaitBadge } from '/src/review-operation-wait.tsx';",
+  "import { reviewPillMobileQuery } from '/src/review-pill-capacity.ts';",
+  "import '/src/styles.css';",
+  "import '/src/review-states.css';",
+  "window.fixtureIsMobile = () => matchMedia(reviewPillMobileQuery).matches;",
+  "const mode = new URLSearchParams(window.location.search);",
+  "let reads = 0;",
+
   "import { WorkspaceContext } from '/src/workspace.tsx';",
   "const snapshot = 'stored_snapshot';",
   "const head = 'b'.repeat(40);",
@@ -25,13 +34,18 @@ const source = [
   "const pull = { number: 41, head_sha: head, base_sha: 'a'.repeat(40), base_ref: 'main' };",
   "const rounds = { channel: 'cli', configured: true, revision: 1, epoch: 1, closed: false, minimum: 1, maximum: 4, taper: 2, used: 1, dry: 0, tapered: false, pending: 2, pending_execution: 1, pending_adjudication: 1 };",
   "const session = { controller: new AbortController(), api: {",
-  "  reviewProgress: async numbers => { calls.push(['progress', numbers]); return { project_id: 'fixture', evaluated_at: '2026-12-20T00:04:00Z', items: [{pull_number:41, channels:[rounds]}] }; },",
+  "  reviewProgress: async numbers => { calls.push(['progress', numbers]); ++reads; if ((reads === 1 && mode.has('progress-error')) || (reads === 2 && mode.has('progress-stale'))) throw new ApiError('unavailable', 'Synthetic fixture unavailable', 503); return { project_id: 'fixture', evaluated_at: '2026-12-20T00:04:00Z', items: [{pull_number:41, channels:[rounds]}] }; },",
   "  reviewRuns: async (number, options) => { calls.push(['runs', number, options.snapshot]); return { items: [run], has_more: false, snapshot_id: snapshot }; },",
   "  reviewRun: async (id, selected) => { calls.push(['findings', id, selected]); return { pull_number: 41, snapshot_id: snapshot, run, findings: [] }; },",
   "} };",
-  "const context = { key: ['fixture'], home: '/fixture', session, fail: error => { throw error; } };",
+  "const context = { key: ['fixture'], home: '/fixture', session, fail: error => { if (!mode.has('progress-error') && !mode.has('progress-stale')) throw error; } };",
   "const query = new QueryClient({defaultOptions:{queries:{retry:false}}});",
-  "createRoot(document.querySelector('#root')).render(h(MemoryRouter, null, h(QueryClientProvider, {client:query}, h(WorkspaceContext.Provider, {value:context}, h(ReviewRunsView, {number: 41, head, snapshot, detail: true, expected: 1, attempts: [], currentPull: window.location.search ? undefined : pull})))));",
+  "window.refreshProgress = () => query.invalidateQueries({queryKey:['fixture','reviews','current','round-progress']});",
+  "const root = createRoot(document.querySelector('#root'));",
+  "const wait = { paused:false, baseline_attempt_id:'review_attempt_' + 'c'.repeat(32), retry_not_before:'2026-12-20T00:05:00Z' };",
+  "if (mode.has('quota')) root.render(h(ReviewOperationWaitBadge, {channel:'cli', wait}));",
+  "else if (mode.has('hosted-clock')) root.render(h(ReviewOperationWaitBadge, {channel:'hosted', wait:{...wait, queue_ahead_pull_number:40}}));",
+  "else root.render(h(MemoryRouter, null, h(QueryClientProvider, {client:query}, h(WorkspaceContext.Provider, {value:context}, h(ReviewRunsView, {number: 41, head, snapshot, detail: true, expected: 1, attempts: [], currentPull: mode.has('historical') ? undefined : pull})))));",
 ].join('\n');
 
 test('reads current stage counts and opens only the selected retained findings on demand', async () => {
@@ -55,8 +69,13 @@ test('reads current stage counts and opens only the selected retained findings o
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url);
-    await page.getByText('1 awaiting review result', { exact: true }).waitFor();
-    await page.getByText('1 awaiting adjudication', { exact: true }).waitFor();
+    await page.waitForFunction(() => typeof window.fixtureIsMobile === 'function');
+    for (const [width, expected] of [[760, true], [761, false]]) {
+      await page.setViewportSize({ width, height: 600 });
+      assert.equal(await page.evaluate(() => window.fixtureIsMobile()), expected);
+    }
+    await page.getByText('1 awaiting review result').waitFor();
+    await page.getByText('1 awaiting adjudication').waitFor();
     const show = page.getByRole('button', {name: 'Show findings for CodeRabbit CLI run evidence_one'});
     await show.waitFor();
     assert.equal(await page.evaluate(() => window.fixtureCalls.some(call => call[0] === 'findings')), false);
@@ -66,6 +85,49 @@ test('reads current stage counts and opens only the selected retained findings o
     await page.goto(url + '?historical');
     await page.getByRole('button', {name: 'Show findings for CodeRabbit CLI run evidence_one'}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCalls), [['runs', 41, 'stored_snapshot']]);
+
+    await page.goto(url + '?progress-error');
+    await page.getByRole('status').filter({ hasText: 'Current review progress could not be loaded.' }).waitFor();
+    await page.getByRole('button', {name: 'Show findings for CodeRabbit CLI run evidence_one'}).waitFor();
+    await page.getByRole('button', {name: 'Retry current progress'}).click();
+    await page.getByText('1 awaiting adjudication').waitFor();
+    assert.equal(await page.getByRole('button', {name: 'Retry current progress'}).count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.fixtureCalls.filter(call => call[0] === 'progress')), [['progress', [41]], ['progress', [41]]]);
+
+    await page.goto(url + '?progress-stale');
+    await page.getByText('1 awaiting adjudication').waitFor();
+    await page.evaluate(() => window.refreshProgress());
+    await page.getByRole('status').filter({ hasText: 'Current review progress could not be loaded.' }).waitFor();
+    assert.equal(await page.getByText('1 awaiting adjudication').count(), 0);
+    await page.getByRole('button', {name: 'Show findings for CodeRabbit CLI run evidence_one'}).waitFor();
+    await page.getByRole('button', {name: 'Retry current progress'}).click();
+    await page.getByText('1 awaiting adjudication').waitFor();
+
+    await page.clock.install({time: new Date('2026-12-20T00:00:00Z')});
+    await page.goto(url + '?hosted-clock');
+    const hosted = page.getByRole('button', { name: 'hosted execution: Behind #40' });
+    await hosted.dispatchEvent('click');
+    const hostedDetails = page.getByRole('tooltip');
+    await hostedDetails.getByText(/Earliest recheck: in 5m/u).waitFor();
+    await page.clock.fastForward(5 * 60_000 + 1000);
+    await hostedDetails.getByText(/Earliest recheck: now/u).waitFor();
+
+    await page.goto(url + '?quota');
+    const quota = page.getByRole('button', { name: 'Quota wait' });
+    await quota.waitFor();
+    assert.equal(await quota.getAttribute('aria-expanded'), 'false');
+    // No hover, pointer or focus precedes this click-only activation.
+    await quota.dispatchEvent('click');
+    assert.equal(await quota.getAttribute('aria-expanded'), 'true');
+    await page.getByRole('tooltip').getByText(/Next quota recheck/u).waitFor();
+    await quota.dispatchEvent('click');
+    assert.equal(await quota.getAttribute('aria-expanded'), 'false');
+    await quota.focus();
+    await quota.press('Escape');
+    assert.equal(await quota.getAttribute('aria-expanded'), 'false');
+    await quota.press('Enter');
+    assert.equal(await quota.getAttribute('aria-expanded'), 'true');
+
   } finally {
     try { await browser?.close(); } finally {
       try { await server.close(); } finally { rmSync(cacheDir, { recursive: true, force: true }); }

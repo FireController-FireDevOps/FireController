@@ -51,7 +51,7 @@ func (c *Client) ReviewSelectionDecisionHistory(ctx context.Context, channel str
 		return out, err
 	}
 	if out.OmittedRecentPasses < 0 || out.OmittedRecentPasses > 256 {
-		return out, validation()
+		return out, invalidResponse()
 	}
 	if out.ProjectID != c.identity.ProjectID || out.Channel != channel || out.RetentionDays != 7 || out.MaximumEntries != 256 || out.Items == nil || len(out.Items) > limit || out.HasMore && len(out.Items) != limit {
 		return out, invalidResponse()

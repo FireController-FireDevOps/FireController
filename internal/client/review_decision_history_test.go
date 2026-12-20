@@ -10,10 +10,21 @@ import (
 )
 
 func TestReviewSelectionDecisionHistoryReadContract(t *testing.T) {
-	for _, bad := range []bool{false, true} {
-		t.Run(map[bool]string{false: "valid", true: "foreign"}[bad], func(t *testing.T) {
+	for _, scenario := range []struct {
+		name    string
+		foreign bool
+		omitted int
+	}{
+		{name: "valid"},
+		{name: "foreign", foreign: true},
+		{name: "maximum omitted", omitted: 256},
+		{name: "negative omitted", omitted: -1},
+		{name: "too many omitted", omitted: 257},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			value := client.ReviewSelectionDecisionHistory{ProjectID: "project-one", Channel: "cli", RetentionDays: 7, MaximumEntries: 256, Items: []client.ReviewSelectionDecision{{Sequence: 4, Phase: "automatic_plan", Outcome: "no_new_intent", Candidates: []client.ReviewSelectionCandidateDecision{}, FirstSeenAt: "2026-11-14T00:00:00Z", LastSeenAt: "2026-11-14T00:01:00Z", Occurrences: 2}}}
-			if bad {
+			value.OmittedRecentPasses = scenario.omitted
+			if scenario.foreign {
 				value.ProjectID = "foreign"
 			}
 			calls := 0
@@ -31,7 +42,7 @@ func TestReviewSelectionDecisionHistoryReadContract(t *testing.T) {
 			defer srv.Close()
 			c := newClient(t, srv)
 			_, err := c.ReviewSelectionDecisionHistory(t.Context(), "cli", 5, 2)
-			if bad {
+			if scenario.foreign || scenario.omitted < 0 || scenario.omitted > 256 {
 				checkError(t, err, "invalid_response")
 			} else if err != nil {
 				t.Fatal(err)

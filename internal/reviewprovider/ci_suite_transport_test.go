@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -142,46 +143,50 @@ func (b suiteFailedBody) Close() error             { return nil }
 func TestSuiteTransportBodyCompletion(t *testing.T) {
 	for _, mode := range []string{"broken", "cancel", "deadline", "oversize"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var deadlineCancel context.CancelFunc
-			if mode == "deadline" {
-				ctx, deadlineCancel = context.WithTimeout(t.Context(), time.Millisecond)
-				defer deadlineCancel()
-			}
-			g := &GitHub{baseURL: "https://example.test", quota: NewGitHubQuota(), httpClient: &http.Client{Transport: suiteRoundTripper(func(r *http.Request) (*http.Response, error) {
-				var body io.ReadCloser = suiteFailedBody{io.ErrUnexpectedEOF}
-				if mode == "cancel" {
-					cancel()
-					body = suiteFailedBody{context.Canceled}
-				}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
 				if mode == "deadline" {
-					<-r.Context().Done()
-					body = suiteFailedBody{context.DeadlineExceeded}
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, time.Second)
+					defer stop()
 				}
-				if mode == "oversize" {
-					body = io.NopCloser(strings.NewReader(strings.Repeat("x", githubMaxBody+1)))
+				g := &GitHub{baseURL: "https://example.test", quota: NewGitHubQuota(), httpClient: &http.Client{Transport: suiteRoundTripper(func(r *http.Request) (*http.Response, error) {
+					var body io.ReadCloser = suiteFailedBody{io.ErrUnexpectedEOF}
+					if mode == "cancel" {
+						cancel()
+						body = suiteFailedBody{context.Canceled}
+					}
+					if mode == "deadline" {
+						// Fake time advances only when the transport reaches this
+						// wait, so the test always exercises a body-phase deadline.
+						<-r.Context().Done()
+						body = suiteFailedBody{r.Context().Err()}
+					}
+					if mode == "oversize" {
+						body = io.NopCloser(strings.NewReader(strings.Repeat("x", githubMaxBody+1)))
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: body, Request: r}, nil
+				})}}
+				_, _, _, err := g.suiteCountPage(ctx, []byte(`{}`))
+				if err == nil {
+					t.Fatal("missing failure")
 				}
-				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: body, Request: r}, nil
-			})}}
-			_, _, _, err := g.suiteCountPage(ctx, []byte(`{}`))
-			if err == nil {
-				t.Fatal("missing failure")
-			}
-			req, gate, _, completed, failed, bodyfailed := suiteTelemetryTotals(g.quota)
-			if req != 1 || gate != 0 || completed != 1 || failed != 1 || bodyfailed != map[bool]int{true: 0, false: 1}[mode == "oversize"] {
-				t.Fatal(req, gate, completed, failed, bodyfailed)
-			}
-			var e *Error
-			if !errors.As(err, &e) {
-				t.Fatal(err)
-			}
-			if mode == "cancel" && !errors.Is(e.cause, context.Canceled) {
-				t.Fatal(e)
-			}
-			if mode == "deadline" && (e.Status != 408 || !errors.Is(e.cause, context.DeadlineExceeded)) {
-				t.Fatal(e)
-			}
+				req, gate, _, completed, failed, bodyfailed := suiteTelemetryTotals(g.quota)
+				if req != 1 || gate != 0 || completed != 1 || failed != 1 || bodyfailed != map[bool]int{true: 0, false: 1}[mode == "oversize"] {
+					t.Fatal(req, gate, completed, failed, bodyfailed)
+				}
+				var e *Error
+				if !errors.As(err, &e) {
+					t.Fatal(err)
+				}
+				if mode == "cancel" && !errors.Is(e.cause, context.Canceled) {
+					t.Fatal(e)
+				}
+				if mode == "deadline" && (e.Status != 408 || !errors.Is(e.cause, context.DeadlineExceeded)) {
+					t.Fatal(e)
+				}
+			})
 		})
 	}
 }
@@ -197,6 +202,13 @@ func TestSuiteTransportExternalGateAndPrecancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	g.suiteCountPage(ctx, nil)
+	expired, cancelDeadline := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancelDeadline()
+	_, _, _, err = g.suiteCountPage(expired, nil)
+	var expiredError *Error
+	if !errors.As(err, &expiredError) || expiredError.Status != 408 || !errors.Is(expiredError.cause, context.DeadlineExceeded) {
+		t.Fatalf("pre-dispatch deadline error = %v", err)
+	}
 	req, gates, _, done, _, _ := suiteTelemetryTotals(g.quota)
 	if calls != 0 || req != 0 || gates != 1 || done != 0 {
 		t.Fatal(calls, req, gates, done)

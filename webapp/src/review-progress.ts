@@ -153,7 +153,8 @@ function validReplyWait(value: unknown): value is ReviewReplyWait {
     /^review_operation_[a-f0-9]{32}$/u.test(value.operation_id) &&
     typeof value.attempt_id === 'string' &&
     /^review_attempt_[a-f0-9]{32}$/u.test(value.attempt_id) &&
-    ['waiting', 'replied', 'expired', 'abandoned', 'superseded'].includes(String(value.state)) &&
+    typeof value.state === 'string' &&
+    ['waiting', 'replied', 'expired', 'abandoned', 'superseded'].includes(value.state) &&
     natural(value.checks) &&
     !!sessionExpiry(value.deadline_at) &&
     (value.state === 'waiting' ? !!sessionExpiry(value.next_check_at) : value.next_check_at === undefined) &&
@@ -341,6 +342,7 @@ export function validRoundProgress(value: unknown, channel: string): value is Re
   const c = value as unknown as ReviewRoundProgress;
   if (!c.configured) return !c.maximum_unbounded && !c.closed && !c.tapered && numbers.every((key) => c[key] === 0);
   // Adopted grants may start with no allowance or with a prior dry streak.
+  // The live request queue cap does not include retained adjudication slots.
   return (
     c.revision > 0 &&
     c.epoch > 0 &&
@@ -349,7 +351,6 @@ export function validRoundProgress(value: unknown, channel: string): value is Re
     c.taper >= 1 &&
     c.taper <= 1000 &&
     c.dry - c.used <= 1000 &&
-    c.pending <= 32 &&
     (!c.tapered || c.used >= c.minimum)
   );
 }
