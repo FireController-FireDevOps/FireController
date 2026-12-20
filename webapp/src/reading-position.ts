@@ -162,12 +162,17 @@ export function useReadingPosition(
       if (anchorQueue && !pendingRestore && !followingTarget) {
         const rows = landmarks(queueRows);
         const current = rows.find((row) => row.id === queuePoint?.anchor);
-        if (queuePoint && current && !reading) {
-          const offset = current.top - queuePoint.offset;
-          const documentDelta = offset + window.scrollY - queuePoint.y;
-          // Correct only layout above this row. If native anchoring already
-          // kept it in place, its remaining viewport offset is zero.
-          if (Math.abs(documentDelta) > 0.5) moveBy(offset);
+        if (queuePoint && !reading) {
+          if (current) {
+            const offset = current.top - queuePoint.offset;
+            const documentDelta = offset + window.scrollY - queuePoint.y;
+            // Correct only layout above this row. If native anchoring already
+            // kept it in place, its remaining viewport offset is zero.
+            if (Math.abs(documentDelta) > 0.5) moveBy(offset);
+          } else {
+            const offset = readingCorrection(queuePoint, rows, edge());
+            if (offset !== undefined) moveBy(offset);
+          }
         }
         queuePoint = capture(landmarks(queueRows));
         point = capture();
