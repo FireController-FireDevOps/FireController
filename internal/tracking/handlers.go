@@ -698,6 +698,14 @@ func scanSummaries(rows *sql.Rows, project string, limit int) ([]ItemSummary, bo
 
 const recordColumn = `CASE WHEN length(CAST(record_json AS BLOB))<=` + "32768" + ` THEN record_json ELSE NULL END`
 
+func trackingLinkTarget(kind string) string {
+	if kind == "pr" {
+		// The literal predicate makes the partial reverse index eligible.
+		return `target_type='pr' AND target_type=? AND target_ref=? COLLATE NOCASE`
+	}
+	return `target_type=? AND target_ref=?`
+}
+
 func listItems(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, ok := scopeFor(store, w, r, "milestone", "parent", "status", "label", "link", "limit", "cursor")
@@ -728,7 +736,9 @@ func listItems(store *core.Store) http.HandlerFunc {
 		}
 		result := Page[ItemSummary]{}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			query := `SELECT ` + recordColumn + `,key,position FROM tracking_items WHERE project_id=?`
+			const selectItems = `SELECT ` + recordColumn + `,key,position FROM `
+			from := `tracking_items`
+			query := ` WHERE project_id=?`
 			args := []any{scope.ProjectID}
 			if q.milestone != "" {
 				query += ` AND milestone_key=?`
@@ -757,12 +767,21 @@ func listItems(store *core.Store) http.HandlerFunc {
 				if err != nil {
 					return err
 				}
-				collation := ""
-				if q.linkType == "pr" {
-					collation = " COLLATE NOCASE"
+				target := trackingLinkTarget(q.linkType)
+				var broad bool
+				// Cap the reverse lookup at one more than a bounded working set.
+				// For common targets, preserve the order-index-first lookup.
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT DISTINCT item_key FROM tracking_item_links WHERE project_id=? AND `+target+` LIMIT 1 OFFSET 256)`, scope.ProjectID, q.linkType, ref).Scan(&broad); err != nil {
+					return err
 				}
-				query += ` AND EXISTS(SELECT 1 FROM tracking_item_links l WHERE l.project_id=tracking_items.project_id AND l.item_key=tracking_items.key AND l.target_type=? AND l.target_ref=?` + collation + `)`
-				args = append(args, q.linkType, ref)
+				if broad {
+					query += ` AND EXISTS(SELECT 1 FROM tracking_item_links WHERE project_id=tracking_items.project_id AND item_key=tracking_items.key AND ` + target + `)`
+					args = append(args, q.linkType, ref)
+				} else {
+					from = `(SELECT DISTINCT item_key FROM tracking_item_links WHERE project_id=? AND ` + target + `) AS candidates CROSS JOIN tracking_items`
+					query += ` AND tracking_items.key=candidates.item_key`
+					args = append([]any{scope.ProjectID, q.linkType, ref}, args...)
+				}
 			}
 			if afterPos >= 0 {
 				query += ` AND (position>? OR position=? AND key>?)`
@@ -770,7 +789,7 @@ func listItems(store *core.Store) http.HandlerFunc {
 			}
 			query += ` ORDER BY position,key LIMIT ?`
 			args = append(args, limit+1)
-			rows, err := tx.QueryContext(ctx, query, args...)
+			rows, err := tx.QueryContext(ctx, selectItems+from+query, args...)
 			if err != nil {
 				return err
 			}
@@ -830,18 +849,24 @@ func listMilestones(store *core.Store) http.HandlerFunc {
 			return
 		}
 		const limit = 200
-		const orderPosition = "COALESCE(json_extract(record_json,'$.position'),0)"
+		const orderPosition = core.TrackingMilestoneOrderExpression
+		index := "tracking_milestones_order"
+		if state != "" {
+			index = "tracking_milestones_state_order"
+		}
 		result := Page[MilestoneSummary]{Items: []MilestoneSummary{}}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			query := `SELECT key,` + milestoneReadColumns + ` FROM tracking_milestones WHERE project_id=?`
+			query := `SELECT key,` + milestoneReadColumns + ` FROM tracking_milestones INDEXED BY ` + index + ` WHERE project_id=?`
 			args := []any{maxRecordBytes, scope.ProjectID}
 			if state != "" {
 				query += ` AND state=?`
 				args = append(args, state)
 			}
 			if position >= 0 {
-				query += " AND (" + orderPosition + ">? OR " + orderPosition + "=? AND key>?)"
-				args = append(args, position, position, key)
+				// The explicit lower bound makes SQLite seek the expression
+				// index, while the original boundary handles equal positions.
+				query += " AND " + orderPosition + ">=? AND (" + orderPosition + ">? OR " + orderPosition + "=? AND key>?)"
+				args = append(args, position, position, position, key)
 			}
 			rows, err := tx.QueryContext(ctx, query+" ORDER BY "+orderPosition+",key LIMIT ?", append(args, limit+1)...)
 			if err != nil {

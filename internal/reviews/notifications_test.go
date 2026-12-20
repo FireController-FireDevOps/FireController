@@ -80,6 +80,18 @@ func TestFollowerNoticesReachOnlyTheOwnerWithImmutableReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Pin fixture chronology without relying on the wall-clock resolution of
+	// AutoFollow. The suffix makes paged-69 strictly latest.
+	if _, err := f.store.DB().Exec(`
+UPDATE review_pr_followers
+SET updated_at=CASE worker_id
+ WHEN 'participant' THEN '2026-12-05T13:00:00Z'
+ ELSE printf('2026-12-05T13:00:00.%09dZ', CAST(substr(worker_id,7) AS INTEGER)+1)
+ END
+WHERE project_id=? AND pull_number=1 AND mode='auto'
+ AND (worker_id='participant' OR worker_id GLOB 'paged-[0-9][0-9]')`, f.project); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.store.DB().Exec(`INSERT INTO projects VALUES('other-notice-project','Other',702,'owner/other'); INSERT INTO workers VALUES('other-notice-project','participant','Other participant'); INSERT INTO review_pr_followers VALUES('other-notice-project',1,'participant','follow',1,'2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}

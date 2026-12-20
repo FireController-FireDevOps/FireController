@@ -644,6 +644,9 @@ func TestLegacyPRLinkMutationsPreserveExistingSpellings(t *testing.T) {
 	}
 
 	seed([]tracking.Link{upper, lower, proof})
+	if got := f.list("?link=" + url.QueryEscape("pr:owner/one#42")); len(got) != 1 || got[0] != "A" {
+		t.Fatalf("reverse PR lookup did not preserve case-insensitive deduplication: %v", got)
+	}
 	f.receipt(add(other), 2, "updated")
 	got := f.item("A").Item.Links
 	if len(got) != 4 || got[0] != upper || got[1] != lower || got[2] != proof || got[3] != other {

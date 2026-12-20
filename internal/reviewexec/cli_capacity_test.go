@@ -185,6 +185,31 @@ func TestParallelCLICapacityBusyAllowsNoObservation(t *testing.T) {
 	}
 }
 
+func TestParallelCLIRespectsFreshZeroAllowance(t *testing.T) {
+	f, attempts := parallelCLIFixture(t, 3)
+	first, second := attempts[0], attempts[1]
+	if err := admitWithAllowance(t, f, first, attemptProject, 2, 3); err != nil {
+		t.Fatal(err)
+	}
+	free, err := f.e.cliAccountFree(t.Context(), f.store.DB(), first.Provider, first.Account)
+	if err != nil || free != 1 {
+		t.Fatalf("expected one free preparation before exhaustion: free=%d err=%v", free, err)
+	}
+
+	anchor := attemptAnchor(otherAttemptProject, 4)
+	anchor.ParentSHA = anchor.BaseSHA
+	observedAt := time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
+	if err := f.e.RecordCLIExhaustion(t.Context(), otherAttemptProject, second.ID, second.Revision, CLIAllowanceObservation{
+		Anchor: anchor, ObservedAt: observedAt, Limit: 3, RollingWindowMS: 3600000, ChangedFiles: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	free, err = f.e.cliAccountFree(t.Context(), f.store.DB(), first.Provider, first.Account)
+	if err != nil || free > 0 {
+		t.Fatalf("fresh exhaustion offered another preparation: free=%d err=%v", free, err)
+	}
+}
+
 func TestParallelCLIRespectsOnlyBoundPreselectionAllowance(t *testing.T) {
 	f, attempts := parallelCLIFixture(t, 3)
 	first, second := attempts[0], attempts[1]
