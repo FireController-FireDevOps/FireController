@@ -290,3 +290,14 @@ func TestScanJobLogPageWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestScanJobLogPageDoesNotOfferCursorBeforeRequestedOffset(t *testing.T) {
+	const offset int64 = 12
+	const prefix = "ok\nlater\n"
+	// An unranged read can stop at a bounded prefix before reaching offset.
+	out, err := scanJobLogPage(t.Context(), strings.NewReader(prefix), 0, 30, offset, false)
+	if err != nil || len(out.Page) != 0 || out.NextOffset != -1 || out.ResumeOffset != -1 ||
+		out.TotalBytes != int64(len(prefix)) || out.ScannedBytes != int64(len(prefix)) || out.TotalLines != 2 {
+		t.Fatalf("unreached page: %+v, %v", out, err)
+	}
+}

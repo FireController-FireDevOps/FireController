@@ -385,7 +385,7 @@ func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset in
 	if err == nil && window != nil && window.N == 0 && end == offset && len(out.Page) == 0 {
 		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, ErrJobLogLineExceedsPageWindow
 	}
-	if out.NextOffset < 0 && end < total {
+	if out.NextOffset < 0 && end >= offset && end < total {
 		out.NextOffset = end // the fetched range or the deadline ended first
 	}
 	if ranged {
