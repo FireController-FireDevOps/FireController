@@ -191,7 +191,8 @@ func TestReviewActivityClientAcceptsHistoricalOffsetSeconds(t *testing.T) {
 		label string
 	}{
 		{"Europe/Paris", "1900-01-01T00:09:21+00:09:21"},
-		{"Africa/Accra", "1899-12-31T23:59:08-00:00:52"},
+		// St. John's historical offset is in the standard tzdata, not backzone.
+		{"America/St_Johns", "1899-12-31T20:29:08-03:30:52"},
 	} {
 		t.Run(tc.zone, func(t *testing.T) {
 			o := client.ReviewActivityOptions{
