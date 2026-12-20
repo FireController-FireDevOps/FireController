@@ -171,29 +171,57 @@ func topologyOrders(nodes []queueNode, repository int64) ([]queueNode, map[int64
 	for _, peers := range children {
 		readyFirst(peers)
 	}
-	ordered := make([]queueNode, 0, len(nodes))
+	ordered := make([]int, 0, len(nodes))
 	var walk func(int)
 	walk = func(i int) {
-		ordered = append(ordered, nodes[i])
+		ordered = append(ordered, i)
 		for _, j := range children[i] {
 			walk(j)
 		}
 	}
-	rootsInAutoOrder := append(independent, stackRoots...)
+	// Ben (20 Dec 2026): proven singles always lead, ahead of every stack,
+	// including Priority stacks and unresolved components. Priority orders
+	// within singles and within stacks. Proven stacks then fill the slots the
+	// remaining open entries held, so unresolved components keep their place
+	// relative to stacks. Terminal rows keep their slots.
 	for _, prioritized := range []bool{true, false} {
-		for _, i := range rootsInAutoOrder {
+		for _, i := range independent {
 			if priority[find(i)] == prioritized {
 				walk(i)
 			}
 		}
 	}
-	result := slices.Clone(nodes)
-	next := 0
-	for i := range nodes {
-		if !bad[find(i)] {
-			result[i] = ordered[next]
-			next++
+	singles := len(ordered)
+	for _, prioritized := range []bool{true, false} {
+		for _, i := range stackRoots {
+			if priority[find(i)] == prioritized {
+				walk(i)
+			}
 		}
+	}
+	single := make([]bool, len(nodes))
+	for _, i := range independent {
+		single[i] = true
+	}
+	var slots, rest []int
+	stacks := ordered[singles:]
+	for i, n := range nodes {
+		if n.state != "open" && n.state != "unknown" {
+			continue
+		}
+		slots = append(slots, i)
+		switch {
+		case single[i]:
+		case bad[find(i)]:
+			rest = append(rest, i)
+		default:
+			rest = append(rest, stacks[0])
+			stacks = stacks[1:]
+		}
+	}
+	result := slices.Clone(nodes)
+	for k, i := range append(slices.Clone(ordered[:singles]), rest...) {
+		result[slots[k]] = nodes[i]
 	}
 	return result, parents, complete
 }

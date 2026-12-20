@@ -68,14 +68,14 @@ func TestQueuePriorityHTTPAndFrontUseSameTopology(t *testing.T) {
 		t.Fatal("original key returned different receipt")
 	}
 	post(f.writer, "stale-priority", body, 409)
-	check([]int64{2, 4, 6}, []int64{4})
+	check([]int64{6, 2, 4}, []int64{4})
 	if stale := readQueue(original.Cursor); stale.Code != 400 {
 		t.Fatal("stale pagination cursor was accepted", stale.Code, stale.Body.String())
 	}
 	post(f.writer, "flag-both", `{"expected_revision":1,"pull_numbers":[2,4],"priority":true}`, 200)
-	check([]int64{2, 4, 6}, []int64{2, 4})
+	check([]int64{6, 2, 4}, []int64{2, 4})
 	post(f.writer, "clear-child", `{"expected_revision":2,"pull_numbers":[4],"priority":false}`, 200)
-	check([]int64{2, 4, 6}, []int64{2})
+	check([]int64{6, 2, 4}, []int64{2})
 	got, err := f.e.ReadExecutionConfiguration(t.Context(), f.scope(t, attemptProject, f.writer, false))
 	if err != nil || got.Revision != 1 || !slices.Equal(got.Queue, []int64{6, 4, 2}) {
 		t.Fatal("priority altered saved execution configuration", got, err)

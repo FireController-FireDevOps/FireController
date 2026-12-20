@@ -330,3 +330,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
 - **Origin.** Ben, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
 - **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
+
+### Single PRs lead the Auto queue
+
+- **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack: Priority stacks and stacks that can't be placed (for example a closed parent) included. Priority orders singles among themselves and stacks among themselves. Stacks that can't be placed keep their place relative to the other stacks.
+- **Origin.** Ben, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a Priority stack and a stack frozen by its closed parent).
+- **Pinned by.** `internal/reviews/queue_topology_components_test.go`: `TestTopologySinglesAlwaysLeadEveryStack`; `internal/reviewexec/queue_priority_test.go`: `TestQueuePriorityHTTPAndFrontUseSameTopology`.

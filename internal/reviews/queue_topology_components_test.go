@@ -83,7 +83,7 @@ func TestTopologyUnresolvedComponentsKeepOnlyTheirSlots(t *testing.T) {
 			}
 			before := slices.Clone(nodes)
 			got, _, complete := topologyOrders(nodes, 701)
-			want := []int64{3, 9, 1, 2}
+			want := []int64{3, 1, 9, 2}
 			if kind == "conflicting-delivery" {
 				want = componentNumbers(before[:4])
 			}
@@ -111,14 +111,14 @@ func TestTopologyIncompleteChildDoesNotInventIndependentParent(t *testing.T) {
 	child.metadata.Branches = nil
 	nodes := []queueNode{root, child, componentNode(4, "stack-child", "stack"), componentNode(5, "stack", "develop"), componentNode(6, "standalone", "develop")}
 	got, parents, complete := topologyOrders(nodes, 701)
-	if complete || !slices.Equal(componentNumbers(got), []int64{1, 2, 6, 5, 4}) || parents[2] != 1 {
+	if complete || !slices.Equal(componentNumbers(got), []int64{6, 1, 2, 5, 4}) || parents[2] != 1 {
 		t.Fatal(got, parents, complete)
 	}
 }
 func TestRecentTopologyUnknownDoesNotFreezeIndependentComponents(t *testing.T) {
 	nodes := []queueNode{componentNode(2, "child", "root"), {number: 9, state: "unknown"}, componentNode(1, "root", "develop"), componentNode(3, "standalone", "develop")}
 	got, parents := orderedRecentNodes(nodes, 701, time.Now())
-	if !slices.Equal(componentNumbers(got), []int64{3, 9, 1, 2}) || parents[2] != 1 {
+	if !slices.Equal(componentNumbers(got), []int64{3, 1, 9, 2}) || parents[2] != 1 {
 		t.Fatal(got, parents)
 	}
 }
@@ -139,7 +139,9 @@ func TestExecutionTopologyUsesOnlyConfiguredMembership(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Configured missing row 88 retains its slot; unenrolled historical99 cannot
+	// Single #3 leads; configured missing row 88 retains its slot and the
+	// unresolved #9 keeps its place among the remaining open slots;
+	// unenrolled historical99 cannot
 	// invalidate the independent components or become a dependency by position.
 	configured := []int64{2, 9, 88, 1, 3}
 	tx, err := f.store.DB().BeginTx(context.Background(), nil)
@@ -148,7 +150,7 @@ func TestExecutionTopologyUsesOnlyConfiguredMembership(t *testing.T) {
 	}
 	defer tx.Rollback()
 	got, err := OrderedExecutionQueue(t.Context(), tx, f.project, configured)
-	if err != nil || !slices.Equal(got, []int64{3, 9, 88, 1, 2}) {
+	if err != nil || !slices.Equal(got, []int64{3, 1, 88, 9, 2}) {
 		t.Fatal(got, err)
 	}
 	if !slices.Equal(configured, []int64{2, 9, 88, 1, 3}) {
@@ -162,7 +164,7 @@ func TestTopologyUnknownChildKeepsConnectedParentUnresolved(t *testing.T) {
 	child.state = "unknown"
 	nodes := []queueNode{root, child, componentNode(4, "stack-child", "stack"), componentNode(5, "stack", "develop"), componentNode(6, "standalone", "develop")}
 	got, _, complete := topologyOrders(nodes, 701)
-	if complete || !slices.Equal(componentNumbers(got), []int64{1, 2, 6, 5, 4}) {
+	if complete || !slices.Equal(componentNumbers(got), []int64{6, 1, 2, 5, 4}) {
 		t.Fatal(got, complete)
 	}
 }
@@ -265,10 +267,20 @@ func TestTopologyMergedAnchorRequiresUniqueMatchingIdentity(t *testing.T) {
 				nodes = append(nodes, duplicate)
 			}
 			got, parents, complete := topologyOrders(nodes, 701)
-			// The unanchored stack keeps its slots; ready #108 still sorts above draft #45.
+			// Singles (ready #108 above draft #45) lead the open slots; the
+			// unanchored stack keeps its order after them; terminal rows stay.
 			want := componentNumbers(nodes)
-			a, b := slices.Index(want, 45), slices.Index(want, 108)
-			want[a], want[b] = want[b], want[a]
+			open := []int64{108, 45}
+			for _, n := range nodes {
+				if (n.state == "open" || n.state == "unknown") && n.number != 45 && n.number != 108 {
+					open = append(open, n.number)
+				}
+			}
+			for i, n := range nodes {
+				if n.state == "open" || n.state == "unknown" {
+					want[i], open = open[0], open[1:]
+				}
+			}
 			if complete || !slices.Equal(componentNumbers(got), want) || parents[84] != 0 {
 				t.Fatalf("%s incorrectly anchored: %v %v %v", kind, componentNumbers(got), parents, complete)
 			}
@@ -409,5 +421,34 @@ func TestRecentTopologyFinishedLimit(t *testing.T) {
 	}
 	if got, _ := orderedRecentNodes(nodes, 701, now.Add(-48*time.Hour)); !slices.Equal(componentNumbers(got), []int64{30, 29, 31}) {
 		t.Fatalf("newest two lost: %v", componentNumbers(got))
+	}
+}
+
+// Ben 20 Dec 2026: single PRs always go to the top in Auto, above every stack,
+// including a Priority stack and a stack frozen by a closed parent.
+func TestTopologySinglesAlwaysLeadEveryStack(t *testing.T) {
+	merged := componentNode(1, "old", "develop")
+	merged.state = "merged"
+	nodes := []queueNode{
+		merged,
+		componentNode(2, "stack-root", "develop"), componentNode(3, "stack-child", "stack-root"),
+		componentNode(4, "frozen-root", "closed-parent"), componentNode(5, "frozen-child", "frozen-root"),
+		componentNode(6, "single", "develop"), componentNode(7, "draft-single", "develop"),
+	}
+	nodes[1].priority = true
+	nodes[6].metadata.IsDraft = new(true)
+	got, _, complete := topologyOrders(nodes, 701)
+	if want := []int64{1, 6, 7, 2, 3, 4, 5}; complete || !slices.Equal(componentNumbers(got), want) {
+		t.Fatal(componentNumbers(got), complete, "want", want)
+	}
+	nodes[5].priority = true
+	nodes[1].priority = false
+	got, _, _ = topologyOrders(nodes, 701)
+	if want := []int64{1, 6, 7, 2, 3, 4, 5}; !slices.Equal(componentNumbers(got), want) {
+		t.Fatal("priority single", componentNumbers(got))
+	}
+	again, _, _ := topologyOrders(got, 701)
+	if !slices.Equal(componentNumbers(again), componentNumbers(got)) {
+		t.Fatal("unstable repeat", componentNumbers(again))
 	}
 }
