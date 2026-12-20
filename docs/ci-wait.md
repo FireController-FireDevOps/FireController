@@ -62,7 +62,7 @@ Overlapping watches share the existing observation workers and provider-account 
 
 ## Optional exact job progress
 
-Use `--main-job PR:WORKFLOW_ID:EXACT_NAME` on a CI-wait target. Quote job names containing spaces. Add `--return-on-start PR` only if you want the watch to end when that exact job starts. For example:
+Use `--main-job PR:WORKFLOW_ID:EXACT_NAME` on a CI-wait target. Quote job names containing spaces. Add `--return-on-start PR` to end the wait when it observes that exact job in `running` state. If the job starts and completes between observations, `completed` alone does not satisfy this option; the wait can remain pending while required CI is unsettled. For example:
 
 ```sh
 fc reviews ci-wait --target 42:FULL_HEAD_SHA:FULL_BASE_SHA \
@@ -75,58 +75,14 @@ MCP and HTTP accept `main_job: {workflow_id, name, return_on_start}` on the targ
 
 ### Durable success notice (operator opt-in; off by default)
 
-An operator may set positive numeric `named_ci_watch_reader_account_id` on an
-existing private review capability with its existing GitHub credential file.
-This turns on a separate exact-job reader for that capability. A missing field
-does not mount a registration endpoint or start a scheduler. It does not change
-the review capability fingerprint, CI requirements, or the provider's privileges.
-The account must match authenticated GitHub reader evidence. Missing read
-permission or an ambiguous attempt prevents proof. Enrollment and each
-success collection require repository and required-check authority to agree
-between the two snapshots in that collection. The watch pins the named job's
-identity and comparison, not the enrollment-time required-check policy. A
-policy change between collections does not by itself invalidate later stable
-proof of the same job.
+An operator may set positive numeric `named_ci_watch_reader_account_id` on an existing private review capability with its existing GitHub credential file. This turns on a separate exact-job reader for that capability. A missing field does not mount a registration endpoint or start a scheduler. It does not change the review capability fingerprint, CI requirements, or the provider's privileges. The account must match authenticated GitHub reader evidence. Missing read permission or an ambiguous attempt prevents proof. Enrollment and each success collection require repository and required-check authority to agree between the two snapshots in that collection. The watch pins the named job's identity and comparison, not the enrollment-time required-check policy. A policy change between collections does not by itself invalidate later stable proof of the same job.
 
-Unlike the informational job progress above, durable enrollment requires a
-verified comparison and at least one required check in the default-branch
-gate. The selected job does not itself have to be a required check. A gate
-with no required checks cannot produce enrollment proof; this does not mean
-the job is not running.
+Unlike the informational job progress above, durable enrollment requires a verified comparison and at least one required check in the default-branch gate. The selected job does not itself have to be a required check. A gate with no required checks cannot produce enrollment proof; this does not mean the job is not running.
 
-A current, unpaused static project/worker connector with write permission can
-opt in using `POST /api/v1/projects/{project_id}/reviews/ci/named-watch`, with
-`X-FC-Worker`, `Idempotency-Key`, and a JSON object containing
-`notify_on_success: true`, `pull_number`, `head_sha`, `base_sha`,
-`workflow_id`, exact `job_name`, and integer `ttl_seconds` (300–86400).
-Registration must prove a current, running exact job. It returns a finite receipt;
-repeating the identical request and key reads that receipt without contacting the
-provider. An unrelated worker, OAuth connector, browser session, or ordinary
-bearer cannot enroll or replay a watch.
+A current, unpaused static project/worker connector with write permission can opt in using `POST /api/v1/projects/{project_id}/reviews/ci/named-watch`, with `X-FC-Worker`, `Idempotency-Key`, and a JSON object containing `notify_on_success: true`, `pull_number`, `head_sha`, `base_sha`, `workflow_id`, exact `job_name`, and integer `ttl_seconds` (300–86400). Registration must prove a current, running exact job. It returns a finite receipt; repeating the identical request and key reads that receipt without contacting the provider. An unrelated worker, OAuth connector, browser session, or ordinary bearer cannot enroll or replay a watch.
 
-New enrollment must have enough lifetime for a full serial sweep of currently
-unsettled watches, without taking capacity reserved by an earlier expiry. The
-instance admits at most 64 unsettled watches and budgets 120 seconds per watch:
-the 30-second pause between passes, up to 45 seconds for an already-admitted
-enrollment to release the reader permit, up to 40 seconds for the sweep's
-provider work, and 5 seconds of nominal local overhead. A short requested
-lifetime or an earlier existing expiry may therefore return `429 overloaded`
-below the count limit. This reserves nominal scheduling capacity, not a
-wall-clock guarantee during provider cooldown, outages, slow storage, or
-controller downtime. A scheduled provider read honors a proven
-service-unavailable retry floor on the shared named reader cooldown; a response
-without proven timing adds no such floor. Expiry does not generate a notice.
+New enrollment must have enough lifetime for a full serial sweep of currently unsettled watches, without taking capacity reserved by an earlier expiry. The instance admits at most 64 unsettled watches and budgets 120 seconds per watch: the 30-second pause between passes, up to 45 seconds for an already-admitted enrollment to release the reader permit, up to 40 seconds for the sweep's provider work, and 5 seconds of nominal local overhead. A short requested lifetime or an earlier existing expiry may therefore return `429 overloaded` below the count limit. This reserves nominal scheduling capacity, not a wall-clock guarantee during provider cooldown, outages, slow storage, or controller downtime. A scheduled provider read honors a proven service-unavailable retry floor on the shared named reader cooldown; a response without proven timing adds no such floor. Expiry does not generate a notice.
 
-For one still-owned watch per sweep, a bounded scheduler reads the current exact
-run, attempt, job, and check back from the configured account. On independently
-proven success it records settlement and publishes one Controller Inbox notice
-and its attention event in one local transaction. It never starts or reruns a
-workflow, modifies a GitHub check or CI gate, or emits a success message for a
-failed, expired, superseded, paused, or no-longer-authorized watch. A notice
-means the named job succeeded, not that required CI passed.
+For one still-owned watch per sweep, a bounded scheduler reads the current exact run, attempt, job, and check back from the configured account. On independently proven success it records settlement and publishes one Controller Inbox notice and its attention event in one local transaction. It never starts or reruns a workflow, modifies a GitHub check or CI gate, or emits a success message for a failed, expired, superseded, paused, or no-longer-authorized watch. A notice means the named job succeeded, not that required CI passed.
 
-GitHub records a `pull_request` run and its check runs on the PR head, not on
-the test merge it checks out. Registration and settlement therefore prove the
-named job on that exact head while the PR keeps the same head, base and
-verified test merge. They do not claim which merge commit the run tested;
-merge coverage stays with the required gate.
+GitHub records a `pull_request` run and its check runs on the PR head, not on the test merge it checks out. Registration and settlement therefore prove the named job on that exact head while the PR keeps the same head, base and verified test merge. They do not claim which merge commit the run tested; merge coverage stays with the required gate.
