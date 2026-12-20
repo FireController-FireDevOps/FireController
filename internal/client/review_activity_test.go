@@ -184,3 +184,28 @@ func TestReviewActivityAcceptsNearServerClockAndRefusesFarFutureSelector(t *test
 		t.Fatal("far-future selector reached the service", err, reads.Load())
 	}
 }
+
+func TestReviewActivityClientAcceptsHistoricalOffsetSeconds(t *testing.T) {
+	o := client.ReviewActivityOptions{
+		Since: "1900-01-01T00:00:00Z", Until: "1900-01-01T01:00:00Z", Timezone: "Europe/Paris",
+	}
+	v := client.ReviewActivity{
+		ProjectID: "project-one", AsOf: "1900-01-01T01:00:00Z", Since: o.Since, Until: o.Until, Timezone: o.Timezone,
+		Coverage: client.ReviewActivityCoverage{Basis: "current_retained_results", Limits: []string{"Retained source only."}},
+		Buckets: []client.ReviewActivityBucket{
+			{Since: o.Since, Until: o.Until, Label: "1900-01-01T00:09:21+00:09:21"},
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		write(w, http.StatusOK, v)
+	}))
+	defer server.Close()
+	got, err := newClient(t, server).ReviewActivity(t.Context(), o)
+	if err != nil || !reflect.DeepEqual(got, v) {
+		t.Fatal(got, err)
+	}
+}

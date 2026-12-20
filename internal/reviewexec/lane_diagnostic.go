@@ -76,11 +76,13 @@ func (e *Engine) ReadLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 		} else if !slices.Contains(c.Channels, channel) {
 			out.LaneReason = "review_not_configured"
 		}
-		// Integrated policy has no per-channel pause field; execution and PR
-		// scheduling own those controls. Preserve the configured-policy read.
 		policy, err := readPolicy(ctx, tx, scope.ProjectID)
 		if err != nil {
 			return err
+		}
+		channelPaused := slices.Contains(policy.Policy.PausedChannels, channel)
+		if channelPaused && out.LaneReason == "" {
+			out.LaneReason = "reviews_paused"
 		}
 		frame, found, err := readFrontFrame(ctx, tx, scope.ProjectID, channel)
 		if err != nil {
@@ -175,6 +177,9 @@ func (e *Engine) ReadLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 						parentNumber, parentSHA = parent.ParentPullNumber, parent.ParentSHA
 					}
 				}
+			}
+			if channelPaused && item.LocalState == "locally_ready" {
+				item.LocalState, item.LocalReason = "held", "reviews_paused"
 			}
 			out.Candidates = append(out.Candidates, item)
 		}
