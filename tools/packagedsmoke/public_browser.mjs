@@ -63,14 +63,14 @@ try {
     if (url.pathname.startsWith('/api/v1/public/')) { publicReads++; if (url.pathname === publicPath + '/history') historyReads++; const headers = request.headers(); if (headers.authorization || headers.cookie || headers['x-fc-browser-session'] || headers['x-fc-worker'] || headers['x-fc-instance']) privateRequests++; }
   });
   const pendingGeometry = async target => {
-    const shell = target.locator('.public-project-skeleton > .public-layout[role="status"]');
+    const shell = target.locator('.public-project-skeleton > .public-layout');
     await expect(shell).toBeVisible();
     need(await target.getByRole('button', { name: 'Try again', exact: true }).count() === 0);
     need(await target.locator('.loading-spinner, .public-unavailable').count() === 0);
     need(await shell.locator('h1,h2,h3,h4,button,a,[role="heading"]').count() === 0);
     const geometry = await shell.evaluate(node => {
       const rect = element => { const { x, y, width, height } = element.getBoundingClientRect(); return { x, y, width, height }; };
-      const label = node.querySelector(':scope > .visually-hidden'), style = label && getComputedStyle(label);
+      const label = node.querySelector(':scope > .visually-hidden[role="status"]'), style = label && getComputedStyle(label);
       const copy = node.cloneNode(true); copy.querySelectorAll('.visually-hidden').forEach(element => element.remove());
       return { viewport: innerWidth, overflow: document.documentElement.scrollWidth > innerWidth,
         hiddenLabel: label?.textContent === 'Loading published project' && style.position === 'absolute' && style.width === '1px' && style.height === '1px' && style.overflow === 'hidden' && style.clip !== 'auto',
