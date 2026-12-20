@@ -15,7 +15,7 @@ import (
 func suiteBatchNode(head string, total int) map[string]any {
 	nodes := []any{}
 	if total > 0 {
-		nodes = append(nodes, map[string]any{"databaseId": int64(119178679699), "commit": map[string]any{"oid": head}, "app": map[string]any{"databaseId": int64(347564)}})
+		nodes = append(nodes, map[string]any{"id": "CS_kwSyntheticSuite", "commit": map[string]any{"oid": head}, "app": map[string]any{"databaseId": int64(347564)}})
 	}
 	return map[string]any{"__typename": "Commit", "oid": head, "checkSuites": map[string]any{"totalCount": total, "pageInfo": map[string]any{"hasNextPage": total > 1}, "nodes": nodes}}
 }
@@ -32,13 +32,18 @@ func TestSuiteCountBatchSamePhaseAndMovement(t *testing.T) {
 				Query     string
 				Variables map[string]string
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Query != ciSuiteCountBatchQuery || body.Variables["h0"] != ciHead || body.Variables["h1"] != ciHead || r.Method != "POST" {
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Query != ciSuiteCountBatchQuery || !strings.Contains(body.Query, "nodes{id commit{oid} app{databaseId}}") || strings.Contains(body.Query, "nodes{databaseId") || body.Variables["h0"] != ciHead || body.Variables["h1"] != ciHead || r.Method != "POST" {
 				t.Error("wrong request")
 			}
 			json.NewEncoder(w).Encode(suiteBatchEnvelope(suiteBatchNode(ciHead, total), suiteBatchNode(ciHead, total)))
 			return
 		}
-		json.NewEncoder(w).Encode(ciSuiteCountFixture(total))
+		rest := ciSuiteCountFixture(total)
+		// GitHub exposes the same suite's opaque node ID separately from its
+		// numeric REST identity, which can exceed GraphQL Int.
+		sample := rest["check_suites"].([]map[string]any)[0]
+		sample["id"], sample["node_id"] = int64(119178679699), "CS_kwSyntheticSuite"
+		json.NewEncoder(w).Encode(rest)
 	}))
 	defer server.Close()
 	g := testGitHub(server, "")
@@ -71,7 +76,7 @@ func TestSuiteCountBatchSamePhaseAndMovement(t *testing.T) {
 	}
 }
 func TestSuiteCountBatchRefusals(t *testing.T) {
-	for _, mode := range []string{"null", "missing", "negative", "boundary", "empty", "head", "type", "sample_head", "sample_id", "app", "fraction", "overflow", "page", "missing_page", "errors", "duplicate", "foreign", "bytes", "items", "valid_zero"} {
+	for _, mode := range []string{"null", "missing", "negative", "boundary", "empty", "head", "type", "sample_head", "sample_id", "missing_sample_id", "null_sample_id", "long_sample_id", "bad_sample_id", "app", "fraction", "overflow", "page", "missing_page", "errors", "duplicate", "foreign", "bytes", "items", "valid_zero"} {
 		t.Run(mode, func(t *testing.T) {
 			a := suiteBatchNode(ciHead, 5)
 			s := a["checkSuites"].(map[string]any)
@@ -97,13 +102,21 @@ func TestSuiteCountBatchRefusals(t *testing.T) {
 			case "sample_head":
 				sample["commit"] = map[string]any{"oid": strings.Repeat("a", 40)}
 			case "sample_id":
-				sample["databaseId"] = 0
+				sample["id"] = ""
+			case "missing_sample_id":
+				delete(sample, "id")
+			case "null_sample_id":
+				sample["id"] = nil
+			case "long_sample_id":
+				sample["id"] = strings.Repeat("x", 257)
+			case "bad_sample_id":
+				sample["id"] = "CS_kw embedded whitespace"
 			case "app":
 				sample["app"] = nil
 			case "fraction":
-				sample["databaseId"] = 1.5
+				sample["id"] = 1.5
 			case "overflow":
-				sample["databaseId"] = json.Number("9223372036854775808")
+				sample["id"] = json.Number("9223372036854775808")
 			case "page":
 				s["pageInfo"] = map[string]any{"hasNextPage": false}
 			case "missing_page":

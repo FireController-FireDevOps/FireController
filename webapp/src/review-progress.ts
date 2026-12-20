@@ -428,7 +428,7 @@ export function roundProgressHasMore(c?: ReviewRoundProgress): boolean {
 export function roundProgressStopReason(c: ReviewRoundProgress): string | undefined {
   switch (roundProgressStop(c)) {
     case 'tapered':
-      return 'Clean streak met';
+      return c.dry >= c.taper ? 'Clean streak met' : 'Retained taper stop';
     case 'exhausted':
       return 'Rounds used up';
     case 'closed':
@@ -440,7 +440,9 @@ export function roundProgressStopReason(c: ReviewRoundProgress): string | undefi
 export function roundProgressStopDetail(c: ReviewRoundProgress): string | undefined {
   switch (roundProgressStop(c)) {
     case 'tapered':
-      return `${c.dry} reviews in a row had no accepted findings, meeting your clean-streak target of ${c.taper}. Set more rounds or raise the target to continue.`;
+      return c.dry >= c.taper
+        ? `${c.dry} reviews in a row had no accepted findings, meeting your clean-streak target of ${c.taper}. Set more rounds or raise the target to continue.`
+        : 'This lane retains an earlier taper stop. The current clean-streak count does not establish that the target was met. Set more rounds or raise the target to continue.';
     case 'exhausted':
       return c.maximum > 0
         ? `Rounds used up (your limit): ${c.used} of ${c.maximum} used. Set more rounds to continue.`

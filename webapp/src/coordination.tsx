@@ -85,7 +85,9 @@ export function NotesView() {
 }
 function NotesBrowser({ params, change }: { params: URLSearchParams; change: (value: URLSearchParams) => void }) {
   const label = useProjectHeading('notes');
-  const [values, setValues] = useState<FilterValues>({ worker_id: params.get('worker_id') ?? '', job_id: params.get('job_id') ?? '', phase: params.get('phase') ?? '', kind: params.get('kind') ?? '', status: params.get('status') ?? 'pending', include_assigned_jobs: params.get('include_assigned_jobs') === 'true' });
+  const applied: FilterValues = { worker_id: params.get('worker_id') ?? '', job_id: params.get('job_id') ?? '', phase: params.get('phase') ?? '', kind: params.get('kind') ?? '', status: params.get('status') ?? 'pending', include_assigned_jobs: params.get('include_assigned_jobs') === 'true' };
+  const [values, setValues] = useState<FilterValues>(applied);
+  const dirty = noteFilterFields.some(field => values[field] !== applied[field]) || values.include_assigned_jobs !== applied.include_assigned_jobs;
   const [formError, setFormError] = useState('');
   const options = parseNoteFilters(params);
   const update = (field: keyof FilterValues, value: string | boolean) => setValues(current => ({ ...current, [field]: value }));
@@ -104,7 +106,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
     change(next);
   }
   return <div className="coordination"><div className="page-heading"><p className="eyebrow">Project coordination</p><h2>{label}</h2><p>Project reminders and source notes. Reading leaves their status unchanged.</p></div>
-    <form className="coordination-filters" onSubmit={apply} aria-label="Note filters" data-browser-readonly-filter>
+    <form className="coordination-filters" onSubmit={apply} aria-label="Note filters" data-browser-readonly-filter data-browser-dirty={dirty}>
       <label>Worker ID<input value={values.worker_id} onChange={event => update('worker_id', event.target.value)} /></label>
       <label>Job ID<input value={values.job_id} onChange={event => update('job_id', event.target.value)} /></label>
       <label>Phase<input value={values.phase} onChange={event => update('phase', event.target.value)} /></label>
@@ -121,7 +123,7 @@ function NotesList({ options }: { options: NoteOptions }) {
   const { session, key, home } = useWorkspace();
   const paging = usePaging();
   const query = useQuery({ queryKey: [...key, 'notes', options, paging.cursor], queryFn: ({ signal }) => session.api.notes({ ...options, limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) }, signalFor(session, signal)), staleTime: Infinity });
-  return <section className="panel"><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><NoteSummaryRows rows={query.data?.items ?? []} home={home} /></ReadState><Pager paging={paging} page={query.data} label="notes" busy={query.isFetching} /></section>;
+  return <section className="panel" data-browser-window-unsafe={Boolean(paging.cursor)}><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><NoteSummaryRows rows={query.data?.items ?? []} home={home} /></ReadState><Pager paging={paging} page={query.data} label="notes" busy={query.isFetching} /></section>;
 }
 function NoteScope({ value, home }: { value: Pick<NoteSummary, 'worker_id' | 'job_id' | 'phase'>; home: string }) {
   return <dl className="coordination-scope"><div><dt>Worker selector</dt><dd>{value.worker_id ? <Link to={workerPath(home, value.worker_id)}>{value.worker_id}</Link> : 'No worker selector'}</dd></div><div><dt>Job selector</dt><dd>{value.job_id ? <Link to={jobPath(home, value.job_id)}>{value.job_id}</Link> : 'No job selector'}</dd></div><div><dt>Phase selector</dt><dd className="full-text">{value.phase || 'No phase selector'}</dd></div></dl>;

@@ -1,6 +1,8 @@
 import type { ReviewAttemptSummary } from './types';
 import {
   roundProgressStop,
+  roundProgressStopDetail,
+  roundProgressStopReason,
   validActivityEvidence,
   validCancelledWait,
   validSubmissionEvidence,
@@ -57,6 +59,7 @@ function activeAttemptStatus(
   const startedAt = attempt.started_at && Number.isFinite(Date.parse(attempt.started_at)) ? attempt.started_at : '';
   const candidate = progress?.activity_evidence;
   const evidence =
+    !attempt.finished_at &&
     ['active', 'uncertain'].includes(attempt.state) &&
     progress?.channel === attempt.channel &&
     validActivityEvidence(candidate, attempt.channel) &&
@@ -270,6 +273,24 @@ export function hostedImportIncomplete(attempt?: ReviewAttemptSummary): boolean 
 
 // An attempt is an execution record, not a verdict on the PR. Only retained
 // pending work establishes recovery; queue eligibility alone never does.
+export function isRetainedActiveAttempt(
+  attempt: ReviewAttemptSummary | undefined,
+  progress: ReviewRoundProgress | undefined,
+  currentHead: string | undefined,
+): boolean {
+  return Boolean(
+    attempt &&
+      attempt.state === 'active' &&
+      !attempt.finished_at &&
+      currentHead &&
+      attempt.head_sha === currentHead &&
+      progress?.configured &&
+      progress.channel === attempt.channel &&
+      progress.pending_execution === 0 &&
+      !activeAttemptStatus(attempt, progress).activity?.evidence,
+  );
+}
+
 export function reviewAttemptStatus(
   attempt?: ReviewAttemptSummary,
   progress?: ReviewRoundProgress,
@@ -326,9 +347,10 @@ export function reviewAttemptStatus(
       description: `${hostedImportIncomplete(attempt) ? 'Reconcile the attempt before retrying.' : 'The provider outcome is unconfirmed. Reconcile it before retrying.'} ${diagnostic}`,
     };
   }
+  const retainedActive = isRetainedActiveAttempt(attempt, progress, currentHead);
   if (
     progress?.retained_adjudication_pending &&
-    !(attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state))
+    (retainedActive || !(attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)))
   )
     return {
       text: 'Needs adjudication',
@@ -336,6 +358,12 @@ export function reviewAttemptStatus(
     };
   const roundStop = roundProgressStop(progress);
   if (progress?.wait && !roundStop && (!progress.source_retry || progress.wait.paused)) return undefined; // Render the actual retained wait badge.
+  if (retainedActive)
+    return {
+      text: 'Retained attempt',
+      kind: 'history',
+      description: `${diagnostic} Current lane readback reports no pending execution. It does not confirm this attempt’s outcome.`,
+    };
   if (attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)) {
     return activeAttemptStatus(attempt, progress, now);
   }
@@ -343,7 +371,7 @@ export function reviewAttemptStatus(
     if ((progress.pending_adjudication ?? 0) > 0) return { text: 'Needs adjudication' };
     if (progress.fixes_pending) return reviewFixesPending;
     if (roundStop === 'exhausted') return exhaustedRounds;
-    if (roundStop === 'tapered') return cleanStreakMet;
+    if (roundStop === 'tapered') return taperStop(progress);
     return { text: 'Closed' };
   }
   if (!roundStop && progress?.source_retry && !progress.wait?.paused) return { text: 'Queued' };
@@ -416,7 +444,7 @@ export function reviewAttemptStatus(
     const allowance = currentPreflight ? stoppedAllowanceStatus(attempt) : undefined;
     const replyWait =
       currentPreflight && attempt.channel === 'hosted' && attempt.reason === 'hosted_allowance_reply_pending'
-        ? replyWaitStatus(attempt, progress)
+        ? replyWaitStatus(attempt, progress, now)
         : undefined;
     // An exact allowance hold or timed recheck explains a consumed selection
     // more accurately than a newer source check of the same comparison.
@@ -483,16 +511,14 @@ export function reviewAttemptStatus(
   if (attempt?.state === 'unknown')
     return { text: 'Status unknown', kind: 'attention', cause: reviewAttemptCause(attempt), description: diagnostic };
   if (roundStop === 'exhausted') return exhaustedRounds;
-  if (roundStop === 'tapered') return cleanStreakMet;
+  if (roundStop === 'tapered') return taperStop(progress);
   if (position) return position;
   if (attempt?.state === 'cancelled') return { text: 'Attempt cancelled', kind: 'history', description: diagnostic };
   return undefined;
 }
 
-const cleanStreakMet: ReviewAttemptStatus = {
-  text: 'Clean streak met',
-  description: 'The configured dry-round taper is satisfied; no further review is selected under this grant.',
-};
+const taperStop = (progress: ReviewRoundProgress | undefined): ReviewAttemptStatus | undefined =>
+  progress ? { text: roundProgressStopReason(progress)!, description: roundProgressStopDetail(progress) } : undefined;
 const exhaustedRounds: ReviewAttemptStatus = {
   text: 'Cap reached',
   description: 'Rounds used up (your limit). Set more rounds to continue.',
