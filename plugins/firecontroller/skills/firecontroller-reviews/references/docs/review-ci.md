@@ -105,3 +105,5 @@ Suite-count GraphQL requests and read completions have the fixed `suite_count_gr
 ## Proof records
 
 Executed proof, QA and validation records for this contract are in [records/review-ci.md](records/review-ci.md).
+
+For a provider-free local check of paired suite counts, see [the offline cohort fixture](internal/ci-cohort-read-qualification.md).
