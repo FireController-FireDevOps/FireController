@@ -1,5 +1,5 @@
 import { ReviewAttemptBadge } from './review-attempt-badge';
-import { reviewAttemptStatus } from './review-attempt-status';
+import { reviewAttemptStatus, visibleReviewOperationWait } from './review-attempt-status';
 import { ReviewHistoryInspector } from './review-history-inspector';
 import { recentMergedDisplayOrder } from './review-merged-order';
 import { ReviewOperationWaitBadge } from './review-operation-wait';
@@ -1074,7 +1074,7 @@ function ReviewLane({ channel, title, runs, attempts, snapshot, head, loading, f
   const laneRuns = runs.filter(run => run.channel === channel);
   const attempt = [...attempts].reverse().find(item => item.channel === channel);
   const status = reviewAttemptStatus(attempt, progress, undefined, historical, head);
-  const wait = !historical ? progress?.wait : undefined;
+  const wait = visibleReviewOperationWait(status, progress?.wait, historical);
   const layout = useReviewPillCapacity();
   const shown = preview ? laneRuns.slice(-layout.capacity) : laneRuns;
   const date = attempt?.finished_at || attempt?.started_at;

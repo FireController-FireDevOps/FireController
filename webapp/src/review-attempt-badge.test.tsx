@@ -32,18 +32,59 @@ describe('accessible attempt activity details', () => {
     expect(html).toContain('Review requested. Waiting for CodeRabbit to report progress.');
     expect(html.match(/<time\b/gu)).toHaveLength(1);
   });
+  it('uses one status-only live region for activity and non-activity updates', () => {
+    const active = reviewAttemptStatus(attempt)!;
+    const read = (status: typeof active, submittedAt?: string) =>
+      renderToStaticMarkup(<ReviewAttemptBadge channel="hosted" status={status} submittedAt={submittedAt} />);
+    const statusText = (html: string) => {
+      expect(html.match(/role="status"/gu)).toHaveLength(1);
+      return html.match(/role="status">([^<]+)<\/span>/u)?.[1];
+    };
+    expect(statusText(read(active))).toBe('hosted execution: Reviewing');
+    const first = read({ text: 'Waiting for CodeRabbit · recheck in 5m', announcement: 'Waiting for CodeRabbit' });
+    const second = read({ text: 'Waiting for CodeRabbit · recheck in 4m', announcement: 'Waiting for CodeRabbit' });
+    expect(second).not.toBe(first);
+    expect(statusText(first)).toBe('hosted execution: Waiting for CodeRabbit');
+    expect(statusText(second)).toBe(statusText(first));
+    const requested = read({ text: 'Requested' }, '2026-11-01T00:00:01Z');
+    expect(requested).toContain('<time');
+    expect(statusText(requested)).toBe('hosted execution: Requested');
+  });
+
   it('retains the attention cause and action alongside matching Hosted activity evidence', () => {
     const id = 'review_attempt_' + 'c'.repeat(32);
     const channel = 'hosted';
     const input = { ...attempt, source_attempt_id: id, state: 'uncertain' as const, reason: 'source_changed' };
-    const status = reviewAttemptStatus(input, {
-      channel, configured: true, revision: 1, epoch: 1, closed: false, minimum: 1, maximum: 4,
-      taper: 1, used: 1, dry: 0, tapered: false, pending: 1,
-      activity_evidence: {
-        kind: 'hosted_check_observed', attempt_id: id, head_sha: input.head_sha,
-        trigger_id: input.trigger_id, check_run_id: 12, observed_at: '2026-11-01T00:00:09Z', check_started_at: '2026-11-01T00:00:08Z',
+    const status = reviewAttemptStatus(
+      input,
+      {
+        channel,
+        configured: true,
+        revision: 1,
+        epoch: 1,
+        closed: false,
+        minimum: 1,
+        maximum: 4,
+        taper: 1,
+        used: 1,
+        dry: 0,
+        tapered: false,
+        pending: 1,
+        activity_evidence: {
+          kind: 'hosted_check_observed',
+          attempt_id: id,
+          head_sha: input.head_sha,
+          trigger_id: input.trigger_id,
+          check_run_id: 12,
+          observed_at: '2026-11-01T00:00:09Z',
+          check_started_at: '2026-11-01T00:00:08Z',
+        },
       },
-    }, undefined, false, input.head_sha, Date.parse('2026-11-01T00:00:10Z'))!;
+      undefined,
+      false,
+      input.head_sha,
+      Date.parse('2026-11-01T00:00:10Z'),
+    )!;
     expect(status.kind).toBe('attention');
     expect(status.activity?.evidence?.kind).toBe('hosted_check_observed');
     const html = renderToStaticMarkup(<ReviewAttemptBadge channel={channel} status={status} />);
