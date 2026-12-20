@@ -81,7 +81,16 @@ function markup(
       'reviews',
       ...(seed.runView ? ['snapshot', seed.value.snapshot_id] : [seed.value.snapshot_id]),
       seed.runView ? 'run' : 'inline-run',
-      seed.value.run.id,
+      ...(seed.runView
+        ? [seed.value.run.id]
+        : [
+            seed.value.pull_number,
+            seed.value.run.id,
+            seed.value.run.source,
+            seed.value.run.source_run_id,
+            seed.value.run.channel,
+            seed.value.run.head_sha,
+          ]),
     ];
     client.setQueryData(queryKey, seed.value);
     if (seed.runView)
@@ -360,7 +369,7 @@ describe('per-PR inline retained review history', () => {
     const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="other-head" />);
     for (const text of ['Incomplete record', 'Attribution unconfirmed', `dateTime="${value.started_at}"`])
       expect(html).toContain(text);
-    expect(html).not.toContain('Different observed head');
+    expect(html).toContain('Different observed head');
     const missing = markup(
       <ReviewHistoryRow number={27} run={{ ...value, started_at: '', head_sha: '' }} snapshot={snapshot} head="head" />,
     );

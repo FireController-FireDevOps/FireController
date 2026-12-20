@@ -32,6 +32,21 @@ func parseReview(call invocation, args []string) (invocation, bool) {
 		call.reviewWatch, ok = parseReviewWatch(args)
 		return call, ok
 	}
+	if call.subcommand == "decision-compare" {
+		var ok bool
+		call.reviewDecisionCompare, ok = parseReviewDecisionCompare(args)
+		return call, ok
+	}
+	if call.subcommand == "decision-history" || call.subcommand == "lane-diagnostic" {
+		action := "history"
+		if call.subcommand == "lane-diagnostic" {
+			action = "diagnostics"
+		}
+		call.subcommand = "scheduling"
+		var ok bool
+		call.reviewScheduling, ok = parseReviewScheduling(append([]string{action}, args...))
+		return call, ok
+	}
 	if call.subcommand == "scheduling" {
 		var ok bool
 		call.reviewScheduling, ok = parseReviewScheduling(args)
@@ -220,6 +235,8 @@ func executeReview(ctx context.Context, service *client.Client, call invocation)
 		return service.ActionsRun(ctx, *call.actionsRunDiagnostic)
 	case "actions-liveness":
 		return service.ActionsLiveness(ctx, *call.actionsDiagnostic)
+	case "decision-compare":
+		return executeReviewDecisionCompare(ctx, service, call.reviewDecisionCompare)
 	case "scheduling":
 		return executeReviewScheduling(ctx, service, call.reviewScheduling)
 	case "activity":
