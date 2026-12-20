@@ -157,6 +157,49 @@ def _literal_path_has_original_root(node, old_root):
     return any(_at_or_below_root(path, old_root) for path in _joined_literal_paths(node))
 
 
+def _check_authored_root_paths(nodes):
+    # This checks explicit uses of the owned R binding, not dynamic dataflow
+    # through Python callbacks. Keep the accepted value forms closed.
+    parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
+    message = 'unsupported coordinator root-relative path form'
+
+    def check_value(node):
+        owner = parents.get(node)
+        argument = node
+        if isinstance(owner, ast.keyword):
+            if owner.arg is None:
+                raise ValueError(message)
+            argument, owner = owner, parents.get(owner)
+        if isinstance(owner, ast.Call):
+            # A path may be an opaque value passed to a reviewed named callback.
+            if (not isinstance(owner.func, ast.Name) or owner.func.id == 'Path'
+                    or argument not in (*owner.args, *owner.keywords)):
+                raise ValueError(message)
+        elif isinstance(owner, ast.Tuple) and isinstance(parents.get(owner), ast.Return):
+            return
+        elif not isinstance(owner, ast.Return):
+            raise ValueError(message)
+
+    for root in nodes:
+        if not isinstance(root, ast.Name) or root.id != 'R' or not isinstance(root.ctx, ast.Load):
+            continue
+        join = parents.get(root)
+        if not isinstance(join, ast.BinOp):
+            check_value(root)
+            continue
+        if join.left is not root or not isinstance(join.op, ast.Div):
+            raise ValueError(message)
+        component = join.right
+        if _is_string_literal(component):
+            parts = component.value.split('/')
+            if any(part in {'', '.', '..'} or not re.fullmatch(r'[a-zA-Z0-9_.-]+', part) for part in parts):
+                raise ValueError(message)
+        elif not isinstance(component, ast.Name):
+            raise ValueError(message)
+        # A Name is accepted only by the existing typed single-use check.
+        check_value(join)
+
+
 def _authored_relative_component_edit(statements, nodes, lines):
     uses = [
         node.right for node in nodes
@@ -279,6 +322,7 @@ def render(original, fresh_root, expected_sha256, old_root):
     # Preserve the exact reviewed operation functions apart from the single
     # proven relative literal substitution and the fresh root binding.
     edits = [(start, end, fresh_root)]
+    _check_authored_root_paths(nodes)
     component_edit = _authored_relative_component_edit(statements, nodes, lines)
     if component_edit is not None:
         edits.append(component_edit)

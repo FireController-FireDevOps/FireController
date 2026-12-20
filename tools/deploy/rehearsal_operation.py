@@ -304,10 +304,11 @@ def finish_foreground_wait(cancelled, descendant_refusal):
         raise descendant_refusal
 
 
-def wait_foreground(process, timeout, cancelled=lambda: False):
+def wait_foreground(process, timeout, cancelled=lambda: False, *, settle_observer=None):
     """Wait for the owned foreground group; a refusal can leave cleanup unconfirmed."""
     try:
-        code, process.left_members = owned_group.wait(process, timeout, cancelled)
+        observer = {} if settle_observer is None else {"settle_observer": settle_observer}
+        code, process.left_members = owned_group.wait(process, timeout, cancelled, **observer)
     except owned_group.Cancelled:
         raise ForegroundCancelled("foreground rehearsal cancelled") from None
     except subprocess.TimeoutExpired:

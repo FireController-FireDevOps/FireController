@@ -305,6 +305,57 @@ class ForegroundHookTest(unittest.TestCase):
                     self.assertNotIn("private unexpected details", failure.__notes__[0])
                     self.assertEqual(results, [])
 
+    def test_identity_loss_during_refusal_cannot_claim_owner_reap(self):
+        import owned_group
+        import rehearsal_operation as operation
+        from unittest.mock import Mock, patch
+
+        from artifact_retention import Refuse
+        from scoped_sqlite_foreground import _recover_refused_detach
+        from scoped_sqlite_linux import ScopeRefused
+
+        process = SimpleNamespace(pid=7, returncode=None)
+        observer = Mock(terminal_observed=False)
+        identity = Mock(side_effect=FileNotFoundError("inert task identity unavailable"))
+        refusal = ScopeRefused("fixture observation refused")
+        clock = [0.0]
+
+        def observe(*_args):
+            _recover_refused_detach(observer, refusal, identity)
+            raise refusal
+
+        def sleep(_seconds):
+            clock[0] += 0.5
+
+        with (
+            patch.object(owned_group.time, "monotonic", side_effect=lambda: clock[0]),
+            patch.object(owned_group.time, "sleep", side_effect=sleep),
+            patch.object(owned_group, "leader_exited", return_value=False),
+            patch.object(owned_group, "running_members", return_value=True),
+            patch.object(owned_group.os, "killpg") as stop_owned_group,
+            patch.object(owned_group.os, "waitpid") as reap,
+            patch("scoped_sqlite_foreground.os.getpgid", return_value=7),
+            patch("scoped_sqlite_foreground.os.pidfd_open", return_value=9, create=True),
+            patch("scoped_sqlite_foreground.os.close"),
+            foreground_trace_hook(operation, private_work=Path("/fixture"), observe=observe) as results,
+        ):
+            with self.assertRaisesRegex(Refuse, "foreground rehearsal owner reap unconfirmed") as caught:
+                operation.wait_foreground(process, 5, lambda: False)
+            self.assertIsInstance(caught.exception.__cause__, owned_group.Unsettled)
+            self.assertIn("process group did not stop", str(caught.exception.__cause__))
+            self.assertEqual(results, [])
+            stop_owned_group.assert_called_once_with(7, owned_group.signal.SIGKILL)
+            reap.assert_not_called()
+
+        identity.assert_called_once_with()
+        observer.detach_after_refusal.assert_not_called()
+        observer.confirm_terminal.assert_not_called()
+        self.assertFalse(hasattr(refusal, "settle_owned_observer"))
+        self.assertEqual(clock[0], 1.0)
+        self.assertIsNone(process.returncode)
+        with self.assertRaisesRegex(Refuse, "foreground rehearsal owner reap unconfirmed"):
+            operation.require_foreground_group_gone(process)
+
     def test_identity_checks_can_exhaust_deadline_before_attach_or_ballast(self):
         for expire_at_birth in (2, 5):
             with self.subTest(expire_at_birth=expire_at_birth):
