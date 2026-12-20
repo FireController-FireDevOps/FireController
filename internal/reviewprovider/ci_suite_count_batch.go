@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -26,7 +27,7 @@ type ciSuiteCountNode struct {
 			Next bool `json:"hasNextPage,required"`
 		} `json:"pageInfo,required"`
 		Nodes []struct {
-			ID     int64 `json:"databaseId,required"`
+			ID     string `json:"id,required"`
 			Commit struct {
 				OID string `json:"oid,required"`
 			} `json:"commit,required"`
@@ -37,7 +38,7 @@ type ciSuiteCountNode struct {
 	} `json:"checkSuites,required"`
 }
 
-const ciSuiteCountBatchQuery = `query($owner:String!,$repo:String!,$h0:GitObjectID!,$h1:GitObjectID!){repository(owner:$owner,name:$repo){nameWithOwner c0:object(oid:$h0){__typename ... on Commit{oid checkSuites(first:1){totalCount pageInfo{hasNextPage} nodes{databaseId commit{oid} app{databaseId}}}}} c1:object(oid:$h1){__typename ... on Commit{oid checkSuites(first:1){totalCount pageInfo{hasNextPage} nodes{databaseId commit{oid} app{databaseId}}}}}} rateLimit{cost}}`
+const ciSuiteCountBatchQuery = `query($owner:String!,$repo:String!,$h0:GitObjectID!,$h1:GitObjectID!){repository(owner:$owner,name:$repo){nameWithOwner c0:object(oid:$h0){__typename ... on Commit{oid checkSuites(first:1){totalCount pageInfo{hasNextPage} nodes{id commit{oid} app{databaseId}}}}} c1:object(oid:$h1){__typename ... on Commit{oid checkSuites(first:1){totalCount pageInfo{hasNextPage} nodes{id commit{oid} app{databaseId}}}}}} rateLimit{cost}}`
 
 func (g *GitHub) ciSuiteCountsBatch(ctx context.Context, repository string, heads [2]string, budgets [2]*actionsBudget) (out [2]ciSuiteCountResult) {
 	fail := func(err error) [2]ciSuiteCountResult { return [2]ciSuiteCountResult{{Err: err}, {Err: err}} }
@@ -150,7 +151,9 @@ func (g *GitHub) ciSuiteCountsBatch(ctx context.Context, repository string, head
 			continue
 		}
 		for _, sample := range s.Nodes {
-			if sample.ID <= 0 || sample.App.ID <= 0 || sample.Commit.OID != heads[i] {
+			// CheckSuite.databaseId is only a GraphQL Int. The opaque ID is a sample
+			// presence witness; this count-only seam never joins it to REST numeric IDs.
+			if !validCISuiteNodeID(sample.ID) || sample.App.ID <= 0 || sample.Commit.OID != heads[i] {
 				out[i].Err = invalidResponse(false, status)
 			}
 		}
@@ -167,6 +170,11 @@ func (g *GitHub) ciSuiteCountsBatch(ctx context.Context, repository string, head
 		return fail(providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false))
 	}
 	return out
+}
+
+func validCISuiteNodeID(id string) bool {
+	return len(id) > 0 && len(id) <= 256 &&
+		strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 
 // HTTP 200 with errors can be a GraphQL primary-limit refusal. Preserve the

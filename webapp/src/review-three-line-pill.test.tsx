@@ -239,9 +239,16 @@ describe('three-line review state pills', () => {
     expect(compact).not.toContain('Partial · Needs adjudication');
   });
   it('never lets a stale completion replace an active attempt with matching source identity', () => {
-    const html = markup([completed], [attempt], { ...progress, closed: true });
+    const html = markup([completed], [attempt], { ...progress, closed: true, pending: 1, pending_execution: 1 });
     expect(html).toContain('review-pill-status">Confirming<');
     expect(html).not.toContain('>Closed</span>');
+  });
+  it('shows the retained active record without a live pill when current execution is empty', () => {
+    const html = markup([], [attempt], progress);
+    expect(html).toContain('Retained attempt');
+    expect(html).toContain('Current lane readback reports no pending execution');
+    expect(html).not.toContain('review-pill-running');
+    expect(html).not.toContain('<strong>?/?/?</strong>');
   });
   it('keeps waiting and uncertain states as lane text without invented review pills', () => {
     const wait = markup([], [], { ...progress, wait: { paused: true } });
@@ -287,7 +294,9 @@ describe("lane header for the current round's fixes", () => {
   it('does not promote a different head or hide a running attempt', () => {
     const run = { ...completed, current_pending_fixes: 2 };
     expect(markup([{ ...run, head_sha: 'b'.repeat(40) }], [], progress)).not.toContain('>2 fixes due</span>');
-    expect(markup([run], [attempt], progress)).not.toContain('>2 fixes due</span>');
+    expect(markup([run], [attempt], { ...progress, pending: 1, pending_execution: 1 })).not.toContain(
+      '>2 fixes due</span>',
+    );
     expect(markup([run], [], progress, undefined, undefined, 'Paused for review')).not.toContain('>2 fixes due</span>');
   });
 });
@@ -374,7 +383,7 @@ describe('complete persisted current-state mapping in both review lanes', () => 
         ['Fixes pending', { fixes_pending: true }],
         ['Closed', { closed: true }],
         ['Cap reached', { used: 7 }],
-        ['Closed', { tapered: true }],
+        ['Retained taper stop', { tapered: true }],
       ];
       it.each(cases)(
         `${channel} current %s uses the correct lane presentation with completed=${withCompleted}`,
@@ -385,7 +394,11 @@ describe('complete persisted current-state mapping in both review lanes', () => 
             : [];
           const html = markup(runs, attempts, { ...progress, channel, ...changes });
           const current = html.split(`aria-label="${channel} current review state"`)[1]?.split('</span></div>')[0];
-          if (label === 'Closed' || label === 'Cap reached') {
+          if (label === 'Retained taper stop') {
+            expect(current).toBeUndefined();
+            expect(html).toContain('Retained taper stop');
+            expect(html).not.toContain('Clean streak met');
+          } else if (label === 'Closed' || label === 'Cap reached') {
             expect(current).toBeUndefined();
             expect(html).toMatch(/Closed manually|Rounds used up|Clean streak met/u);
           } else if (label === 'Needs adjudication' || label === 'Fixes pending') {

@@ -1158,8 +1158,8 @@ describe('truthful stored review presentation', () => {
         used: 1,
         dry: 0,
         tapered: false,
-        pending: 0,
-        pending_execution: 0,
+        pending: channel === 'hosted' ? 1 : 0,
+        pending_execution: channel === 'hosted' ? 1 : 0,
         pending_adjudication: 0,
       })),
     };

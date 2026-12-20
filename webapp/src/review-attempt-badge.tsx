@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ReviewAttemptStatus } from './review-attempt-status';
-import { RelativeTime, relativeAge } from './relative-time';
+import { RelativeTime, relativeAge, useMinuteRefresh } from './relative-time';
 import { DetailGap, DetailParts } from './detail-separator';
 
 export function ReviewAttemptBadge({
@@ -12,6 +12,7 @@ export function ReviewAttemptBadge({
   status: ReviewAttemptStatus;
   submittedAt?: string;
 }) {
+  useMinuteRefresh(Boolean(status.activity?.startedAt || status.activity?.evidence || submittedAt));
   const kindClass = status.kind ? `review-attempt-state review-attempt-${status.kind}` : undefined;
   const className = kindClass ? `badge review-channel-position ${kindClass}` : 'badge review-channel-position';
   const cause = status.cause && !/[.!?]$/u.test(status.cause) ? `${status.cause}.` : status.cause;

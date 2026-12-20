@@ -126,6 +126,10 @@
   cursor: help;
   font-family: inherit;
 }
+.review-lane-state-summary .review-activity-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .review-activity-label:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 3px;

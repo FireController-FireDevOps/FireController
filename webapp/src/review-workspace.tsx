@@ -3,6 +3,7 @@ import { validSubmissionEvidence } from './review-progress';
 import {
   hostedImportIncomplete,
   issuedHostedResultWait,
+  isRetainedActiveAttempt,
   reviewAttemptCause,
   reviewAttemptStatus,
 } from './review-attempt-status';
@@ -2352,8 +2353,12 @@ function ReviewLane({
   const holder = hostedHold?.pull_number === number ? hostedHold.attempt : undefined;
   const attempt = holder ?? [...attempts].reverse().find((item) => item.channel === channel);
   useMinuteRefresh(!!queuedSince || (!historical && issuedHostedResultWait(attempt)));
+  const retainedActive = !historical && !holder && isRetainedActiveAttempt(attempt, progress, head);
   const activeAttempt =
-    attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state);
+    !retainedActive &&
+    attempt &&
+    !attempt.finished_at &&
+    ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state);
   const returned =
     !activeAttempt && attempt?.source_run_id
       ? recentRuns.find(
@@ -2426,12 +2431,16 @@ function ReviewLane({
       : undefined;
   // Terminal round controls already appear in the lane progress summary.
   // Keep actionable waits and unfinished work, not a duplicate unknown-count pill.
-  const terminalStatus = ['Closed', 'Cap reached', 'Clean streak met'].includes(status?.text ?? '');
+  const terminalStatus = ['Closed', 'Cap reached', 'Clean streak met', 'Retained taper stop'].includes(
+    status?.text ?? '',
+  );
   // A stale "Last stop" is history: the lane shows its current state and the
   // old stop moves into the tap/hover detail. Without a current state to show
   // (no round progress or queue position), the stop stays the label.
   const lastStop =
-    status?.kind === 'history' && !historical && (positionHint || progress?.configured) ? status : undefined;
+    status?.kind === 'history' && !historical && !retainedActive && (positionHint || progress?.configured)
+      ? status
+      : undefined;
   const candidateBadge =
     (returned && (status?.activity || status?.text === 'Import incomplete')) ||
     providerPill ||
