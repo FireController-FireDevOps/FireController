@@ -41,6 +41,7 @@ function render(
   history?: { issues: HealthIssue[]; error?: Error },
   exactOpen = open,
   failures?: { banner?: ApiError; exact?: ApiError },
+  stuckWork?: HealthIssueList['stuck_work'],
 ) {
   const client = new QueryClient();
   const session = {
@@ -56,6 +57,7 @@ function render(
     operations_home_project_id: 'project_home',
     operators_configured: true,
     issues: [...issues],
+    stuck_work: stuckWork,
   };
   client.setQueryData([...key, 'banner'], { ...list, issues: issues.filter((issue) => issue.state === 'open') });
   client.setQueryData([...key, 'backups'], {
@@ -95,6 +97,14 @@ function render(
   }
 }
 
+function exactReviewProjection(detectorID: string, ...relatedIDs: string[]): NonNullable<HealthIssueList['stuck_work']> {
+  return [{
+    kind: 'stuck_review_operation', project_id: 'project_home', project_name: 'Home',
+    pull_number: 42, since: open.first_seen_at, reminders: 0, detail: 'Review wait', channel: 'hosted',
+    operation_id: 'review_operation_' + 'a'.repeat(32), issue_id: detectorID, related_issue_ids: relatedIDs,
+  }];
+}
+
 describe('confirmed Health resolution cache', () => {
   const project = 'project_home';
   const other = { ...open, id: 'health_issue_abcdefabcdefabcdefabcdefabcdefab', severity: 'warning' as const };
@@ -111,6 +121,32 @@ describe('confirmed Health resolution cache', () => {
     expect(list.issues).toEqual([open, other]);
   });
 
+  it('removes only the resolved exact projection key, even outside the loaded rows', () => {
+    const current = { ...list, issues: [other], stuck_work: exactReviewProjection(other.id, open.id, 'remaining') };
+    const next = applyConfirmedHealthResolution(current, project, receipt, true);
+    expect(next).toMatchObject({
+      issues: [other], open_count: 4, open_critical_count: 2,
+      stuck_work: [{ issue_id: other.id, related_issue_ids: ['remaining'] }],
+    });
+    expect(applyConfirmedHealthResolution(next, project, receipt, true)).toBe(next);
+    expect(applyConfirmedHealthResolution(current, project, { ...receipt, id: other.id }, true)?.stuck_work).toEqual([]);
+  });
+
+  it('debits a projected primary once, retaining valid aggregate bounds', () => {
+    const projected = { ...list, issues: [other], stuck_work: exactReviewProjection(open.id) };
+    const next = applyConfirmedHealthResolution(projected, project, receipt, true);
+    expect(next).toMatchObject({ issues: [other], stuck_work: [], open_count: 3, open_critical_count: 2 });
+    expect(applyConfirmedHealthResolution(next, project, receipt, true)).toBe(next);
+    for (const count of [0, 1]) {
+      const bounded = { ...projected, issues: [], open_count: count, open_critical_count: count };
+      expect(applyConfirmedHealthResolution(bounded, project, receipt, true)).toMatchObject({
+        open_count: 0, open_critical_count: 0,
+      });
+    }
+    expect(applyConfirmedHealthResolution({ ...projected, issues: [receipt] }, project, receipt, false))
+      .toMatchObject({ open_count: 4, open_critical_count: 2, stuck_work: [] });
+  });
+
   it('keeps the terminal receipt and freshest delivery details in the recent list', () => {
     const current = { ...list, issues: [{ ...open, reminders: 3 }, other] };
     const next = applyConfirmedHealthResolution(current, project, receipt, false);
@@ -121,6 +157,68 @@ describe('confirmed Health resolution cache', () => {
 });
 
 describe('Health page', () => {
+  it('keeps a history-only open review visible without duplicating a displayed review', () => {
+    const displayed: HealthIssue = { ...open, kind: 'stuck_review_operation', detail: 'Already displayed in Stuck Work' };
+    const omitted: HealthIssue = {
+      ...displayed, id: 'health_issue_' + 'e'.repeat(32), detail: 'Outside the banner snapshot',
+    };
+    const projected: HealthIssue = {
+      ...displayed, id: 'health_issue_' + 'f'.repeat(32), severity: 'warning',
+      detail: 'Represented by the banner projection only',
+    };
+    const html = render('?status=all', false, [displayed], 'project_home', { issues: [omitted, projected] },
+      displayed, undefined, exactReviewProjection(projected.id));
+    expect(html).toContain(omitted.detail);
+    expect(html).not.toContain(displayed.detail);
+    expect(html).not.toContain(projected.detail);
+  });
+
+  it('keeps an open critical history row when a projection has no matching critical banner issue', () => {
+    const critical: HealthIssue = { ...open, kind: 'stuck_review_operation', detail: 'Critical outside the banner page' };
+    const history = { issues: [critical] };
+    const projection = exactReviewProjection(critical.id);
+    const renderWithProjection = (route: string, banner: HealthIssue[]) =>
+      render(route, false, banner, 'project_home', history, critical, undefined, projection);
+
+    const all = renderWithProjection('?status=all', []);
+    expect(all).toContain('badge status-blocked">Critical');
+    expect(all.split(critical.detail)).toHaveLength(2);
+    expect(renderWithProjection('?status=all', [critical])).not.toContain(critical.detail);
+    expect(renderWithProjection('?status=resolved', [])).not.toContain(critical.detail);
+    expect(renderWithProjection('', [])).not.toContain(critical.detail);
+  });
+
+  it('shows independent reports and resolved history, without duplicating the exact active report', () => {
+    const related: HealthIssue = { ...open, kind: 'controller_fault', detail: 'Exact linked report' };
+    const unrelated: HealthIssue = { ...related, id: 'health_issue_' + 'd'.repeat(32), detail: 'Independent report' };
+    const closed: HealthIssue = { ...resolved, kind: 'controller_fault', detail: 'History remains visible' };
+    const active = exactReviewProjection('detector', related.id, closed.id);
+    const all = render('?status=all', false, [related, unrelated, closed], 'project_home', undefined, related, undefined, active);
+    expect(all).not.toContain(related.detail);
+    expect(all).toContain(unrelated.detail);
+    expect(all).toContain(closed.detail);
+    const detail = render(`/${related.id}`, false, [related], 'project_home', undefined, related, undefined, active);
+    expect(detail).toContain(related.detail);
+    const settled = render('', false, [related], 'project_home', undefined, related);
+    expect(settled).toContain(related.detail);
+  });
+
+  it('shows one newer critical observation until the grouped banner catches up', () => {
+    const warning: HealthIssue = { ...open, kind: 'controller_fault', severity: 'warning' };
+    const critical: HealthIssue = {
+      ...warning, severity: 'critical', occurrences: warning.occurrences + 1, detail: 'New grouped critical observation.',
+    };
+    const projection = exactReviewProjection('detector', warning.id);
+    const renderGrouped = (banner: HealthIssue, history: HealthIssue) =>
+      render('', false, [banner], 'project_home', { issues: [history] }, banner, undefined, projection);
+
+    const escalated = renderGrouped(warning, critical);
+    expect(escalated).toContain('badge status-blocked">Critical');
+    expect(escalated.split(critical.detail)).toHaveLength(2);
+    expect(renderGrouped({ ...warning, occurrences: critical.occurrences + 1 }, critical)).not.toContain(critical.detail);
+    expect(renderGrouped(critical, critical)).not.toContain(critical.detail);
+  });
+
   it('shows retained backup health only on the authorized Health list', () => {
     expect(render('')).toContain('Snapshot time of last successful local backup');
     expect(render('')).toContain('Last checked <time dateTime="2026-12-12T10:00:00Z">');

@@ -20,6 +20,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/apiroutes"
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/jobblocker"
 )
 
 const (
@@ -122,13 +123,15 @@ type createRequest struct {
 }
 
 type editRequest struct {
-	ExpectedRevision int64          `json:"expected_revision"`
-	Progress         *progressPatch `json:"progress,omitempty"`
-	Title            *string        `json:"title"`
-	Brief            *string        `json:"brief"`
-	WorkerID         *string        `json:"worker_id"`
-	Status           *string        `json:"status"`
-	BlockedBy        *[]string      `json:"blocked_by,omitempty"`
+	ExpectedRevision int64           `json:"expected_revision"`
+	Progress         *progressPatch  `json:"progress,omitempty"`
+	Title            *string         `json:"title"`
+	Brief            *string         `json:"brief"`
+	WorkerID         *string         `json:"worker_id"`
+	Status           *string         `json:"status"`
+	BlockedBy        *[]string       `json:"blocked_by,omitempty"`
+	AddBlocker       *typedWaitInput `json:"add_blocker,omitempty"`
+	ClearBlocker     *typedWaitClear `json:"clear_blocker,omitempty"`
 }
 
 type receipt struct {
@@ -425,18 +428,36 @@ func getJob(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		if _, err := core.QueryKeys(r, "invalid_query"); err != nil {
+		params, err := core.QueryKeys(r, "invalid_query", "include_blockers")
+		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		var item currentJob
+		var blockers []jobblocker.Entry
+		_, include := params["include_blockers"]
+		if include && params.Get("include_blockers") != "true" {
+			core.WriteError(w, core.Fail("invalid_query", "Use include_blockers=true.", http.StatusBadRequest))
+			return
+		}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			item, err = readCurrentJob(ctx, tx, store, scope, r.PathValue("job_id"))
+			if err != nil || !include {
+				return err
+			}
+			blockers, err = readTypedWaits(ctx, tx, scope.ProjectID, item.ID)
 			return err
 		})
 		if err != nil {
 			core.WriteError(w, err)
+			return
+		}
+		if include {
+			writeProgressJSON(w, struct {
+				currentJob
+				Blockers []jobblocker.Entry `json:"blockers"`
+			}{item, blockers}, min(currentJobResponseLimit(scope.ProjectID)+768<<10, maxProgressHistory))
 			return
 		}
 		writeProgressJSON(w, item, currentJobResponseLimit(scope.ProjectID))
@@ -528,14 +549,21 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 					}
 				}
 			}
-			// An active job with an open blocker is shown as blocked.
-			if next.Status == "active" {
+			typedChanged, err := editTypedWait(ctx, tx, scope, current, req)
+			if err != nil {
+				return nil, err
+			}
+			blockersChanged = blockersChanged || typedChanged
+			// An active job with an open blocker is shown as blocked. Clearing the last typed wait resumes a blocked job, not a parked one.
+			if next.Status == "active" || (req.ClearBlocker != nil && req.Status == nil && next.Status == "blocked") {
 				open, err := openBlockers(ctx, tx, scope.ProjectID, jobID)
 				if err != nil {
 					return nil, err
 				}
 				if open > 0 {
 					next.Status = "blocked"
+				} else if req.ClearBlocker != nil && req.Status == nil && next.Status == "blocked" {
+					next.Status = "active"
 				}
 			}
 			if next.WorkerID != "" {
@@ -581,6 +609,9 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 				}
 			}
 			if err := appendHistory(ctx, tx, scope, next); err != nil {
+				return nil, err
+			}
+			if err := appendTypedWaitResolution(ctx, tx, scope, next, req.ClearBlocker); err != nil {
 				return nil, err
 			}
 			if err := appendJobUpdatedEvent(ctx, tx, scope, next, ""); err != nil {
@@ -693,7 +724,9 @@ func jobHistory(store *core.Store) http.HandlerFunc {
 				break
 			}
 			item.State = json.RawMessage(state.String)
-			if !state.Valid || !validStoredJobHistory(item, scope.ProjectID, jobID) {
+			var published bool
+			item, published = presentStoredJobHistory(item, scope.ProjectID, jobID)
+			if !state.Valid || !published {
 				core.WriteError(w, jobHistoryUnavailable())
 				return
 			}
@@ -785,10 +818,13 @@ func validateContent(title, brief, status string) error {
 }
 
 func validateEdit(req editRequest) error {
+	if err := validateTypedWaitEdit(req); err != nil {
+		return err
+	}
 	if req.ExpectedRevision < 1 {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
-	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.BlockedBy == nil {
+	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.BlockedBy == nil && req.AddBlocker == nil && req.ClearBlocker == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {

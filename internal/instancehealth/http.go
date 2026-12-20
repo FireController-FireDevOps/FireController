@@ -23,12 +23,13 @@ const maxOperators = 16
 
 // IssueList is the list response; home tells a browser whether to show the banner.
 type IssueList struct {
-	Visible                 bool    `json:"visible"`
-	OperationsHomeProjectID string  `json:"operations_home_project_id,omitempty"`
-	OpenCount               int64   `json:"open_count"`
-	OpenCriticalCount       int64   `json:"open_critical_count"`
-	OperatorsConfigured     bool    `json:"operators_configured"`
-	Issues                  []Issue `json:"issues"`
+	Visible                 bool        `json:"visible"`
+	OperationsHomeProjectID string      `json:"operations_home_project_id,omitempty"`
+	OpenCount               int64       `json:"open_count"`
+	OpenCriticalCount       int64       `json:"open_critical_count"`
+	OperatorsConfigured     bool        `json:"operators_configured"`
+	Issues                  []Issue     `json:"issues"`
+	StuckWork               []StuckWork `json:"stuck_work,omitempty"`
 }
 
 type Operator struct {
@@ -331,10 +332,18 @@ func hasDeliverableOperator(ctx context.Context, tx *sql.Tx, home string) (bool,
 
 func listIssues(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		query, err := core.QueryKeys(r, "validation_failed", "state", "limit")
+		query, err := core.QueryKeys(r, "validation_failed", "state", "limit", "stuck_work")
 		if err != nil {
 			core.WriteError(w, err)
 			return
+		}
+		withStuck := false
+		if values, ok := query["stuck_work"]; ok {
+			if len(values) != 1 || values[0] != "true" && values[0] != "false" {
+				core.WriteError(w, core.Fail("validation_failed", "Use stuck_work true or false.", 400))
+				return
+			}
+			withStuck = values[0] == "true"
 		}
 		state, limit := "open", 50
 		if values, ok := query["state"]; ok {
@@ -397,7 +406,16 @@ func listIssues(store *core.Store) http.HandlerFunc {
 				}
 				result.Issues = append(result.Issues, issue)
 			}
-			return rows.Err()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if withStuck {
+				result.StuckWork, err = readStuckReviewOperations(ctx, tx, result.Issues)
+			}
+			return err
 		})
 		respond(w, result, err)
 	}

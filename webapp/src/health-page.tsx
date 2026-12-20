@@ -8,6 +8,7 @@ import {
   healthIssueLabel,
   healthQueryKey,
   healthVisible,
+  displayedStuckWorkIssueIDs,
   useHealthBannerIssues,
   useHealthIssue,
 } from './health-banner';
@@ -214,17 +215,24 @@ export function applyConfirmedHealthResolution(
 ): HealthIssueList | undefined {
   if (!list || !healthVisible(list, projectID) || resolved.state !== 'resolved') return list;
   const matching = list.issues.find((issue) => issue.id === resolved.id);
-  if (!matching) return list;
-  const wasOpen = matching.state === 'open';
-  const wasCritical = wasOpen && matching.severity === 'critical';
+  const projectedPrimary = list.stuck_work?.some(work => work.issue_id === resolved.id);
+  const projected = projectedPrimary || list.stuck_work?.some(work => work.related_issue_ids?.includes(resolved.id));
+  if (!matching && !projected) return list;
+  const wasOpen = matching ? matching.state === 'open' : projectedPrimary;
+  const wasCritical = matching?.state === 'open' && matching.severity === 'critical';
+  const openCount = list.open_count === undefined ? undefined : Math.max(0, list.open_count - 1);
+  const criticalCount = list.open_critical_count === undefined ? undefined :
+    Math.min(openCount ?? Infinity, Math.max(0, list.open_critical_count - Number(wasCritical)));
   return {
     ...list,
-    // Only change aggregates when this exact row was open in this
-    // snapshot; an omitted row in a bounded list proves nothing.
-    ...(wasOpen && list.open_count !== undefined ? { open_count: Math.max(0, list.open_count - 1) } : {}),
-    ...(wasCritical && list.open_critical_count !== undefined
-      ? { open_critical_count: Math.max(0, list.open_critical_count - 1) }
-      : {}),
+    // A projected primary establishes membership, but not its severity.
+    ...(wasOpen && openCount !== undefined ? { open_count: openCount } : {}),
+    ...(wasOpen && criticalCount !== undefined ? { open_critical_count: criticalCount } : {}),
+    ...(projected ? { stuck_work: list.stuck_work?.filter(work => work.issue_id !== resolved.id).map(work =>
+      work.related_issue_ids?.includes(resolved.id)
+        ? { ...work, related_issue_ids: work.related_issue_ids.filter(id => id !== resolved.id) }
+        : work,
+    ) } : {}),
     issues: openOnly
       ? list.issues.filter((issue) => issue.id !== resolved.id)
       : list.issues.map((issue) => issue.id === resolved.id ? mergeIssueSnapshots(resolved, issue) : issue),
@@ -242,7 +250,7 @@ function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session
   });
 }
 
-function HealthList({ open }: { open: HealthIssue[] }) {
+function HealthList({ open, displayed }: { open: HealthIssue[]; displayed: ReadonlySet<string> }) {
   const { home, session } = useWorkspace();
   const [search, setSearch] = useSearchParams();
   const selected = search.get('status');
@@ -251,7 +259,8 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   const recent = healthVisible(query.data, session.project.id) ? (query.data?.issues ?? []) : [];
   // The bounded all-state read can fill with resolved issues. Keep the open
   // issues from the banner read even when they fall outside that window.
-  const byID = new Map(open.map((issue) => [issue.id, issue]));
+  const openByID = new Map(open.map((issue) => [issue.id, issue]));
+  const byID = new Map(openByID);
   for (const issue of recent) {
     const current = byID.get(issue.id);
     // History may update an existing Open row, but only the banner read
@@ -259,7 +268,15 @@ function HealthList({ open }: { open: HealthIssue[] }) {
     if (status === 'open' && !current) continue;
     byID.set(issue.id, mergeIssueSnapshots(issue, current));
   }
-  const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
+  const issues = Array.from(byID.values()).filter((issue) => {
+    if (status !== 'all' && issue.state !== status) return false;
+    // A projected ID alone does not show critical severity in the banner.
+    const bannerIssue = openByID.get(issue.id);
+    if (issue.severity === 'critical' && (bannerIssue?.state !== 'open' || bannerIssue.severity !== 'critical')) return true;
+    // Group only open rows. A completed report remains in the existing history view.
+    return issue.state !== 'open' || !displayed.has(issue.id) ||
+      (issue.kind !== 'stuck_review_operation' && issue.kind !== 'controller_fault');
+  });
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
   return (
     <>
@@ -443,7 +460,7 @@ export function HealthPage() {
           ) : (
             <>
               {visibility.isSuccess && <BackupHealthSection session={session} />}
-              <HealthList open={visibility.data?.issues ?? []} />
+              <HealthList open={visibility.data?.issues ?? []} displayed={displayedStuckWorkIssueIDs(visibility.data)} />
             </>
           )
         ) : (

@@ -353,6 +353,7 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		body     []any
 		notice   bool
 		reopened bool
+		files    int64
 	}
 	changes := []change{}
 	type terminalNotice struct {
@@ -445,7 +446,7 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		legacyNotice := hasStatus && !providerTerminal && old[1] == "open" && terminal
 		if !reflect.DeepEqual(old, body) {
 			reopened := pull.State == "open" && (old[1] == "closed" || old[1] == "merged")
-			changes = append(changes, change{pull.Number, position, body, legacyNotice, reopened})
+			changes = append(changes, change{pull.Number, position, body, legacyNotice, reopened, enrollmentObservedFileCount(pull)})
 		}
 		if providerTerminal && terminal && len(terminalAt) <= 64 &&
 			repo.ID == repositoryID && reviewprovider.ValidGitHubRepositoryFullName(repo.FullName) {
@@ -526,7 +527,15 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 			}
 		}
 	}
-	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, map[string]any{"snapshot_id": id, "source": nativeSource}); err != nil {
+	event := map[string]any{"snapshot_id": id, "source": nativeSource}
+	files := map[int64]int64{}
+	for _, c := range changes {
+		retainEnrollmentFileCount(files, c.number, c.files)
+	}
+	if len(files) > 0 {
+		event["enrollment_files"] = files
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, event); err != nil {
 		return SourcePublication{}, err
 	}
 	if err := publicsite.Refresh(ctx, tx, scope.ProjectID, PublicSiteReviewFacts); err != nil {

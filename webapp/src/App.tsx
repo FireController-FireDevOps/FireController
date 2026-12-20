@@ -4,6 +4,11 @@ import { retainedTimestampMillis } from './retained-timestamp';
 import { ReviewRoutedFindings } from './review-routed-findings';
 import { ReviewDeferredFindings } from './review-deferred-findings';
 import { ReviewObligations } from './review-obligations';
+import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigation';
+import { CurrentJobWaits } from './job-waits';
+import { JobResumeProgress } from './job-resume-progress';
+import { JobRevisionArchive } from './job-revision-archive';
+import { JobAuthoredSummaryPanel } from './job-authored-summary';
 import { hostedAttemptLabel, HostedAttemptObservation, ReviewAttemptState } from './hosted-attempt-diagnostic';
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent } from 'react';
@@ -421,11 +426,12 @@ export function forwardTerminalHealthFailure(error: unknown, signal: AbortSignal
   if (!signal.aborted && terminal(error)) fail(error);
 }
 
-export function WorkspaceHealthStatus({ list, projectID, failed, accessEnded = false }: {
+export function WorkspaceHealthStatus({ list, projectID, failed, accessEnded = false, healthStatus }: {
   list: ReturnType<typeof useHealthBannerIssues>['data'];
   projectID: string;
   failed: boolean;
   accessEnded?: boolean;
+  healthStatus?: 'all' | 'resolved';
 }) {
   if (accessEnded) return <p className="notice" role="status">Instance health access ended.</p>;
   const visible = healthVisible(list, projectID);
@@ -435,13 +441,17 @@ export function WorkspaceHealthStatus({ list, projectID, failed, accessEnded = f
         ? 'Could not refresh instance health. Showing the last known status.'
         : 'Instance health is temporarily unavailable.'}
     </p>}
-    <HealthBanner list={list} projectID={projectID} />
+    <HealthBanner list={list} projectID={projectID} healthStatus={healthStatus} />
   </>;
 }
 
 function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWorker, disconnect, fail }: { session: Session; metadataStatus: LiveStatus; reconnectProjectUpdates(): void; selectWorker(worker: Worker): void; disconnect(): void; fail(error: unknown): void }) {
   const presentation = usePresentation();
   const health = useHealthBannerIssues(session, true);
+  const healthRoute = useMatch('/projects/:projectId/health/:issueId?');
+  const healthStatusParam = useSearchParams()[0].get('status');
+  const healthStatus = healthRoute?.params.projectId === session.project.id &&
+    (healthStatusParam === 'all' || healthStatusParam === 'resolved') ? healthStatusParam : undefined;
   const healthAccessEnded = terminal(health.error);
   const jobsHeading = useProjectHeading('jobs'), workersHeading = useProjectHeading('workers'), inboxHeading = useProjectHeading('inbox'), reviewsHeading = useProjectHeading('reviews'), mapHeading = useProjectHeading('map');
   const notesHeading = useProjectHeading('notes');
@@ -510,7 +520,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
     <section className="hero"><div className="hero-project"><p className="eyebrow">{presentation?.tagline ?? 'Project workspace'} <span className="read-only">{session.api.browserCapabilities.allow_writes ? 'Changes enabled' : 'Read only'}</span></p><h1>{presentation?.name ?? session.project.name}</h1><p className="repository">{session.project.repository}</p><p className="identity">Project {session.project.id}</p></div>
       <div className="hero-side"><div className="connection-card"><span className="eyebrow">{heroEyebrow}</span><strong>{heroTitle}</strong><p>{heroDescription}</p><div className="hero-actions"><button type="button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh visible data'}</button><button className="quiet-button" type="button" onClick={disconnect}>Disconnect</button></div></div></div></section>
     <nav className="navigation" aria-label="Project navigation"><NavLink to={home} end>{jobsHeading}</NavLink><NavLink to={`${home}/workers`}>{workersHeading}</NavLink><NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink><NavLink to={`${home}/reviews`}>{reviewsHeading}</NavLink><NavLink to={`${home}/map`}>{mapHeading}</NavLink><NavLink to={`${home}/notes`}>{notesHeading}</NavLink>{!healthAccessEnded && healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}<NavLink to={`${home}/settings`}>Settings</NavLink>{connectedAppsAvailable() && <a className="connection-note" href="/oauth/apps" target="_blank" rel="noopener">Connected apps</a>}</nav>
-    <WorkspaceHealthStatus list={health.data} projectID={session.project.id} failed={health.isError} accessEnded={healthAccessEnded} />
+    <WorkspaceHealthStatus list={health.data} projectID={session.project.id} failed={health.isError} accessEnded={healthAccessEnded} healthStatus={healthStatus} />
     <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
     {unresolved > 0 && <p className="notice" role="status">{unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection. Return to the original worker and view to retry before reloading or disconnecting.</p>}
     <div className="workspace-grid"><aside className="sidebar"><WorkerList compact /><section className="feed-card" aria-label="Inbox connection"><span className={`status-dot ${live === 'live' && session.worker ? 'online' : ''}`} /><strong role="status">{liveLabel}</strong><p>{session.worker ? session.worker.name : 'Select a worker to follow incoming messages.'}</p>{Boolean(feedError) && <><p className="error-copy">{errorText(feedError)}</p><button type="button" onClick={() => { setReady(false); setAttempt(value => value + 1); }}>Reconnect inbox</button></>}</section></aside>
@@ -539,18 +549,22 @@ function WorkerListPage({ compact, orderKey }: { compact: boolean; orderKey: str
   return <section className={compact ? 'worker-panel' : 'panel'}><div className="section-heading"><div><p className="eyebrow">People & agents</p><h2>{compact ? label : presentation?.headings.workers ?? 'Project workers'}</h2></div>{compact && <span className="small-label">Select inbox</span>}</div><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><ul className="worker-list">{query.data?.items.map(worker => <li key={worker.id}><button type="button" aria-label={`Open ${worker.name} inbox`} aria-pressed={session.worker?.id === worker.id} onClick={() => selectWorker(worker)}><span className="worker-avatar" aria-hidden="true">{worker.name.slice(0, 2).toUpperCase()}</span><span><strong>{worker.name}</strong><small>{worker.id}</small></span><span className="worker-arrow" aria-hidden="true">↗</span></button><Link className="worker-detail-link" to={`${home}/workers/${encodeURIComponent(worker.id)}`} aria-label={`Read ${worker.name} details`}>Worker details</Link></li>)}</ul></ReadState><Pager paging={paging} page={query.data} label="workers" busy={query.isFetching} /></section>;
 }
 function Workers() { const label = useProjectHeading('workers'); return <><div className="page-heading"><p className="eyebrow">Connected project</p><h2>{label}</h2><p>Select a worker to read their inbox and follow new messages.</p></div><WorkerList /></>; }
-function Jobs() {
+export function Jobs() {
   const label = useProjectHeading('jobs');
-  const [status, setStatus] = useState('');
+  const [search, setSearch] = useSearchParams();
+  const filters = readJobFilters(search);
   const { session } = useWorkspace();
-  const [assigned, setAssigned] = useState(false);
-  return <><div className="page-heading"><p className="eyebrow">Work in motion</p><h2>{label}</h2><p>Current work and its full context, one job at a time.</p></div><div className="filters"><label>Status<select aria-label="Job status" value={status} onChange={event => setStatus(event.target.value)}><option value="">All statuses</option><option value="active">Active</option><option value="parked">Parked</option><option value="blocked">Blocked</option><option value="completed">Completed</option></select></label>{session.worker && <label className="checkbox-label"><input type="checkbox" checked={assigned} onChange={event => setAssigned(event.target.checked)} />Assigned to {session.worker.name}</label>}</div><JobList key={`${status}/${assigned}`} status={status as JobSummary['status'] | ''} assigned={assigned} /></>;
+  const assigned = Boolean(session.worker && filters.workerID === session.worker.id);
+  const select = (next: JobFilters) => setSearch(jobFilterSearch(next));
+  return <><div className="page-heading"><p className="eyebrow">Work in motion</p><h2>{label}</h2><p>Current work and its full context, one job at a time.</p></div><div className="filters"><label>Status<select aria-label="Job status" value={filters.status} onChange={event => select({ ...filters, status: event.target.value as JobFilters['status'] })}><option value="open">Open</option><option value="">All statuses</option><option value="active">Active</option><option value="parked">Parked</option><option value="blocked">Blocked</option><option value="completed">Completed</option></select></label>{session.worker && <label className="checkbox-label"><input type="checkbox" checked={assigned} onChange={event => select({ ...filters, workerID: event.target.checked ? session.worker!.id : '' })} />Assigned to {session.worker.name}</label>}{filters.workerID && !assigned && <span className="job-worker-filter">Assigned to {filters.workerID} <Link to={{ search: jobFilterSearch({ ...filters, workerID: '' }) }}>Clear worker filter</Link></span>}</div><JobList key={jobFilterSearch(filters)} filters={filters} /></>;
 }
-function JobList({ status, assigned }: { status: JobSummary['status'] | ''; assigned: boolean }) {
+function JobList({ filters }: { filters: JobFilters }) {
+  const { status, workerID } = filters;
+  const search = jobFilterSearch(filters);
   const { session, key, home } = useWorkspace();
   const paging = usePaging();
-  const query = useQuery({ queryKey: [...key, 'jobs', status, assigned, paging.cursor], queryFn: ({ signal }) => session.api.jobs({ limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}), ...(status ? { status } : {}), ...(assigned && session.worker ? { worker_id: session.worker.id } : {}) }, signalFor(session, signal)), staleTime: Infinity });
-  return <section className="panel"><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><ul className="job-list">{query.data?.items.map(job => <li key={job.id}><div><span className={`badge status-${job.status}`}>{job.status}</span><Link className="job-title" to={`${home}/jobs/${encodeURIComponent(job.id)}`}>{job.title}</Link><p className="item-meta">{job.worker_id || 'Unassigned'}<span>Revision {job.revision}</span></p></div><Link className="detail-link" aria-label={`Read job ${job.title}`} to={`${home}/jobs/${encodeURIComponent(job.id)}`}>Read job <span aria-hidden="true">→</span></Link></li>)}</ul></ReadState><Pager paging={paging} page={query.data} label="jobs" busy={query.isFetching} /></section>;
+  const query = useQuery({ queryKey: [...key, 'jobs', status, workerID, paging.cursor], queryFn: ({ signal }) => session.api.jobs({ limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}), ...(status ? { status } : {}), ...(workerID ? { worker_id: workerID } : {}) }, signalFor(session, signal)), staleTime: Infinity });
+  return <section className="panel"><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><ul className="job-list">{query.data?.items.map(job => <li key={job.id}><div><span className={`badge status-${job.status}`}>{job.status}</span><Link className="job-title" to={`${home}/jobs/${encodeURIComponent(job.id)}${search}`}>{job.title}</Link><p className="item-meta">{job.worker_id || 'Unassigned'}<span>Revision {job.revision}</span></p></div><Link className="detail-link" aria-label={`Read job ${job.title}`} to={`${home}/jobs/${encodeURIComponent(job.id)}${search}`}>Read job <span aria-hidden="true">→</span></Link></li>)}</ul></ReadState><Pager paging={paging} page={query.data} label="jobs" busy={query.isFetching} /></section>;
 }
 export function JobOwnerAttribution({ workerId, home }: { workerId: string; home: string }) {
   if (workerId === '') return <>Unassigned</>;
@@ -558,12 +572,27 @@ export function JobOwnerAttribution({ workerId, home }: { workerId: string; home
   return <Link to={`${home}/workers/${encodeURIComponent(workerId)}`}>{workerId}</Link>;
 }
 
+export async function readJobPanel<T>(scope: AbortSignal, read: (signal: AbortSignal) => Promise<T>, fail: (error: unknown) => void): Promise<T> {
+  try {
+    return await read(scope);
+  } catch (error) {
+    if (!scope.aborted && terminal(error)) fail(error);
+    throw error;
+  }
+}
+
 function JobDetail() {
   const { jobId = '' } = useParams();
-  const { session, key, home } = useWorkspace();
+  const [search] = useSearchParams();
+  const returnSearch = jobFilterSearch(readJobFilters(search));
+  const { session, key, home, fail } = useWorkspace();
+  const readPanel = <T,>(signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>) =>
+    readJobPanel(AbortSignal.any([signalFor(session, signal), session.projectController.signal]), read, fail);
   const query = useQuery({ queryKey: [...key, 'job', jobId], queryFn: ({ signal }) => session.api.job(jobId, signalFor(session, signal)), staleTime: Infinity });
   const job = query.data;
-  return <><Link className="back-link" to={home}>← All jobs</Link><ReadState error={query.error} loading={query.isPending} empty={false}>{job && <><div className="page-heading"><span className={`badge status-${job.status}`}>{job.status}</span><h2>{job.title}</h2><p><JobOwnerAttribution workerId={job.worker_id} home={home} /> · Revision {job.revision}</p><Link to={notesPath(home, {job_id:job.id})}>Notes for this job</Link></div><section className="panel brief"><h3>Job brief</h3><p className="full-text">{job.brief || 'No brief supplied.'}</p><dl className="metadata"><div><dt>Job ID</dt><dd>{job.id}</dd></div><div><dt>Created</dt><dd>{time(job.created_at)}</dd></div><div><dt>Updated</dt><dd>{time(job.updated_at)}</dd></div></dl></section><JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} /><JobChecklistPanel key={`checklist-${jobId}`} jobId={jobId} jobRevision={job.revision} /><JobCheckpointPanel key={jobId} jobId={jobId} jobRevision={job.revision} /><JobUpdatesPanel key={`updates-${jobId}`} jobId={jobId} jobRevision={job.revision} /></>}</ReadState></>;
+  const [showWaits, setShowWaits] = useState(false);
+  const waits = useQuery({ queryKey: [...key, 'job-waits', jobId, job?.revision], queryFn: ({ signal }) => readPanel(signal, current => session.api.jobWithBlockers(jobId, current)), enabled: showWaits && Boolean(job), staleTime: Infinity });
+  return <><Link className="back-link" to={home + returnSearch}>← All jobs</Link><ReadState error={query.error} loading={query.isPending} empty={false}>{job && <><div className="page-heading"><span className={`badge status-${job.status}`}>{job.status}</span><h2>{job.title}</h2><p><JobOwnerAttribution workerId={job.worker_id} home={home} /> · Revision {job.revision}</p><Link to={notesPath(home, {job_id:job.id})}>Notes for this job</Link></div><section className="panel brief"><h3>Job brief</h3><p className="full-text">{job.brief || 'No brief supplied.'}</p><dl className="metadata"><div><dt>Job ID</dt><dd>{job.id}</dd></div><div><dt>Created</dt><dd>{time(job.created_at)}</dd></div><div><dt>Updated</dt><dd>{time(job.updated_at)}</dd></div></dl></section>{job.progress && <JobResumeProgress progress={job.progress} revision={job.revision} />}<CurrentJobWaits open={showWaits} onToggle={() => setShowWaits(value => !value)} waits={waits.data?.blockers} loading={waits.isFetching} error={Boolean(waits.error)} home={home} revisionChanged={Boolean(waits.data && job.revision !== waits.data.revision)} /><JobAuthoredSummaryPanel key={`authored-${jobId}`} scopeKey={key} job={job} load={(signal) => readPanel(signal, current => session.api.jobAuthoredSummary(jobId, current))} /><JobRevisionArchive key={`revisions-${jobId}`} scopeKey={key} job={job} loadPage={(cursor, signal) => readPanel(signal, current => session.api.jobHistory(jobId, {limit: 5, ...(cursor ? {cursor} : {})}, current))} loadRevision={(revision, signal) => readPanel(signal, current => session.api.jobRevision(jobId, revision, current))} /><JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} /><JobChecklistPanel key={`checklist-${jobId}`} jobId={jobId} jobRevision={job.revision} /><JobCheckpointPanel key={jobId} jobId={jobId} jobRevision={job.revision} /><JobUpdatesPanel key={`updates-${jobId}`} jobId={jobId} jobRevision={job.revision} /></>}</ReadState></>;
 }
 function ChecklistItems({ items }: { items: ChecklistItem[] }) {
   return items.length ? <ol>{items.map(item => <li key={item.id}><span className="badge neutral">{item.done ? 'Completed' : 'To do'}</span><p className="full-text">{item.text}</p></li>)}</ol> : <p className="empty">No checklist items.</p>;

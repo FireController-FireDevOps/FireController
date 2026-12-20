@@ -92,6 +92,16 @@ func normalizeBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string,
 }
 
 func replaceBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string, ids []string) error {
+	var other, current int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(kind<>'job'),0),COUNT(*) FROM job_typed_blockers WHERE project_id=? AND job_id=?`, projectID, jobID).Scan(&other, &current); err != nil {
+		return err
+	}
+	// A migrated job may already have one more historical wait. Do not require
+	// legacy clients to remove it on a replacement that does not grow the set.
+	if proposed := other + len(ids); proposed > maxBlockers && proposed > current {
+		return core.Fail("invalid_blocked_by", "The combined job waits exceed the supported bound.", http.StatusBadRequest)
+	}
+
 	if ids == nil {
 		ids = []string{}
 	}

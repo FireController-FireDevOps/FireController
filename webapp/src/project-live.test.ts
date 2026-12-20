@@ -30,6 +30,24 @@ function fixture() {
 }
 
 describe('live private project views', () => {
+  it.each(['policy event', 'full replay'] as const)('refreshes only this project’s enrollment defaults on %s', async (trigger) => {
+    const f = fixture();
+    try {
+      const suffix = ['settings', 'review-enrollment-defaults'];
+      const defaults = f.add(suffix);
+      const unrelatedSetting = f.add(['settings', 'unrelated']);
+      const otherProject = f.add(suffix, true, ['fc', 'session', 'instance', 'other', 'worker']);
+      const signal = new AbortController().signal;
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'reviews.rounds_configured', resource_id: 'review' }]), signal);
+      expect(defaults.reads()).toBe(0);
+      const event = page([{ event_type: 'reviews.policy_configured', resource_id: 'project' }]);
+      await refreshProjectMetadata(f.client, key, trigger === 'policy event' ? event : undefined, signal);
+      expect(defaults.reads()).toBe(1);
+      expect(unrelatedSetting.reads()).toBe(0);
+      expect(otherProject.reads()).toBe(0);
+    } finally { f.close(); }
+  });
+
   it('coalesces job changes into affected active reads without fetching unrelated context or archives', async () => {
     const f = fixture();
     const jobs = f.add(['jobs', '', false, '']);
@@ -56,6 +74,81 @@ describe('live private project views', () => {
       expect(inactiveNotes.reads()).toBe(0); expect(inactiveNotes.state()?.isInvalidated).toBe(true);
       for (const query of [otherJob, inbox, otherProject]) expect(query.reads()).toBe(0);
     } finally { f.close(); }
+  });
+
+  it('refreshes sibling waits and only the changed authored summary within the current scope', async () => {
+    const f = fixture();
+    const wait = f.add(['job-waits', 'job_waiter', 3]);
+    const hiddenWait = f.add(['job-waits', 'job_hidden', 4], false);
+    const summary = f.add(['job-authored-summary', 'job_waiter', 3]);
+    const otherSummary = f.add(['job-authored-summary', 'job_other', 3]);
+    const otherScope = f.add(['job-waits', 'job_waiter', 3], true, ['fc', 'session', 'instance', 'other', 'worker']);
+    const signal = new AbortController().signal;
+    try {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_dependency' }]), signal);
+      expect(wait.reads()).toBe(1);
+      expect(hiddenWait.reads()).toBe(0);
+      expect(hiddenWait.state()?.isInvalidated).toBe(true);
+      expect(summary.reads()).toBe(0);
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.summary_replaced', resource_id: 'job_waiter' }]), signal);
+      expect(summary.reads()).toBe(1);
+      expect(otherSummary.reads()).toBe(0);
+      expect(wait.reads()).toBe(1);
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'coordination.imported', resource_id: 'project' }]), signal);
+      await refreshProjectMetadata(f.client, key, undefined, signal);
+      expect(wait.reads()).toBe(3);
+      expect(summary.reads()).toBe(3);
+      expect(otherSummary.reads()).toBe(2);
+      expect(otherScope.reads()).toBe(0);
+      expect(otherScope.state()?.isInvalidated).toBe(false);
+    } finally { f.close(); }
+  });
+
+  it.each([
+    ['job-waits', 'job.updated', 'job_dependency'],
+    ['job-authored-summary', 'job.summary_replaced', 'job_panel'],
+    ['job-waits', 'coordination.imported', 'project'],
+    ['job-authored-summary', 'coordination.imported', 'project'],
+    ['job-waits', undefined, 'project'],
+    ['job-authored-summary', undefined, 'project'],
+  ] as const)('settles %s cancellation during %s only after the panel becomes inactive', async (domain, event, id) => {
+    for (const stillActive of [false, true]) {
+      const f = fixture();
+      const queryKey = [...key, domain, 'job_panel', 3];
+      const scope = new AbortController();
+      let requests = 0;
+      let resolveStarted!: (signal: AbortSignal) => void;
+      const started = new Promise<AbortSignal>(resolve => { resolveStarted = resolve; });
+      const detach = new QueryObserver(f.client, {
+        queryKey,
+        queryFn: ({ signal }) => {
+          if (++requests === 2) resolveStarted(signal);
+          return new Promise<string>(() => {});
+        },
+      }).subscribe(() => {});
+      try {
+        const refresh = refreshProjectMetadata(f.client, key, event === undefined ? undefined : page([{ event_type: event, resource_id: id }]), scope.signal);
+        const completed = refresh.then(() => true, () => false);
+        const querySignal = await started;
+        if (stillActive) await f.client.cancelQueries({ queryKey, exact: true });
+        else detach();
+        expect(querySignal.aborted).toBe(true);
+        expect(scope.signal.aborted).toBe(false);
+        expect(await completed).toBe(!stillActive);
+        expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+      } finally { detach(); f.close(); }
+    }
+  });
+
+  it.each(['job-waits', 'job-authored-summary'])('still propagates a terminal failure from %s refresh', async domain => {
+    const f = fixture();
+    const queryKey = [...key, domain, 'job_panel', 3];
+    f.client.setQueryData(queryKey, 'old');
+    const refusal = new ApiError('forbidden', 'Access revoked', 403);
+    const detach = new QueryObserver(f.client, { queryKey, queryFn: async () => { throw refusal; } }).subscribe(() => {});
+    try {
+      await expect(refreshProjectMetadata(f.client, key, undefined, new AbortController().signal)).rejects.toBe(refusal);
+    } finally { detach(); f.close(); }
   });
 
   it('refreshes scoped Jobs and open threads after a coordination import', async () => {

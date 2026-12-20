@@ -18,6 +18,18 @@ type operationHelpResponse struct {
 }
 
 func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
+	switch operation {
+	case "jobs read":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs read JOB_ID [--include-blockers]", Required: []string{"Exact current job ID"}, Semantics: []string{"Read current progress. Typed waits are an explicit expansion; no additional endpoint or provider call."}, Example: "<bound launcher> jobs read JOB_ID --include-blockers", Documentation: "docs/job-context.md"})
+	case "jobs history":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs history JOB_ID [--limit N --cursor CURSOR | --revision N]", Required: []string{"Exact job ID"}, Semantics: []string{"Read one archive page or one explicitly retained revision. Never fall back to current state."}, Example: "<bound launcher> jobs history JOB_ID --revision 5", Documentation: "docs/job-context.md"})
+	case "jobs checklist-item":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY", Required: []string{"Exact job ID, retained item ID, current checklist revision, boolean and mutation key"}, Semantics: []string{"Edit only an existing item's completion under its independent checklist guard. For an item ID starting with a dash, place the options first, then -- JOB_ID ITEM_ID."}, Example: "<bound launcher> jobs checklist-item JOB_ID ITEM_ID --done true --expect-checklist-revision 5 --key KEY", Documentation: "docs/job-progress.md"})
+	case "jobs summary":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs summary JOB_ID", Required: []string{"Exact job ID"}, Semantics: []string{"Read explicitly authored summary prose. Does not copy or expose the private brief."}, Example: "<bound launcher> jobs summary JOB_ID", Documentation: "docs/job-summaries.md"})
+	case "jobs summary-set":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs summary-set JOB_ID --expect-revision N --expect-summary-revision N --title TITLE (--body BODY | --body-file PATH) --key KEY", Required: []string{"Exact job ID, current job and summary revisions, title, exactly one of --body or --body-file, and mutation key"}, Semantics: []string{"Edit explicitly authored summary prose without publishing it.", "Clear the summary with --title= and --body=. For multiline Markdown, use --body-file."}, Example: "<bound launcher> jobs summary-set JOB_ID --expect-revision 7 --expect-summary-revision 2 --title Progress --body-file summary.md --key update-summary-1", Documentation: "docs/job-summaries.md"})
+	}
 	if command, ok := strings.CutPrefix(operation, "reviews "); ok && isReviewQueueChangeCommand(command) {
 		return emitReviewQueueChangeHelp(command, stdout, stderr)
 	}
@@ -92,7 +104,7 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 	}
 	if operation == "ci-wait" {
 		documentation = "docs/ci-wait.md"
-		usage = "<bound launcher> reviews ci-wait --target PR:HEAD[:BASE] [--after-observation PR:KEY] [--failure-workflow PR:ID] [--wait-seconds 0-900 (default 300)]"
+		usage = "<bound launcher> reviews ci-wait --target PR:HEAD[:BASE] [--after-observation PR:KEY] [--failure-workflow PR:ID] [--main-job PR:WORKFLOW_ID:EXACT_NAME] [--return-on-start PR] [--wait-seconds 0-900 (default 300)]"
 		semantics = "Read-only CI for the actual PR comparison, using required contexts from the default merge branch. The outer state reports the wake condition; all_targets_passed requires every target. With --after-observation, an unchanged passed or failed verdict stays quiet. Without that baseline, any terminal result returns immediately. Pending checks alone do not wake this terminal wait. No enrollment or review request."
 	}
 	if operation == "operation" {

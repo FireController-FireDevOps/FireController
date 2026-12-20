@@ -4,9 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviewtiers"
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
@@ -53,18 +52,26 @@ func validRoundDefaults(value *RoundDefaults) bool {
 	return true
 }
 
-func enrollmentRoundDefaults(ctx context.Context, tx *sql.Tx, project string) (RoundDefaults, error) {
-	defaults := RoundDefaults{Hosted: RoundBounds{Minimum: 2, Maximum: 3}, CLI: RoundBounds{Minimum: 2, Maximum: 6}}
-	policy, err := readPolicy(ctx, tx, project)
-	if err != nil {
-		var failure *core.Error
-		if errors.As(err, &failure) && failure.Code == "reviews_policy_unconfigured" {
-			return defaults, nil
+func legacyEnrollmentDefaults() RoundDefaults {
+	return RoundDefaults{Hosted: RoundBounds{Minimum: 2, Maximum: 3}, CLI: RoundBounds{Minimum: 2, Maximum: 6}}
+}
+
+func pullEnrollmentDefaults(ctx context.Context, tx *sql.Tx, policy enrollmentPolicyPin, pull int64) RoundDefaults {
+	if policy.tiers == nil {
+		return policy.fallback
+	}
+	pin := currentEnrollmentSizePin(ctx, tx, policy.project, pull)
+	if tier := matchingEnrollmentTier(policy.tiers, retainedEnrollmentFileCount(ctx, tx, pin)); tier != nil {
+		return RoundDefaults{
+			CLI:    RoundBounds{Minimum: tier.CLIMin, Maximum: tier.CLIMax},
+			Hosted: RoundBounds{Minimum: tier.HostedMin, Maximum: tier.HostedMax},
 		}
-		return RoundDefaults{}, err
 	}
-	if policy.Policy.RoundDefaults != nil {
-		defaults = *policy.Policy.RoundDefaults
-	}
-	return defaults, nil
+	return policy.fallback
+}
+
+type EffectiveRoundDefaults struct {
+	Mode     string             `json:"mode"`
+	Fallback RoundDefaults      `json:"fallback"`
+	Tiers    *reviewtiers.Table `json:"tiers,omitempty"`
 }

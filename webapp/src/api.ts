@@ -39,7 +39,7 @@ const serverErrorCodes = new Set([
   'method_not_allowed', 'not_found', 'note_not_found', 'worker_not_found', 'overloaded', 'provider_unavailable', 'response_too_large', 'review_held', 'review_capacity', 'resync_required', 'schema_invalid',
   'schema_unsupported', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
   'unauthorized', 'validation_failed', 'worker_already_configured',
-  'project_presentation_revision_conflict', 'worker_required',
+  'project_presentation_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
 ]);
 
 export class ApiError extends Error {
@@ -289,11 +289,7 @@ const jobContextKeys = ['progress', 'checklist', 'notes', 'blocked_by'];
 function validJobContext(value: Record<string, unknown>, projectId: string): boolean {
   if (!jobContextKeys.some(key => Object.hasOwn(value, key))) return true;
   const {progress, checklist, notes, blocked_by: blockers} = value;
-  return record(progress) && keys(progress, ['summary', 'next', 'blocker', 'evidence']) &&
-    checkpointText(progress.summary, 8 << 10, false) && checkpointText(progress.next, 8 << 10, false) &&
-    checkpointText(progress.blocker, 4 << 10, false) && Array.isArray(progress.evidence) && progress.evidence.length <= 10 &&
-    progress.evidence.every(ref => checkpointText(ref, 1024, true)) &&
-    [progress.summary, progress.next, progress.blocker, ...progress.evidence].reduce((size, field) => size + new TextEncoder().encode(field).length, 0) <= 16 << 10 &&
+  return validJobProgress(progress) &&
     record(checklist) && keys(checklist, ['revision', 'remaining', 'completed', 'total']) &&
     nonnegative(checklist.revision) && nonnegative(checklist.completed) && nonnegative(checklist.total) &&
     Number(checklist.total) <= 100 && (checklist.revision !== 0 || checklist.total === 0) &&
@@ -301,6 +297,52 @@ function validJobContext(value: Record<string, unknown>, projectId: string): boo
     Number(checklist.completed) + checklist.remaining.length === Number(checklist.total) &&
     typeof value.id === 'string' && validNotePage(notes, 5, projectId, {job_id: value.id}) &&
     Array.isArray(blockers) && blockers.length <= 20 && blockers.every(retainedBlockerID) && new Set(blockers).size === blockers.length;
+}
+function validJobProgress(progress: unknown): progress is import("./types").JobProgress {
+  return record(progress) && keys(progress, ['summary', 'next', 'blocker', 'evidence']) &&
+    checkpointText(progress.summary, 8 << 10, false) && checkpointText(progress.next, 8 << 10, false) &&
+    checkpointText(progress.blocker, 4 << 10, false) && Array.isArray(progress.evidence) && progress.evidence.length <= 10 &&
+    progress.evidence.every(ref => checkpointText(ref, 1024, true)) &&
+    [progress.summary, progress.next, progress.blocker, ...progress.evidence].reduce((size, field) => size + new TextEncoder().encode(field).length, 0) <= 16 << 10;
+}
+// Historical waits are retained data, never navigation selectors or live wait edits.
+function validArchivedWait(value: unknown): value is import("./types").JobWait {
+  const archivedID = (candidate: unknown): candidate is string =>
+    contentText(candidate, 128) && !/^\p{White_Space}|\p{White_Space}$|\p{Cc}/u.test(candidate);
+  if (!record(value) || !archivedID(value.id)) return false;
+  if (value.kind === 'job') return keys(value, ['id', 'kind', 'job_id']) && archivedID(value.job_id);
+  if (value.kind === 'person') return keys(value, ['id', 'kind', 'worker_id', 'text']) && archivedID(value.worker_id) && checkpointText(value.text, 4096, true);
+  if (value.kind === 'text') return keys(value, ['id', 'kind', 'text']) && checkpointText(value.text, 4096, true);
+  return (value.kind === 'ci' || value.kind === 'pr_merged') && keys(value, ['id', 'kind', 'pull_number']) &&
+    Number.isSafeInteger(value.pull_number) && Number(value.pull_number) > 0 && Number(value.pull_number) <= 2147483647;
+}
+
+function validArchivedWaitMetadata(state: Record<string, unknown>): boolean {
+  // Match the explicit metadata accepted by the Go retained-history reader.
+  const {blockers, quiet_timeout_seconds: timeout, cleared_blocker: clear} = state;
+  if (Object.hasOwn(state, 'blockers') &&
+      (!Array.isArray(blockers) || blockers.length > 21 || !blockers.every(validArchivedWait) ||
+        new Set(blockers.map(blocker => blocker.id)).size !== blockers.length)) return false;
+  if (Object.hasOwn(state, 'quiet_timeout_seconds') &&
+      (!Number.isSafeInteger(timeout) || Number(timeout) < 0 || Number(timeout) > 30 * 24 * 60 * 60)) return false;
+  return !Object.hasOwn(state, 'cleared_blocker') ||
+    record(clear) && keys(clear, ['blocker', 'outcome'], ['evidence']) && validArchivedWait(clear.blocker) &&
+    contentText(clear.outcome, 4 << 20) && (!Object.hasOwn(clear, 'evidence') || contentText(clear.evidence, 4 << 20, true));
+}
+function validJobHistoryEntry(value: unknown, projectId: string, jobId: string): value is import("./types").JobHistoryEntry {
+  if (!record(value) || !keys(value, ["revision", "actor_id", "state", "created_at"]) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || !id(value.actor_id) || !timestamp(value.created_at) || !record(value.state)) return false;
+  const state = value.state;
+  return keys(state, ["id","project_id","title","brief","worker_id","status","revision","created_at","updated_at"], ["progress", "blockers", "quiet_timeout_seconds", "cleared_blocker"]) && validArchivedWaitMetadata(state) && state.project_id === projectId && state.id === jobId && state.revision === value.revision && contentText(state.title,240) && contentText(state.brief,32768,true) && jobOwner(state.worker_id) && typeof state.status === "string" && jobStatuses.has(state.status) && timestamp(state.created_at) && timestamp(state.updated_at) && (!Object.hasOwn(state,"progress") || validJobProgress(state.progress));
+}
+// Keep in sync with jobblocker.MaxReadableEntries; only the opt-in live read uses this recovery limit.
+const maxReadableLiveJobWaits = 41;
+
+function validLiveJobWait(value: unknown): value is import("./types").JobWait {
+  if (!record(value) || !id(value.id)) return false;
+  if (value.kind === "job") return keys(value, ["id", "kind", "job_id"]) && id(value.job_id);
+  if (value.kind === "person") return keys(value, ["id", "kind", "worker_id", "text"]) && workerIdentity(value.worker_id) && checkpointText(value.text, 4096, true);
+  if (value.kind === "text") return keys(value, ["id", "kind", "text"]) && checkpointText(value.text, 4096, true);
+  return (value.kind === "ci" || value.kind === "pr_merged") && keys(value, ["id", "kind", "pull_number"]) && Number.isSafeInteger(value.pull_number) && Number(value.pull_number) > 0 && Number(value.pull_number) <= 2147483647;
 }
 function validJob(value: unknown, projectId: string): value is Job {
   return record(value) && keys(value, ['id', 'project_id', 'title', 'brief', 'worker_id', 'status', 'revision', 'created_at', 'updated_at'], jobContextKeys) && validJobContext(value, projectId) && value.project_id === projectId && id(value.id) && contentText(value.title, 240) && contentText(value.brief, 32768, true) && jobOwner(value.worker_id) && typeof value.status === 'string' && jobStatuses.has(value.status) && Number.isSafeInteger(value.revision) && Number(value.revision) > 0 && timestamp(value.created_at) && timestamp(value.updated_at);
@@ -632,13 +674,34 @@ export type HealthIssue = {
   last_reminder_at?: string; last_push_at?: string;
 };
 
+export type StuckReviewWork = {
+  project_id: string; project_name: string; pull_number: number;
+  kind: 'stuck_review_operation'; detail: string; since: string; reminders: number;
+  channel: 'cli' | 'hosted'; operation_id: string; issue_id: string; related_issue_ids?: string[];
+};
+
 export type HealthIssueList = {
-  visible: boolean; operations_home_project_id?: string; operators_configured: boolean; open_count?: number; open_critical_count?: number; issues: HealthIssue[];
+  visible: boolean; operations_home_project_id?: string; operators_configured: boolean; open_count?: number; open_critical_count?: number; issues: HealthIssue[]; stuck_work?: StuckReviewWork[];
 };
 
 // The full Issue includes text fields that can expand sixfold under JSON escaping.
 const healthResolutionResponseMaxBytes = 8 << 10;
 const healthIssueID = /^health_issue_[0-9a-f]{32}$/u;
+
+function validStuckReviewWork(value: unknown): value is StuckReviewWork {
+  return record(value)
+    && keys(value, ['project_id', 'project_name', 'pull_number', 'kind', 'detail', 'since', 'reminders', 'channel', 'operation_id', 'issue_id'], ['related_issue_ids'])
+    && sessionProjectIdentity(value.project_id) && typeof value.project_name === 'string' && positive(value.pull_number)
+    && value.kind === 'stuck_review_operation' && typeof value.detail === 'string'
+    && assessmentTime(value.since) && nonnegative(value.reminders)
+    && (value.channel === 'cli' || value.channel === 'hosted')
+    && typeof value.operation_id === 'string' && /^review_operation_[0-9a-f]{32}$/u.test(value.operation_id)
+    && typeof value.issue_id === 'string' && healthIssueID.test(value.issue_id)
+    && (value.related_issue_ids === undefined || Array.isArray(value.related_issue_ids)
+      && value.related_issue_ids.length <= 100
+      && new Set(value.related_issue_ids).size === value.related_issue_ids.length
+      && value.related_issue_ids.every(id => typeof id === 'string' && id !== value.issue_id && healthIssueID.test(id)));
+}
 
 function validHealthIssue(value: unknown): value is HealthIssue {
   return record(value)
@@ -654,6 +717,85 @@ function validHealthIssue(value: unknown): value is HealthIssue {
     && (value.state === 'resolved' ? assessmentTime(value.resolved_at) : value.resolved_at === undefined)
     && (value.resolution_note === undefined || typeof value.resolution_note === 'string')
     && [value.notified_at, value.last_reminder_at, value.last_push_at].every(time => time === undefined || assessmentTime(time));
+}
+
+type EnrollmentBounds = { minimum: number; maximum: number };
+type EnrollmentFallback = { cli: EnrollmentBounds; hosted: EnrollmentBounds };
+type EnrollmentTier = { max_files: number; cli_minimum: number; cli_maximum: number; hosted_minimum: number; hosted_maximum: number };
+export type EffectiveReviewPolicyResult =
+  EffectiveReviewPolicy | { project_id: string; state: 'unconfigured' };
+
+export type EffectiveReviewPolicy = {
+  project_id: string;
+  revision: number;
+  actor_id: string;
+  recorded_at: string;
+  policy: {
+    paused_channels: ('hosted' | 'cli')[];
+    required_channels: ('hosted' | 'cli')[];
+    max_review_files: number;
+    round_defaults?: EnrollmentFallback;
+    block_reviews_on_incoming_findings?: boolean;
+  };
+  round_size_tiers?: EnrollmentTier[];
+  effective_round_defaults: { mode: 'legacy' | 'fixed' | 'project_tiers' | 'product_tiers'; fallback: EnrollmentFallback; tiers?: EnrollmentTier[] };
+};
+
+function enrollmentBounds(minimum: unknown, maximum: unknown): boolean {
+  return nonnegative(minimum) && nonnegative(maximum) && maximum >= Math.max(1, minimum) && maximum <= 1000;
+}
+
+function enrollmentFallback(v: unknown): v is EnrollmentFallback {
+  return record(v) && keys(v, ['cli', 'hosted']) && [v.cli, v.hosted].every(b =>
+    record(b) && keys(b, ['minimum','maximum']) && enrollmentBounds(b.minimum, b.maximum));
+}
+
+function enrollmentTiers(v: unknown): v is EnrollmentTier[] {
+  if (!Array.isArray(v) || v.length !== 3) return false;
+  let previous = 0;
+  return v.every((tier: unknown) => {
+    if (!record(tier) || !keys(tier, ['max_files','cli_minimum','cli_maximum','hosted_minimum','hosted_maximum']) ||
+        !nonnegative(tier.max_files) || tier.max_files <= previous || tier.max_files > 100_000 ||
+        !enrollmentBounds(tier.cli_minimum, tier.cli_maximum) || !enrollmentBounds(tier.hosted_minimum, tier.hosted_maximum)) return false;
+    previous = tier.max_files;
+    return true;
+  });
+}
+
+function sameEnrollmentTiers(a: EnrollmentTier[], b: EnrollmentTier[]): boolean {
+  return a.every((row, index) => (Object.keys(row) as (keyof EnrollmentTier)[]).every(key => row[key] === b[index][key]));
+}
+
+export function validEffectiveReviewPolicy(value: unknown, project: string): value is EffectiveReviewPolicy {
+  if (!record(value) || !keys(value, ['project_id','revision','actor_id','recorded_at','policy','effective_round_defaults'], ['round_size_tiers']) ||
+      value.project_id !== project || !nonnegative(value.revision) || value.revision < 1 || !id(value.actor_id) || !timestamp(value.recorded_at)) return false;
+  const policy = value.policy;
+  const effective = value.effective_round_defaults;
+  const channels = (v: unknown, minimum: number) => Array.isArray(v) && v.length >= minimum && v.length <= 2 &&
+    new Set(v).size === v.length && v.every(item => item === 'cli' || item === 'hosted');
+  if (!record(policy) || !keys(policy, ['paused_channels','required_channels','max_review_files'], ['round_defaults','block_reviews_on_incoming_findings']) ||
+      !channels(policy.paused_channels,0) || !channels(policy.required_channels,1) ||
+      !nonnegative(policy.max_review_files) || policy.max_review_files > 100_000 ||
+      policy.block_reviews_on_incoming_findings !== undefined && typeof policy.block_reviews_on_incoming_findings !== 'boolean' ||
+      policy.round_defaults !== undefined && !enrollmentFallback(policy.round_defaults) ||
+      !record(effective) || !keys(effective, ['mode','fallback'], ['tiers']) || !enrollmentFallback(effective.fallback) ||
+      effective.tiers !== undefined && !enrollmentTiers(effective.tiers) ||
+      value.round_size_tiers !== undefined && !enrollmentTiers(value.round_size_tiers)) return false;
+  switch (effective.mode) {
+    case 'legacy':
+      return !policy.round_defaults && !value.round_size_tiers && !effective.tiers;
+    case 'fixed': {
+      const fixed = policy.round_defaults;
+      const fallback = effective.fallback;
+      return !!fixed && !value.round_size_tiers && !effective.tiers && (['cli','hosted'] as const).every(lane =>
+        fixed[lane].minimum === fallback[lane].minimum && fixed[lane].maximum === fallback[lane].maximum);
+    }
+    case 'project_tiers':
+      return !policy.round_defaults && !!effective.tiers && !!value.round_size_tiers && sameEnrollmentTiers(effective.tiers, value.round_size_tiers);
+    case 'product_tiers':
+      return !policy.round_defaults && !value.round_size_tiers && !!effective.tiers;
+    default: return false;
+  }
 }
 
 export class Api {
@@ -1010,7 +1152,7 @@ export class Api {
   async jobs(options: JobOptions = {}, signal?: AbortSignal): Promise<Page<JobSummary>> {
     const query = pageOptions(options);
     if (options.worker_id !== undefined) { if (!workerIdentity(options.worker_id)) throw new ApiError('invalid_request', 'The worker filter is invalid.'); query.set('worker_id', options.worker_id); }
-    if (options.status !== undefined) { if (!jobStatuses.has(options.status)) throw new ApiError('invalid_request', 'The job status filter is invalid.'); query.set('status', options.status); }
+    if (options.status !== undefined) { if (options.status !== 'open' && !jobStatuses.has(options.status)) throw new ApiError('invalid_request', 'The job status filter is invalid.'); query.set('status', options.status); }
     const value = await this.finiteGet(withQuery(this.projectRoute('jobs'), query), signal);
     if (!validPage(value, defaultLimit(options)) || !value.items.every(validSummary)) throw new ApiError('invalid_response', 'The service returned an invalid job page.');
     return value as Page<JobSummary>;
@@ -1019,6 +1161,41 @@ export class Api {
     if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(this.projectRoute(`jobs/${encodeURIComponent(jobId)}`), signal);
     if (!validJob(value, this.projectId) || value.id !== jobId) throw new ApiError('invalid_response', 'The service returned a job outside this binding.');
+    return value;
+  }
+  async jobAuthoredSummary(jobId: string, signal?: AbortSignal): Promise<import("./types").JobAuthoredSummary> {
+    if (!id(jobId)) throw new ApiError("invalid_request", "The job identifier is invalid.");
+    const value = await this.finiteGet(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/summary`), signal, undefined, 16 << 10);
+    if (!record(value) || !keys(value,["job_id","job_revision","revision","title","body"]) || value.job_id !== jobId || !Number.isSafeInteger(value.job_revision) || Number(value.job_revision) < 1 || !nonnegative(value.revision) || !(value.title === "" && value.body === "" || Number(value.revision) > 0 && contentText(value.title,240) && checkpointText(value.body,2000,true))) throw new ApiError("invalid_response", "The service returned an invalid authored job summary.");
+    return value as unknown as import("./types").JobAuthoredSummary;
+  }
+  async jobWithBlockers(jobId: string, signal?: AbortSignal): Promise<import("./types").JobWaitView> {
+    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    const path = this.projectRoute(`jobs/${encodeURIComponent(jobId)}`);
+    const value = await this.finiteGet(`${path}?include_blockers=true`, signal, undefined, 2 << 20);
+    if (!record(value)) throw new ApiError('invalid_response', 'The service returned an invalid job wait view.');
+    const { blockers, ...job } = value;
+    if (!validJob(job, this.projectId) || job.id !== jobId || !Array.isArray(blockers) || blockers.length > maxReadableLiveJobWaits || !blockers.every(validLiveJobWait) || new Set(blockers.map(wait => wait.id)).size !== blockers.length || blockers.some(wait => wait.job_id === jobId)) throw new ApiError('invalid_response', 'The service returned an invalid job wait view.');
+    return { ...job, blockers };
+  }
+  async jobHistory(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<import("./types").JobHistoryEntry>> {
+    if (!id(jobId)) throw new ApiError("invalid_request", "The job identifier is invalid.");
+    const path = this.projectRoute(`jobs/${encodeURIComponent(jobId)}/history`);
+    const value = await this.finiteGet(withQuery(path, pageOptions(options)), signal, undefined, 4 << 20);
+    if (!validPage(value, defaultLimit(options))) throw new ApiError("invalid_response", "The service returned invalid job revision history.");
+    // The retained history cursor advances from the last emitted revision.
+    let previous = 0;
+    for (const item of value.items) {
+      if (!validJobHistoryEntry(item, this.projectId, jobId) || item.revision <= previous) throw new ApiError("invalid_response", "The service returned invalid job revision history.");
+      previous = item.revision;
+    }
+    return value as Page<import("./types").JobHistoryEntry>;
+  }
+  async jobRevision(jobId: string, revision: number, signal?: AbortSignal): Promise<import("./types").JobHistoryEntry> {
+    if (!id(jobId) || !Number.isSafeInteger(revision) || revision < 1) throw new ApiError("invalid_request", "Select a valid job revision.");
+    const path = this.projectRoute(`jobs/${encodeURIComponent(jobId)}/history/${revision}`);
+    const value = await this.finiteGet(path, signal, undefined, 4 << 20);
+    if (!validJobHistoryEntry(value, this.projectId, jobId) || value.revision !== revision) throw new ApiError("invalid_response", "The service returned the wrong job revision.");
     return value;
   }
   async checkpointLatest(jobId: string, signal?: AbortSignal): Promise<LatestCheckpoint> {
@@ -1277,6 +1454,17 @@ export class Api {
     if (value.findings.length > 100 || value.findings.length > run.found || run.complete && value.findings.length !== run.found || !value.findings.every(item => validReviewFinding(item, run.channel) && (item.route === undefined || item.route.target_pull_number !== value.pull_number) && (run.source !== 'native-executor' || item.disposition !== 'routed' || item.route?.state === 'active')) || new Set(value.findings.map(item => item.source_finding_id)).size !== value.findings.length || value.findings.filter(item => item.fix_sha !== '' || item.operational_proof !== undefined).length !== value.run.fixed) throw new ApiError('invalid_response', 'The service returned an invalid review run detail.');
     return value as unknown as ReviewRunDetail;
   }
+  async effectiveReviewPolicy(signal?: AbortSignal): Promise<EffectiveReviewPolicyResult> {
+    const path = withQuery(this.projectRoute('reviews/policy'), new URLSearchParams({ view: 'effective_round_defaults' }));
+    const value = await this.finiteGet(path, signal, undefined, 8 << 10);
+    if (record(value) && keys(value, ['project_id', 'state']) &&
+        value.project_id === this.projectId && value.state === 'unconfigured') {
+      return { project_id: value.project_id, state: value.state };
+    }
+    if (!validEffectiveReviewPolicy(value, this.projectId))
+      throw new ApiError('invalid_response', 'The service returned invalid project review defaults.');
+    return value;
+  }
   async reviewPolicyAssessment(evidenceId: string, signal?: AbortSignal): Promise<ReviewPolicyAssessment> {
     if (!reviewEvidenceID(evidenceId)) throw new ApiError('invalid_request', 'The native evidence identifier is invalid.');
     const value = await this.finiteGet(this.projectRoute(`reviews/evidence/${evidenceId}/policy`), signal, undefined, 16 << 10, assessmentJSON);
@@ -1288,18 +1476,21 @@ export class Api {
     if (!decoded) throw new ApiError('invalid_response', 'The service returned invalid backup health status.');
     return decoded;
   }
-  async healthIssues(signal?: AbortSignal, worker?: string, all = false): Promise<HealthIssueList> {
+  async healthIssues(signal?: AbortSignal, worker?: string, all = false, withStuck = false): Promise<HealthIssueList> {
     const query = new URLSearchParams({ limit: '100' });
     if (all) query.set('state', 'all');
+    if (withStuck) query.set('stuck_work', 'true');
     const value = await this.finiteGet(withQuery(this.projectRoute('health/issues'), query), signal, worker);
-    if (!record(value) || !keys(value, ['visible', 'operators_configured', 'issues'], ['operations_home_project_id', 'open_count', 'open_critical_count'])
+    if (!record(value) || !keys(value, ['visible', 'operators_configured', 'issues'], ['operations_home_project_id', 'open_count', 'open_critical_count', 'stuck_work'])
       || typeof value.visible !== 'boolean' || typeof value.operators_configured !== 'boolean'
       || value.operations_home_project_id !== undefined && !sessionProjectIdentity(value.operations_home_project_id)
       || !Array.isArray(value.issues) || value.issues.length > 100 || !value.issues.every(validHealthIssue)
+      || value.stuck_work !== undefined && (!withStuck || !Array.isArray(value.stuck_work)
+        || value.stuck_work.length > 50 || !value.stuck_work.every(validStuckReviewWork))
       || (value.open_count !== undefined || value.open_critical_count !== undefined)
         && (!nonnegative(value.open_count) || !nonnegative(value.open_critical_count) || value.open_critical_count > value.open_count)
       || !value.visible && (value.issues.length > 0 || value.operators_configured || value.operations_home_project_id !== undefined
-        || (value.open_count ?? 0) !== 0 || (value.open_critical_count ?? 0) !== 0)) {
+        || (value.open_count ?? 0) !== 0 || (value.open_critical_count ?? 0) !== 0 || value.stuck_work !== undefined)) {
       throw new ApiError('invalid_response', 'The service returned invalid instance health issues.');
     }
     return value as HealthIssueList;
