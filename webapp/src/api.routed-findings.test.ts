@@ -182,6 +182,7 @@ describe('routed findings API boundary', () => {
       affected_pull_numbers: [27],
     };
     const original = {
+      source_key: 'fixture-source',
       kind: 'finding',
       original_status: 'pending',
       affected_pull_numbers: [27],
