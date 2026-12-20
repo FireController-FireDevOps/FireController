@@ -59,6 +59,7 @@ function activeAttemptStatus(
   const startedAt = attempt.started_at && Number.isFinite(Date.parse(attempt.started_at)) ? attempt.started_at : '';
   const candidate = progress?.activity_evidence;
   const evidence =
+    !attempt.finished_at &&
     ['active', 'uncertain'].includes(attempt.state) &&
     progress?.channel === attempt.channel &&
     validActivityEvidence(candidate, attempt.channel) &&
