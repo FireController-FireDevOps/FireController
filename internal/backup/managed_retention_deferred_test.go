@@ -39,6 +39,89 @@ func TestRetentionDeadlineAfterSettledDeleteIsDeferred(t *testing.T) {
 	}
 }
 
+// testRetentionDeadline expires on demand after a settled fixture deletion.
+type testRetentionDeadline struct {
+	context.Context
+	done chan struct{}
+}
+
+func (d testRetentionDeadline) Done() <-chan struct{} { return d.done }
+
+func (d testRetentionDeadline) Err() error {
+	select {
+	case <-d.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func TestManagedAttemptResumesActualDeferredRetentionDeadline(t *testing.T) {
+	f, m := newManagedFixture(t, 3)
+	if reports := runManaged(t, m, 2); len(reports) != 0 {
+		t.Fatal(reports)
+	}
+	cfg := m.config
+	cfg.Keep = 1
+	var err error
+	m, err = NewManager(f.store, f.dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := testRetentionDeadline{Context: t.Context(), done: make(chan struct{})}
+	remove := m.remove
+	removed := 0
+	m.remove = func(ctx context.Context, path string, manifest Manifest) error {
+		if err := remove(ctx, path, manifest); err != nil {
+			return err
+		}
+		removed++
+		if removed != 1 {
+			t.Fatal("first pass continued deleting after expiry")
+		}
+		close(deadline.done)
+		select {
+		case <-ctx.Done():
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Fatal("retention did not see deadline expiry", ctx.Err())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("test deadline did not propagate to retention")
+		}
+		return nil
+	}
+	backupCode(t, m.attempt(deadline), "backup_retention_failed")
+	first, err := ReadStatus(t.Context(), f.dir)
+	if err != nil || removed != 1 || first.LastAttempt == nil || first.LastAttempt.State != "complete" ||
+		first.Retention == nil || first.Retention.State != "failed" || first.LastSuccess == nil {
+		t.Fatal("creation and deferred maintenance did not settle separately", first, removed, err)
+	}
+
+	// The interrupted pass leaves one old bundle plus the new keeper.
+	// A healthy retry must finish that actual debt before creating again.
+	if retained := len(retainedIntegrityBundles(t, m)); retained != 2 {
+		t.Fatal("wrong retention ledger quantity after expiry", retained)
+	}
+	m.remove = remove
+	create := m.create
+	creates := 0
+	m.create = func(ctx context.Context, s *core.Store, dir, dest string) (createdBundle, error) {
+		creates++
+		if retained := len(retainedIntegrityBundles(t, m)); retained != 1 {
+			t.Fatal("new snapshot before old maintenance finished", retained)
+		}
+		return create(ctx, s, dir, dest)
+	}
+	if err := m.attempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	final, err := ReadStatus(t.Context(), f.dir)
+	if err != nil || creates != 1 || final.LastSuccess == nil || final.LastSuccess.ID == first.LastSuccess.ID ||
+		final.Retention == nil || final.Retention.State != "complete" {
+		t.Fatal("healthy attempt did not finish deferred maintenance and create", final, creates, err)
+	}
+}
+
 func deferredFixture(t *testing.T) (*restoreFixture, *Manager) {
 	t.Helper()
 	f, m := newManagedFixture(t, 3)

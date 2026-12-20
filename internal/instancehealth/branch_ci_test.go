@@ -432,3 +432,91 @@ func TestWatchedBranchCINamesNewestGreenBehindANewBreak(t *testing.T) {
 		t.Fatal("want the newest green commit behind the break", detail)
 	}
 }
+
+// cumulativeBranchBudget charges synthetic calls without waiting on a real
+// provider or sleep. The monitored branches still get the real shared context.
+type cumulativeBranchBudget struct {
+	*fakeBranches
+	limit, spent time.Duration
+	lateRefusal  string
+}
+
+func (r *cumulativeBranchBudget) charge(ctx context.Context, duration time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.spent += duration
+	if r.spent > r.limit {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (r *cumulativeBranchBudget) BranchHead(ctx context.Context, repository, branch string) (string, error) {
+	if err := r.charge(ctx, 4800*time.Millisecond); err != nil {
+		r.lateRefusal = branch
+		return "", err
+	}
+	return r.fakeBranches.BranchHead(ctx, repository, branch)
+}
+
+func (r *cumulativeBranchBudget) CIResults(ctx context.Context, repository, head string) (reviewprovider.CIResultInventory, error) {
+	if err := r.charge(ctx, 8*time.Second); err != nil {
+		return reviewprovider.CIResultInventory{}, err
+	}
+	return r.fakeBranches.CIResults(ctx, repository, head)
+}
+
+func (r *cumulativeBranchBudget) ActionsRunsForHead(ctx context.Context, repository string, repositoryID int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	if err := r.charge(ctx, 14*time.Second); err != nil {
+		return reviewprovider.ActionsHeadInventory{}, err
+	}
+	return r.fakeBranches.ActionsRunsForHead(ctx, repository, repositoryID, head)
+}
+
+func TestWatchedBranchCIKeepsWarningWhenLateConfirmationExhaustsBudget(t *testing.T) {
+	f := setup(t)
+	f.route()
+	branches := []string{"a", "b", "c", "target"}
+	project := f.create("/api/v1/projects", map[string]any{"name": "Game", "repository": "example/game", "watched_branches": branches})
+	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", project); err != nil {
+		t.Fatal(err)
+	}
+	green, red := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	t0 := time.Now().UTC().Add(-time.Hour)
+	reader := &cumulativeBranchBudget{fakeBranches: &fakeBranches{
+		heads: map[string]string{"a": green, "b": green, "c": green, "target": red},
+		results: map[string]reviewprovider.CIResultInventory{
+			green: {Checks: []reviewprovider.CICheckRun{checkRun(1, "Validation", "completed", "success", t0)}},
+			red:   {Checks: []reviewprovider.CICheckRun{checkRun(2, "Validation", "completed", "failure", t0)}},
+		},
+		runs: map[string]reviewprovider.ActionsHeadInventory{
+			green: {Runs: []reviewprovider.ActionsHeadRun{{CheckSuiteID: 1, Event: "push"}}},
+			red:   {Runs: []reviewprovider.ActionsHeadRun{{CheckSuiteID: 1, Event: "push"}}},
+		},
+	}, limit: 2 * time.Minute}
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: time.Now, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return reader.fakeBranches }})
+	open := func() int {
+		var n int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'`, project+" target").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	_ = m.Check(t.Context())
+	if open() != 1 {
+		t.Fatal("stable red branch did not open a warning")
+	}
+
+	reader.heads["target"] = green
+	reader.actionsCalls[green] = 0
+	m = instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: time.Now, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return reader }})
+	_ = m.Check(t.Context())
+	if reader.actionsCalls[green] != len(branches) || reader.lateRefusal != "target" || reader.spent <= reader.limit || open() != 1 {
+		t.Fatalf("expected all initial green inventories and an unconfirmed target: inventories=%d late=%q spent=%v open=%d", reader.actionsCalls[green], reader.lateRefusal, reader.spent, open())
+	}
+}
