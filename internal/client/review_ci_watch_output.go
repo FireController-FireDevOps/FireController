@@ -131,8 +131,12 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 		return job.Status, &ReviewOperationDiagnostic{explanation, action + ciWatchContinuation(item) + " This did not rerun CI."}
 	}
 	phase, explanation := "observation_unproven", "The controller has not established a current required-CI result. Zero counts do not mean no checks are required or that CI passed; any collected counts remain informational."
+	// The exact stack test-merge producer shares this reason with a watch
+	// that has not been observed. Only the former carries observed pending checks.
+	observedStackPending := item.Selection == "test_merge" && item.CICommitSHA != "" &&
+		item.ObservedAt != "" && item.Pending > 0 && item.Failed == 0 && item.Unproven == 0
 	switch {
-	case item.Reason == "ci_watch_check_pending":
+	case item.Reason == "ci_watch_check_pending" && !observedStackPending:
 		phase, explanation = "not_observed", "The controller has not completed a fresh CI observation for this watch. Zero counts and an empty checks list mean unknown, not that no checks are required."
 	case item.Reason == "ci_watch_refresh_pending":
 		phase, explanation = "refreshing", "A newer controller check has been requested but has not completed. Any earlier counts and checks are informational until that refresh completes."
