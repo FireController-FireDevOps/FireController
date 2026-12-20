@@ -78,6 +78,7 @@ import {
   type PresentationConfig,
 } from './presentation';
 import { progressPulls, validReviewProgress, type ReviewProgress } from './review-progress';
+import { sameRetainedRun } from './review-history-identity';
 import type { ReviewFronts } from './review-fronts';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
@@ -3459,6 +3460,7 @@ export class Api {
             value.observed_at !== first.observed_at ||
             value.recorded_at !== first.recorded_at ||
             value.pull_number !== first.pull_number ||
+            !sameRetainedRun(value.run, first.run) ||
             value.run.found !== first.run.found ||
             value.run.complete !== first.run.complete ||
             value.findings.length === 0))

@@ -70,6 +70,7 @@ import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
 import { githubThreadContext } from './review-source-readiness';
 import { DetailGap, DetailJoin, DetailParts } from './detail-separator';
+import { matchesRetainedRunRow, retainedReviewDuration } from './review-history-identity';
 import './review-queue.css';
 import './review-history.css';
 import {
@@ -1131,8 +1132,12 @@ export function ReviewQueueView({ history = false }: { history?: boolean }) {
   const requestedViews = new URLSearchParams(location.search).getAll('view');
   const requestedView = requestedViews.length === 1 ? requestedViews[0] : undefined;
   const selectedView = history
-    ? requestedView === 'finished' ? 'finished' : 'merged'
-    : requestedView === 'active' ? 'active' : 'recent';
+    ? requestedView === 'finished'
+      ? 'finished'
+      : 'merged'
+    : requestedView === 'active'
+      ? 'active'
+      : 'recent';
   const jumpToHead = !history && hash === reviewQueueHeadHash;
   // A head jump starts at the current first page, including repeated clicks
   // and reloads after a reader paginated to retained historical observations.
@@ -1146,7 +1151,12 @@ export function ReviewQueueView({ history = false }: { history?: boolean }) {
     />
   );
 }
-function ReviewQueueWindow({ history, view, jumpToHead, hash }: {
+function ReviewQueueWindow({
+  history,
+  view,
+  jumpToHead,
+  hash,
+}: {
   history: boolean;
   view: 'recent' | 'merged' | 'active' | 'finished';
   jumpToHead: boolean;
@@ -1279,7 +1289,9 @@ function ReviewQueueWindow({ history, view, jumpToHead, hash }: {
       aria-labelledby="review-queue-title"
     >
       <div className="delivery-section-heading tab-heading">
-        <h2 id="review-queue-title">{view === 'finished' ? 'Finished PR history' : history ? 'Queue history' : label}</h2>
+        <h2 id="review-queue-title">
+          {view === 'finished' ? 'Finished PR history' : history ? 'Queue history' : label}
+        </h2>
         <div className="review-queue-tools">
           {!history && <ReviewSchedulingBar />}
           {history ? (
@@ -1293,9 +1305,13 @@ function ReviewQueueWindow({ history, view, jumpToHead, hash }: {
           )}
           {history ? (
             view === 'finished' ? (
-              <Link className="review-details-link" to={`${home}/reviews/history`}>Merged PRs only</Link>
+              <Link className="review-details-link" to={`${home}/reviews/history`}>
+                Merged PRs only
+              </Link>
             ) : (
-              <Link className="review-details-link" to={`${home}/reviews/history?view=finished`}>Finished PR history</Link>
+              <Link className="review-details-link" to={`${home}/reviews/history?view=finished`}>
+                Finished PR history
+              </Link>
             )
           ) : (
             <Link className="review-details-link" to={`${home}/reviews${view === 'active' ? '' : '?view=active'}`}>
@@ -1369,7 +1385,9 @@ function ReviewQueueWindow({ history, view, jumpToHead, hash }: {
                     {page.items.length === 0 && (
                       <p className="empty">
                         {history
-                          ? (view === 'finished' ? 'No finished pull requests in queue history.' : 'No merged pull requests in queue history.')
+                          ? view === 'finished'
+                            ? 'No finished pull requests in queue history.'
+                            : 'No merged pull requests in queue history.'
                           : 'No pull requests in the review queue.'}
                       </p>
                     )}
@@ -3007,11 +3025,22 @@ export function InlineReviewFindings({
 }) {
   const { session, key } = useWorkspace();
   const query = useQuery({
-    queryKey: [...key, 'reviews', snapshot, 'inline-run', run.id],
+    queryKey: [
+      ...key,
+      'reviews',
+      snapshot,
+      'inline-run',
+      number,
+      run.id,
+      run.source,
+      run.source_run_id,
+      run.channel,
+      run.head_sha,
+    ],
     queryFn: async ({ signal }) => {
       const value = await session.api.reviewRun(run.id, snapshot, signalFor(session, signal));
-      if (value.pull_number !== number)
-        throw new ApiError('invalid_response', 'The retained review run belongs to another pull request.');
+      if (!matchesRetainedRunRow(value, number, snapshot, run))
+        throw new ApiError('invalid_response', 'The retained review run does not match this history row.');
       return value;
     },
     staleTime: Infinity,
@@ -3056,14 +3085,7 @@ export function InlineReviewFindings({
     </div>
   );
 }
-export function reviewDuration(run: ReviewRunSummary): string | undefined {
-  if (run.source === 'github-hosted-observer' || !run.started_at || !run.finished_at) return undefined;
-  const seconds = Math.floor((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000);
-  if (!Number.isFinite(seconds) || seconds < 0) return undefined;
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
-}
+export const reviewDuration = retainedReviewDuration;
 export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
   if (visibleReviewCounts(run).accepted === '?')
     return (
@@ -3144,7 +3166,7 @@ export function ReviewHistoryRow({
   const duration = reviewDuration(run);
   const age = reviewAge(run);
   const partial = partialCLIResult(run);
-  const findingsID = `review-history-findings-${run.id}`;
+  const findingsID = useId();
   return (
     <li className={`review-history-row review-history-row-${run.channel}`} data-run-id={run.id}>
       <div className="review-history-row-heading">
@@ -3215,13 +3237,15 @@ export function ReviewHistoryRow({
             {!run.attributable && <span className="review-warning">Attribution unconfirmed</span>}
           </>
         )}
-        {!head || !run.head_sha ? <span className="review-warning">Head association unknown</span> : null}
+        {!head || !run.head_sha ? (
+          <span className="review-warning">Head association unknown</span>
+        ) : head !== run.head_sha ? (
+          <span>Different observed head</span>
+        ) : null}
       </div>
-      {open && (
-        <div id={findingsID}>
-          <InlineReviewFindings number={number} run={run} snapshot={snapshot} />
-        </div>
-      )}
+      <div id={findingsID} hidden={!open}>
+        {open && <InlineReviewFindings number={number} run={run} snapshot={snapshot} />}
+      </div>
     </li>
   );
 }

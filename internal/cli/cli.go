@@ -91,6 +91,7 @@ type invocation struct {
 	fleetWakeReport       client.FleetWakeReportOptions
 	reviewDeferred        client.ReviewDeferredOptions
 	reviewScheduling      *reviewSchedulingInvocation
+	reviewDecisionCompare reviewDecisionCompareArguments
 
 	reviewQueueChange   *reviewQueueChangeInvocation
 	reviewQueuePriority *reviewQueuePriorityInvocation
