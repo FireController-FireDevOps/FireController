@@ -178,3 +178,26 @@ func TestNamedRuntimeAbstainsWithoutExactPRComparison(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedRuntimeHandoffStartsAfterFinalProviderRead(t *testing.T) {
+	g, state, _ := NamedRuntimeFixture(t)
+	original := g.httpClient.Transport
+	var lastReadAt time.Time
+	g.httpClient.Transport = namedRuntimeRoundTrip(func(req *http.Request) (*http.Response, error) {
+		res, err := original.RoundTrip(req)
+		lastReadAt = time.Now()
+		return res, err
+	})
+	exact, registration, err := g.QualifyNamedWatchRegistration(t.Context(), ciObservationTarget(), CIMainJobSelector{WorkflowID: 30, Name: "test [linux]"}, 112)
+	if err != nil || !exact.Valid() || registration.witness == nil || registration.witness.at.Before(lastReadAt) || !registration.ConsumeExact(exact) {
+		t.Fatalf("expected registration handoff after final read: %v", err)
+	}
+	state(false, false)
+	success, ok, err := g.QualifyNamedWatchSuccess(t.Context(), exact, 112)
+	if err != nil || !ok || success.witness == nil || success.witness.observedAt.Before(lastReadAt) {
+		t.Fatalf("expected success handoff after final read: %v", err)
+	}
+	if _, ok := success.ConsumeExact(exact); !ok {
+		t.Fatal("fresh exact completion could not be handed off")
+	}
+}

@@ -142,11 +142,12 @@ func (g *GitHub) QualifyNamedWatchRegistration(ctx context.Context, target CITar
 			if !ok {
 				return zero, denied, nil
 			}
-			if err := namedWaitHandoffErr(second.completedAt, time.Since); err != nil {
-				return zero, denied, err
+			if ctx.Err() != nil {
+				return zero, denied, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 			}
+			completedAt := time.Now()
 			exact := namedWatchExact(proof.request, proof.identity)
-			return exact, NamedWaitRegistration{&namedWaitRegistrationWitness{exact: exact, at: second.completedAt}}, nil
+			return exact, NamedWaitRegistration{&namedWaitRegistrationWitness{exact: exact, at: completedAt}}, nil
 		}
 	}
 	return zero, denied, nil
@@ -182,8 +183,11 @@ func (g *GitHub) QualifyNamedWatchSuccess(ctx context.Context, id cimodel.NamedW
 	if err != nil || !ok {
 		return NamedWaitSuccess{}, false, err
 	}
-	if err := namedWaitHandoffErr(proof.witness.observedAt, time.Since); err != nil {
-		return NamedWaitSuccess{}, false, err
+	if ctx.Err() != nil {
+		return NamedWaitSuccess{}, false, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 	}
+	// The witness has not left this function. Start its local handoff only
+	// after the final source recheck, without refreshing gate ObservedAt.
+	proof.witness.observedAt = time.Now()
 	return proof, true, nil
 }

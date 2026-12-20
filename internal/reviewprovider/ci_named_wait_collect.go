@@ -36,6 +36,9 @@ func (g *GitHub) namedWaitObservations(ctx context.Context, p namedWaitRequest) 
 	if ok, err := g.namedWaitReaderMatches(ctx, p.readerAccount); err != nil || !ok {
 		return CIObservation{}, CIObservation{}, err
 	}
+	if ctx.Err() != nil {
+		return CIObservation{}, CIObservation{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
+	}
 	return first, last, nil
 }
 
@@ -167,7 +170,7 @@ func (g *GitHub) observeSuccessfulNamedWait(ctx context.Context, p namedWaitRequ
 		WorkflowID: r.selector.WorkflowID, JobName: r.selector.Name, RunID: r.run, Attempt: r.attempt, JobID: proof.identity.job,
 		CheckName: r.checkName, CheckRunID: proof.identity.check, CheckSuiteID: proof.identity.suite, CheckAppID: r.checkApp, AccountID: r.readerAccount,
 	}
-	return NamedWaitSuccess{witness: &namedWaitSuccessWitness{exact: exact, observedAt: last.completedAt}}, true, nil
+	return NamedWaitSuccess{witness: &namedWaitSuccessWitness{exact: exact, observedAt: time.Now()}}, true, nil
 }
 
 // headKeyedNamedWaitEvidence keeps named-job evidence on the PR head, where

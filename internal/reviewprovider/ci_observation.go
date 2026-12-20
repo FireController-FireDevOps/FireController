@@ -26,23 +26,21 @@ type CITarget struct {
 // Even a satisfied observation is not merge readiness or an atomic provider
 // snapshot; its final reads bound detectable movement during collection.
 type CIObservation struct {
-	Assessment        RequiredCIAssessment `json:"assessment"`
-	Target            CITarget             `json:"target"`
-	SelectedCommitSHA string               `json:"selected_commit_sha"`
-	Selection         string               `json:"selection"`
-	MergeState        string               `json:"merge_state"`
-	State             string               `json:"state"`
-	Reason            string               `json:"reason"`
-	StartedAt         time.Time            `json:"started_at"`
-	ObservedAt        time.Time            `json:"observed_at"`
-	// completedAt retains the local monotonic clock for ephemeral CI handoff.
-	completedAt      time.Time
-	Authority        RequiredCheckAuthority `json:"authority"`
-	Candidate        *CICandidate           `json:"candidate,omitempty"`
-	Results          *CIResultInventory     `json:"results,omitempty"`
-	Actions          *ActionsHeadInventory  `json:"actions,omitempty"`
-	Attempts         []ActionsAttempt       `json:"attempts"`
-	TestMergeResults *CIResultInventory     `json:"test_merge_results,omitempty"`
+	Assessment        RequiredCIAssessment   `json:"assessment"`
+	Target            CITarget               `json:"target"`
+	SelectedCommitSHA string                 `json:"selected_commit_sha"`
+	Selection         string                 `json:"selection"`
+	MergeState        string                 `json:"merge_state"`
+	State             string                 `json:"state"`
+	Reason            string                 `json:"reason"`
+	StartedAt         time.Time              `json:"started_at"`
+	ObservedAt        time.Time              `json:"observed_at"`
+	Authority         RequiredCheckAuthority `json:"authority"`
+	Candidate         *CICandidate           `json:"candidate,omitempty"`
+	Results           *CIResultInventory     `json:"results,omitempty"`
+	Actions           *ActionsHeadInventory  `json:"actions,omitempty"`
+	Attempts          []ActionsAttempt       `json:"attempts"`
+	TestMergeResults  *CIResultInventory     `json:"test_merge_results,omitempty"`
 	// Optional attention proof is ephemeral and never joins required CI credit.
 	WorkflowAttempts    []ActionsAttempt       `json:"-"`
 	WorkflowActions     *ActionsHeadInventory  `json:"-"`
@@ -79,8 +77,7 @@ func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITar
 	}
 	stage := "authority"
 	defer func() {
-		out.completedAt = time.Now()
-		out.ObservedAt = out.completedAt.UTC()
+		out.ObservedAt = time.Now().UTC()
 		if err != nil {
 			err = &ciCollectionError{stage: stage, cause: err}
 		}
