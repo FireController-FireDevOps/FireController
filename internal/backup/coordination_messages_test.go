@@ -53,8 +53,16 @@ func messageBackupApply(t *testing.T, f *restoreFixture, batch coordimport.Batch
 	}
 	return receipt, raw
 }
+
+const (
+	backupRootBodyMarker  = "RFTXT13"
+	backupReplyBodyMarker = "CFTXT29"
+	backupRootBody        = "  " + backupRootBodyMarker + " Historical <literal body>\noriginal spacing  "
+	backupReplyBody       = backupReplyBodyMarker + " Original handled reply"
+)
+
 func messageBackupBatch(f *restoreFixture, recipient string, revision int64) coordimport.Batch {
-	return coordimport.Batch{Version: 1, RepositoryID: 991, ExpectedRevision: &revision, Source: "selected-message-export", SourceSHA256: strings.Repeat("a", 64), Jobs: []jobs.PreparedJob{}, Messages: []coordimportmodel.PreparedMessage{{SourceKey: "root", SenderWorkerID: f.worker, RecipientWorkerID: recipient, Body: "  Historical <literal body>\noriginal spacing  ", CreatedAt: "2024-01-02T03:04:05.123456789+13:00"}}}
+	return coordimport.Batch{Version: 1, RepositoryID: 991, ExpectedRevision: &revision, Source: "selected-message-export", SourceSHA256: strings.Repeat("a", 64), Jobs: []jobs.PreparedJob{}, Messages: []coordimportmodel.PreparedMessage{{SourceKey: "root", SenderWorkerID: f.worker, RecipientWorkerID: recipient, Body: backupRootBody, CreatedAt: "2024-01-02T03:04:05.123456789+13:00"}}}
 }
 func messageBackupJob(f *restoreFixture) jobs.PreparedJob {
 	return jobs.PreparedJob{SourceKey: "selected-job", SourceRevision: 19, Title: "Original selected job", Brief: "Original current snapshot", WorkerID: f.worker, Status: "parked", CreatedAt: "2024-01-01T00:00:00Z", UpdatedAt: "2024-02-01T00:00:00Z", Checkpoints: []jobs.PreparedCheckpoint{}}
@@ -74,7 +82,7 @@ func messageBackupFixture(t *testing.T, mixed bool) (*restoreFixture, coordimpor
 	reply.ReplyToSourceKey = "root"
 	reply.SenderWorkerID = recipient
 	reply.RecipientWorkerID = f.worker
-	reply.Body = "Original handled reply"
+	reply.Body = backupReplyBody
 	reply.CreatedAt = "2024-01-02T04:00:00+13:00"
 	reply.SeenAt = "2024-01-02T05:00:00+13:00"
 	reply.AcknowledgedAt = "2024-01-02T06:00:00+13:00"
@@ -85,11 +93,18 @@ func messageBackupFixture(t *testing.T, mixed bool) (*restoreFixture, coordimpor
 	}
 	base := "/api/v1/projects/" + f.project + "/coordination/imports"
 	var firstPreview coordimport.Preview
-	if json.Unmarshal(messageBackupCall(t, f, "POST", base+"/preview", f.worker, "", batch), &firstPreview) != nil {
+	preview := messageBackupCall(t, f, "POST", base+"/preview", f.worker, "", batch)
+	if json.Unmarshal(preview, &firstPreview) != nil {
 		t.Fatal("invalid first preview")
+	}
+	if receiptContainsString(t, preview, backupRootBodyMarker, backupReplyBodyMarker, root.Body, reply.Body) {
+		t.Fatal("preview exposed fixture message text")
 	}
 	initialRequest := coordimport.ApplyRequest{PreviewSHA256: firstPreview.PreviewSHA256, Batch: batch}
 	original := messageBackupCall(t, f, "POST", base+"/apply", f.worker, "initial-message-import", initialRequest)
+	if receiptContainsString(t, original, backupRootBodyMarker, backupReplyBodyMarker, root.Body, reply.Body) {
+		t.Fatal("receipt exposed fixture message text")
+	}
 	var receipt coordimport.Receipt
 	if json.Unmarshal(original, &receipt) != nil {
 		t.Fatal("invalid first receipt")
@@ -112,7 +127,7 @@ func messageBackupFixture(t *testing.T, mixed bool) (*restoreFixture, coordimpor
 	}
 	batch.ExpectedRevision = &receipt.Revision
 	unchanged, raw := messageBackupApply(t, f, batch, "unchanged-after-native")
-	if unchanged.Outcome != "unchanged" || unchanged.Counts.UnchangedMessages != 2 || unchanged.Counts.NewMessages != 0 || unchanged.Revision != 1 || receiptContainsString(t, raw, root.Body) {
+	if unchanged.Outcome != "unchanged" || unchanged.Counts.UnchangedMessages != 2 || unchanged.Counts.NewMessages != 0 || unchanged.Revision != 1 || receiptContainsString(t, raw, backupRootBodyMarker, backupReplyBodyMarker, root.Body, reply.Body) {
 		t.Fatal("evolved selection changed or leaked original state")
 	}
 	if err := coordimport.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
@@ -225,7 +240,7 @@ func TestCoordinationMessagesBackupResealedCorruptionRefused(t *testing.T) {
 	})
 }
 
-func receiptContainsString(t *testing.T, raw []byte, body string) bool {
+func receiptContainsString(t *testing.T, raw []byte, fragments ...string) bool {
 	t.Helper()
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -235,7 +250,12 @@ func receiptContainsString(t *testing.T, raw []byte, body string) bool {
 	contains = func(v any) bool {
 		switch x := v.(type) {
 		case string:
-			return strings.Contains(x, body)
+			for _, fragment := range fragments {
+				if strings.Contains(x, fragment) {
+					return true
+				}
+			}
+			return false
 		case []any:
 			for _, child := range x {
 				if contains(child) {
@@ -252,4 +272,23 @@ func receiptContainsString(t *testing.T, raw []byte, body string) bool {
 		return false
 	}
 	return contains(value)
+}
+
+func TestCoordinationMessagePrivacyAssertionDetectsFixturePrefixes(t *testing.T) {
+	for _, v := range []struct {
+		value string
+		want  bool
+	}{
+		{backupRootBody[:16], true},
+		{backupReplyBody[:16], true},
+		{"ordinary receipt metadata", false},
+	} {
+		raw, err := json.Marshal(map[string]any{"details": []string{v.value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := receiptContainsString(t, raw, backupRootBodyMarker, backupReplyBodyMarker, backupRootBody, backupReplyBody); got != v.want {
+			t.Fatalf("fixture substring detected = %t, want %t", got, v.want)
+		}
+	}
 }
