@@ -378,11 +378,22 @@ function cleanHTML(text: string, compact: boolean): string {
     }
   }
 
+  let nextLineBreak = text.indexOf('\n');
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
     if (tag.closing || !['script', 'style', 'picture'].includes(tag.name)) continue;
     const close = closers.get(i);
-    if (close !== undefined) edits.add(tag.start, tags[close].end);
+    if (close === undefined) continue;
+    if (tag.name === 'picture') {
+      // A provider HTML block can absorb Markdown quote markers. Never delete
+      // an intervening Markdown line as picture decoration; unwrap these tags
+      // individually instead. Advance the line cursor only once per newline.
+      while (nextLineBreak !== -1 && nextLineBreak < tag.end) {
+        nextLineBreak = text.indexOf('\n', nextLineBreak + 1);
+      }
+      if (nextLineBreak !== -1 && nextLineBreak < tags[close].start) continue;
+    }
+    edits.add(tag.start, tags[close].end);
   }
 
   const visible = (start: number, end: number) => {
@@ -396,7 +407,10 @@ function cleanHTML(text: string, compact: boolean): string {
     if (tag.closing || tag.name !== 'summary' || edits.covers(tag.start)) continue;
     const close = closers.get(i);
     if (close === undefined) continue;
-    const label = visible(tag.end, tags[close].start).replace(/<\/?(?:picture|source|img)\b[^>]*>/giu, '');
+    // Recognition uses only a short prefix; ordinary summary text is not decoration.
+    // Cap raw source before collecting visible text, even when summaries overlap.
+    const labelEnd = Math.min(tags[close].start, tag.end + 1024);
+    const label = visible(tag.end, labelEnd).replace(/<\/?(?:picture|source|img)\b[^>]*>/giu, '');
     if (decoratedSummary.test(label)) edits.add(tag.start, tags[close].end, '\n\n');
   }
 
@@ -642,7 +656,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
     const metadata = number > inlineCodeThrough && providerMetadata(line);
     const table = (first || metadata) && markdownTableHeader(line, lines[index + 1]);
     if (metadata && !table) continue;
-    if (markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
+    if (number > inlineCodeThrough && markerOnlyLine(line) && !shape.liveMarkers.has(number)) {
       result.push({ line: '', code: false });
       continue;
     }

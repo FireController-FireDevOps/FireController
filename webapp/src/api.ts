@@ -562,10 +562,17 @@ function validRetainedDecisionTimestamp(value: unknown): value is string {
 function assessmentTime(value: unknown): value is string {
   return validCalendarTimestamp(value) && (Date.parse(value) !== -62135596800000 || /\.\d*[1-9]\d*(?:Z|[+-])/u.test(value));
 }
-function validAssessmentAnchor(value: unknown): boolean {
+function retainedRouteAnchorTime(value: unknown): boolean {
+  if (!validRetainedDecisionTimestamp(value)) return false;
+  const parsed = retainedTimestampForParse(value);
+  const wide = retainedWideOffset(parsed);
+  const millis = Date.parse(wide?.local ?? parsed) - (wide?.offset ?? 0);
+  return millis !== -62135596800000 || /\.\d*[1-9]\d*(?:Z|[+-])/u.test(parsed);
+}
+function validAssessmentAnchor(value: unknown, observedAt: (value: unknown) => boolean = assessmentTime): boolean {
   if (!record(value) || !keys(value, ['repository_id', 'repository', 'pull_number', 'parent_pull_number', 'candidate_sha', 'base_sha', 'parent_sha', 'merge_base_sha', 'patch_sha256', 'base_ref', 'observed_at'])) return false;
   const repository = typeof value.repository === 'string' ? value.repository.split('/') : [];
-  return positive(value.repository_id) && repository.length === 2 && repository.every(part => /^[A-Za-z0-9._-]{1,100}$/u.test(part) && part !== '.' && part !== '..') && pullNumber(value.pull_number) && nonnegative(value.parent_pull_number) && value.parent_pull_number <= 2147483647 && [value.candidate_sha, value.base_sha, value.parent_sha, value.merge_base_sha].every(item => typeof item === 'string' && /^[a-f0-9]{40}$/u.test(item)) && typeof value.patch_sha256 === 'string' && /^[a-f0-9]{64}$/u.test(value.patch_sha256) && checkpointText(value.base_ref, 256, true) && !/[\u0080-\u009f]/u.test(value.base_ref) && assessmentTime(value.observed_at);
+  return positive(value.repository_id) && repository.length === 2 && repository.every(part => /^[A-Za-z0-9._-]{1,100}$/u.test(part) && part !== '.' && part !== '..') && pullNumber(value.pull_number) && nonnegative(value.parent_pull_number) && value.parent_pull_number <= 2147483647 && [value.candidate_sha, value.base_sha, value.parent_sha, value.merge_base_sha].every(item => typeof item === 'string' && /^[a-f0-9]{40}$/u.test(item)) && typeof value.patch_sha256 === 'string' && /^[a-f0-9]{64}$/u.test(value.patch_sha256) && checkpointText(value.base_ref, 256, true) && !/[\u0080-\u009f]/u.test(value.base_ref) && observedAt(value.observed_at);
 }
 function validPolicyAssessment(value: unknown, project: string, evidence: string): value is ReviewPolicyAssessment {
   if (!record(value) || !keys(value, ['project_id', 'evidence_id', 'anchor', 'source', 'policy_revision', 'evaluated_at', 'state', 'channels'], ['incoming_routes_pending', 'incoming_routes_capacity', 'source_obligations_pending', 'reason']) || value.project_id !== project || value.evidence_id !== evidence || !validAssessmentAnchor(value.anchor) || value.source !== 'captured_comparison' || !nonnegative(value.policy_revision) || !assessmentTime(value.evaluated_at) || !Array.isArray(value.channels) || value.channels.length > 2) return false;
@@ -1568,9 +1575,9 @@ function validRoutedFindingsPage(
         keys(item, ['id', 'kind', 'state', 'source_pull_numbers', 'target_state', 'title', 'revision', 'created_at'], ['target_pull_number','source_evidence_id']) &&
         (item.kind === 'native' ? typeof item.id === 'string' && /^review_route_[a-f0-9]{32}$/u.test(item.id) : obligationID(item.id)) &&
         checkpointText(item.title, 512, true) && timestamp(item.created_at) && nonnegative(item.revision) && (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
-        ['native', 'carried'].includes(String(item.kind)) &&
-        ['open', 'fixed', 'rejected', 'deferred', 'resolved'].includes(String(item.state)) &&
-        ['open', 'closed', 'merged', 'unknown', 'unassigned'].includes(String(item.target_state)) &&
+        typeof item.kind === 'string' && ['native', 'carried'].includes(item.kind) &&
+        typeof item.state === 'string' && ['open', 'fixed', 'rejected', 'deferred', 'resolved'].includes(item.state) &&
+        typeof item.target_state === 'string' && ['open', 'closed', 'merged', 'unknown', 'unassigned'].includes(item.target_state) &&
         numbers(item.source_pull_numbers) &&
         (item.kind === 'native' ? item.source_pull_numbers.length === 1 && typeof item.source_evidence_id === 'string' && /^review_evidence_[a-f0-9]{32}$/u.test(item.source_evidence_id) : item.source_pull_numbers.length === 0 && item.source_evidence_id === undefined) &&
         (item.kind !== 'native' || options.pullNumber === undefined || item.source_pull_numbers.includes(options.pullNumber) || item.target_pull_number === options.pullNumber),
@@ -1589,7 +1596,7 @@ function validRoutedFindingDetail(
   return (
     route.id === selected &&
     route.project_id === project &&
-    validAssessmentAnchor(anchor) &&
+    validAssessmentAnchor(anchor, retainedRouteAnchorTime) &&
     route.repository_id === anchor.repository_id &&
     pullNumber(route.source_pull_number) &&
     route.source_pull_number === anchor.pull_number &&
@@ -1625,7 +1632,7 @@ function validObligationItem(value: unknown, number: number): boolean {
     record(value) &&
     keys(value, ['id', 'namespace', 'source_key', 'kind', 'status', 'revision', 'affected_pull_numbers']) &&
     obligationID(value.id) && positive(value.revision) && value.status === 'open' &&
-    ['finding', 'route', 'result'].includes(String(value.kind)) &&
+    typeof value.kind === 'string' && ['finding', 'route', 'result'].includes(value.kind) &&
     numbers(value.affected_pull_numbers) &&
     value.affected_pull_numbers.includes(number)
   );
@@ -1637,8 +1644,8 @@ function validObligationDetail(value: unknown, project: string, selected: string
     !timestamp(value.created_at) || !numbers(value.affected_pull_numbers) || !record(value.source) ||
     !checkpointText(value.source.namespace, 200, true) || !positive(value.source.repository_id) ||
     typeof value.source.snapshot_sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.source.snapshot_sha256) ||
-    !record(value.original) || !['finding', 'route', 'result'].includes(String(value.original.kind)) ||
-    !['pending', 'open'].includes(String(value.original.original_status)) ||
+    !record(value.original) || typeof value.original.kind !== 'string' || !['finding', 'route', 'result'].includes(value.original.kind) ||
+    typeof value.original.original_status !== 'string' || !['pending', 'open'].includes(value.original.original_status) ||
     !numbers(value.original.affected_pull_numbers) || !checkpointText(value.original.summary, 16 << 10, true) ||
     !Array.isArray(value.original.evidence) || !value.original.evidence.every(item => checkpointText(item, 4096, false))) return false;
   if (value.retarget !== undefined && (!record(value.retarget) || value.original.kind !== 'route' ||
