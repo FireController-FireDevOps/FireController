@@ -41,6 +41,8 @@ All paths below are relative to `/api/v1/projects/{project_id}`. Existing instan
 | `GET /reviews/pulls/{number}/runs` | Newest-first run summaries with cursor pagination. |
 | `GET /reviews/runs/{run_id}` | One run with its recorded findings, decisions and fix evidence. |
 
+The browser retains the Active review queue and Finished PR history, with explicit links to Recent queue and merges and Merged PRs only. Recent uses the same stored topology projection and signed page cursor; it does not start reviews or change priority. Round panes use the retained timeline view, keeping the newest round on the right and fetching older pages only through the existing snapshot-bound continuation.
+
 Queue, run and attempt lists default to 20 items and accept `limit` up to 100 and an optional signed `cursor`. Pull and run detail accept an optional `snapshot`; run and attempt lists accept it too. The run list also accepts an optional `channel` of `hosted`, `cli`, `subagent` or `manual`; filtering precedes the page limit and continuation cursors bind the selected channel. Archive cursors retain the selected snapshot. Each configured response identifies its project, revision, snapshot, source, observed time and recorded time. An unconfigured queue has `configured:false`, revision zero, empty metadata and an empty item list. No empty result implies passing coverage.
 
 Canonical run detail also supports `page=true` with a default of 20 findings
@@ -151,3 +153,10 @@ The tested 83-file Go/module manifest remained SHA-256 `584f6a065f857777c19d0936
 The browser restores separate Hosted and CLI rows with all retained rounds ordered oldest to newest, compact found/accepted/routed pills and ages. The original mixed last-three summary hid the independent review progression and was removed. Queue cards read bounded native run summaries for nonempty histories; empty histories need no extra request, and finding details remain explicit. Manual/subagent groups remain separate. This restores the useful trend without inventing taper or admission state. The broader [browser presentation contract](browser.md#project-presentation) requires continuity with the refined dashboard defaults.
 
 Four packaged API/integration groups and three browser groups passed again after this restoration, including safe text, links, empty state, grouped channel rows and unchanged read state. The 104-file Go/browser/module/config/asset manifest was `745303f3a2a79a3f91807cc00cd48d76ef5daf572d6ee9a8b30d6e36ec968d68`; the tested service binary was `45901e044fbd3463fff7a5c0a5d896d2b232b40a9ea2f0266404e4e3241e0234`. Synthetic desktop and phone captures were inspected. Native policy indicators, a selected review front and routed/orphan record views still require their corresponding native data; presentation does not infer them from raw counts.
+
+
+### Inspecting rounds in place
+
+On a current open PR, Review rounds shows the retained allowance and separates requests awaiting a result from decisions awaiting adjudication. Any visible wait is a recorded local scheduling fact, not a provider heartbeat, a review credit, or merge permission. Closing or exhausting rounds does not make a PR reviewed. Older pinned views do not fetch the current allowance.
+
+You can open a run's findings inline without leaving this PR. The request is pinned to that run and snapshot and the response must match the PR, run source ID, channel, and head; the separate Run details link opens the same snapshot. An incomplete or unattributed run does not establish accepted or routed counts. A hidden panel makes no findings request.
