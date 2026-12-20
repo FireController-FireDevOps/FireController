@@ -88,7 +88,11 @@ fc reviews ci-wait --target 42:FULL_HEAD_SHA:FULL_BASE_SHA \
 MCP/API: send `main_job: {workflow_id, name, return_on_start}` on the target.
 API requests require `X-FC-CI-Watch: change-v3` and
 `X-FC-CI-Workflow-Details: 4`. A `started` result leaves the target pending; this
-is not a required-CI pass and does not authorize a merge. Required terminal
+is not a required-CI pass and does not authorize a merge. The optional result field
+`main_job.pr_attribution` is `exact_pr_comparison` only when both Actions
+inventory reads link the selected run and attempt to the pinned PR head and
+base; `unproven` means the job is informational without that linkage. Neither
+value proves the tested merge commit or gives required-CI credit. Required terminal
 outcomes and selected failed-workflow attention take precedence. To wait for
 the verdict, use the original comparison pins and omit return-on-start.
 
@@ -110,6 +114,19 @@ the worker can stop waiting. A failed job sends no notice. The target's
 `unavailable` with a reason; the CI result itself is unchanged. Pass
 `--no-success-notice` to skip it. MCP `wait_for_ci` does not enroll, because
 OAuth connectors cannot.
+
+Missing read permission or an ambiguous attempt prevents proof. Enrollment
+and each success collection require repository and required-check authority
+to agree between the two snapshots in that collection. The watch pins the
+named job's identity and comparison, not the enrollment-time required-check
+policy, so a policy change between collections does not by itself invalidate
+later stable proof of the same job.
+
+Unlike the informational job progress above, durable enrollment requires a
+verified comparison and at least one required check in the default-branch
+gate. The selected job does not itself have to be a required check. A gate
+with no required checks cannot produce enrollment proof; this does not mean
+the job is not running.
 
 The reader is the project's selected capability credential. With no operator
 setting, the first enrollment reads that credential's GitHub account and uses
