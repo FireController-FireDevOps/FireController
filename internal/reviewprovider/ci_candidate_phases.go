@@ -10,7 +10,9 @@ import (
 
 // These phases hold one candidate's original classification rules. They neither
 // acquire provider facts nor establish CI authority. A coordinator must retain
-// the original per-candidate deadlines, target admission and phase order.
+// target admission, phase order and an enclosing deadline. The single-target
+// reader uses its own 15-second deadline; grouped candidates share one
+// 15-second deadline, bounded by the caller, across all members and phases.
 type ciCandidatePhase uint8
 
 const (
