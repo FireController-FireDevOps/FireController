@@ -267,6 +267,21 @@ class RenderTest(unittest.TestCase):
             'R / OUTPUT_NAME', "R / 'summary-file'")
         self.assertEqual(ast.dump(ast.parse(retained)), ast.dump(ast.parse(expected)))
 
+    def test_keeps_root_values_and_literal_relative_paths(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        authored = b"def fixture_setup():\n    return call(R, output=R / 'notes/file.json')\n"
+        raw = before + authored + b"if __name__=='__main__':" + after
+        fresh = '/root/firecontroller-operations/release-fresh'
+        self.assertIn(authored.decode(), render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT))
+
+    def test_refuses_unknown_explicit_root_relative_path_form(self):
+        before, after = TEMPLATE.split(b"if __name__=='__main__':", 1)
+        authored = b"def fixture_helper():\n    return R / make_component()\n"
+        raw = before + authored + b"if __name__=='__main__':" + after
+        fresh = '/root/firecontroller-operations/release-fresh'
+        with self.assertRaisesRegex(ValueError, 'unsupported coordinator root-relative path form'):
+            render(raw, fresh, hashlib.sha256(raw).hexdigest(), OLD_ROOT)
+
     def test_comments_and_canonical_sibling_paths_are_not_old_root_references(self):
         prefix, entry = TEMPLATE.split(b"if __name__=='__main__':", 1)
         addition = f'# Reviewed from {OLD_ROOT}\nBACKUP=Path({(OLD_ROOT + "-rollback")!r})\n'.encode()
