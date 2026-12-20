@@ -257,7 +257,17 @@ func (e *Engine) readSelectionDecisionHistoryAt(ctx context.Context, scope core.
 	err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		out.RetentionDays = decisionRetentionDays(ctx, tx)
 		cutoff := now.Add(-time.Duration(out.RetentionDays) * 24 * time.Hour)
-		rows, err := tx.QueryContext(ctx, `SELECT sequence,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END,first_seen_at,last_seen_at,occurrences FROM review_selection_decision_history WHERE project_id=? AND channel=? AND (?=0 OR sequence<?) AND `+decisionTimeKey+`>=(?,?) ORDER BY sequence DESC LIMIT ?`, scope.ProjectID, channel, before, before, cutoff.Unix(), cutoff.Nanosecond(), limit+1)
+		query := `SELECT sequence,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END,first_seen_at,last_seen_at,occurrences FROM review_selection_decision_history WHERE project_id=? AND channel=?`
+		args := []any{scope.ProjectID, channel}
+		// Keep the cursor constraint visible to SQLite so continuation can
+		// seek directly in review_selection_decision_lane instead of walking newer rows.
+		if before != 0 {
+			query += ` AND sequence<?`
+			args = append(args, before)
+		}
+		query += ` AND ` + decisionTimeKey + `>=(?,?) ORDER BY sequence DESC LIMIT ?`
+		args = append(args, cutoff.Unix(), cutoff.Nanosecond(), limit+1)
+		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
