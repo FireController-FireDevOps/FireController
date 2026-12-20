@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -122,13 +124,71 @@ func TestManagedByteBudgetDoesNotPruneWithDamagedNewestKeeper(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(status.LastSuccess.Path, "manifest.json"), []byte("damaged"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	bundles := retainedIntegrityBundles(t, m)
+	if len(bundles) != 2 || bundles[0].id != status.LastSuccess.ID {
+		t.Fatalf("fixture did not select the damaged newest keeper: %+v", bundles)
+	}
+	older := bundles[1]
+	olderPath := filepath.Join(older.destination, older.id)
+	before := snapshotManagedCapacityFixture(t, olderPath)
+	if len(before) < 2 {
+		t.Fatalf("fixture older bundle has no members: %v", before)
+	}
 	if err = m.retain(t.Context()); err == nil {
 		t.Fatal("damaged keeper permitted pruning")
+	}
+	if after := snapshotManagedCapacityFixture(t, olderPath); !maps.Equal(before, after) {
+		t.Fatal("failed retention changed the older bundle's file tree or bytes")
+	}
+	if state := retentionBundleState(t, m, older); state != "retained" {
+		t.Fatalf("older bundle state = %q, want retained", state)
 	}
 	var deleted int
 	if err = f.store.DB().QueryRow(`SELECT count(*) FROM managed_backup_bundles WHERE state='deleted'`).Scan(&deleted); err != nil || deleted != 0 {
 		t.Fatal(deleted, err)
 	}
+}
+
+type managedCapacityFixtureEntry struct {
+	mode fs.FileMode
+	body string
+}
+
+// Capture only the test-created older bundle, including empty directories and
+// exact member data. Do not treat an unchanged ledger as proof of intact files.
+func snapshotManagedCapacityFixture(t *testing.T, root string) map[string]managedCapacityFixtureEntry {
+	t.Helper()
+	snapshot := make(map[string]managedCapacityFixtureEntry)
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		item := managedCapacityFixtureEntry{mode: info.Mode()}
+		if !entry.IsDir() {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("unexpected fixture member type at %s", relative)
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			item.body = string(body)
+		}
+		snapshot[relative] = item
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read older bundle fixture: %v", err)
+	}
+	return snapshot
 }
 
 func TestManagedUnresolvedRetentionStopsGrowthOnlyAtBudget(t *testing.T) {
