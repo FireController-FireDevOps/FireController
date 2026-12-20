@@ -16,6 +16,8 @@ func hostedAllowanceFailureExplanation(reason string) string {
 		return "The non-review allowance query response could not be confirmed in the local journal."
 	case "hosted_allowance_capture_recording_pending":
 		return "The original allowance-query capture reference could not be recorded in the local journal."
+	case "hosted_allowance_unproven":
+		return "Hosted preparation could not prove the allowance state, and the detailed cause was not retained."
 	default:
 		return ""
 	}

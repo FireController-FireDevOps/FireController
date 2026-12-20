@@ -83,16 +83,19 @@ try {
   need(![config.project, config.worker, config.other_worker, first.id, second.id].some(id => text.includes(id)));
   checkpoint='read-count';
   need(editorialReads === 1 && compactReads === 0 && individualReads === 0);
-  checkpoint='canvas-markdown';
-  const canvasMarkdown = entries.first().locator('.editorial-markdown');
-  need(await canvasMarkdown.evaluate(element=>{
+  const markdownUsesTheme = (element,{foreground,background})=>{
     const style=getComputedStyle(element),quote=getComputedStyle(element.querySelector('.editorial-quote'));
     const image=getComputedStyle(element.querySelector('.editorial-image-alt'));
     const inline=getComputedStyle(element.querySelector('p code'));
     const block=getComputedStyle(element.querySelector('.editorial-code-block'));
-    return style.color==='rgb(0, 0, 0)' && quote.color==='rgb(0, 0, 0)' && quote.borderLeftColor==='rgb(0, 0, 0)'
-      && image.color==='rgb(0, 0, 0)' && inline.color==='rgb(0, 0, 0)' && inline.backgroundColor==='rgb(188, 188, 188)'
-      && block.color==='rgb(0, 0, 0)' && block.backgroundColor==='rgb(188, 188, 188)';
+    return style.color===foreground && quote.color===foreground && quote.borderLeftColor===foreground
+      && image.color===foreground && inline.color===foreground && inline.backgroundColor===background
+      && block.color===foreground && block.backgroundColor===background;
+  };
+  checkpoint='surface-markdown';
+  const panelMarkdown = entries.first().locator('.editorial-markdown');
+  need(await panelMarkdown.evaluate(markdownUsesTheme,{
+    foreground:'rgb(117, 117, 117)',background:'rgb(255, 255, 255)'
   }));
 
   for (const width of [1440,390,320]) {
@@ -147,13 +150,8 @@ try {
       firstEditorialPage = await response.json();
       await route.fulfill({response, json:{...firstEditorialPage,has_more:true,cursor:'discarded-next'}});
     } else if (editorialCursors.length === 2 && cursor === 'discarded-next') {
-      // The ordinary same row moved into the continuation while the cursor
-      // was open. The mounted component must discard this response.
-      await route.fulfill({json:{items:[firstEditorialPage.items[0]],has_more:false}});
-    } else if (editorialCursors.length === 3 && cursor === null) {
-      await route.fulfill({json:{items:null,has_more:false}}); // Temporary unreadable page.
-    } else if (editorialCursors.length === 4 && cursor === null) {
-      await route.fulfill({json:{...firstEditorialPage,items:firstEditorialPage.items.map((item,index) => index === 0 ? {...item,title:'Refreshed project intent'} : item)}});
+      // A row moved into the continuation. Preserve its first title and position.
+      await route.fulfill({json:{items:[{...firstEditorialPage.items[0],title:'Moved duplicate'}],has_more:false}});
     } else {
       await route.continue();
     }
@@ -164,17 +162,14 @@ try {
   await expect(entries).toHaveCount(3);
   need((await entries.locator('h3').allTextContents()).join('|') === 'Project intent|Live editorial addition|Project boundaries');
   need(editorialReads >= 2 && compactReads === 0 && individualReads === 0 && external === 0);
-  checkpoint = 'mounted-editorial-automatic-restart';
-  await page.getByRole('button',{name:'Load more Project content',exact:true}).click();
-  await expect(page.getByText('Project content could not be refreshed. Try again.',{exact:true})).toBeVisible();
+  checkpoint = 'mounted-editorial-overlap';
+  const overlapLoadMore = page.getByRole('button',{name:'Load more Project content',exact:true});
+  await overlapLoadMore.click();
+  await expect(overlapLoadMore).toHaveCount(0);
   await expect(entries).toHaveCount(3);
-  expect(editorialCursors).toEqual([null,'discarded-next',null]);
-  checkpoint = 'mounted-editorial-cursorless-retry';
-  await page.getByRole('button',{name:'Refresh Project content',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Refresh Project content',exact:true})).toHaveCount(0);
-  await expect(entries).toHaveCount(3);
-  await expect(entries.locator('h3').first()).toHaveText('Refreshed project intent');
-  expect(editorialCursors).toEqual([null,'discarded-next',null,null]);
+  await expect(entries.locator('h3').first()).toHaveText('Project intent');
+  await expect(page.getByRole('heading',{name:'Moved duplicate',exact:true})).toHaveCount(0);
+  expect(editorialCursors).toEqual([null,'discarded-next']);
   await page.unroute(editorialURL);
   checkpoint = 'closed-catalogue';
   await page.locator('.editorial-catalogue > summary').click();
@@ -189,6 +184,8 @@ try {
     if (cursor === 'failed-continuation') {
       // A malformed success exercises the same query error state as a 503
       // without counting an expected HTTP error in the packaged smoke.
+      await route.fulfill({json:{items:null,has_more:false}});
+    } else if (eventCursors.length === 3 && cursor === null) {
       await route.fulfill({json:{items:null,has_more:false}});
     } else if (eventCursors.length === 1) {
       const response = await route.fetch({maxRedirects:0});
@@ -214,14 +211,22 @@ try {
     await create({kind:'section',title:'Reinvalidated with sibling held',position:40});
     await expect.poll(() => catalogueStarted,{timeout:5000}).toBe(true);
     await expect(loadMore).toHaveCount(0);
-    await expect(page.getByText('Showing previously loaded Project content. Refresh to see the latest version.',{exact:true})).toBeVisible();
-    await expect(page.getByRole('button',{name:'Retry Project refresh',exact:true})).toBeVisible();
+    await expect(page.getByText('Project content could not be refreshed. The entries below may be out of date.',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Retry refreshing Project content',exact:true})).toBeVisible();
     expect(eventCursors).toEqual([null,'failed-continuation']);
   } finally {
     releaseCatalogue();
   }
-  await expect(entries).toHaveCount(5);
+  checkpoint='mounted-editorial-cursorless-retry';
+  const retryRefresh = page.getByRole('button',{name:'Retry refreshing Project content',exact:true});
+  await expect.poll(() => eventCursors.length).toBe(3);
+  await expect(retryRefresh).toBeEnabled();
+  await expect(entries).toHaveCount(4);
   expect(eventCursors).toEqual([null,'failed-continuation',null]);
+  await retryRefresh.click();
+  await expect(retryRefresh).toHaveCount(0);
+  await expect(entries).toHaveCount(5);
+  expect(eventCursors).toEqual([null,'failed-continuation',null,null]);
   await page.unroute(catalogueURL);
   await page.unroute(editorialURL);
 
@@ -262,7 +267,7 @@ try {
   const privateJob=await fixtureCall('POST','/jobs',{title:'PRIVATE_JOB_SENTINEL',brief:'PRIVATE_BRIEF_SENTINEL',worker_id:config.worker},201);
   await fixtureCall('POST','/notes',{worker_id:config.worker,job_id:privateJob.id,phase:'PRIVATE_PHASE_SENTINEL',kind:'reminder',body:'PRIVATE_NOTE_SENTINEL'},201);
   await fixtureCall('POST','/messages',{recipient_worker_id:config.other_worker,body:'PRIVATE_MESSAGE_SENTINEL',reply_to_message_id:''},201);
-  const approvedMarkdown='## Public direction\n\nApproved **editorial prose** with [Project source](https://github.com/example/public-project).\n\n- Public first point\n- Public second point\n\n![Public illustration](https://example.invalid/public-image.png)\n\n<img src="https://example.invalid/public-raw.png" onerror="window.editorialRawExecuted=1">\n\n[Unsafe destination](javascript:alert(1))';
+  const approvedMarkdown='## Public direction\n\nApproved **editorial prose** with [Project source](https://github.com/example/public-project).\n\n- Public first point\n- Public second point\n\n![Public illustration](https://example.invalid/public-image.png)\n\n> Public canvas quote.\n\nInline `public canvas` code.\n\n```text\nPublic canvas block.\n```\n\n<img src="https://example.invalid/public-raw.png" onerror="window.editorialRawExecuted=1">\n\n[Unsafe destination](javascript:alert(1))';
   const manifest={slug:'editorial-smoke',presentation:{name:'Public editorial',brand_name:'Public flame',tagline:'Approved project story',headings:{hero_title:'Public editorial',map:'Public project'},theme},description:'Approved public overview',links:[],project_map:[{key:'direction',title:'Approved direction',description:approvedMarkdown,phase:'',status:'',links:[{key:'guide',label:'Public guide',url:'https://github.com/example/public-project'}]},{key:'boundaries',title:'Approved boundaries',description:'Public boundaries remain second.',phase:'',status:'',links:[]}],progress:[],worker_lanes:[],reviews:[]};
   const approved={expected_revision:0,enabled:true,manifest};
   const preview=await fixtureCall('POST','/publication/preview',approved);
@@ -321,7 +326,9 @@ try {
   checkpoint='public-order';const publicEntries=shared.locator('#project-map .public-story');
   await expect(publicEntries).toHaveCount(2);
   need((await publicEntries.locator('h3').allTextContents()).join('|')==='Approved direction|Approved boundaries');
-  checkpoint='public-markdown';need(await publicEntries.first().locator('.editorial-markdown').evaluate(element=>getComputedStyle(element).color==='rgb(0, 0, 0)'));await expect(shared.getByRole('heading',{name:'Public direction',exact:true})).toBeVisible();
+  checkpoint='public-markdown';need(await publicEntries.first().locator('.editorial-markdown').evaluate(markdownUsesTheme,{
+    foreground:'rgb(0, 0, 0)',background:'rgb(188, 188, 188)'
+  }));await expect(shared.getByRole('heading',{name:'Public direction',exact:true})).toBeVisible();
   need(await publicEntries.locator('strong').innerText()==='editorial prose');
   need((await publicEntries.locator('.editorial-list li').allTextContents()).join('|')==='Public first point|Public second point');
   await expect(shared.getByText('Image: Public illustration',{exact:true})).toBeVisible();

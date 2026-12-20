@@ -263,8 +263,8 @@ func editorialFailureLabel(line []byte) (string, string, bool) {
 		}
 	case "project-editorial":
 		switch failure.Checkpoint {
-		case "ordered-content", "section-count", "section-order", "markdown", "no-markdown-images", "private-editorial-content", "read-count", "canvas-markdown",
-			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "mounted-editorial-continuation", "mounted-editorial-automatic-restart", "mounted-editorial-cursorless-retry", "closed-catalogue", "mounted-editorial-idle-reinvalidation", "catalogue-detail", "disconnect":
+		case "ordered-content", "section-count", "section-order", "markdown", "no-markdown-images", "private-editorial-content", "read-count", "surface-markdown",
+			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "mounted-editorial-continuation", "mounted-editorial-overlap", "mounted-editorial-cursorless-retry", "closed-catalogue", "mounted-editorial-idle-reinvalidation", "catalogue-detail", "disconnect":
 			return failure.Phase, failure.Checkpoint, true
 		}
 	case "public-editorial":
