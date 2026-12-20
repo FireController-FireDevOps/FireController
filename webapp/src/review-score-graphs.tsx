@@ -19,10 +19,23 @@ function severityOf(run: ReviewRunSummary): ReviewAcceptedSeverity | undefined {
   return run.accepted_severity?.complete ? run.accepted_severity : undefined;
 }
 
+function compareRoundTimes(left: string, right: string): number {
+  const a = Date.parse(left);
+  const b = Date.parse(right);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  if (a !== b) return a - b;
+
+  // Date.parse truncates UTC and offset timestamps to milliseconds. Break a
+  // same-millisecond tie with the remaining RFC 3339 nanosecond digits.
+  const fraction = (time: string) => /\.(\d{1,9})(?:Z|[+-]\d{2}:\d{2})$/.exec(time)?.[1] ?? '';
+  const nanos = (time: string) => Number(fraction(time).padEnd(9, '0').slice(3));
+  return nanos(left) - nanos(right);
+}
+
 export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewChannel, total: number): RoundScore[] {
   const completed = runs
     .filter((run) => run.channel === channel && run.outcome === 'completed')
-    .sort((a, b) => Date.parse(a.finished_at || a.started_at) - Date.parse(b.finished_at || b.started_at));
+    .sort((a, b) => compareRoundTimes(a.finished_at || a.started_at, b.finished_at || b.started_at));
   // Loaded runs are the newest ones; number them from the channel's total.
   const first = Math.max(1, total - completed.length + 1);
   const points: RoundScore[] = completed.map((run, index) => {

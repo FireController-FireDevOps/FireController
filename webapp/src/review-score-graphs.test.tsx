@@ -59,6 +59,21 @@ describe('review score graphs', () => {
     expect(points[3].smoothed).toBeCloseTo(3);
   });
 
+  it('orders displayed rounds by full precision across mixed lanes and offsets', () => {
+    const runs = [
+      run('latest', '2026-12-03T12:00:00.500100001Z', severity(1, 0, 0)),
+      run('hosted', '2026-12-03T12:00:00.500050001Z', severity(5, 0, 0), 'hosted'),
+      run('offset', '2026-12-04T01:00:00.5001+13:00', severity(0, 1, 0)),
+      { ...run('started', '2026-12-03T12:00:00.500Z', severity(0, 0, 1)), finished_at: '' },
+    ];
+    expect(roundScores(runs, 'cli', 6).map(({ round, score }) => [round, score])).toEqual([
+      [4, 1],
+      [5, 2],
+      [6, 3],
+    ]);
+    expect(roundScores(runs, 'hosted', 1).map(({ round, score }) => [round, score])).toEqual([[1, 15]]);
+  });
+
   it('prefers the current accepted split once later decisions changed it', () => {
     const changed = {
       ...run('a', '2026-12-01T00:00:00Z', severity(2, 0, 0)),

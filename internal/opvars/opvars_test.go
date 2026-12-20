@@ -369,3 +369,40 @@ func TestExactVariableRetryReturnsOldReceiptAfterLaterUpdate(t *testing.T) {
 		t.Fatalf("exact replay changed variable history: %+v", page)
 	}
 }
+
+func TestCurrentVariableAndHistoryCursorRemainIndependentAfterAppend(t *testing.T) {
+	f := setup(t)
+	const key = "paging_example"
+	receipt(t, f.set(f.admin, f.project, key, "instance", "inherited", nil))
+	receipt(t, f.set(f.admin, f.project, key, "project", "first", nil))
+	receipt(t, f.set(f.admin, f.project, key, "project", nil, nil))
+	receipt(t, f.set(f.admin, f.project, key, "project", "third", nil))
+	path := f.path(f.project, key)
+	readPage := func(cursor string) (out opvars.Page) {
+		t.Helper()
+		w := f.call("GET", path+"/history?scope=project&limit=1"+cursor, f.reader, nil)
+		expect(t, w, 200)
+		decode(t, w, &out)
+		return
+	}
+	first := readPage("")
+	if len(first.Items) != 1 || first.Items[0].Revision != 3 || !first.HasMore || first.Cursor == "" {
+		t.Fatalf("expected newest retained row and continuation: %+v", first)
+	}
+	receipt(t, f.set(f.admin, f.project, key, "project", "fourth", nil))
+	w := f.call("GET", path, f.reader, nil)
+	expect(t, w, 200)
+	var detail opvars.Detail
+	decode(t, w, &detail)
+	if !detail.Set || detail.Value != "fourth" || detail.Project == nil || detail.Project.Revision != 4 {
+		t.Fatalf("current read failed to see new revision: %+v", detail)
+	}
+	second := readPage("&cursor=" + first.Cursor)
+	if len(second.Items) != 1 || second.Items[0].Revision != 2 || second.Items[0].Set || !second.HasMore || second.Cursor == "" {
+		t.Fatalf("append displaced historical unset: %+v", second)
+	}
+	last := readPage("&cursor=" + second.Cursor)
+	if len(last.Items) != 1 || last.Items[0].Revision != 1 || !last.Items[0].Set || last.Items[0].Value != "first" || last.HasMore || last.Cursor != "" {
+		t.Fatalf("older value repeated, skipped, or failed to finish: %+v", last)
+	}
+}
