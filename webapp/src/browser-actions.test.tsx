@@ -5,7 +5,15 @@ import { ApiError } from './api';
 import { BrowserActionMemory, MessageComposer, RecipientActions, actionEndsAccess } from './browser-actions';
 import type { InboxItem } from './types';
 
-const context = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+const context = vi.hoisted(() => ({ value: {} as Record<string, unknown>, composerDraft: [] as Array<[string | boolean, string | boolean]> }));
+vi.mock('react', async original => {
+  const react = await original<typeof import('react')>();
+  return { ...react, useState: <T,>(initial?: T) => {
+    const next = context.composerDraft[0];
+    const value = next && Object.is(initial, next[0]) ? context.composerDraft.shift()?.[1] as T : initial;
+    return react.useState(value);
+  } };
+});
 vi.mock('./workspace', () => ({ useWorkspace: () => context.value, signalFor: (session: { controller: AbortController }, signal: AbortSignal) => AbortSignal.any([session.controller.signal, signal]) }));
 function workspace(allowWrites = true, worker = 'worker_one', actions = new BrowserActionMemory(() => 'test_key'), retired = false) {
   const api = { browserCapabilities: { allow_writes: allowWrites, can_edit_presentation: false }, sendMessage: vi.fn(), markMessageSeen: vi.fn(), acknowledgeMessage: vi.fn() };
@@ -118,4 +126,25 @@ describe('explicit browser actions', () => {
     await actions.run(JSON.stringify(['worker_one', 'seen', item.id]), { worker: 'worker_one', id: item.id }, async () => { throw new ApiError('connection_failed', 'Unknown', 0, true); }, new AbortController().signal).catch(() => {});
     expect(render(<RecipientActions item={{ ...item, seen: true }} />)).toContain('Retry exact seen');
   });
+});
+
+it('keeps the reload guard on a collapsed unsent draft without retaining a guard for the last sent recipient', () => {
+  const api = workspace();
+  const collapsed = (recipient: string, body: string, sentRecipient: string) => {
+    context.composerDraft = [[false, false], ['', recipient], ['', body], ['', sentRecipient]];
+    try {
+      const html = render(<MessageComposer />);
+      expect(context.composerDraft).toHaveLength(0);
+      expect(html).toContain('aria-expanded="false"');
+      expect(html).not.toContain('<form');
+      return html;
+    } finally {
+      context.composerDraft = [];
+    }
+  };
+  expect(collapsed('worker_two', '', '')).toContain('data-browser-dirty="true"');
+  expect(collapsed('', 'Draft message', '')).toContain('data-browser-dirty="true"');
+  expect(collapsed('worker_two', '', 'worker_two')).not.toContain('data-browser-dirty');
+  expect(collapsed('', '', '')).not.toContain('data-browser-dirty');
+  expect(api.sendMessage).not.toHaveBeenCalled();
 });

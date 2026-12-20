@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
@@ -48,7 +49,7 @@ function cachedEditorialError(kind: 'refresh' | 'next', terminal: boolean) {
   const html = renderToStaticMarkup(
     <MemoryRouter>
       <WorkspaceContext.Provider value={workspace}>
-        <ProjectMap />
+        <QueryClientProvider client={new QueryClient()}><ProjectMap /></QueryClientProvider>
       </WorkspaceContext.Provider>
     </MemoryRouter>,
   );

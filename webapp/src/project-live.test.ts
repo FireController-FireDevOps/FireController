@@ -2,7 +2,7 @@ import { InfiniteQueryObserver, QueryClient, QueryObserver, type QueryKey } from
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { projectEventTypes } from './project-event-types';
-import { isEditorialChainInvalidated, refreshProjectMetadata, subscribeEditorialInvalidation } from './project-metadata';
+import { isEditorialChainInvalidated, refreshEditorialFirstPage, refreshProjectMetadata, subscribeEditorialInvalidation } from './project-metadata';
 import { validMetadataPage } from './presentation';
 import type { ProjectMetadataEvent, ProjectMetadataPage } from './types';
 
@@ -428,8 +428,8 @@ it.each([
       expect(job.reads()).toBe(1);
       expect(reads).toBe(1);
       available = true;
-      const retry = await editorial.refetch({ cancelRefetch: false });
-      expect(retry.data?.pages).toEqual(['fresh editorial']);
+      await refreshEditorialFirstPage(f.client, queryKey, signal);
+      expect(editorial.getCurrentResult().data?.pages).toEqual(['fresh editorial']);
       expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(false);
       expect(reads).toBe(2);
     }

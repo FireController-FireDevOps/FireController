@@ -94,7 +94,7 @@ async function invalidateEditorialChain(client: QueryClient, queryKey: QueryKey,
   await client.invalidateQueries({ ...exact, refetchType: 'none' });
 }
 
-async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
+export async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
   const query = client.getQueryCache().find({ queryKey, exact: true });
   if (!query?.isActive() || signal.aborted) return;
   const abort = () => { void query.cancel({ revert: true }); };
