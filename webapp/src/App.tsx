@@ -1,4 +1,6 @@
 import { attemptArchiveIdentity } from './review-archive';
+import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
+import { useReadingPosition } from './reading-position';
 import { ReviewArchiveMore, useReviewArchive } from './review-archive-view';
 import { reviewQueueWindowView } from './review-queue-navigation';
 import { ReviewQueuePosition, ReviewTopologyHint } from './review-display';
@@ -59,7 +61,10 @@ export default function App() {
   const location = useLocation();
   if (location.pathname === '/oauth/authorize') return <OAuthConsent key={location.key} />;
   if (location.pathname === '/oauth/apps') return <ConnectedApps />;
-  return location.pathname === '/public' || location.pathname.startsWith('/public/') ? <PublicSiteRouter /> : <PrivateApp />;
+  return <>
+    <BrowserUpdate />
+    {location.pathname === '/public' || location.pathname.startsWith('/public/') ? <PublicSiteRouter /> : <PrivateApp />}
+  </>;
 }
 
 function PrivateApp() {
@@ -84,6 +89,19 @@ function PrivateApp() {
   const [reconnect, setReconnect] = useState(0);
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState(false);
+  // The deployment indicator may not reload while connection recovery is in
+  // flight or an action's original result is still unknown in this tab.
+  useEffect(() => {
+    const release = guardBrowserUpdate(() =>
+      Boolean(pending.current || switching.current || disconnecting.current || current.current?.actions.unresolved));
+    return release;
+  }, []);
+  useEffect(() => {
+    const unsubscribe = session?.actions.subscribe(notifyBrowserUpdateSafety);
+    notifyBrowserUpdateSafety();
+    return unsubscribe;
+  }, [session, connecting, switchBusy, disconnectBusy]);
+
   const [appearance, setAppearance] = useState<Presentation>();
   const [metadataStatus, setMetadataStatus] = useState<LiveStatus>('connecting');
   const [metadataRetry, setMetadataRetry] = useState<{ lifetime: AbortController; attempt: number }>();
@@ -450,6 +468,17 @@ export function WorkspaceHealthStatus({ list, projectID, failed, accessEnded = f
 
 function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWorker, disconnect, fail }: { session: Session; metadataStatus: LiveStatus; reconnectProjectUpdates(): void; selectWorker(worker: Worker): void; disconnect(): void; fail(error: unknown): void }) {
   const presentation = usePresentation();
+  const inboxReading = useMatch('/projects/:projectId/inbox');
+  const readingRoot = useRef<HTMLElement>(null);
+  const location = useLocation();
+  const sameTabReload = useRef(performance.getEntriesByType?.('navigation').some(
+    entry => (entry as PerformanceNavigationTiming).type === 'reload'
+  ) ?? false);
+  useReadingPosition(
+    readingRoot,
+    JSON.stringify([session.instanceId, session.project.id, session.worker?.id ?? '', location.pathname]),
+    sameTabReload.current && Boolean(inboxReading?.params.projectId === session.project.id),
+  );
   const health = useHealthBannerIssues(session, true);
   const healthRoute = useMatch('/projects/:projectId/health/:issueId?');
   const healthStatusParam = useSearchParams()[0].get('status');
@@ -519,7 +548,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
   }
   const value = useMemo(() => ({ session, key, home, selectWorker, fail: onFailure, ready }), [session, key, home, selectWorker, onFailure, ready]);
   const liveLabel = !session.worker ? 'Choose a worker' : live === 'live' ? 'Live inbox connected' : live === 'reconnecting' ? 'Reconnecting inbox…' : live === 'closed' ? 'Inbox disconnected' : 'Connecting inbox…';
-  return <WorkspaceContext.Provider value={value}><main className="workspace">
+  return <WorkspaceContext.Provider value={value}><main className="workspace" ref={inboxReading ? readingRoot : undefined}>
     <section className="hero"><div className="hero-project"><p className="eyebrow">{presentation?.tagline ?? 'Project workspace'} <span className="read-only">{session.api.browserCapabilities.allow_writes ? 'Changes enabled' : 'Read only'}</span></p><h1>{presentation?.name ?? session.project.name}</h1><p className="repository">{session.project.repository}</p><p className="identity">Project {session.project.id}</p></div>
       <div className="hero-side"><div className="connection-card"><span className="eyebrow">{heroEyebrow}</span><strong>{heroTitle}</strong><p>{heroDescription}</p><div className="hero-actions"><button type="button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh visible data'}</button><button className="quiet-button" type="button" onClick={disconnect}>Disconnect</button></div></div></div></section>
     <nav className="navigation" aria-label="Project navigation"><NavLink to={home} end>{jobsHeading}</NavLink><NavLink to={`${home}/workers`}>{workersHeading}</NavLink><NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink><NavLink to={`${home}/reviews`}>{reviewsHeading}</NavLink><NavLink to={`${home}/map`}>{mapHeading}</NavLink><NavLink to={`${home}/notes`}>{notesHeading}</NavLink>{!healthAccessEnded && healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}<NavLink to={`${home}/settings`}>Settings</NavLink>{connectedAppsAvailable() && <a className="connection-note" href="/oauth/apps" target="_blank" rel="noopener">Connected apps</a>}</nav>
@@ -685,10 +714,10 @@ function InboxPage() {
   const { session, key, home, ready } = useWorkspace();
   const paging = usePaging();
   const query = useQuery({ queryKey: [...key, 'inbox', paging.cursor], queryFn: ({ signal }) => session.api.inbox(session.worker!.id, { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) }, signalFor(session, signal)), enabled: ready, staleTime: Infinity });
-  return <section className="panel"><ReadState error={query.error} loading={!ready || query.isPending} empty={!query.data?.items.length}><ul className="inbox-list">{query.data?.items.map(item => <InboxRow key={item.id} item={item} home={home} />)}</ul></ReadState><Pager paging={paging} page={query.data} label="inbox" busy={query.isFetching || !ready} /></section>;
+  return <section className="panel" data-reading-region="delivery" data-reading-ready={ready && !query.isPending} data-browser-window-unsafe={Boolean(paging.cursor)}><ReadState error={query.error} loading={!ready || query.isPending} empty={!query.data?.items.length}><ul className="inbox-list">{query.data?.items.map(item => <InboxRow key={item.id} item={item} home={home} />)}</ul></ReadState><Pager paging={paging} page={query.data} label="inbox" busy={query.isFetching || !ready} /></section>;
 }
 function InboxRow({ item, home }: { item: InboxItem; home: string }) {
-  return <li><div className="message-top"><strong>{item.sender_worker_id}</strong><time dateTime={item.created_at}>{time(item.created_at)}</time></div><Link className="message-preview" aria-label={`Read conversation from ${item.sender_worker_id}`} to={`${home}/inbox/${encodeURIComponent(item.conversation_id)}`}>{item.preview || 'Open conversation'}{item.preview_truncated ? '…' : ''}</Link><div className="item-meta"><span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span><span>{item.acknowledged ? 'Acknowledged' : 'Not acknowledged'}</span></div><RecipientActions item={item} /></li>;
+  return <li data-reading-anchor={`inbox-${item.id}`}><div className="message-top"><strong>{item.sender_worker_id}</strong><time dateTime={item.created_at}>{time(item.created_at)}</time></div><Link className="message-preview" aria-label={`Read conversation from ${item.sender_worker_id}`} to={`${home}/inbox/${encodeURIComponent(item.conversation_id)}`}>{item.preview || 'Open conversation'}{item.preview_truncated ? '…' : ''}</Link><div className="item-meta"><span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span><span>{item.acknowledged ? 'Acknowledged' : 'Not acknowledged'}</span></div><RecipientActions item={item} /></li>;
 }
 function Conversation() {
   const { session, home } = useWorkspace();
