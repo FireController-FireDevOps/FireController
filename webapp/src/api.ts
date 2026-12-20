@@ -864,6 +864,7 @@ export interface HealthIssue {
   occurrences: number;
   detail: string;
   notified_at?: string;
+  last_reminder_at?: string;
   reminders: number;
   last_push_at?: string;
   resolved_at?: string;
@@ -927,6 +928,7 @@ function validHealthIssue(value: unknown): value is HealthIssue {
     typeof value.detail === 'string' &&
     nonnegative(value.reminders) &&
     (value.notified_at === undefined || typeof value.notified_at === 'string') &&
+    (value.last_reminder_at === undefined || typeof value.last_reminder_at === 'string') &&
     (value.last_push_at === undefined || typeof value.last_push_at === 'string') &&
     (value.resolved_at === undefined || typeof value.resolved_at === 'string') &&
     (value.resolution_note === undefined || typeof value.resolution_note === 'string')

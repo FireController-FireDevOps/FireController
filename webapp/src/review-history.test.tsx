@@ -154,7 +154,10 @@ describe('per-PR inline retained review history', () => {
     expect(
       markup(<ReviewHistoryRow number={27} run={{ ...value, files: undefined }} snapshot={snapshot} head="head" />),
     ).not.toContain('review-history-files');
-    expect(html).toContain('aria-describedby="review-history-findings-status-row-summary"');
+    const controls = html.match(/aria-controls="([^"]+)"/u)?.[1];
+    expect(controls).toBeTruthy();
+    expect(html).toContain(`aria-describedby="${controls}-summary"`);
+    expect(html).toContain(`id="${controls}-summary"`);
     expect(html).toContain('<div class="review-history-flags"></div>');
   });
   it('ends the heading line with the stated file count, and shows none when unknown', () => {
@@ -363,6 +366,20 @@ describe('per-PR inline retained review history', () => {
     );
     expect(missing).toContain('Start time unknown');
     expect(missing).toContain('Head association unknown');
+  });
+  it('keeps each collapsed history disclosure linked to its own hidden findings container', () => {
+    const retained = run('same-retained-run');
+    const html = markup(
+      <ul>
+        <ReviewHistoryRow number={27} run={retained} snapshot={snapshot} head="head" />
+        <ReviewHistoryRow number={27} run={retained} snapshot={snapshot} head="head" />
+      </ul>,
+    );
+    const controls = [...html.matchAll(/aria-controls="([^"]+)"/gu)].map(([, id]) => id);
+    expect(controls).toHaveLength(2);
+    expect(new Set(controls).size).toBe(2);
+    for (const id of controls) expect(html).toContain(`<div id="${id}" hidden=""></div>`);
+    expect(html.match(/aria-expanded="false"/gu)).toHaveLength(2);
   });
   it('keeps partial and failed histories distinct from confirmed empty history', () => {
     const props = {

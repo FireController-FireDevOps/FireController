@@ -102,3 +102,101 @@ func TestMemorySampleCoherence(t *testing.T) {
 		})
 	}
 }
+
+func TestVisibleCgroupMemorySamplesEachFiniteGroup(t *testing.T) {
+	const root = defaultCgroupDir
+	const parent = root + "/service"
+	const leaf = parent + "/worker"
+	const mount = "35 29 0:32 / " + root + " rw - cgroup2 cgroup rw\n"
+	for _, tc := range []struct {
+		name                                    string
+		leafMax, parentUsed, mounts, membership string
+		wantUsed, wantLimit                     uint64
+		wantErr, forbidMemoryRead               bool
+	}{
+		{name: "unlimited leaf has busy parent", leafMax: "max", parentUsed: "920", wantUsed: 900, wantLimit: 1000},
+		{name: "finite leaf is tighter", leafMax: "100", parentUsed: "500", wantUsed: 95, wantLimit: 100},
+		{name: "finite parent is tighter", leafMax: "1000", parentUsed: "920", wantUsed: 900, wantLimit: 1000},
+		{name: "missing parent sample", leafMax: "100", wantErr: true},
+		{name: "intervening mount refused", mounts: mount + "36 35 0:33 / " + parent + " rw - tmpfs tmpfs rw\n", wantErr: true, forbidMemoryRead: true},
+		{name: "nonunified mount refused", mounts: "35 29 0:32 / " + root + " rw - tmpfs tmpfs rw\n", wantErr: true, forbidMemoryRead: true},
+		{name: "outside membership refused", membership: "0::/../service\n", wantErr: true, forbidMemoryRead: true},
+		{name: "ambiguous membership refused", membership: "0::/service\n0::/worker\n", wantErr: true, forbidMemoryRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mounts, membership := tc.mounts, tc.membership
+			if mounts == "" {
+				mounts = mount
+			}
+			if membership == "" {
+				membership = "0::/service/worker\n"
+			}
+			files := map[string]string{
+				"/proc/self/cgroup": membership, "/proc/self/mountinfo": mounts,
+				leaf + "/memory.max": tc.leafMax, leaf + "/memory.current": "95",
+				parent + "/memory.max": "1000", parent + "/memory.current": tc.parentUsed,
+				parent + "/memory.stat": "file 30\nshmem 10\n",
+			}
+			open := func(name string) (io.ReadCloser, error) {
+				name = filepath.ToSlash(name)
+				if tc.forbidMemoryRead && strings.HasPrefix(name, root+"/") {
+					t.Fatalf("unsupported layout read a memory interface: %s", name)
+				}
+				if !strings.HasPrefix(name, root+"/") && name != "/proc/self/cgroup" && name != "/proc/self/mountinfo" {
+					t.Fatalf("walk left its cgroup mount: %s", name)
+				}
+				raw, ok := files[name]
+				if !ok || raw == "" {
+					return nil, os.ErrNotExist
+				}
+				return io.NopCloser(strings.NewReader(raw)), nil
+			}
+			used, limit, err := visibleCgroupMemory(open)
+			if (err != nil) != tc.wantErr || used != tc.wantUsed || limit != tc.wantLimit {
+				t.Fatalf("unexpected hierarchy observation used=%d limit=%d err=%v", used, limit, err)
+			}
+		})
+	}
+}
+
+func TestMemoryWarningUsesVisibleAncestorWithoutClearingOnPartialSample(t *testing.T) {
+	const parent = defaultCgroupDir + "/service"
+	const leaf = parent + "/worker"
+	files := map[string]string{
+		"/proc/self/cgroup":        "0::/service/worker\n",
+		"/proc/self/mountinfo":     "35 29 0:32 / " + defaultCgroupDir + " rw - cgroup2 cgroup rw\n",
+		leaf + "/memory.max":       "max",
+		parent + "/memory.max":     "1000",
+		parent + "/memory.current": "900",
+	}
+	m := Monitor{config: Config{CgroupDir: defaultCgroupDir}}
+	m.openCgroupFile = func(name string) (io.ReadCloser, error) {
+		raw, ok := files[filepath.ToSlash(name)]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		return io.NopCloser(strings.NewReader(raw)), nil
+	}
+	limits := thresholds{memoryWarn: memoryWarnPercent}
+	for i := 1; i <= memoryWarnTicks; i++ {
+		f := m.memory(limits)
+		if !f.ok || (len(f.problems) == 1) != (i == memoryWarnTicks) {
+			t.Fatalf("tick %d did not respect the ancestor warning streak: %+v", i, f)
+		}
+	}
+	files[parent+"/memory.current"] = "800"
+	if f := m.memory(limits); !f.ok || !f.keep[""] {
+		t.Fatalf("first low should retain the warning: %+v", f)
+	}
+	delete(files, parent+"/memory.current")
+	if f := m.memory(limits); f.ok {
+		t.Fatalf("missing parent sample was evaluated: %+v", f)
+	}
+	files[parent+"/memory.current"] = "800"
+	if f := m.memory(limits); !f.ok || !f.keep[""] {
+		t.Fatalf("low after missing sample should still retain the warning: %+v", f)
+	}
+	if f := m.memory(limits); !f.ok || f.keep[""] {
+		t.Fatalf("two available lows did not clear the warning: %+v", f)
+	}
+}

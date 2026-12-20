@@ -208,6 +208,9 @@ func TestManagedExactlyFullRetentionKeepsExistingAndRefusesGrowthDuringHold(t *t
 	if keep, oversized, err := m.retentionCount(t.Context()); err != nil || keep != 1 || oversized {
 		t.Fatalf("exactly fitting keeper rejected: keep=%d oversized=%v err=%v", keep, oversized, err)
 	}
+	if reached, err := m.retainedByteBudgetReached(t.Context()); err != nil || !reached {
+		t.Fatalf("exactly fitting retained copy did not exhaust its byte budget: reached=%t err=%v", reached, err)
+	}
 	if err := m.admitSnapshotGrowth(t.Context()); err == nil {
 		t.Fatal("exactly exhausted byte budget admitted growth with outstanding custody")
 	}
@@ -215,6 +218,9 @@ func TestManagedExactlyFullRetentionKeepsExistingAndRefusesGrowthDuringHold(t *t
 	m, err = NewManager(f.store, f.dir, cfg)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if reached, err := m.retainedByteBudgetReached(t.Context()); err != nil || reached {
+		t.Fatalf("retained copy with one byte remaining exhausted its byte budget: reached=%t err=%v", reached, err)
 	}
 	if err := m.admitSnapshotGrowth(t.Context()); err != nil {
 		t.Fatal("one byte of remaining budget should admit growth", err)

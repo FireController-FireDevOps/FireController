@@ -454,8 +454,12 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage = "<bound launcher> reviews actions-job-log --job ID [--offset BYTES | --scan-from BYTES]"
 		out.Required = []string{"--job ID (positive exact decimal GitHub Actions job ID)"}
 		out.Optional = []string{"--offset BYTES (page whole log lines)", "--scan-from BYTES (resume the failure summary)"}
-		out.Semantics = []string{"Read-only through the existing bound repository diagnostic; log snippets are bounded. No retry, cancellation, or CI verdict."}
-		out.Example = "<bound launcher> reviews actions-job-log --job 123 --offset 4096"
+		out.Semantics = []string{
+			"Without an offset, read bounded failure excerpts and the log tail. Use a returned resume_offset with --scan-from to continue the summary.",
+			"For line pages, use --offset 0 to start or a returned next_offset to continue. Stop if next_offset is absent, unchanged, or the response reports actions_job_log_line_exceeds_page_window; do not guess offsets.",
+			"Read-only through the bound repository diagnostic. No automatic pagination, retry, cancellation, or CI verdict.",
+		}
+		out.Example = "<bound launcher> reviews actions-job-log --job 123"
 		out.Documentation = "docs/provider-observations.md"
 	case "reviews actions-run":
 		out.Usage = "<bound launcher> reviews actions-run --run N --attempt N [--limit N]"

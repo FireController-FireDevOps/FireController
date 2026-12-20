@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  firstReviewProgressByPull,
   reviewQueueHeadCursor,
   reviewQueueHeadHash,
   reviewQueueHeadTarget,
@@ -196,4 +197,23 @@ describe('current queue head navigation', () => {
     expect(find).toHaveBeenCalledTimes(6);
     if (typeof cleanup.value === 'function') cleanup.value();
   });
+});
+
+it('indexes bounded queue progress once while preserving first-match and missing rows', () => {
+  const same = (actual: unknown, expected: unknown) => expect(actual).toBe(expected);
+  const original = { pull_number: 42, token: 'first' };
+  const items = [
+    ...Array.from({ length: 100 }, (_, i) => ({ pull_number: 1000 + i, token: String(i) })),
+    original,
+    { pull_number: 42, token: 'second' },
+  ];
+  const index = firstReviewProgressByPull(items);
+  for (const number of [42, 999, 1000, 1050, 1099]) {
+    same(
+      index.get(number),
+      items.find((item) => item.pull_number === number),
+    );
+  }
+  same(firstReviewProgressByPull(undefined).get(42), undefined);
+  same(firstReviewProgressByPull([]).get(42), undefined);
 });

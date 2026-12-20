@@ -57,6 +57,7 @@ import { useRetainedRead } from './retained-read';
 import { RestoringReadingPosition } from './reading-position';
 import {
   ReviewFragmentNavigation,
+  firstReviewProgressByPull,
   reviewQueueHeadHash,
   reviewQueueHeadCursor,
   reviewQueueHeadTarget,
@@ -1196,6 +1197,7 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
   );
   const page = history ? query.data : frame?.queue;
   const progress = useReviewProgress(history ? [] : (page?.items ?? []));
+  const progressByPull = useMemo(() => firstReviewProgressByPull(progress.data?.items), [progress.data?.items]);
   const currentFronts = !history && page ? currentReviewFronts(page.snapshot_id, page.items, frame?.fronts) : undefined;
   const channels =
     !history && frame?.fronts?.configured ? frame.fronts.channels.map((channel) => channel.channel) : undefined;
@@ -1331,11 +1333,7 @@ function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; ju
                               pull={pull}
                               snapshot={page.snapshot_id}
                               order={{ distance: distances[index], index }}
-                              progress={
-                                history
-                                  ? undefined
-                                  : progress.data?.items.find((item) => item.pull_number === pull.number)
-                              }
+                              progress={history ? undefined : progressByPull.get(pull.number)}
                               fronts={currentFronts}
                               channels={channels}
                               awaitProgress={!history}
@@ -3122,7 +3120,7 @@ export function ReviewHistoryRow({
   const duration = reviewDuration(run);
   const age = reviewAge(run);
   const partial = partialCLIResult(run);
-  const findingsID = `review-history-findings-${run.id}`;
+  const findingsID = useId();
   return (
     <li className={`review-history-row review-history-row-${run.channel}`} data-run-id={run.id}>
       <div className="review-history-row-heading">
@@ -3195,11 +3193,9 @@ export function ReviewHistoryRow({
         )}
         {!head || !run.head_sha ? <span className="review-warning">Head association unknown</span> : null}
       </div>
-      {open && (
-        <div id={findingsID}>
-          <InlineReviewFindings number={number} run={run} snapshot={snapshot} />
-        </div>
-      )}
+      <div id={findingsID} hidden={!open}>
+        {open && <InlineReviewFindings number={number} run={run} snapshot={snapshot} />}
+      </div>
     </li>
   );
 }
