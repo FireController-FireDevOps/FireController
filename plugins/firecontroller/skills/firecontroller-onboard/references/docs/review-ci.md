@@ -20,6 +20,10 @@ A parsed check run whose `completed_at` precedes `started_at`, except a complete
 
 Check-run totals can change between pages while GitHub publishes jobs. A changed total or bracketing suite count discards the partial inventory and permits one recollection of that same immutable commit within the original time, page, item and byte budgets. A changed count may shift rows from an earlier page onto a later page; that cross-page overlap also discards the entire partial inventory for the same bounded recollection. Duplicate IDs within one page, duplicates with unchanged counts and malformed rows remain invalid. Persistent movement remains unproven with `ci_provider_observation_changed` and the collection stage. This bounded recollection does not retry malformed responses, permission failures, limits or changed selectors, and does not post a review, rerun a workflow or spend review allowance. Normal background observation continues independently; agents need no owner investigation for an inventory race.
 
+## Paging job-log excerpts
+
+The first diagnostic is a bounded excerpt, not the full log. In a paged result, continue only from the returned `next_offset`. Stop if it does not advance or if the tool reports `actions_job_log_line_exceeds_page_window`: the current page cannot prove another whole-line boundary and supplies no continuation. Do not guess an offset inside the line or treat the unread portion as evidence of a pass. If the log store ignores range requests, a later page may have to read the prefix again within the existing limits.
+
 ## Authority and candidate
 
 Each credential-bound provider adapter retains up to 128 validated test-merge Git objects, keyed by repository and exact commit SHA, with FIFO eviction. Only the immutable object SHA and two distinct parent SHAs are reused across observations. PR identity, live branch tips, required-check policy, check/status inventories and workflow attempts are still independently read and rechecked at their existing cadence. Cache misses and eviction use the normal bounded read path; no mutable success or permission decision is cached.
