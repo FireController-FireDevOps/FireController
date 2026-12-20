@@ -16,7 +16,7 @@ func compactStatusFixture() client.ReviewOperationStatus {
 	return client.ReviewOperationStatus{ID: executionOperationID, PullNumber: 2, Channel: "hosted", State: "uncertain", Revision: 4, Stage: "capture_blocked", Reason: "hosted_finished_inventory_unproven", AttemptID: "review_attempt_" + strings.Repeat("b", 32), UpdatedAt: "2026-01-01T00:00:00Z", NextAction: "contact_controller_owner"}
 }
 func TestReviewOperationStatusBoundWaitAndStrictResponse(t *testing.T) {
-	for _, mode := range []string{"valid", "ready", "captured", "unknown", "wrong_id", "missing_reason", "null_attempt", "extra_private", "extra_metadata", "known_alias", "duplicate_future", "provider_running", "fake_evidence", "bad_evidence", "wrong_stage", "unsafe_reason", "oversize", "cooldown", "cooldown_chat", "cooldown_unknown", "retry_null", "retry_bad", "retry_nonutc", "retry_foreign_state", "retry_cli"} {
+	for _, mode := range []string{"valid", "ready", "capture_blocked", "captured", "unknown", "wrong_id", "missing_reason", "null_attempt", "extra_private", "extra_metadata", "known_alias", "duplicate_future", "provider_running", "fake_evidence", "bad_evidence", "wrong_stage", "unsafe_reason", "oversize", "cooldown", "cooldown_chat", "cooldown_unknown", "retry_null", "retry_bad", "retry_nonutc", "retry_foreign_state", "retry_cli"} {
 		t.Run(mode, func(t *testing.T) {
 			v := compactStatusFixture()
 			data, _ := json.Marshal(v)
@@ -51,6 +51,10 @@ func TestReviewOperationStatusBoundWaitAndStrictResponse(t *testing.T) {
 				fields["state"] = "completed"
 				fields["stage"] = "evidence_ready"
 				fields["next_action"] = "read_evidence"
+				fields["evidence_id"] = "review_evidence_" + strings.Repeat("c", 32)
+			case "capture_blocked":
+				fields["state"] = "completed"
+				fields["stage"] = "capture_blocked"
 				fields["evidence_id"] = "review_evidence_" + strings.Repeat("c", 32)
 			case "unknown":
 				fields["state"] = "completed"
@@ -104,7 +108,7 @@ func TestReviewOperationStatusBoundWaitAndStrictResponse(t *testing.T) {
 			defer s.Close()
 			c := newClient(t, s)
 			got, err := c.WaitReviewOperationStatus(t.Context(), executionOperationID, 900)
-			if mode == "valid" || mode == "ready" || mode == "captured" || mode == "unknown" || mode == "cooldown" || mode == "cooldown_chat" || mode == "cooldown_unknown" || mode == "extra_private" || mode == "extra_metadata" {
+			if mode == "valid" || mode == "ready" || mode == "capture_blocked" || mode == "captured" || mode == "unknown" || mode == "cooldown" || mode == "cooldown_chat" || mode == "cooldown_unknown" || mode == "extra_private" || mode == "extra_metadata" {
 				if err != nil || got.ID != executionOperationID {
 					t.Fatal(got, err)
 				}

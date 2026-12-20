@@ -21,6 +21,36 @@ func TestAgentCIInventoryIncompletePreservesUnknownGate(t *testing.T) {
 	}
 }
 
+func TestAgentCompletedCaptureBlockedExplainsRetainedEvidenceWithoutChangingStatus(t *testing.T) {
+	for _, channel := range []string{"cli", "hosted"} {
+		t.Run(channel, func(t *testing.T) {
+			t.Parallel()
+			blocked := ReviewOperationStatus{
+				ID: "review_operation_" + strings.Repeat("a", 32), AttemptID: "review_attempt_" + strings.Repeat("b", 32),
+				EvidenceID: "review_evidence_" + strings.Repeat("c", 32), Channel: channel, State: "completed",
+				Stage: "capture_blocked", NextAction: "contact_controller_owner",
+			}
+			out := AgentReviewOperationStatus(blocked)
+			if out.ReviewOperationStatus != blocked || out.Diagnostic == nil ||
+				!strings.Contains(out.Diagnostic.Explanation, "does not establish a complete review") ||
+				!strings.Contains(out.Diagnostic.NextAction, "original operation, attempt and evidence IDs") ||
+				!strings.Contains(out.Diagnostic.NextAction, "or start a replacement") {
+				t.Fatal("blocked capture lost original status or suggested treating it as complete", out)
+			}
+			ready := blocked
+			ready.Stage, ready.NextAction = "evidence_ready", "read_evidence"
+			if got := AgentReviewOperationStatus(ready); got.ReviewOperationStatus != ready || got.Diagnostic != nil {
+				t.Fatal("complete retained evidence received a capture-blocked diagnostic", got)
+			}
+			unknown := blocked
+			unknown.Stage, unknown.EvidenceID = "unknown", ""
+			if got := AgentReviewOperationStatus(unknown); got.ReviewOperationStatus != unknown || got.Diagnostic != nil {
+				t.Fatal("missing evidence was incorrectly described as retained", got)
+			}
+		})
+	}
+}
+
 func TestAgentOperationExplainsCLIProviderIdentityTimeout(t *testing.T) {
 	status := ReviewOperationStatus{Channel: "cli", State: "failed", Reason: "cli_provider_identity_timeout", NextAction: "read_diagnostics"}
 	out := AgentReviewOperationStatus(status)

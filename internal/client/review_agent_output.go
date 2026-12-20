@@ -41,6 +41,12 @@ func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStat
 		value.NextAction = "retry_later_with_new_request"
 	}
 	hint := agentReviewOperationDiagnostic(value.Channel, value.State, value.Reason)
+	if value.State == "completed" && value.Stage == "capture_blocked" && value.EvidenceID != "" && value.NextAction == "contact_controller_owner" {
+		hint = &ReviewOperationDiagnostic{
+			"The operation ended with retained evidence, but the capture does not establish a complete review.",
+			"Give the controller owner the original operation, attempt and evidence IDs shown here. Do not count this status as a completed review or start a replacement based on it.",
+		}
+	}
 	if value.Channel == "cli" && value.State == "uncertain" && value.Stage == "uncertain" && value.NextAction == "contact_controller_owner" &&
 		value.AttemptID != "" && value.EvidenceID != "" && value.SettlementTarget != nil {
 		switch value.Reason {
