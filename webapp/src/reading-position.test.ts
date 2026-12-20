@@ -59,11 +59,20 @@ describe('reading position across layout changes', () => {
     { view: 'other landmarks', queue: false, native: false, corrects: true },
     { view: 'the queue with native anchoring', queue: true, native: true, corrects: false },
     { view: 'the queue without native anchoring', queue: true, native: false, corrects: true },
-  ])('lets navigation supersede a pending resize on $view', ({ queue, native, corrects }) => {
+    {
+      view: 'the queue after removal of its anchor',
+      queue: true,
+      native: false,
+      corrects: true,
+      removesAnchor: true,
+    },
+  ])('preserves continuity through a layout change on $view', ({ queue, native, corrects, removesAnchor }) => {
     const events = new EventTarget(),
       frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0,
       top = -50,
+      removed = false,
+      nextTop = 450,
       resize = () => {};
     const scrollBy = vi.fn();
     const browser = Object.assign(events, { innerHeight: 800, scrollY: 1000, scrollBy });
@@ -101,7 +110,14 @@ describe('reading position across layout changes', () => {
       dataset: { readingAnchor: 'review-reading' },
       getBoundingClientRect: () => ({ top, bottom: top + 500, height: 500 }),
     };
-    const root = { querySelector: () => row, querySelectorAll: () => [row] } as unknown as HTMLElement;
+    const following = {
+      dataset: { readingAnchor: 'review-following' },
+      getBoundingClientRect: () => ({ top: nextTop, bottom: nextTop + 500, height: 500 }),
+    };
+    const root = {
+      querySelector: () => (removed ? following : row),
+      querySelectorAll: () => (removed ? [following] : removesAnchor ? [row, following] : [row]),
+    } as unknown as HTMLElement;
     const flush = () => {
       const pending = [...frames.values()];
       frames.clear();
@@ -118,6 +134,14 @@ describe('reading position across layout changes', () => {
       );
       const saved = JSON.parse(vi.mocked(sessionStorage.setItem).mock.calls.at(-1)![1]);
       expect(saved[0].point).toMatchObject({ anchor: 'review-reading', offset: -50, y: 1000 });
+      if (removesAnchor) {
+        removed = true;
+        nextTop = -50;
+        resize();
+        flush();
+        expect(scrollBy).toHaveBeenCalledWith({ top: -142, left: 0, behavior: 'instant' });
+        return;
+      }
       if (native)
         browser.scrollY += 300; // Native anchoring already kept the row in place.
       else top += 300;

@@ -2,6 +2,9 @@ package reviewprovider
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"sync/atomic"
 	"testing"
 )
 
@@ -78,5 +81,41 @@ func TestCICohortPreparedBatchRefusesAfterConsumption(t *testing.T) {
 	}
 	if err = c.PrepareBatched(t.Context()); err == nil {
 		t.Fatal("batch replaced partial collection")
+	}
+}
+
+func TestCICohortCanceledPreparationCanRetry(t *testing.T) {
+	g, targets, _ := fullCountCohortFixture(t, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	underlying := g.httpClient.Transport
+	if underlying == nil {
+		underlying = http.DefaultTransport
+	}
+	var canceled atomic.Bool
+	g.httpClient.Transport = actionsRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if canceled.CompareAndSwap(false, true) {
+			cancel()
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		return underlying.RoundTrip(r)
+	})
+	c, err := g.NewCIGateCohort(t.Context(), targets, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err = c.PrepareBatched(ctx); !errors.Is(err, context.Canceled) || !canceled.Load() || c.batched != nil {
+		t.Fatalf("canceled preparation retained rows: err=%v retained=%v", err, c.batched != nil)
+	}
+	if err = c.PrepareBatched(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		o, err := c.ObserveCIGate(t.Context(), target, "main")
+		if err != nil || o.State != "satisfied" || o.Target != target {
+			t.Fatal(o, err)
+		}
 	}
 }
