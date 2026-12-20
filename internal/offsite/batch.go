@@ -144,11 +144,46 @@ func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, ta
 	}
 	return *p.receipt, nil
 }
+
+const batchArchivePlacementGuidance = "Offsite batch and destination state directories must support hard links between them. Check that they are on the same filesystem."
+
+// The wrapper retains only the fixed public diagnostic, never the link error.
+type batchArchivePlacementError struct{ error }
+
+func (e *batchArchivePlacementError) Unwrap() error { return e.error }
+
 func batchArchiveLinkFailure(err error) error {
 	if errors.Is(err, syscall.EXDEV) {
-		return core.Fail("offsite_storage_unavailable", "Offsite batch and destination state directories must support hard links between them. Check that they are on the same filesystem.", 503)
+		return &batchArchivePlacementError{core.Fail("offsite_storage_unavailable", batchArchivePlacementGuidance, 503)}
 	}
 	return failure("offsite_storage_unavailable")
+}
+
+type batchDestinationFailures struct {
+	failed, archivePlacement bool
+}
+
+func (f *batchDestinationFailures) record(err error) string {
+	f.failed = true
+	var placement *batchArchivePlacementError
+	if errors.As(err, &placement) {
+		f.archivePlacement = true
+	}
+	var diagnostic *core.Error
+	if errors.As(err, &diagnostic) {
+		return diagnostic.Code
+	}
+	return "offsite_failed"
+}
+
+func (f batchDestinationFailures) aggregate() error {
+	if !f.failed {
+		return nil
+	}
+	if f.archivePlacement {
+		return core.Fail("offsite_batch_failed", "At least one destination could not prepare its archive. "+batchArchivePlacementGuidance+" Inspect the local batch status before retrying.", 503)
+	}
+	return failure("offsite_batch_failed")
 }
 
 func pathsOverlap(a, b string) bool {
@@ -508,7 +543,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		}
 	}()
 	shared := &batchPreparation{work: work, floor: b.MinFreeBytes, space: space}
-	failed := false
+	var failures batchDestinationFailures
 	for i, c := range configs {
 		if ctx.Err() != nil {
 			break
@@ -526,22 +561,14 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 			item.Result.State = backupphase.CancelledByDeploy
 			item.Reason = backupphase.CancelledByDeploy
 		} else if e != nil {
-			failed = true
-			item.Reason = "offsite_failed"
-			var ce *core.Error
-			if errors.As(e, &ce) {
-				item.Reason = ce.Code
-			}
+			item.Reason = failures.record(e)
 		}
 		result.Destinations = append(result.Destinations, item)
 	}
-	if ctx.Err() != nil && (!failed || !errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy)) {
+	if ctx.Err() != nil && (!failures.failed || !errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy)) {
 		return batchCancellation(ctx, result)
 	}
-	if failed {
-		return result, failure("offsite_batch_failed")
-	}
-	return result, nil
+	return result, failures.aggregate()
 }
 
 // Report preparatory reclaim work separately from destination transfer results.

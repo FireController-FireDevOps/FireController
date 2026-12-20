@@ -33,3 +33,29 @@ func TestBatchArchiveLinkFailureReportsCrossFilesystemPlacement(t *testing.T) {
 		})
 	}
 }
+
+func TestBatchFailureKeepsActionableArchivePlacementGuidance(t *testing.T) {
+	const retainedPrivateDetail = "private fixture config path"
+	var failures batchDestinationFailures
+	if err := failures.aggregate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := failures.record(batchArchiveLinkFailure(fmt.Errorf("%s: %w", retainedPrivateDetail, syscall.EIO))); got != "offsite_storage_unavailable" {
+		t.Fatal(got)
+	}
+	wantGeneric := failure("offsite_batch_failed")
+	if got := failures.aggregate(); got.Error() != wantGeneric.Error() {
+		t.Fatalf("ordinary storage failure got placement guidance: %v", got)
+	}
+	if got := failures.record(batchArchiveLinkFailure(fmt.Errorf("%s: %w", retainedPrivateDetail, syscall.EXDEV))); got != "offsite_storage_unavailable" {
+		t.Fatal(got)
+	}
+	if got := failures.record(errors.New(retainedPrivateDetail)); got != "offsite_failed" {
+		t.Fatal(got)
+	}
+	var diagnostic *core.Error
+	if got := failures.aggregate(); !errors.As(got, &diagnostic) || diagnostic.Code != "offsite_batch_failed" || diagnostic.Status != 503 ||
+		!strings.Contains(diagnostic.Message, "same filesystem") || strings.Contains(diagnostic.Message, retainedPrivateDetail) {
+		t.Fatalf("unexpected aggregate diagnostic: %v", got)
+	}
+}
