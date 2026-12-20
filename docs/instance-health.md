@@ -62,7 +62,9 @@ The PR work-waiting detector uses this same schedule and type (`review_blocked`,
 Operator clients can opt into paging with `GET .../health/issues?pagination=cursor-v1`.
 The existing `state=open|all` and `limit` (1–100) apply. Pass `page.next_cursor` as
 `cursor` on the next request with the same state; stop when `page.has_more` is
-false. The cursor is opaque and cannot be reused across project or principal
+false. With the CLI, start with `fc health list --page`, then run
+`fc health list --cursor TOKEN` with the same state filter, copying `TOKEN`
+from `page.next_cursor`. Each command reads only one page. The cursor is opaque and cannot be reused across project or principal
 scopes. Ordering is descending by state, last seen time, and issue ID. This is
 a live view; if issues move while paging, restart from the first page for a
 fresh view. Keep `stuck_work=true` on a separate, unpaged request. Legacy

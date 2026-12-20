@@ -13,7 +13,7 @@ import (
 
 // healthInvocation is the instance health surface:
 //
-//	health list [--all] [--limit N]
+//	health list [--all] [--limit N] [--page | --cursor TOKEN]
 //	health read ISSUE_ID
 //	health resolve ISSUE_ID --note TEXT [--key KEY]
 //	health settings
@@ -22,8 +22,8 @@ import (
 type healthInvocation struct {
 	operation, id, note, key string
 	state, detail, worker    string
-	reference                string
-	all                      bool
+	reference, cursor        string
+	all, paged               bool
 	limit                    int
 }
 
@@ -33,7 +33,7 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 	allowed := map[string]bool{}
 	switch operation {
 	case "list":
-		allowed["--all"], allowed["--limit"] = true, true
+		allowed["--all"], allowed["--limit"], allowed["--page"], allowed["--cursor"] = true, true, true, true
 	case "read":
 		positions = 1
 	case "resolve":
@@ -61,6 +61,13 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 				return nil, false
 			}
 			in.all = true
+			continue
+		}
+		if flag == "--page" {
+			if assigned || in.paged {
+				return nil, false
+			}
+			in.paged = true
 			continue
 		}
 		if !assigned {
@@ -99,7 +106,24 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 		}
 		in.limit = n
 	}
+	in.cursor = values["--cursor"]
+	if in.paged && in.cursor != "" {
+		return nil, false
+	}
+	in.paged = in.paged || in.cursor != ""
 	return in, true
+}
+
+type healthIssueListReader interface {
+	HealthIssues(context.Context, bool, int) (client.HealthIssueList, error)
+	HealthIssuesPage(context.Context, bool, int, string) (client.HealthIssueList, error)
+}
+
+func readHealthIssueList(ctx context.Context, c healthIssueListReader, in *healthInvocation) (client.HealthIssueList, error) {
+	if in.paged {
+		return c.HealthIssuesPage(ctx, in.all, in.limit, in.cursor)
+	}
+	return c.HealthIssues(ctx, in.all, in.limit)
 }
 
 func executeHealth(ctx, parent context.Context, c *client.Client, in *healthInvocation, stdout, stderr io.Writer) int {
@@ -114,7 +138,7 @@ func executeHealth(ctx, parent context.Context, c *client.Client, in *healthInvo
 	var err error
 	switch in.operation {
 	case "list":
-		value, err = c.HealthIssues(ctx, in.all, in.limit)
+		value, err = readHealthIssueList(ctx, c, in)
 	case "read":
 		value, err = c.HealthIssue(ctx, in.id)
 	case "resolve":
