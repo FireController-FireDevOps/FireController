@@ -36,14 +36,16 @@ const (
 // never discovers repositories or chooses review targets. CI inventory movement
 // permits one bounded recollection of the same immutable commit.
 type GitHub struct {
-	token      string
-	baseURL    string
-	httpClient *http.Client
-	readGate   func(context.Context) error
-	cacheMu    sync.Mutex
-	cache      map[string]conditionalEntry
-	cacheBytes int
-	cacheClock uint64
+	quota        *GitHubQuota
+	mergeObjects immutableMergeCache
+	token        string
+	baseURL      string
+	httpClient   *http.Client
+	readGate     func(context.Context) error
+	cacheMu      sync.Mutex
+	cache        map[string]conditionalEntry
+	cacheBytes   int
+	cacheClock   uint64
 }
 
 // NewGitHub creates the production GitHub API adapter. An empty token permits
@@ -429,6 +431,14 @@ func (g *GitHub) requestBytes(ctx context.Context, method, path string, query ur
 }
 
 func (g *GitHub) requestBytesWithConditional(ctx context.Context, method, path string, query url.Values, body []byte, allowConditional bool) ([]byte, http.Header, int, error) {
+	return g.requestBytesClientConditional(ctx, g.httpClient, method, path, query, body, allowConditional)
+}
+
+func (g *GitHub) requestBytesWithClient(ctx context.Context, client *http.Client, method, path string, query url.Values, body []byte) ([]byte, http.Header, int, error) {
+	return g.requestBytesClientConditional(ctx, client, method, path, query, body, false)
+}
+
+func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http.Client, method, path string, query url.Values, body []byte, allowConditional bool) (_ []byte, _ http.Header, _ int, resultErr error) {
 	if ctx == nil || ctx.Err() != nil {
 		return nil, nil, 0, providerTransportError(ctx, nil, false)
 	}
@@ -453,7 +463,11 @@ func (g *GitHub) requestBytesWithConditional(ctx context.Context, method, path s
 	if allowConditional {
 		cached, conditional = g.conditionalRequest(request)
 	}
-	response, err := g.httpClient.Do(request)
+	started := time.Now()
+	phase := "headers"
+	defer func() { g.quota.observeReadCompletion(ctx, time.Now(), path, started, phase, resultErr) }()
+	response, err := client.Do(request)
+	g.quota.observe(ctx, time.Now(), path, response, conditional, false)
 	if err != nil {
 		return nil, nil, 0, providerTransportError(ctx, err, false)
 	}
@@ -467,6 +481,7 @@ func (g *GitHub) requestBytesWithConditional(ctx context.Context, method, path s
 	if response.StatusCode != http.StatusOK {
 		return nil, response.Header.Clone(), response.StatusCode, nil
 	}
+	phase = "body"
 	data, err := io.ReadAll(io.LimitReader(response.Body, githubMaxBody+1))
 	if len(data) > githubMaxBody {
 		return nil, nil, 0, invalidResponse(false, response.StatusCode)

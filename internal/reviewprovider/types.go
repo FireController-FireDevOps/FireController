@@ -15,11 +15,18 @@ type Error struct {
 	Status            int
 	RetryAfterSeconds int64
 	// RetryTiming preserves the exact provider floor independently of the legacy hint.
-	RetryTiming    RetryTimingEvidence
-	OutcomeUnknown bool
-	cause          error
-	transport      bool
-	retryDirected  bool
+	RetryTiming     RetryTimingEvidence
+	OutcomeUnknown  bool
+	cause           error
+	transport       bool
+	retryDirected   bool
+	retainedLimit   bool
+	requestDeadline bool
+}
+
+func RetainedGitHubRateLimit(message string, seconds int64, timing RetryTimingEvidence) *Error {
+	return &Error{Code: "provider_rate_limited", Message: message, Status: http.StatusTooManyRequests,
+		RetryAfterSeconds: seconds, RetryTiming: timing, retryDirected: true, retainedLimit: true}
 }
 
 func (e *Error) Error() string { return e.Message }
