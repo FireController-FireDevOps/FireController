@@ -396,9 +396,13 @@ func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset in
 }
 
 func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, error) {
+	return readJobLogExcerptWithRange(ctx, location, jobLogRange)
+}
+
+func readJobLogExcerptWithRange(ctx context.Context, location *url.URL, readRange func(context.Context, *url.URL, string) (*http.Response, int64, int64, error)) (ActionsJobLog, error) {
 	tailCtx, cancel := context.WithTimeout(ctx, jobLogTailLimit)
 	defer cancel()
-	response, start, total, err := jobLogRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes))
+	response, start, total, err := readRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes))
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -410,7 +414,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		// Azure Blob storage ignores suffix ranges and sends the whole log; ask
 		// again for the explicit last bytes now that the size is known.
 		response.Body.Close()
-		response, start, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-")
+		response, start, total, err = readRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-")
 		if err != nil {
 			return ActionsJobLog{}, err
 		}
@@ -441,9 +445,11 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	head := ActionsJobLog{}
 	headEnd := int64(0)
 	if ctx.Err() == nil && tail.scanFrom > 0 {
-		response, _, _, rangeErr := jobLogRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
+		response, _, _, rangeErr := readRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
 		if rangeErr == nil {
-			head, headEnd, _ = scanJobLog(response.Body, 0, -1, false, true)
+			// Storage can ignore the Range header and send the entire log.
+			// Keep the head and already-counted tail on disjoint intervals.
+			head, headEnd, _ = scanJobLog(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, true)
 			response.Body.Close()
 		}
 	}

@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -299,5 +300,40 @@ func TestScanJobLogPageDoesNotOfferCursorBeforeRequestedOffset(t *testing.T) {
 	if err != nil || len(out.Page) != 0 || out.NextOffset != -1 || out.ResumeOffset != -1 ||
 		out.TotalBytes != int64(len(prefix)) || out.ScannedBytes != int64(len(prefix)) || out.TotalLines != 2 {
 		t.Fatalf("unreached page: %+v, %v", out, err)
+	}
+}
+
+func TestReadActionsJobLogDoesNotDoubleCountTailWhenPrefixRangeIsIgnored(t *testing.T) {
+	const contents = "##[error] head\nhead context\nfolded first tail line\n##[error] tail\nend\n"
+	tailStart := int64(strings.Index(contents, "folded"))
+	tailFirst := int64(strings.Index(contents, "##[error] tail"))
+	for _, honorRange := range []bool{true, false} {
+		t.Run(fmt.Sprintf("honor prefix range=%v", honorRange), func(t *testing.T) {
+			var ranges []string
+			read := func(_ context.Context, _ *url.URL, rangeSpec string) (*http.Response, int64, int64, error) {
+				ranges = append(ranges, rangeSpec)
+				switch len(ranges) {
+				case 1:
+					return &http.Response{StatusCode: http.StatusPartialContent, Body: io.NopCloser(strings.NewReader(contents[tailStart:]))}, tailStart, int64(len(contents)), nil
+				case 2:
+					if honorRange {
+						return &http.Response{StatusCode: http.StatusPartialContent, Body: io.NopCloser(strings.NewReader(contents[:tailFirst]))}, 0, int64(len(contents)), nil
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(contents))}, 0, int64(len(contents)), nil
+				default:
+					t.Fatalf("unexpected extra diagnostic read: %q", rangeSpec)
+					return nil, 0, 0, nil
+				}
+			}
+			got, err := readJobLogExcerptWithRange(t.Context(), &url.URL{}, read)
+			if len(ranges) != 2 || ranges[0] != fmt.Sprintf("bytes=-%d", jobLogTailBytes) || ranges[1] != fmt.Sprintf("bytes=0-%d", tailFirst-1) {
+				t.Fatalf("unexpected ranges: %v", ranges)
+			}
+			if err != nil || got.Failures != 2 || got.TotalLines != 5 ||
+				got.ScannedBytes != int64(len(contents)) || got.ResumeOffset != -1 ||
+				len(got.Tail) != 2 || got.Tail[0].Offset != tailFirst {
+				t.Fatalf("invalid disjoint summary: %+v, %v", got, err)
+			}
+		})
 	}
 }
