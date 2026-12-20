@@ -47,6 +47,7 @@ func TestAutomaticStoppedPreparationRetryBothChannels(t *testing.T) {
 			if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error { return ValidateOperationWaitsSnapshot(ctx, tx) }); err != nil {
 				t.Fatal("backup history invalid", err)
 			}
+			assertDetachedPreparationHistory(t, f, next, stopped)
 			second := f.start(t, attemptProject, Receipt{ID: o.ID})
 			if _, err = f.e.Advance(t.Context(), attemptProject, second.ID, second.Revision, "cancelled", "supervisor_stopping", ""); err != nil {
 				t.Fatal(err)
@@ -109,5 +110,30 @@ func TestAutomaticStoppedPreparationRejectsRetainedProviderArtifacts(t *testing.
 			f.e.schedulingNow = func() time.Time { return time.Now().Add(time.Hour) }
 			schedulingGenerate(t, f, false)
 		})
+	}
+}
+
+func assertDetachedPreparationHistory(t *testing.T, f *attemptFixture, expected Operation, detached Attempt) {
+	t.Helper()
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		next, err := readOperationBase(ctx, tx, expected.ProjectID, expected.ID)
+		if err != nil {
+			return err
+		}
+		if next.State != "queued" || next.Reason != "" || next.AttemptID != "" || next.Revision != expected.Revision {
+			t.Fatalf("retry did not leave the original operation queued without a wait: %+v", next)
+		}
+		old, err := readAttempt(ctx, tx, next.ProjectID, detached.ID)
+		if err != nil {
+			return err
+		}
+		if old.OperationID != next.ID || !reflect.DeepEqual(old, detached) {
+			t.Fatalf("detached attempt did not retain its original history: %+v", old)
+		}
+		// Backup's snapshot selector only visits rows with retained wait
+		// reasons, so call the history validator for this blank-reason row.
+		return validateOperationWaitHistory(ctx, tx, next)
+	}); err != nil {
+		t.Fatalf("requeued operation did not accept its detached preparation history: %v", err)
 	}
 }

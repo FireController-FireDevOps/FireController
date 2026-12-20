@@ -30,3 +30,20 @@ func TestRetainedLaneHeadlineUsesItsProgressCardStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestRetainedWorkerLanesUseSeparateSelectedOccurrences(t *testing.T) {
+	lanes := []WorkerLane{
+		{Label: "First worker", Milestones: []string{"Build"}},
+		{Label: "Second worker", Milestones: []string{"Build", "Verify"}},
+		{Label: "Idle worker", Milestones: []string{}},
+	}
+	first := Card{Key: "first", Title: "Build"}
+	second := Card{Key: "second", Title: "Build"}
+	third := Card{Key: "third", Title: "Verify"}
+	if !retainedLaneTitlesFit(lanes, []Card{first, second, third}) {
+		t.Fatal("distinct selected jobs that share a title should fit")
+	}
+	if retainedLaneTitlesFit(lanes, []Card{first, third}) {
+		t.Fatal("one selected occurrence cannot populate two worker lanes")
+	}
+}

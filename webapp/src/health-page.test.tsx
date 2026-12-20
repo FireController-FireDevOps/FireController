@@ -227,10 +227,38 @@ describe('Health page', () => {
     expect(detail).toContain(related.detail);
   });
 
+  it('shows issue-level opening history without inferring who was notified', () => {
+    const recorded: HealthIssue = {
+      ...open,
+      last_reminder_at: '2026-12-12T08:03:00Z',
+      last_push_at: undefined,
+    };
+    const newer = {
+      ...recorded,
+      last_seen_at: '2026-12-12T09:05:00Z',
+      detail: 'The branch check is still failing.',
+      notified_at: undefined,
+      reminders: 0,
+      last_reminder_at: undefined,
+    };
+    const html = render(`/${recorded.id}`, false, [recorded], 'project_home', undefined, newer);
+    expect(html).toContain(newer.detail);
+    expect(html).toContain('1 reminder');
+    expect(html).toContain('Opening notice recorded <time');
+    expect(html).toContain(`dateTime="${recorded.notified_at}"`);
+    expect(html).toContain('Latest reminder recorded <time');
+    expect(html).toContain(`dateTime="${recorded.last_reminder_at}"`);
+    expect(html).not.toMatch(/Operator told|Phone push/u);
+
+    const pending = { ...recorded, notified_at: undefined, reminders: 0, last_reminder_at: undefined };
+    const withoutNotice = render(`/${pending.id}`, false, [pending], 'project_home', undefined, pending);
+    expect(withoutNotice).not.toMatch(/Opening notice recorded|Latest reminder recorded/u);
+  });
+
   it('shows the mockup facts and handoff without exposing a resolve control to readers', () => {
     const html = render('?status=all', false);
     expect(html).toContain('badge status-blocked">Critical');
-    expect(html).toContain('Operator told <time');
+    expect(html).toContain('Opening notice recorded <time');
     expect(html).toContain('Phone push <time');
     expect(html).toContain('1 reminder');
     expect(html).toContain(`href="/projects/project_home/health/${open.id}?status=all"`);

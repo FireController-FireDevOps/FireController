@@ -39,6 +39,24 @@ func orderedLaneSubsequence(lane WorkerLane, enrolled []Card) bool {
 	return true
 }
 
+// Historical snapshots omit the worker IDs of selected progress cards. Each
+// selected occurrence still belongs to at most one linked worker lane.
+func retainedLaneTitlesFit(lanes []WorkerLane, enrolled []Card) bool {
+	remaining := make(map[string]int, len(enrolled))
+	for _, card := range enrolled {
+		remaining[card.Title]++
+	}
+	for _, lane := range lanes {
+		for _, title := range lane.Milestones {
+			if remaining[title] == 0 {
+				return false
+			}
+			remaining[title]--
+		}
+	}
+	return true
+}
+
 func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored Manifest, content Content) error {
 	var expected Manifest
 	var err error
@@ -79,6 +97,7 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 		for i := range expected.WorkerLanes {
 			lanes[expected.WorkerLanes[i].Key] = i
 		}
+		linkedLanes := make([]WorkerLane, 0, len(stored.WorkerRefs))
 		for _, ref := range stored.WorkerRefs {
 			i, found := lanes[ref.Key]
 			if !found {
@@ -101,9 +120,13 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 			} else if lane.Headline != lane.Milestones[0] || !canonicalJobStatus(lane.Status) {
 				return unavailable()
 			}
+			linkedLanes = append(linkedLanes, *lane)
 			expected.WorkerLanes[i].Headline = lane.Headline
 			expected.WorkerLanes[i].Status = lane.Status
 			expected.WorkerLanes[i].Milestones = append([]string{}, lane.Milestones...)
+		}
+		if !retainedLaneTitlesFit(linkedLanes, selectedCards) {
+			return unavailable()
 		}
 	}
 	expectedJSON, err := json.Marshal(expected)

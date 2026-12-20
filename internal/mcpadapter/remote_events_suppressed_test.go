@@ -2,7 +2,13 @@ package mcpadapter
 
 import (
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 func TestSuppressedAttentionPageAdvancesBeforeWaiting(t *testing.T) {
@@ -84,5 +90,27 @@ func TestSuppressedAttentionPageWaitsWhenCursorWriteFails(t *testing.T) {
 	})
 	if attempts != 1 || waits != 1 {
 		t.Fatalf("failed save retried immediately or skipped waiting: attempts=%d waits=%d", attempts, waits)
+	}
+}
+
+func TestAttentionPayloadPreservesFullPageHintWithoutInflatingCounts(t *testing.T) {
+	inspected := make([]core.ConnectorAttention, eventPageLimit)
+	for i := range inspected {
+		inspected[i] = core.ConnectorAttention{Kind: "message", Sender: "worker"}
+	}
+	inspected[0] = core.ConnectorAttention{Kind: "message", Sender: "peer", ID: "message_one"}
+	inspected[1] = core.ConnectorAttention{Kind: "job", Sender: "peer", ID: "job_one"}
+	for _, count := range []int{eventPageLimit, eventPageLimit - 1} {
+		page := representedAttentionPage(inspected[:count], "worker")
+		payload := attentionPagePayload("project", "project_exact", "worker", page, inbox.WakeSummary{}, time.Now)
+		if payload["messages"] != 1 || payload["jobs_ready"] != 1 ||
+			!reflect.DeepEqual(payload["message_ids"], []string{"message_one"}) ||
+			!reflect.DeepEqual(payload["job_ids"], []string{"job_one"}) {
+			t.Fatalf("suppressed items changed represented counts or IDs: %+v", payload)
+		}
+		summary := payload["summary"].(string)
+		if strings.Contains(summary, "More activity may be pending.") != (count == eventPageLimit) {
+			t.Fatalf("inspected page length %d yielded the wrong remaining-activity hint: %q", count, summary)
+		}
 	}
 }

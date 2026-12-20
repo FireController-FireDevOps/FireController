@@ -40,7 +40,7 @@ function Facts({ issue }: { issue: HealthIssue }) {
       <span>{issue.occurrences === 1 ? 'Seen once' : `Seen ${issue.occurrences} times`}</span>
       {issue.notified_at && (
         <span>
-          Operator told <RelativeTime value={issue.notified_at} />
+          Opening notice recorded <RelativeTime value={issue.notified_at} />
         </span>
       )}
       {issue.last_push_at && (
@@ -49,6 +49,11 @@ function Facts({ issue }: { issue: HealthIssue }) {
         </span>
       )}
       {issue.reminders > 0 && <span>{issue.reminders === 1 ? '1 reminder' : `${issue.reminders} reminders`}</span>}
+      {issue.reminders > 0 && issue.last_reminder_at && (
+        <span>
+          Latest reminder recorded <RelativeTime value={issue.last_reminder_at} />
+        </span>
+      )}
     </p>
   );
 }
@@ -208,6 +213,7 @@ function mergeIssueSnapshots(candidate: HealthIssue, current?: HealthIssue): Hea
     ...(preferred ? candidate : current),
     notified_at: latestDeliveryTime(candidate.notified_at, current.notified_at),
     reminders: Math.max(candidate.reminders, current.reminders),
+    last_reminder_at: latestDeliveryTime(candidate.last_reminder_at, current.last_reminder_at),
     last_push_at: latestDeliveryTime(candidate.last_push_at, current.last_push_at),
   };
 }

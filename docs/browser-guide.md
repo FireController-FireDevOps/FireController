@@ -72,7 +72,7 @@ Project, worker and connection nonce scope query keys. Old-context results canno
 
 ## Updates after deployment
 
-Tabs detect changed frontend JavaScript or styles on live-feed reconnect, window focus and return to visibility, then reload their current address when safe. Reading positions, signed-in sessions and selected workers restore through the existing tab-local mechanisms. Backend-only deployments do not reload the frontend.
+Tabs detect changed frontend JavaScript or styles on live-feed reconnect, window focus and return to visibility, then reload their current address when safe. Reading positions, signed-in sessions and selected workers restore through the existing tab-local mechanisms. Backend-only deployments do not reload the frontend. If just one already-open tab cannot read a project after a coordinated update, it may still be running the older bundle. Use **Update available** when offered, or reload after saving the draft and settling pending actions; do not treat a stale tab as evidence the project was removed.
 
 A small **Update available** control appears while editing, sending or recovering an uncertain action. Finish or clear the draft and resolve pending actions before updating. The control observes the same guard as automatic updates and cannot silently discard that work. Checks are event-driven, bounded and tolerant of temporary deployment failures. The [browser contract](browser.md#frontend-deployment-updates) owns detection, storage and loop-prevention details.
 

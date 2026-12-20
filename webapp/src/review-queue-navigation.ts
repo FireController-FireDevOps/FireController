@@ -3,6 +3,16 @@ import { useLocation, useNavigationType, type Location } from 'react-router';
 import { notifyReadingNavigation, retainReadingTarget, scrollToReadingTarget } from './reading-position';
 import type { ReviewPullSummary, ReviewQueue } from './types';
 
+export function firstReviewProgressByPull<T extends { pull_number: number }>(
+  items: readonly T[] | undefined,
+): Map<number, T> {
+  const byPull = new Map<number, T>();
+  for (const item of items ?? []) {
+    if (!byPull.has(item.pull_number)) byPull.set(item.pull_number, item);
+  }
+  return byPull;
+}
+
 export const reviewQueueHeadHash = '#review-queue-head';
 export const ReviewFragmentNavigation = createContext({ follow: false, canFollow: (): boolean => false });
 

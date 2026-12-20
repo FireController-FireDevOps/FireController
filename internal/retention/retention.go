@@ -234,6 +234,18 @@ type pass struct {
 
 func ident(s string) string { return "\"" + strings.ReplaceAll(s, "\"", "\"\"") + "\"" }
 
+func deleteHistoryBatchSQL(table, where string) string {
+	order := "rowid"
+	if membershipTable(table) {
+		// The snapshot_end index already stores the project’s closed
+		// memberships in end_revision,rowid order. Stop at the batch limit
+		// without sorting every eligible row while holding the writer.
+		order = "end_revision,rowid"
+	}
+	return "DELETE FROM " + ident(table) + " WHERE rowid IN (SELECT rowid FROM " + ident(table) +
+		" WHERE " + where + " ORDER BY " + order + " LIMIT " + fmt.Sprint(BatchRows) + ")"
+}
+
 func (p *pass) delete(ctx context.Context, table, where string, args ...any) error {
 	if p.dryRun {
 		var count int64
@@ -244,7 +256,7 @@ func (p *pass) delete(ctx context.Context, table, where string, args ...any) err
 		return err
 	}
 	return p.batches(ctx, func(ctx context.Context, tx *sql.Tx) (int64, error) {
-		res, err := tx.ExecContext(ctx, "DELETE FROM "+ident(table)+" WHERE rowid IN (SELECT rowid FROM "+ident(table)+" WHERE "+where+" ORDER BY rowid LIMIT "+fmt.Sprint(BatchRows)+")", args...)
+		res, err := tx.ExecContext(ctx, deleteHistoryBatchSQL(table, where), args...)
 		if err != nil {
 			return 0, err
 		}

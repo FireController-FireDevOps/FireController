@@ -57,6 +57,7 @@ import { useRetainedRead } from './retained-read';
 import { RestoringReadingPosition } from './reading-position';
 import {
   ReviewFragmentNavigation,
+  firstReviewProgressByPull,
   reviewQueueHeadHash,
   reviewQueueHeadCursor,
   reviewQueueHeadTarget,
@@ -1245,6 +1246,7 @@ function ReviewQueueWindow({
   );
   const page = history ? query.data : frame?.queue;
   const progress = useReviewProgress(history ? [] : (page?.items ?? []));
+  const progressByPull = useMemo(() => firstReviewProgressByPull(progress.data?.items), [progress.data?.items]);
   const currentFronts = !history && page ? currentReviewFronts(page.snapshot_id, page.items, frame?.fronts) : undefined;
   const channels =
     !history && frame?.fronts?.configured ? frame.fronts.channels.map((channel) => channel.channel) : undefined;
@@ -1393,11 +1395,7 @@ function ReviewQueueWindow({
                               pull={pull}
                               snapshot={page.snapshot_id}
                               order={{ distance: distances[index], index }}
-                              progress={
-                                history || progress.error
-                                  ? undefined
-                                  : progress.data?.items.find((item) => item.pull_number === pull.number)
-                              }
+                              progress={history || progress.error ? undefined : progressByPull.get(pull.number)}
                               fronts={currentFronts}
                               channels={channels}
                               awaitProgress={!history}

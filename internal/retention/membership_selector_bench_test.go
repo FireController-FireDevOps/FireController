@@ -119,6 +119,66 @@ func TestMembershipSelectorOrderedSeekKeepsExactReadOnlyEligibility(t *testing.T
 	}
 }
 
+func TestMembershipDeleteBatchUsesSnapshotIndexWithoutSorting(t *testing.T) {
+	db := selectorFixture(t, 3500)
+	const table, project, floor = "review_pull_memberships", "selected-project", 150
+	const where = "project_id=? AND end_revision IS NOT NULL AND end_revision<=?"
+	if _, err := db.Exec("ALTER TABLE fixture_members RENAME TO " + ident(table)); err != nil {
+		t.Fatal(err)
+	}
+	statement := deleteHistoryBatchSQL(table, where)
+	plan, err := db.Query("EXPLAIN QUERY PLAN "+statement, project, floor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var details []string
+	for plan.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := plan.Scan(&id, &parent, &unused, &detail); err != nil {
+			plan.Close()
+			t.Fatal(err)
+		}
+		details = append(details, detail)
+	}
+	if err := plan.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Close(); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ToUpper(strings.Join(details, " "))
+	if !strings.Contains(text, "FIXTURE_MEMBERS_SNAPSHOT_END") || strings.Contains(text, "TEMP B-TREE FOR ORDER BY") {
+		t.Fatalf("actual delete must seek the existing end index without a sort: %v", details)
+	}
+
+	eligible := "SELECT rowid,end_revision FROM " + ident(table) + " WHERE " + where + " ORDER BY end_revision,rowid"
+	initial := readFixtureMemberships(t, db, eligible, project, floor)
+	if len(initial) <= BatchRows || initial[len(initial)-1].end != floor {
+		t.Fatal("fixture did not include multiple batches and an exact-floor row")
+	}
+	survivors := "SELECT rowid,COALESCE(end_revision,0) FROM " + ident(table) +
+		" WHERE project_id<>? OR end_revision IS NULL OR end_revision>? ORDER BY rowid"
+	before := readFixtureMemberships(t, db, survivors, project, floor)
+	for len(initial) > 0 {
+		res, err := db.Exec(statement, project, floor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := min(len(initial), BatchRows)
+		if count, err := res.RowsAffected(); err != nil || count != int64(want) {
+			t.Fatalf("delete did not stop at its row budget: count=%d want=%d err=%v", count, want, err)
+		}
+		initial = initial[want:]
+		if got := readFixtureMemberships(t, db, eligible, project, floor); !slices.Equal(got, initial) {
+			t.Fatal("batch skipped or revisited an eligible revision")
+		}
+	}
+	if got := readFixtureMemberships(t, db, survivors, project, floor); !slices.Equal(got, before) {
+		t.Fatal("delete changed open, above-floor, or other-project memberships")
+	}
+}
+
 func BenchmarkMembershipSelectorReadOnly(b *testing.B) {
 	for _, n := range []int{10000, 100000} {
 		for _, order := range []struct{ name, sql string }{

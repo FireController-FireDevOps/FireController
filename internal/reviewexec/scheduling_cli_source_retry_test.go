@@ -77,6 +77,7 @@ func TestAutomaticCLITransientSourceRetryPreservesQueueAndHistory(t *testing.T) 
 			}); err != nil {
 				t.Fatal("historical attempt failed backup validation", err)
 			}
+			assertDetachedPreparationHistory(t, f, retried, held)
 			if reason == cliAllowanceLookupHold || reason == cliAllowanceTimeoutHold {
 				var action, attempt string
 				err := f.store.DB().QueryRow(`SELECT json_extract(payload_json,'$.action'),json_extract(payload_json,'$.attempt_id')
@@ -101,9 +102,11 @@ func TestAutomaticCLITransientSourceRetryPreservesQueueAndHistory(t *testing.T) 
 				}
 				now = againAt.Add(unusedPreparationRetrySchedule[1])
 				schedulingCLIGenerate(t, f, true)
-				if second := cliWaitRead(t, f, front.ID); second.State != "queued" {
+				second := cliWaitRead(t, f, front.ID)
+				if second.State != "queued" {
 					t.Fatal("transient hold did not retry a second time", second)
 				}
+				assertDetachedPreparationHistory(t, f, second, again)
 				if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 					return ValidateOperationWaitsSnapshot(ctx, tx)
 				}); err != nil {

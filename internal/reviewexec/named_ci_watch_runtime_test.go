@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -414,4 +415,55 @@ func TestNamedCIWatchSweepReservesNextPermit(t *testing.T) {
 			requirePermit("final enrollment")
 		})
 	}
+}
+
+func TestNamedCIWatchSweepKeepsRunningAndStopsWhileDiagnosticSinkBlocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		const interval = time.Second
+		diagnostic := errors.New("sanitized fixture diagnostic")
+		sweepCount := 0
+		reportStarted := make(chan error, 4)
+		releaseReport := make(chan struct{})
+		defer close(releaseReport)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runNamedCIWatchSweep(ctx, interval, func(context.Context) error {
+				sweepCount++
+				return diagnostic
+			}, func(err error) {
+				reportStarted <- err
+				<-releaseReport
+			})
+		}()
+
+		time.Sleep(interval)
+		synctest.Wait()
+		select {
+		case got := <-reportStarted:
+			if got != diagnostic {
+				t.Fatalf("diagnostic changed: %v", got)
+			}
+		default:
+			t.Fatal("healthy handoff never started the first diagnostic")
+		}
+		time.Sleep(2 * interval)
+		synctest.Wait()
+		if sweepCount != 3 {
+			t.Fatalf("blocked diagnostic stopped subsequent sweeps: got %d, want 3", sweepCount)
+		}
+		if len(reportStarted) != 0 {
+			t.Fatalf("blocked diagnostic allowed %d additional reports", len(reportStarted))
+		}
+
+		cancel()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("sweep did not join while its diagnostic reporter was still blocked")
+		}
+	})
 }

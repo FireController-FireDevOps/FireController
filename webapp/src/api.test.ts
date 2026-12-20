@@ -927,10 +927,19 @@ describe('Api stored review workspace', () => {
     for (const [candidate, valid] of [
       [finding, true],
       [{ ...finding, operational_proof: { ...operational_proof, digest: 1 } }, false],
+      ...([
+        ['2026-10-15T1:15:00,123Z', true],
+        ['2026-10-15T01:15:00,123+24:60', true],
+        ['2026-10-15T24:00:00Z', false],
+        ['2026-10-15T24:00:00+24:00', false],
+        ['2026-02-30T01:15:00+24:00', false],
+      ] as const).map(
+        ([recorded_at, valid]) => [{ ...finding, operational_proof: { ...operational_proof, recorded_at } }, valid] as const,
+      ),
     ] as const) {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ ...reviewDetail, findings: [candidate] })));
       if (valid)
-        expect((await client.reviewRun(reviewRun.id)).findings[0].operational_proof).toEqual(operational_proof);
+        expect((await client.reviewRun(reviewRun.id)).findings[0].operational_proof).toEqual(candidate.operational_proof);
       else await expect(client.reviewRun(reviewRun.id)).rejects.toMatchObject({ code: 'invalid_response' });
     }
   });

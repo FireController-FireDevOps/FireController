@@ -302,28 +302,44 @@ func (e *Engine) StartNamedCIWatchSweep(ctx context.Context, report func(error))
 		started = true
 		go func() {
 			defer close(done)
-			timer := time.NewTimer(namedCIWatchInterval)
-			defer timer.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-timer.C:
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				if err := e.sweepNamedCIWatchOnce(ctx); err != nil && ctx.Err() == nil && report != nil {
-					report(err)
-				}
-				timer.Reset(namedCIWatchInterval)
-			}
+			runNamedCIWatchSweep(ctx, namedCIWatchInterval, e.sweepNamedCIWatchOnce, report)
 		}()
 	})
 	if !started {
 		close(done)
 	}
 	return done
+}
+
+func runNamedCIWatchSweep(ctx context.Context, interval time.Duration, sweep func(context.Context) error, report func(error)) {
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	// Keep at most one best-effort sanitized report in flight. The optional
+	// sink has no cancellation contract and must not delay the sweep or join.
+	reporting := make(chan struct{}, 1)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err := sweep(ctx); err != nil && ctx.Err() == nil && report != nil {
+			select {
+			case reporting <- struct{}{}:
+				go func() {
+					defer func() { <-reporting }()
+					if ctx.Err() == nil {
+						report(err)
+					}
+				}()
+			default:
+			}
+		}
+		timer.Reset(interval)
+	}
 }
 
 func (e *Engine) sweepNamedCIWatchOnce(ctx context.Context) error {

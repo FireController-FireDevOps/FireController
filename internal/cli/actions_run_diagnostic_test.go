@@ -25,3 +25,27 @@ func TestActionsRunDiagnosticCLISelectorsAndOfflineHelp(t *testing.T) {
 		t.Fatal(code, out.String(), diag.String())
 	}
 }
+
+func TestActionsJobLogOfflineHelpExplainsReturnedOffsets(t *testing.T) {
+	var out, diag bytes.Buffer
+	args := []string{"--profiles-file", "/missing", "reviews", "actions-job-log", "--help"}
+	if code := RunContext(t.Context(), args, nil, &out, &diag); code != 0 || diag.Len() != 0 {
+		t.Fatal(code, out.String(), diag.String())
+	}
+	for _, want := range []string{
+		"resume_offset with --scan-from",
+		"--offset 0 to start or a returned next_offset",
+		"next_offset is absent, unchanged",
+		"actions_job_log_line_exceeds_page_window",
+		"do not guess offsets",
+		"No automatic pagination",
+		"docs/provider-observations.md",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in offline help: %s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "--offset 4096") {
+		t.Fatal("help still suggests a guessed cursor")
+	}
+}

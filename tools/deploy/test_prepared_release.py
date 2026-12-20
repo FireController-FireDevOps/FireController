@@ -10,6 +10,53 @@ from unittest.mock import Mock, patch
 import prepared_release as p
 
 
+class PreparedWitnessOrderingTest(unittest.TestCase):
+    def test_completion_witness_file_sync_precedes_parent_sync(self):
+        witness = Path('fixture/preparation-complete.json')
+        for fail_parent in (False, True):
+            with self.subTest(fail_parent=fail_parent):
+                trace = []
+                writer = Mock()
+                writer.fileno.return_value = 11
+                writer.write.side_effect = lambda _data: trace.append('write-witness')
+                writer.flush.side_effect = lambda: trace.append('flush-witness')
+
+                def sync(fd):
+                    if fd == 11:
+                        trace.append('file-sync')
+                    else:
+                        self.assertEqual(fd, 10)
+                        if fail_parent and 'parent-sync-refused' not in trace:
+                            trace.append('parent-sync-refused')
+                            raise OSError('synthetic directory sync refusal')
+                        trace.append('parent-sync')
+
+                fake_os = Mock(
+                    O_RDONLY=os.O_RDONLY, O_DIRECTORY=os.O_DIRECTORY, O_NOFOLLOW=os.O_NOFOLLOW,
+                    O_WRONLY=os.O_WRONLY, O_CREAT=os.O_CREAT, O_EXCL=os.O_EXCL,
+                )
+                fake_os.open.side_effect = [10, 11]
+                fake_os.fdopen.return_value = nullcontext(writer)
+                fake_os.fsync.side_effect = sync
+                fake_os.unlink.side_effect = lambda *_args, **_kwargs: trace.append('remove-witness')
+                fake_os.close.side_effect = lambda _fd: trace.append('close-parent')
+                with patch.object(p, 'os', fake_os):
+                    if fail_parent:
+                        with self.assertRaisesRegex(OSError, 'synthetic directory sync refusal'):
+                            p.durable_new(witness, {'receipt_sha256': 'a' * 64}, completion=True)
+                    else:
+                        p.durable_new(witness, {'receipt_sha256': 'a' * 64}, completion=True)
+
+                expected = ['write-witness', 'flush-witness', 'file-sync']
+                if fail_parent:
+                    expected += ['parent-sync-refused', 'remove-witness']
+                    fake_os.unlink.assert_called_once_with(witness.name, dir_fd=10)
+                else:
+                    fake_os.unlink.assert_not_called()
+                self.assertEqual(trace, expected + ['parent-sync', 'close-parent'])
+                fake_os.close.assert_called_once_with(10)
+
+
 class PreparedReleaseTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

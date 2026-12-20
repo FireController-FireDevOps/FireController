@@ -97,7 +97,7 @@ func New(store *core.Store, config Config) *Monitor {
 		config.Now = time.Now
 	}
 	if config.CgroupDir == "" {
-		config.CgroupDir = "/sys/fs/cgroup"
+		config.CgroupDir = defaultCgroupDir
 	}
 	if config.Report == nil {
 		config.Report = func(error) {}
@@ -379,7 +379,13 @@ func (m *Monitor) disk(limits thresholds) finding {
 }
 
 func (m *Monitor) memory(limits thresholds) finding {
-	used, limit, err := cgroupMemoryWithOpen(m.config.CgroupDir, m.openCgroupFile)
+	var used, limit uint64
+	var err error
+	if m.config.CgroupDir == defaultCgroupDir {
+		used, limit, err = visibleCgroupMemory(m.openCgroupFile)
+	} else {
+		used, limit, err = cgroupMemoryWithOpen(m.config.CgroupDir, m.openCgroupFile)
+	}
 	if errors.Is(err, errIncoherentCgroupMemory) {
 		// No observation: retain both streaks and leave the warning unevaluated.
 		return finding{kind: "memory_high"}
@@ -410,7 +416,7 @@ func (m *Monitor) memoryEstimate(limits thresholds, used, limit uint64, availabl
 	m.memoryLow = 0
 	m.memoryHigh++
 	if m.memoryHigh >= memoryWarnTicks {
-		f.problems = append(f.problems, observation{kind: "memory_high", severity: "warning", detail: fmt.Sprintf("Controller memory working set is %.0f%% of its limit (%d of %d MiB) for %d checks.", percent, used>>20, limit>>20, m.memoryHigh)})
+		f.problems = append(f.problems, observation{kind: "memory_high", severity: "warning", detail: fmt.Sprintf("Memory working set is %.0f%% of a cgroup limit (%d of %d MiB) for %d checks.", percent, used>>20, limit>>20, m.memoryHigh)})
 	} else {
 		f.keep[""] = true
 	}
@@ -430,7 +436,7 @@ func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) 
 	read := func(name string) (string, error) {
 		f, err := open(filepath.Join(dir, name))
 		if err != nil {
-			return "", errors.New("unavailable")
+			return "", err
 		}
 		defer f.Close()
 		body, err := io.ReadAll(io.LimitReader(f, 65))
@@ -440,8 +446,14 @@ func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) 
 		return strings.TrimSpace(string(body)), nil
 	}
 	maximum, err := read("memory.max")
-	if err != nil || maximum == "max" {
-		return 0, 0, errors.New("unlimited")
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, 0, errMissingCgroupMax
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if maximum == "max" {
+		return 0, 0, errUnlimitedCgroupMemory
 	}
 	limit, err := strconv.ParseUint(maximum, 10, 64)
 	if err != nil {
@@ -723,7 +735,7 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		return err
 	}
 	// Advance only after we've considered this normal candidate. Starting from
-	// the ordinary lowest ID is unchanged until an opening is held. An active
+	// the ordinary lowest ID is unchanged until an opening is held or a send fails. An active
 	// cursor continues across bounded pages and wraps at a short/empty page.
 	advance := func(next string) {
 		m.mu.Lock()
@@ -810,6 +822,8 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = errors.Join(failed, err)
+			// Keep the success receipt empty, but let the next page get a turn.
+			consider(queued, true)
 			continue
 		}
 		// Finish the receipt for a known accepted notification even if the
