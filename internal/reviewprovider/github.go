@@ -501,6 +501,7 @@ func providerTransportError(ctx context.Context, err error, unknown bool) *Error
 	failure := providerError("provider_unavailable", "The provider request failed.", 0, 0, unknown)
 	if ctx != nil {
 		failure.cause = ctx.Err()
+		failure.requestDeadline = errors.Is(context.Cause(ctx), githubCohortRequestDeadline)
 	}
 	switch {
 	case ctx == nil || errors.Is(failure.cause, context.Canceled):

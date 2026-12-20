@@ -1,11 +1,14 @@
 package reviewprovider
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 type ciInventoryReader func(context.Context, string, string) (CIResultInventory, error)
 
 // prepareCIBodyInventories batches only independent same-phase inventories.
-// An empty test merge still requires a separate, later head phase. Results are
+// A test merge without collectable CI still requires a later head phase. Results are
 // private to this invocation and never replace final observation witnesses.
 func (g *GitHub) prepareCIBodyInventories(ctx context.Context, rows []ciObservationCohortResult, eligible []bool) []ciInventoryReader {
 	readers := make([]ciInventoryReader, len(rows))
@@ -55,13 +58,18 @@ func (g *GitHub) prepareCIBodyInventories(ctx context.Context, rows []ciObservat
 	for j, i := range indexes {
 		o := &rows[i].Observation
 		r := retained[i][heads[j]]
-		if o.Candidate.MergeState == "verified" && r.Err == nil && len(r.Inventory.Checks) == 0 && len(r.Inventory.Statuses) == 0 {
+		if o.Candidate.MergeState == "verified" && r.Err == nil && ciMergeNeedsHead(r.Inventory) {
 			fallbackIndexes = append(fallbackIndexes, i)
 			fallbackHeads = append(fallbackHeads, o.Target.HeadSHA)
 		}
 	}
 	collect(fallbackIndexes, fallbackHeads)
 	return readers
+}
+
+// ciMergeNeedsHead matches the merge inventory selection used by the serial body.
+func ciMergeNeedsHead(inventory CIResultInventory) bool {
+	return len(inventory.Checks) == 0 && !slices.ContainsFunc(inventory.Statuses, notMergeGateStatus)
 }
 
 // Final selected inventories are collected only after all participating members

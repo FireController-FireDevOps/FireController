@@ -22,3 +22,25 @@ func TestCICohortOfflineFixture(t *testing.T) {
 		t.Fatalf("closed caller attempted a fixture read: %+v %v", got, err)
 	}
 }
+
+func TestCIMergeHeadFallbackMatchesSerialStatusSelection(t *testing.T) {
+	gate := CICommitStatus{Context: MergeGateContext}
+	ordinary := CICommitStatus{Context: "Build and Test"}
+	for _, tc := range []struct {
+		name         string
+		inventory    CIResultInventory
+		wantFallback bool
+	}{
+		{"empty", CIResultInventory{}, true},
+		{"gate only", CIResultInventory{Statuses: []CICommitStatus{gate}}, true},
+		{"mixed", CIResultInventory{Statuses: []CICommitStatus{gate, ordinary}}, false},
+		{"ordinary only", CIResultInventory{Statuses: []CICommitStatus{ordinary}}, false},
+		{"check present", CIResultInventory{Checks: []CICheckRun{{Name: "Build and Test"}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ciMergeNeedsHead(tc.inventory); got != tc.wantFallback {
+				t.Fatalf("head fallback = %t, want %t", got, tc.wantFallback)
+			}
+		})
+	}
+}

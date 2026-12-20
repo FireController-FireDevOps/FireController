@@ -112,14 +112,15 @@ function ProjectEditorial() {
       return true;
     }),
   );
-  const nextPageError = query.isFetchNextPageError ? query.error : undefined;
-  const terminalNextPageError =
+  const cachedQueryError =
+    query.isFetchNextPageError || query.isRefetchError ? query.error : undefined;
+  const terminalCachedQueryError =
     entries.length > 0 &&
-    nextPageError instanceof ApiError &&
-    terminalBrowserSession(nextPageError);
+    cachedQueryError instanceof ApiError &&
+    terminalBrowserSession(cachedQueryError);
   useEffect(() => {
-    if (terminalNextPageError) fail(nextPageError);
-  }, [fail, nextPageError, terminalNextPageError]);
+    if (terminalCachedQueryError) fail(cachedQueryError);
+  }, [fail, cachedQueryError, terminalCachedQueryError]);
   return (
     <>
       {entries.length > 1 && (
@@ -185,7 +186,7 @@ function ProjectEditorial() {
           </button>
         </div>
       )}
-      {query.isFetchNextPageError && !terminalNextPageError && (
+      {query.isFetchNextPageError && !terminalCachedQueryError && (
         <p className="notice" role="alert">
           More Project content could not be loaded. Try again.
         </p>

@@ -950,7 +950,7 @@ export function ReviewQueuePage({ entry, finished, selectedView }: {entry: strin
     }
     setSeekHead(true);
   }
-  return <><div className="page-heading"><p className="eyebrow">Review workspace</p><h2>{view === 'merged' ? 'Merged pull requests' : finished ? 'Finished pull requests' : label}</h2><p>{historical ? 'Retained pull request history.' : 'Stored queue, review rounds and finding evidence.'}</p>
+  return <><div className="page-heading" data-browser-window-unsafe={Boolean(cursor)}><p className="eyebrow">Review workspace</p><h2>{view === 'merged' ? 'Merged pull requests' : finished ? 'Finished pull requests' : label}</h2><p>{historical ? 'Retained pull request history.' : 'Stored queue, review rounds and finding evidence.'}</p>
     <div className="review-queue-controls"><Link to={finished ? `${home}/reviews` : `${home}/reviews?view=finished`}>{finished ? 'Active review queue' : 'Finished PR history'}</Link>
     {view === 'active' && <Link to={`${home}/reviews?view=recent`}>Recent queue and merges</Link>}
     {view === 'recent' && <Link to={`${home}/reviews`}>Active review queue</Link>}
