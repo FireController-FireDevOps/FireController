@@ -21,11 +21,7 @@ export function ReviewAttemptBadge({
     // Tap opens the same detail a mouse hover shows.
     if (description && !submittedAt)
       return (
-        <ReviewLaneDetailsBadge
-          channel={channel}
-          text={status.text}
-          className={kindClass}
-        >
+        <ReviewLaneDetailsBadge channel={channel} text={status.text} className={kindClass}>
           <span>{description}</span>
         </ReviewLaneDetailsBadge>
       );
@@ -73,8 +69,9 @@ export function ReviewAttemptBadge({
             : undefined;
   return (
     <ReviewLaneDetailsBadge channel={channel} text={shown} className={kindClass}>
-      {[...new Set([activity.explanation, cause, status.description].filter(Boolean))].map((detail) =>
-        <span key={detail}>{detail}</span>)}
+      {[...new Set([activity.explanation, cause, status.description].filter(Boolean))].map((detail) => (
+        <span key={detail}>{detail}</span>
+      ))}
       {timing && (
         <span>
           {timing.label}: <time dateTime={timing.value}>{relativeAge(timing.value)}</time>

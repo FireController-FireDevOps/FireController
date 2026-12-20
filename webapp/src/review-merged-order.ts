@@ -24,12 +24,10 @@ export function recentMergedDisplayOrder(items: ReviewPullSummary[]): ReviewPull
     }
     let end = start;
     while (end < result.length && finished(result[end])) end++;
-    const block = result
-      .slice(start, end)
-      .map((pull, index) => {
-        const timestamp = finishedAt(pull) ?? '';
-        return { pull, index, time: Date.parse(timestamp), submilliseconds: finishSubmilliseconds(timestamp) };
-      });
+    const block = result.slice(start, end).map((pull, index) => {
+      const timestamp = finishedAt(pull) ?? '';
+      return { pull, index, time: Date.parse(timestamp), submilliseconds: finishSubmilliseconds(timestamp) };
+    });
     block.sort((a, b) => {
       const aKnown = Number.isFinite(a.time),
         bKnown = Number.isFinite(b.time);

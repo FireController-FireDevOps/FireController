@@ -81,7 +81,16 @@ function markup(
       'reviews',
       ...(seed.runView ? ['snapshot', seed.value.snapshot_id] : [seed.value.snapshot_id]),
       seed.runView ? 'run' : 'inline-run',
-      seed.value.run.id,
+      ...(seed.runView
+        ? [seed.value.run.id]
+        : [
+            seed.value.pull_number,
+            seed.value.run.id,
+            seed.value.run.source,
+            seed.value.run.source_run_id,
+            seed.value.run.channel,
+            seed.value.run.head_sha,
+          ]),
     ];
     client.setQueryData(queryKey, seed.value);
     if (seed.runView)
@@ -154,7 +163,10 @@ describe('per-PR inline retained review history', () => {
     expect(
       markup(<ReviewHistoryRow number={27} run={{ ...value, files: undefined }} snapshot={snapshot} head="head" />),
     ).not.toContain('review-history-files');
-    expect(html).toContain('aria-describedby="review-history-findings-status-row-summary"');
+    const controls = html.match(/aria-controls="([^"]+)"/u)?.[1];
+    expect(controls).toBeTruthy();
+    expect(html).toContain(`aria-describedby="${controls}-summary"`);
+    expect(html).toContain(`id="${controls}-summary"`);
     expect(html).toContain('<div class="review-history-flags"></div>');
   });
   it('ends the heading line with the stated file count, and shows none when unknown', () => {
@@ -357,12 +369,26 @@ describe('per-PR inline retained review history', () => {
     const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="other-head" />);
     for (const text of ['Incomplete record', 'Attribution unconfirmed', `dateTime="${value.started_at}"`])
       expect(html).toContain(text);
-    expect(html).not.toContain('Different observed head');
+    expect(html).toContain('Different observed head');
     const missing = markup(
       <ReviewHistoryRow number={27} run={{ ...value, started_at: '', head_sha: '' }} snapshot={snapshot} head="head" />,
     );
     expect(missing).toContain('Start time unknown');
     expect(missing).toContain('Head association unknown');
+  });
+  it('keeps each collapsed history disclosure linked to its own hidden findings container', () => {
+    const retained = run('same-retained-run');
+    const html = markup(
+      <ul>
+        <ReviewHistoryRow number={27} run={retained} snapshot={snapshot} head="head" />
+        <ReviewHistoryRow number={27} run={retained} snapshot={snapshot} head="head" />
+      </ul>,
+    );
+    const controls = [...html.matchAll(/aria-controls="([^"]+)"/gu)].map(([, id]) => id);
+    expect(controls).toHaveLength(2);
+    expect(new Set(controls).size).toBe(2);
+    for (const id of controls) expect(html).toContain(`<div id="${id}" hidden=""></div>`);
+    expect(html.match(/aria-expanded="false"/gu)).toHaveLength(2);
   });
   it('keeps partial and failed histories distinct from confirmed empty history', () => {
     const props = {

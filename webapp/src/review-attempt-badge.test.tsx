@@ -36,14 +36,36 @@ describe('accessible attempt activity details', () => {
     const id = 'review_attempt_' + 'c'.repeat(32);
     const channel = 'hosted';
     const input = { ...attempt, source_attempt_id: id, state: 'uncertain' as const, reason: 'source_changed' };
-    const status = reviewAttemptStatus(input, {
-      channel, configured: true, revision: 1, epoch: 1, closed: false, minimum: 1, maximum: 4,
-      taper: 1, used: 1, dry: 0, tapered: false, pending: 1,
-      activity_evidence: {
-        kind: 'hosted_check_observed', attempt_id: id, head_sha: input.head_sha,
-        trigger_id: input.trigger_id, check_run_id: 12, observed_at: '2026-11-01T00:00:09Z', check_started_at: '2026-11-01T00:00:08Z',
+    const status = reviewAttemptStatus(
+      input,
+      {
+        channel,
+        configured: true,
+        revision: 1,
+        epoch: 1,
+        closed: false,
+        minimum: 1,
+        maximum: 4,
+        taper: 1,
+        used: 1,
+        dry: 0,
+        tapered: false,
+        pending: 1,
+        activity_evidence: {
+          kind: 'hosted_check_observed',
+          attempt_id: id,
+          head_sha: input.head_sha,
+          trigger_id: input.trigger_id,
+          check_run_id: 12,
+          observed_at: '2026-11-01T00:00:09Z',
+          check_started_at: '2026-11-01T00:00:08Z',
+        },
       },
-    }, undefined, false, input.head_sha, Date.parse('2026-11-01T00:00:10Z'))!;
+      undefined,
+      false,
+      input.head_sha,
+      Date.parse('2026-11-01T00:00:10Z'),
+    )!;
     expect(status.kind).toBe('attention');
     expect(status.activity?.evidence?.kind).toBe('hosted_check_observed');
     const html = renderToStaticMarkup(<ReviewAttemptBadge channel={channel} status={status} />);

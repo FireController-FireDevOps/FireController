@@ -1130,7 +1130,13 @@ function ReviewProgressReadback({ progress }: { progress: ReturnType<typeof useR
     return (
       <div className="notice">
         <p role="status">Current round limits could not be loaded. Retained review history remains available.</p>
-        <button type="button" disabled={progress.isFetching} onClick={() => { void progress.refetch(); }}>
+        <button
+          type="button"
+          disabled={progress.isFetching}
+          onClick={() => {
+            void progress.refetch();
+          }}
+        >
           Retry current progress
         </button>
       </div>
