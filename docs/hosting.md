@@ -145,6 +145,10 @@ A schema change whose derived data must cover rows that already exist runs that 
 
 `fcd migrate --backfills` runs pending backfills to completion in the foreground, for planned maintenance on a stopped instance or a copy. Deploy rehearsal does not pass it, so a pending backfill never lengthens a deploy. Backups and the startup source validation accept a pending marker.
 
+### Catalog compatibility and recovery
+
+Check forward startup, bundle inspection and restore, and restored-instance activation separately. A supported startup migration does not establish that the current backup reader can inspect a historical bundle. Current [bundle inspection and inactive restore](backups.md#recovery-reader-support-floor) require the exact baseline catalog and domain versions; [activation](backups.md#operator-commands) validates the resulting restored copy separately. If a historical catalog has no documented forward path for its exact layout, stop and preserve the original rather than assuming that matching version labels make the layout compatible.
+
 A verified stopped-source backup and its exact matching pre-cutover executable establish a recovery point, not proof that the replacement can open the retained catalog. Check the supported forward step and the retained catalog separately before starting the replacement. Do not start an older executable against the changed database or rewrite schema stamps to make it appear compatible. Preserve the changed copy separately if recovery is needed.
 
 ## Optional history acquisition

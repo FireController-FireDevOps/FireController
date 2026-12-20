@@ -42,6 +42,26 @@ describe('accessible attempt activity details', () => {
     expect(html).toContain('Waiting for confirmation that the review started.');
     expect(html).not.toContain('<time');
   });
+  it.each([
+    ['cli', 'failed'],
+    ['hosted', 'failed'],
+    ['cli', 'held'],
+    ['hosted', 'held'],
+  ] as const)('explains where to inspect incoming findings for a past %s %s attempt', (channel, state) => {
+    const status = reviewAttemptStatus({
+      ...attempt,
+      channel,
+      state,
+      finished_at: '2026-11-01T00:01:00Z',
+      reason: 'routed_findings_pending',
+    })!;
+    const html = renderToStaticMarkup(<ReviewAttemptBadge channel={channel} status={status} />);
+    expect(html).toContain('Incoming findings pending');
+    expect(html).toContain('Open Routed findings in Review history to see what remains.');
+    expect(html).toContain('Current recovery status is unavailable.');
+    expect(html).toContain('routed_findings_pending');
+    expect(html).toContain('role="tooltip"');
+  });
   it('shows the last stop reason with a tap detail', () => {
     const status = reviewAttemptStatus({
       ...attempt,
@@ -58,5 +78,6 @@ describe('accessible attempt activity details', () => {
     expect(html).toMatch(/role="button" tabindex="0"/u);
     expect(html).toContain('role="tooltip"');
     expect(html).toContain('The review process could not start');
+    expect(html).not.toContain('Open Routed findings');
   });
 });

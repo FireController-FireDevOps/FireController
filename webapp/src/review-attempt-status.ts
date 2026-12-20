@@ -469,11 +469,15 @@ export function reviewAttemptStatus(
           : attempt.reason
             ? formatReviewReason(attempt.reason)
             : '';
+    const nextStep =
+      attempt.reason === 'routed_findings_pending'
+        ? ' Open Routed findings in Review history to see what remains.'
+        : '';
     return {
       text: label ? `Last stop · ${label}` : 'Needs agent attention',
       kind: label ? 'history' : 'attention',
       cause: reviewAttemptCause(attempt),
-      description: `The review attempt stopped. ${progress ? 'No pending recovery is recorded.' : 'Current recovery status is unavailable.'} ${diagnostic}`,
+      description: `The review attempt stopped. ${progress ? 'No pending recovery is recorded.' : 'Current recovery status is unavailable.'}${nextStep} ${diagnostic}`,
     };
   }
   if (attempt?.state === 'unknown')
