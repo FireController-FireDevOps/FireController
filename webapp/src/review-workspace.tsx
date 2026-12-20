@@ -3211,7 +3211,7 @@ export function ReviewHistoryRow({
           type="button"
           aria-expanded={open}
           aria-controls={findingsID}
-          aria-describedby={`${findingsID}-summary`}
+          aria-describedby={`${findingsID}-summary ${findingsID}-counts`}
           aria-label={`${open ? 'Hide' : 'Show'} findings for ${round}`}
           onClick={() => setOpen((value) => !value)}
         >
@@ -3245,7 +3245,7 @@ export function ReviewHistoryRow({
               </>
             )}
           </span>
-          <span className="review-history-counts">
+          <span className="review-history-counts" id={`${findingsID}-counts`}>
             <span className="review-count review-count-found">
               Found: <strong>{run.found}</strong>
             </span>
