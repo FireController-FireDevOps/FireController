@@ -59,6 +59,7 @@ export function ReviewHistoryRow({ number, run, snapshot, head, renderFinding }:
   const { home } = useWorkspace();
   const [open, setOpen] = useState(false);
   const findingsID = useId();
+  const summaryID = useId();
   const title = run.channel === 'hosted' ? 'CodeRabbit Hosted' : run.channel === 'cli' ? 'CodeRabbit CLI' :
     run.channel === 'subagent' ? 'Subagent' : 'Manual';
   const date = run.finished_at || run.started_at;
@@ -68,11 +69,12 @@ export function ReviewHistoryRow({ number, run, snapshot, head, renderFinding }:
     <li className="review-history-row" data-run-id={run.id}>
       <div className="review-history-row-heading">
         <button className="review-history-toggle" type="button" aria-expanded={open} aria-controls={findingsID}
+          aria-describedby={summaryID + '-timing ' + summaryID + '-counts'}
           aria-label={(open ? 'Hide' : 'Show') + ' findings for ' + title + ' run ' + run.source_run_id} onClick={() => setOpen(value => !value)}>
           <span aria-hidden="true" className="review-history-disclosure">{open ? '▾' : '▸'}</span>
           <span className={'review-history-kind review-history-kind-' + run.channel}>{title}</span>
-          <span className="review-history-age">{run.outcome.replaceAll('_', ' ')} · {date ? <RelativeTime value={date} /> : 'Date unknown'}{duration && ' · ' + duration}</span>
-          <span className="review-history-counts">Found: <strong>{run.found}</strong> · Accepted: <strong>{attributed ? run.accepted : 'Unknown'}</strong> · Routed: <strong>{attributed ? run.routed : 'Unknown'}</strong></span>
+          <span id={summaryID + '-timing'} className="review-history-age">{run.outcome.replaceAll('_', ' ')} · {date ? <RelativeTime value={date} /> : 'Date unknown'}{duration && ' · ' + duration}</span>
+          <span id={summaryID + '-counts'} className="review-history-counts">Found: <strong>{run.found}</strong> · Accepted: <strong>{attributed ? run.accepted : 'Unknown'}</strong> · Routed: <strong>{attributed ? run.routed : 'Unknown'}</strong></span>
         </button>
         <Link className="review-history-details-link" to={home + '/reviews/runs/' + encodeURIComponent(run.id) + '?snapshot=' + encodeURIComponent(snapshot)}>Run details ↗</Link>
       </div>

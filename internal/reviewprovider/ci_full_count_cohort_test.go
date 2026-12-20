@@ -95,6 +95,9 @@ func TestCIFullCountCohortFactsAndRequests(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if len(got) != len(targets) || len(want) != len(targets) {
+				t.Fatalf("cohort results: got %d, ordinary results: got %d, want %d each", len(got), len(want), len(targets))
+			}
 			for i := range got {
 				if !reflect.DeepEqual(normalizeCohortObservation(got[i].Observation), normalizeCohortObservation(want[i].Observation)) || (got[i].Err == nil) != (want[i].Err == nil) {
 					t.Fatalf("member%d facts differ\ngot%+v\nwant%+v", i, got[i], want[i])
