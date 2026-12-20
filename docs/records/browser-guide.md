@@ -58,7 +58,7 @@ The later repeated-anchor regression uses one counted synthetic observation to c
 
 ### Backup indicator
 
-The signed-in footer includes expandable backup status: the latest successful local snapshot and each configured offsite report. Failures, overdue copies and unavailable reporting are distinct from current backups. The public project view does not display installation backup information.
+For the current backup-status location and access requirements, see the [browser operator guide](../browser-guide.md). Backup status is on the signed-in Health page, not in the footer. Failures, overdue copies, and unavailable reporting are distinct from current backups. The public project view does not display installation backup information.
 
 ### Review pill states
 
