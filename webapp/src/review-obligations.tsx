@@ -74,6 +74,14 @@ function Evidence({ items, emptyMessage }: { items: string[]; emptyMessage: stri
   );
 }
 
+function CarriedObligationMarkdown({ value }: { value: string }) {
+  return reviewMarkdownNeedsLiteral(value) ? (
+    <pre className="full-text" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{value}</pre>
+  ) : (
+    <EditorialMarkdown passiveLinks className="full-text">{value}</EditorialMarkdown>
+  );
+}
+
 export function CarriedObligationContent({
   value,
   receiverSnapshot = false,
@@ -87,18 +95,12 @@ export function CarriedObligationContent({
         {value.status === 'resolved' ? 'Resolved after cutover' : 'Open carried work'} · originally{' '}
         {value.original.original_status}
       </p>
-      {reviewMarkdownNeedsLiteral(value.original.summary) ? (
-        <pre className="full-text" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-          {value.original.summary}
-        </pre>
-      ) : (
-        <EditorialMarkdown passiveLinks className="full-text">{value.original.summary}</EditorialMarkdown>
-      )}
+      <CarriedObligationMarkdown value={value.original.summary} />
       {value.retarget && (
         <section aria-label="Routed work reassignment">
           <h4>{receiverSnapshot ? 'Receiver in this snapshot' : 'Current receiver'}</h4>
           <p>{value.retarget.target_pull_number ? `PR #${value.retarget.target_pull_number}` : 'Unassigned'}</p>
-          <EditorialMarkdown passiveLinks className="full-text">{value.retarget.reason}</EditorialMarkdown>
+          <CarriedObligationMarkdown value={value.retarget.reason} />
         </section>
       )}
       <p className="item-meta">
@@ -112,7 +114,7 @@ export function CarriedObligationContent({
       {value.resolution && (
         <section aria-label="Carried work resolution">
           <h4>Resolution</h4>
-          <EditorialMarkdown passiveLinks className="full-text">{value.resolution.reason}</EditorialMarkdown>
+          <CarriedObligationMarkdown value={value.resolution.reason} />
           <Evidence items={value.resolution.evidence} emptyMessage="No evidence pointers were recorded for this resolution." />
         </section>
       )}
@@ -145,8 +147,8 @@ export function CarriedObligationContent({
   );
 }
 
-export function CarriedObligationDetail({ item, onRetireFocus }: {
-  item: AdoptionObligationItem; onRetireFocus?: () => void;
+export function CarriedObligationDetail({ item, receiver, onRetireFocus }: {
+  item: AdoptionObligationItem; receiver?: number; onRetireFocus?: () => void;
 }) {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
@@ -165,7 +167,10 @@ export function CarriedObligationDetail({ item, onRetireFocus }: {
           queryKey: prefix,
           predicate: ({ queryKey }) => queryKey.length === prefix.length + 2,
         });
-        if (resolved && item.revision <= detail.revision) onRetireFocus?.();
+        if ((resolved && item.revision <= detail.revision) ||
+          (retargeted && receiver !== undefined && !detail.affected_pull_numbers.includes(receiver))) {
+          onRetireFocus?.();
+        }
         for (const [pageKey, page] of pages) {
           if (retargeted) {
             const pull = pageKey[prefix.length];
@@ -219,8 +224,8 @@ export function handOffCarriedRowFocus(row: HTMLLIElement | null, focusRetiremen
   if (row?.contains(row.ownerDocument.activeElement)) focusRetirement();
 }
 
-function CarriedObligationRow({ item, focusRetirement }: {
-  item: AdoptionObligationItem; focusRetirement: () => void;
+function CarriedObligationRow({ item, receiver, focusRetirement }: {
+  item: AdoptionObligationItem; receiver: number; focusRetirement: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLLIElement>(null);
@@ -231,7 +236,7 @@ function CarriedObligationRow({ item, focusRetirement }: {
         <summary aria-label={`Read carried ${kindLabel[item.kind].toLowerCase()} ${item.source_key}`}>
           <strong>{kindLabel[item.kind]}</strong> · <code>{item.source_key}</code>
         </summary>
-        {open && <CarriedObligationDetail item={item} onRetireFocus={onRetireFocus} />}
+        {open && <CarriedObligationDetail item={item} receiver={receiver} onRetireFocus={onRetireFocus} />}
       </details>
     </li>
   );
@@ -314,7 +319,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               </p>
               <ul className="review-history-run-list">
                 {page.items.map((item) => (
-                  <CarriedObligationRow key={item.id} item={item} focusRetirement={focusRetirement} />
+                  <CarriedObligationRow key={item.id} item={item} receiver={number} focusRetirement={focusRetirement} />
                 ))}
               </ul>
             </>

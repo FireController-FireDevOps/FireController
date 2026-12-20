@@ -174,6 +174,35 @@ describe('private carried review work', () => {
     }
   });
 
+  it('rejects non-string obligation source keys before rendering list or detail', async () => {
+    vi.stubGlobal('location', { origin: 'https://service.example' });
+    const api = new Api('private-obligations-token', 'project_one');
+    const json = (value: unknown) =>
+      new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+    const project = { id: 'project_one', name: 'Project', github_repository_id: 17, repository: 'owner/project' };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith('/instance') ? json({ instance_id: 'instance_one' }) : json(project)));
+    const id = 'adoption_obligation_' + 'a'.repeat(32);
+    try {
+      await api.connect();
+      const keyObject = { label: 'ordinary fixture' };
+      const list = { items: [{ ...item, id }] };
+      const exact = { ...detail, id };
+      vi.stubGlobal('fetch', vi.fn(async () => json(list)));
+      await expect(api.reviewObligations(3251, { limit: 20, status: 'open' })).resolves.toEqual(list);
+      vi.stubGlobal('fetch', vi.fn(async () => json(exact)));
+      await expect(api.reviewObligation(id)).resolves.toEqual(exact);
+      vi.stubGlobal('fetch', vi.fn(async () => json({ items: [{ ...list.items[0], source_key: keyObject }] })));
+      await expect(api.reviewObligations(3251, { limit: 20, status: 'open' }))
+        .rejects.toMatchObject({ code: 'invalid_response' });
+      vi.stubGlobal('fetch', vi.fn(async () => json({ ...exact, original: { ...exact.original, source_key: keyObject } })));
+      await expect(api.reviewObligation(id)).rejects.toMatchObject({ code: 'invalid_response' });
+    } finally {
+      api.close();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('retires the resolved row from all matching current workspace pages', async () => {
     const selected = { ...item, affected_pull_numbers: [3251] };
     const sibling = { ...selected, id: 'obligation_two', source_key: 'finding-2' };
@@ -241,7 +270,7 @@ describe('private carried review work', () => {
     }
   });
 
-  it('refreshes old and new receiver pages after a newer open retarget without inventing a row', async () => {
+  it.each([true, false])('refreshes receiver pages after an open retarget (removed: %s)', async (removed) => {
     const selected = { ...item, affected_pull_numbers: [3251] };
     const page = { items: [selected], next_cursor: 'old-next' };
     const empty = { items: [], next_cursor: 'new-next' };
@@ -254,7 +283,7 @@ describe('private carried review work', () => {
     const detailKey = [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision];
     const f = fixture(page);
     const onRetire = vi.fn();
-    const retargeted = { ...detail, revision: 2, affected_pull_numbers: [3310] };
+    const retargeted = { ...detail, revision: 2, affected_pull_numbers: removed ? [3310] : [3251, 3310] };
     f.api.reviewObligation.mockResolvedValue(retargeted);
     f.client.setQueryData(nextKey, empty);
     f.client.setQueryData(receiverKey, empty);
@@ -269,7 +298,7 @@ describe('private carried review work', () => {
     f.api.reviewObligations.mockImplementation((pull) => pull === 3251 ? oldResponse : newResponse);
     f.render();
     f.render(<ReviewObligations number={3310} />);
-    f.render(<CarriedObligationDetail item={selected} onRetireFocus={onRetire} />);
+    f.render(<CarriedObligationDetail item={selected} receiver={3251} onRetireFocus={onRetire} />);
     const observer = (queryKey: typeof listKey) => {
       const query = f.client.getQueryCache().find({ queryKey })!;
       return new QueryObserver(f.client, { ...query.options, queryKey }).subscribe(() => {});
@@ -277,7 +306,8 @@ describe('private carried review work', () => {
     const unsubOld = observer(listKey);
     const unsubNew = observer(receiverKey);
     const invalidate = vi.spyOn(f.client, 'invalidateQueries');
-    const moved = { items: [{ ...selected, revision: 2, affected_pull_numbers: [3310] }] };
+    const moved = { items: [{ ...selected, revision: 2, affected_pull_numbers: retargeted.affected_pull_numbers }] };
+    const oldRefreshed = removed ? { items: [] } : moved;
     try {
       const query = f.client.getQueryCache().find({ queryKey: detailKey })!;
       await f.client.fetchQuery({ ...query.options, queryKey: detailKey });
@@ -291,10 +321,11 @@ describe('private carried review work', () => {
       expect(f.client.getQueryState(snapshotKey)?.isInvalidated).toBe(false);
       expect(f.client.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
       expect(f.client.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
-      expect(onRetire).not.toHaveBeenCalled();
-      resolveOld({ items: [] });
+      expect(onRetire).toHaveBeenCalledTimes(removed ? 1 : 0);
+      if (removed) expect(onRetire.mock.invocationCallOrder[0]).toBeLessThan(invalidate.mock.invocationCallOrder[0]);
+      resolveOld(oldRefreshed);
       resolveNew(moved);
-      await expect.poll(() => f.client.getQueryData(listKey)).toEqual({ items: [] });
+      await expect.poll(() => f.client.getQueryData(listKey)).toEqual(oldRefreshed);
       await expect.poll(() => f.client.getQueryData(receiverKey)).toEqual(moved);
     } finally {
       resolveOld({ items: [] });
@@ -418,6 +449,35 @@ describe('private carried review work', () => {
       expect(html).not.toContain('<strong>A longer fixture summary</strong>');
       expect(guard).toHaveBeenNthCalledWith(1, small);
       expect(guard).toHaveBeenNthCalledWith(2, overBudget);
+    } finally {
+      guard.mockRestore();
+      f.client.clear();
+    }
+  });
+
+  it('keeps normal retarget and resolution reason Markdown and falls back to literal text over budget', () => {
+    const f = fixture();
+    const large = '**A fixture reason which uses the literal fallback**';
+    const guard = vi.spyOn(reviewProviderText, 'reviewMarkdownNeedsLiteral').mockImplementation((value) => value === large);
+    const value: AdoptionObligationDetail = {
+      ...detail,
+      original: { ...detail.original, kind: 'route' },
+      revision: 3,
+      status: 'resolved',
+      retarget: { revision: 2, target_pull_number: 3310, reason: '**Retargeted**', actor_id: 'principal_one',
+        worker_id: 'worker_one', changed_at: '2026-10-16T01:06:00Z' },
+      resolution: { revision: 3, reason: '**Fixed**', evidence: [], actor_id: 'principal_one',
+        worker_id: 'worker_one', resolved_at: '2026-10-16T01:07:00Z' },
+    };
+    try {
+      const normal = f.render(<CarriedObligationContent value={value} />);
+      expect(normal).toContain('<strong>Retargeted</strong>');
+      expect(normal).toContain('<strong>Fixed</strong>');
+      const literal = f.render(<CarriedObligationContent value={{
+        ...value, retarget: { ...value.retarget!, reason: large }, resolution: { ...value.resolution!, reason: large },
+      }} />);
+      expect(literal.split(large)).toHaveLength(3);
+      expect(literal.match(/<pre class="full-text"/g)).toHaveLength(2);
     } finally {
       guard.mockRestore();
       f.client.clear();
