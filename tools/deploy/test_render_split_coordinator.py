@@ -138,6 +138,11 @@ class RenderTest(unittest.TestCase):
             ):
                 _literal_path_has_original_root(ast.parse(expression, mode='eval').body, old_root)
 
+    def test_refuses_unclassified_compound_path_operand(self):
+        node = ast.parse("'ordinary' / (first / second)", mode='eval').body
+        with self.assertRaisesRegex(ValueError, 'unsupported coordinator literal Path join'):
+            _literal_path_has_original_root(node, '/fixture')
+
     def test_reverse_path_literals_and_absolute_join_suffixes(self):
         root = '/fixture/archive'
 
