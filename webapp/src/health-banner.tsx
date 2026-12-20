@@ -56,18 +56,10 @@ function openHealthSummary(open: HealthIssue[]): string {
   return open.some((issue) => issue.severity === 'critical') ? `${count} (critical)` : count;
 }
 
-type StuckWorkDisplay =
-  | StuckWork
-  | {
-      kind: 'legacy_review_attention';
-      issue_id: string;
-      detail: string;
-      since: string;
-      reminders: number;
-    };
-
-export function healthVisible(list: HealthIssueList | undefined, projectID: string): boolean {
-  return list?.visible === true && list.operations_home_project_id === projectID;
+// Platform faults are instance-wide: a caller the server lets see them sees
+// them on every project page, not only on the operations home project.
+export function healthVisible(list: HealthIssueList | undefined): boolean {
+  return list?.visible === true;
 }
 
 export function healthQueryKey(session: Session) {
@@ -121,51 +113,33 @@ export function useHeaderPopover() {
   return ref;
 }
 
-// Minimal instance health notices: shown only in the operations home project
-// while a real fault is open. Agent work waits are never health issues; the
-// ones holding up the front of a queue after several owner reminders get their
-// own separate, non-critical stuck work line. Callers without access see nothing.
+// Two notices. Platform faults are instance-wide: shown on every project page
+// to a caller the server lets see them, while a real fault is open. Stuck work
+// is the current project's own work (quiet jobs, missing worker startups,
+// stalled reviews, PR waits whose owner ignored reminders or that have no
+// owner): shown to anyone who can read the project, never in another project.
 export function HealthBannerView({
   list,
-  projectID,
   session,
   placement = 'bars',
   healthStatus,
 }: {
   list?: HealthIssueList;
-  projectID: string;
   session?: Session;
   placement?: NoticePlacement;
   // The Health page filter in view, kept on links into issue details.
   healthStatus?: 'all' | 'resolved';
 }) {
-  if (!list || !list.visible || list.operations_home_project_id !== projectID) return null;
-  const existing = list.stuck_work ?? [];
-  const represented = new Set(existing.map((work) => work.issue_id));
-  const open = openHealthIssues(list);
+  if (!list) return null;
+  // Stuck work is this project's own work, for anyone who can read it; the
+  // server returns only the current project's rows.
+  const stuck = list.stuck_work ?? [];
+  const open = list.visible ? openHealthIssues(list) : [];
   const faults = new Map(
     list.issues
       .filter((issue) => issue.state === 'open' && issue.kind === 'controller_fault')
       .map((issue) => [issue.id, issue]),
   );
-  // Older servers still return stalled reviews as Health issues. Keep them
-  // visible in Stuck Work until the server emits the exact typed operation.
-  const stuck: StuckWorkDisplay[] = [
-    ...existing,
-    ...list.issues.flatMap((issue): StuckWorkDisplay[] =>
-      issue.state === 'open' && !isInstanceHealthIssue(issue) && !represented.has(issue.id)
-        ? [
-            {
-              kind: 'legacy_review_attention',
-              issue_id: issue.id,
-              detail: issue.detail,
-              since: issue.first_seen_at,
-              reminders: issue.reminders,
-            },
-          ]
-        : [],
-    ),
-  ];
   const criticalReviewIDs = new Set(
     list.issues
       .filter(
@@ -186,7 +160,6 @@ export function HealthBannerView({
           session={session}
           healthStatus={healthStatus}
           badge={badge}
-          noOperator={open.length === 0 && !list.operators_configured}
         />
       )}
     </>
@@ -252,20 +225,15 @@ function StuckWorkLine({
   session,
   healthStatus,
   badge,
-  noOperator,
 }: {
-  stuck: StuckWorkDisplay[];
+  stuck: StuckWork[];
   faults: Map<string, HealthIssue>;
   criticalReviewIDs: ReadonlySet<string>;
   session?: Session;
   healthStatus?: 'all' | 'resolved';
   badge: boolean;
-  // Shown here only while no instance health line carries the warning.
-  noOperator: boolean;
 }) {
-  const hasItems = stuck.some(
-    (work) => work.kind === 'legacy_review_attention' || work.kind === 'stuck_review_operation' || work.job_id,
-  );
+  const hasItems = stuck.some((work) => work.kind === 'stuck_review_operation' || work.job_id);
   const count = stuck.length;
   const critical = stuck.some((work) => work.issue_id !== undefined && criticalReviewIDs.has(work.issue_id));
   const label = hasItems
@@ -278,38 +246,36 @@ function StuckWorkLine({
       <summary>
         {label}
         {critical ? ' (critical)' : ''}
-        {noOperator ? ' - no operator assigned' : ''}
       </summary>
       <ul>
         {stuck.map((work) =>
-          work.kind === 'legacy_review_attention' || work.kind === 'stuck_review_operation' ? (
+          work.kind === 'stuck_review_operation' ? (
             <li key={work.issue_id}>
               <strong>{criticalReviewIDs.has(work.issue_id ?? '') ? 'Critical: ' : ''}Review needs attention.</strong>{' '}
               {work.detail}{' '}
               <span className="health-banner-meta">
                 First seen <RelativeTime value={work.since} />.
               </span>
-              {work.kind === 'stuck_review_operation' &&
-                work.related_issue_ids?.map((id) => {
-                  const fault = faults.get(id);
-                  if (!fault) return null;
-                  const title = healthIssueLabel(fault);
-                  return (
-                    <p key={id}>
-                      {session ? (
-                        <a
-                          href={`${projectHome(session.project)}/health/${encodeURIComponent(id)}${healthStatus ? `?status=${healthStatus}` : ''}`}
-                        >
-                          {title}
-                        </a>
-                      ) : (
-                        title
-                      )}
-                      {': '}
-                      {fault.detail}
-                    </p>
-                  );
-                })}
+              {work.related_issue_ids?.map((id) => {
+                const fault = faults.get(id);
+                if (!fault) return null;
+                const title = healthIssueLabel(fault);
+                return (
+                  <p key={id}>
+                    {session ? (
+                      <a
+                        href={`${projectHome(session.project)}/health/${encodeURIComponent(id)}${healthStatus ? `?status=${healthStatus}` : ''}`}
+                      >
+                        {title}
+                      </a>
+                    ) : (
+                      title
+                    )}
+                    {': '}
+                    {fault.detail}
+                  </p>
+                );
+              })}
             </li>
           ) : (
             <li key={`${work.project_id}/${work.kind ?? 'pr'}/${work.job_id ?? work.pull_number}`}>
@@ -466,9 +432,7 @@ export function HealthBanner({ session, placement }: { session: Session; placeme
   const healthStatus = onHealth && (status === 'all' || status === 'resolved') ? status : undefined;
   const list = query.data;
   const announcement =
-    placement === 'bars' && list && healthVisible(list, session.project.id)
-      ? openHealthSummary(openHealthIssues(list))
-      : '';
+    placement === 'bars' && list && healthVisible(list) ? openHealthSummary(openHealthIssues(list)) : '';
   return (
     <>
       {placement === 'bars' && (
@@ -476,15 +440,7 @@ export function HealthBanner({ session, placement }: { session: Session; placeme
           {announcement}
         </p>
       )}
-      {shown && (
-        <HealthBannerView
-          list={list}
-          projectID={session.project.id}
-          session={session}
-          placement={placement}
-          healthStatus={healthStatus}
-        />
-      )}
+      {shown && <HealthBannerView list={list} session={session} placement={placement} healthStatus={healthStatus} />}
     </>
   );
 }

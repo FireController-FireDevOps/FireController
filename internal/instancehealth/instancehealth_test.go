@@ -350,6 +350,15 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.other+"/health/issues", outsider, "", nil); json.Unmarshal(w.Body.Bytes(), &list) != nil || list.Visible || len(list.Issues) != 0 {
 		t.Fatal("caller without access saw issues", w.Body.String())
 	}
+	// The same home manager sees platform faults from any project they open.
+	sum := sha256.Sum256([]byte(manager))
+	if _, err := f.store.DB().Exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write) SELECT id,?,1,0 FROM credentials WHERE token_sha256=?`, f.other, hex.EncodeToString(sum[:])); err != nil {
+		t.Fatal(err)
+	}
+	var elsewhere instancehealth.IssueList
+	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.other+"/health/issues", manager, "", nil); json.Unmarshal(w.Body.Bytes(), &elsewhere) != nil || !elsewhere.Visible || len(elsewhere.Issues) != 1 {
+		t.Fatal("home manager lost platform faults outside the home project", w.Body.String())
+	}
 	if w := f.do(http.MethodGet, base+"/issues", manager, "", nil); json.Unmarshal(w.Body.Bytes(), &list) != nil || list.OperationsHomeProjectID != f.home || len(list.Issues) != 1 || list.Issues[0].Kind != "memory_high" {
 		t.Fatal("open list wrong", w.Body.String())
 	}
@@ -817,12 +826,17 @@ WHERE project_id=? AND number=7 ORDER BY version_revision DESC LIMIT 1`, f.other
 	}
 	// PR #7 targets main, so it is at the front of its queue, and its owner
 	// ignored several reminders: one stuck work line, still not an issue.
+	// It is the other project's work: shown on that project, never on home.
 	var list instancehealth.IssueList
-	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.home+"/health/issues?stuck_work=true", f.admin, "", nil); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
+	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.other+"/health/issues?stuck_work=true", f.admin, "", nil); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if len(list.Issues) != 0 || len(list.StuckWork) != 1 || list.StuckWork[0].PullNumber != 7 || list.StuckWork[0].ProjectID != f.other {
 		t.Fatalf("stuck work: %+v", list)
+	}
+	var home instancehealth.IssueList
+	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.home+"/health/issues?stuck_work=true", f.admin, "", nil); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &home) != nil || len(home.StuckWork) != 0 {
+		t.Fatalf("another project's stuck work leaked into home: %d %+v", w.Code, home)
 	}
 	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.home+"/health/issues", f.admin, "", nil); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "stuck_work") {
 		t.Fatal("stuck_work must be opt-in for strict clients", w.Body.String())
@@ -962,7 +976,7 @@ func TestUnownedWaitsGoStraightToStuckWork(t *testing.T) {
 		t.Fatal("unowned waits must send no notice", notices, err)
 	}
 	var list instancehealth.IssueList
-	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.home+"/health/issues?stuck_work=true", f.admin, "", nil); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
+	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.other+"/health/issues?stuck_work=true", f.admin, "", nil); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if len(list.Issues) != 0 || len(list.StuckWork) != 1 || !list.StuckWork[0].Unowned || list.StuckWork[0].PullNumber != 7 || list.StuckWork[0].ProjectID != f.other {

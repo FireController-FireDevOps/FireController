@@ -94,7 +94,7 @@ function Resolve({ issue }: { issue: HealthIssue }) {
       }));
       for (const scope of ['banner', 'recent'] as const) {
         queryClient.setQueryData([...queryKey, scope], (list?: HealthIssueList) =>
-          applyConfirmedHealthResolution(list, session.project.id, resolved, scope === 'banner'),
+          applyConfirmedHealthResolution(list, resolved, scope === 'banner'),
         );
       }
       await queryClient.invalidateQueries({ queryKey });
@@ -214,13 +214,12 @@ function mergeIssueSnapshots(candidate: HealthIssue, current?: HealthIssue): Hea
 
 export function applyConfirmedHealthResolution(
   list: HealthIssueList | undefined,
-  projectID: string,
   resolved: HealthIssue,
   openOnly: boolean,
 ): HealthIssueList | undefined {
   if (
     !list ||
-    !healthVisible(list, projectID) ||
+    !healthVisible(list) ||
     resolved.state !== 'resolved' ||
     !list.issues.some((issue) => issue.id === resolved.id)
   )
@@ -263,7 +262,7 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
     refetchOnReconnect: false,
     retry: false,
   });
-  const list = healthVisible(query.data, session.project.id) ? query.data : undefined;
+  const list = healthVisible(query.data) ? query.data : undefined;
   const issues = (list?.issues ?? []).filter((issue) => isIndependentHealthIssue(issue, related));
   // Keep pagination even when the ordinary display filter hides every row on a page.
   const page = list?.page ? { items: issues, has_more: list.page.has_more, cursor: list.page.next_cursor } : undefined;
@@ -316,7 +315,7 @@ function HealthList({ open, related }: { open: HealthIssue[]; related: Set<strin
   const selected = search.get('status');
   const status = selected === 'all' || selected === 'resolved' ? selected : 'open';
   const query = useRecentHealthIssues(session, status !== 'open');
-  const recent = healthVisible(query.data, session.project.id) ? (query.data?.issues ?? []) : [];
+  const recent = healthVisible(query.data) ? (query.data?.issues ?? []) : [];
   // History can change a matching Open row, but cannot add Open membership.
   const byID = new Map(open.map((issue) => [issue.id, issue]));
   for (const issue of recent) {
@@ -385,9 +384,7 @@ function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
   const { session } = useWorkspace();
   const query = useHealthIssue(session, id);
   const history = useRecentHealthIssues(session, false).data;
-  const matching = healthVisible(history, session.project.id)
-    ? history?.issues.find((issue) => issue.id === id)
-    : undefined;
+  const matching = healthVisible(history) ? history?.issues.find((issue) => issue.id === id) : undefined;
   const issue =
     query.data && isInstanceHealthIssue(query.data)
       ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), matching)
@@ -412,7 +409,7 @@ export function HealthPage() {
   const { issueId } = useParams();
   const [search] = useSearchParams();
   const visibility = useHealthBannerIssues(session);
-  const visible = healthVisible(visibility.data, session.project.id);
+  const visible = healthVisible(visibility.data);
   const stale = visible && isTemporaryHealthReadError(visibility.error);
   const filter = search.get('status');
   const back = `${home}/health${filter === 'all' || filter === 'resolved' ? `?status=${filter}` : ''}`;

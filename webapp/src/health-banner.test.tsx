@@ -5,36 +5,64 @@ import type { HealthIssue, HealthIssueList } from './api';
 import type { Session } from './workspace';
 
 describe('health banner', () => {
-  it('keeps the missing-operator warning on exactly one available summary', () => {
+  it('puts the missing-operator warning on the platform line only', () => {
     const stamp = '2026-01-01T00:00:00Z';
-    const stuck: HealthIssue = {
-      id: 'stuck',
-      kind: 'stuck_review_operation',
+    const disk: HealthIssue = {
+      id: 'disk',
+      kind: 'disk_low',
       state: 'open',
       severity: 'warning',
       first_seen_at: stamp,
       last_seen_at: stamp,
       occurrences: 1,
       reminders: 0,
-      detail: 'Review.',
+      detail: 'Disk.',
     };
-    const list: HealthIssueList = {
+    const work = { project_id: 'p', pull_number: 7, detail: 'PR #7 needs attention.', since: stamp, reminders: 3 };
+    const list = {
       visible: true,
       operations_home_project_id: 'project_home',
       operators_configured: false,
-      issues: [stuck],
-    };
-    const render = (value: HealthIssueList) =>
-      renderToStaticMarkup(<HealthBannerView list={value} projectID="project_home" />);
-    const grouped = render(list);
-    expect(grouped).toContain('<summary>1 stuck work item - no operator assigned</summary>');
-    expect(grouped.match(/no operator assigned/g)).toHaveLength(1);
-
-    const mixed = render({ ...list, issues: [stuck, { ...stuck, id: 'disk', kind: 'disk_low' }] });
+      issues: [disk],
+      stuck_work: [work],
+    } as unknown as HealthIssueList;
+    const render = (value: HealthIssueList) => renderToStaticMarkup(<HealthBannerView list={value} />);
+    const mixed = render(list);
     expect(mixed).toContain('<summary>1 instance health issue is open - no operator assigned</summary>');
-    expect(mixed).toContain('<summary>1 stuck work item</summary>');
+    expect(mixed).toContain('<summary>1 PR has stuck work</summary>');
     expect(mixed.match(/no operator assigned/g)).toHaveLength(1);
-    expect(render({ ...list, operators_configured: true })).not.toContain('no operator assigned');
+    expect(render({ ...list, issues: [] })).not.toContain('no operator assigned');
+  });
+
+  it("shows a project's stuck work to a reader who cannot see platform faults", () => {
+    const stamp = '2026-01-01T00:00:00Z';
+    const html = renderToStaticMarkup(
+      <HealthBannerView
+        list={
+          {
+            visible: false,
+            operators_configured: false,
+            issues: [],
+            stuck_work: [
+              {
+                project_id: 'p',
+                job_id: 'job_a',
+                kind: 'job_quiet',
+                detail: 'Ship it: No recent progress.',
+                since: stamp,
+                reminders: 1,
+              },
+            ],
+          } as unknown as HealthIssueList
+        }
+      />,
+    );
+    expect(html).toContain('1 stuck work item');
+    expect(html).toContain('Ship it: No recent progress.');
+    expect(html).not.toContain('instance health issue');
+    expect(
+      renderToStaticMarkup(<HealthBannerView list={{ visible: false, operators_configured: false, issues: [] }} />),
+    ).toBe('');
   });
 
   it('shows plain labels and relative times, never raw kinds, IDs or timestamps', () => {
@@ -57,8 +85,19 @@ describe('health banner', () => {
           reminders: 0,
         },
       ],
+      stuck_work: [
+        {
+          kind: 'stuck_review_operation',
+          issue_id: 'issue_1',
+          project_id: 'project_x',
+          pull_number: 3525,
+          since: firstSeen,
+          reminders: 0,
+          detail: 'FireMUD PR #3525: a Hosted review that finished 2 days ago could not be read.',
+        },
+      ],
     } as unknown as HealthIssueList;
-    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    const html = renderToStaticMarkup(<HealthBannerView list={list} />);
     const text = html.replace(/<[^>]+>/g, '');
     expect(text).toContain('Review needs attention.');
     expect(html).toContain('stuck-work');
@@ -93,16 +132,16 @@ describe('health banner', () => {
       reminders: 0,
       detail: issue.detail,
     };
-    for (const projected of [false, true]) {
+    {
       for (const severity of ['warning', 'critical'] as const) {
         const list: HealthIssueList = {
           visible: true,
           operations_home_project_id: 'home',
           operators_configured: true,
           issues: [{ ...issue, severity }],
-          stuck_work: projected ? [work] : [],
+          stuck_work: [work],
         };
-        const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="home" />);
+        const html = renderToStaticMarkup(<HealthBannerView list={list} />);
         expect(html).toContain(
           'role="status"><summary>1 stuck work item' + (severity === 'critical' ? ' (critical)' : '') + '</summary>',
         );
@@ -164,25 +203,18 @@ describe('health banner', () => {
         },
       ],
     };
-    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    const html = renderToStaticMarkup(<HealthBannerView list={list} />);
     expect(html).toContain('2 instance health issues are open');
     expect(html).toContain('Unrelated fault stays in Health.');
     expect(html.match(/Exact related report detail[.]/g)).toHaveLength(1);
     const stuck = html.indexOf('stuck-work');
     expect(html.indexOf('Exact related report detail.')).toBeGreaterThan(stuck);
-    const legacy = renderToStaticMarkup(
-      <HealthBannerView list={{ ...list, stuck_work: [] }} projectID="project_home" />,
-    );
-    expect(legacy).toContain('3 instance health issues are open');
-    expect(legacy.indexOf('Exact related report detail.')).toBeLessThan(legacy.indexOf('stuck-work'));
     expect(html).toContain('Local backup.');
     expect(html).toContain('1 stuck work item');
     expect(html).toContain('FireMUD PR #3525 Hosted review stopped.');
     expect(html).not.toContain('Old review copy.');
     for (const placement of ['badges', 'menu'] as const) {
-      const header = renderToStaticMarkup(
-        <HealthBannerView list={list} projectID="project_home" placement={placement} />,
-      );
+      const header = renderToStaticMarkup(<HealthBannerView list={list} placement={placement} />);
       expect(header.match(/FireMUD PR #3525 Hosted review stopped[.]/g)).toHaveLength(1);
       expect(header.match(/Exact related report detail[.]/g)).toHaveLength(1);
       expect(header).not.toContain('Old review copy.');
@@ -199,7 +231,7 @@ describe('health banner', () => {
       stuck_work: [{ project_id: 'p', pull_number: 7, detail: 'PR #7 needs attention.', since: at, reminders: 1 }],
     } as unknown as HealthIssueList;
     const render = (placement: 'bars' | 'badges' | 'menu') =>
-      renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" placement={placement} />);
+      renderToStaticMarkup(<HealthBannerView list={list} placement={placement} />);
     const badges = render('badges');
     expect(badges).toContain('class="mast-notices" role="group" aria-label="Health and stuck work"');
     expect(badges.match(/<details name="header-popover" class="[^"]*mast-notice"/gu)).toHaveLength(2);
@@ -230,7 +262,7 @@ describe('health banner', () => {
         },
       ],
     } as unknown as HealthIssueList;
-    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    const html = renderToStaticMarkup(<HealthBannerView list={list} />);
     const text = html.replace(/<[^>]+>/g, '');
     expect(html).toContain('stuck-work');
     expect(html).not.toContain('health-banner-critical');
@@ -253,7 +285,7 @@ describe('health banner', () => {
           project_name: 'Demo',
           job_id: 'job_one',
           kind: 'job_quiet',
-          detail: 'Demo · Ready daily report: No recent progress.',
+          detail: 'Ready daily report: No recent progress.',
           since,
           reminders: 1,
         },
@@ -262,13 +294,13 @@ describe('health banner', () => {
           project_name: 'Demo',
           job_id: 'job_two',
           kind: 'worker_startup_missing',
-          detail: 'Demo · Update help: Startup receipt missing.',
+          detail: 'Update help: Startup receipt missing.',
           since,
           reminders: 0,
         },
       ],
     };
-    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    const html = renderToStaticMarkup(<HealthBannerView list={list} />);
     expect(html).toContain('2 stuck work items');
     expect(html).toContain('No recent progress.');
     expect(html).toContain('Startup receipt missing.');
@@ -314,11 +346,11 @@ describe('health banner', () => {
       ],
     } as unknown as HealthIssueList;
     const session = { project: { id: 'project_home' } } as unknown as Session;
-    const plain = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" session={session} />);
+    const plain = renderToStaticMarkup(<HealthBannerView list={list} session={session} />);
     expect(plain).toContain('href="/projects/project_home/health/related"');
     for (const healthStatus of ['all', 'resolved'] as const) {
       const filtered = renderToStaticMarkup(
-        <HealthBannerView list={list} projectID="project_home" session={session} healthStatus={healthStatus} />,
+        <HealthBannerView list={list} session={session} healthStatus={healthStatus} />,
       );
       expect(filtered).toContain(`href="/projects/project_home/health/related?status=${healthStatus}"`);
       expect(filtered.match(/related detail[.]/g)).toHaveLength(1);

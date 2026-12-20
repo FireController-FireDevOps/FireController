@@ -151,17 +151,21 @@ describe('Opt-in health issue browser', () => {
     expect(html).not.toMatch(/aria-label="Next health issues"[^>]*disabled/u);
   });
 
-  it('does not show another home project’s rows or continuation', () => {
-    const html = renderBrowse({
+  it('pages platform faults from any project, and nothing without access', () => {
+    const page = { has_more: true, next_cursor: 'fixture.cursor' };
+    const elsewhere = renderBrowse({
       visible: true,
       operators_configured: true,
       operations_home_project_id: 'project_other',
       issues: [open],
-      page: { has_more: true, next_cursor: 'fixture.cursor' },
+      page,
     });
-    expect(html).toContain('Paged browsing is unavailable');
-    expect(html).not.toContain(open.id);
-    expect(html).toMatch(/aria-label="Next health issues"[^>]*disabled/u);
+    expect(elsewhere).not.toContain('Paged browsing is unavailable');
+    expect(elsewhere).toContain('Branch CI is red');
+    const hidden = renderBrowse({ visible: false, operators_configured: false, issues: [open], page });
+    expect(hidden).toContain('Paged browsing is unavailable');
+    expect(hidden).not.toContain(open.id);
+    expect(hidden).toMatch(/aria-label="Next health issues"[^>]*disabled/u);
   });
 });
 
@@ -278,18 +282,21 @@ describe('Health page', () => {
       stuck_work: [],
     };
     const receipt = { ...open, state: 'resolved' as const, resolved_at: resolved.resolved_at };
-    expect(applyConfirmedHealthResolution(list, 'project_home', receipt, true)).toEqual({ ...list, issues: [] });
-    expect(applyConfirmedHealthResolution(list, 'project_home', receipt, false)).toEqual({
+    expect(applyConfirmedHealthResolution(list, receipt, true)).toEqual({ ...list, issues: [] });
+    expect(applyConfirmedHealthResolution(list, receipt, false)).toEqual({
       ...list,
       issues: [receipt],
     });
-    expect(applyConfirmedHealthResolution(list, 'another_project', receipt, true)).toBe(list);
+    expect(applyConfirmedHealthResolution({ ...list, visible: false }, receipt, true)).toEqual({
+      ...list,
+      visible: false,
+    });
   });
 
-  it('shows an empty state and keeps the page scoped to the operations home project', () => {
+  it('shows an empty state and shows platform faults in every project the operator opens', () => {
     expect(render('', true, [resolved])).toContain('Nothing here yet.');
     const foreignProject = render('?status=all', true, [open], 'project_other');
-    expect(foreignProject).toContain('Health issues are unavailable in this project.');
-    expect(foreignProject).not.toContain('The branch check failed.');
+    expect(foreignProject).not.toContain('Health issues are unavailable in this project.');
+    expect(foreignProject).toContain('The branch check failed.');
   });
 });

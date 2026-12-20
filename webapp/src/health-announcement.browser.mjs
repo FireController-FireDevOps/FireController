@@ -28,8 +28,8 @@ const issue = {
   first_seen_at: stamp, last_seen_at: stamp, occurrences: 1, reminders: 0, detail: 'Restore proof failed.',
 };
 client.setQueryData(key, empty);
-window.pollHealth = state => client.setQueryData(key, state === 'foreign'
-  ? { ...empty, operations_home_project_id: 'project_foreign', issues: [issue] }
+window.pollHealth = state => client.setQueryData(key, state === 'hidden'
+  ? { ...empty, visible: false, issues: [issue] }
   : { ...empty, issues: [{ ...issue, state }] });
 createRoot(document.getElementById('fixture')).render(h(QueryClientProvider, { client },
   h(MemoryRouter, null, ...['badges', 'menu', 'bars'].map(placement =>
@@ -91,7 +91,7 @@ test('one health live region survives result and layout changes', async () => {
     await expect(healthNotice).toHaveCount(0);
     await check('open', critical);
     await expect(healthNotice.locator('summary')).toHaveText(critical);
-    await check('foreign', '');
+    await check('hidden', '');
     await expect(healthNotice).toHaveCount(0);
   } finally {
     try { await browser?.close(); } finally { await server.close(); }

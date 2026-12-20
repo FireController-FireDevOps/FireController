@@ -237,7 +237,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		}
 	case "health list", "health read", "health resolve", "health settings", "health test-push", "health report":
 		out.Documentation = "docs/instance-health.md"
-		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and, in the operations home project, to its operator workers and managers. Change the home and operators with fc settings set settings.health.operations_home and settings.health.operators (instance administrator). Writes generate a key when omitted."
+		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Change the home and operators with fc settings set settings.health.operations_home and settings.health.operators (instance administrator). Writes generate a key when omitted."
 		switch strings.TrimPrefix(operation, "health ") {
 		case "list":
 			args = "[--all] [--limit N]"

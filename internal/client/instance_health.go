@@ -118,7 +118,7 @@ func (c *Client) healthIssues(ctx context.Context, all bool, limit int, paged bo
 		return HealthIssueList{}, invalidResponse()
 	}
 	if !result.Visible {
-		return HealthIssueList{}, fail("forbidden", "Instance health is visible to instance administrators and, in the operations home project, to its operator workers and project managers.", "Use an operator worker or a manager credential of the operations home project.", 403)
+		return HealthIssueList{}, fail("forbidden", "Instance health is visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers.", "Use an operator worker or a manager credential of the operations home project.", 403)
 	}
 	if paged && (result.Page == nil || result.Page.HasMore != (result.Page.NextCursor != "") || result.Page.HasMore && len(result.Issues) == 0) {
 		return HealthIssueList{}, invalidResponse()

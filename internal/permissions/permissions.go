@@ -52,7 +52,7 @@ var conditionRules = []conditionRule{
 	{HostStream, Manager, "A host query parameter requires a native project-management bearer."},
 	{Capability, InstanceAdmin, "Establishing or changing a capability binding requires instance administration."},
 	{SelectableCapability, Manager, "For an installed capability marked manager-selectable, project management can authorize a new binding."},
-	{HealthVisible, InstanceAdmin, "Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there."},
+	{HealthVisible, InstanceAdmin, "Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project."},
 	{HealthSettings, InstanceAdmin, "Instance administration is checked inside the mutation after project write admission."},
 	{InstanceVariable, InstanceAdmin, "An instance-wide operator variable requires instance administration inside the mutation."},
 	{InstanceSetting, InstanceAdmin, "An instance-scope write requires an instance administrator credential in the mutation and during receipt replay."},

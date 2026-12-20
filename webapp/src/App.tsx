@@ -1593,7 +1593,7 @@ export function Workspace({
             <NavLink to={`${home}/jobs`}>{jobsHeading}</NavLink>
             <NavLink to={`${home}/workers`}>{workersHeading}</NavLink>
             <NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink>
-            {healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}
+            {healthVisible(health.data) && <NavLink to={`${home}/health`}>Health</NavLink>}
             {session.api.browserCapabilities.allow_writes && <NavLink to={`${home}/settings`}>Settings</NavLink>}
           </nav>
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />

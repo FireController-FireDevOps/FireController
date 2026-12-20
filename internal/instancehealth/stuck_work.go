@@ -12,10 +12,12 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-// StuckWork is one agent work wait the operators should see although it is
-// not a health issue: it blocks the PR at the front of a queue and its owner
-// has ignored several reminders, or its PR has no review owner at all (any
-// queued PR, at once: nobody else would notice). Never critical or pushed.
+// StuckWork is one of a project's own work waits that its readers should see
+// on the project's page although it is not a health issue: it blocks the PR
+// at the front of a queue and its owner has ignored several reminders, or its
+// PR has no review owner at all (any queued PR, at once: nobody else would
+// notice), or it is a quiet job, a missing worker startup or a stalled review.
+// It is never shown in another project and never pushed.
 type StuckWork struct {
 	ProjectID   string `json:"project_id"`
 	ProjectName string `json:"project_name"`
@@ -43,11 +45,12 @@ var stuckWorkPull = regexp.MustCompile(`#([0-9]{1,10}) `)
 var stuckWorkProject = regexp.MustCompile(`\bproject_[0-9a-f]{32}\b`)
 
 // readStuckWork lists open owned waits past the reminder threshold whose PR
-// is at the front of its queue, and unowned waits on any queued PR.
-// Read-only and bounded.
-func readStuckWork(ctx context.Context, tx *sql.Tx) ([]StuckWork, error) {
+// is at the front of its queue, and unowned waits on any queued PR, for one
+// project. Read-only and bounded.
+func readStuckWork(ctx context.Context, tx *sql.Tx, project string) ([]StuckWork, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT i.project_id,i.subject,i.detail,i.first_seen_at,i.reminders FROM instance_health_issues i
- WHERE i.state='open' AND i.kind='review_blocked' AND (i.recipient<>'' AND i.reminders>=? OR i.recipient='') ORDER BY i.first_seen_at LIMIT 50`, stuckWorkReminders)
+ WHERE i.state='open' AND i.kind='review_blocked' AND (i.recipient<>'' AND i.reminders>=? OR i.recipient='')
+ AND (i.project_id=? OR i.project_id='' AND instr(i.subject,?)>0) ORDER BY i.first_seen_at LIMIT 50`, stuckWorkReminders, project, project)
 	if err != nil {
 		return nil, err
 	}
@@ -61,9 +64,9 @@ func readStuckWork(ctx context.Context, tx *sql.Tx) ([]StuckWork, error) {
 		}
 		if w.ProjectID == "" {
 			w.Unowned, w.ProjectID = true, stuckWorkProject.FindString(subject)
-			if w.ProjectID == "" {
-				continue
-			}
+		}
+		if w.ProjectID != project {
+			continue
 		}
 		match := stuckWorkPull.FindStringSubmatch(subject + " ")
 		if match == nil {
@@ -104,12 +107,12 @@ func readStuckWork(ctx context.Context, tx *sql.Tx) ([]StuckWork, error) {
 			out = append(out, w)
 		}
 	}
-	return appendStuckJobs(ctx, tx, out)
+	return appendStuckJobs(ctx, tx, out, project)
 }
 
 // readStuckReviewOperations projects open detector findings with retained typed
 // review identity. Keep the underlying issues unchanged for triage and history.
-func readStuckReviewOperations(ctx context.Context, tx *sql.Tx, issues []Issue) ([]StuckWork, error) {
+func readStuckReviewOperations(ctx context.Context, tx *sql.Tx, issues []Issue, project string) ([]StuckWork, error) {
 	type faultReference struct{ project, reference string }
 	faults := map[faultReference][]string{}
 	for _, issue := range issues {
@@ -133,9 +136,9 @@ func readStuckReviewOperations(ctx context.Context, tx *sql.Tx, issues []Issue) 
  JOIN projects p ON p.id=o.project_id
  LEFT JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.project_id=o.project_id AND a.operation_id=o.id
  WHERE i.kind='stuck_review_operation' AND i.state='open' AND i.recipient=''
-   AND o.pull_number>0 AND o.channel IN ('cli','hosted')
+   AND o.pull_number>0 AND o.channel IN ('cli','hosted') AND p.id=?
    AND NOT EXISTS(SELECT 1 FROM project_archives archived WHERE archived.project_id=p.id)
- ORDER BY i.first_seen_at,i.id LIMIT 50`)
+ ORDER BY i.first_seen_at,i.id LIMIT 50`, project)
 	if err != nil {
 		return nil, err
 	}
@@ -157,18 +160,19 @@ func readStuckReviewOperations(ctx context.Context, tx *sql.Tx, issues []Issue) 
 	return out, rows.Err()
 }
 
-func appendStuckJobs(ctx context.Context, tx *sql.Tx, out []StuckWork) ([]StuckWork, error) {
+func appendStuckJobs(ctx context.Context, tx *sql.Tx, out []StuckWork, project string) ([]StuckWork, error) {
 	rows, err := tx.QueryContext(ctx, `WITH waits AS (
 		SELECT kind,substr(subject,1,instr(subject,'/')-1) AS project,
 		       substr(subject,instr(subject,'/')+1) AS resource, first_seen_at,reminders,recipient
 		FROM instance_health_issues WHERE state='open' AND kind IN ('job_quiet','worker_startup_missing')
+		AND substr(subject,1,instr(subject,'/')-1)=?
 	)
 	SELECT w.project,p.name,j.id,j.title,w.kind,w.first_seen_at,w.reminders,w.recipient=''
 	FROM waits w JOIN projects p ON p.id=w.project
 	LEFT JOIN worker_launches l ON l.project_id=w.project AND l.id=w.resource AND w.kind='worker_startup_missing'
 	JOIN jobs j ON j.project_id=w.project AND j.id=CASE WHEN w.kind='job_quiet' THEN w.resource ELSE l.job_id END
 	WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project)
-	ORDER BY w.first_seen_at,j.id LIMIT 50`)
+	ORDER BY w.first_seen_at,j.id LIMIT 50`, project)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +188,7 @@ func appendStuckJobs(ctx context.Context, tx *sql.Tx, out []StuckWork) ([]StuckW
 		if work.Kind == workerStartupKind {
 			label = "Startup receipt missing"
 		}
-		work.Detail = fmt.Sprintf("%s · %s: %s.", work.ProjectName, title, label)
+		work.Detail = fmt.Sprintf("%s: %s.", title, label)
 		out = append(out, work)
 	}
 	return out, rows.Err()

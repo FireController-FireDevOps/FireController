@@ -197,7 +197,7 @@ func respond(w http.ResponseWriter, value any, err error) {
 }
 
 func forbidden() error {
-	return core.Fail("forbidden", "Instance health is visible to instance administrators and, in the operations home project, to its operator workers and project managers.", 403)
+	return core.Fail("forbidden", "Instance health is visible to instance administrators, the operations home project's managers and, in that project, its operator workers.", 403)
 }
 
 func adminRequired() error {
@@ -205,23 +205,32 @@ func adminRequired() error {
 }
 
 // visible checks the caller inside its authorized snapshot: an instance
-// administrator from any project, or in the operations home project a
-// configured operator worker or a project manager.
+// administrator or a manager of the operations home project, from any
+// project, or in the operations home project a configured operator worker.
 func visible(ctx context.Context, tx *sql.Tx, scope core.Scope) (string, error) {
 	var home string
 	err := tx.QueryRowContext(ctx, `SELECT operations_home_project_id FROM instance_health_settings WHERE id=1`).Scan(&home)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	if home != "" && home == scope.ProjectID {
-		var operator bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)`, home, scope.WorkerID).Scan(&operator); err != nil {
-			return "", err
+	if home != "" {
+		if home == scope.ProjectID && scope.WorkerID != "" {
+			var operator bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)`, home, scope.WorkerID).Scan(&operator); err != nil {
+				return "", err
+			}
+			if operator {
+				return home, nil
+			}
 		}
-		if operator && scope.WorkerID != "" {
-			return home, nil
+		// The same person managing the operations home project sees platform
+		// faults from every project they open. A worker credential is bound to
+		// its own project, so outside the home project it is checked as none.
+		worker := scope.WorkerID
+		if home != scope.ProjectID {
+			worker = ""
 		}
-		if err = core.CheckProjectAdministrator(ctx, tx, home, scope.PrincipalID, scope.WorkerID); err == nil {
+		if err = core.CheckProjectAdministrator(ctx, tx, home, scope.PrincipalID, worker); err == nil {
 			return home, nil
 		}
 		var failure *core.Error
@@ -284,12 +293,19 @@ func listIssues(store *core.Store) http.HandlerFunc {
 		filterKey := "health-issues/cursor-v1/" + state
 		result := IssueList{Issues: []Issue{}}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			// Stuck work is this project's own work, for anyone who can read
+			// the project. Platform faults are for the operators only.
+			if withStuck {
+				if result.StuckWork, err = readStuckWork(ctx, tx, scope.ProjectID); err != nil {
+					return err
+				}
+			}
 			home, err := visible(ctx, tx, scope)
 			var failure *core.Error
 			if errors.As(err, &failure) && failure.Code == "forbidden" {
 				// Browsers ask from every project; a caller without access
 				// learns only that, without an error response.
-				return nil
+				return appendStuckReviews(ctx, tx, &result, scope.ProjectID, withStuck)
 			}
 			if err != nil {
 				return err
@@ -304,11 +320,6 @@ func listIssues(store *core.Store) http.HandlerFunc {
 			filter := `WHERE state='open' AND ` + operatorIssue
 			if state == "all" {
 				filter = `WHERE ` + operatorIssue
-			}
-			if withStuck {
-				if result.StuckWork, err = readStuckWork(ctx, tx); err != nil {
-					return err
-				}
 			}
 			order, scanLimit := "state DESC,last_seen_at DESC", limit
 			args := []any{}
@@ -357,20 +368,27 @@ func listIssues(store *core.Store) http.HandlerFunc {
 					result.Page.NextCursor = store.Cursor(scope, filterKey, string(key))
 				}
 			}
-			if withStuck {
-				if err = rows.Close(); err != nil {
-					return err
-				}
-				reviews, err := readStuckReviewOperations(ctx, tx, result.Issues)
-				if err != nil {
-					return err
-				}
-				result.StuckWork = append(result.StuckWork, reviews...)
+			if err = rows.Close(); err != nil {
+				return err
 			}
-			return nil
+			return appendStuckReviews(ctx, tx, &result, scope.ProjectID, withStuck)
 		})
 		respond(w, result, err)
 	}
+}
+
+// appendStuckReviews adds the project's stalled review operations to its stuck
+// work, linked to the controller faults this caller can see.
+func appendStuckReviews(ctx context.Context, tx *sql.Tx, result *IssueList, project string, withStuck bool) error {
+	if !withStuck {
+		return nil
+	}
+	reviews, err := readStuckReviewOperations(ctx, tx, result.Issues, project)
+	if err != nil {
+		return err
+	}
+	result.StuckWork = append(result.StuckWork, reviews...)
+	return nil
 }
 
 func readIssue(store *core.Store) http.HandlerFunc {

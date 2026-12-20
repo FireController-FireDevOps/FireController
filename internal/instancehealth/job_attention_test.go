@@ -74,12 +74,24 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 	if active(creator, quiet.ID) != 1 || active(creator, waiting.ID) != 0 {
 		t.Fatal("quiet notice was missed or a legitimate wait was flagged")
 	}
+	// A plain project reader sees its project's stuck work but no platform
+	// faults; the operations home project shows none of it.
 	var list instancehealth.IssueList
-	require(http.MethodGet, health+"/issues?stuck_work=true", f.admin, "", nil, &list, 200)
-	if len(list.StuckWork) != 2 || active(f.operator, quiet.ID) != 0 || active(f.operator, launch.JobID) != 0 {
+	require(http.MethodGet, project+"/health/issues?stuck_work=true", token, creator, nil, &list, 200)
+	if list.Visible || len(list.StuckWork) != 2 || active(f.operator, quiet.ID) != 0 || active(f.operator, launch.JobID) != 0 {
 		t.Fatalf("work conditions left the owner/stuck-work surfaces: %+v", list)
 	}
-	for _, issue := range list.Issues {
+	for _, work := range list.StuckWork {
+		if work.ProjectID != f.other || strings.Contains(work.Detail, " · ") {
+			t.Fatalf("stuck work row not for this project page: %+v", work)
+		}
+	}
+	var home instancehealth.IssueList
+	require(http.MethodGet, health+"/issues?stuck_work=true", f.admin, "", nil, &home, 200)
+	if !home.Visible || len(home.StuckWork) != 0 {
+		t.Fatalf("operations home showed another project's work: %+v", home)
+	}
+	for _, issue := range home.Issues {
 		if issue.Kind == "job_quiet" || issue.Kind == "worker_startup_missing" {
 			t.Fatal("work condition entered fault list")
 		}

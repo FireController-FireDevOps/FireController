@@ -40,9 +40,9 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/coordination/imports` | private | manager | |
 | `GET /api/v1/projects/{project_id}/credentials` | private | manager | |
 | `GET /api/v1/projects/{project_id}/delivery` | client | read | |
-| `GET /api/v1/projects/{project_id}/health/issues` | client | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
-| `GET /api/v1/projects/{project_id}/health/issues/{issue_id}` | client | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
-| `GET /api/v1/projects/{project_id}/health/settings` | client | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
+| `GET /api/v1/projects/{project_id}/health/issues` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `GET /api/v1/projects/{project_id}/health/issues/{issue_id}` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `GET /api/v1/projects/{project_id}/health/settings` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/history/collections/{collection_id}` | private | write | |
 | `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages` | private | write | |
 | `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages/{page_id}` | private | write | |
@@ -187,8 +187,8 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/coordination/imports/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/credentials` | private | manager | |
 | `POST /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
-| `POST /api/v1/projects/{project_id}/health/issues/{issue_id}/resolve` | client | write | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
-| `POST /api/v1/projects/{project_id}/health/test-push` | private | write | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
+| `POST /api/v1/projects/{project_id}/health/issues/{issue_id}/resolve` | client | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `POST /api/v1/projects/{project_id}/health/test-push` | private | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `POST /api/v1/projects/{project_id}/history/collections` | private | write | |
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/cancel` | private | write | |
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/resume` | private | write | |
@@ -308,12 +308,12 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `coordination_import_read` | manager | |
 | `doctor` | read | |
 | `fleet_wake_report` | read | |
-| `health_issue_read` | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
+| `health_issue_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_issue_report` | write | |
-| `health_issue_resolve` | write | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
-| `health_issues_list` | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
-| `health_settings_read` | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
-| `health_test_push` | write | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
+| `health_issue_resolve` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `health_issues_list` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `health_settings_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `health_test_push` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `history_collection_cancel` | write | |
 | `history_collection_capture_read` | write | |
 | `history_collection_enqueue` | write | |
