@@ -147,6 +147,9 @@ func startReviewWorkers(ctx context.Context, execution *reviewexec.Engine, drive
 				// Routed findings' GitHub conversations, resolved once per start
 				// now that the source readers are known.
 				go execution.ResolveRoutedThreads(workerCtx)
+				// Settled findings' conversations, swept at start and every
+				// half hour, so a lost resolve cannot block a merge.
+				go execution.RunSettledThreadSweeps(workerCtx)
 			}
 		}
 		if startupErr == nil {

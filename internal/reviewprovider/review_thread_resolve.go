@@ -115,6 +115,76 @@ func (g *GitHub) ResolveCommentThread(ctx context.Context, repository string, nu
 	return true, nil
 }
 
+// ResolveCommentThreads resolves every unresolved review thread whose first
+// comment is one of commentIDs on an open PR, reading the PR's threads once.
+// It never posts in a thread. It reports how many it resolved.
+func (g *GitHub) ResolveCommentThreads(ctx context.Context, repository string, number int64, commentIDs []int64) (int, error) {
+	if ctx == nil || !validRepositorySelector(repository) || !validPullNumber(number) {
+		return 0, invalidSelector()
+	}
+	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
+		return 0, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
+	}
+	wanted := make(map[int64]bool, len(commentIDs))
+	for _, id := range commentIDs {
+		if id > 0 {
+			wanted[id] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return 0, nil
+	}
+	parts := strings.Split(repository, "/")
+	var threads []string
+	var cursor *string
+	for page := 0; ; page++ {
+		if page >= githubMaxPages {
+			return 0, invalidResponse(false, http.StatusOK)
+		}
+		var response reviewThreadRootsResponse
+		if err := g.graphQL(ctx, reviewThreadRootsQuery, map[string]any{"owner": parts[0], "name": parts[1], "number": number, "after": cursor}, &response); err != nil {
+			return 0, err
+		}
+		if response.Data.Repository.Pull.State != "OPEN" {
+			return 0, nil
+		}
+		page := response.Data.Repository.Pull.Threads
+		for _, node := range page.Nodes {
+			if !node.Resolved && len(node.Comments.Nodes) == 1 && wanted[node.Comments.Nodes[0].DatabaseID] {
+				if !validIdentifierText(node.ID, 256) {
+					return 0, invalidResponse(false, http.StatusOK)
+				}
+				threads = append(threads, node.ID)
+			}
+		}
+		if !page.PageInfo.Next || page.PageInfo.Cursor == nil {
+			break
+		}
+		cursor = page.PageInfo.Cursor
+	}
+	resolved := 0
+	for _, thread := range threads {
+		var out struct {
+			Data struct {
+				Resolve struct {
+					Thread struct {
+						Resolved bool `json:"isResolved"`
+					} `json:"thread"`
+				} `json:"resolveReviewThread"`
+			} `json:"data"`
+			Errors []json.RawMessage `json:"errors"`
+		}
+		if err := g.graphQL(ctx, resolveReviewThreadMutation, map[string]any{"thread": thread}, &out); err != nil {
+			return resolved, err
+		}
+		if !out.Data.Resolve.Thread.Resolved {
+			return resolved, invalidResponse(true, http.StatusOK)
+		}
+		resolved++
+	}
+	return resolved, nil
+}
+
 // graphQL sends one bounded GraphQL request and refuses a response with errors.
 func (g *GitHub) graphQL(ctx context.Context, query string, variables map[string]any, dst any) error {
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})

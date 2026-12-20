@@ -55,3 +55,31 @@ func TestFindingThreadsSkipCLIEvidence(t *testing.T) {
 		t.Fatal("a CLI finding has no GitHub conversation to resolve")
 	}
 }
+
+// Settled means nothing more is owed on the PR: fixed, rejected, deferred or
+// routed. Accepted-unfixed and undecided findings keep their conversation.
+func TestSettledFindingMatchesThreadResolution(t *testing.T) {
+	for _, c := range []struct {
+		d    FindingDecision
+		want bool
+	}{
+		{FindingDecision{Disposition: "accepted", FixedAt: "2026-12-17T15:58:21Z"}, true},
+		{FindingDecision{Disposition: "rejected"}, true},
+		{FindingDecision{Disposition: "deferred"}, true},
+		{FindingDecision{Disposition: "accepted", RouteID: "review_route_1"}, true},
+		{FindingDecision{Disposition: "accepted"}, false},
+		{FindingDecision{Disposition: "unadjudicated"}, false},
+	} {
+		if settledFinding(c.d) != c.want {
+			t.Fatalf("%+v", c.d)
+		}
+	}
+}
+
+// The sweep visits nothing when no settled inline Hosted finding exists.
+func TestSettledThreadSweepSkipsWithoutHostedConversations(t *testing.T) {
+	f, _, _ := routeFixture(t, 2)
+	if got := f.e.ResolveSettledThreads(t.Context()); got != 0 {
+		t.Fatalf("visited %d PRs", got)
+	}
+}

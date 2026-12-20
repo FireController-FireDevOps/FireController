@@ -170,3 +170,136 @@ func (e *Engine) ResolveRoutedThreads(ctx context.Context) int {
 	}
 	return len(routes)
 }
+
+// settledThreadResolver resolves several conversations of one PR in one read.
+type settledThreadResolver interface {
+	ResolveCommentThreads(ctx context.Context, repository string, number int64, commentIDs []int64) (int, error)
+}
+
+// settledThreadSweepInterval is how often open PRs' settled conversations are
+// re-checked. Resolving after a decision is best effort; a lost write would
+// otherwise leave a settled thread blocking a merge that requires
+// conversation resolution (#204, 20 Dec 2026).
+const settledThreadSweepInterval = 30 * time.Minute
+
+// RunSettledThreadSweeps sweeps at start and then every interval until ctx ends.
+func (e *Engine) RunSettledThreadSweeps(ctx context.Context) {
+	ticker := time.NewTicker(settledThreadSweepInterval)
+	defer ticker.Stop()
+	for {
+		e.ResolveSettledThreads(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// settledFinding reports whether a finding needs nothing more on its PR, so
+// its GitHub conversation should be resolved.
+func settledFinding(d FindingDecision) bool {
+	return d.Disposition == "rejected" || d.Disposition == "deferred" || d.Disposition == "routed" || d.RouteID != "" || d.FixedAt != ""
+}
+
+// ResolveSettledThreads resolves the GitHub conversations of every settled
+// inline Hosted finding from the last 30 days whose PR is open: one thread
+// read per PR, and writes only for threads still unresolved. It reports how
+// many PRs it visited.
+func (e *Engine) ResolveSettledThreads(ctx context.Context) int {
+	if e == nil || e.store == nil {
+		return 0
+	}
+	type pullKey struct {
+		project string
+		number  int64
+	}
+	type pullWork struct {
+		repository, capability string
+		comments               []int64
+	}
+	work := map[pullKey]*pullWork{}
+	var order []pullKey
+	since := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
+	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT v.project_id,v.pull_number,v.source_run_id FROM review_run_versions v
+ WHERE v.source='native-executor' AND v.channel='hosted' AND v.started_at>=? AND NOT `+hostedPullClosedFor("v")+`
+ ORDER BY v.project_id,v.pull_number,v.source_run_id LIMIT 2000`, since)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			key      pullKey
+			evidence string
+		}
+		var found []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.key.project, &r.key.number, &r.evidence); err != nil {
+				rows.Close()
+				return err
+			}
+			found = append(found, r)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, r := range found {
+			evidence, state, err := sourceRouteState(ctx, tx, r.key.project, r.evidence)
+			if err != nil || evidence.Anchor.PullNumber != r.key.number {
+				continue
+			}
+			var settled []int64
+			for _, d := range state.Findings {
+				if settledFinding(d) {
+					settled = append(settled, d.Finding)
+				}
+			}
+			comments := inlineThreadComments(evidence.Capture.Hosted, settled)
+			if len(comments) == 0 {
+				continue
+			}
+			w := work[r.key]
+			if w == nil {
+				c, _, err := readConfiguration(ctx, tx, r.key.project)
+				if err != nil {
+					continue
+				}
+				w = &pullWork{capability: c.CapabilityID}
+				if err := tx.QueryRowContext(ctx, `SELECT repository FROM projects WHERE id=?`, r.key.project).Scan(&w.repository); err != nil {
+					continue
+				}
+				work[r.key] = w
+				order = append(order, r.key)
+			}
+			for _, id := range comments {
+				w.comments = append(w.comments, id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "settled finding conversations not swept", "reason", "evidence_unreadable")
+		return 0
+	}
+	for _, key := range order {
+		if ctx.Err() != nil {
+			break
+		}
+		w := work[key]
+		resolver, ok := e.routeThreadReader(w.capability).(settledThreadResolver)
+		if !ok {
+			continue
+		}
+		slices.Sort(w.comments)
+		call, cancel := context.WithTimeout(ctx, 30*time.Second)
+		resolved, err := resolver.ResolveCommentThreads(call, w.repository, key.number, slices.Compact(w.comments))
+		cancel()
+		if err != nil {
+			slog.WarnContext(ctx, "settled finding conversations not resolved", "pull_number", key.number, "reason", lifecycleErrorCode(err))
+		} else if resolved > 0 {
+			slog.InfoContext(ctx, "settled finding conversations resolved", "pull_number", key.number, "resolved", resolved)
+		}
+	}
+	return len(order)
+}
