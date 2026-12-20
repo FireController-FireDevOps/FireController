@@ -2661,6 +2661,7 @@ function ReviewLane({
               </ReviewLaneDetailsBadge>
             ) : (
               <ReviewAttemptBadge
+                key={attempt?.source_attempt_id}
                 channel={channel}
                 status={{
                   ...badge,

@@ -1132,6 +1132,7 @@ function validReviewPull(value: unknown): value is ReviewPullSummary {
 function validReviewFinding(value: unknown): value is ReviewFinding {
   return (
     conforms(value, 'ReviewFinding') &&
+    (value.operational_proof === undefined || validRetainedDecisionTimestamp(value.operational_proof.recorded_at)) &&
     severities.includes(value.severity) &&
     (value.display_severity === undefined || severities.includes(value.display_severity)) &&
     findingDispositions.includes(value.disposition) &&

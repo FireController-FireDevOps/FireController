@@ -12,6 +12,10 @@ import (
 	_ "time/tzdata"
 )
 
+// The service clock can lead the local clock on an otherwise valid report.
+// This is only a local sanity bound; supplied windows still bind to AsOf.
+const reviewActivityClockSkew = 2 * time.Minute
+
 type ReviewActivityOptions struct {
 	Hours      int    `json:"hours,omitempty"`
 	Since      string `json:"since,omitempty"`
@@ -84,7 +88,7 @@ func ValidateReviewActivityOptions(o ReviewActivityOptions) error {
 	if o.Since != "" || o.Until != "" {
 		since, a := time.Parse(time.RFC3339Nano, o.Since)
 		until, b := time.Parse(time.RFC3339Nano, o.Until)
-		if o.Hours != 0 || a != nil || b != nil || since.IsZero() || until.IsZero() || !since.Before(until) || until.Sub(since) > 7*24*time.Hour || until.After(time.Now().Add(5*time.Second)) {
+		if o.Hours != 0 || a != nil || b != nil || since.IsZero() || until.IsZero() || !since.Before(until) || until.Sub(since) > 7*24*time.Hour || until.After(time.Now().Add(reviewActivityClockSkew)) {
 			return validation()
 		}
 	}
@@ -145,7 +149,7 @@ func validReviewActivity(v ReviewActivity, o ReviewActivityOptions) bool {
 		zone = "UTC"
 	}
 	location, err := activityLocation(zone)
-	if err != nil || !a || !b || !d || !since.Before(until) || until.Sub(since) > 7*24*time.Hour || asOf.After(time.Now().Add(5*time.Second)) || until.After(asOf.Add(5*time.Second)) || v.Timezone != zone || v.PullNumber != o.PullNumber || v.Buckets == nil || len(v.Buckets) < 1 || len(v.Buckets) > 169 {
+	if err != nil || !a || !b || !d || !since.Before(until) || until.Sub(since) > 7*24*time.Hour || asOf.After(time.Now().Add(reviewActivityClockSkew)) || until.After(asOf.Add(5*time.Second)) || v.Timezone != zone || v.PullNumber != o.PullNumber || v.Buckets == nil || len(v.Buckets) < 1 || len(v.Buckets) > 169 {
 		return false
 	}
 	if o.Since != "" {
