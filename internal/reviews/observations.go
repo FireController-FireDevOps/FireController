@@ -214,7 +214,7 @@ func validateRunTimes(run RunInput) error {
 	start, startErr := parseTimestamp(run.StartedAt, false)
 	finish, finishErr := parseTimestamp(run.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (run.StartedAt != "" && run.FinishedAt != "" && finish.Before(start)) {
-		return validationError("Review run timestamps must be empty or valid, ordered RFC3339Nano values.")
+		return validationError("Review run timestamps must be ordered and use canonical RFC3339Nano (two-digit hours and a decimal point for fractional seconds) when present.")
 	}
 	if run.Outcome == "completed" {
 		if run.StartedAt == "" || run.FinishedAt == "" {
@@ -230,7 +230,7 @@ func validateAttemptTimes(attempt Attempt) error {
 	start, startErr := parseTimestamp(attempt.StartedAt, false)
 	finish, finishErr := parseTimestamp(attempt.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (attempt.FinishedAt != "" && attempt.StartedAt != "" && finish.Before(start)) {
-		return validationError("Review attempt timestamps must be valid and ordered.")
+		return validationError("Review attempt timestamps must be ordered and use canonical RFC3339Nano (two-digit hours and a decimal point for fractional seconds) when present.")
 	}
 	if attempt.State == "completed" && (attempt.StartedAt == "" || attempt.FinishedAt == "") {
 		return validationError("Completed attempts require start and finish timestamps.")
