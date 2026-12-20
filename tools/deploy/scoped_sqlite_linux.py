@@ -50,6 +50,7 @@ class LinuxFixtureTraceOS:
             raise ScopeRefused("fixture syscall ABI is unavailable")
         self.tid = tid
         self.stopped = None
+        self.terminal_observed = False
         self.libc = ctypes.CDLL(None, use_errno=True)
         self.libc.ptrace.restype = ctypes.c_long
         self.libc.ptrace.argtypes = [
@@ -110,6 +111,22 @@ class LinuxFixtureTraceOS:
             raise ScopeRefused("disposable trace could not establish its interrupt stop or a verified recovery stop")
         self.detach(deliver=deliver)
 
+    def confirm_terminal(self, deadline):
+        """After owner group-stop, collect only this existing nonleader wait."""
+        if getattr(self, "terminal_observed", False):
+            return True
+        while time.monotonic() < deadline:
+            try:
+                tid, status = os.waitpid(self.tid, os.WNOHANG | _WAIT_ALL_THREADS)
+            except OSError:
+                return False
+            if tid == self.tid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
+                self.terminal_observed = True
+                self.stopped = None
+                return True
+            time.sleep(0.001)
+        return False
+
     def wait_stop(self, deadline, *, check_cancelled=None):
         while time.monotonic() < deadline:
             if check_cancelled is not None:
@@ -120,6 +137,9 @@ class LinuxFixtureTraceOS:
                 raise ScopeRefused("fixture task is no longer traceable") from exc
             if tid:
                 if not os.WIFSTOPPED(status):
+                    if tid == self.tid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
+                        self.terminal_observed = True
+                        self.stopped = None
                     raise ScopeRefused("fixture task exited during observation")
                 self.stopped = os.WSTOPSIG(status), status >> 16
                 if check_cancelled is not None:
