@@ -60,7 +60,7 @@ func engineRequiredCiEnvelope(rows []map[string]any, total int) map[string]any {
 func engineRequiredSuiteBatchNode(head string, total int) map[string]any {
 	nodes := []any{}
 	if total > 0 {
-		nodes = append(nodes, map[string]any{"databaseId": int64(119178679699), "commit": map[string]any{"oid": head}, "app": map[string]any{"databaseId": int64(347564)}})
+		nodes = append(nodes, map[string]any{"id": "fixture-suite-" + head, "commit": map[string]any{"oid": head}, "app": map[string]any{"databaseId": int64(347564)}})
 	}
 	return map[string]any{"__typename": "Commit", "oid": head, "checkSuites": map[string]any{"totalCount": total, "pageInfo": map[string]any{"hasNextPage": total > 1}, "nodes": nodes}}
 }
@@ -84,11 +84,6 @@ func engineRequiredNewDistinctCIFixture(t *testing.T, mode string, duringRead fu
 		r := engineRequiredActionsRunFixture()
 		r["id"], r["head_sha"], r["check_suite_id"], r["workflow_id"] = m.run, m.merge, m.suite, m.workflow
 		return r
-	}
-	suiteNode := func(m engineRequiredDistinctCIMember) map[string]any {
-		n := engineRequiredSuiteBatchNode(m.merge, 1)
-		n["checkSuites"].(map[string]any)["nodes"].([]any)[0].(map[string]any)["databaseId"] = m.suite
-		return n
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -117,7 +112,7 @@ func engineRequiredNewDistinctCIFixture(t *testing.T, mode string, duringRead fu
 			if req.Variables["h0"] != members[0].merge || req.Variables["h1"] != members[1].merge {
 				t.Error("mixed commit selectors", req)
 			}
-			a, b := suiteNode(members[0]), suiteNode(members[1])
+			a, b := engineRequiredSuiteBatchNode(members[0].merge, 1), engineRequiredSuiteBatchNode(members[1].merge, 1)
 			if mode == "swapped" {
 				a, b = b, a
 			}

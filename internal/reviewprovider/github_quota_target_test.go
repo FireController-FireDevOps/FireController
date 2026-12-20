@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -123,6 +124,23 @@ func TestGitHubTargetAttributionInvalidScopeAndConcurrentReads(t *testing.T) {
 	q.observe(ctx, now.Add(-time.Second), "/user", nil, false, false)
 	if q.targets.rows[githubTargetKey{42, 1}].Total.Requests != 801 {
 		t.Fatal("backwards clock lost counts")
+	}
+}
+
+func TestGitHubTargetAttributionResetKeepsAggregateAccounting(t *testing.T) {
+	q := NewGitHubQuota()
+	now := time.Now()
+	target := WithGitHubTarget(t.Context(), 42, 1)
+	q.observe(target, now, "/user", nil, false, false)
+	// Cohort metadata reads shadow the member target with an empty value.
+	shared := context.WithValue(target, githubTargetContextKey{}, githubTargetKey{})
+	q.observe(shared, now, "/user", nil, false, false)
+	q.observe(target, now, "/user", nil, false, false)
+	if len(q.targets.rows) != 1 || q.targets.rows[githubTargetKey{42, 1}].Total.Requests != 2 {
+		t.Fatal("shared read consumed a target row or was attributed to its ancestor")
+	}
+	if got := q.rows[githubQuotaKey{"other", "identity", "unknown"}].requests; got != 3 {
+		t.Fatalf("aggregate requests = %d, want 3", got)
 	}
 }
 
