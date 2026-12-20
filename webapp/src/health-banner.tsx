@@ -51,7 +51,8 @@ function openHealthIssues(list: HealthIssueList): HealthIssue[] {
 
 function openHealthSummary(open: HealthIssue[]): string {
   if (open.length === 0) return '';
-  const count = open.length === 1 ? '1 instance health issue is open' : `${open.length} instance health issues are open`;
+  const count =
+    open.length === 1 ? '1 instance health issue is open' : `${open.length} instance health issues are open`;
   return open.some((issue) => issue.severity === 'critical') ? `${count} (critical)` : count;
 }
 
@@ -229,7 +230,12 @@ function NoticeDetails({
 }) {
   const ref = useHeaderPopover();
   return badge ? (
-    <details ref={ref} name="header-popover" className={`${className} mast-notice`} role={announce ? 'status' : undefined}>
+    <details
+      ref={ref}
+      name="header-popover"
+      className={`${className} mast-notice`}
+      role={announce ? 'status' : undefined}
+    >
       {children}
     </details>
   ) : (
@@ -410,7 +416,11 @@ function HealthIssues({
 }) {
   const critical = open.some((issue) => issue.severity === 'critical');
   return (
-    <NoticeDetails badge={badge} announce={false} className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`}>
+    <NoticeDetails
+      badge={badge}
+      announce={false}
+      className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`}
+    >
       <summary>
         {openHealthSummary(open)}
         {list.operators_configured ? '' : ' - no operator assigned'}
@@ -455,8 +465,10 @@ export function HealthBanner({ session, placement }: { session: Session; placeme
   const status = new URLSearchParams(location.search).get('status');
   const healthStatus = onHealth && (status === 'all' || status === 'resolved') ? status : undefined;
   const list = query.data;
-  const announcement = placement === 'bars' && list && healthVisible(list, session.project.id)
-    ? openHealthSummary(openHealthIssues(list)) : '';
+  const announcement =
+    placement === 'bars' && list && healthVisible(list, session.project.id)
+      ? openHealthSummary(openHealthIssues(list))
+      : '';
   return (
     <>
       {placement === 'bars' && (
@@ -465,8 +477,13 @@ export function HealthBanner({ session, placement }: { session: Session; placeme
         </p>
       )}
       {shown && (
-        <HealthBannerView list={list} projectID={session.project.id} session={session}
-          placement={placement} healthStatus={healthStatus} />
+        <HealthBannerView
+          list={list}
+          projectID={session.project.id}
+          session={session}
+          placement={placement}
+          healthStatus={healthStatus}
+        />
       )}
     </>
   );

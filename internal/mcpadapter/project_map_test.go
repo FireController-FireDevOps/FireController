@@ -1,16 +1,20 @@
 package mcpadapter_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
@@ -41,6 +45,101 @@ func mapSDKCounts(t *testing.T, f *mutationAPI) []int {
 	}
 	return counts
 }
+func TestProjectMapUnknownMCPCommitRecoversThroughCLI(t *testing.T) {
+	f := mapSDKFixture(t)
+	const key = "sdk-map-cross-adapter"
+	var writes atomic.Int64
+	committed := make(chan client.ProjectMapReceipt, 1)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+f.project+"/map/entries" {
+			f.handler.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("Idempotency-Key") != key || r.Header.Get("X-FC-Instance") != f.store.InstanceID() ||
+			r.Header.Get("X-FC-Worker") != f.sender {
+			t.Error("fixture map write lost its key or binding")
+		}
+		if writes.Add(1) != 1 {
+			f.handler.ServeHTTP(w, r)
+			return
+		}
+		record := httptest.NewRecorder()
+		f.handler.ServeHTTP(record, r)
+		var receipt client.ProjectMapReceipt
+		if record.Code != http.StatusCreated || json.Unmarshal(record.Body.Bytes(), &receipt) != nil || receipt.ID == "" {
+			t.Errorf("fixture map write did not commit: HTTP %d", record.Code)
+		}
+		committed <- receipt
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(record.Code)
+		_, _ = w.Write([]byte("{"))
+	}))
+	defer service.Close()
+
+	identity := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
+	profileFile := profiles(t, map[string]profile.Context{"chosen": identity}, f.credential)
+	session := connect(t, adapter(t, profileFile, "chosen"), "")
+	entry := map[string]any{
+		"kind": "workstream", "title": "  Ordinary area  ", "description": "Ordinary local fixture",
+		"phases": []any{map[string]any{"id": "first", "name": "  First phase  "}},
+	}
+	request := map[string]any{"idempotency_key": key, "entry": entry}
+	diagnostic := diagnosticResult(t, call(t, session, "map_entry_create", request), "invalid_response", true)
+	if !strings.Contains(diagnostic.Action, "same idempotency key") || writes.Load() != 1 {
+		t.Fatal("unknown outcome lost explicit same-key recovery or was retried", diagnostic, writes.Load())
+	}
+	var original client.ProjectMapReceipt
+	select {
+	case original = <-committed:
+	default:
+		t.Fatal("no committed fixture receipt")
+	}
+	if original.ID == "" {
+		t.Fatal("fixture did not retain a usable receipt")
+	}
+
+	// Compare the entire relevant record and journal rows, not just their counts.
+	snapshot := func() []string {
+		t.Helper()
+		var records []string
+		for _, q := range []struct {
+			query string
+			args  []any
+		}{
+			{`SELECT json_array(instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json,created_at) FROM receipts WHERE project_id=? AND key=?`, []any{f.project, key}},
+			{`SELECT json_array(sequence,project_id,event_type,resource_id,revision,actor_id,payload_json,created_at) FROM events WHERE project_id=? AND event_type='map.entry_created' AND resource_id=?`, []any{f.project, original.ID}},
+			{`SELECT json_array(project_id,id,kind,title,state,archived,revision,state_json) FROM project_map_entries WHERE project_id=? AND id=?`, []any{f.project, original.ID}},
+			{`SELECT json_array(project_id,entry_id,revision,actor_id,state_json,created_at) FROM project_map_entry_history WHERE project_id=? AND entry_id=? AND revision=1`, []any{f.project, original.ID}},
+		} {
+			var row string
+			if err := f.store.DB().QueryRowContext(t.Context(), q.query, q.args...).Scan(&row); err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, row)
+		}
+		return records
+	}
+	countsBefore, recordsBefore := mapSDKCounts(t, f), snapshot()
+	file := filepath.Join(t.TempDir(), "entry.json")
+	data, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := cli.RunContext(t.Context(), []string{"--profiles-file", profileFile, "--profile", "chosen", "map", "create", "--file", file, "--key", key}, nil, &stdout, &stderr)
+	var recovered client.ProjectMapReceipt
+	if code != 0 || stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &recovered) != nil ||
+		!reflect.DeepEqual(original, recovered) || writes.Load() != 2 {
+		t.Fatal("CLI did not recover the original receipt", code, stdout.String(), stderr.String(), writes.Load())
+	}
+	if !reflect.DeepEqual(mapSDKCounts(t, f), countsBefore) || !reflect.DeepEqual(snapshot(), recordsBefore) {
+		t.Fatal("cross-adapter recovery changed the committed fixture ledger")
+	}
+}
+
 func TestProjectMapToolsInvalidBeforeCredentialOrHTTP(t *testing.T) {
 	var hits atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
