@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
@@ -9,7 +9,8 @@ import {
   useWorkspace,
 } from "./workspace";
 import { useProjectHeading } from "./presentation-context";
-import { projectMapURL } from "./api";
+import { ApiError, projectMapURL } from "./api";
+import { terminalBrowserSession } from "./browser-session";
 import { EditorialMarkdown } from "./editorial-markdown";
 import { notifyReadingNavigation } from "./reading-position";
 import type {
@@ -89,7 +90,7 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
 }
 
 function ProjectEditorial() {
-  const { session, key } = useWorkspace();
+  const { session, key, fail } = useWorkspace();
   const query = useInfiniteQuery({
     queryKey: [...key, "map-editorial"],
     initialPageParam: undefined as string | undefined,
@@ -111,6 +112,14 @@ function ProjectEditorial() {
       return true;
     }),
   );
+  const nextPageError = query.isFetchNextPageError ? query.error : undefined;
+  const terminalNextPageError =
+    entries.length > 0 &&
+    nextPageError instanceof ApiError &&
+    terminalBrowserSession(nextPageError);
+  useEffect(() => {
+    if (terminalNextPageError) fail(nextPageError);
+  }, [fail, nextPageError, terminalNextPageError]);
   return (
     <>
       {entries.length > 1 && (
@@ -176,7 +185,7 @@ function ProjectEditorial() {
           </button>
         </div>
       )}
-      {query.isFetchNextPageError && (
+      {query.isFetchNextPageError && !terminalNextPageError && (
         <p className="notice" role="alert">
           More Project content could not be loaded. Try again.
         </p>

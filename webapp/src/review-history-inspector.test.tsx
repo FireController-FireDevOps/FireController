@@ -35,6 +35,13 @@ describe('inline retained review inspection', () => {
     expect(html).toContain('Counts not finalized');
     expect(html).toContain('Accepted: <strong>Unknown</strong>');
     expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('aria-label="Show findings for CodeRabbit CLI run evidence-id"');
+    const description = html.match(/aria-describedby="([^"]+)"/u)?.[1]?.split(' ');
+    expect(description).toHaveLength(2);
+    expect(html).toContain('id="' + description?.[0] + '" class="review-history-age">completed');
+    expect(html).toContain('1m 11s');
+    expect(html).toContain('id="' + description?.[1] + '" class="review-history-counts">Found: <strong>3</strong>');
+    expect(html).toContain('Routed: <strong>Unknown</strong>');
   });
   it('uses only valid recorded execution intervals, never external observation times', () => {
     expect(reviewDuration(run)).toBe('1m 11s');
