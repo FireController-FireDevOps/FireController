@@ -212,6 +212,50 @@ func TestInventoryReferencesCannotBeResealedAroundMissingOrChangedRawBytes(t *te
 		})
 	}
 }
+func TestHostedCaptureReferenceReleaseOnlyExplainsAbsence(t *testing.T) {
+	attempt := "review_attempt_" + strings.Repeat("a", 32)
+	hash := strings.Repeat("b", 64)
+	captureID := "review_capture_" + hash[:32]
+	path := "hosted-review-captures/" + attempt + "-hosted-" + hash + ".json"
+	for _, tc := range []struct {
+		name        string
+		artifact    *Artifact
+		released    bool
+		lookupError error
+		wantLookups int
+		wantCode    string
+	}{
+		{name: "present exact", artifact: &Artifact{SHA256: hash, Bytes: 10}},
+		{name: "present wrong size", artifact: &Artifact{SHA256: hash, Bytes: 11}, released: true, wantCode: "backup_invalid"},
+		{name: "present wrong hash", artifact: &Artifact{SHA256: strings.Repeat("c", 64), Bytes: 10}, released: true, wantCode: "backup_invalid"},
+		{name: "absent with release", released: true, wantLookups: 1},
+		{name: "absent without release", wantLookups: 1, wantCode: "backup_invalid"},
+		{name: "release lookup unavailable", lookupError: context.DeadlineExceeded, wantLookups: 1, wantCode: "backup_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refs := map[string]Artifact{}
+			if tc.artifact != nil {
+				refs[path] = *tc.artifact
+			}
+			lookups := 0
+			err := validateCaptureReference(t.Context(), refs, attempt, captureID, hash, 10, true, func() (bool, error) {
+				lookups++
+				return tc.released, tc.lookupError
+			})
+			if tc.wantCode == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				backupCode(t, err, tc.wantCode)
+			}
+			if lookups != tc.wantLookups {
+				t.Fatalf("release lookups = %d, want %d", lookups, tc.wantLookups)
+			}
+		})
+	}
+}
+
 func TestInventoryAcceptsRetainedHostedPruneSuffix(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

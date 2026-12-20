@@ -185,7 +185,7 @@ func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, 
 	var remaining int64
 	var observed time.Time
 	for _, c := range ids {
-		a, err := readAttempt(ctx, q, c.project, c.id)
+		a, err := readAttemptRow(ctx, q, c.project, c.id, true)
 		if err != nil {
 			if storedAllowanceUnavailable(allowanceDependencyError(err)) || isStoredUnavailable(err, storedReviewAdmission) {
 				continue
