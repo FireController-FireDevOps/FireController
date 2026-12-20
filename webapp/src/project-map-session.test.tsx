@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
@@ -64,7 +65,7 @@ function cachedEditorialError(kind: 'refresh' | 'next', terminal: boolean, fetch
   const html = renderToStaticMarkup(
     <MemoryRouter>
       <WorkspaceContext.Provider value={workspace}>
-        <ProjectMap />
+        <QueryClientProvider client={new QueryClient()}><ProjectMap /></QueryClientProvider>
       </WorkspaceContext.Provider>
     </MemoryRouter>,
   );
@@ -79,13 +80,15 @@ describe('cached editorial read errors', () => {
   });
 
   it('disables continuation while the current editorial query is fetching', () => {
-    const { html } = cachedEditorialError('refresh', false, true);
+    const { html } = cachedEditorialError('next', false, true);
     expect(html).toContain('<button type="button" disabled="">Load more Project content</button>');
   });
 
   it('preserves cached content on a nonterminal refresh error', () => {
     const { html, fail } = cachedEditorialError('refresh', false);
     expect(html).toContain('Cached overview');
+    expect(html).toContain('Retry refreshing Project content');
+    expect(html).not.toContain('Load more Project content');
     expect(fail).not.toHaveBeenCalled();
   });
 });
