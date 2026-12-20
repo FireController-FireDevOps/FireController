@@ -2,7 +2,6 @@ import { finishedAt, recentMergedDisplayOrder, recentMergedDisplayDistances } fr
 import { validSubmissionEvidence } from './review-progress';
 import {
   hostedImportIncomplete,
-  issuedHostedResultWait,
   isRetainedActiveAttempt,
   reviewAttemptCause,
   reviewAttemptStatus,
@@ -2352,7 +2351,6 @@ function ReviewLane({
   const hostedHold = channel === 'hosted' && !historical ? hostedLaneHold : undefined;
   const holder = hostedHold?.pull_number === number ? hostedHold.attempt : undefined;
   const attempt = holder ?? [...attempts].reverse().find((item) => item.channel === channel);
-  useMinuteRefresh(!!queuedSince || (!historical && issuedHostedResultWait(attempt)));
   const retainedActive = !historical && !holder && isRetainedActiveAttempt(attempt, progress, head);
   const activeAttempt =
     !retainedActive &&
@@ -2381,6 +2379,7 @@ function ReviewLane({
       ? { ...attempt, reason: 'cli_partial_settled' }
       : attempt;
   const status = reviewAttemptStatus(statusAttempt, progress, positionHint, historical, head);
+  useMinuteRefresh(!!queuedSince || !!status?.refreshOnMinute);
   const running = returned ? undefined : status?.activity?.evidence;
   const waitingForResult = status?.text === 'Waiting for result';
   // This capture-stage reason proves a finished Hosted response was observed.

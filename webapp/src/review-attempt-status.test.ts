@@ -172,10 +172,15 @@ describe('attempt activity is separate from a PR review verdict', () => {
     expect(reviewAttemptStatus(pending, waitingProgress, undefined, false, pending.head_sha, now)).toMatchObject({
       text: 'Waiting for CodeRabbit · recheck in 5m',
       announcement: 'Waiting for CodeRabbit',
+      refreshOnMinute: true,
     });
     expect(
       reviewAttemptStatus(pending, waitingProgress, undefined, false, pending.head_sha, now + 5 * 60000),
     ).toMatchObject({ text: 'Waiting for CodeRabbit · recheck due', announcement: 'Waiting for CodeRabbit' });
+    expect(
+      reviewAttemptStatus(pending, waitingProgress, undefined, false, pending.head_sha, now + 5 * 60000)
+        ?.refreshOnMinute,
+    ).toBeUndefined();
     const retained = { text: 'Not scheduled', checkedAt: '2026-11-01T00:00:21Z' };
     const waiting = { ...hostedProgress, reply_wait: replyWait };
     expect(reviewAttemptStatus(pending, waiting, retained, false, pending.head_sha)?.text).toMatch(
@@ -604,3 +609,40 @@ it.each([
     expect(reviewAttemptStatus({ ...checked, state: 'uncertain' })?.text).toBe('Needs agent attention');
   },
 );
+
+it('ticks only a verified current Hosted result toward the local 45-minute threshold', () => {
+  const started_at = '2026-11-01T00:00:00Z';
+  const now = Date.parse(started_at);
+  const issued: ReviewAttemptSummary = {
+    ...attempt,
+    channel: 'hosted',
+    state: 'uncertain',
+    reason: 'hosted_observation_pending',
+    source_attempt_id: 'review_attempt_' + 'a'.repeat(32),
+    started_at,
+    finished_at: '',
+    trigger_id: '1',
+  };
+  const live: ReviewRoundProgress = {
+    ...progress,
+    channel: 'hosted',
+    pending: 1,
+    pending_execution: 1,
+    submission_evidence: {
+      attempt_id: issued.source_attempt_id,
+      head_sha: issued.head_sha,
+      trigger_id: '1',
+      submitted_at: started_at,
+    },
+  };
+  const before = now + 45 * 60000 - 1;
+  expect(reviewAttemptStatus(issued, live, undefined, false, issued.head_sha, before)?.refreshOnMinute).toBe(true);
+  const expired = reviewAttemptStatus(issued, live, undefined, false, issued.head_sha, before + 1);
+  expect(expired?.text).toBe('Waiting for result');
+  expect(expired?.refreshOnMinute).toBeUndefined();
+  expect(reviewAttemptStatus(issued, live, undefined, true, issued.head_sha, before)?.refreshOnMinute).toBeUndefined();
+  expect(
+    reviewAttemptStatus(issued, { ...live, submission_evidence: undefined }, undefined, false, issued.head_sha, before)
+      ?.refreshOnMinute,
+  ).toBeUndefined();
+});

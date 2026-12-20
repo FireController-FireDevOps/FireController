@@ -15,11 +15,26 @@ export function useReviewPillCapacity() {
     if (!element) return;
     const mobile = matchMedia(reviewPillMobileQuery);
     const update = () => {
+      if (mobile.matches) {
+        setCapacity(reviewPillCapacity(0, true));
+        return;
+      }
       const style = getComputedStyle(element);
-      const width = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      setCapacity(reviewPillCapacity(width, mobile.matches));
+      const width = style.width.endsWith('px') ? parseFloat(style.width) : NaN;
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      const border = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+      // Resolved CSS width is unaffected by visual transforms. If the box is
+      // not laid out yet, don't round an integer clientWidth up to a whole pill.
+      const content = !Number.isFinite(width)
+        ? element.clientWidth - padding - 0.5
+        : style.boxSizing === 'border-box'
+          ? width - padding - border
+          : width;
+      setCapacity(reviewPillCapacity(content, false));
     };
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setCapacity(reviewPillCapacity(entry.contentRect.width, mobile.matches));
+    });
     observer.observe(element);
     mobile.addEventListener('change', update);
     update();

@@ -15,6 +15,8 @@ export interface ReviewAttemptStatus {
   text: string;
   /** Stable status wording when display text includes a timer. */
   announcement?: string;
+  /** The current presentation can change on the next local clock tick. */
+  refreshOnMinute?: true;
   description?: string;
   cause?: string;
   kind?: 'attention' | 'history';
@@ -86,11 +88,8 @@ function activeAttemptStatus(
     submitted ?? -Infinity,
     hostedActivity ? Date.parse(hostedActivity.observed_at) : -Infinity,
   );
-  if (
-    issuedHostedResultWait(attempt) &&
-    Number.isFinite(lastHostedSignal) &&
-    now - lastHostedSignal >= hostedResultDiagnosticAfter
-  ) {
+  const tracksHostedResult = issuedHostedResultWait(attempt) && Number.isFinite(lastHostedSignal);
+  if (tracksHostedResult && now - lastHostedSignal >= hostedResultDiagnosticAfter) {
     const description =
       'No result is verified. Check the original operation and observer in Attempts before retrying. If nothing is recoverable, a project writer can explicitly abandon that pending request without claiming CodeRabbit stopped.';
     return {
@@ -127,6 +126,7 @@ function activeAttemptStatus(
       : 'Sending';
   return {
     text: attempt.state === 'active' ? 'Reviewing' : 'Starting',
+    ...(tracksHostedResult ? { refreshOnMinute: true } : {}),
     activity: { startedAt, explanation, stage, ...(evidence ? { evidence } : {}) },
   };
 }
@@ -171,6 +171,7 @@ function replyWaitStatus(
     return {
       text: `Waiting for CodeRabbit · ${when}`,
       announcement: 'Waiting for CodeRabbit',
+      ...(minutes > 0 ? { refreshOnMinute: true } : {}),
       description:
         'CodeRabbit has not answered the rate-limit check yet. FireController rechecks the same comment without posting again and requests the review when CodeRabbit answers. No review has started.',
     };
@@ -331,8 +332,9 @@ export function reviewAttemptStatus(
       activity
     ) {
       return activity.evidence
-        ? { text: 'Reviewing', activity }
+        ? { ...current, text: 'Reviewing', activity }
         : {
+            ...current,
             text: 'Requested',
             activity: {
               ...activity,
