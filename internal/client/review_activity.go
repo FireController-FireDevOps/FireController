@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -142,7 +143,11 @@ func activityTime(value string) (time.Time, bool) {
 func reviewActivityBucketLabel(at time.Time) string {
 	_, offset := at.Zone()
 	if offset%60 != 0 {
-		return at.Format("2006-01-02T15:04:05Z07:00:00")
+		sign := "+"
+		if offset < 0 {
+			sign, offset = "-", -offset
+		}
+		return fmt.Sprintf("%s%s%02d:%02d:%02d", at.Format("2006-01-02T15:04:05"), sign, offset/3600, (offset/60)%60, offset%60)
 	}
 	return at.Format(time.RFC3339)
 }
