@@ -501,8 +501,14 @@ func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verif
 			continue
 		}
 		n := issue.Reminders + 1
-		if _, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders))); err != nil {
+		sent, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders)))
+		if err != nil {
 			return err
+		}
+		if !sent {
+			// Keep the original retry spacing and bounded queue progress,
+			// but do not charge an attempt that delivered to nobody.
+			n = issue.Reminders
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID); err != nil {
 			return err
