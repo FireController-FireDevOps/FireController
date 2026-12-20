@@ -115,7 +115,8 @@ function WorkerDetails({ workerId }: { workerId: string }) {
         />
       )}
       {worker.data && <WorkerRetirementPanel worker={worker.data} />}
-      <ContextualNotes workerId={workerId} />
+      {worker.isSuccess && !worker.isPlaceholderData && worker.data.id === workerId &&
+        worker.data.project_id === session.project.id && <ContextualNotes workerId={workerId} />}
       <section className="panel">
         <ReadState error={pause.error} loading={pause.isPending} empty={false}>
           {pause.data && <PauseContent value={pause.data} />}

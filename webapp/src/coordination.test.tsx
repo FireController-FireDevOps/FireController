@@ -162,13 +162,13 @@ describe('read-only coordination rendering', () => {
 });
 
 describe('worker pending-note placement', () => {
-  it('shows direct pending notes after the worker identity and before pause/focus details', () => {
+  it.each(['project_one', 'project_other'])('shows direct pending notes only for the verified worker project (%s)', (workerProject) => {
     const client = new QueryClient();
     const key = ['fc', 'connection_one', 'instance_one', 'project_one', ''] as const;
     const workerId = 'worker_one';
     client.setQueryData([...key, 'worker', workerId], {
       id: workerId,
-      project_id: 'project_one',
+      project_id: workerProject,
       name: 'Worker display name',
     });
     client.setQueryData([...key, 'worker-pause', workerId], {
@@ -184,6 +184,7 @@ describe('worker pending-note placement', () => {
     );
     const session = {
       controller: new AbortController(),
+      project: { id: 'project_one' },
       actions: new BrowserActionMemory(),
       api: { browserCapabilities: { allow_writes: false, can_edit_presentation: false } },
     } as Session;
@@ -201,6 +202,11 @@ describe('worker pending-note placement', () => {
           </WorkspaceContext.Provider>
         </QueryClientProvider>,
       );
+      if (workerProject !== 'project_one') {
+        expect(html).not.toContain('Pending notes');
+        expect(html).not.toContain('Preview &lt;img src=x&gt;');
+        return;
+      }
       expect(html.indexOf('Worker display name')).toBeLessThan(html.indexOf('Pending notes'));
       expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('Explicit pause'));
       expect(html).toContain('Preview &lt;img src=x&gt;');

@@ -3315,10 +3315,10 @@ export class Api {
     return value as unknown as AdoptionObligationDetail;
   }
   async reviewQueue(
-    options: PageOptions & { view?: 'recent' | 'merged' } = {},
+    options: PageOptions & { view?: 'recent' | 'merged' | 'active' | 'finished' } = {},
     signal?: AbortSignal,
   ): Promise<ReviewQueue> {
-    if (options.view !== undefined && options.view !== 'recent' && options.view !== 'merged')
+    if (options.view !== undefined && !(['recent', 'merged', 'active', 'finished'] as const).includes(options.view))
       throw new ApiError('invalid_request', 'Choose a supported review queue view.');
     const query = pageOptions(options);
     if (options.view) query.set('view', options.view);
