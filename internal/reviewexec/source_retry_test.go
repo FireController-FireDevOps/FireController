@@ -918,6 +918,10 @@ func checkRetainedSourceGate(t *testing.T, channel string) {
 	if state.Wait == nil || state.Wait.SourceRetry == nil || state.Wait.SourceRetry.Sequence != 1 {
 		t.Fatal("the first actual provider refusal did not receive the first slot")
 	}
+	if state.Wait.SourceRetry.AttemptID != a.ID {
+		t.Fatal("the provider refusal was not retained for the attempt that reported it")
+	}
+	validate()
 }
 
 func TestRetainedSourceGatePreservesConfirmedAllowanceQuery(t *testing.T) {
