@@ -206,7 +206,7 @@ func uiRoute(path string) bool {
 		revision, err := strconv.ParseInt(parts[5], 10, 64)
 		return err == nil && revision > 0 && strconv.FormatInt(revision, 10) == parts[5]
 	}
-	if parts[2] == "map" && len(parts) >= 5 && parts[3] == "entries" && validID(parts[4]) {
+	if (parts[2] == "map" || parts[2] == "project") && len(parts) >= 5 && parts[3] == "entries" && validID(parts[4]) {
 		if len(parts) == 5 {
 			return true
 		}
