@@ -1124,6 +1124,28 @@ export function reviewQueueQuery(
     ...(fresh ? { refetchOnMount: 'always' as const } : {}),
   };
 }
+function ReviewProgressReadback({ progress }: { progress: ReturnType<typeof useReviewProgress> }) {
+  if (progress.error) {
+    if (terminal(progress.error) || (progress.error instanceof ApiError && progress.error.code === 'cancelled'))
+      return null;
+    return (
+      <div className="notice">
+        <p role="status">Current round limits could not be loaded. Retained review history remains available.</p>
+        <button type="button" disabled={progress.isFetching} onClick={() => { void progress.refetch(); }}>
+          Retry current progress
+        </button>
+      </div>
+    );
+  }
+  const evaluatedAt = progress.currentEvaluatedAt;
+  return evaluatedAt ? (
+    <p className="item-meta">
+      Queue stages evaluated <time dateTime={evaluatedAt}>{time(evaluatedAt)}</time>. This is a PR/channel readback,
+      separate from the retained review snapshot.
+    </p>
+  ) : null;
+}
+
 export function ReviewQueueView({ history = false }: { history?: boolean }) {
   // Each view has its own opaque cursor/snapshot lifetime, including navigation
   // between routes that reuse this component type.
@@ -1341,11 +1363,7 @@ function ReviewQueueWindow({
                 <>
                   <ReviewNotice history={history} />
                   {!history && fronts.error && <p className="notice">Review position could not be loaded.</p>}
-                  {!history && progress.error && (
-                    <p className="notice">
-                      Current round limits could not be loaded. Retained review history remains available.
-                    </p>
-                  )}
+                  {!history && <ReviewProgressReadback progress={progress} />}
                   <section
                     id="review-queue-list"
                     data-reading-anchor="review-queue-list"
@@ -1371,7 +1389,7 @@ function ReviewQueueWindow({
                               pull={pull}
                               snapshot={page.snapshot_id}
                               order={{ distance: distances[index], index }}
-                              progress={history ? undefined : progressByPull.get(pull.number)}
+                              progress={history || progress.error ? undefined : progressByPull.get(pull.number)}
                               fronts={currentFronts}
                               channels={channels}
                               awaitProgress={!history}
@@ -1729,8 +1747,9 @@ export function ReviewPullView() {
   const value = query.data;
   useReviewScheduling(value?.pull.state === 'open');
   const fronts = useReviewFronts(!!value);
-  const progress = useReviewProgress(value ? [value.pull] : []);
-  const currentProgress = progress.data?.items.find((item) => item.pull_number === number);
+  const currentPull = snapshot === undefined && value?.pull.state === 'open' ? value.pull : undefined;
+  const progress = useReviewProgress(currentPull ? [currentPull] : []);
+  const currentProgress = progress.error ? undefined : progress.data?.items.find((item) => item.pull_number === number);
   const sourceRetries = currentProgress?.channels.flatMap((channel) =>
     channel.source_retry && !channel.wait?.paused ? [channel.source_retry] : [],
   );
@@ -1766,6 +1785,7 @@ export function ReviewPullView() {
       <ReadState error={query.error} loading={query.isPending} empty={false}>
         {value && (
           <>
+            {currentPull && <ReviewProgressReadback progress={progress} />}
             <ul className="review-queue review-detail-overview" aria-label={`PR #${value.pull.number} overview`}>
               <ReviewQueueRow
                 pull={value.pull}

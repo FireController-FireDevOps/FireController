@@ -35,6 +35,8 @@ it('accepts conserved execution and adjudication counts and unchanged legacy fie
     channel,
     { ...channel, pending_execution: 2, pending_adjudication: 1 },
     { ...channel, pending_execution: 0, pending_adjudication: 3 },
+    { ...channel, maximum: 100, pending: 33, pending_execution: 1, pending_adjudication: 32 },
+    { ...channel, maximum: 100, pending: 33 },
     { ...absent, pending_execution: 0, pending_adjudication: 0 },
   ])
     expect(validRoundProgress(value, value.channel)).toBe(true);
@@ -106,4 +108,19 @@ it('validates exact cancelled-wait identity only with explicit staged progress',
   ]) {
     expect(validRoundProgress({ ...staged, cancelled_wait: value }, 'hosted')).toBe(false);
   }
+});
+
+it('requires an exact string reply-wait state and a next check only while waiting', () => {
+  const reply = {
+    operation_id: 'review_operation_' + 'a'.repeat(32), attempt_id: 'review_attempt_' + 'b'.repeat(32),
+    checks: 1, deadline_at: '2026-11-01T00:03:00Z',
+  };
+  const waits = (state: unknown, next_check_at?: string) => validRoundProgress({
+    ...channel, reply_wait: { ...reply, state, ...(next_check_at ? { next_check_at } : {}) },
+  }, 'hosted');
+  expect(waits('waiting', '2026-11-01T00:01:00Z')).toBe(true);
+  expect(waits('replied')).toBe(true);
+  expect(waits('waiting')).toBe(false);
+  expect(waits(['waiting'])).toBe(false);
+  expect(waits(['replied'])).toBe(false);
 });

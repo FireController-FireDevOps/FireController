@@ -80,7 +80,7 @@ type qualificationTestRoundTripper func(*http.Request) (*http.Response, error)
 func (f qualificationTestRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
-func TestSuiteQualificationTransportBudgetAndDestination(t *testing.T) {
+func TestSuiteQualificationTransportBudget(t *testing.T) {
 	var calls atomic.Int64
 	bounded := &qualificationTransport{host: "api.github.com", scheme: "https", repository: "owner/repo", heads: [2]string{ciHead, strings.Repeat("d", 40)}, base: qualificationTestRoundTripper(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
@@ -102,14 +102,30 @@ func TestSuiteQualificationTransportBudgetAndDestination(t *testing.T) {
 	if calls.Load() != 5 || bounded.calls.Load() != 5 {
 		t.Fatalf("physical=%d bounded=%d", calls.Load(), bounded.calls.Load())
 	}
+}
+
+func TestSuiteQualificationTransportRefusesDestinationBeforeDispatch(t *testing.T) {
 	for _, destination := range []string{"https://other.example/graphql", "https://api.github.com/user", "http://api.github.com/graphql", "https://user:password@api.github.com/graphql"} {
-		r, _ := http.NewRequest("POST", destination, nil)
-		if _, err := bounded.RoundTrip(r); err == nil {
-			t.Fatal("destination accepted")
+		var dispatched int
+		bounded := &qualificationTransport{
+			host: "api.github.com", scheme: "https", repository: "owner/repo",
+			heads: [2]string{ciHead, strings.Repeat("d", 40)},
+			base: qualificationTestRoundTripper(func(*http.Request) (*http.Response, error) {
+				dispatched++
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+			}),
 		}
-	}
-	if calls.Load() != 5 {
-		t.Fatal("refused destination reached transport")
+		request, err := http.NewRequest(http.MethodPost, destination, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := bounded.RoundTrip(request)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil || dispatched != 0 || bounded.calls.Load() != 0 {
+			t.Fatalf("expected refusal before dispatch, got dispatched=%d budget=%d err=%v", dispatched, bounded.calls.Load(), err)
+		}
 	}
 }
 
