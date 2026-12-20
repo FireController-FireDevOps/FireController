@@ -996,6 +996,11 @@ it.each([
   ['Text <i>important</i>.', 'emphasis', 'important', 'Text important.'],
   ['Text:<strong> important </strong>now.', 'strong', 'important', 'Text: important now.'],
   ['Text:<b> useful </b>now.', 'strong', 'useful', 'Text: useful now.'],
+  ['Use <strong>a</strong><strong>b</strong>.', 'strong', 'ab', 'Use ab.'],
+  ['Use <strong>a</strong><b>b</b><strong>c</strong>.', 'strong', 'abc', 'Use abc.'],
+  ['Use <strong>a</strong><b></b><strong>b</strong>.', 'strong', 'ab', 'Use ab.'],
+  ['pre<em>fix</em><i>ation</i>.', 'emphasis', 'fixation', 'prefixation.'],
+  ['Use <em>quiet </em><i>focus</i>.', 'emphasis', 'quiet focus', 'Use quiet focus.'],
 ])('keeps visible text and valid emphasis for %s', (detail, kind, label, visible) => {
   for (const output of Object.values(reviewProviderText(detail, 'Title'))) {
     if (typeof output !== 'string') continue;
@@ -1010,6 +1015,22 @@ it.each([
       return label;
     });
     expect(rendered.join('')).toBe(visible);
+  }
+});
+
+it('keeps emphasis pairs separate when original text separates them', () => {
+  const { full, rationale } = reviewProviderText('Use <strong>a</strong> <b>b</b>.', 'Title');
+  for (const output of [full, rationale]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [
+        { type: 'text', value: 'Use ' },
+        { type: 'strong', children: [{ type: 'text', value: 'a' }] },
+        { type: 'text', value: ' ' },
+        { type: 'strong', children: [{ type: 'text', value: 'b' }] },
+        { type: 'text', value: '.' },
+      ],
+    });
   }
 });
 

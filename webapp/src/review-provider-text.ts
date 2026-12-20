@@ -477,6 +477,9 @@ function cleanHTML(text: string, compact: boolean): string {
     if (!range.block && !edits.covers(range.start)) codeRuns.set(range.start, { ...range, html: false });
   }
   const inlineTags = new Set<number>();
+  const emphasisRuns: {
+    open: ProviderTag; close: ProviderTag; body: string; width: number; scope: Container | undefined;
+  }[] = [];
   for (const [index, tag] of tags.entries()) {
     if (edits.covers(tag.start) || tag.closing || closers.get(index) !== index + 1 ||
         edits.covers(tags[index + 1].start) || text.slice(tag.start, tag.end).endsWith('/>')) continue;
@@ -487,17 +490,38 @@ function cleanHTML(text: string, compact: boolean): string {
       inlineTags.add(index);
       inlineTags.add(index + 1);
     } else if (/^(?:strong|b|em|i)$/u.test(tag.name) && !/[<\r\n]/u.test(body)) {
-      const core = body.trim();
-      const leading = body.slice(0, body.length - body.trimStart().length);
-      const trailing = body.slice(body.trimEnd().length);
       const width = tag.name === 'strong' || tag.name === 'b' ? 2 : 1;
-      const before = leading || Array.from(text.slice(Math.max(0, tag.start - 2), tag.start)).at(-1) || '';
-      const after = trailing || Array.from(text.slice(close.end, close.end + 2))[0] || '';
-      const delimiter = core ? emphasisDelimiter(core, before, after, width) : '';
-      edits.add(tag.start, tag.end + (core ? leading.length : 0), core ? leading + delimiter : '');
-      edits.add(close.start - (core ? trailing.length : 0), close.end, core ? delimiter + trailing : '');
+      emphasisRuns.push({ open: tag, close, body, width, scope: scopes[index] });
       inlineTags.add(index);
       inlineTags.add(index + 1);
+    }
+  }
+  // Touching emphasis pairs of equal width need only one outer delimiter pair.
+  // Remove the intervening tags, not their bodies or whitespace.
+  for (let i = 0; i < emphasisRuns.length; i++) {
+    const first = emphasisRuns[i];
+    const group = [first];
+    let last = first;
+    while (i + 1 < emphasisRuns.length) {
+      const next = emphasisRuns[i + 1];
+      if (last.close.end !== next.open.start || first.scope !== next.scope || first.width !== next.width) break;
+      group.push(next);
+      last = next;
+      i++;
+    }
+    const body = group.map((run) => run.body).join('');
+    const core = body.trim();
+    const before = /^\s/u.test(body) ? ' ' : Array.from(text.slice(Math.max(0, first.open.start - 2), first.open.start)).at(-1) || '';
+    const after = /\s$/u.test(body) ? ' ' : Array.from(text.slice(last.close.end, last.close.end + 2))[0] || '';
+    const delimiter = core ? emphasisDelimiter(core, before, after, first.width) : '';
+    const textRuns = delimiter ? group.filter((run) => run.body.trim()) : [];
+    const firstText = textRuns[0];
+    const lastText = textRuns.at(-1);
+    for (const run of group) {
+      const leading = run === firstText ? run.body.slice(0, run.body.length - run.body.trimStart().length) : '';
+      const trailing = run === lastText ? run.body.slice(run.body.trimEnd().length) : '';
+      edits.add(run.open.start, run.open.end + leading.length, run === firstText ? leading + delimiter : '');
+      edits.add(run.close.start - trailing.length, run.close.end, run === lastText ? delimiter + trailing : '');
     }
   }
   // CommonMark cannot place two backtick spans directly next to each other.

@@ -241,6 +241,70 @@ describe('private carried review work', () => {
     }
   });
 
+  it('refreshes old and new receiver pages after a newer open retarget without inventing a row', async () => {
+    const selected = { ...item, affected_pull_numbers: [3251] };
+    const page = { items: [selected], next_cursor: 'old-next' };
+    const empty = { items: [], next_cursor: 'new-next' };
+    const nextKey = [...listKey.slice(0, -1), 'old-next'];
+    const receiverKey = [...listKey.slice(0, -2), 3310, ''];
+    const inactiveKey = [...listKey.slice(0, -2), 3310, 'new-next'];
+    const unrelatedKey = [...listKey.slice(0, -2), 4000, ''];
+    const staleReceiverKey = [...listKey.slice(0, -2), 4100, ''];
+    const snapshotKey = [...key, 'reviews', ['snapshot', 'current'], 'adoption-obligations', 3310, ''];
+    const detailKey = [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision];
+    const f = fixture(page);
+    const onRetire = vi.fn();
+    const retargeted = { ...detail, revision: 2, affected_pull_numbers: [3310] };
+    f.api.reviewObligation.mockResolvedValue(retargeted);
+    f.client.setQueryData(nextKey, empty);
+    f.client.setQueryData(receiverKey, empty);
+    f.client.setQueryData(inactiveKey, empty);
+    f.client.setQueryData(unrelatedKey, empty);
+    f.client.setQueryData(staleReceiverKey, page);
+    f.client.setQueryData(snapshotKey, empty);
+    let resolveOld!: (page: AdoptionObligationPage) => void;
+    let resolveNew!: (page: AdoptionObligationPage) => void;
+    const oldResponse = new Promise<AdoptionObligationPage>((resolve) => { resolveOld = resolve; });
+    const newResponse = new Promise<AdoptionObligationPage>((resolve) => { resolveNew = resolve; });
+    f.api.reviewObligations.mockImplementation((pull) => pull === 3251 ? oldResponse : newResponse);
+    f.render();
+    f.render(<ReviewObligations number={3310} />);
+    f.render(<CarriedObligationDetail item={selected} onRetireFocus={onRetire} />);
+    const observer = (queryKey: typeof listKey) => {
+      const query = f.client.getQueryCache().find({ queryKey })!;
+      return new QueryObserver(f.client, { ...query.options, queryKey }).subscribe(() => {});
+    };
+    const unsubOld = observer(listKey);
+    const unsubNew = observer(receiverKey);
+    const invalidate = vi.spyOn(f.client, 'invalidateQueries');
+    const moved = { items: [{ ...selected, revision: 2, affected_pull_numbers: [3310] }] };
+    try {
+      const query = f.client.getQueryCache().find({ queryKey: detailKey })!;
+      await f.client.fetchQuery({ ...query.options, queryKey: detailKey });
+      expect(invalidate).toHaveBeenCalledTimes(5);
+      for (const queryKey of [listKey, nextKey, receiverKey, inactiveKey, staleReceiverKey]) {
+        expect(invalidate).toHaveBeenCalledWith({ queryKey, exact: true });
+      }
+      expect(f.api.reviewObligations.mock.calls.map(([pull]) => pull).sort()).toEqual([3251, 3310]);
+      expect(f.client.getQueryData(receiverKey)).toEqual(empty);
+      expect(f.client.getQueryData(listKey)).toEqual(page);
+      expect(f.client.getQueryState(snapshotKey)?.isInvalidated).toBe(false);
+      expect(f.client.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
+      expect(f.client.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
+      expect(onRetire).not.toHaveBeenCalled();
+      resolveOld({ items: [] });
+      resolveNew(moved);
+      await expect.poll(() => f.client.getQueryData(listKey)).toEqual({ items: [] });
+      await expect.poll(() => f.client.getQueryData(receiverKey)).toEqual(moved);
+    } finally {
+      resolveOld({ items: [] });
+      resolveNew(moved);
+      unsubOld();
+      unsubNew();
+      f.client.clear();
+    }
+  });
+
   it('keeps the open page unchanged while selecting an open detail', async () => {
     const selected = { ...item, affected_pull_numbers: [3251] };
     const page = { items: [selected] };
