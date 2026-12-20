@@ -31,3 +31,7 @@ Focused controlled tests cover authorized pagination, compact evidence binding, 
 ## Recover a pending selection
 
 A queued or selecting channel request has no operation yet, so an empty operations list does not prove that selection is idle. Use `reviews run-read --selection-id ID` or MCP `review_selection_read` for a known selection, including a strictly validated `review_busy` handle. Once selected, that read follows the original child under one bounded wait. It never starts replacement work; lost mutation outcomes retain their original key. See [explicit selection](review-round-controls.md#one-explicit-channel-front-run).
+
+### Browser inspection
+
+The current open PR's Review rounds reads the retained staged progress endpoint with the existing operation-wait response version. It displays the returned queue/allowance facts without starting, retrying, cancelling or polling an operation. Historical views stay pinned to their original snapshot and do not use those current values.

@@ -559,6 +559,51 @@ describe('Api stored review workspace', () => {
     }
   });
 
+  it('keeps the zero-finding Hosted round readable when timeline enrichment supplies accepted severity', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const accepted_severity = { critical: 0, major: 0, minor: 0, trivial: 0, unknown: 0, complete: true };
+    const hosted = { ...reviewRun, source_run_id: 'live-hosted-round', found: 0, accepted: 0, routed: 0, fixed: 0, accepted_severity };
+    const body = { ...reviewSnapshot, items: [hosted], has_more: false };
+    const opts = { view: 'timeline' as const, snapshot: reviewSnapshot.snapshot_id };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(body)));
+    await expect(client.reviewRuns(hosted.pull_number, opts)).resolves.toEqual(body);
+    for (const candidate of [
+      { ...hosted, accepted_severity: { ...accepted_severity, major: 1 } },
+      { ...hosted, accepted_severity: { ...accepted_severity, unknown: -1 } },
+      { ...hosted, accepted_severity: { ...accepted_severity, unexpected: 0 } },
+      { ...hosted, retained_undecided: '1' },
+    ]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ ...body, items: [candidate] })));
+      await expect(client.reviewRuns(hosted.pull_number, opts)).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(body)));
+    await expect(client.reviewRuns(hosted.pull_number, { snapshot: opts.snapshot })).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('reads a topology-aware recent page, merged history, and a pinned timeline continuation', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const finished = { ...reviewPull, queue_position: 0 };
+    const open = { ...reviewPull, number: 2, state: 'open', queue_position: 1, parent_base_moved: true, recent_runs: [], run_count: 0, run_counts: { hosted: 0, cli: 0, manual: 0, subagent: 0 } };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ ...reviewQueue, items: [finished, open], head_position: 1 }))
+      .mockResolvedValueOnce(json({ ...reviewQueue, items: [finished], has_more: false }))
+      .mockResolvedValueOnce(json({ ...reviewSnapshot, items: [reviewRun], has_more: false }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await client.reviewQueue({ view: 'recent' })).items.map(item => item.number)).toEqual([1, 2]);
+    expect((await client.reviewQueue({ view: 'merged' })).items.map(item => item.number)).toEqual([1]);
+    expect((await client.reviewRuns(1, { view: 'timeline', snapshot: reviewSnapshot.snapshot_id, cursor: 'signed_timeline_cursor' })).items).toEqual([reviewRun]);
+    const urls = fetchMock.mock.calls.map(([url]) => new URL(url));
+    expect(urls.map(url => url.searchParams.get('view'))).toEqual(['recent', 'merged', 'timeline']);
+    expect(urls[2].searchParams.get('snapshot')).toBe(reviewSnapshot.snapshot_id);
+    expect(urls[2].searchParams.get('cursor')).toBe('signed_timeline_cursor');
+    expect(fetchMock.mock.calls.map(([, request]) => new Headers(request.headers).get('X-FC-Queue-Topology'))).toEqual(['v1', null, null]);
+    expect(fetchMock.mock.calls.every(([, request]) => request.method === 'GET')).toBe(true);
+  });
+
   it('opts into active and finished queue projections without broadening the legacy wire', async () => {
     setupLocation();
     const client = api();

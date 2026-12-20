@@ -1,3 +1,4 @@
+import { progressPulls, validReviewProgress, type ReviewProgress } from './review-progress';
 import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
 import type { ReviewRoutedFindingsOptions, ReviewRoutedFindingsPage, ReviewRoutedFindingDetail } from './review-routed-findings';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
@@ -9,7 +10,7 @@ import type {
   JobSummary, JobUpdate, JobChecklist, ChecklistItem, ChecklistHistoryEntry, Message, MessageEvent, MessageEventPage, Page, PageOptions,
   Project, WatchCallbacks, Worker, ProjectMapKind, ProjectMapEntry, ProjectMapSummary, ProjectMapOptions, ProjectMapHistorySummary, ProjectMapRevision, JobWorkstream, JobWorkstreamHistoryEntry,
   HostedAttemptDiagnostic, ReviewAttempts, ReviewAttemptSummary, ReviewFinding, ReviewPull, ReviewPullSummary, ReviewQueue, ReviewRunDetail,
-  ReviewRunOptions, ReviewRuns, ReviewRunSummary, ReviewPolicyAssessment,
+  ReviewRunOptions, ReviewRuns, ReviewRunSummary, ReviewPolicyAssessment, ReviewQueueWindowView,
 } from './types';
 import { runMessageWatch, runEventWatch, type MessageWatchSource, type EventWatchCallbacks } from './events';
 import { validPresentationSnapshot, validPresentation, validMetadataPage, validPresentationConfig, type PresentationConfig } from './presentation';
@@ -603,8 +604,20 @@ function orderedTimes(start: string, finish: string): boolean { return !start ||
 function validReviewSnapshot(value: Record<string, unknown>, project: string, expected?: string): boolean {
   return value.project_id === project && positive(value.revision) && reviewSnapshotID(value.snapshot_id) && (expected === undefined || value.snapshot_id === expected) && checkpointText(value.source, 128, true) && timestamp(value.observed_at) && timestamp(value.recorded_at);
 }
-function validReviewRun(value: unknown, number?: number): value is ReviewRunSummary {
-  return record(value) && keys(value, ['source', 'id', 'pull_number', 'source_run_id', 'channel', 'head_sha', 'reviewer', 'scope', 'coverage_limits', 'outcome', 'attributable', 'complete', 'started_at', 'finished_at', 'found', 'accepted', 'routed', 'finalized', 'fixed']) && checkpointText(value.source, 128, true) && reviewRunID(value.id) && pullNumber(value.pull_number) && (number === undefined || value.pull_number === number) && checkpointText(value.source_run_id, 256, true) && typeof value.channel === 'string' && ['cli', 'hosted', 'manual', 'subagent'].includes(value.channel) && sha(value.head_sha) && checkpointText(value.reviewer, 128, false) && checkpointText(value.scope, 128, true) && Array.isArray(value.coverage_limits) && value.coverage_limits.length <= 16 && value.coverage_limits.every(item => checkpointText(item, 1024, true)) && typeof value.outcome === 'string' && reviewOutcomes.has(value.outcome) && typeof value.attributable === 'boolean' && typeof value.complete === 'boolean' && maybeTimestamp(value.started_at) && maybeTimestamp(value.finished_at) && orderedTimes(value.started_at, value.finished_at) && ((value.outcome !== 'completed' && !value.complete) || (!!value.started_at && !!value.finished_at)) && nonnegative(value.found) && nonnegative(value.accepted) && nonnegative(value.routed) && value.accepted + value.routed <= value.found && nonnegative(value.fixed) && value.fixed <= value.found && typeof value.finalized === 'boolean';
+// The retained timeline adds display-only inventory. Other consumers retain
+// their existing closed response shape.
+function validTimelineRunInventory(value: Record<string, unknown>): boolean {
+  if (value.retained_undecided !== undefined && !nonnegative(value.retained_undecided)) return false;
+  const severity = value.accepted_severity;
+  if (severity === undefined) return true;
+  const buckets = ['critical', 'major', 'minor', 'trivial', 'unknown'];
+  if (!record(severity) || !keys(severity, [...buckets, 'complete']) || typeof severity.complete !== 'boolean' ||
+      !buckets.every(bucket => nonnegative(severity[bucket]))) return false;
+  const total = buckets.reduce((sum, bucket) => sum + Number(severity[bucket]), 0);
+  return total === (severity.complete ? value.accepted : 0);
+}
+function validReviewRun(value: unknown, number?: number, timeline = false): value is ReviewRunSummary {
+  return record(value) && keys(value, ['source', 'id', 'pull_number', 'source_run_id', 'channel', 'head_sha', 'reviewer', 'scope', 'coverage_limits', 'outcome', 'attributable', 'complete', 'started_at', 'finished_at', 'found', 'accepted', 'routed', 'finalized', 'fixed'], timeline ? ['accepted_severity', 'retained_undecided'] : []) && (!timeline || validTimelineRunInventory(value)) && checkpointText(value.source, 128, true) && reviewRunID(value.id) && pullNumber(value.pull_number) && (number === undefined || value.pull_number === number) && checkpointText(value.source_run_id, 256, true) && typeof value.channel === 'string' && ['cli', 'hosted', 'manual', 'subagent'].includes(value.channel) && sha(value.head_sha) && checkpointText(value.reviewer, 128, false) && checkpointText(value.scope, 128, true) && Array.isArray(value.coverage_limits) && value.coverage_limits.length <= 16 && value.coverage_limits.every(item => checkpointText(item, 1024, true)) && typeof value.outcome === 'string' && reviewOutcomes.has(value.outcome) && typeof value.attributable === 'boolean' && typeof value.complete === 'boolean' && maybeTimestamp(value.started_at) && maybeTimestamp(value.finished_at) && orderedTimes(value.started_at, value.finished_at) && ((value.outcome !== 'completed' && !value.complete) || (!!value.started_at && !!value.finished_at)) && nonnegative(value.found) && nonnegative(value.accepted) && nonnegative(value.routed) && value.accepted + value.routed <= value.found && nonnegative(value.fixed) && value.fixed <= value.found && typeof value.finalized === 'boolean';
 }
 function validReviewAttempt(value: unknown, archive = false): value is ReviewAttemptSummary {
   return record(value) && keys(value, ['source_attempt_id', 'channel', 'head_sha', 'state', 'started_at', 'finished_at', 'duration_seconds', 'source_run_id', 'trigger_id', 'provider_review_id', ...(archive ? ['source'] : [])], ['reason']) && (!archive || checkpointText(value.source, 128, true)) && (value.reason === undefined || typeof value.state === 'string' && ['held', 'uncertain', 'rate_limited', 'failed'].includes(value.state) && typeof value.reason === 'string' && /^[a-z][a-z0-9_]{0,127}$/u.test(value.reason)) && checkpointText(value.source_attempt_id, 256, true) && typeof value.channel === 'string' && ['cli', 'hosted', 'manual', 'subagent'].includes(value.channel) && sha(value.head_sha) && typeof value.state === 'string' && reviewAttemptStates.has(value.state) && maybeTimestamp(value.started_at) && maybeTimestamp(value.finished_at) && orderedTimes(value.started_at, value.finished_at) && (value.state !== 'completed' || (!!value.started_at && !!value.finished_at)) && (value.duration_seconds === null || nonnegative(value.duration_seconds)) && checkpointText(value.source_run_id, 256, false) && checkpointText(value.trigger_id, 128, false) && checkpointText(value.provider_review_id, 128, false);
@@ -616,10 +629,11 @@ function validReviewSize(value: unknown, number: number): boolean {
     && ['above_suggested', 'unavailable'].every(key => value[key] === undefined || typeof value[key] === 'boolean');
 }
 function validReviewPull(value: unknown, projected = false): value is ReviewPullSummary {
-  if (!record(value) || !keys(value, ['number', 'title', 'state', 'head_sha', 'base_ref', 'base_sha', 'ci_state', 'mergeability', 'complete', 'run_count', 'run_counts', 'attempt_count', 'recent_runs', 'latest_attempts'], ['diff', 'is_draft', 'merged_at', 'review_size', 'parent_pull_number', ...(projected ? ['closed_at', 'queue_position', 'priority'] : [])]) || !pullNumber(value.number) || !checkpointText(value.title, 500, true) || (typeof value.state !== 'string' || !['open', 'merged', 'closed', 'unknown'].includes(value.state)) || !sha(value.head_sha) || !checkpointText(value.base_ref, 256, false) || !sha(value.base_sha) || (typeof value.ci_state !== 'string' || !['unknown', 'pending', 'success', 'failure', 'not_required'].includes(value.ci_state)) || (typeof value.mergeability !== 'string' || !['unknown', 'mergeable', 'conflicting'].includes(value.mergeability)) || typeof value.complete !== 'boolean' || !nonnegative(value.run_count) || !nonnegative(value.attempt_count) || !Array.isArray(value.recent_runs) || value.recent_runs.length > Math.min(3, value.run_count) || !value.recent_runs.every(item => validReviewRun(item, Number(value.number))) || value.run_count > 0 && value.recent_runs.length === 0 || !Array.isArray(value.latest_attempts) || value.latest_attempts.length > Math.min(4, value.attempt_count) || !value.latest_attempts.every(item => validReviewAttempt(item)) || value.attempt_count > 0 && value.latest_attempts.length === 0) return false;
+  if (!record(value) || !keys(value, ['number', 'title', 'state', 'head_sha', 'base_ref', 'base_sha', 'ci_state', 'mergeability', 'complete', 'run_count', 'run_counts', 'attempt_count', 'recent_runs', 'latest_attempts'], ['diff', 'is_draft', 'merged_at', 'review_size', 'parent_pull_number', ...(projected ? ['closed_at', 'queue_position', 'priority', 'parent_base_moved'] : [])]) || !pullNumber(value.number) || !checkpointText(value.title, 500, true) || (typeof value.state !== 'string' || !['open', 'merged', 'closed', 'unknown'].includes(value.state)) || !sha(value.head_sha) || !checkpointText(value.base_ref, 256, false) || !sha(value.base_sha) || (typeof value.ci_state !== 'string' || !['unknown', 'pending', 'success', 'failure', 'not_required'].includes(value.ci_state)) || (typeof value.mergeability !== 'string' || !['unknown', 'mergeable', 'conflicting'].includes(value.mergeability)) || typeof value.complete !== 'boolean' || !nonnegative(value.run_count) || !nonnegative(value.attempt_count) || !Array.isArray(value.recent_runs) || value.recent_runs.length > Math.min(3, value.run_count) || !value.recent_runs.every(item => validReviewRun(item, Number(value.number))) || value.run_count > 0 && value.recent_runs.length === 0 || !Array.isArray(value.latest_attempts) || value.latest_attempts.length > Math.min(4, value.attempt_count) || !value.latest_attempts.every(item => validReviewAttempt(item)) || value.attempt_count > 0 && value.latest_attempts.length === 0) return false;
   if (value.review_size !== undefined && !validReviewSize(value.review_size, value.number)) return false;
   if (value.closed_at !== undefined && (value.state !== 'closed' || !timestamp(value.closed_at))) return false;
   if (projected && (!nonnegative(value.queue_position) || value.priority !== undefined && (value.state !== 'open' || typeof value.priority !== 'boolean'))) return false;
+  if (value.parent_base_moved !== undefined && typeof value.parent_base_moved !== 'boolean') return false;
   if (value.parent_pull_number !== undefined && (!pullNumber(value.parent_pull_number) || value.parent_pull_number === value.number)) return false;
   if (!record(value.run_counts) || !keys(value.run_counts, ['hosted', 'cli', 'subagent', 'manual']) || !Object.values(value.run_counts).every(nonnegative) || Object.values(value.run_counts).reduce<number>((sum, n) => sum + Number(n), 0) > value.run_count) return false;
   if (value.diff !== undefined && (!record(value.diff) || !keys(value.diff, ['files','additions','deletions']) || !Object.values(value.diff).every(n => nonnegative(n) && n <= 2147483647)) || value.is_draft !== undefined && typeof value.is_draft !== 'boolean' || value.merged_at !== undefined && (value.state !== 'merged' || !timestamp(value.merged_at))) return false;
@@ -1399,19 +1413,31 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned an invalid carried obligation.');
     return value as unknown as AdoptionObligationDetail;
   }
-  async reviewQueue(options: PageOptions & { view?: 'active' | 'finished' } = {}, signal?: AbortSignal): Promise<ReviewQueue> {
+  async reviewProgress(numbers: number[], signal?: AbortSignal): Promise<ReviewProgress> {
+    if (!progressPulls(numbers))
+      throw new ApiError('invalid_request', 'Select between one and one hundred distinct pull request numbers.');
+    const selected = [...numbers];
+    const query = new URLSearchParams({pull_numbers: selected.join(','), view: 'stages'});
+    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/rounds/progress'), query), signal, undefined, 128 * 1024, assessmentJSON, false, true);
+    if (!validReviewProgress(value, this.projectId, selected, validReviewAttempt))
+      throw new ApiError('invalid_response', 'The service returned invalid current round limits.');
+    return value;
+  }
+  async reviewQueue(options: PageOptions & { view?: ReviewQueueWindowView } = {}, signal?: AbortSignal): Promise<ReviewQueue> {
     const query = pageOptions(options);
     if (options.view) query.set('view', options.view);
-    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/queue'), query), signal, undefined, maxBytes, reviewDisplayJSON);
-    if (!record(value) || !keys(value, [...reviewMetadata, 'configured', 'items', 'has_more'], ['cursor', ...(options.view === 'active' ? ['head_position'] : [])]) || typeof value.configured !== 'boolean' || !Array.isArray(value.items) || !validReviewPage({ items: value.items, has_more: value.has_more, ...(value.cursor === undefined ? {} : { cursor: value.cursor }) }, options)) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
+    const topology = options.view === 'recent';
+    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/queue'), query), signal, undefined, maxBytes, reviewDisplayJSON, topology);
+    if (!record(value) || !keys(value, [...reviewMetadata, 'configured', 'items', 'has_more'], ['cursor', ...(options.view === 'active' || options.view === 'recent' ? ['head_position'] : [])]) || typeof value.configured !== 'boolean' || !Array.isArray(value.items) || !validReviewPage({ items: value.items, has_more: value.has_more, ...(value.cursor === undefined ? {} : { cursor: value.cursor }) }, options)) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
     if (value.configured ? !validReviewSnapshot(value, this.projectId) : value.project_id !== this.projectId || value.revision !== 0 || value.snapshot_id !== '' || value.source !== '' || value.observed_at !== '' || value.recorded_at !== '' || value.items.length !== 0 || value.has_more) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
     const items = value.items;
     if (value.head_position !== undefined && !nonnegative(value.head_position) ||
         !items.every((item): item is ReviewPullSummary => validReviewPull(item, !!options.view)) ||
         (options.view === 'finished' && items.some(item => item.state !== 'merged' && item.state !== 'closed')) ||
+        (options.view === 'merged' && items.some(item => item.state !== 'merged')) ||
         new Set(items.map(item => item.number)).size !== items.length ||
         options.view !== undefined && items.some((item, i) => i > 0 && (
-          options.view === 'active' ? item.queue_position! <= items[i - 1].queue_position! : item.queue_position! >= items[i - 1].queue_position!
+          options.view === 'active' || options.view === 'recent' ? item.queue_position! <= items[i - 1].queue_position! : item.queue_position! >= items[i - 1].queue_position!
         ))) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
     return value as unknown as ReviewQueue;
   }
@@ -1442,8 +1468,12 @@ export class Api {
     if (!pullNumber(number)) throw new ApiError('invalid_request', 'The pull request number is invalid.');
     const query = pageOptions(options);
     for (const [name, value] of reviewQuery(options.snapshot)) query.set(name, value);
+    if (options.view !== undefined) {
+      if (options.view !== 'timeline') throw new ApiError('invalid_request', 'Select timeline for the runs view.');
+      query.set('view', options.view);
+    }
     const value = await this.finiteGet(withQuery(this.projectRoute(`reviews/pulls/${number}/runs`), query), signal);
-    if (!record(value) || !keys(value, [...reviewMetadata, 'items', 'has_more'], ['cursor']) || !validReviewSnapshot(value, this.projectId, options.snapshot) || !Array.isArray(value.items) || !validReviewPage({ items: value.items, has_more: value.has_more, ...(value.cursor === undefined ? {} : { cursor: value.cursor }) }, options) || !value.items.every(item => validReviewRun(item, number)) || new Set(value.items.map(item => item.id)).size !== value.items.length) throw new ApiError('invalid_response', 'The service returned an invalid review run page.');
+    if (!record(value) || !keys(value, [...reviewMetadata, 'items', 'has_more'], ['cursor']) || !validReviewSnapshot(value, this.projectId, options.snapshot) || !Array.isArray(value.items) || !validReviewPage({ items: value.items, has_more: value.has_more, ...(value.cursor === undefined ? {} : { cursor: value.cursor }) }, options) || !value.items.every(item => validReviewRun(item, number, options.view === 'timeline')) || new Set(value.items.map(item => item.id)).size !== value.items.length) throw new ApiError('invalid_response', 'The service returned an invalid review run page.');
     return value as unknown as ReviewRuns;
   }
   async reviewRun(runId: string, snapshot?: string, signal?: AbortSignal): Promise<ReviewRunDetail> {
@@ -1604,17 +1634,20 @@ export class Api {
   }
 
   private projectRoute(suffix: string, projectID = this.projectId): string { return `/api/v1/projects/${encodeURIComponent(projectID)}${suffix ? `/${suffix}` : ''}`; }
-  private async finiteGet(path: string, signal?: AbortSignal, worker?: string, responseMaxBytes = maxBytes, decode: (text: string) => unknown = JSON.parse): Promise<unknown> {
+  private async finiteGet(path: string, signal?: AbortSignal, worker?: string, responseMaxBytes = maxBytes, decode: (text: string) => unknown = JSON.parse, queueTopology = false, includeReviewWait = false): Promise<unknown> {
     this.ensureOpen();
     const request = requestBudget([signal, this.session.signal], 5000);
     try {
       if (!this.verifiedInstanceId) throw new ApiError('not_connected', 'Connect to the selected project before reading data.');
-      return await this.getJson(path, this.verifiedInstanceId, request.signal, worker, responseMaxBytes, decode);
+      return await this.getJson(path, this.verifiedInstanceId, request.signal, worker, responseMaxBytes, decode, queueTopology, includeReviewWait);
     } catch (error) { throw this.transportError(error, request.expired(), request.signal); }
     finally { request.close(); }
   }
-  private async getJson(path: string, instanceId: string | undefined, signal: AbortSignal, worker?: string, responseMaxBytes = maxBytes, decode: (text: string) => unknown = JSON.parse): Promise<unknown> {
-    const response = await fetch(urlFor(path), { method: 'GET', headers: this.headers(instanceId, worker), redirect: 'error', credentials: this.browserSessionID ? 'same-origin' : 'omit', cache: 'no-store', signal });
+  private async getJson(path: string, instanceId: string | undefined, signal: AbortSignal, worker?: string, responseMaxBytes = maxBytes, decode: (text: string) => unknown = JSON.parse, queueTopology = false, includeReviewWait = false): Promise<unknown> {
+    const headers = this.headers(instanceId, worker);
+    if (includeReviewWait) headers.set('X-FC-Operation-Wait', '5');
+    if (queueTopology) headers.set('X-FC-Queue-Topology', 'v1');
+    const response = await fetch(urlFor(path), { method: 'GET', headers, redirect: 'error', credentials: this.browserSessionID ? 'same-origin' : 'omit', cache: 'no-store', signal });
     if (!response.ok) throw await readFailure(response, signal);
     return readJson(response, signal, responseMaxBytes, decode);
   }
