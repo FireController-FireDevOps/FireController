@@ -209,3 +209,50 @@ func (g *GitHub) PullCICandidate(ctx context.Context, repository string, reposit
 	}
 	return result, nil
 }
+
+func (g *GitHub) pullCICandidate(ctx context.Context, repository string, repositoryID, number int64, expectedHead string, commits map[string]githubCIMerge) (result CICandidate, err error) {
+	if ctx == nil || !validRepositorySelector(repository) || repositoryID <= 0 || !validPullNumber(number) || !lowerCISHA(expectedHead) {
+		return CICandidate{}, invalidSelector()
+	}
+	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
+		return CICandidate{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	defer func() { result.ObservedAt = time.Now().UTC() }()
+	p := newCICandidatePhases(repository, repositoryID, number, expectedHead)
+	budget := &actionsBudget{}
+	path := "/repos/" + repository + "/pulls/" + strconv.FormatInt(number, 10)
+	var first githubCIPull
+	_, readErr := g.actionsRead(ctx, path, nil, budget, &first)
+	p.acceptFirst(first, readErr)
+	if p.phase == ciCandidateBefore {
+		branch, matches, readErr := g.readCICandidateBranch(ctx, repository, p.first.Pull.Base.Ref, budget)
+		p.acceptBefore(branch, matches, readErr)
+	}
+	if p.phase == ciCandidateObject {
+		merge, reused := commits[*p.first.MergeCommitSHA]
+		if !reused {
+			merge, reused = g.mergeObjects.get(repository, *p.first.MergeCommitSHA)
+		}
+		fetched := !reused
+		var readErr error
+		if fetched {
+			_, readErr = g.actionsRead(ctx, "/repos/"+repository+"/git/commits/"+*p.first.MergeCommitSHA, nil, budget, &merge)
+		}
+		p.acceptObject(merge, readErr, commits)
+		if fetched && readErr == nil && p.phase == ciCandidateAfter && merge.SHA == *p.first.MergeCommitSHA {
+			g.mergeObjects.put(repository, merge)
+		}
+	}
+	if p.phase == ciCandidateAfter {
+		branch, matches, readErr := g.readCICandidateBranch(ctx, repository, p.first.Pull.Base.Ref, budget)
+		p.acceptAfter(branch, matches, readErr)
+	}
+	if p.phase == ciCandidateFinal {
+		var final githubCIPull
+		_, readErr := g.actionsRead(ctx, path, nil, budget, &final)
+		p.acceptFinal(ctx, final, readErr)
+	}
+	return p.result, p.err
+}
