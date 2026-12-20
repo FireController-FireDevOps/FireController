@@ -113,6 +113,32 @@ func mustURL(t *testing.T, raw string) *url.URL {
 	return value
 }
 
+func TestScanActionsJobLogUnrangedPagePrefixKeepsExactCoverage(t *testing.T) {
+	const preceding = "earlier line\r\n"
+	const visible = "show this\n"
+	const trailing = "last line"
+	build := func(lines int) (string, int64) {
+		prefix := strings.Repeat(preceding, lines)
+		return prefix + visible + trailing, int64(len(prefix))
+	}
+	check := func(lines int) float64 {
+		log, offset := build(lines)
+		return testing.AllocsPerRun(3, func() {
+			got, err := scanJobLogPage(t.Context(), strings.NewReader(log), 0, int64(len(log)), offset, false)
+			if err != nil || got.NextOffset != -1 || got.TotalLines != int64(lines)+2 ||
+				got.TotalBytes != int64(len(log)) || got.ScannedBytes != int64(len(log)) ||
+				len(got.Page) != 2 || got.Page[0] != (ActionsJobLogLine{offset, "show this"}) ||
+				got.Page[1] != (ActionsJobLogLine{offset + int64(len(visible)), trailing}) {
+				t.Fatalf("unranged page with %d preceding lines: %+v, %v", lines, got, err)
+			}
+		})
+	}
+	short, long := check(1), check(4096)
+	if long > short+2 {
+		t.Fatalf("discarded prefix allocations scale with lines: short=%.0f long=%.0f", short, long)
+	}
+}
+
 // logStorage serves a job log with byte ranges; slowHead makes any range that
 // starts at byte 0 of a log bigger than the tail read hang until canceled.
 func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {

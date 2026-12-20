@@ -121,8 +121,12 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast bool) (Actio
 	after, pageBytes := 0, 0
 	position := base
 	var failure error
+	var linePrefix [2 * JobLogLineBytes]byte
 	for {
-		line, size, err := readJobLogLine(reader)
+		// Page scans still count bytes and whole lines before the cursor
+		// and after the page fills, but never use any of their text.
+		keepPrefix := offset < 0 || position >= offset && out.NextOffset < 0
+		line, size, err := readJobLogLine(reader, linePrefix[:0], keepPrefix)
 		whole := err == nil || err == io.EOF && !cutLast
 		if size > 0 && skipFirst {
 			skipFirst = false
@@ -233,13 +237,12 @@ func (out *ActionsJobLog) keepExcerpt(window []ActionsJobLogLine) {
 
 // readJobLogLine returns one line's kept prefix and its full length. The rest
 // of an over-long line is discarded but still counted, so offsets stay exact.
-func readJobLogLine(r *bufio.Reader) ([]byte, int64, error) {
-	var line []byte
+func readJobLogLine(r *bufio.Reader, line []byte, keepPrefix bool) ([]byte, int64, error) {
 	var size int64
 	for {
 		chunk, err := r.ReadSlice('\n')
 		size += int64(len(chunk))
-		if keep := 2*JobLogLineBytes - len(line); keep > 0 {
+		if keep := cap(line) - len(line); keepPrefix && keep > 0 {
 			line = append(line, chunk[:min(keep, len(chunk))]...)
 		}
 		if err == bufio.ErrBufferFull {
