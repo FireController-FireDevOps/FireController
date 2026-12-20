@@ -11,9 +11,17 @@ The MCP equivalent is `review_activity_read`. The HTTP endpoint is `GET /api/v1/
 
 ## Window and output
 
-The default window is the preceding 24 hours in UTC. Select an integer `hours` from 1 through 168, or supply both RFC3339 `since` and `until` timestamps for a window of at most seven days. These forms cannot be combined. `timezone` accepts an IANA name for bucket labels; it does not change which instants belong to the window. An optional PR filter narrows the same read.
+The default window is the preceding 24 hours in UTC. Select an integer `hours` from 1 through 168, or supply both RFC3339 `since` and `until` timestamps for a window of at most seven days. These forms cannot be combined. The explicit `until` bound may be at most five seconds ahead of the controller’s current time. Fractional seconds must be representable at nanosecond precision: at most nine digits after ignoring trailing zeros. `timezone` accepts an IANA name for bucket labels; it does not change which instants belong to the window. An optional PR filter narrows the same read.
 
 The response contains Hosted and CLI totals, averages per elapsed hour, chronological hourly buckets, separate ended-attempt diagnostics and explicit coverage limits. Buckets align to UTC hours and clip to the selected window. Local labels include their UTC offset, so repeated daylight-saving hours remain distinguishable. A partial bucket is marked explicitly; averages use the full selected elapsed duration rather than the number of bucket rows.
+
+CLI and MCP also check the response against their own clock and time-zone
+rules. The reported observation time and any explicit `until` may be at most
+two minutes ahead of the client's clock. The client also verifies each local
+bucket label for the requested zone. If a report is rejected and the clocks or zone data differ, synchronize
+the clocks and update time-zone data on both hosts. For a time-zone mismatch,
+you can request `UTC` without changing the selected instants. The direct HTTP
+endpoint does not apply the CLI and MCP client checks.
 
 ## Counting and coverage
 

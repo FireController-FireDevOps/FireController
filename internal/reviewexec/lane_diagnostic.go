@@ -165,7 +165,7 @@ func (e *Engine) ReadLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 								return err
 							}
 							if prior.state != "complete" {
-								blocked = "parent_not_complete"
+								blocked = predecessorHoldReason(prior.reason)
 							}
 						}
 						if blocked != "" {
@@ -190,4 +190,11 @@ func (e *Engine) ReadLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 		return LaneDiagnostic{}, err
 	}
 	return out, nil
+}
+
+func predecessorHoldReason(reason string) string {
+	if reason != "" {
+		return reason
+	}
+	return "parent_not_complete"
 }

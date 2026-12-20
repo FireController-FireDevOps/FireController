@@ -89,7 +89,7 @@ func ValidateReviewActivityOptions(o ReviewActivityOptions) error {
 	if o.Since != "" || o.Until != "" {
 		since, a := time.Parse(time.RFC3339Nano, o.Since)
 		until, b := time.Parse(time.RFC3339Nano, o.Until)
-		if o.Hours != 0 || a != nil || b != nil || since.IsZero() || until.IsZero() || !since.Before(until) || until.Sub(since) > 7*24*time.Hour || until.After(time.Now().Add(reviewActivityClockSkew)) {
+		if o.Hours != 0 || a != nil || b != nil || !since.Before(until) || until.Sub(since) > 7*24*time.Hour || until.After(time.Now().Add(reviewActivityClockSkew)) {
 			return validation()
 		}
 	}
@@ -135,7 +135,7 @@ func (c *Client) ReviewActivity(ctx context.Context, options ReviewActivityOptio
 
 func activityTime(value string) (time.Time, bool) {
 	at, err := time.Parse(time.RFC3339Nano, value)
-	return at, err == nil && !at.IsZero() && value == at.UTC().Format(time.RFC3339Nano)
+	return at, err == nil && value == at.UTC().Format(time.RFC3339Nano)
 }
 
 // Match the service's presentation labels for historical IANA offsets; stored
