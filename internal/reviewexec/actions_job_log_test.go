@@ -38,4 +38,7 @@ func TestActionsJobLogWindowErrorIsTerminal(t *testing.T) {
 	if !errors.As(err, &failure) || failure.Status != 422 || failure.Code != "actions_job_log_line_exceeds_page_window" || failure.Details != nil {
 		t.Fatalf("unexpected public error: %#v", err)
 	}
+	if failure.Message != "The log line exceeds the bounded page read. Stop paging: no next offset is available, and this page does not establish what follows." {
+		t.Fatalf("unexpected paging guidance: %q", failure.Message)
+	}
 }

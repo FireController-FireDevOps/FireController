@@ -1,6 +1,7 @@
 package mcpadapter
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -136,6 +138,33 @@ func TestValidatedCallbackAddressesShareOneDialBudget(t *testing.T) {
 	})
 	if err != nil || conn != result || calls != 2 {
 		t.Fatalf("ordinary address fallback: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestCallbackGoneDropDiagnosticReportsOnlyConfirmedCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		want  string
+		level string
+	}{
+		{"confirmed", nil, "mcp_events_subscription_dropped", "INFO"},
+		{"unconfirmed", errors.New("private storage diagnostic"), "mcp_events_subscription_drop_unconfirmed", "WARN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			logCallbackGoneDrop(slog.New(slog.NewJSONHandler(&out, nil)), "sub_inert", tc.err)
+			var entry map[string]any
+			if err := json.Unmarshal(out.Bytes(), &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry["msg"] != tc.want || entry["level"] != tc.level || entry["reason"] != "gone" || entry["subscription"] != "sub_inert" {
+				t.Fatalf("unexpected categorical diagnostic: %v", entry)
+			}
+			if strings.Contains(out.String(), "private storage diagnostic") {
+				t.Fatal("diagnostic disclosed storage error")
+			}
+		})
 	}
 }
 

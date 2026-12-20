@@ -541,9 +541,9 @@ func branchDetail(w core.ProjectBranchWatch, branch, head, green string, failed 
 	detail := fmt.Sprintf("%s branch %s is red at %s: %s failed.", w.ProjectName, branch, head[:12], strings.Join(names, ", "))
 	switch {
 	case green != "" && green != head:
-		detail += fmt.Sprintf(" Last green %s; the break is in https://github.com/%s/compare/%s...%s .", green[:12], w.Repository, green[:12], head[:12])
+		detail += fmt.Sprintf(" Last green %s; compare the observed commits: https://github.com/%s/compare/%s...%s .", green[:12], w.Repository, green[:12], head[:12])
 	case green == "":
-		detail += " FireController has not seen this branch green yet, so it cannot name the commit range of the break."
+		detail += " FireController has not seen this branch green yet, so there is no last-green comparison."
 	}
-	return detail + " Every PR based on this branch inherits the break; fix the branch first."
+	return detail + " Check the base branch before attributing a failure to a PR that targets it."
 }

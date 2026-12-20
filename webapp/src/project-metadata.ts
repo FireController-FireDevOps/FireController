@@ -1,4 +1,4 @@
-import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
+import type { QueryClient, QueryFunction, QueryKey } from '@tanstack/react-query';
 import type { ProjectMetadataPage } from './types';
 import { refreshEventQueries, throwEventQueryFailures } from './queries';
 
@@ -20,23 +20,83 @@ export function isCurrentProjectView(
   );
 }
 
-// An editorial cursor is live: a new first page must provide the next cursor.
-export async function prepareMetadataEditorial(client: QueryClient, key: QueryKey, signal: AbortSignal) {
+// A cursor belongs to its first page. Keep the old chain visible until the
+// exact current view has received a new first page.
+const staleEditorial = new WeakMap<object, number>();
+const editorialListeners = new WeakMap<QueryClient, Set<() => void>>();
+
+export function subscribeMetadataEditorial(client: QueryClient, listener: () => void) {
+  let listeners = editorialListeners.get(client);
+  if (!listeners) editorialListeners.set(client, (listeners = new Set()));
+  listeners.add(listener);
+  const stop = client.getQueryCache().subscribe(listener);
+  return () => {
+    listeners.delete(listener);
+    stop();
+  };
+}
+
+export function isMetadataEditorialStale(client: QueryClient, key: QueryKey): boolean {
+  const query = client.getQueryCache().find({ queryKey: [...key, 'map-editorial'], exact: true });
+  return !!query && staleEditorial.get(query) === query.state.dataUpdateCount;
+}
+
+export async function refreshMetadataEditorial(client: QueryClient, key: QueryKey, signal: AbortSignal) {
   if (signal.aborted) return;
   const queryKey = [...key, 'map-editorial'];
-  const retained = client.getQueryData<InfiniteData<unknown>>(queryKey);
-  if (!retained || retained.pages.length < 2) return;
-  await client.cancelQueries({ queryKey, exact: true });
-  if (!signal.aborted) {
-    client.setQueryData<InfiniteData<unknown>>(
-      queryKey,
-      (data) =>
-        data && {
-          pages: data.pages.slice(0, 1),
-          pageParams: data.pageParams.slice(0, 1),
-        },
-    );
+  const exact = { queryKey, exact: true } as const;
+  const query = client.getQueryCache().find(exact);
+  if (query && staleEditorial.get(query) !== query.state.dataUpdateCount) {
+    staleEditorial.set(query, query.state.dataUpdateCount);
+    editorialListeners.get(client)?.forEach((listener) => listener());
   }
+  // Cancel a pre-event read but do not trim its cached prefix.
+  await client.cancelQueries({ ...exact, type: 'active' });
+  if (!query || signal.aborted) return;
+  query.invalidate();
+  if (!query.isActive() || typeof query.options.queryFn !== 'function') return;
+  const abort = () => {
+    void query.cancel({ revert: true });
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    await client.fetchInfiniteQuery({
+      queryKey,
+      queryFn: query.options.queryFn as QueryFunction<unknown, QueryKey, undefined>,
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+      pages: 1,
+      retry: false,
+      staleTime: 0,
+      structuralSharing: query.options.structuralSharing,
+    });
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+// Explicit session refresh has the same editorial owner as feed refresh and
+// must not replay its active cursor chain via the generic prefix refresh.
+export async function refreshSessionProjectQueries(client: QueryClient, key: QueryKey, signal: AbortSignal) {
+  const failures: unknown[] = [];
+  try {
+    await refreshMetadataEditorial(client, key, signal);
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await refreshEventQueries(
+      client,
+      key,
+      signal,
+      false,
+      false,
+      (candidate) => candidate.length !== key.length + 1 || candidate.at(-1) !== 'map-editorial',
+    );
+  } catch (error) {
+    failures.push(error);
+  }
+  if (!signal.aborted) throwEventQueryFailures(failures);
 }
 
 type MetadataView = { key: QueryKey; signal: AbortSignal };
@@ -227,7 +287,10 @@ export async function refreshProjectMetadata(
   for (const prefix of selected) {
     if (signal.aborted) return;
     try {
-      if (prefix.at(-1) === 'map-editorial') await prepareMetadataEditorial(client, key, signal);
+      if (prefix.at(-1) === 'map-editorial') {
+        await refreshMetadataEditorial(client, key, signal);
+        continue;
+      }
       const domain = prefix[key.length];
       await refreshEventQueries(client, prefix, signal, false, domain === 'delivery' || domain === 'job-summary');
     } catch (error) {

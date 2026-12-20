@@ -473,7 +473,10 @@ export function ConnectedApps() {
               <li key={app.id}>
                 <div className="oauth-app-head">
                   <span id={`oauth-app-name-${app.id}`}>
-                    <strong>{app.client_name}</strong> <small className="muted">returns to {app.redirect_host}</small>
+                    <strong>{app.client_name}</strong>{' '}
+                    {app.redirect_host && (
+                      <small className="muted">First registered redirect: {app.redirect_host}</small>
+                    )}
                   </span>
                   {app.can_disconnect ? (
                     <button type="button" disabled={busy !== ''} onClick={() => void disconnect(app)}>

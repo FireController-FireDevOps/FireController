@@ -1,12 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import { useProjectHeading } from './presentation-context';
 import { ApiError, projectMapURL } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import { notifyReadingNavigation } from './reading-position';
+import { isMetadataEditorialStale, refreshMetadataEditorial, subscribeMetadataEditorial } from './project-metadata';
 import type {
   JobWorkstream,
   ProjectMapEntry,
@@ -69,8 +70,17 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
 
 function ProjectEditorial() {
   const { session, key, fail } = useWorkspace();
+  const client = useQueryClient();
+  const queryKey = [...key, 'map-editorial'];
+  const isStale = () => isMetadataEditorialStale(client, key);
+  const invalidated = useSyncExternalStore(
+    (listener) => subscribeMetadataEditorial(client, listener),
+    isStale,
+    isStale,
+  );
   const query = useInfiniteQuery({
-    queryKey: [...key, 'map-editorial'],
+    queryKey,
+    refetchOnMount: false,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
       session.api.projectMapEditorial(
@@ -84,6 +94,7 @@ function ProjectEditorial() {
   const cachedQueryError = query.isFetchNextPageError || query.isRefetchError ? query.error : undefined;
   const terminalCachedQueryError =
     entries.length > 0 && cachedQueryError instanceof ApiError && terminalBrowserSession(cachedQueryError);
+  const stale = invalidated || (query.isRefetchError && !query.isFetchNextPageError);
   useEffect(() => {
     if (terminalCachedQueryError) fail(cachedQueryError);
   }, [fail, cachedQueryError, terminalCachedQueryError]);
@@ -123,13 +134,34 @@ function ProjectEditorial() {
           <p className="editorial-empty">No Project content has been added yet.</p>
         )}
       </ReadState>
-      {query.hasNextPage && (
+      {stale && !terminalCachedQueryError && (
+        <div className="editorial-more">
+          <p className="notice" role="alert">
+            Project content may be out of date.
+          </p>
+          <button
+            type="button"
+            disabled={query.isFetching}
+            onClick={() => {
+              if (client.getQueryState(queryKey)?.fetchStatus !== 'idle') return;
+              const signal = session.projectController.signal;
+              void refreshMetadataEditorial(client, key, signal).catch((error) => {
+                if (!signal.aborted) fail(error);
+              });
+            }}
+          >
+            Retry refreshing Project content
+          </button>
+        </div>
+      )}
+      {!stale && !terminalCachedQueryError && query.hasNextPage && (
         <div className="editorial-more">
           <button
             type="button"
-            disabled={query.isFetchingNextPage}
+            disabled={query.isFetching}
             onClick={() => {
-              void query.fetchNextPage();
+              if (client.getQueryState(queryKey)?.fetchStatus !== 'idle' || isStale()) return;
+              void query.fetchNextPage({ cancelRefetch: false });
             }}
           >
             {query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}

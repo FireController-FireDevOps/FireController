@@ -2,6 +2,7 @@ package mcpadapter
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -112,5 +113,33 @@ func TestAttentionPayloadPreservesFullPageHintWithoutInflatingCounts(t *testing.
 		if strings.Contains(summary, "More activity may be pending.") != (count == eventPageLimit) {
 			t.Fatalf("inspected page length %d yielded the wrong remaining-activity hint: %q", count, summary)
 		}
+	}
+}
+
+func TestAttentionPayloadCountsReadinessUpdatesBeyondUniqueIDSample(t *testing.T) {
+	inspected := []core.ConnectorAttention{
+		{Kind: "job", Sender: "peer", ID: "first"},
+		{Kind: "job", Sender: "peer", ID: "first"},
+		{Kind: "job", Sender: "worker", ID: "self"},
+	}
+	wantIDs := []string{"first"}
+	for i := 1; i <= eventIDsInPayload; i++ {
+		id := fmt.Sprintf("job_%d", i)
+		inspected = append(inspected, core.ConnectorAttention{Kind: "job", Sender: "peer", ID: id})
+		if i < eventIDsInPayload {
+			wantIDs = append(wantIDs, id)
+		}
+	}
+	now := func() time.Time { return time.Unix(1, 0).UTC() }
+	page := representedAttentionPage(inspected, "worker")
+	payload := attentionPagePayload("project", "project_exact", "worker", page, inbox.WakeSummary{}, now)
+	if got := payload["jobs_ready"]; got != eventIDsInPayload+2 {
+		t.Fatalf("readiness update count = %v, want %d", got, eventIDsInPayload+2)
+	}
+	if got := payload["job_ids"]; !reflect.DeepEqual(got, wantIDs) {
+		t.Fatalf("readiness ID sample = %v, want %v", got, wantIDs)
+	}
+	if got := payload["summary"].(string); strings.Contains(got, "More activity may be pending.") {
+		t.Fatalf("bounded ID sample alone must not imply a full storage page: %q", got)
 	}
 }

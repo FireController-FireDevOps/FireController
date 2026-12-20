@@ -11,9 +11,11 @@ export async function refreshEventQueries(
   signal: AbortSignal,
   skipFirstPage = false,
   ignoreInactiveCancellation = false,
+  include: (queryKey: QueryKey) => boolean = () => true,
 ): Promise<void> {
   if (signal.aborted) return;
-  const predicate = (query: { queryKey: QueryKey }) => !skipFirstPage || query.queryKey.at(-1) !== '';
+  const predicate = (query: { queryKey: QueryKey }) =>
+    include(query.queryKey) && (!skipFirstPage || query.queryKey.at(-1) !== '');
   await client.cancelQueries({ queryKey, predicate, type: 'active' });
   if (signal.aborted) return;
   // Inactive pages must also become stale for their next explicit visit.

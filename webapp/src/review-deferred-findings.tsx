@@ -114,12 +114,17 @@ function DeferredList({ number }: { number?: number }) {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
   const page = query.data;
+  const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
   const notice = query.error && (
-    <p className="notice" role="status">
+    <p
+      className="notice"
+      role="status"
+      data-browser-window-unsafe={terminal ? paging.number > 1 && !paging.reloadRetained : undefined}
+    >
       Deferred findings could not be loaded: {errorText(query.error)}
     </p>
   );
-  if (query.error instanceof ApiError && terminalBrowserSession(query.error)) return notice;
+  if (terminal) return notice;
   return (
     <>
       <p className="review-routed-empty">

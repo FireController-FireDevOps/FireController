@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Manager-run project lifecycle. See docs/project-lifecycle.md.
@@ -156,7 +157,8 @@ func (c *Client) ListProjects(ctx context.Context, includeArchived bool, options
 		return ProjectList{}, err
 	}
 	for _, p := range v.Items {
-		if !validID(p.ID) || p.Handle == "" {
+		// A listed ID is opaque response data, not a request path segment.
+		if !cleanText(p.ID, 128) || strings.ContainsFunc(p.ID, unicode.IsControl) || p.Handle == "" {
 			return ProjectList{}, invalidResponse()
 		}
 	}

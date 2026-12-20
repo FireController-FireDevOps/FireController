@@ -27,7 +27,7 @@ func validReviewSourceRefusal(v *ReviewSourceRefusal, state, reason string, sele
 	}
 	switch reason {
 	case "predecessor_unfinished":
-		return v.PullNumber != selected && v.ParentPullNumber == 0 && v.ObservedBaseSHA == "" && v.ExpectedParentSHA == "" && v.BaseRef == "" && oneReviewOf(v.Cause, "not_in_queue", "discovery_incomplete", "incoming_route_pending")
+		return v.PullNumber != selected && v.ParentPullNumber == 0 && v.ObservedBaseSHA == "" && v.ExpectedParentSHA == "" && v.BaseRef == "" && oneReviewOf(v.Cause, "not_in_queue", "discovery_incomplete", "incoming_route_pending", "pull_draft")
 	case "parent_moved", "predecessor_parent_moved":
 		checkedPRMatches := v.PullNumber != selected
 		if reason == "parent_moved" {

@@ -85,3 +85,18 @@ func TestSourceRefusalMetadataFailureRollsBackTheHeldTransition(t *testing.T) {
 		t.Fatal("partial hold or reservation release survived a failed diagnostic write")
 	}
 }
+
+func TestDraftPredecessorRefusalRetainsOnlyKnownCause(t *testing.T) {
+	const reason = "predecessor_unfinished"
+	details := map[string]string{"reason": reason, "pull_number": "4", "cause": "pull_draft"}
+	refusal := sourceRefusalFromError(&core.Error{Code: "review_held", Details: details}, "held", reason, 2)
+	var retained SourceRefusal
+	if refusal == nil || json.Unmarshal([]byte(sourceRefusalJSON(refusal)), &retained) != nil ||
+		retained.PullNumber != 4 || retained.Cause != "pull_draft" || !validSourceRefusal(&retained, "held", reason, 2) {
+		t.Fatalf("lost exact retained draft predecessor: %+v", refusal)
+	}
+	details["cause"] = "unknown_fixture_cause"
+	if sourceRefusalFromError(&core.Error{Code: "review_held", Details: details}, "held", reason, 2) != nil {
+		t.Fatal("unrecognized cause was retained")
+	}
+}

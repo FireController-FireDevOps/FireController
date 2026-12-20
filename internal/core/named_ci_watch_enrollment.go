@@ -232,8 +232,8 @@ func (s *Store) EnrollNamedCIWatch(ctx context.Context, scope Scope, key string,
 		if err != nil {
 			return nil, err
 		}
-		if total >= 64 || !namedCIWatchHasSweepCapacity(now, deadline, total, earliest) {
-			return nil, Fail("overloaded", "The durable named CI watch limit is reached.", 429)
+		if err := checkNamedCIWatchSweepAdmission(now, deadline, total, earliest); err != nil {
+			return nil, err
 		}
 		if own >= 4 && expected.pauseRevision > 0 {
 			stale, err := s.countPastPauseNamedCIWatches(ctx, tx, scope, expected.pauseRevision, stamp)
@@ -324,6 +324,16 @@ func namedCIWatchPastPauseEpoch(raw string, revision int64) bool {
 	// Noncanonical, malformed or ambiguous retained rows keep their slot.
 	canonical, err := json.Marshal(stored)
 	return err == nil && string(canonical) == raw
+}
+
+func checkNamedCIWatchSweepAdmission(now, deadline time.Time, unsettled int, earliest sql.NullString) error {
+	if unsettled >= 64 {
+		return Fail("overloaded", "The durable named CI watch limit is reached.", 429)
+	}
+	if !namedCIWatchHasSweepCapacity(now, deadline, unsettled, earliest) {
+		return Fail("overloaded", "There is not enough scheduling capacity to reserve this named CI watch.", 429)
+	}
+	return nil
 }
 
 // Budget a complete pass without taking capacity already reserved by an earlier watch.

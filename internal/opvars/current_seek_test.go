@@ -44,6 +44,13 @@ func TestCurrentVariableSeekPreservesLatestAndAdmission(t *testing.T) {
 		insert("here", "color", i, "old")
 	}
 	insert("here", "color", 2049, nil)
+	// A separate population of retired keys must not appear or consume live
+	// admission capacity. This asserts results, not a bound on distinct-key work.
+	for i := 0; i < 96; i++ {
+		key := fmt.Sprintf("retired-%03d", i)
+		insert("here", key, 1, "old")
+		insert("here", key, 2, nil)
+	}
 	insert("here", "zebra", 1, "z")
 	got, err := Effective(ctx, tx, "here")
 	if err != nil || len(got) != 2 || got[0].Key != "color" || got[0].Value != "instance" || got[0].Scope != opvarsmodel.ScopeInstance || got[1].Key != "zebra" {

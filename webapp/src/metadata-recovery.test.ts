@@ -2,7 +2,13 @@ import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api } from './api';
 import { startMetadataAttempt } from './metadata-recovery';
-import { refreshOwnedMetadataView, refreshProjectMetadata } from './project-metadata';
+import {
+  isMetadataEditorialStale,
+  refreshMetadataEditorial,
+  refreshSessionProjectQueries,
+  refreshOwnedMetadataView,
+  refreshProjectMetadata,
+} from './project-metadata';
 import type { EventWatchCallbacks } from './events';
 import type { LiveStatus, PresentationSnapshot, ProjectMetadataPage } from './types';
 
@@ -450,6 +456,51 @@ describe('owned metadata refresh boundaries', () => {
       client.clear();
     }
   });
+
+  it.each(['feed', 'session'] as const)(
+    'preserves the entire prefix until an exact first page succeeds: %s',
+    async (owner) => {
+      const client = new QueryClient();
+      const key = ['fc', 'owner', 'instance_one', project.id, 'worker_one'];
+      const queryKey = [...key, 'map-editorial'];
+      const retained = { pages: [{ cursor: 'old' }, { cursor: 'old_later' }], pageParams: [undefined, 'old'] };
+      client.setQueryData(queryKey, retained);
+      const readError = new Error('Synthetic editorial read failed');
+      let available = false;
+      const reads = vi.fn(async (_page: string | undefined) => {
+        if (!available) throw readError;
+        return { cursor: 'fresh' };
+      });
+      const observer = new InfiniteQueryObserver(client, {
+        queryKey,
+        queryFn: ({ pageParam }) => reads(pageParam),
+        initialPageParam: undefined as string | undefined,
+        getNextPageParam: (current) => current.cursor,
+        staleTime: Infinity,
+      });
+      const stop = observer.subscribe(() => {});
+      const signal = new AbortController().signal;
+      try {
+        const result =
+          owner === 'feed'
+            ? refreshProjectMetadata(client, key, page, signal)
+            : refreshSessionProjectQueries(client, key, signal);
+        await expect(result).rejects.toBe(readError);
+        expect(reads.mock.calls).toEqual([[undefined]]);
+        expect(client.getQueryData(queryKey)).toEqual(retained);
+        expect(isMetadataEditorialStale(client, key)).toBe(true);
+
+        available = true;
+        await refreshMetadataEditorial(client, key, signal);
+        expect(reads.mock.calls).toEqual([[undefined], [undefined]]);
+        expect(client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'fresh' }], pageParams: [undefined] });
+        expect(isMetadataEditorialStale(client, key)).toBe(false);
+      } finally {
+        stop();
+        client.clear();
+      }
+    },
+  );
 
   it('applies a coalesced event to the new worker view when the old owner is cancelled', async () => {
     const client = new QueryClient();

@@ -319,7 +319,11 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
   )
     return null;
   return (
-    <section className="panel review-history" aria-label={`PR #${number} carried review work`}>
+    <section
+      className="panel review-history"
+      aria-label={`PR #${number} carried review work`}
+      data-browser-window-unsafe={paging.number > 1 && !paging.reloadRetained}
+    >
       <h3 ref={heading} tabIndex={-1}>
         Carried review work
       </h3>

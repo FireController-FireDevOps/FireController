@@ -385,7 +385,7 @@ func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset in
 	if err == nil && window != nil && window.N == 0 && end == offset && len(out.Page) == 0 {
 		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, ErrJobLogLineExceedsPageWindow
 	}
-	if out.NextOffset < 0 && end < total {
+	if out.NextOffset < 0 && end >= offset && end < total {
 		out.NextOffset = end // the fetched range or the deadline ended first
 	}
 	if ranged {
@@ -396,9 +396,13 @@ func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset in
 }
 
 func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, error) {
+	return readJobLogExcerptWithRange(ctx, location, jobLogRange)
+}
+
+func readJobLogExcerptWithRange(ctx context.Context, location *url.URL, readRange func(context.Context, *url.URL, string) (*http.Response, int64, int64, error)) (ActionsJobLog, error) {
 	tailCtx, cancel := context.WithTimeout(ctx, jobLogTailLimit)
 	defer cancel()
-	response, start, total, err := jobLogRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes))
+	response, start, total, err := readRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes))
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -410,7 +414,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		// Azure Blob storage ignores suffix ranges and sends the whole log; ask
 		// again for the explicit last bytes now that the size is known.
 		response.Body.Close()
-		response, start, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-")
+		response, start, total, err = readRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-")
 		if err != nil {
 			return ActionsJobLog{}, err
 		}
@@ -441,9 +445,11 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	head := ActionsJobLog{}
 	headEnd := int64(0)
 	if ctx.Err() == nil && tail.scanFrom > 0 {
-		response, _, _, rangeErr := jobLogRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
+		response, _, _, rangeErr := readRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
 		if rangeErr == nil {
-			head, headEnd, _ = scanJobLog(response.Body, 0, -1, false, true)
+			// Storage can ignore the Range header and send the entire log.
+			// Keep the head and already-counted tail on disjoint intervals.
+			head, headEnd, _ = scanJobLog(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, true)
 			response.Body.Close()
 		}
 	}
@@ -518,7 +524,7 @@ func stitchJobLogBoundary(first [][]ActionsJobLogLine, head *ActionsJobLog, head
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the
 // end of the log, again stopping with a resume offset when time runs out.
 func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (ActionsJobLog, error) {
-	response, start, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(from, 10)+"-")
+	response, _, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(from, 10)+"-")
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -529,11 +535,15 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	if response.StatusCode == http.StatusPartialContent {
 		return scanTerminalJobLogExcerpt(response.Body, response.Header.Get("Content-Range"), from)
 	}
-	if response.StatusCode == http.StatusOK {
-		start = 0 // no range support: scan from the start, keeping exact offsets
-	}
-	out, end, err := scanJobLog(response.Body, start, -1, false, false)
-	if err != nil && out.ScannedBytes == 0 {
+	// Storage ignored the Range header: scan from the start with exact offsets.
+	return scanUnrangedJobLogExcerptFrom(ctx, response.Body, from)
+}
+
+func scanUnrangedJobLogExcerptFrom(ctx context.Context, body io.Reader, from int64) (ActionsJobLog, error) {
+	out, end, err := scanJobLog(body, 0, -1, false, false)
+	// No new bytes at the requested resume point: do not advertise a cursor
+	// that would only repeat an earlier or the same scan.
+	if err != nil && (out.ScannedBytes == 0 || end <= from) {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
 	out.ResumeOffset = -1

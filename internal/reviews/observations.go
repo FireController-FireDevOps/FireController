@@ -33,6 +33,12 @@ const (
 )
 
 func validateObservation(req *ObservationRequest) error {
+	return validateObservationWithRetainedTime(req, "")
+}
+
+// A native projection may copy the current snapshot's exact observed_at from
+// its writer transaction. That is retained history, not a new clock reading.
+func validateObservationWithRetainedTime(req *ObservationRequest, retainedObserved string) error {
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
@@ -42,7 +48,7 @@ func validateObservation(req *ObservationRequest) error {
 			return validationError("observed_at has a single-digit hour; resend observed_at as " + suggestion + ".")
 		}
 	}
-	if err != nil || observed.After(time.Now().Add(5*time.Minute)) {
+	if err != nil || req.ObservedAt != retainedObserved && observed.After(time.Now().Add(5*time.Minute)) {
 		return validationError("observed_at must be a valid RFC3339Nano timestamp no more than five minutes in the future.")
 	}
 	if req.Queue == nil {
@@ -208,7 +214,7 @@ func validateRunTimes(run RunInput) error {
 	start, startErr := parseTimestamp(run.StartedAt, false)
 	finish, finishErr := parseTimestamp(run.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (run.StartedAt != "" && run.FinishedAt != "" && finish.Before(start)) {
-		return validationError("Review run timestamps must be empty or valid, ordered RFC3339Nano values.")
+		return validationError("Review run timestamps must be ordered and use canonical RFC3339Nano (two-digit hours and a decimal point for fractional seconds) when present.")
 	}
 	if run.Outcome == "completed" {
 		if run.StartedAt == "" || run.FinishedAt == "" {
@@ -224,7 +230,7 @@ func validateAttemptTimes(attempt Attempt) error {
 	start, startErr := parseTimestamp(attempt.StartedAt, false)
 	finish, finishErr := parseTimestamp(attempt.FinishedAt, false)
 	if startErr != nil || finishErr != nil || (attempt.FinishedAt != "" && attempt.StartedAt != "" && finish.Before(start)) {
-		return validationError("Review attempt timestamps must be valid and ordered.")
+		return validationError("Review attempt timestamps must be ordered and use canonical RFC3339Nano (two-digit hours and a decimal point for fractional seconds) when present.")
 	}
 	if attempt.State == "completed" && (attempt.StartedAt == "" || attempt.FinishedAt == "") {
 		return validationError("Completed attempts require start and finish timestamps.")

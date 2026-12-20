@@ -243,10 +243,12 @@ try {
   need(await publicEntries.locator('img,script').count()===0&&await shared.evaluate(()=>window.editorialRawExecuted===undefined));
   need(await shared.getByRole('link',{name:'Unsafe destination',exact:true}).count()===0);
   await expect(shared.getByText('Unsafe destination',{exact:true})).toBeVisible();
-  checkpoint='public-links';const approvedLink=shared.getByRole('link',{name:'Project source',exact:true});
-  need(await approvedLink.getAttribute('href')==='https://github.com/example/public-project'&&await approvedLink.getAttribute('target')==='_blank');
-  need((await approvedLink.getAttribute('rel')).split(' ').includes('noopener'));
-  need((await shared.getByRole('link',{name:'Public guide',exact:false}).getAttribute('href'))==='https://github.com/example/public-project');
+  checkpoint='public-links';
+  await expect(publicEntries.first().locator('.editorial-markdown').getByText('Project source',{exact:true})).toBeVisible();
+  await expect(shared.getByRole('link',{name:'Project source',exact:true})).toHaveCount(0);
+  const publicGuide=shared.getByRole('link',{name:'Public guide',exact:false});
+  need(await publicGuide.getAttribute('href')==='https://github.com/example/public-project'&&await publicGuide.getAttribute('target')==='_blank');
+  need((await publicGuide.getAttribute('rel')).split(' ').includes('noopener'));
   checkpoint='public-privacy';const forbidden=['PRIVATE_',config.project,config.worker,config.other_worker,first.id,second.id,changed.id,privateJob.id];
   need(!forbidden.some(value=>JSON.stringify(snapshot).includes(value))&&!forbidden.some(value=>snapshot.content.project_map.some(card=>card.description.includes(value))));
   need(!(await shared.content()).includes('PRIVATE_')&&await shared.getByLabel('Project credential',{exact:true}).count()===0);

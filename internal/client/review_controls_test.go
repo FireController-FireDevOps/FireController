@@ -466,6 +466,27 @@ func TestReviewHostedEvidenceChannelFactsAndLiteralSourcePreservation(t *testing
 	}
 }
 
+func TestReviewHostedMixedLocationEvidencePreservesFullCapture(t *testing.T) {
+	value := sampleHostedControlEvidence()
+	fingerprint := fmt.Sprintf("%024x", 4)
+	value.Capture.Findings = append(value.Capture.Findings, client.ReviewEvidenceFinding{
+		Finding: 3, Title: "Architecture observation", Detail: "Read the retained capture as a whole.", Severity: "low",
+		Source: &client.ReviewHostedFindingSource{
+			Kind: "architecture", ReviewID: 12, Fingerprint: fingerprint,
+			SourceKey: "hosted-review:12:architecture:" + fingerprint,
+		},
+	})
+	value.Capture.ReportedFindings = int64(len(value.Capture.Findings))
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readControlEvidenceWire(t, data)
+	if err != nil || !reflect.DeepEqual(got, value) {
+		t.Fatalf("mixed-location Hosted capture was not retained exactly: %v", err)
+	}
+}
+
 func TestReviewHostedEvidenceRejectsChannelPublicationAndSourceMismatches(t *testing.T) {
 	tests := map[string]func(*client.ReviewEvidence){
 		"unknown channel":          func(v *client.ReviewEvidence) { v.Channel = "other" },

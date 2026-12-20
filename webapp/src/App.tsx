@@ -59,7 +59,7 @@ import {
 import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
 import { applyPresentationRoot } from './presentation';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
-import { isCurrentProjectView, prepareMetadataEditorial, refreshOwnedMetadataView } from './project-metadata';
+import { isCurrentProjectView, refreshOwnedMetadataView, refreshSessionProjectQueries } from './project-metadata';
 import { startMetadataAttempt } from './metadata-recovery';
 import {
   ReviewFragmentNavigation,
@@ -803,8 +803,7 @@ function PrivateApp() {
       const failures = await refreshProjectView(
         () => live.api.presentation(live.controller.signal),
         async () => {
-          await prepareMetadataEditorial(queryClient, key, live.controller.signal);
-          await refreshEventQueries(queryClient, key, live.controller.signal);
+          await refreshSessionProjectQueries(queryClient, key, live.controller.signal);
         },
         active,
         (value) => acceptAppearance?.(value),
