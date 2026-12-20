@@ -559,6 +559,29 @@ describe('Api stored review workspace', () => {
     }
   });
 
+  it('keeps the zero-finding Hosted round readable when timeline enrichment supplies accepted severity', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const accepted_severity = { critical: 0, major: 0, minor: 0, trivial: 0, unknown: 0, complete: true };
+    const hosted = { ...reviewRun, source_run_id: 'live-hosted-round', found: 0, accepted: 0, routed: 0, fixed: 0, accepted_severity };
+    const body = { ...reviewSnapshot, items: [hosted], has_more: false };
+    const opts = { view: 'timeline' as const, snapshot: reviewSnapshot.snapshot_id };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(body)));
+    await expect(client.reviewRuns(hosted.pull_number, opts)).resolves.toEqual(body);
+    for (const candidate of [
+      { ...hosted, accepted_severity: { ...accepted_severity, major: 1 } },
+      { ...hosted, accepted_severity: { ...accepted_severity, unknown: -1 } },
+      { ...hosted, accepted_severity: { ...accepted_severity, unexpected: 0 } },
+      { ...hosted, retained_undecided: '1' },
+    ]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ ...body, items: [candidate] })));
+      await expect(client.reviewRuns(hosted.pull_number, opts)).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(body)));
+    await expect(client.reviewRuns(hosted.pull_number, { snapshot: opts.snapshot })).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
   it('reads a topology-aware recent page, merged history, and a pinned timeline continuation', async () => {
     setupLocation();
     const client = api();
