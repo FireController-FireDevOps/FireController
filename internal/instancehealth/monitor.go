@@ -735,7 +735,7 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		return err
 	}
 	// Advance only after we've considered this normal candidate. Starting from
-	// the ordinary lowest ID is unchanged until an opening is held. An active
+	// the ordinary lowest ID is unchanged until an opening is held or a send fails. An active
 	// cursor continues across bounded pages and wraps at a short/empty page.
 	advance := func(next string) {
 		m.mu.Lock()
@@ -822,6 +822,8 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = errors.Join(failed, err)
+			// Keep the success receipt empty, but let the next page get a turn.
+			consider(queued, true)
 			continue
 		}
 		// Finish the receipt for a known accepted notification even if the

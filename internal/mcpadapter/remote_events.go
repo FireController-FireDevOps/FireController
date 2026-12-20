@@ -412,12 +412,7 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			}
 			continue
 		}
-		pending := items[:0:0]
-		for _, item := range items {
-			if item.Sender != sub.WorkerID {
-				pending = append(pending, item)
-			}
-		}
+		page := representedAttentionPage(items, sub.WorkerID)
 		now := d.now()
 		var digest inbox.WakeSummary
 		if !paused {
@@ -431,7 +426,7 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 		}
 		firstReminder, reminderEvery := inbox.ReminderCadenceDB(ctx, d.store.DB(), sub.ProjectID)
 		reminder := inbox.WakeReminderDue(now, digest.Oldest, sub.LastReminderAt, firstReminder, reminderEvery)
-		if len(pending) == 0 && !reminder {
+		if len(page.items) == 0 && !reminder {
 			first = time.Time{}
 			advanceSuppressedAttentionPage(&suppressedRereads, len(items), sub.After, head, func(position int64) error {
 				return d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, position, time.Time{})
@@ -468,7 +463,7 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			}
 			continue
 		}
-		if !d.deliver(ctx, sub, pending, digest) {
+		if !d.deliver(ctx, sub, page, digest) {
 			return
 		}
 		first, lastDelivery = time.Time{}, d.now()
@@ -480,14 +475,35 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 	}
 }
 
-func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, digest inbox.WakeSummary) map[string]any {
+// The storage page may be full even when self-authored activity makes the
+// represented batch smaller. Keep the count and conservative page hint separate.
+type attentionDeliveryPage struct {
+	items []core.ConnectorAttention
+	full  bool
+}
+
+func representedAttentionPage(inspected []core.ConnectorAttention, worker string) attentionDeliveryPage {
+	page := attentionDeliveryPage{items: inspected[:0:0], full: len(inspected) == eventPageLimit}
+	for _, item := range inspected {
+		if item.Sender != worker {
+			page.items = append(page.items, item)
+		}
+	}
+	return page
+}
+
+func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.ConnectorEventSubscription, page attentionDeliveryPage, digest inbox.WakeSummary) map[string]any {
 	project, err := d.store.ProjectHandle(ctx, sub.ProjectID)
 	if err != nil || project == "" {
 		project = sub.ProjectID
 	}
+	return attentionPagePayload(project, sub.ProjectID, sub.WorkerID, page, digest, d.now)
+}
+
+func attentionPagePayload(project, projectID, worker string, page attentionDeliveryPage, digest inbox.WakeSummary, now func() time.Time) map[string]any {
 	messageIDs, jobIDs := []string{}, []string{}
 	messages, jobs := 0, 0
-	for _, item := range items {
+	for _, item := range page.items {
 		if item.Kind == "message" {
 			messages++
 			if len(messageIDs) < eventIDsInPayload {
@@ -507,18 +523,18 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 		inboxSummary += fmt.Sprintf(", %d open questions", digest.OpenQuestions)
 	}
 	if !digest.Oldest.IsZero() {
-		age := max(d.now().Sub(digest.Oldest), 0)
+		age := max(now().Sub(digest.Oldest), 0)
 		if age >= time.Hour {
 			inboxSummary += fmt.Sprintf(", oldest %dh", age/time.Hour)
 		} else {
 			inboxSummary += fmt.Sprintf(", oldest %dm", age/time.Minute)
 		}
 	}
-	summary := attentionDisplaySummary(inboxSummary, project, sub.WorkerID, messages, jobs, len(items) == eventPageLimit)
+	summary := attentionDisplaySummary(inboxSummary, project, worker, messages, jobs, page.full)
 	if digest.OpenQuestions > 0 {
 		summary += " Answer open questions or close them as obsolete with a reason."
 	}
-	return map[string]any{"project": project, "project_id": sub.ProjectID, "worker_id": sub.WorkerID, "messages": messages, "jobs_ready": jobs,
+	return map[string]any{"project": project, "project_id": projectID, "worker_id": worker, "messages": messages, "jobs_ready": jobs,
 		"message_ids": messageIDs, "job_ids": jobIDs, "summary": summary}
 }
 
@@ -548,7 +564,8 @@ func containsString(values []string, value string) bool {
 
 // deliver posts one event, retrying with the same eventId. It reports false
 // when the subscription is gone and the loop should stop.
-func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, digest inbox.WakeSummary) bool {
+func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, page attentionDeliveryPage, digest inbox.WakeSummary) bool {
+	items := page.items
 	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_"
 	if len(items) > 0 {
 		eventID += strconv.FormatInt(items[len(items)-1].Sequence, 10)
@@ -559,7 +576,7 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 		eventID += "inbox_" + strconv.FormatInt(boundary.UnixNano(), 10)
 	}
 	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": d.now().UTC().Format(time.RFC3339),
-		"data": d.attentionPayload(ctx, sub, items, digest), "cursor": nil})
+		"data": d.attentionPayload(ctx, sub, page, digest), "cursor": nil})
 	for attempt := 0; ; attempt++ {
 		status, err := d.post(ctx, sub, eventID, body)
 		switch {
