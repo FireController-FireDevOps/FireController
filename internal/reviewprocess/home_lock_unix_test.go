@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -47,12 +48,17 @@ func TestSharedLoginLeaseHeldAcrossProcesses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var once sync.Once
+		finish := func(clean, removable bool) {
+			once.Do(func() { release(clean, removable) })
+		}
+		t.Cleanup(func() { finish(false, true) })
 		for _, e := range env {
 			if home, ok := strings.CutPrefix(e, "HOME="); ok {
 				if err := writeAtomic(filepath.Join(home, fixtureName), []byte("candidate")); err != nil {
 					t.Fatal(err)
 				}
-				return release
+				return finish
 			}
 		}
 		t.Fatal("isolated HOME missing")
