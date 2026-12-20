@@ -424,9 +424,9 @@ func TestRecentTopologyFinishedLimit(t *testing.T) {
 	}
 }
 
-// Ben 20 Dec 2026: single PRs always go to the top in Auto, above every stack,
-// including a Priority stack and a stack frozen by a closed parent.
-func TestTopologySinglesAlwaysLeadEveryStack(t *testing.T) {
+// Ben 20 Dec 2026: single PRs sit above every stack without Priority,
+// including a stack frozen by a closed parent; a Priority stack still leads.
+func TestTopologySinglesLeadEveryStackWithoutPriority(t *testing.T) {
 	merged := componentNode(1, "old", "develop")
 	merged.state = "merged"
 	nodes := []queueNode{
@@ -435,20 +435,26 @@ func TestTopologySinglesAlwaysLeadEveryStack(t *testing.T) {
 		componentNode(4, "frozen-root", "closed-parent"), componentNode(5, "frozen-child", "frozen-root"),
 		componentNode(6, "single", "develop"), componentNode(7, "draft-single", "develop"),
 	}
-	nodes[1].priority = true
 	nodes[6].metadata.IsDraft = new(true)
-	got, _, complete := topologyOrders(nodes, 701)
-	if want := []int64{1, 6, 7, 2, 3, 4, 5}; complete || !slices.Equal(componentNumbers(got), want) {
-		t.Fatal(componentNumbers(got), complete, "want", want)
-	}
-	nodes[5].priority = true
-	nodes[1].priority = false
-	got, _, _ = topologyOrders(nodes, 701)
-	if want := []int64{1, 6, 7, 2, 3, 4, 5}; !slices.Equal(componentNumbers(got), want) {
-		t.Fatal("priority single", componentNumbers(got))
-	}
-	again, _, _ := topologyOrders(got, 701)
-	if !slices.Equal(componentNumbers(again), componentNumbers(got)) {
-		t.Fatal("unstable repeat", componentNumbers(again))
+	for _, tc := range []struct {
+		priority int
+		want     []int64
+	}{
+		{0, []int64{1, 6, 7, 2, 3, 4, 5}},
+		{1, []int64{1, 2, 3, 6, 7, 4, 5}},
+		{6, []int64{1, 7, 6, 2, 3, 4, 5}},
+	} {
+		in := slices.Clone(nodes)
+		if tc.priority > 0 {
+			in[tc.priority].priority = true
+		}
+		got, _, complete := topologyOrders(in, 701)
+		if complete || !slices.Equal(componentNumbers(got), tc.want) {
+			t.Fatal("priority on", tc.priority, componentNumbers(got), "want", tc.want)
+		}
+		again, _, _ := topologyOrders(got, 701)
+		if !slices.Equal(componentNumbers(again), tc.want) {
+			t.Fatal("unstable repeat", componentNumbers(again))
+		}
 	}
 }

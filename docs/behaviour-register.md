@@ -331,8 +331,8 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin.** Ben, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
 - **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
 
-### Single PRs lead the Auto queue
+### Single PRs sit above every stack without Priority
 
-- **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack: Priority stacks and stacks that can't be placed (for example a closed parent) included. Priority orders singles among themselves and stacks among themselves. Stacks that can't be placed keep their place relative to the other stacks.
-- **Origin.** Ben, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a Priority stack and a stack frozen by its closed parent).
-- **Pinned by.** `internal/reviews/queue_topology_components_test.go`: `TestTopologySinglesAlwaysLeadEveryStack`; `internal/reviewexec/queue_priority_test.go`: `TestQueuePriorityHTTPAndFrontUseSameTopology`.
+- **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack that has no Priority, including a stack that can't be placed (for example its parent was closed). A Priority flag still moves its stack above ordinary singles. Stacks that can't be placed keep their place relative to the other ordinary stacks.
+- **Origin.** Ben, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a stack frozen by its closed parent).
+- **Pinned by.** `internal/reviews/queue_topology_components_test.go`: `TestTopologySinglesLeadEveryStackWithoutPriority`.

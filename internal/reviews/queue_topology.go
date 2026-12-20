@@ -179,39 +179,43 @@ func topologyOrders(nodes []queueNode, repository int64) ([]queueNode, map[int64
 			walk(j)
 		}
 	}
-	// Ben (20 Dec 2026): proven singles always lead, ahead of every stack,
-	// including Priority stacks and unresolved components. Priority orders
-	// within singles and within stacks. Proven stacks then fill the slots the
+	// Ben (20 Dec 2026): Priority stacks and singles lead, then every other
+	// stack. Proven singles never sit below a stack without Priority, including
+	// a component that cannot be placed. Order: Priority singles, Priority
+	// stacks, other singles. Other proven stacks then fill the slots the
 	// remaining open entries held, so unresolved components keep their place
-	// relative to stacks. Terminal rows keep their slots.
-	for _, prioritized := range []bool{true, false} {
-		for _, i := range independent {
-			if priority[find(i)] == prioritized {
+	// relative to them. Terminal rows keep their slots.
+	for _, roots := range [][]int{independent, stackRoots} {
+		for _, i := range roots {
+			if priority[find(i)] {
 				walk(i)
 			}
 		}
 	}
-	singles := len(ordered)
-	for _, prioritized := range []bool{true, false} {
-		for _, i := range stackRoots {
-			if priority[find(i)] == prioritized {
-				walk(i)
-			}
-		}
-	}
-	single := make([]bool, len(nodes))
 	for _, i := range independent {
-		single[i] = true
+		if !priority[find(i)] {
+			walk(i)
+		}
+	}
+	leading := len(ordered)
+	for _, i := range stackRoots {
+		if !priority[find(i)] {
+			walk(i)
+		}
+	}
+	lead := make([]bool, len(nodes))
+	for _, i := range ordered[:leading] {
+		lead[i] = true
 	}
 	var slots, rest []int
-	stacks := ordered[singles:]
+	stacks := ordered[leading:]
 	for i, n := range nodes {
 		if n.state != "open" && n.state != "unknown" {
 			continue
 		}
 		slots = append(slots, i)
 		switch {
-		case single[i]:
+		case lead[i]:
 		case bad[find(i)]:
 			rest = append(rest, i)
 		default:
@@ -220,7 +224,7 @@ func topologyOrders(nodes []queueNode, repository int64) ([]queueNode, map[int64
 		}
 	}
 	result := slices.Clone(nodes)
-	for k, i := range append(slices.Clone(ordered[:singles]), rest...) {
+	for k, i := range append(slices.Clone(ordered[:leading]), rest...) {
 		result[slots[k]] = nodes[i]
 	}
 	return result, parents, complete
