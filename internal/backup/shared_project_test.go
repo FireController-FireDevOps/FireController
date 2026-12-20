@@ -162,8 +162,8 @@ func linkedSharedProjectBackupFixture(t *testing.T) (*restoreFixture, *publicsit
 	// Rebuild only the fixture mux to install the canonical transactional job
 	// publication hook; the already retained store and all records stay intact.
 	mux := server.New(f.store)
-	jobs.Register(mux, f.store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, project string, jobs []string) error {
-		return publicsite.RefreshForJobs(ctx, tx, project, jobs, reader)
+	jobs.Register(mux, f.store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, project, job string) error {
+		return publicsite.RefreshForJob(ctx, tx, project, job, reader)
 	}))
 	projectmap.Register(mux, f.store)
 	service := publicsite.New(f.store, reader)
