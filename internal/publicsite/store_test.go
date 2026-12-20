@@ -69,8 +69,8 @@ func newPublicationFixture(t *testing.T) *publicationFixture {
 		return out, nil
 	})
 	f.service.Register(f.mux, t.Context())
-	jobs.Register(f.mux, store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, project string, jobs []string) error {
-		return RefreshForJobs(ctx, tx, project, jobs, f.service.reader)
+	jobs.Register(f.mux, store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, project, job string) error {
+		return RefreshForJob(ctx, tx, project, job, f.service.reader)
 	}))
 	create := func(name string) string {
 		w := f.call(t, "POST", "/api/v1/projects", f.admin, "setup-"+name, map[string]any{"name": name, "repository": "synthetic/" + name})

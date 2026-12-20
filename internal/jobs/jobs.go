@@ -32,7 +32,7 @@ var validStatuses = map[string]bool{
 }
 
 type registration struct {
-	publicProjection publicProjectionHook
+	publicProjection func(context.Context, *sql.Tx, string, string) error
 	blockerCondition func(context.Context, *sql.Tx, core.Scope, string, bool) error
 }
 
@@ -40,7 +40,7 @@ type Option func(*registration)
 
 // WithPublicProjection supplies the optional publication owner's transactional
 // refresh. Only assignment/status changes can affect approved job cards.
-func WithPublicProjection(refresh publicProjectionHook) Option {
+func WithPublicProjection(refresh func(context.Context, *sql.Tx, string, string) error) Option {
 	return func(r *registration) { r.publicProjection = refresh }
 }
 
@@ -458,15 +458,7 @@ func editJob(store *core.Store, config registration) http.HandlerFunc {
 
 func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID string, req editRequest, config registration) (receipt, error) {
 	// Existing receipts replay before this callback, including historical empty patches.
-	config, flush := collectPublicProjection(config)
-	result, err := applyJobChange(ctx, tx, scope, jobID, req, config, nil)
-	if err != nil {
-		return receipt{}, err
-	}
-	if err := flush(ctx, tx, scope.ProjectID); err != nil {
-		return receipt{}, err
-	}
-	return result, nil
+	return applyJobChange(ctx, tx, scope, jobID, req, config, nil)
 }
 
 func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID string, req editRequest, config registration, resolution *jobblocker.Resolution) (receipt, error) {
@@ -637,7 +629,7 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 		}
 	}
 	if (current.WorkerID != next.WorkerID || current.Status != next.Status) && projection != nil {
-		if err := projection(ctx, tx, scope.ProjectID, []string{jobID}); err != nil {
+		if err := projection(ctx, tx, scope.ProjectID, jobID); err != nil {
 			return receipt{}, err
 		}
 	}
