@@ -15,6 +15,66 @@ from rehearsal_storage_contract import (publish_scoped_launch_failure, validate_
 from artifact_retention import Refuse
 
 
+class MockedReportPublicationOrderingTests(unittest.TestCase):
+    def test_post_link_directory_sync_returns_before_staged_removal_and_completion(self):
+        work = Path("/synthetic-report-ordering")
+        output = work / "output"
+        staged = output / "rehearsal.json"
+        canonical = work / "rehearsal.json"
+        present = {work, output, staged}
+        order = []
+        hashes = ("report-fixture-digest", "semantic-fixture-digest")
+
+        def read_stat(path):
+            if path not in present:
+                raise FileNotFoundError(path)
+            directory = path in (work, output)
+            inode = 1 if path == work else 2 if path == output else 3
+            links = 2 if directory else int(staged in present) + int(canonical in present)
+            mode = 0o40700 if directory else 0o100600
+            return os.stat_result((mode, inode, 10, links, 0, 0, 0, 0, 0, 0))
+
+        def link_report(source, target, *, follow_symlinks):
+            self.assertEqual((source, target, follow_symlinks), (staged, canonical, False))
+            self.assertNotIn(canonical, present)
+            present.add(canonical)
+            order.append("canonical-link")
+
+        def sync_directory(directory):
+            if directory == work and {staged, canonical} <= present:
+                # This callback returns synchronously at the simulated successful fsync boundary.
+                order.append("post-link-work-sync-returned")
+
+        def remove_staged(path):
+            self.assertEqual(path, staged)
+            self.assertEqual(order, ["canonical-link", "post-link-work-sync-returned"])
+            present.remove(path)
+            order.append("staged-removed")
+
+        def remove_output(path):
+            self.assertEqual(path, output)
+            present.remove(path)
+
+        with (patch.object(Path, "lstat", read_stat),
+              patch.object(Path, "is_mount", return_value=False),
+              patch.object(Path, "unlink", remove_staged),
+              patch.object(Path, "rmdir", remove_output),
+              patch("rehearsal_storage_contract.os.link", side_effect=link_report),
+              patch("rehearsal_storage_contract._exact_scoped_inventory", return_value=True),
+              patch.object(op, "checked_report", return_value=hashes),
+              patch.object(op, "sync_directory", side_effect=sync_directory)):
+            result = resume_report_handoff(
+                work, "a" * 40, work_identity=(10, 1), output_identity=(10, 2),
+                report_identity=(10, 3), report_hashes=hashes, require_current=lambda: None,
+            )
+            order.append("completion")
+        self.assertEqual(result, hashes)
+        self.assertEqual(present, {work, canonical})
+        self.assertEqual(order, [
+            "canonical-link", "post-link-work-sync-returned", "staged-removed", "completion",
+        ])
+
+
 class ReportTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

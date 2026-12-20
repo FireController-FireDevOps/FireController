@@ -383,11 +383,12 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 	var snapshot client.InboxSnapshot
 	decodeResult(t, call(t, cs, "inbox_snapshot", nil), &snapshot)
 
+	const waitSeconds = 5
 	wait := func(ctx context.Context) <-chan *mcp.CallToolResult {
 		result := make(chan *mcp.CallToolResult, 1)
 		go func() {
 			out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "wait_for_messages", Arguments: map[string]any{
-				"cursor": snapshot.EventCursor, "wait_seconds": 5,
+				"cursor": snapshot.EventCursor, "wait_seconds": waitSeconds,
 			}})
 			if err != nil && ctx.Err() == nil {
 				t.Error(err)
@@ -406,8 +407,28 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 		t.Fatal("canceled wait returned a response")
 	}
 	waiting := wait(t.Context())
-	// Wait for longer than the daemon's ordinary whole-response deadline.
-	time.Sleep(600 * time.Millisecond)
+	// Anchor the hold to the actual fixture setting, not a coincidental delay.
+	hold := service.Config.WriteTimeout + 100*time.Millisecond
+	if service.Config.WriteTimeout <= 0 || hold >= waitSeconds*time.Second {
+		t.Fatal("fixture hold must cross WriteTimeout before the requested wait expires")
+	}
+	timer := time.NewTimer(hold)
+	defer timer.Stop()
+	select {
+	case out := <-waiting:
+		t.Fatal("wait returned before crossing the fixture write deadline", out)
+	case <-detached:
+		t.Fatal("wait detached before crossing the fixture write deadline")
+	case <-timer.C:
+	}
+	// Do not let a simultaneously ready timer hide an already-completed wait.
+	select {
+	case out := <-waiting:
+		t.Fatal("wait was not pending after the fixture write deadline", out)
+	case <-detached:
+		t.Fatal("wait was not attached after the fixture write deadline")
+	default:
+	}
 	decodeResult(t, call(t, cs, "inbox_snapshot", nil), &snapshot)
 	connectorNative(t, f, "PUT", path+"/credentials/"+grant["id"].(string), f.admin, "", "downgrade-waiter",
 		map[string]any{"expected_permissions": []string{"read", "write"}, "permissions": []string{"read"}}, 200)
