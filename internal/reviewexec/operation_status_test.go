@@ -207,6 +207,62 @@ func TestOperationStatusWaitCancellationAndFreshRevocation(t *testing.T) {
 	}
 }
 
+func TestOperationStatusCanceledObserverLeavesCapturedResultForFreshRead(t *testing.T) {
+	f, a, in := evidenceFixture(t, "cli", true)
+	in.Review = reviewprovider.ParsedReview{Outcome: "completed", Complete: true, ReviewedFiles: []string{"internal/changed.go"}, Findings: []reviewprovider.ParsedFinding{}}
+	capture, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := evidenceReadScope(t, f, attemptProject, f.reader)
+	state := evidenceState(t, f, a)
+	initial, err := f.e.ReadOperationStatus(t.Context(), scope, a.OperationID)
+	if err != nil || initial.State != "active" || initial.Stage != "result_captured" || initial.NextAction != "wait" || initial.EvidenceID != capture.ID {
+		t.Fatalf("normal retained result must not invent completion: %+v %v", initial, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type observation struct {
+		status OperationStatus
+		err    error
+	}
+	done := make(chan observation, 1)
+	go func() {
+		status, err := f.e.WaitOperationStatus(ctx, scope, a.OperationID, 900)
+		done <- observation{status, err}
+	}()
+	operationWaitRegistered(t, f.e, 1)
+	cancel()
+	select {
+	case got := <-done:
+		var stopped *core.Error
+		if !errors.As(got.err, &stopped) || stopped.Code != "overloaded" || got.status.ID != "" || got.status.EvidenceID != "" {
+			t.Fatalf("canceled observer returned a successful or partial status: %+v %v", got.status, got.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("caller cancellation did not release the waiter")
+	}
+	operationWaitRegistered(t, f.e, 0)
+	if after := evidenceState(t, f, a); after != state {
+		t.Fatal("canceling a status observer changed the original attempt or evidence")
+	}
+
+	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "completed", "controlled_completion", ""); err != nil {
+		t.Fatal(err)
+	}
+	completeState := evidenceState(t, f, a)
+	got, err := f.e.WaitOperationStatus(t.Context(), scope, a.OperationID, 0)
+	if err != nil || got.State != "completed" || got.Stage != "evidence_ready" || got.NextAction != "read_evidence" ||
+		got.ID != initial.ID || got.AttemptID != initial.AttemptID || got.EvidenceID != initial.EvidenceID ||
+		got.ReviewFinishedAt != in.FinishedAt || got.EvidenceRecordedAt == "" || got.EvidenceRecordedAt != initial.EvidenceRecordedAt {
+		t.Fatalf("fresh read did not report the same capture after normal completion: %+v %v", got, err)
+	}
+	if after := evidenceState(t, f, a); after != completeState {
+		t.Fatal("reporting completion changed the durable result")
+	}
+}
+
 func TestOperationStatusHostedEvidenceAndProjectIsolation(t *testing.T) {
 	f, a, in := standingEvidenceFixture(t)
 	captured, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, in)

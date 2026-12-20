@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,75 @@ func TestHostedReplyWaitScheduleIsBensDesign(t *testing.T) {
 	if got := nextReplyCheck(2, start, start.Add(hostedReplyFirstWait-time.Minute)); got != start.Add(hostedReplyFirstWait-time.Minute) {
 		t.Fatal("check passed the wait's deadline", got)
 	}
+}
+
+func TestHostedReplyWaitHealthyProjectionSerializesOnlyReadMetadata(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	op := f.enqueue(t, attemptProject, "healthy-wait-metadata", "hosted", 2, 1)
+	attempt := f.start(t, attemptProject, op)
+	if _, err := f.e.Advance(t.Context(), attemptProject, attempt.ID, attempt.Revision, "held", HostedReplyWaitReason, ""); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	next, deadline := now.Add(30*time.Minute).Format(time.RFC3339Nano), now.Add(time.Hour).Format(time.RFC3339Nano)
+	// The last backoff step repeats; a counter beyond the schedule length is ordinary.
+	checks := int64(len(hostedReplyWaitSchedule) + 1)
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_hosted_reply_waits
+		(operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,updated_at)
+		SELECT id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,0,'waiting',?,?,?,? FROM review_operations WHERE id=?`,
+		checks, next, deadline, now.Format(time.RFC3339Nano), op.ID); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]json.RawMessage {
+		t.Helper()
+		var wait *HostedReplyWait
+		if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			wait, err = readChannelHostedReplyWait(ctx, tx, attemptProject, 2)
+			return err
+		}); err != nil || wait == nil {
+			t.Fatalf("read ordinary Hosted reply wait: %+v %v", wait, err)
+		}
+		raw, err := json.Marshal(wait)
+		if err != nil || len(raw) > 512 {
+			t.Fatalf("ordinary reply-wait metadata must stay compact: %d bytes, %v", len(raw), err)
+		}
+		var metadata map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		return metadata
+	}
+	assertMetadata := func(got map[string]json.RawMessage, want map[string]any) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("unexpected metadata fields: %v", got)
+		}
+		for name, value := range want {
+			encoded, err := json.Marshal(value)
+			if err != nil || string(got[name]) != string(encoded) {
+				t.Fatalf("metadata %s = %s, want %s", name, got[name], encoded)
+			}
+		}
+	}
+	common := map[string]any{
+		"operation_id": op.ID, "attempt_id": attempt.ID, "state": "waiting",
+		"checks": checks, "next_check_at": next, "deadline_at": deadline,
+	}
+	assertMetadata(read(), common)
+
+	// A terminal row can retain its old schedule internally but has no next
+	// check in the read model. No provider call or replay is needed to inspect it.
+	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_hosted_reply_waits
+		SET state='expired',outcome=?,updated_at=? WHERE operation_id=?`,
+		hostedReplySourceReadFailed, deadline, op.ID); err != nil {
+		t.Fatal(err)
+	}
+	common["state"] = "expired"
+	common["outcome"] = hostedReplySourceReadFailed
+	delete(common, "next_check_at")
+	assertMetadata(read(), common)
 }
 
 func TestHostedReplyWaitProjectionOrdersEqualCreationByID(t *testing.T) {
