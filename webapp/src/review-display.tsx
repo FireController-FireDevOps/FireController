@@ -11,7 +11,7 @@ export function ReviewTopologyHint({ parent, moved }: { parent?: number; moved?:
   return (
     <p className="review-window-topology">
       {parent ? `Observed parent: PR #${parent}` : 'Parent position unavailable'}
-      {moved && ' · Parent moved at the last observation'}
+      {moved && ' · Observed base differs from parent head'}
     </p>
   );
 }
