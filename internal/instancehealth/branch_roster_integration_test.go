@@ -23,6 +23,11 @@ func (r *syntheticRosterReader) CIResults(_ context.Context, repo, head string) 
 	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Statuses: []reviewprovider.CICommitStatus{{ID: 1, Context: "Fixture validation", State: r.state}}}, nil
 }
 
+// The roster fixture has external status results and no Actions runs.
+func (r *syntheticRosterReader) ActionsRunsForHead(_ context.Context, repo string, repoID int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: repoID, HeadSHA: head}, nil
+}
+
 func TestWatchedBranchRosterLocalStateBarrier(t *testing.T) {
 	f := setup(t)
 	create := func(n string) string {
