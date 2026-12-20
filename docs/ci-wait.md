@@ -80,9 +80,19 @@ existing private review capability with its existing GitHub credential file.
 This turns on a separate exact-job reader for that capability. A missing field
 does not mount a registration endpoint or start a scheduler. It does not change
 the review capability fingerprint, CI requirements, or the provider's privileges.
-The account must match authenticated GitHub reader evidence; a missing read
-permission, ambiguous attempt, or changed repository/required-check authority
-never yields a watch or a success notice.
+The account must match authenticated GitHub reader evidence. Missing read
+permission or an ambiguous attempt prevents proof. Enrollment and each
+success collection require repository and required-check authority to agree
+between the two snapshots in that collection. The watch pins the named job's
+identity and comparison, not the enrollment-time required-check policy. A
+policy change between collections does not by itself invalidate later stable
+proof of the same job.
+
+Unlike the informational job progress above, durable enrollment requires a
+verified comparison and at least one required check in the default-branch
+gate. The selected job does not itself have to be a required check. A gate
+with no required checks cannot produce enrollment proof; this does not mean
+the job is not running.
 
 A current, unpaused static project/worker connector with write permission can
 opt in using `POST /api/v1/projects/{project_id}/reviews/ci/named-watch`, with

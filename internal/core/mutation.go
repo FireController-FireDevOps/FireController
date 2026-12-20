@@ -361,13 +361,16 @@ func AppendEventAt(ctx context.Context, tx *sql.Tx, scope Scope, eventType, reso
 }
 
 func appendEvent(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resourceID string, revision int64, payload any) (sql.Result, error) {
-	return appendEventAt(ctx, tx, scope, eventType, resourceID, revision, payload, time.Now().UTC().Format(time.RFC3339Nano))
+	return appendEventAt(ctx, tx, scope, eventType, resourceID, revision, payload, "")
 }
 
 func appendEventAt(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resourceID string, revision int64, payload any, stamp string) (sql.Result, error) {
 	data, err := json.Marshal(payload)
 	if err != nil || len(data) > MaxEventPayloadBytes {
 		return nil, Fail("validation_failed", "Event metadata must be compact JSON.", 400)
+	}
+	if stamp == "" {
+		stamp = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	result, err := tx.ExecContext(ctx, "INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?)", scope.ProjectID, eventType, resourceID, revision, scope.PrincipalID, string(data), stamp)
 	if err != nil {
