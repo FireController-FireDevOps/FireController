@@ -19,13 +19,17 @@ describe('public project loading states', () => {
     expect(address).toBe(snapshot);
     expect(history).toBe(snapshot);
     expect(address).toContain('public-project-skeleton');
+    expect(address).not.toMatch(/<main\b/u);
+    expect(address).toContain('<span class="visually-hidden" role="status">Loading published project</span>');
     expect(address).not.toMatch(/UNPUBLISHED_LOGIN|friendly-project|published-project|<h1|Try again|<img|<button/gu);
   });
 
   it('also keeps legacy standalone pending routes free of error actions', () => {
     const html = render(<PublicProjectBinding slug="legacy-published" />);
     expect(html).toContain('<header');
-    expect(html).toContain('<main class="public-layout"');
+    expect(html.match(/<main\b/gu)).toHaveLength(1);
+    expect(html).toContain('<main class="public-layout">');
+    expect(html).toContain('<span class="visually-hidden" role="status">Loading published project</span>');
     expect(html).not.toMatch(/<h1|Try again|Sign in|<img|role="alert"/gu);
   });
 

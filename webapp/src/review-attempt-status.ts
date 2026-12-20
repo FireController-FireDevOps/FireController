@@ -13,6 +13,8 @@ import { formatReviewReason, reviewFixesPending, type ReviewChannelPosition } fr
 
 export interface ReviewAttemptStatus {
   text: string;
+  /** Stable status wording when display text includes a timer. */
+  announcement?: string;
   description?: string;
   cause?: string;
   kind?: 'attention' | 'history';
@@ -168,6 +170,7 @@ function replyWaitStatus(
         : `recheck in ${minutes}m`;
     return {
       text: `Waiting for CodeRabbit · ${when}`,
+      announcement: 'Waiting for CodeRabbit',
       description:
         'CodeRabbit has not answered the rate-limit check yet. FireController rechecks the same comment without posting again and requests the review when CodeRabbit answers. No review has started.',
     };
