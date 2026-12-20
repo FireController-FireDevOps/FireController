@@ -44,6 +44,17 @@ export function isIndependentHealthIssue(issue: HealthIssue, related: Set<string
   );
 }
 
+function openHealthIssues(list: HealthIssueList): HealthIssue[] {
+  const related = relatedReviewFaultIDs(list.stuck_work);
+  return list.issues.filter((issue) => issue.state === 'open' && isIndependentHealthIssue(issue, related));
+}
+
+function openHealthSummary(open: HealthIssue[]): string {
+  if (open.length === 0) return '';
+  const count = open.length === 1 ? '1 instance health issue is open' : `${open.length} instance health issues are open`;
+  return open.some((issue) => issue.severity === 'critical') ? `${count} (critical)` : count;
+}
+
 type StuckWorkDisplay =
   | StuckWork
   | {
@@ -130,8 +141,7 @@ export function HealthBannerView({
   if (!list || !list.visible || list.operations_home_project_id !== projectID) return null;
   const existing = list.stuck_work ?? [];
   const represented = new Set(existing.map((work) => work.issue_id));
-  const related = relatedReviewFaultIDs(existing);
-  const open = list.issues.filter((issue) => issue.state === 'open' && isIndependentHealthIssue(issue, related));
+  const open = openHealthIssues(list);
   const faults = new Map(
     list.issues
       .filter((issue) => issue.state === 'open' && issue.kind === 'controller_fault')
@@ -206,14 +216,24 @@ function NoticesMenu({ critical, children }: { critical: boolean; children: Reac
 }
 
 // A header badge is one of the exclusive header overlays; a bar expands in place.
-function NoticeDetails({ badge, className, children }: { badge: boolean; className: string; children: ReactNode }) {
+function NoticeDetails({
+  badge,
+  className,
+  children,
+  announce = true,
+}: {
+  badge: boolean;
+  className: string;
+  children: ReactNode;
+  announce?: boolean;
+}) {
   const ref = useHeaderPopover();
   return badge ? (
-    <details ref={ref} name="header-popover" className={`${className} mast-notice`} role="status">
+    <details ref={ref} name="header-popover" className={`${className} mast-notice`} role={announce ? 'status' : undefined}>
       {children}
     </details>
   ) : (
-    <details className={className} role="status">
+    <details className={className} role={announce ? 'status' : undefined}>
       {children}
     </details>
   );
@@ -390,10 +410,9 @@ function HealthIssues({
 }) {
   const critical = open.some((issue) => issue.severity === 'critical');
   return (
-    <NoticeDetails badge={badge} className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`}>
+    <NoticeDetails badge={badge} announce={false} className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`}>
       <summary>
-        {open.length === 1 ? '1 instance health issue is open' : `${open.length} instance health issues are open`}
-        {critical ? ' (critical)' : ''}
+        {openHealthSummary(open)}
         {list.operators_configured ? '' : ' - no operator assigned'}
       </summary>
       <ul>
@@ -430,18 +449,25 @@ export function HealthBanner({ session, placement }: { session: Session; placeme
   const shown = useNoticePlacement() === placement;
   const query = useHealthBannerIssues(session, shown);
   const location = useLocation();
-  if (!shown) return null;
+  if (!shown && placement !== 'bars') return null;
   const healthPath = `${projectHome(session.project)}/health`;
   const onHealth = location.pathname === healthPath || location.pathname.startsWith(`${healthPath}/`);
   const status = new URLSearchParams(location.search).get('status');
   const healthStatus = onHealth && (status === 'all' || status === 'resolved') ? status : undefined;
+  const list = query.data;
+  const announcement = placement === 'bars' && list && healthVisible(list, session.project.id)
+    ? openHealthSummary(openHealthIssues(list)) : '';
   return (
-    <HealthBannerView
-      list={query.data}
-      projectID={session.project.id}
-      session={session}
-      placement={placement}
-      healthStatus={healthStatus}
-    />
+    <>
+      {placement === 'bars' && (
+        <p className="visually-hidden health-announcement" role="status" aria-live="polite" aria-atomic="true">
+          {announcement}
+        </p>
+      )}
+      {shown && (
+        <HealthBannerView list={list} projectID={session.project.id} session={session}
+          placement={placement} healthStatus={healthStatus} />
+      )}
+    </>
   );
 }
