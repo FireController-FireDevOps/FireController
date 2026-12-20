@@ -12,32 +12,62 @@ const fixtureSource = `
 import { createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { ApiError } from '/src/api.ts';
+import { BrowserActionMemory } from '/src/browser-actions.tsx';
+import { HealthPage } from '/src/health-page.tsx';
+import { WorkspaceContext } from '/src/workspace.tsx';
 import { HealthBanner, healthQueryKey } from '/src/health-banner.tsx';
 import '/src/styles.css';
 const client = new QueryClient();
+const detail = new URLSearchParams(window.location.search).has('detail');
+const failed = new Set();
 const session = {
   nonce: 'health-fixture', instanceId: 'fixture', project: { id: 'project_health' },
-  api: { healthIssues: () => { throw new Error('Unexpected fixture health fetch'); } },
+  controller: new AbortController(), actions: new BrowserActionMemory(), worker: null,
+  api: {
+    browserCapabilities: { allow_writes: true },
+    healthIssues: () => read('banner', list),
+    healthIssue: () => read('issue', issue),
+    resolveHealthIssue: () => { throw new Error('Fixture must not submit the note'); },
+  },
 };
 const key = [...healthQueryKey(session), 'banner'];
 const empty = { visible: true, operations_home_project_id: session.project.id, operators_configured: true, issues: [] };
 const stamp = '2026-01-01T00:00:00Z';
 const issue = {
-  id: 'health-fixture-issue', kind: 'restore_proof', severity: 'critical', state: 'open',
+  id: 'health_issue_0123456789abcdef0123456789abcdef', kind: 'restore_proof', severity: 'critical', state: 'open',
   first_seen_at: stamp, last_seen_at: stamp, occurrences: 1, reminders: 0, detail: 'Restore proof failed.',
 };
-client.setQueryData(key, empty);
+const list = { ...empty, issues: [issue] };
+const issueKey = [...healthQueryKey(session), 'issue', issue.id];
+function read(scope, value) {
+  if (!detail) throw new Error('Unexpected fixture health fetch');
+  if (failed.has(scope)) throw new ApiError('storage_unavailable', 'Fixture temporarily unavailable', 503);
+  return value;
+}
+client.setQueryData(key, detail ? list : empty);
+if (detail) client.setQueryData(issueKey, issue);
+window.refreshHealth = (scope, shouldFail) => {
+  if (shouldFail) failed.add(scope);
+  else failed.delete(scope);
+  return client.invalidateQueries({ queryKey: scope === 'banner' ? key : issueKey, exact: true });
+};
 window.pollHealth = state => client.setQueryData(key, state === 'hidden'
   ? { ...empty, visible: false, issues: [issue] }
   : { ...empty, issues: [{ ...issue, state }] });
-createRoot(document.getElementById('fixture')).render(h(QueryClientProvider, { client },
-  h(MemoryRouter, null, ...['badges', 'menu', 'bars'].map(placement =>
-    h(HealthBanner, { key: placement, session, placement })))),
-);
+const home = '/projects/' + session.project.id;
+const workspace = { session, key: healthQueryKey(session), home, ready: true, fail: () => {}, selectWorker: () => {} };
+const view = detail
+  ? h(WorkspaceContext.Provider, { value: workspace },
+    h(MemoryRouter, { initialEntries: [home + '/health/' + issue.id] },
+      h(Routes, null, h(Route, { path: '/projects/:projectId/health/:issueId', element: h(HealthPage) }))))
+  : h(MemoryRouter, null, ...['badges', 'menu', 'bars'].map(placement =>
+    h(HealthBanner, { key: placement, session, placement })));
+createRoot(document.getElementById('fixture')).render(h(QueryClientProvider, { client }, view));
 `;
 
-test('one health live region survives result and layout changes', async () => {
+async function withHealthPage(query, exercise) {
   const server = await createServer({
     root,
     configFile: false,
@@ -49,7 +79,7 @@ test('one health live region survives result and layout changes', async () => {
       load(id) { if (id === root + fixture.slice(1)) return fixtureSource; },
       configureServer(current) {
         current.middlewares.use(async (request, response, next) => {
-          if (request.url !== '/health-announcement-test') return next();
+          if (request.url.split('?')[0] !== '/health-announcement-test') return next();
           const html = '<!doctype html><div id="fixture"></div><script type="module" src="' + fixture + '"></script>';
           response.setHeader('Content-Type', 'text/html');
           response.end(await current.transformIndexHtml(request.url, html));
@@ -67,7 +97,15 @@ test('one health live region survives result and layout changes', async () => {
     });
     const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
     page.setDefaultTimeout(5000);
-    await page.goto('http://127.0.0.1:' + port + '/health-announcement-test');
+    await page.goto('http://127.0.0.1:' + port + '/health-announcement-test' + query);
+    await exercise(page);
+  } finally {
+    try { await browser?.close(); } finally { await server.close(); }
+  }
+}
+
+test('one health live region survives result and layout changes', async () => {
+  await withHealthPage('', async (page) => {
     const live = page.getByRole('status');
     await expect(live).toHaveCount(1);
     await expect(live).toHaveAttribute('aria-live', 'polite');
@@ -93,7 +131,32 @@ test('one health live region survives result and layout changes', async () => {
     await expect(healthNotice.locator('summary')).toHaveText(critical);
     await check('hidden', '');
     await expect(healthNotice).toHaveCount(0);
-  } finally {
-    try { await browser?.close(); } finally { await server.close(); }
-  }
+  });
+});
+
+test('keeps the same resolve input and its draft through temporary reads and recovery', async () => {
+  await withHealthPage('?detail', async (page) => {
+    await page.getByText('Resolve', { exact: true }).click();
+    const note = page.getByPlaceholder('What fixed it', { exact: true });
+    const draft = 'Leave this note unsent while the details refresh.';
+    const original = await note.elementHandle();
+    await note.fill(draft);
+    const assertDraft = async () => {
+      await expect(note).toHaveValue(draft);
+      assert.equal(await original.evaluate(node => node.isConnected), true);
+    };
+    for (const [scope, notice] of [
+      ['banner', 'Could not refresh health issues. Showing the last known list.'],
+      ['issue', 'Could not refresh this issue. Showing the last known details.'],
+    ]) {
+      await page.evaluate(value => window.refreshHealth(value, true), scope);
+      await expect(page.getByText(notice, { exact: true })).toBeVisible();
+      await assertDraft();
+    }
+    for (const scope of ['banner', 'issue']) {
+      await page.evaluate(value => window.refreshHealth(value, false), scope);
+    }
+    await expect(page.getByText(/Could not refresh/)).toHaveCount(0);
+    await assertDraft();
+  });
 });
