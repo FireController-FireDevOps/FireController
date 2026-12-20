@@ -422,11 +422,26 @@ case "$*" in *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-sh
 	if err := f.fetch(context.Background(), 45, "owner/repo", f.candidate, f.base, ""); !errors.Is(err, errMaterialize) {
 		t.Fatalf("unexpected object accepted: %v", err)
 	}
+	var trace []string
 	for _, call := range f.calls(t) {
 		joined := strings.Join(call, " ")
-		if strings.Contains(joined, "refs/heads") || strings.Contains(joined, "origin/") {
+		switch {
+		case strings.Contains(joined, "refs/heads"), strings.Contains(joined, "origin/"):
 			t.Fatalf("mutable ref fallback used: %q", call)
+		case strings.Contains(joined, "rev-list"), strings.Contains(joined, "update-ref"),
+			strings.Contains(joined, "rev-parse --verify "+f.base+"^{commit}"):
+			t.Fatalf("wrong candidate reached base verification, traversal or pinning: %q", call)
+		case strings.Contains(joined, "rev-parse --verify "+f.candidate+"^{commit}"):
+			trace = append(trace, "candidate")
+		case strings.Contains(joined, "fetch --no-tags"):
+			if !strings.HasSuffix(joined, " "+f.candidate+" "+f.base) {
+				t.Fatalf("fetch did not use the exact pinned pair: %q", call)
+			}
+			trace = append(trace, "fetch")
 		}
+	}
+	if got := strings.Join(trace, " "); got != "candidate fetch candidate" {
+		t.Fatalf("expected wrong candidate lookup before and after the pinned fetch, got %q", got)
 	}
 }
 
