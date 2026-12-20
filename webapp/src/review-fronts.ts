@@ -51,10 +51,8 @@ export interface ReviewChannelPosition {
 }
 
 export function formatReviewReason(reason: string): string {
-  const words = reason.replaceAll('_', ' ');
-  return (
-    words.charAt(0).toUpperCase() + words.slice(1).replace(/\b(?:ci|cli|pr)\b/giu, (acronym) => acronym.toUpperCase())
-  );
+  const words = reason.replaceAll('_', ' ').replace(/\b(?:ci|cli|pr)\b/giu, (acronym) => acronym.toUpperCase());
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 export const reviewFixesPending: ReviewChannelPosition = {
   text: 'Fixes pending',
