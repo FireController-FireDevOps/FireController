@@ -155,14 +155,28 @@ export function CarriedObligationDetail({ item, onRetireFocus }: {
     queryFn: async ({ signal }) => {
       const readSignal = signalFor(session, signal);
       const detail = await session.api.reviewObligation(item.id, readSignal);
-      if (!readSignal.aborted && detail.id === item.id && detail.status === 'resolved') {
+      const resolved = detail.status === 'resolved';
+      const retargeted = detail.status === 'open' && detail.revision > item.revision &&
+        (item.affected_pull_numbers.some((number) => !detail.affected_pull_numbers.includes(number)) ||
+          detail.affected_pull_numbers.some((number) => !item.affected_pull_numbers.includes(number)));
+      if (!readSignal.aborted && detail.id === item.id && (resolved || retargeted)) {
         const prefix = [...key, 'reviews', 'current', 'adoption-obligations'];
         const pages = client.getQueriesData<AdoptionObligationPage>({
           queryKey: prefix,
           predicate: ({ queryKey }) => queryKey.length === prefix.length + 2,
         });
-        if (item.revision <= detail.revision) onRetireFocus?.();
+        if (resolved && item.revision <= detail.revision) onRetireFocus?.();
         for (const [pageKey, page] of pages) {
+          if (retargeted) {
+            const pull = pageKey[prefix.length];
+            const staleRow = page?.items.some((current) => current.id === detail.id && current.revision < detail.revision);
+            if (staleRow || (typeof pull === 'number' &&
+              (item.affected_pull_numbers.includes(pull) || detail.affected_pull_numbers.includes(pull)))) {
+              // Refetch both receivers' cached pages; only the server can place a row in a cursor page.
+              void client.invalidateQueries({ queryKey: pageKey, exact: true });
+            }
+            continue;
+          }
           if (!page?.items.some((current) => current.id === detail.id && current.revision <= detail.revision)) continue;
           // Retire stale rows immediately; refresh just the changed pages to reconcile their cursors.
           client.setQueryData<AdoptionObligationPage>(pageKey, {
