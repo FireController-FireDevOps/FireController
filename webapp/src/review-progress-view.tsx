@@ -94,15 +94,18 @@ export type ReviewLaneTone = 'ok' | 'working' | 'waiting' | 'blocked' | 'muted';
 function laneSummary(value: ReviewRoundProgress, queued: boolean, showingFixes: boolean, showingAdjudication: boolean) {
   const stopReason = roundProgressStopReason(value);
   const allowance = roundProgressAllowance(value);
+  // With fixes due on line 1, a stopped lane leads line 2 with its count
+  // ("No more reviews") instead of the stop reason. The wording itself comes
+  // only from roundProgressAllowance.
   const lead = showingFixes
-    ? stopReason || allowance === 'No reviews remaining' || /^No (more|further) reviews$/u.test(allowance)
+    ? stopReason
       ? value.pending > 0
-        ? 'No further runs'
-        : 'No more runs'
-      : allowance.replace(/reviews?$/u, (noun) => (noun === 'review' ? 'run' : 'runs'))
+        ? `No more after ${value.pending > 1 ? 'these' : 'this'}`
+        : 'No more reviews'
+      : allowance
     : (stopReason ?? allowance);
   const held = value.pending > 0 ? ` and ${value.pending} pending` : '';
-  const beyond = value.pending > 0 ? ' "Further" counts beyond the rounds pending.' : '';
+  const beyond = value.pending > 0 ? ' "After this" counts beyond the rounds pending.' : '';
   const leadDetail = stopReason
     ? roundProgressStopDetail(value)
     : value.maximum_unbounded

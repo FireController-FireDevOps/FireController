@@ -453,23 +453,26 @@ const reviewsNoun = (n: number) => (n === 1 ? 'review' : 'reviews');
 
 // Only outcomes the rules can reach: an open channel ends early only after a
 // completed review leaves the minimum met and the clean streak at the taper
-// target, so the earliest stop is whichever of those comes later. "More"
-// ("further" while work is pending) counts beyond rounds still pending
-// (queued, running or awaiting adjudication), whose own completions can
-// already end the lane.
+// target, so the earliest stop is whichever of those comes later. The count
+// excludes rounds still pending (queued, running or awaiting adjudication),
+// whose own completions can already end the lane.
+//
+// This is the only place lane counts are worded, for every lane and state
+// (fixes due included): "N more reviews", and "N more after this" while a
+// review is pending. Never "runs" or "further" (Ben, 20 Dec 2026).
 export function roundProgressAllowance(c: ReviewRoundProgress): string {
   if (roundProgressStop(c)) return 'No reviews remaining';
   const held = c.pending;
-  // While a review is pending the count is "further": it excludes that one.
-  const word = held > 0 ? 'further' : 'more';
+  const after = held > 1 ? 'after these' : 'after this';
+  const count = (n: number) => (held > 0 ? `${n} more ${after}` : `${n} more ${reviewsNoun(n)}`);
   const earliest = Math.max(c.minimum - c.used - held, c.taper - c.dry - held, held > 0 ? 0 : 1);
   if (c.maximum_unbounded) {
-    if (earliest === 0) return held > 0 ? 'Further reviews allowed' : 'More reviews allowed';
-    return `At least ${earliest} ${word} ${reviewsNoun(earliest)}`;
+    if (earliest === 0) return held > 0 ? `More allowed ${after}` : 'More reviews allowed';
+    return `At least ${count(earliest)}`;
   }
   const most = c.maximum - c.used - held;
-  if (most <= 0) return `No ${word} reviews`;
-  if (earliest >= most) return `${most} ${word} ${reviewsNoun(most)}`;
-  if (earliest === 0) return `Up to ${most} ${word} ${reviewsNoun(most)}`;
-  return `${earliest} to ${most} ${word} reviews`;
+  if (most <= 0) return held > 0 ? `No more ${after}` : 'No more reviews';
+  if (earliest >= most) return count(most);
+  if (earliest === 0) return `Up to ${count(most)}`;
+  return held > 0 ? `${earliest} to ${most} more ${after}` : `${earliest} to ${most} more reviews`;
 }

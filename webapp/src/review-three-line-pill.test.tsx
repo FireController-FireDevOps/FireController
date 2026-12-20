@@ -260,12 +260,12 @@ describe("lane header for the current round's fixes", () => {
     const capped = { ...progress, channel: 'hosted' as const, used: 11, maximum: 11 };
     const pending = markup([run], [], capped);
     expect(pending).toContain('>3 fixes due</span>');
-    expect(pending).toContain('No more runs');
+    expect(pending).toContain('No more reviews');
     expect(pending).not.toContain('>Rounds used up</span>');
     expect(pending).toContain('review-pill-status">Fixes due');
     const settled = markup([{ ...run, current_pending_fixes: 0 }], [], capped);
     expect(settled).toContain('Rounds used up');
-    expect(settled).not.toContain('No more runs');
+    expect(settled).not.toContain('No more reviews');
     expect(settled).not.toContain('3 fixes due');
   });
 
@@ -275,7 +275,7 @@ describe("lane header for the current round's fixes", () => {
     const position = { text: 'Dependency hold', waitingOn: 3434 };
     const pending = markup([run], [], available, position);
     expect(pending).toContain('>2 fixes due</span>');
-    expect(pending.match(/>1 more run/gu)).toHaveLength(1);
+    expect(pending.match(/>1 more review/gu)).toHaveLength(1);
     // One run left cannot reach the 2-review clean streak, so it stays hidden.
     expect(pending).not.toContain('Clean streak');
     expect(pending.split('aria-label="CLI CodeRabbit"')[1]).not.toContain('#3434');
@@ -799,7 +799,7 @@ it('keeps a verified Hosted request visible while scheduled observation takes ov
   expect(running).toContain(
     '<span class="review-lane-state-label review-progress-state"><span>1 awaiting review result</span></span>',
   );
-  expect(running).toContain('1 to 5 further reviews · Clean streak 0/2');
+  expect(running).toContain('1 to 5 more after this · Clean streak 0/2');
   expect(running).toContain(`dateTime="${observedAt}" title="Assumed start (CodeRabbit activity seen): `);
   expect(running).not.toContain(`dateTime="${submission.submitted_at}"`);
   expect(render({ ...pending, reason: 'trigger_post_unproven' })).toContain('review-pill-status">Needs attention');
@@ -1097,7 +1097,9 @@ describe('queue position, provider retry, and current decisions are independent'
       'class="review-lane-state-summary',
     ]);
     expect(html).toContain('>1 review to adjudicate</span>');
-    expect(html).toContain('1 further review · 2nd in Hosted queue · Rate limit · retry in 42m · Clean streak 0/2');
+    expect(html).toContain(
+      'Up to 1 more after these · 2nd in Hosted queue · Rate limit · retry in 42m · Clean streak 0/2',
+    );
     expect(html).toContain('Ahead in queue: #138.');
     expect(html).toContain(
       'CodeRabbit’s rate limit is used up, so no review has started. FireController checks again in 42m.',
@@ -1128,7 +1130,7 @@ describe('queue position, provider retry, and current decisions are independent'
     const position = { text: 'Dependency hold', waitingOn: 138 };
     const result = markup([run], [], adjudicating, position);
     // Two lines: the wait folds onto the round summary (Ben, 12 Dec 2026).
-    expect(result).toMatch(/26 findings to adjudicate[\s\S]*further reviews · after #138 CLI/u);
+    expect(result).toMatch(/26 findings to adjudicate[\s\S]*more after this · after #138 CLI/u);
     expect(result.match(/class="review-lane-state-summary"/gu)).toHaveLength(1);
     expect(result).not.toContain('1 awaiting adjudication');
     const old = markup([{ ...run, head_sha: 'b'.repeat(40) }], [], adjudicating, position);
@@ -1137,7 +1139,7 @@ describe('queue position, provider retry, and current decisions are independent'
     expect(markup([run], [], { ...adjudicating, closed: true }, position)).not.toContain('after #138');
     // The pending review uses the last round: nothing comes next (#142 CLI, 12 Dec 2026).
     const last = markup([run], [], { ...adjudicating, used: adjudicating.maximum - 1 }, position);
-    expect(last).toContain('No further reviews');
+    expect(last).toContain('No more after this');
     expect(last).not.toContain('after #138');
   });
 });

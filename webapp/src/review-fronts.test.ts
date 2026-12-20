@@ -157,7 +157,7 @@ describe('current review position badges', () => {
   });
   it('gives no queue place when pending work already takes the last round', () => {
     // #144 Hosted (12 Dec 2026): 4 of 5 used, the 5th awaiting adjudication,
-    // showed "Queued" beside "No further reviews".
+    // showed "Queued" beside "No more after this".
     const v = value();
     const lane = (extra: Partial<ReviewRoundProgress>) => ({
       pull_number: 4,

@@ -56,7 +56,7 @@ describe('retained automatic review waiting', () => {
   it('preserves limits/counts without claiming that queued cooldown is a review in flight', () => {
     expect(validRoundProgress(progress, 'hosted')).toBe(true);
     const html = renderToStaticMarkup(<ReviewProgressView value={progress} />);
-    expect(html).toContain('1 to 2 further reviews');
+    expect(html).toContain('1 to 2 more after this');
     expect(html).toContain('Clean streak 0/2');
     expect(html).not.toMatch(/in flight|awaiting review result|review pending/u);
     const adjudication = renderToStaticMarkup(
@@ -68,7 +68,7 @@ describe('retained automatic review waiting', () => {
     expect(active).toContain(
       '<span class="review-lane-state-label review-progress-state"><span>1 awaiting review result</span></span>',
     );
-    expect(active).toContain('1 to 2 further reviews · Clean streak 0/2');
+    expect(active).toContain('1 to 2 more after this · Clean streak 0/2');
     expect(active).toContain('1 of 4 rounds used and 1 pending, at least 2 required.');
     for (const [props, label] of [
       [{ status: <span>Running</span> }, 'Running'],
@@ -96,7 +96,7 @@ describe('retained automatic review waiting', () => {
     expect(html).not.toContain('Rate limit · retry in ');
     expect(html).toContain('data-lane-label-tone="timed"');
     const counts = renderToStaticMarkup(<ReviewProgressView value={cliProgress} />);
-    expect(counts).toContain('1 to 2 further reviews');
+    expect(counts).toContain('1 to 2 more after this');
     expect(counts).not.toContain('awaiting review result');
     expect(operationWaitLabel({ ...wait, paused: true }, Date.now(), 'cli')).toBe('Paused');
     vi.setSystemTime('2026-10-30T12:30:01Z');

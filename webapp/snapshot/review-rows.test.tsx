@@ -179,7 +179,7 @@ const rows: Row[] = [
   },
   {
     // review-workspace.tsx:2390 (327798838): the pending review uses the last round, so no
-    // "Next review waits" line beside "No further reviews" (#142 CLI, 12 Dec 2026).
+    // "Next review waits" line beside "No more after this" (#142 CLI, 12 Dec 2026).
     name: 'To adjudicate, last round pending',
     pull: pull(7, { stack_waits: [{ channel: 'cli', pull_number: 4, reason: 'pull_draft' }] }),
     progress: [lane('hosted'), lane('cli', { used: 4, pending: 1, pending_adjudication: 1 })],
