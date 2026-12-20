@@ -32,6 +32,15 @@ The History catalog is a one-way startup change. Startup installs it even when a
 
 Enable acquisition explicitly with `fcd --data-dir PRIVATE_DIRECTORY --history-collection [--github-token-file PRIVATE_FILE]`. The selected file supplies the GitHub token; omission permits public reads. No executable catalog or automatic repository discovery is needed. Without the flag, retained reads remain available and new collection returns `collection_unavailable`. A restored provider hold takes precedence over the flag and credential loading. Unexpected termination of the acquisition lane stops the service rather than accepting indefinitely unprocessed work.
 
+When a collection reports `paused` with reason `rate_limited`, read its retained
+status before deciding whether to resume. That reason describes this collection;
+it is not a retry time or a statement that native Reviews has paused. History
+does not resume automatically. A native Reviews retry hold likewise does not
+govern History reads just because the two are configured with the same GitHub
+credential. Keep acquisition disabled on shared deployments that would reuse a
+Reviews credential until coordinated retry admission is qualified. Retained
+History reads remain available without enabling acquisition.
+
 Use a project-write profile bound to the intended project and initiating worker:
 
 ```sh
