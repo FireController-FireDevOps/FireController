@@ -260,6 +260,41 @@ func TestManagedHeldGrowthCountsAllRetainedBytesNotKeep(t *testing.T) {
 	}
 }
 
+func TestManagedRetainedByteBudgetCountsAllCopiesAtExactBoundary(t *testing.T) {
+	f, m := newManagedFixture(t, 3)
+	if reports := runManaged(t, m, 2); len(reports) != 0 {
+		t.Fatal(reports)
+	}
+	bundles := retainedIntegrityBundles(t, m)
+	if len(bundles) != 2 {
+		t.Fatalf("fixture retained %d bundles, want 2", len(bundles))
+	}
+	var total int64
+	for _, b := range bundles {
+		size, err := bundleDiskBytes(t.Context(), filepath.Join(b.destination, b.id))
+		if err != nil || size < 1 {
+			t.Fatalf("fixture bundle size: %d, %v", size, err)
+		}
+		total += size
+	}
+	cfg := m.config
+	cfg.Keep = 1
+	for _, tc := range []struct {
+		budget  int64
+		reached bool
+	}{{total + 1, false}, {total, true}} {
+		cfg.MaxBytes = tc.budget
+		reader, err := NewManager(f.store, f.dir, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := reader.retainedByteBudgetReached(t.Context())
+		if err != nil || got != tc.reached {
+			t.Fatalf("budget %d, total %d: got %t, %v; want %t", tc.budget, total, got, err, tc.reached)
+		}
+	}
+}
+
 func TestManagedBundleCapacityCountsAcrossDirectoryBatches(t *testing.T) {
 	dir := t.TempDir()
 	nested := filepath.Join(dir, "nested")
