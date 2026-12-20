@@ -90,6 +90,9 @@ type finding struct {
 	problems []observation
 	keep     map[string]bool
 	branches *branchFindings
+	// A partial inventory can only resolve the subjects it actually read.
+	// Nil preserves the normal complete-inventory behavior.
+	resolveOnly map[string]bool
 	// resolveAfter resolves an open issue once it has not been seen this long,
 	// for kinds whose detector reports discrete events rather than a state.
 	resolveAfter time.Duration
@@ -246,7 +249,7 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 			return err
 		}
 		for _, issue := range open {
-			if present[issue.Subject] || heldBranchSubject(issue.Subject, held) {
+			if present[issue.Subject] || heldBranchSubject(issue.Subject, held) || f.resolveOnly != nil && !f.resolveOnly[issue.Subject] {
 				continue
 			}
 			if f.resolveAfter > 0 {
