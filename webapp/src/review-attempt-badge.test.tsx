@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ReviewAttemptBadge } from './review-attempt-badge';
+import { listenForReviewDetailsEscape, ReviewAttemptBadge } from './review-attempt-badge';
 import { reviewAttemptStatus } from './review-attempt-status';
 import type { ReviewAttemptSummary } from './types';
 
@@ -141,4 +141,29 @@ describe('accessible attempt activity details', () => {
     expect(html).toContain('The review process could not start');
     expect(html).not.toContain('Open Routed findings');
   });
+});
+
+it('dismisses on an unhandled outside Escape without claiming the key and removes its listener', () => {
+  const document = new EventTarget();
+  const dismiss = vi.fn();
+  let inside = true;
+  const stop = listenForReviewDetailsEscape(document, () => inside, dismiss);
+  const keydown = (key: string) => Object.assign(new Event('keydown', { cancelable: true }), { key });
+  document.dispatchEvent(keydown('Escape'));
+  inside = false;
+  document.dispatchEvent(keydown('Enter'));
+  const handled = keydown('Escape');
+  handled.preventDefault();
+  document.dispatchEvent(handled);
+  expect(dismiss).not.toHaveBeenCalled();
+  const outside = keydown('Escape');
+  const otherListener = vi.fn();
+  document.addEventListener('keydown', otherListener);
+  expect(document.dispatchEvent(outside)).toBe(true);
+  expect(outside.defaultPrevented).toBe(false);
+  expect(otherListener).toHaveBeenCalledWith(outside);
+  expect(dismiss).toHaveBeenCalledTimes(1);
+  stop();
+  document.dispatchEvent(keydown('Escape'));
+  expect(dismiss).toHaveBeenCalledTimes(1);
 });

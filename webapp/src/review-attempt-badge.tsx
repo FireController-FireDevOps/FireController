@@ -91,6 +91,19 @@ function ReviewAttemptBadgeContent({ channel, status, submittedAt }: ReviewAttem
   );
 }
 
+// Observe an unhandled Escape outside the active badge without claiming the key or moving focus.
+export function listenForReviewDetailsEscape(
+  target: EventTarget,
+  contains: (target: EventTarget | null) => boolean,
+  dismiss: () => void,
+): () => void {
+  const escape = (event: Event) => {
+    if ((event as KeyboardEvent).key === 'Escape' && !event.defaultPrevented && !contains(event.target)) dismiss();
+  };
+  target.addEventListener('keydown', escape);
+  return () => target.removeEventListener('keydown', escape);
+}
+
 export function ReviewLaneDetailsBadge({
   channel,
   text,
@@ -141,7 +154,18 @@ export function ReviewLaneDetailsBadge({
       if (event.target instanceof Node && !wrapper.current?.contains(event.target)) setExpanded(false);
     };
     document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
+    const stopEscape = listenForReviewDetailsEscape(
+      document,
+      (target) => target instanceof Node && !!wrapper.current?.contains(target),
+      () => {
+        cancelClose();
+        setExpanded(false);
+      },
+    );
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      stopEscape();
+    };
   }, [expanded]);
   return (
     <span
