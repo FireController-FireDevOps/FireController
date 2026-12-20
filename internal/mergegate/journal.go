@@ -14,7 +14,7 @@ import (
 
 const journalLimit = 128 << 10
 
-var journalExternalID = regexp.MustCompile(`^fc-merge-v(?:1:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|2:[1-9][0-9]{0,18}):([a-f0-9]{40})$`)
+var journalExternalID = regexp.MustCompile(`^fc-(?:merge-v(?:1:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|2:[1-9][0-9]{0,18})|head-v1:[1-9][0-9]{0,18}):([a-f0-9]{40})$`)
 var journalBasis = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type journalEntry struct {
@@ -66,8 +66,9 @@ func NewReconciler(path string, repositoryID int64) (*Reconciler, error) {
 func (r *Reconciler) verifyJournalRepository(repositoryID int64) error {
 	legacy := fmt.Sprintf("fc-merge-v1:%d:", repositoryID)
 	want := fmt.Sprintf("%s%d:", comparisonClaim, repositoryID)
+	head := fmt.Sprintf("fc-head-v1:%d:", repositoryID)
 	for _, check := range r.ledger {
-		if !strings.HasPrefix(check.ExternalID, want) && !strings.HasPrefix(check.ExternalID, legacy) {
+		if !strings.HasPrefix(check.ExternalID, want) && !strings.HasPrefix(check.ExternalID, legacy) && !strings.HasPrefix(check.ExternalID, head) {
 			return errors.New("merge gate revocation journal belongs to a different repository")
 		}
 	}

@@ -163,13 +163,17 @@ func startMergeGate(ctx context.Context, config mergeGateConfig, execution *revi
 					return
 				}
 				var err error
-				if full {
+				refresh := full
+				if !full {
+					pass, cancel := context.WithTimeout(ctx, time.Minute)
+					refresh, err = p.gate.Sweep(pass, execution, lookup, config.publisher, p.project)
+					cancel()
+				}
+				// A regenerated test merge needs its success republished now:
+				// until then GitHub refuses the merge for the missing status.
+				if refresh && err == nil {
 					pass, cancel := context.WithTimeout(ctx, 2*time.Minute)
 					err = p.gate.Reconcile(pass, execution, lookup, config.publisher, p.project)
-					cancel()
-				} else {
-					pass, cancel := context.WithTimeout(ctx, time.Minute)
-					err = p.gate.Sweep(pass, execution, lookup, config.publisher, p.project)
 					cancel()
 				}
 				if err != nil && ctx.Err() == nil {

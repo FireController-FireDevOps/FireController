@@ -16,6 +16,8 @@ type pullMergeFixture struct {
 	reads   int
 	actions []string
 	refusal *reviewprovider.Error
+	// afterRefusal is GitHub's merge state once it has refused; UNSTABLE if empty.
+	afterRefusal string
 }
 
 func (f *pullMergeFixture) ReadPullMergeTarget(_ context.Context, _ string, _, _ int64) (reviewprovider.PullMergeTarget, error) {
@@ -30,6 +32,9 @@ func (f *pullMergeFixture) ChangePullMerge(_ context.Context, _ reviewprovider.P
 		f.refusal = nil
 		// Only non-required checks fail: GitHub calls this mergeable now.
 		f.target.Pull.MergeStateStatus = "UNSTABLE"
+		if f.afterRefusal != "" {
+			f.target.Pull.MergeStateStatus = f.afterRefusal
+		}
 		return reviewprovider.Pull{}, err
 	}
 	pull := &f.target.Pull
@@ -151,5 +156,39 @@ func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
 	if result.Code != 200 || !strings.Contains(result.Body.String(), `"state":"merged"`) ||
 		strings.Contains(result.Body.String(), "unavailable_action") {
 		t.Fatalf("retained source was not refreshed: %d %s", result.Code, result.Body.String())
+	}
+}
+
+// GitHub can regenerate a PR's test merge between FireController's read and
+// the merge mutation, so the required review gate status is briefly missing.
+// The refusal must not leave the queue showing the stale "Merge: Ready".
+func TestPullMergeRefusalRefreshesStaleReadyState(t *testing.T) {
+	f := queueEnrollmentFixture(t)
+	configureQueue(t, f, 0, 2, 4, 6)
+	pull := publishQueueTopology(t, f)[4]
+	pull.Mergeability, pull.MergeStateStatus = "mergeable", "UNSTABLE"
+	provider := &pullMergeFixture{target: reviewprovider.PullMergeTarget{
+		Pull: pull, Repository: reviewprovider.Repository{ID: 801, FullName: "owner/repo", DefaultBranch: "main"},
+	}, afterRefusal: "BLOCKED"}
+	f.e.SetPullMergeProvider("test-capability", provider)
+	for _, name := range []string{"cli", "hosted"} {
+		rev := int64(1)
+		if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.writer, false), "close-"+name, 4, name, RoundControlRequest{ExpectedRevision: &rev, Action: "close"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider.refusal = &reviewprovider.Error{Code: "github_merge_refused",
+		Message: `GitHub refused the merge action: Required status check "FireController review gate" is expected.`}
+	path := "/api/v1/projects/" + attemptProject + "/reviews/pulls/4"
+	res := f.request(http.MethodPost, path+"/merge", f.writer, "gate-race", encoded(pullMergeRequest{Action: "merge", HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef}))
+	if res.Code != 409 || !strings.Contains(res.Body.String(), "review gate has not republished") {
+		t.Fatalf("refusal: HTTP %d %s", res.Code, res.Body.String())
+	}
+	if provider.reads != 2 {
+		t.Fatalf("GitHub state was not re-read after the refusal: %d reads", provider.reads)
+	}
+	result := f.request(http.MethodGet, path+"?include_merge_status=true", f.reader, "", "")
+	if result.Code != 200 || !strings.Contains(result.Body.String(), `"reason":"github_blocked"`) {
+		t.Fatalf("queue kept the stale merge state: %d %s", result.Code, result.Body.String())
 	}
 }

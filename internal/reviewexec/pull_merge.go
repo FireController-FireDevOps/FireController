@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
@@ -262,7 +263,10 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		if errors.As(err, &refusal) && refusal.Code == "provider_unauthorized" && !refusal.OutcomeUnknown {
 			unavailableAction = action
 		}
-		if errors.As(err, &refusal) && refusal.OutcomeUnknown && ctx.Err() == nil {
+		// A refusal means GitHub's state moved since the read above (for
+		// example a regenerated test merge without its gate status yet), so
+		// refresh what the queue shows instead of keeping the stale Ready.
+		if errors.As(err, &refusal) && (refusal.OutcomeUnknown || refusal.Code == "github_merge_refused") && ctx.Err() == nil {
 			if fresh, readErr := provider.ReadPullMergeTarget(ctx, binding.repository, binding.repositoryID, number); readErr == nil {
 				pull = fresh.Pull
 			}
@@ -322,7 +326,11 @@ func pullMergeProviderError(err error, mutation bool) error {
 		return core.Fail(failure.Code, failure.Message, http.StatusConflict)
 	case failure.Code == "github_merge_refused":
 		// Carries GitHub's own reason so the person can act on it.
-		return core.Fail(failure.Code, failure.Message, http.StatusConflict)
+		message := failure.Message
+		if strings.Contains(message, `"`+reviewprovider.MergeGateContext+`" is expected`) {
+			message += " GitHub regenerated this PR's test merge and the review gate has not republished on it yet; it does within about a minute. Try again shortly."
+		}
+		return core.Fail(failure.Code, message, http.StatusConflict)
 	default:
 		return core.Fail("github_merge_refused", "GitHub did not accept this action. Check the PR and repository merge settings on GitHub.", http.StatusConflict)
 	}

@@ -52,6 +52,7 @@ const (
 	pendingEvidence = "Waiting for FireController review lane completion and native CI."
 	unselected      = "FireController no longer has a current approval for this exact comparison."
 	headFallback    = "The FireController decision is posted on GitHub's test-merge commit, not this head."
+	headApproved    = "FireController review obligations are settled and native CI passed on this PR's verified test merge."
 	comparisonClaim = "fc-merge-v2:"
 )
 
@@ -84,6 +85,7 @@ func exactMerge(candidate reviewprovider.CICandidate, target reviewprovider.CITa
 
 type pullDecision struct {
 	number int64
+	head   string
 	check  Check
 	hold   gateHold
 	basis  string
@@ -149,7 +151,7 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 }
 
 func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Project, pull reviewprovider.MergeGatePull) pullDecision {
-	d := pullDecision{number: pull.Number, basis: inv.bases[pull.Number]}
+	d := pullDecision{number: pull.Number, head: pull.HeadSHA, basis: inv.bases[pull.Number]}
 	target := targetFor(inv.repo, pull)
 	unproven := gateHold{message: fmt.Sprintf("native CI is unproven for #%d", pull.Number)}
 	candidate, err := inv.source.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
@@ -237,15 +239,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 		return readCtx.Err()
 	}
 	statuses := comparisonStatuses(decisions)
-	keep := make(map[string]bool, len(statuses))
+	heads := approvedHeads(decisions, statuses)
+	keep := make(map[string]bool, len(statuses)+len(heads))
 	for sha, status := range statuses {
 		keep[sha] = status.hold.message == "" && r.ledger[sha].ExternalID == status.check.ExternalID &&
 			r.bases[sha] == strings.Join(status.bases, ",")
 	}
+	for sha, bases := range heads {
+		keep[sha] = r.ledger[sha].ExternalID == headCheck(inv.repo.ID, sha).ExternalID && r.bases[sha] == strings.Join(bases, ",")
+	}
 	if err := r.revoke(ctx, publisher, inv.repo.FullName, keep); err != nil {
 		return err
 	}
-	if err := retireUnselected(ctx, publisher, inv, statuses); err != nil {
+	if err := retireUnselected(ctx, publisher, inv, statuses, heads); err != nil {
 		return err
 	}
 	for _, status := range statuses {
@@ -284,7 +290,40 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 			return err
 		}
 	}
+	// A ruleset's required status is checked on the PR head when GitHub merges,
+	// even though its merge box reads the test merge. Without this the merge is
+	// refused with the gate "expected" while the test merge shows success.
+	for sha, bases := range heads {
+		check := headCheck(inv.repo.ID, sha)
+		check.OnlyExisting = false
+		if !keep[sha] {
+			check.Summary = pendingEvidence
+			if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
+				return err
+			}
+		}
+		check.Conclusion, check.Summary = "success", headApproved
+		if err := r.remember(check, strings.Join(bases, ",")); err != nil {
+			return err
+		}
+		if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// approvedHeads maps each passing front PR's head to the bases approved with
+// it. The basis covers head, base and configuration, so any change revokes it.
+func approvedHeads(decisions []pullDecision, statuses map[string]comparisonStatus) map[string][]string {
+	heads := make(map[string][]string)
+	for _, d := range decisions {
+		if status, ok := statuses[d.check.SHA]; d.check.SHA != "" && d.head != "" && d.hold.message == "" &&
+			ok && status.hold.message == "" && d.head != d.check.SHA {
+			heads[d.head] = append(heads[d.head], d.basis)
+		}
+	}
+	return heads
 }
 
 type comparisonStatus struct {
@@ -317,7 +356,7 @@ func comparisonStatuses(decisions []pullDecision) map[string]comparisonStatus {
 	return statuses
 }
 
-func retireUnselected(ctx context.Context, publisher Publisher, inv inventory, statuses map[string]comparisonStatus) error {
+func retireUnselected(ctx context.Context, publisher Publisher, inv inventory, statuses map[string]comparisonStatus, approved map[string][]string) error {
 	heads := make(map[string]bool)
 	for _, pull := range inv.pulls {
 		var check Check
@@ -335,6 +374,9 @@ func retireUnselected(ctx context.Context, publisher Publisher, inv inventory, s
 			check.OnlyExisting, check.Summary = true, unselected
 		}
 		if _, selected := statuses[check.SHA]; selected {
+			continue
+		}
+		if _, ok := approved[check.SHA]; ok {
 			continue
 		}
 		if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
@@ -413,17 +455,43 @@ func (r *Reconciler) current(inv inventory) map[string]bool {
 // so the daemon runs it between full proof passes to shorten the window in
 // which GitHub keeps a stale success. It spends nothing while no approval is
 // published.
-func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(string) Source, publisher Publisher, config Project) error {
+//
+// refresh reports that GitHub regenerated the test merge of an approved,
+// otherwise unchanged front PR: the success sits on the old merge commit and
+// GitHub refuses the merge until a full pass publishes on the new one, so the
+// caller should run that pass now instead of at its next scheduled time.
+func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(string) Source, publisher Publisher, config Project) (refresh bool, err error) {
 	if len(r.ledger) == 0 || r.recovered {
-		return nil
+		return false, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	inv, err := readInventory(readCtx, store, sources, config)
 	if err != nil {
-		return errors.Join(err, r.revoke(ctx, publisher, config.Repository, nil))
+		return false, errors.Join(err, r.revoke(ctx, publisher, config.Repository, nil))
 	}
-	return r.revoke(ctx, publisher, inv.repo.FullName, r.current(inv))
+	if err := r.revoke(ctx, publisher, inv.repo.FullName, r.current(inv)); err != nil {
+		return false, err
+	}
+	return r.mergeMoved(inv), nil
+}
+
+// mergeMoved reports a front PR whose approved basis is still current while
+// GitHub's test merge for it is a commit the gate has not approved.
+func (r *Reconciler) mergeMoved(inv inventory) bool {
+	approved := make(map[string]bool)
+	for sha := range r.ledger {
+		for _, basis := range strings.Split(r.bases[sha], ",") {
+			approved[basis] = true
+		}
+	}
+	for _, pull := range inv.fronts {
+		if _, published := r.ledger[pull.MergeHint]; pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA &&
+			!published && approved[inv.bases[pull.Number]] {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Reconciler) Revoke(ctx context.Context, publisher Publisher, repository string) error {

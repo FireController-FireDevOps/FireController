@@ -127,8 +127,10 @@ func TestMergeGateJudgesOnlyTheFrontPROnItsOwn(t *testing.T) {
 	if !slices.Equal(f.ciReads, []int64{1}) {
 		t.Fatalf("CI reads = %v, want just the front PR", f.ciReads)
 	}
-	if _, ok := f.statuses[gateSHA("a")]; ok || f.statuses[gateSHA("d")].Conclusion != "success" {
-		t.Fatalf("expected the front exact test-merge commit to pass and no status on its head: %+v", f.statuses)
+	// GitHub's ruleset reads the gate on the head at merge time, so an approved
+	// front carries success on both its test merge and its head.
+	if f.statuses[gateSHA("a")].Conclusion != "success" || f.statuses[gateSHA("d")].Conclusion != "success" {
+		t.Fatalf("expected the front test merge and head to pass: %+v", f.statuses)
 	}
 	for _, sha := range []string{gateSHA("b"), gateSHA("e")} {
 		if _, ok := f.statuses[sha]; ok {
@@ -142,17 +144,17 @@ func TestMergeGateJudgesOnlyTheFrontPROnItsOwn(t *testing.T) {
 	pushed.pulls = slices.Clone(f.pulls)
 	pushed.pulls[1].HeadSHA, pushed.pulls[1].MergeHint = gateSHA("f"), gateSHA("9")
 	pushed.statuses = f.statuses
-	if err := gate.Sweep(t.Context(), &pushed, func(string) Source { return &pushed }, &pushed, config); err != nil {
-		t.Fatal(err)
+	if refresh, err := gate.Sweep(t.Context(), &pushed, func(string) Source { return &pushed }, &pushed, config); err != nil || refresh {
+		t.Fatal(refresh, err)
 	}
-	if f.statuses[gateSHA("d")].Conclusion != "success" || len(gate.ledger) != 1 {
+	if f.statuses[gateSHA("d")].Conclusion != "success" || len(gate.ledger) != 2 {
 		t.Fatalf("a change behind the front revoked it: %+v", f.statuses)
 	}
 	// A force-push of the front itself revokes its approval at the sweep.
 	pushed.pulls[0].HeadSHA, pushed.pulls[0].MergeHint = gateSHA("7"), gateSHA("8")
 	pushed.pulls[1].BaseSHA = gateSHA("7")
-	if err := gate.Sweep(t.Context(), &pushed, func(string) Source { return &pushed }, &pushed, config); err != nil {
-		t.Fatal(err)
+	if refresh, err := gate.Sweep(t.Context(), &pushed, func(string) Source { return &pushed }, &pushed, config); err != nil || refresh {
+		t.Fatal(refresh, err)
 	}
 	if f.statuses[gateSHA("d")].Conclusion != "" || len(gate.ledger) != 0 {
 		t.Fatalf("front force-push left a stale approval: %+v", f.statuses)
@@ -251,7 +253,7 @@ func TestMergeGatePublishesOneStatusForSharedTestMerge(t *testing.T) {
 	}
 	f.reconcile(t, gate)
 	approved := f.statuses[sha]
-	if approved.Conclusion != "success" || !slices.Equal(f.ciReads, []int64{1, 2}) || len(gate.ledger) != 1 {
+	if approved.Conclusion != "success" || !slices.Equal(f.ciReads, []int64{1, 2}) || len(gate.ledger) != 2 {
 		t.Fatalf("shared test merge did not pass after both PRs passed: %+v, CI reads %v", approved, f.ciReads)
 	}
 
@@ -431,7 +433,7 @@ func TestMergeGateRestartKeepsUnchangedApproval(t *testing.T) {
 			t.Fatalf("restart blipped the unchanged approval: %+v", rec.published)
 		}
 	}
-	if f.statuses[gateSHA("d")].Conclusion != "success" || len(gate.ledger) != 1 {
+	if f.statuses[gateSHA("d")].Conclusion != "success" || f.statuses[gateSHA("a")].Conclusion != "success" || len(gate.ledger) != 2 {
 		t.Fatalf("restart lost the unchanged approval: %+v", f.statuses)
 	}
 	f.badCI = 1
@@ -445,6 +447,7 @@ func TestMergeGateRestartKeepsUnchangedApproval(t *testing.T) {
 // without a gate status stay without one.
 func TestMergeGateRetiresOldRedHeads(t *testing.T) {
 	f := newGateFixture()
+	f.badReview = 1 // An approved front would carry success on its head instead.
 	old := Check{SHA: gateSHA("a"), ExternalID: fmt.Sprintf("fc-head-v1:%d:%s", f.repo.ID, gateSHA("a")), Conclusion: "failure", Summary: "old"}
 	f.statuses[old.SHA] = old
 	gate, err := NewReconciler(filepath.Join(t.TempDir(), "gate.json"), f.repo.ID)
@@ -454,5 +457,44 @@ func TestMergeGateRetiresOldRedHeads(t *testing.T) {
 	f.reconcile(t, gate)
 	if got := f.statuses[old.SHA]; got.Conclusion != "" || got.Summary != headFallback {
 		t.Fatalf("old red head not retired: %+v", got)
+	}
+}
+
+// GitHub can regenerate an unchanged PR's test merge under a new SHA. The
+// success stays on the old commit and GitHub refuses the merge for the missing
+// status, so the sweep asks for a full pass instead of waiting for the next one.
+func TestMergeGateSweepRequestsPassWhenTestMergeRegenerates(t *testing.T) {
+	f := newGateFixture()
+	gate, err := NewReconciler(filepath.Join(t.TempDir(), "gate.json"), f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t, gate)
+	if f.statuses[gateSHA("d")].Conclusion != "success" {
+		t.Fatalf("front was not approved: %+v", f.statuses)
+	}
+	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main",
+		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	sweep := func() bool {
+		t.Helper()
+		refresh, err := gate.Sweep(t.Context(), f, func(string) Source { return f }, f, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return refresh
+	}
+	if sweep() {
+		t.Fatal("an unchanged approved front requested a full pass")
+	}
+	f.pulls[0].MergeHint = gateSHA("9") // Same head and base, new test merge.
+	if !sweep() {
+		t.Fatal("a regenerated test merge did not request a full pass")
+	}
+	f.reconcile(t, gate)
+	if f.statuses[gateSHA("9")].Conclusion != "success" {
+		t.Fatalf("the regenerated test merge was not approved: %+v", f.statuses)
+	}
+	if sweep() {
+		t.Fatal("a republished test merge still requested a full pass")
 	}
 }
