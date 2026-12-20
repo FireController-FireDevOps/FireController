@@ -12,7 +12,7 @@ describe('retained queue display', () => {
     expect(renderToStaticMarkup(<ReviewTopologyHint />)).toBe('');
     const moved = renderToStaticMarkup(<ReviewTopologyHint parent={35} moved />);
     expect(moved).toContain('Observed parent: PR #35');
-    expect(moved).toContain('Parent moved at the last observation');
+    expect(moved).toContain('Observed base differs from parent head');
     expect(renderToStaticMarkup(<ReviewTopologyHint moved />)).toContain('Parent position unavailable');
   });
 });
