@@ -17,7 +17,7 @@ afterEach(() => {
   state.set.mockClear();
 });
 it('remeasures on resize and mobile breakpoint transitions and removes observers on unmount', () => {
-  let resize = () => {},
+  let resize: (entries: ResizeObserverEntry[]) => void = () => {},
     change = () => {};
   const disconnect = vi.fn(),
     observe = vi.fn();
@@ -32,11 +32,18 @@ it('remeasures on resize and mobile breakpoint transitions and removes observers
     'matchMedia',
     vi.fn(() => media),
   );
-  vi.stubGlobal('getComputedStyle', () => ({ paddingLeft: '16px', paddingRight: '16px' }));
+  vi.stubGlobal('getComputedStyle', () => ({
+    width: `${state.element.clientWidth + 2}px`,
+    boxSizing: 'border-box',
+    paddingLeft: '16px',
+    paddingRight: '16px',
+    borderLeftWidth: '1px',
+    borderRightWidth: '1px',
+  }));
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      constructor(callback: () => void) {
+      constructor(callback: (entries: ResizeObserverEntry[]) => void) {
         resize = callback;
       }
       observe = observe;
@@ -50,7 +57,7 @@ it('remeasures on resize and mobile breakpoint transitions and removes observers
   expect(observe).toHaveBeenCalledWith(state.element);
   expect(state.set).toHaveBeenLastCalledWith(8);
   state.element.clientWidth = 270;
-  resize();
+  resize([{ contentRect: { width: 238 } } as ResizeObserverEntry]);
   expect(state.set).toHaveBeenLastCalledWith(3);
   media.matches = true;
   change();
