@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,7 +60,7 @@ func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
 	defer unlock()
 	select {
 	case err := <-done:
-		if err != nil {
+		if !errors.Is(err, errDeployCancelled) {
 			t.Fatalf("normal cancellation failed: %v", err)
 		}
 	case <-ctx.Done():
@@ -69,6 +70,11 @@ func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
 	if err != nil || after.LastAttempt.State != backupphase.CancelledByDeploy || after.LastAttempt.Reason != "" ||
 		after.State != "scheduled" || *after.LastSuccess != *before.LastSuccess {
 		t.Fatalf("wrong managed cancellation record: %+v %v", after, err)
+	}
+	// The cancelled copy is still due: it runs again within a minute, not a
+	// whole interval later.
+	if next, err := time.Parse(time.RFC3339Nano, after.NextAttemptAt); err != nil || next.After(time.Now().Add(deployRetryDelay)) {
+		t.Fatalf("cancelled backup was pushed back a whole interval: %q %v", after.NextAttemptAt, err)
 	}
 	tx, err := f.store.DB().BeginTx(ctx, nil)
 	if err != nil {

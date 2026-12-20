@@ -354,6 +354,9 @@ func (m *Manager) Run(ctx context.Context, report func(error)) error {
 		due := m.next
 		err := m.attempt(ctx)
 		m.next = m.now().Add(m.config.Interval)
+		if errors.Is(err, errDeployCancelled) {
+			m.next, err = m.now().Add(deployRetryDelay), nil
+		}
 		if ctx.Err() != nil {
 			// Shutdown (usually a deploy) cut the attempt or its lease wait
 			// short: keep the due time so the next instance runs it at once.
@@ -418,6 +421,15 @@ func maintenancePending(s Status, instance string) bool {
 		(s.LastAttempt.SourceInstanceID == "" || s.LastAttempt.SourceInstanceID == instance)
 }
 
+// errDeployCancelled reports an attempt a deploy cancelled. It is not a
+// failure: the backup is still due and runs again shortly instead of a whole
+// interval later, so frequent deploys cannot leave the copy stale.
+var errDeployCancelled = errors.New("managed backup cancelled by deploy")
+
+// deployRetryDelay keeps a retry from spinning while the deploy still holds
+// its cancellation request; the retry then waits for custody like any attempt.
+const deployRetryDelay = time.Minute
+
 func (m *Manager) attempt(parent context.Context) error {
 	parent, stop, watchErr := backupphase.WatchDeploy(parent, m.phaseLease)
 	if watchErr != nil {
@@ -427,7 +439,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	release, leaseErr := backupphase.Acquire(parent, m.phaseLease)
 	if leaseErr != nil {
 		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
-			return nil
+			return errDeployCancelled
 		}
 		return unavailable()
 	}
@@ -442,7 +454,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	readDone()
 	if readErr != nil {
 		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
-			return nil
+			return errDeployCancelled
 		}
 		return readErr
 	}
@@ -481,7 +493,7 @@ func (m *Manager) attempt(parent context.Context) error {
 		}
 	}
 	if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
-		return nil
+		return errDeployCancelled
 	}
 	ctx, cancel := context.WithTimeout(parent, m.config.Timeout)
 	defer cancel()
@@ -494,7 +506,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	})
 	if err != nil {
 		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
-			return nil
+			return errDeployCancelled
 		}
 		return err
 	}
@@ -534,6 +546,9 @@ func (m *Manager) attempt(parent context.Context) error {
 		saveErr := m.update(settle, func(r *managedRecord, tx *sql.Tx) error {
 			r.Status.LastAttempt = &AttemptStatus{StartedAt: start, FinishedAt: managedFinish(start, m.now()), State: state, Reason: reason, SourceInstanceID: m.store.InstanceID()}
 			m.settleAttemptStatus(r)
+			if state == backupphase.CancelledByDeploy {
+				r.Status.NextAttemptAt = managedStamp(m.now().Add(deployRetryDelay))
+			}
 			if m.publicationHeld {
 				r.Status.UnregisteredBundle = &result.Summary
 				body, marshalErr := json.Marshal(result.Summary)
@@ -550,7 +565,7 @@ func (m *Manager) attempt(parent context.Context) error {
 			return saveErr
 		}
 		if state == backupphase.CancelledByDeploy {
-			return nil
+			return errDeployCancelled
 		}
 		return safeManaged(err)
 	}
