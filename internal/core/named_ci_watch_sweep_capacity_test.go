@@ -37,3 +37,32 @@ func TestNamedCIWatchSweepCapacityRespectsDeadlineAndExistingReservations(t *tes
 		})
 	}
 }
+
+func TestNamedCIWatchSweepAdmissionExplainsCapacity(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	earliest := sql.NullString{String: ReceiptTimestamp(now.Add(3 * time.Hour)), Valid: true}
+	for _, tc := range []struct {
+		name    string
+		total   int
+		ttl     time.Duration
+		message string
+	}{
+		{"short lifetime with remaining watch slots", 2, 5 * time.Minute, "There is not enough scheduling capacity to reserve this named CI watch."},
+		{"full watch slots with ample time", 64, 3 * time.Hour, "The durable named CI watch limit is reached."},
+		{"capacity and time available", 2, time.Hour, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := checkNamedCIWatchSweepAdmission(now, now.Add(tc.ttl), tc.total, earliest)
+			if tc.message == "" {
+				if got != nil {
+					t.Fatal(got)
+				}
+				return
+			}
+			e, ok := got.(*Error)
+			if !ok || e.Code != "overloaded" || e.Status != 429 || e.Message != tc.message {
+				t.Fatalf("unexpected diagnostic: %#v", got)
+			}
+		})
+	}
+}
