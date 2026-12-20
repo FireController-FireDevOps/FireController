@@ -11,7 +11,7 @@ it('accepts the server byte limits for carried details, but nothing larger', asy
   const value = {
     id, project_id: project.id, source_revision: 1, affected_pull_numbers: [27],
     source: { namespace: 'é'.repeat(100), repository_id: 17, snapshot_sha256: 'b'.repeat(64) },
-    original: { kind: 'route', original_status: 'open', affected_pull_numbers: [27], summary: 'Summary', evidence: [] },
+    original: { source_key: 'original-route', kind: 'route', original_status: 'open', affected_pull_numbers: [27], summary: 'Summary', evidence: [] },
     retarget: { target_pull_number: 27, reason: 'é'.repeat(2048), changed_at: at },
     resolution: { reason: 'é'.repeat(2048), resolved_at: at, evidence: [] },
     status: 'resolved', revision: 2, actor_id: 'principal_one', worker_id: 'worker_one', created_at: at,
