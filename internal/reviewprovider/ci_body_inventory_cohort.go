@@ -49,6 +49,7 @@ func (g *GitHub) prepareCIBodyInventories(ctx context.Context, rows []ciObservat
 		} else if len(indexes) == 1 {
 			i := indexes[0]
 			inventory, err := g.CIResults(ctx, rows[i].Observation.Target.Repository, heads[0])
+			noteCIBatchFailure(ctx, err)
 			retained[i][heads[0]] = ciResultsPairResult{Inventory: inventory, Err: err}
 		}
 	}

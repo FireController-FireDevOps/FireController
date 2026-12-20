@@ -149,3 +149,56 @@ func TestCIPreparedInvalidInventoryKeepsPartner(t *testing.T) {
 		t.Fatal("healthy partner lost", o, err)
 	}
 }
+
+func TestCISingletonHeadFallbackStopsOnlyOnAccountFailure(t *testing.T) {
+	const repo = "fixture/project"
+	head, merge := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stop := &ciBatchStop{cancel: cancel}
+			ctx = context.WithValue(ctx, ciBatchStopKey{}, stop)
+			var fallbackRead bool
+			g := &GitHub{baseURL: "http://127.0.0.1:1", httpClient: &http.Client{
+				Transport: actionsRoundTrip(func(req *http.Request) (*http.Response, error) {
+					path := req.URL.Path
+					result, body := http.StatusOK, ""
+					switch path {
+					case "/repos/" + repo + "/commits/" + merge + "/check-suites":
+						body = `{"total_count":0,"check_suites":[]}`
+					case "/repos/" + repo + "/commits/" + merge + "/check-runs":
+						body = `{"total_count":0,"check_runs":[]}`
+					case "/repos/" + repo + "/commits/" + merge + "/statuses":
+						body = `[]`
+					case "/repos/" + repo + "/commits/" + head + "/check-suites":
+						fallbackRead = true
+						result, body = status, `{}`
+					default:
+						t.Fatalf("unexpected fixture read: %s", path)
+					}
+					return &http.Response{StatusCode: result, Header: make(http.Header),
+						Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+				}),
+			}}
+			rows := []ciObservationCohortResult{{Observation: CIObservation{
+				Target:    CITarget{Repository: repo, HeadSHA: head},
+				Candidate: &CICandidate{MergeState: "verified", MergeSHA: merge},
+				Authority: RequiredCheckAuthority{Checks: []RequiredCheck{{}}},
+			}}}
+			readers := g.prepareCIBodyInventories(ctx, rows, []bool{true})
+			_, err := readers[0](ctx, repo, head)
+			var failure *Error
+			if !fallbackRead || !errors.As(err, &failure) || failure.Status != status {
+				t.Fatalf("missing retained fallback failure: read=%v error=%v", fallbackRead, err)
+			}
+			if status == http.StatusServiceUnavailable {
+				if !errors.Is(ctx.Err(), context.Canceled) || stop.failure() != err {
+					t.Fatal("singleton fallback did not stop batch with original account error", stop.failure())
+				}
+			} else if ctx.Err() != nil || stop.failure() != nil {
+				t.Fatal("member-local fallback failure stopped the batch", stop.failure())
+			}
+		})
+	}
+}
