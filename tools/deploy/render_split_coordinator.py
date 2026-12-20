@@ -64,6 +64,8 @@ def _literal_path_expression(node, *, in_join=False):
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
         left = _literal_path_expression(node.left, in_join=True)
         if left is None and _is_string_literal(node.left):
+            if isinstance(node.right, ast.BinOp) and isinstance(node.right.op, ast.Div):
+                raise ValueError('unsupported coordinator literal Path join')
             if not _is_path_constructor(node.right):
                 return None  # division of two strings is not a Path join
             return posixpath.join(node.left.value, _literal_path_expression(node.right, in_join=True))
