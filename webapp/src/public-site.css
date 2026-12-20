@@ -209,6 +209,10 @@
   }
 }
 
+.public-project .review-pill-zero .review-pill-age {
+  color: var(--fc-accent_text, #fff);
+}
+
 .public-editorial {
   max-width: 86ch;
 }

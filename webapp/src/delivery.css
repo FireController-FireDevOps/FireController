@@ -71,6 +71,17 @@
   overflow: hidden;
   color: var(--fc-surface_text, #252833);
 }
+.public-project .delivery-lane {
+  overflow-wrap: anywhere;
+}
+.public-project .delivery-lane .badge {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+.public-project .delivery-worker-heading > .badge {
+  max-width: 65%;
+}
 .delivery-lane-heading {
   padding: 9px 18px;
   border-bottom: 1px solid var(--fc-surface_border, #d5d0cb);

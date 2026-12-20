@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Pager,
   ReadState,
@@ -13,6 +13,7 @@ import { ApiError, projectMapURL } from "./api";
 import { terminalBrowserSession } from "./browser-session";
 import { EditorialMarkdown } from "./editorial-markdown";
 import { notifyReadingNavigation } from "./reading-position";
+import { isEditorialChainInvalidated, refreshEditorialFirstPage, subscribeEditorialInvalidation } from "./project-metadata";
 import type {
   JobWorkstream,
   ProjectMapEntry,
@@ -24,7 +25,7 @@ import type {
 
 const pageSize = 20;
 const entryPath = (home: string, id: string) =>
-  `${home}/project/entries/${encodeURIComponent(id)}`;
+  `${home}/map/entries/${encodeURIComponent(id)}`;
 const date = (value: string) => new Date(value).toLocaleString();
 
 export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
@@ -91,8 +92,16 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
 
 function ProjectEditorial() {
   const { session, key, fail } = useWorkspace();
+  const client = useQueryClient();
+  const queryKey = [...key, "map-editorial"];
+  const isInvalidated = () => isEditorialChainInvalidated(client, queryKey);
+  const invalidated = useSyncExternalStore(
+    (listener) => subscribeEditorialInvalidation(client, listener),
+    isInvalidated,
+    isInvalidated,
+  );
   const query = useInfiniteQuery({
-    queryKey: [...key, "map-editorial"],
+    queryKey,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
       session.api.projectMapEditorial(
@@ -118,6 +127,8 @@ function ProjectEditorial() {
     entries.length > 0 &&
     cachedQueryError instanceof ApiError &&
     terminalBrowserSession(cachedQueryError);
+  const stale = invalidated || (query.isRefetchError && !query.isFetchNextPageError);
+  const idle = () => client.getQueryState(queryKey)?.fetchStatus === "idle";
   useEffect(() => {
     if (terminalCachedQueryError) fail(cachedQueryError);
   }, [fail, cachedQueryError, terminalCachedQueryError]);
@@ -147,8 +158,7 @@ function ProjectEditorial() {
         </nav>
       )}
       {entries.length > 0 &&
-        query.isRefetchError &&
-        !query.isFetchNextPageError && (
+        stale && (
           <p className="notice" role="alert">
             Project content could not be refreshed. The entries below may be out
             of date.
@@ -171,13 +181,30 @@ function ProjectEditorial() {
           </p>
         )}
       </ReadState>
-      {query.hasNextPage && (
+      {!terminalCachedQueryError && stale && (
         <div className="editorial-more">
           <button
             type="button"
-            disabled={query.isFetchingNextPage}
+            disabled={query.isFetching}
             onClick={() => {
-              void query.fetchNextPage();
+              if (idle()) void refreshEditorialFirstPage(client, queryKey, session.projectController.signal).catch((error) => {
+                if (!session.projectController.signal.aborted) fail(error);
+              });
+            }}
+          >
+            Retry refreshing Project content
+          </button>
+        </div>
+      )}
+      {!terminalCachedQueryError && !stale && query.hasNextPage && (
+        <div className="editorial-more">
+          <button
+            type="button"
+            disabled={query.isFetching}
+            onClick={() => {
+              const current = client.getQueryState(queryKey);
+              if (current?.fetchStatus !== "idle" || isInvalidated()) return;
+              void query.fetchNextPage({ cancelRefetch: false });
             }}
           >
             {query.isFetchingNextPage
@@ -492,7 +519,7 @@ export function ProjectMapEntryView() {
   });
   return (
     <>
-      <Link className="back-link" to={`${home}/project`}>
+      <Link className="back-link" to={`${home}/map`}>
         ← Project
       </Link>
       <ReadState error={query.error} loading={query.isPending} empty={false}>

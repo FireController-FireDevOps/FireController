@@ -281,7 +281,8 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
   if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error && !hasNavigated && !keepVisible) return null;
   return (
-    <section className="panel review-history" aria-label={`PR #${number} carried review work`}>
+    <section className="panel review-history" aria-label={`PR #${number} carried review work`}
+      data-browser-window-unsafe={paging.number > 1}>
       <h3 ref={heading} tabIndex={-1}>Carried review work</h3>
       {query.error ? (
         <>

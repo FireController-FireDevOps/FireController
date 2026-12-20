@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
@@ -53,7 +54,7 @@ describe("read-only project map components", () => {
     expect(html).toContain("Revision 4");
     expect(html).toContain("&lt;script&gt;Literal title&lt;/script&gt;");
     expect(html).toContain(
-      'href="/projects/project_one/project/entries/entry_one"',
+      'href="/projects/project_one/map/entries/entry_one"',
     );
     expect(html).not.toMatch(
       /PRIVATE_DESCRIPTION|PRIVATE_WHERE|PRIVATE_NEXT|Earlier|https:|<script>/u,
@@ -108,7 +109,7 @@ describe("read-only project map components", () => {
     );
     expect(rows).toContain(">Section</span>");
     expect(rows).toContain(
-      'href="/projects/project_one/project/entries/entry_one"',
+      'href="/projects/project_one/map/entries/entry_one"',
     );
     const detail = renderToStaticMarkup(<MapEntryContent entry={section} />);
     expect(detail).toContain(">Section</span>");
@@ -191,7 +192,7 @@ describe("read-only project map components", () => {
       </MemoryRouter>,
     );
     expect(summaries).toContain(
-      'href="/projects/project_one/project/entries/entry_one/history/4"',
+      'href="/projects/project_one/map/entries/entry_one/history/4"',
     );
     expect(summaries).toContain("Read revision 4");
     expect(summaries).not.toMatch(/PRIVATE_DESCRIPTION|Earlier|Literal title/u);
@@ -210,7 +211,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
 }));
 
 function editorialPage(
-  options: { refreshError?: boolean; nextPageError?: boolean } = {},
+  options: { refreshError?: boolean; nextPageError?: boolean; fetching?: boolean } = {},
 ) {
   const section = (id: string, title: string): ProjectMapEntry => ({
     ...entry,
@@ -242,6 +243,7 @@ function editorialPage(
         },
       ],
     },
+    isFetching: options.fetching ?? false,
     isRefetchError: options.refreshError ?? false,
     isFetchNextPageError: options.nextPageError ?? false,
     isPending: false,
@@ -258,7 +260,7 @@ function editorialPage(
   return renderToStaticMarkup(
     <MemoryRouter>
       <WorkspaceContext.Provider value={workspace}>
-        <ProjectMap />
+        <QueryClientProvider client={new QueryClient()}><ProjectMap /></QueryClientProvider>
       </WorkspaceContext.Provider>
     </MemoryRouter>,
   );
@@ -279,6 +281,13 @@ describe("project editorial paging", () => {
     expect(html).toContain("Release overview");
     expect(html.match(/role="alert"/gu)).toHaveLength(1);
     expect(html).toContain("may be out of date");
+    expect(html).toContain("Retry refreshing Project content");
+    expect(html).not.toContain("Load more Project content");
+  });
+
+  it("disables continuation during a first-page fetch", () => {
+    const html = editorialPage({ fetching: true });
+    expect(html).toContain('<button type="button" disabled="">Load more Project content</button>');
   });
 
   it("shows only the next-page warning on a pagination failure", () => {
@@ -287,5 +296,7 @@ describe("project editorial paging", () => {
     expect(html.match(/role="alert"/gu)).toHaveLength(1);
     expect(html).toContain("More Project content could not be loaded");
     expect(html).not.toContain("may be out of date");
+    expect(html).toContain("Load more Project content");
+    expect(html).not.toContain("Retry refreshing Project content");
   });
 });
