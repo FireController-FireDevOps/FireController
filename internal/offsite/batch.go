@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
@@ -135,11 +136,21 @@ func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, ta
 	// A hard link is the destination's durable reference. Renaming/removing one
 	// provider's spool never removes another provider's pending bytes. Fail closed
 	// across filesystems rather than silently multiplying archive storage.
-	if os.Link(archive, target) != nil || syncDir(filepath.Dir(target)) != nil {
+	if err := os.Link(archive, target); err != nil {
+		return Receipt{}, batchArchiveLinkFailure(err)
+	}
+	if syncDir(filepath.Dir(target)) != nil {
 		return Receipt{}, failure("offsite_storage_unavailable")
 	}
 	return *p.receipt, nil
 }
+func batchArchiveLinkFailure(err error) error {
+	if errors.Is(err, syscall.EXDEV) {
+		return core.Fail("offsite_storage_unavailable", "Offsite batch and destination state directories must support hard links between them. Check that they are on the same filesystem.", 503)
+	}
+	return failure("offsite_storage_unavailable")
+}
+
 func pathsOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return false
