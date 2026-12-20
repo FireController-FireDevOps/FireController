@@ -8,31 +8,15 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 WORKFLOW_SUPERSESSION = """concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('firecontroller-ci-dispatch-{0}', github.run_id) || format('firecontroller-ci-{0}-{1}{2}', github.event_name, github.ref, github.event.action == 'ready_for_review' && '-ready' || '') }}
+  group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 """
-STACK_GATE_NAME = (
-    "${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop'"
-    " && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true')"
-    " && 'stack-validate' || 'validate' }}"
-)
-VERIFIER_DEPENDENT_ADMISSION = (
-    "    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || "
-    "(needs.stack-comparison.result == 'success' && needs.stack-comparison.outputs.merge != ''"
-    " && needs.stack-comparison.outputs.merge == inputs.merge)) }}"
-)
-
-VERIFIER_DEPENDENT_EXPRESSION = VERIFIER_DEPENDENT_ADMISSION.removeprefix("    if: ${{ ").removesuffix(" }}")
-
-DISPATCH_DOCS_ONLY = (
-    "      docs_only: ${{ github.event_name == 'workflow_dispatch' && 'false'"
-    " || steps.select.outputs.docs_only }}"
-)
-
+STACK_GATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
+PROTECTED_DOCS_ONLY = "      docs_only: ${{ (github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')) && 'false' || steps.select.outputs.docs_only }}"
 
 DOWNSTREAM_ADMISSION = "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'"
 PACKAGED_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.heavy_reuse != 'true'"
-RACE_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.heavy_reuse != 'true'"
+RACE_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.race_mode != 'light' && needs.changes.outputs.heavy_reuse != 'true'"
 
 
 def job_admission(block):
@@ -75,11 +59,11 @@ def inventory(text):
     """Read the deliberately explicit workflow shape; reject unmapped jobs."""
     raw_jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text.split('\njobs:\n', 1)[1]))
     for name, expected in (
-        ('changes', VERIFIER_DEPENDENT_EXPRESSION), ('static', VERIFIER_DEPENDENT_EXPRESSION),
+        ('changes', '!cancelled()'), ('static', '!cancelled()'),
         ('linux', RACE_ADMISSION), ('qualification', PACKAGED_ADMISSION),
         ('native-smoke', PACKAGED_ADMISSION),
     ):
-        assert job_admission(raw_jobs[name]) == expected, f'{name} admission must include dispatch'
+        assert job_admission(raw_jobs[name]) == expected, f'{name} unexpected admission'
     text = structure(text)
     header, body = text.split('\njobs:\n', 1)
     assert WORKFLOW_SUPERSESSION in header
@@ -94,28 +78,7 @@ def inventory(text):
     assert all(re.fullmatch(r'[\w-]+:', line) for line in re.findall(r'^  (\S.*)$', body, re.M)), 'jobs must be block mappings'
     blocks = re.split(r'^  ([\w-]+):\n', body, flags=re.M)
     jobs = dict(zip(blocks[1::2], blocks[2::2]))
-    comparison = jobs.pop('stack-comparison')
-    verifier_step = re.search(
-        r'(?ms)^      - name: Verify the exact current PR and synthetic merge\n'
-        r'(.*?)(?=^      - |\Z)',
-        raw_jobs['stack-comparison'],
-    )
-    assert verifier_step is not None, 'dispatch verifier step is missing'
-    assert re.search(r'(?m)^        id: comparison$', verifier_step[1])
-    script = re.search(r'(?m)^        run: \|\n((?:^          [^\n]*\n)+)', verifier_step[1])
-    assert script is not None, 'dispatch verifier must have a script'
-    assert re.search(
-        r'(?m)^          python3 tools/ci/stack-race-policy\.py --mode verify-dispatch --event "\$GITHUB_EVENT_PATH" \\\n'
-        r'            --repository "\$GITHUB_REPOSITORY" >> "\$GITHUB_OUTPUT"$',
-        script[1],
-    ), 'dispatch job must invoke the verifier and export its result'
-    assert re.search(
-        r'(?m)^    outputs:\n      merge: \$\{\{ steps\.comparison\.outputs\.merge \}\}$', comparison
-    ), 'dispatch job must export the verifier step result'
-    assert re.findall(r'^    if: (.+)$', comparison, re.M) == ["github.event_name == 'workflow_dispatch'"]
-    assert 'Verify the exact current PR and synthetic merge' in comparison
-    assert re.findall(r'^\s+ref[ \t]*:.*$', comparison, re.M) == ['          ref: ${{ github.sha }}']
-    assert not key('concurrency').search(comparison)
+    assert 'workflow_dispatch' not in text
     assert set(jobs) == {'changes', 'static', 'linux', 'qualification', 'native-smoke', 'validate'}
     # Keys are read as text, so a quoted key could hide from these checks.
     assert not re.search(r'''^\s*(- )?['"][^'"]+['"]\s*:''', text, re.M), 'workflow keys must be unquoted'
@@ -140,9 +103,7 @@ def inventory(text):
         if job == 'changes':
             outputs = mandatory.split('    outputs:\n', 1)[1].split('    steps:', 1)[0]
             assert key('docs_only', '      ').findall(outputs) == ['      docs_only:']
-            assert DISPATCH_DOCS_ONLY in outputs.splitlines(), 'dispatch must emit false without the select step'
-            select = mandatory.split('        id: select\n', 1)[1].split('      - name:', 1)[0]
-            assert "        if: github.event_name != 'workflow_dispatch'\n" in select
+            assert PROTECTED_DOCS_ONLY in outputs.splitlines(), 'protected PRs must emit docs_only=false'
             topology = mandatory.split('        id: topology\n', 1)[1].split('      - ', 1)[0]
             assert "          IS_DRAFT: ${{ github.event.pull_request.draft }}\n" in topology
             optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
@@ -165,16 +126,14 @@ def inventory(text):
             assert timing.count("if: ${{ success() && needs.changes.outputs.race_packages == '' }}") == 2
         refs = re.findall(r'^\s+ref[ \t]*:.*$', block, re.M)
         assert len(refs) == block.count('uses: actions/checkout@')
-        expected_ref = ('needs.stack-comparison.outputs.merge || github.sha'
+        expected_ref = ('github.sha'
                         if job in ('changes', 'static') else 'needs.changes.outputs.comparison')
         assert all(r.strip() == 'ref: ${{ ' + expected_ref + ' }}' for r in refs)
-        if job in ('changes', 'static'):
-            assert 'needs: [stack-comparison]' in block
         if job == 'changes':
             outputs = re.search(r'(?m)^    outputs:\n((?:^      [^\n]+\n)+)', block)
             assert outputs is not None, 'changes must declare job outputs'
             assert re.findall(r'(?m)^      comparison: (.+)$', outputs[1]) == [
-                '${{ needs.stack-comparison.outputs.merge || github.sha }}',
+                '${{ github.sha }}',
             ], 'changes must export the verified comparison'
         assert not key('max-parallel', r'\s+').search(block)
         assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
@@ -222,11 +181,8 @@ class WorkflowAdmission:
         self.pending = {}
         self.cancelled = []
 
-    def submit(self, run, event, ref, ready=False, comparison=None):
-        if event == 'workflow_dispatch':
-            group = f'firecontroller-ci-dispatch-{run}'
-        else:
-            group = f'firecontroller-ci-{event}-{ref}'.lower()
+    def submit(self, run, event, ref, ready=False):
+        group = f'firecontroller-ci-{event}-{ref}'.lower()
         if ready:
             group += '-ready'
         if group not in self.active:
@@ -252,112 +208,6 @@ class SchedulingTests(unittest.TestCase):
         self.text = WORKFLOW.read_text()
         self.jobs = inventory(self.text)
 
-    def test_late_dispatch_cannot_cancel_the_newer_comparison_on_the_same_branch(self):
-        admission = WorkflowAdmission()
-        ref = 'refs/heads/stack/tip'
-        newer = ('12', 'head-new', 'base-new', 'merge-new')
-        older = ('12', 'head-old', 'base-old', 'merge-old')
-        admission.submit('new', 'workflow_dispatch', ref, comparison=newer)
-        admission.submit('late-old', 'workflow_dispatch', ref, comparison=older)
-        self.assertEqual(set(admission.active.values()), {'new', 'late-old'})
-        self.assertEqual(admission.cancelled, [])
-        admission.submit('new-again', 'workflow_dispatch', ref, comparison=newer)
-        self.assertEqual(set(admission.active.values()), {'new', 'new-again', 'late-old'})
-        self.assertEqual(admission.cancelled, [])
-
-    def test_dispatch_groups_keep_the_same_comparison_separate_between_workflow_refs(self):
-        admission = WorkflowAdmission()
-        comparison = ('12', 'head', 'base', 'merge')
-        branch_ref, tag_ref = 'refs/heads/stack/tip', 'refs/tags/stack/tip'
-        admission.submit('branch', 'workflow_dispatch', branch_ref, comparison=comparison)
-        admission.submit('tag', 'workflow_dispatch', tag_ref, comparison=comparison)
-        admission.submit('branch-again', 'workflow_dispatch', branch_ref, comparison=comparison)
-        admission.submit('case-only', 'workflow_dispatch', 'refs/heads/stack/Tip', comparison=comparison)
-        self.assertEqual(set(admission.active.values()), {'branch', 'tag', 'branch-again', 'case-only'})
-        self.assertEqual(admission.cancelled, [])
-
-    def test_tip_change_workflow_accepts_real_base_edits_including_to_protected_branches(self):
-        handler = (WORKFLOW.parent / 'stack-tip-change.yml').read_text()
-        self.assertIn('pull_request_target:\n    types: [closed, converted_to_draft, edited]', handler)
-        self.assertIn("github.event.action == 'edited' && github.event.changes.base.ref.from != null", handler)
-        self.assertIn("\n        || (github.event.action != 'edited'\n", handler)
-        self.assertIn('did not request a branch-selected workflow', handler)
-
-    def test_skipped_dispatch_verifier_does_not_skip_the_normal_check_graph(self):
-        jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))
-        self.assertIn("if: github.event_name == 'workflow_dispatch'", jobs['stack-comparison'])
-        mutated = self.text.replace(
-            "    if: github.event_name == 'workflow_dispatch'\n",
-            "    if: github.event_name == 'workflow_dispatch' || always()\n", 1,
-        )
-        self.assertNotEqual(mutated, self.text)
-        with self.assertRaises(AssertionError):
-            inventory(mutated)
-        for name in ('changes', 'static'):
-            with self.subTest(producer=name):
-                self.assertEqual(job_admission(jobs[name]), VERIFIER_DEPENDENT_EXPRESSION)
-                condition = VERIFIER_DEPENDENT_ADMISSION + '\n'
-                moved = jobs[name].replace(condition, '', 1)
-                moved, checkouts = re.subn(
-                    r'(?m)^      - uses: actions/checkout@[^\n]+\n',
-                    lambda match: match[0] + '    ' + condition,
-                    moved, count=1,
-                )
-                self.assertEqual(checkouts, 1)
-                self.assertNotEqual(moved, jobs[name])
-                with self.assertRaises(AssertionError):
-                    inventory(self.text.replace(jobs[name], moved, 1))
-                # The ordinary case must remain admissible with the verifier skipped.
-                without_ordinary_path = VERIFIER_DEPENDENT_ADMISSION.replace(
-                    "github.event_name != 'workflow_dispatch' || ", "",
-                )
-                mutated = jobs[name].replace(VERIFIER_DEPENDENT_ADMISSION, without_ordinary_path)
-                with self.assertRaises(AssertionError):
-                    inventory(self.text.replace(jobs[name], mutated, 1))
-                # A dispatch must reject a failed verifier even with a populated output.
-                without_success = VERIFIER_DEPENDENT_ADMISSION.replace(
-                    "needs.stack-comparison.result == 'success' && ", "",
-                )
-                mutated = jobs[name].replace(VERIFIER_DEPENDENT_ADMISSION, without_success)
-                with self.assertRaises(AssertionError):
-                    inventory(self.text.replace(jobs[name], mutated, 1))
-    def test_dispatch_verifier_name_cannot_stand_in_for_its_command(self):
-        prefix = '          python3 tools/ci/stack-race-policy.py --mode verify-dispatch'
-        self.assertEqual(self.text.count(prefix), 1)
-        changed = self.text.replace(prefix, '          echo merge=unused', 1)
-        with self.assertRaisesRegex(AssertionError, 'must invoke the verifier'):
-            inventory(changed)
-
-    def test_changes_output_must_export_the_verified_comparison(self):
-        producer = '      comparison: ${{ needs.stack-comparison.outputs.merge || github.sha }}'
-        self.assertEqual(self.text.count(producer), 1)
-        changed = self.text.replace(producer, '      comparison: ${{ github.sha }}', 1)
-        with self.assertRaises(AssertionError):
-            inventory(changed)
-
-    def test_dispatch_qualification_cannot_be_excluded(self):
-        qualification = self.text.split('\n  qualification:\n', 1)[1].split('\n  native-smoke:\n', 1)[0]
-        exclusion = " && github.event_name != 'workflow_dispatch'"
-        original = "    if: ${{ " + PACKAGED_ADMISSION + " }}"
-        self.assertIn(original, qualification)
-        mutated = qualification.replace(
-            original, "    if: ${{ " + PACKAGED_ADMISSION + exclusion + " }}", 1,
-        )
-        with self.assertRaisesRegex(AssertionError, 'qualification admission'):
-            inventory(self.text.replace(qualification, mutated, 1))
-
-    def test_dispatch_supplies_docs_only_when_ordinary_selector_is_skipped(self):
-        for replacement in (
-            "      docs_only: ${{ steps.select.outputs.docs_only }}",
-            "      docs_only: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.select.outputs.docs_only }}",
-            "      docs_only: 'false'",
-        ):
-            with self.subTest(replacement=replacement):
-                mutated = self.text.replace(DISPATCH_DOCS_ONLY, replacement, 1)
-                self.assertNotEqual(mutated, self.text)
-                with self.assertRaisesRegex(AssertionError, 'dispatch must emit false'):
-                    inventory(mutated)
-
     def test_real_inventory_includes_every_required_context(self):
         self.assertEqual(len(self.jobs), 18)
         self.assertIn(('Select checks', 'changes'), self.jobs)
@@ -375,6 +225,8 @@ class SchedulingTests(unittest.TestCase):
             self.text.replace('      fail-fast: false\n      matrix:', '      fail-fast: false\n      max-parallel: 6\n      matrix:', 1),
             self.text.replace('    steps:\n', '    steps:\n      - with:\n          ref: main\n', 1),
             self.text.replace(STACK_GATE_NAME, 'renamed'),
+            self.text.replace(PROTECTED_DOCS_ONLY, "      docs_only: ${{ steps.select.outputs.docs_only }}"),
+            self.text.replace('on:\n', 'on:\n  workflow_dispatch:\n', 1),
             self.text.replace('      - develop\n', ''),
             re.sub(r'(?m)^(        os: .*?)windows-latest', r'\1ubuntu-latest', self.text, count=1),
             self.text.replace('    runs-on: ${{ matrix.os }}\n', '    runs-on: ubuntu-latest\n', 1),

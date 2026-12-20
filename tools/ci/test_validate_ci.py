@@ -64,45 +64,19 @@ class ValidateCiTests(unittest.TestCase):
             0,
         )
 
-    def test_dispatch_requires_successful_full_race_and_native_smoke(self):
-        dispatch = {
-            "EVENT_NAME": "workflow_dispatch",
-            "BASE_REF": "",
-            "SAME_REPOSITORY": "false",
-            "SOURCE_REF": "refs/heads/feature/stack",
-            "DOCS_ONLY": "false",
-            "RACE_MODE": "full",
-            "HEAVY_REUSE": "",
-            "MACOS_REUSE": "",
-        }
-        result = self.gate(**dispatch)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for job in ("LINUX_RESULT", "NATIVE_RESULT"):
-            with self.subTest(job=job):
-                self.assert_rejected(**{**dispatch, job: "skipped"})
-
-    def test_docs_only_is_valid_for_an_ordinary_event_but_refused_for_dispatch(self):
+    def test_docs_only_is_valid_for_a_stack_event_but_refused_on_protected_bases(self):
         docs = {
             "DOCS_ONLY": "true",
             "LINUX_RESULT": "skipped",
             "QUALIFICATION_RESULT": "skipped",
             "NATIVE_RESULT": "skipped",
         }
-        result = self.gate(**docs)
+        result = self.gate(**docs, BASE_REF="feature/stack")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_rejected(**docs, EVENT_NAME="workflow_dispatch", BASE_REF="", SAME_REPOSITORY="false")
+        self.assert_rejected(**docs, BASE_REF="Main")
+        self.assert_rejected(**docs, BASE_REF="DeVeLoP")
 
-    def test_dispatch_rejects_reduced_modes_and_unknown_selector_values(self):
-        dispatch = {"EVENT_NAME": "workflow_dispatch", "BASE_REF": "", "SAME_REPOSITORY": "false"}
-        for field, value in (
-            ("RACE_MODE", "scoped"), ("RACE_MODE", "draft"), ("WEBSITE_ONLY", "true"),
-            ("HEAVY_REUSE", "true"), ("MACOS_REUSE", "true"),
-            ("HEAVY_REUSE", "unknown"), ("MACOS_REUSE", "unknown"), ("DEVELOPMENT", "unknown"),
-        ):
-            with self.subTest(field=field, value=value):
-                self.assert_rejected(**{**dispatch, field: value})
-
-    def test_selector_only_reads_inventory_for_draft_unprotected_comparisons(self):
+    def test_selector_selects_light_without_provider_reads_for_same_repo_stack(self):
         with TemporaryDirectory() as path:
             directory = Path(path)
             provider = directory / "gh"
@@ -127,8 +101,29 @@ class ValidateCiTests(unittest.TestCase):
                         },
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(output.read_text(encoding="utf-8"), "policy=full\n")
-                    self.assertEqual(reads.exists(), base == "feature/stack" and draft == "true")
+                    expected = "light" if base == "feature/stack" else "full"
+                    self.assertEqual(output.read_text(encoding="utf-8"), f"policy={expected}\n")
+                    self.assertFalse(reads.exists())
+
+    def test_light_mode_keeps_protected_and_exact_required_jobs(self):
+        light = {
+            "BASE_REF": "feature/stack",
+            "RACE_MODE": "light",
+            "LINUX_RESULT": "skipped",
+            "NATIVE_OS": '["windows-latest"]',
+        }
+        for draft in ("true", "false"):
+            with self.subTest(draft=draft):
+                self.assertEqual(self.gate(**light, IS_DRAFT=draft).returncode, 0)
+        for overrides in (
+            {"BASE_REF": "main"}, {"BASE_REF": "MAIN"}, {"BASE_REF": "DeVeLoP"},
+            {"BASE_REF": ""}, {"SAME_REPOSITORY": "false"}, {"EVENT_NAME": "push"},
+            {"EVENT_NAME": "workflow_dispatch"}, {"RACE_PACKAGES": "example/pkg"},
+            {"LINUX_RESULT": "success"}, {"QUALIFICATION_RESULT": "failure"},
+            {"NATIVE_RESULT": "skipped"}, {"STATIC_RESULT": "failure"},
+        ):
+            with self.subTest(overrides=overrides):
+                self.assert_rejected(**{**light, **overrides})
 
     def test_full_protected_run_cannot_skip_macos_without_reuse_proof(self):
         self.assert_rejected(NATIVE_OS='["windows-latest"]')

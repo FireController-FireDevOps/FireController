@@ -5,12 +5,11 @@ set -euo pipefail
 test "$CHANGES_RESULT" = success
 test "$STATIC_RESULT" = success
 
-if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
-    # Dispatch runs the full graph. The skipped reuse selector may leave empty outputs.
-    [[ "$DOCS_ONLY" == false && "$WEBSITE_ONLY" == false && "$RACE_MODE" == full ]]
-    [[ "$DEVELOPMENT" == true || "$DEVELOPMENT" == false ]]
-    [[ -z "$HEAVY_REUSE" || "$HEAVY_REUSE" == false ]]
-    [[ -z "$MACOS_REUSE" || "$MACOS_REUSE" == false ]]
+# This stack workflow requires full checks for a protected pull-request comparison.
+# Retain the separate development workflow's existing docs-only contract.
+if [[ "$DEVELOPMENT" != true && "$EVENT_NAME" == pull_request &&
+      ( "$BASE_REF" == [Mm][Aa][Ii][Nn] || "$BASE_REF" == [Dd][Ee][Vv][Ee][Ll][Oo][Pp] ) ]]; then
+    [[ "$DOCS_ONLY" == false && "$RACE_MODE" == full ]]
 fi
 
 case "$DOCS_ONLY" in
@@ -75,6 +74,13 @@ if [[ "$DEVELOPMENT" == true ]]; then
 fi
 
 case "$RACE_MODE" in
+    light)
+        require_stack_pr
+        [[ "$IS_DRAFT" == true || "$IS_DRAFT" == false ]]
+        test -z "$RACE_PACKAGES$RACE_SHARDS"
+        test "$LINUX_RESULT" = skipped
+        test "$NATIVE_OS" = '["windows-latest"]'
+        ;;
     scoped)
         require_stack_pr
         test -n "$RACE_PACKAGES"
