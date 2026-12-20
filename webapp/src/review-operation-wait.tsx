@@ -74,10 +74,7 @@ export function validOperationWait(value: unknown, channel: string): value is Re
     typeof v.retry_not_before !== 'string'
   )
     return false;
-  return (
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u.test(v.retry_not_before) &&
-    Number.isFinite(Date.parse(v.retry_not_before))
-  );
+  return sessionExpiry(v.retry_not_before);
 }
 
 function validCLIAllowance(value: unknown): value is CLIAllowance {

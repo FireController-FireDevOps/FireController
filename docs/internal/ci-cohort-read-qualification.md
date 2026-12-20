@@ -6,7 +6,7 @@ The optional path shares a first required-check and same-phase branch witness. A
 
 Repository unit fixtures use injected round-trippers or loopback and synthetic records. Run:
 
-```
+```bash
 go test ./internal/reviewprovider -run 'Test(CI|CIGate|Suite|GitHub)' -count=1
 ```
 

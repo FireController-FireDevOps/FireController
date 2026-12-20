@@ -62,6 +62,9 @@ func TestCISourceCohortFullFactsAndCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if len(got) != len(targets) {
+				t.Fatalf("got %d cohort results, want %d", len(got), len(targets))
+			}
 			for i, row := range got {
 				if !reflect.DeepEqual(normalizeCohortObservation(row.Observation), normalizeCohortObservation(expected[i])) {
 					t.Fatalf("facts changed member%d\ngot%+v\nwant%+v", i, row.Observation, expected[i])
@@ -114,6 +117,9 @@ func TestCISourceCohortPreservesMovementAndCancellation(t *testing.T) {
 	got, err := f.g.observeCIGateSourceCohort(ctx, targets, "main")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(got) != len(targets) {
+		t.Fatalf("got %d cohort results, want %d", len(got), len(targets))
 	}
 	for _, row := range got {
 		if row.Err == nil || row.Observation.State == "satisfied" {
@@ -249,6 +255,9 @@ func TestCISourceCohortOwnsEnrollment(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if len(got) != len(targets) {
+					t.Fatalf("got %d cohort results, want %d", len(got), len(targets))
+				}
 				for i, row := range got {
 					if row.Err != nil || row.Observation.State != "satisfied" || row.Observation.Target.PullNumber != int64(7+i) {
 						t.Fatal("enrollment changed in flight", got)
@@ -258,6 +267,9 @@ func TestCISourceCohortOwnsEnrollment(t *testing.T) {
 				got, err := f.g.pullCICandidateCohort(t.Context(), targets, nil)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if len(got) != len(targets) {
+					t.Fatalf("got %d cohort results, want %d", len(got), len(targets))
 				}
 				for i, row := range got {
 					if row.Err != nil || row.Candidate.State != "complete" || row.Candidate.PullNumber != int64(7+i) {

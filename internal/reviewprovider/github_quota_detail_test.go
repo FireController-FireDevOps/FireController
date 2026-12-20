@@ -20,25 +20,32 @@ func TestGitHubRequestDetailsPartitionWithoutSelectors(t *testing.T) {
 	q.observe(ctx, now, "/repos/private/repo/actions/runs", &http.Response{StatusCode: 403, Header: headers}, false, false)
 	q.observe(ctx, now, "/repos/private/repo/actions/runs/42", nil, false, false)
 	q.observe(ctx, now, "/repos/private/repo/actions/runs/42", nil, false, true)
-	total := 0
-	labels := map[string]bool{}
+	details := map[string]githubRequestDetail{}
 	for _, row := range q.rows {
-		for label, d := range row.details {
-			labels[label] = true
-			total += d.Requests
-			if label == "actions_attempt_jobs" && (d.Requests != 1000 || d.NotModified != 1000) {
-				t.Fatal(d)
-			}
-			if label == "actions_inventory" && d.Forbidden != 1 {
-				t.Fatal(d)
-			}
-			if label == "actions_current_run" && (d.NoResponse != 1 || d.LocalSkips != 1 || d.Requests != 1) {
-				t.Fatal(d)
-			}
+		for label, counters := range row.details {
+			d := details[label]
+			d.Requests += counters.Requests
+			d.NotModified += counters.NotModified
+			d.Forbidden += counters.Forbidden
+			d.TooManyRequests += counters.TooManyRequests
+			d.NoResponse += counters.NoResponse
+			d.LocalSkips += counters.LocalSkips
+			details[label] = d
 		}
 	}
-	if total != 1002 || len(labels) != 3 {
-		t.Fatal(total, labels)
+	want := map[string]githubRequestDetail{
+		"actions_attempt_jobs": {Requests: 1000, NotModified: 1000},
+		"actions_inventory":    {Requests: 1, Forbidden: 1},
+		"actions_current_run":  {Requests: 1, NoResponse: 1, LocalSkips: 1},
+	}
+	if len(details) != len(want) {
+		t.Fatalf("detail labels: got %v, want %v", details, want)
+	}
+	for label, expected := range want {
+		got, ok := details[label]
+		if !ok || got != expected {
+			t.Errorf("detail %q: got %+v (present=%t), want %+v", label, got, ok, expected)
+		}
 	}
 }
 func TestGitHubRequestDetailClassification(t *testing.T) {
