@@ -236,6 +236,10 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 	if replay() {
 		return
 	}
+	if !core.ValidMessageReplayID(scope.WorkerID) {
+		core.WriteError(w, unavailableNamedCIWatch())
+		return
+	}
 	if !e.namedCIWatches.acquire() {
 		core.WriteError(w, core.Fail("overloaded", "The named CI reader is busy; retry the same enrollment.", 429))
 		return
