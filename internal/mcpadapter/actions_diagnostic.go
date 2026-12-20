@@ -20,34 +20,41 @@ func actionsIntegerArguments(raw json.RawMessage, target any) (map[string]json.R
 		return nil, invalidArguments()
 	}
 	for key, field := range fields {
-		value := strings.TrimSpace(string(field))
-		if value == "" || value[0] != '-' && (value[0] < '0' || value[0] > '9') {
-			return nil, invalidArguments()
+		normalized, err := normalizeIntegerArgument(field)
+		if err != nil {
+			return nil, err
 		}
-		// Bound the decimal expansion before exact rational parsing.
-		if i := strings.IndexAny(value, "eE"); i >= 0 {
-			// Strict JSON has already validated the number. Zero does not
-			// require any expansion, regardless of its exponent.
-			if strings.Trim(value[:i], "-.0") == "" {
-				fields[key] = json.RawMessage("0")
-				continue
-			}
-			exponent, err := strconv.ParseInt(value[i+1:], 10, 32)
-			if err != nil || exponent < -8192 || exponent > 8192 {
-				return nil, invalidArguments()
-			}
-		}
-		exact, ok := new(big.Rat).SetString(value)
-		if !ok || !exact.IsInt() || !exact.Num().IsInt64() {
-			return nil, invalidArguments()
-		}
-		fields[key] = json.RawMessage(exact.Num().String())
+		fields[key] = normalized
 	}
 	normalized, err := json.Marshal(fields)
 	if err != nil || strictjson.Decode(normalized, target) != nil {
 		return nil, invalidArguments()
 	}
 	return fields, nil
+}
+
+// normalizeIntegerArgument expects a lexeme from already validated strict JSON.
+func normalizeIntegerArgument(field json.RawMessage) (json.RawMessage, error) {
+	value := strings.TrimSpace(string(field))
+	if value == "" || value[0] != '-' && (value[0] < '0' || value[0] > '9') {
+		return nil, invalidArguments()
+	}
+	// Bound decimal expansion before exact rational parsing.
+	if i := strings.IndexAny(value, "eE"); i >= 0 {
+		// Zero needs no expansion, regardless of its exponent.
+		if strings.Trim(value[:i], "-.0") == "" {
+			return json.RawMessage("0"), nil
+		}
+		exponent, err := strconv.ParseInt(value[i+1:], 10, 32)
+		if err != nil || exponent < -8192 || exponent > 8192 {
+			return nil, invalidArguments()
+		}
+	}
+	exact, ok := new(big.Rat).SetString(value)
+	if !ok || !exact.IsInt() || !exact.Num().IsInt64() {
+		return nil, invalidArguments()
+	}
+	return json.RawMessage(exact.Num().String()), nil
 }
 
 // toolDispatchContext is used before service bootstrap so Actions diagnostics
