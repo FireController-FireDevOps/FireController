@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
+import { reviewMarkdownNeedsLiteral } from './review-provider-text';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 
 export type AdoptionObligationKind = 'finding' | 'route' | 'result';
@@ -86,7 +87,13 @@ export function CarriedObligationContent({
         {value.status === 'resolved' ? 'Resolved after cutover' : 'Open carried work'} · originally{' '}
         {value.original.original_status}
       </p>
-      <EditorialMarkdown passiveLinks className="full-text">{value.original.summary}</EditorialMarkdown>
+      {reviewMarkdownNeedsLiteral(value.original.summary) ? (
+        <pre className="full-text" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+          {value.original.summary}
+        </pre>
+      ) : (
+        <EditorialMarkdown passiveLinks className="full-text">{value.original.summary}</EditorialMarkdown>
+      )}
       {value.retarget && (
         <section aria-label="Routed work reassignment">
           <h4>{receiverSnapshot ? 'Receiver in this snapshot' : 'Current receiver'}</h4>
