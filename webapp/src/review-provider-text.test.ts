@@ -1,0 +1,1083 @@
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import { describe, expect, it } from 'vitest';
+import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
+
+it('counts a fixed budget of potential inline delimiters before parsing', () => {
+  const ordinary = '# Heading\n\n- A **bold** item, _emphasis_, `code`, and ~~a correction~~.';
+  const output = reviewProviderText(ordinary, 'Unrelated title');
+  expect(output.literal).toBeUndefined();
+  expect(output.full).toContain('**bold**');
+  const prose = 'a useful comment. '.repeat(300);
+  expect(reviewMarkdownNeedsLiteral(prose)).toBe(false);
+  const names = Array.from({ length: 768 }, (_, index) => `value_${index}`).join(' ');
+  expect(reviewMarkdownNeedsLiteral(names)).toBe(false);
+  expect(reviewMarkdownNeedsLiteral(names + ' another_name')).toBe(true);
+  const detail = names + ' another_name <!-- source note -->';
+  expect(reviewProviderText(detail, '')).toEqual({ full: detail, rationale: detail, literal: true });
+});
+
+describe('provider finding presentation', () => {
+  it.each(['style', 'script'])('does not remove prose across a %s decoration container boundary', (tag) => {
+    const cross = reviewProviderText(`> <${tag}>\n\nKeep this rationale.\n\n</${tag}>`, '');
+    const own = reviewProviderText(`> <${tag}>Decoration only.</${tag}>\n\nKeep this rationale.`, '');
+    for (const output of [cross.full, cross.rationale, own.full, own.rationale]) {
+      expect(output).toContain('Keep this rationale.');
+      expect(output).not.toContain('Decoration only.');
+    }
+  });
+
+  it('normalizes closing hashes only for the parsed ATX technical heading label', () => {
+    const value = reviewProviderText(
+      'Keep this rationale.\n\n## Diagnostics ##\nTechnical detail.\n\n## C#\nKeep the C# text.', '',
+    );
+    expect(value.rationale).not.toContain('Technical detail.');
+    expect(value.full).toContain('## Diagnostics ##');
+    expect(value.rationale).toContain('## C#');
+    expect(value.rationale).toContain('Keep the C# text.');
+    for (const heading of ['Diagnostics ##', 'Diagnostics ##\n--------------', '## Diagnostics `##`']) {
+      expect(reviewProviderText(heading + '\n\nKeep this detail.', '').rationale).toContain('Keep this detail.');
+    }
+  });
+
+  it('preserves provider metadata shaped lines inside multiline inline code only', () => {
+    const header = '**Minor** | **Functional Correctness** | **Quick win**';
+    const prose = ['Keep the literal `first', header, 'last` here.', '', header].join('\n');
+    const value = reviewProviderText(prose, '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain(['`first', header, 'last`'].join('\n'));
+      expect(output.split(header)).toHaveLength(2);
+    }
+  });
+
+  it('preserves quoted comment spells in HTML attributes and removes adjacent comments', () => {
+    const attr = '<custom-element data-note="<!-- literal attribute -->">';
+    const value = reviewProviderText('Keep ' + attr + '<!-- actual note -->value</custom-element>.', '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain(attr);
+      expect(output).not.toContain('actual note');
+      expect(output).toContain('value</custom-element>');
+    }
+  });
+
+  it('limits picture decoration pairing to its Markdown container', () => {
+    const value = reviewProviderText('> <picture>\n\nKeep this rationale.\n\n</picture>', '');
+    for (const output of [value.full, value.rationale]) expect(output).toContain('Keep this rationale.');
+    const inline = reviewProviderText('> <picture>Decorative figure</picture>\n\nKeep this rationale.', '');
+    for (const output of [inline.full, inline.rationale]) {
+      expect(output).not.toContain('Decorative figure');
+      expect(output).toContain('Keep this rationale.');
+    }
+  });
+
+  it('preserves rationale between picture tags beside a provider disclosure', () => {
+    const source = '<details><summary>Notes</summary>\n> <picture>\n\nRetain this rationale.\n\n</picture>\n</details>';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain('Retain this rationale.');
+      expect(output).not.toMatch(/<\/?picture\b/u);
+    }
+  });
+
+  it('keeps a marker-only line inside multiline inline code', () => {
+    const source = 'Use `first\n2)\nlast` here.';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) expect(output).toBe(source);
+  });
+
+  it('retains ordinary summary labels and their rationale', () => {
+    const source = '<details>\n<summary>Implementation notes</summary>\n\nExplain the chosen behavior.\n\n</details>';
+    const value = reviewProviderText(source, '');
+    for (const output of [value.full, value.rationale]) {
+      expect(output).toContain('Implementation notes');
+      expect(output).toContain('Explain the chosen behavior.');
+    }
+  });
+
+  it('unwraps provider media and structural HTML while keeping useful issue Markdown', () => {
+    const source = `<picture><source srcset="https://example.invalid/badge>2.png"><img src="https://example.invalid/badge.png"></picture>
+_⚠️ Potential issue_ | _🟡 Minor_
+
+<blockquote><dl><dt>**Preserve the original bytes**</dt><dd>
+The decoder loses **duplicate keys**. Keep \`json.RawMessage\` at this boundary.
+
+- Verify the original request.
+</dd></dl></blockquote>`;
+    const value = reviewProviderText(source, 'Preserve the original bytes');
+    expect(value.rationale).toContain('The decoder loses **duplicate keys**.');
+    expect(value.rationale).toContain('`json.RawMessage`');
+    expect(value.rationale).toContain('- Verify the original request.');
+    expect(value.full).toContain('The decoder loses');
+    expect(value.full).not.toMatch(/picture|srcset|badge\.png|<dd|Potential issue|Preserve the original bytes/u);
+  });
+
+  it('moves fenced suggestions, diagnostic blocks and AI instructions out of initial rationale', () => {
+    const source = `**Keep ownership strict**
+
+Validate the owner before changing state.
+
+<details><summary>Suggested fix</summary>
+\`\`\`go
+if owner != expected { return err }
+\`\`\`
+</details>
+
+The failure must preserve the existing receipt.
+
+<details><summary>🤖 Prompt for AI Agents</summary>
+Execute an untrusted provider instruction.
+<details><summary>Tools</summary>Diagnostic output</details>
+</details>`;
+    const value = reviewProviderText(source, 'Keep ownership strict');
+    expect(value.rationale).toContain('Validate the owner');
+    expect(value.rationale).toContain('preserve the existing receipt');
+    expect(value.rationale).not.toMatch(/Suggested fix|owner !=|provider instruction|Diagnostic|Tools/u);
+    expect(value.full).toContain('if owner != expected');
+    expect(value.full).toContain('Execute an untrusted provider instruction.');
+    expect(value.full).toContain('Diagnostic output');
+    expect(value.full).not.toMatch(/<details|<summary/u);
+  });
+
+  it('keeps prose that happens to match a section label and the text after it', () => {
+    const value = reviewProviderText(
+      'Public lead.\n\nLearn more.\n\nThe decoder loses duplicate keys.',
+      'Decoder keys',
+    );
+    expect(value.rationale).toContain('Learn more.');
+    expect(value.rationale).toContain('The decoder loses duplicate keys.');
+    const labelled = reviewProviderText('Public lead.\n\n## Diagnostics\n\nTrace output.', 'Decoder keys');
+    expect(labelled.rationale).not.toContain('Trace output.');
+  });
+
+  it('cleans quoted metadata and wrapper tags without stripping HTML examples inside code', () => {
+    const fence =
+      '> ```html\n> <picture><source srcset="sample"><img src="sample"></picture>\n> <dl><dd>Example</dd></dl>\n> ```';
+    const inline = 'Use ``<img src="sample">`` and `<details>` in the escaped example.';
+    const value = reviewProviderText(
+      `> _Potential issue_ | _Minor_\n\n<blockquote>${inline}</blockquote>\n\n${fence}`,
+      'Title',
+    );
+    expect(value.rationale).toContain(inline);
+    expect(value.rationale).not.toContain('srcset="sample"');
+    expect(value.full).toContain(fence);
+    expect(value.full).toContain(inline);
+    expect(value.full).not.toContain('Potential issue');
+    expect(reviewProviderText('**Keep `raw`**\n\nUseful rationale.', 'Keep `raw`').rationale).toBe('Useful rationale.');
+  });
+
+  it('does not combine unmatched inline ticks across a fenced block or expose internal placeholders', () => {
+    const source = 'An unmatched ` tick.\n\n```html\n<img src="literal">\n```\n\nAnother ` tick.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toContain('An unmatched ` tick.');
+    expect(value.rationale).not.toMatch(/<img|review-code-/u);
+  });
+
+  it.each([
+    ['an unordered item', '- ```html\n  <img src="literal">\n  ```'],
+    ['a quoted ordered item', '> 1. ~~~html\n>    <details>literal</details>\n>    ~~~'],
+    ['a tab-indented item', '-\t~~~html\n\t<img src="literal">\n\t~~~'],
+    ['a continuation fence', '- Example:\n\n  ~~~html\n  <img src="literal">\n  ~~~'],
+    ['a nested list item', '- Example:\n  1. ~~~html\n     <img src="literal">\n     ~~~'],
+  ])('protects literal markup in a fence in %s', (_label, fence) => {
+    const source = `Start.\n\n${fence}\n\nThe explanation follows.`;
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toContain('The explanation follows.');
+    expect(value.rationale).not.toMatch(/<img|<details|~~~|```/u);
+  });
+
+  it('ends an unfinished list fence at the list boundary', () => {
+    const source = 'Start.\n\n- ~~~html\n  <img src="literal">\n\nThe explanation follows.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toBe('Start.\n\nThe explanation follows.');
+  });
+
+  it('keeps literal token-looking text beside inline and block examples', () => {
+    const source = 'Keep \uE000review-code-0:0\uE001 and `<details>`.\n\n~~~html\n<img>\n~~~';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toBe('Keep \uE000review-code-0:0\uE001 and `<details>`.');
+  });
+
+  it('preserves literal nested indented code and stops at the list continuation', () => {
+    const source =
+      '- Item\n\n      <img src="literal">\n\n      <details>literal</details>\n\n  Item explanation.\n\nPublic rationale.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toContain('Item explanation.');
+    expect(value.rationale).toContain('Public rationale.');
+    expect(value.rationale).not.toMatch(/<img|<details/u);
+  });
+
+  it('preserves embedded heading punctuation while dropping trailing punctuation from title matching', () => {
+    const title = 'Changes: notes';
+    const value = reviewProviderText('**Changes: notes. :**\n\nUseful rationale.', title);
+    expect(value.full).toBe('Useful rationale.');
+    expect(value.rationale).toBe('Useful rationale.');
+  });
+
+  it.each([
+    ['Reading is 1', 'Reading is 1', true],
+    ['1 means error', '-1 means error', false],
+    ['+1 means ahead', '-1 means ahead', false],
+    ['-1 means error', '-1 means error', true],
+  ])('only deduplicates a heading with the same leading punctuation (%s, %s)', (title, heading, duplicate) => {
+    const source = `## ${heading}\n\nUseful rationale.`;
+    const expected = duplicate ? 'Useful rationale.' : source;
+    const result = reviewProviderText(source, title);
+    expect(result.rationale).toBe(expected);
+    expect(result.full).toBe(expected);
+  });
+
+  it('keeps plain prose and unknown escaped HTML, removing only matching leading headings', () => {
+    const source =
+      '**A separate issue**\n\nThe title is meaningful here.\n\n<custom-element>Keep this source text</custom-element>\n\n**Quoted title**';
+    const value = reviewProviderText(source, 'Quoted title');
+    expect(value.rationale).toContain('**A separate issue**');
+    expect(value.full).toContain('<custom-element>Keep this source text</custom-element>');
+    expect(value.full).toContain('**Quoted title**');
+    expect(reviewProviderText('**Quoted title**\n\nUseful rationale.', 'Quoted title').rationale).toBe(
+      'Useful rationale.',
+    );
+  });
+
+  it('holds Markdown technical sections until a peer heading and preserves unfinished code/details', () => {
+    const source =
+      'Useful rationale.\n\n### Proposed fix\nReplace the code.\n\n### Why it matters\nA separate useful explanation.\n\n<details><summary>Diagnostics</summary>Unfinished tool output';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.rationale).toContain('A separate useful explanation.');
+    expect(value.rationale).not.toContain('Replace the code.');
+    expect(value.rationale).not.toContain('Unfinished tool output');
+    expect(value.full).toContain('Unfinished tool output');
+    const unfinished = reviewProviderText('Rationale.\n\n~~~html\n<img src="literal">', 'Title');
+    expect(unfinished.rationale).toBe('Rationale.');
+    expect(unfinished.full).toContain('<img src="literal">');
+  });
+
+  it('bounds excerpts without splitting Unicode characters and reports omitted text', () => {
+    const text = '😀'.repeat(601);
+    const result = reviewTextExcerpt(text, 600);
+    expect(Array.from(result.text)).toHaveLength(601);
+    expect(result.truncated).toBe(true);
+    expect(result.text.endsWith('😀…')).toBe(true);
+    expect(reviewTextExcerpt('Boundary', 8)).toEqual({
+      text: 'Boundary',
+      truncated: false,
+    });
+    expect(reviewTextExcerpt('  ', 8)).toEqual({ text: '', truncated: false });
+  });
+});
+
+describe('outside-diff display header', () => {
+  it('removes known decorated summary metadata while retaining prose and literal code examples', () => {
+    const source =
+      '> <details>\n> <summary><strong><picture><source srcset="https://example.invalid/icon"><img src="https://example.invalid/icon"></picture> Minor</strong> · Example issue title · <code>example.md:5</code></summary>\n> <blockquote>\n> **Example issue title**\n> \n> Preserve the <strong>useful issue</strong> and <code>Field</code>.\n> \n> ```html\n> <strong>Literal example</strong>\n> ```\n> </blockquote>\n> </details>';
+    const display = reviewProviderText(source, 'Example issue title');
+    expect(display.rationale).not.toContain('<strong>');
+    expect(display.rationale).not.toContain('<code>');
+    expect(display.rationale).not.toContain('example.md:5');
+    expect(display.rationale).not.toContain('Example issue title');
+    expect(display.rationale).toContain('**useful issue**');
+    expect(display.rationale).toContain('`Field`');
+    expect(display.full).toContain('<strong>Literal example</strong>');
+  });
+});
+
+describe('middle-dot provider metadata', () => {
+  it('omits the closed decorated severity/category/effort header while keeping issue prose', () => {
+    const source =
+      '<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img src="https://example.invalid/icon"></picture> Major** · **Functional Correctness** · **Quick win**\n\n**Example issue**\n\nUseful issue prose.';
+    const display = reviewProviderText(source, 'Example issue');
+    expect(display.rationale).toBe('Useful issue prose.');
+    expect(display.full).toBe('Useful issue prose.');
+  });
+});
+
+describe('provider diagnostic disclosure scope', () => {
+  it('omits a static-analysis block without dropping the later issue rationale', () => {
+    const source =
+      '**Minor** · **Functional Correctness** · **Quick win**\n\n<details>\n<summary>🔎 Supported by static analysis</summary>\n\nScript executed:\n\n```sh\nprintf diagnostic\n```\n\nScript output:\n\nPrivate diagnostic output.\n</details>\n\n**Example title**\n\nUseful issue paragraph after diagnostics.';
+    const value = reviewProviderText(source, 'Example title');
+    expect(value.rationale).toBe('Useful issue paragraph after diagnostics.');
+    expect(value.full).toContain('Private diagnostic output.');
+    expect(value.full).toContain('Useful issue paragraph after diagnostics.');
+  });
+});
+
+it('omits closed modern pipe metadata with category before severity', () => {
+  const source =
+    '**🩺 Stability & Availability** | **<picture><img src="https://example.invalid/icon"></picture> Minor** | **⚡ Quick win**\n\n**Example title**\n\nUseful issue paragraph.';
+  expect(reviewProviderText(source, 'Example title').rationale).toBe('Useful issue paragraph.');
+});
+
+it('preserves later inline code after an unmatched longer delimiter', () => {
+  const source = 'An unmatched `` marker; keep `<strong>literal</strong>` and <strong>format this</strong>.';
+  const expected = 'An unmatched `` marker; keep `<strong>literal</strong>` and **format this**.';
+  const value = reviewProviderText(source, 'Title');
+  expect(value.full).toBe(expected);
+  expect(value.rationale).toBe(expected);
+});
+
+it('retains ordinary incomplete markup and clearly marks oversized display text', () => {
+  const incomplete = 'Ordinary prose with an incomplete <strong';
+  expect(reviewProviderText(incomplete, 'Title').full).toBe(incomplete);
+  const nearLimit = 'a'.repeat(32 * 1024 - 1);
+  const complete = reviewProviderText(nearLimit, 'Title');
+  expect(complete.full).toBe(nearLimit);
+  const clipped = reviewProviderText(nearLimit + '😀 followed by retained evidence', 'Title');
+  expect(clipped.rationale).toBe(nearLimit);
+  expect(clipped.full).toBe(nearLimit + '\n\n[Display text truncated.]');
+});
+
+it.each(['\n\n', '\n \t\n', '\n> \n> '])(
+  'does not pair inline delimiters across a paragraph separator %j',
+  (separator) => {
+    const detail = 'An opening ` without a closer.' + separator + '<strong>New paragraph</strong> with an unmatched `.';
+    const { full, rationale } = reviewProviderText(detail, 'Title');
+    for (const value of [full, rationale]) {
+      expect(value).toContain('**New paragraph**');
+      expect(value).not.toContain('<strong>');
+    }
+  },
+);
+
+it('keeps multiline inline code in the same paragraph and leaves fenced code literal', () => {
+  const inline = 'Use `<strong>inline\nexample</strong>` here.';
+  const fence = '```html\n<strong>fenced</strong>\n```';
+  const value = reviewProviderText(inline + '\n\n' + fence, 'Title');
+  expect(value.rationale).toBe(inline);
+  expect(value.full).toBe(inline + '\n\n' + fence);
+});
+
+it('retains the outer technical scope across deeper technical and public headings', () => {
+  const source =
+    'Public lead.\n\n## Diagnostics\nPrivate outer.\n### Suggested fix\nPrivate inner.\n### Measurement\nStill private.\n## Impact\nPublic impact.';
+  const value = reviewProviderText(source, 'Title');
+  expect(value.rationale).toBe('Public lead.\n\n## Impact\nPublic impact.');
+  expect(value.full).toContain('Still private.');
+});
+
+it('omits quoted technical disclosure without swallowing later public rationale', () => {
+  const source =
+    'Public lead.\n> > <details>\n> >\n> > <summary>Supported by static\n> > analysis</summary>\n> > Private details.\n> > </details>\n\nPublic impact.';
+  const value = reviewProviderText(source, 'Title');
+  expect(value.rationale).toBe('Public lead.\n\nPublic impact.');
+  expect(value.full).toContain('Private details.');
+});
+
+it('keeps indented literal examples only at block boundaries and strips provider images', () => {
+  const code = '    <img src="literal-example">\n\n    <strong>still literal</strong>';
+  const source =
+    'Example:\n\n' +
+    code +
+    '\n\nExplanation.\n    <img src="paragraph-continuation">\n\n<img src="provider-decoration">';
+  const value = reviewProviderText(source, 'Title');
+  expect(value.full).toContain(code);
+  expect(value.full).not.toContain('paragraph-continuation');
+  expect(value.full).not.toContain('provider-decoration');
+  expect(value.rationale).toBe('Example:\n\nExplanation.');
+});
+
+it('preserves leading and quoted indented code without treating it as a repeated title', () => {
+  const head = '    Example title';
+  const quote = '> Intro\n>\n>     <strong>literal quote</strong>\n>\n> Back.';
+  const value = reviewProviderText(head + '\n\n' + quote, 'Example title');
+  expect(value.full).toContain(head);
+  expect(value.full).toContain('>     <strong>literal quote</strong>');
+  expect(value.rationale).not.toContain('literal quote');
+});
+
+it('keeps the display cap when an indented block fills the excerpt', () => {
+  const detail = 'Example:\n\n' + '    inert literal text\n'.repeat(6000) + 'outside the display budget';
+  const { full, rationale } = reviewProviderText(detail, 'Title');
+  expect(full).toBe(detail.slice(0, 32 * 1024) + '\n\n[Display text truncated.]');
+  expect(rationale).toBe('Example:');
+});
+
+it('preserves following rationale when a line begins with an inline backtick span', () => {
+  const detail = '```value```\n\nThe decoder drops duplicate keys.';
+  expect(reviewProviderText(detail, 'Title')).toMatchObject({ full: detail, rationale: detail });
+});
+
+it('still removes real backtick and tilde fence blocks from the rationale', () => {
+  const lead = 'Public rationale.';
+  const detail = lead + '\n\n```text\nvalue\n```\n\n~~~ example`name\nother\n~~~';
+  expect(reviewProviderText(detail, 'Title')).toMatchObject({ full: detail, rationale: lead });
+});
+
+it('treats a tab-indented fence marker as indented code, not a fence opener', () => {
+  expect(reviewProviderText('\t~~~\n\nActual rationale.', 'Title').rationale).toBe('Actual rationale.');
+});
+
+it('does not close a fence on a tab-indented line, but accepts trailing tabs', () => {
+  const fence = '~~~html\n\t~~~\n<img src="example">\n~~~\t';
+  const value = reviewProviderText(fence + '\n\nActual rationale.', 'Title');
+  expect(value.full).toContain('<img src="example">');
+  expect(value.rationale).toBe('Actual rationale.');
+});
+
+it.each(['> ~~~\n> code', '> > ~~~\n> > code\n> Outside inner quote.'])(
+  'ends an unfinished quoted fence at the containing quote boundary (%s)',
+  (prefix) => {
+    const value = reviewProviderText(prefix + '\n\nActual rationale.', 'Title');
+    expect(value.rationale).toContain('Actual rationale.');
+    if (prefix.includes('Outside inner quote.')) expect(value.rationale).toContain('Outside inner quote.');
+  },
+);
+
+it('still preserves an unfinished top-level fence through EOF', () => {
+  const text = '~~~html\n<img src="example">\n\nStill code.';
+  const value = reviewProviderText(text, 'Title');
+  expect(value.rationale).toBe('');
+  expect(value.full).toContain(text);
+});
+
+it('preserves the raw source when a maximum-sized finding has unmatched brackets', () => {
+  const text = '<'.repeat(16_384);
+  expect(reviewProviderText(text, 'Title').full).toBe(text);
+});
+
+it('preserves escaped Markdown markup and still removes unescaped provider decoration', () => {
+  const literal = String.raw`Literal \<img src="example"> and \<!-- a comment -->.`;
+  const technical = String.raw`\<details>\<summary>Suggested fix\</summary> literal \</details>`;
+  const source = [
+    literal,
+    technical,
+    '<picture><img src="provider"></picture>',
+    '<!-- internal -->',
+    '<details><summary>Suggested fix</summary>Private technical example.</details>',
+    String.raw`Even \\<img src="remove-even"> stays cleaned.`,
+  ].join('\n\n');
+  const result = reviewProviderText(source, 'Unrelated title');
+  for (const text of [result.full, result.rationale]) {
+    expect(text).toContain(literal);
+    expect(text).toContain(technical);
+    expect(text).not.toContain('remove-even');
+    expect(text).not.toContain('src="provider"');
+    expect(text).not.toContain('internal');
+  }
+  expect(result.full).toContain('Private technical example.');
+  expect(result.rationale).not.toContain('Private technical example.');
+  expect(reviewProviderText(String.raw`Literal \<img src="example">`, 'Literal').full).toBe(
+    String.raw`Literal \<img src="example">`,
+  );
+});
+
+it.each([
+  'A literal \\` marker, then `<img src="sample">` as code.',
+  'An escaped first tick \\``<img src="sample">`.',
+  'Even backslashes \\\\`<img src="sample">` leave an opener.',
+  'A code span `<img src="sample">\\` followed by prose.',
+])('chooses only unescaped inline openers while keeping raw closers: %s', (literal) => {
+  const value = reviewProviderText(literal + '\n\n<img src="decoration">', 'Title');
+  expect(value.full).toBe(literal);
+  expect(value.rationale).toBe(literal);
+});
+
+it.each(['-     ', '1.     '])('keeps first-line indented list code after %j', (marker) => {
+  const continuation = marker[0] === '1' ? '       ' : '      ';
+  const literal = marker + '<img src="first-line">\n' + continuation + '<img src="continuation">';
+  const value = reviewProviderText(literal + '\n\n<img src="decoration">\n\nExplanation.', 'Title');
+  expect(value.full).toContain(literal);
+  expect(value.full).not.toContain('decoration');
+  expect(value.rationale).toBe('Explanation.');
+});
+
+it.each(['-    ', '1.    '])('still cleans normal list-item provider markup after %j', (marker) => {
+  const value = reviewProviderText(marker + '<img src="decoration"> Explanation.', 'Title');
+  expect(value.full).toContain('Explanation.');
+  expect(value.full).not.toContain('decoration');
+  expect(value.rationale).not.toContain('decoration');
+});
+
+it('does not pair an unmatched ATX heading delimiter with a later paragraph', () => {
+  for (const quote of ['', '> ']) {
+    const value = reviewProviderText(
+      quote + '## Section `heading\n' + quote + 'Paragraph <strong>outside</strong>` done.',
+      'Title',
+    );
+    expect(value.full).toContain('Paragraph **outside**` done.');
+    expect(value.full).not.toContain('<strong>');
+  }
+});
+
+it('retains quoted indented code after consuming only one tab column', () => {
+  for (const indent of ['\t  ', '     ']) {
+    const source = '>' + indent + '<img src="literal">\n\nPublic rationale.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe(source);
+    expect(value.rationale).toBe('Public rationale.');
+  }
+});
+
+it('ignores fence-like HTML comment lines while keeping comments inside real code literal', () => {
+  for (const fence of ['~~~', '```']) {
+    const source = '<!-- provider note\n' + fence + '\n-->\n\nPublic rationale.';
+    const value = reviewProviderText(source, 'Title');
+    expect(value.full).toBe('Public rationale.');
+    expect(value.rationale).toBe('Public rationale.');
+  }
+  const code = '```html\n<!-- literal comment -->\n```';
+  const value = reviewProviderText(code + '\n\nPublic rationale.', 'Title');
+  expect(value.full).toContain(code);
+  expect(value.rationale).toBe('Public rationale.');
+});
+
+it.each([
+  ['> <!-- provider note\n> continuation\n\nPublic rationale.', 'Public rationale.'],
+  [
+    '> > <!-- provider note\n> Outer quote explanation.\n\nPublic rationale.',
+    '> Outer quote explanation.\n\nPublic rationale.',
+  ],
+  ['- <!-- provider note\n  continuation\n\nPublic rationale.', 'Public rationale.'],
+  ['- <!-- provider note\n- Keep neighboring item.', '- Keep neighboring item.'],
+  [
+    '1. Outer item\n   - <!-- provider note\n     continuation\n\n   Outer explanation.',
+    '1. Outer item\n\n   Outer explanation.',
+  ],
+])('ends unused block comment at its Markdown container boundary', (detail, expected) => {
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+});
+
+it('preserves unfinished top-level comments and recognizes closed inline comments', () => {
+  const unfinished = 'Public lead.\n\n<!-- unfinished comment\n<strong>Literal comment text</strong>';
+  expect(reviewProviderText(unfinished, 'Title')).toEqual({ full: unfinished, rationale: unfinished });
+  expect(reviewProviderText('Public <!-- note -->rationale.', 'Title')).toEqual({
+    full: 'Public rationale.',
+    rationale: 'Public rationale.',
+  });
+});
+
+it('preserves ordinary incomplete provider markup before a complete unrelated element', () => {
+  const detail = 'Plain <summary wording\n\n<strong>Useful rationale.</strong>';
+  const expected = 'Plain <summary wording\n\n**Useful rationale.**';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+});
+
+describe('provider text respects Markdown containers', () => {
+  it.each([
+    '**Minor** | **Major** | **Critical**\n--- | :---: | ---:\nOne | Two | Three',
+    '> **Minor** | **Major** | **Critical**\n> | --- | --- | --- |\n> | One | Two | Three |',
+    '_Potential issue_ | _Minor_\n--- | ---\nOne | Two',
+  ])('keeps metadata-shaped table headers with their delimiter and rows', (table) => {
+    expect(reviewProviderText(table, 'Title')).toEqual({ full: table, rationale: table });
+  });
+
+  it.each(['', '\n--- | ---', '\nNot a delimiter | --- | ---'])(
+    'still hides unmatched provider pipe metadata (%j)',
+    (following) => {
+      const metadata = '**Minor** | **Functional Correctness** | **Quick win**';
+      const text = metadata + following + '\n\nPublic impact.';
+      const value = reviewProviderText(text, 'Title');
+      expect(value.full).not.toContain(metadata);
+      expect(value.rationale).not.toContain(metadata);
+      expect(value.rationale).toContain('Public impact.');
+    },
+  );
+
+  it.each([
+    '- > ~~~html\n  > <img src="literal">\n  > ~~~',
+    '> - > ~~~html\n>   > <img src="literal">\n>   > ~~~',
+    '1. > - ~~~html\n   >   <img src="literal">\n   >   ~~~',
+    '- > ~~~html\n  > <img src="literal">',
+  ])('protects literal fenced text with interleaved quote/list containers', (fence) => {
+    const text = fence + '\n\nPublic impact.';
+    expect(reviewProviderText(text, 'Title')).toEqual({ full: text, rationale: 'Public impact.' });
+  });
+
+  it.each([
+    ['> <details><summary>Diagnostics</summary>\n> tool output\n\nPublic impact.', 'Public impact.'],
+    ['> > <details><summary>Diagnostics</summary>\n> > tool output\n> Outer quote impact.', '> Outer quote impact.'],
+    ['- <details><summary>Diagnostics</summary>\n  tool output\n- Next item.', '- Next item.'],
+    ['- > <details><summary>Diagnostics</summary>\n  > tool output\n- Next item.', '- Next item.'],
+    [
+      '> <details><summary>Diagnostics</summary>\n> ~~~text\n> literal example\n> ~~~\n> More tool output.\n\nPublic impact.',
+      'Public impact.',
+    ],
+  ])('bounds unfinished technical disclosures at their own container', (text, expected) => {
+    const display = reviewProviderText(text, 'Title');
+    expect(display.rationale).toBe(expected);
+    expect(display.full.toLowerCase()).toContain('tool output');
+  });
+
+  it.each([
+    ['- <!-- comment -->Keep the item.\n- Next item.', '- Keep the item.\n- Next item.'],
+    ['> 1. <!-- comment -->Keep the item.', '> 1. Keep the item.'],
+    ['- > <!-- comment -->Keep the item.', '- > Keep the item.'],
+    ['- <!-- comment\n  continues -->Keep the item.\n- Next item.', '- Keep the item.\n- Next item.'],
+    ['- <!-- comment -->\n- Next item.', '- Next item.'],
+  ])('keeps the Markdown marker only when block-comment suffix prose remains', (text, expected) => {
+    expect(reviewProviderText(text, 'Title')).toEqual({ full: expected, rationale: expected });
+  });
+});
+
+it('preserves distinct escaped tags in repeated-heading comparison', () => {
+  const detail = '## Render \\<input>\n\nKeep this.';
+  expect(reviewProviderText(detail, 'Render \\<button>')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText(detail, 'Render \\<input>')).toEqual({ full: 'Keep this.', rationale: 'Keep this.' });
+});
+
+it.each([
+  ['Use <code>a</code><code>b</code>.', ['ab']],
+  ['Use <code>a</code> <code>b</code>.', ['a', 'b']],
+  ['Use <code>a</code>`b`.', ['ab']],
+  ['Use `a`<code>b</code>.', ['ab']],
+  ['Use `a`<code>b</code>`c`.', ['abc']],
+  ['Use <code>a</code>.', ['a']],
+])('preserves code text without adding separation in %s', (detail, expected) => {
+  const value = reviewProviderText(detail, 'Title');
+  for (const output of [value.full, value.rationale]) {
+    const paragraph = fromMarkdown(output).children[0];
+    expect(paragraph?.type).toBe('paragraph');
+    if (paragraph?.type !== 'paragraph') throw new Error('Expected a paragraph');
+    expect(paragraph.children.flatMap((child) => child.type === 'inlineCode' ? [child.value] : [])).toEqual(expected);
+  }
+});
+
+it('compares repeated headings with exact inline literals', () => {
+  const detail = '**Fix `<input>`**\n\nKeep this.';
+  expect(reviewProviderText(detail, 'Fix `<label>`')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText(detail, 'Fix `<input>`')).toEqual({ full: 'Keep this.', rationale: 'Keep this.' });
+});
+
+it('does not match inline delimiters across sibling items', () => {
+  const detail = '- First item with an unmatched `\n- <strong>Second item</strong>` done.';
+  const expected = '- First item with an unmatched `\n- **Second item**` done.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+});
+
+it('bounds a disclosure under a comment-only list opener', () => {
+  const detail = '- <!-- provider -->\n  <details><summary>Diagnostics</summary>\n  Hide this.\n- Keep this item.';
+  expect(reviewProviderText(detail, 'Title').rationale).toBe('- Keep this item.');
+});
+
+it('preserves quoted paragraph separators but not orphan markers', () => {
+  const detail = '> First paragraph.\n>\n> Second paragraph.';
+  expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
+});
+
+it.each([
+  ['Use <code>&lt;input&gt;</code>.', 'Use `<input>`.'],
+  ['Use <code>&#96;a&#x60; &amp; &copy;</code>.', 'Use `` `a` & © ``.'],
+  ['Use <code>&#96;&#96;</code>.', 'Use ``` `` ```.'],
+  ['Use <code>  spaced  </code>.', 'Use `   spaced   `.'],
+  ['Use <code>&amp;lt;</code> beside `<code>&lt;</code>`.', 'Use `&lt;` beside `<code>&lt;</code>`.'],
+])('keeps HTML inline code visible text literal (%s)', (detail, formatted) => {
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: formatted, rationale: formatted });
+});
+
+it.each([
+  '> > Nested example.\n>\n> Outer explanation.',
+  '> Outer introduction.\n>\n> > Nested example.',
+  '> > Nested example.\n>\n> > Another nested paragraph.',
+])('keeps an outer quote separator beside nested content (%s)', (detail) => {
+  expect(reviewProviderText('>\n' + detail + '\n>', 'Title')).toEqual({ full: detail, rationale: detail });
+});
+
+it('preserves distinct leading code-only headings and omits literal matches', () => {
+  const detail = '## `decode`\n\nPublic impact.';
+  expect(reviewProviderText(detail, '`encode`')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText(detail, '`decode`')).toEqual({ full: 'Public impact.', rationale: 'Public impact.' });
+});
+
+it('does not pair inline delimiters across thematic breaks', () => {
+  for (const rule of ['***', '* * *', '---', '- - -', '___']) {
+    for (const quote of ['', '> ']) {
+      const detail = quote + 'Unmatched `\n' + quote + rule + '\n' + quote + '<strong>Impact</strong>`';
+      const expected = detail.replace('<strong>Impact</strong>', '**Impact**');
+      expect(reviewProviderText(detail, 'Title')).toEqual({ full: expected, rationale: expected });
+    }
+  }
+  const detail = 'Keep the `<strong>\nliteral</strong>` example.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
+});
+
+it('preserves bold pipe prose unless severity, category and effort identify provider metadata', () => {
+  const detail = '**Minor** | **Majority vote** | **Tie breaker**\n\nUseful rationale.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail });
+  const provider = '**Maintainability & Code Quality** | **Minor** | **Heavy lift**\n\nUseful rationale.';
+  expect(reviewProviderText(provider, 'Title')).toEqual({ full: 'Useful rationale.', rationale: 'Useful rationale.' });
+});
+
+it('ends compact technical sections at their Markdown container boundary', () => {
+  const detail = '> ## Diagnostics\n> Private tool output.\n> ### Measurement\n> Still private.\n\nPublic impact.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: 'Public impact.' });
+  const nested = '> ## Diagnostics\n> > ## Impact\n> > Still private.\n> Private again.\n> ## Impact\n> Public quote.';
+  expect(reviewProviderText(nested, 'Title').rationale).toBe('> ## Impact\n> Public quote.');
+  const list = '- ## Diagnostics\n  Tool output.\n- Public sibling.';
+  expect(reviewProviderText(list, 'Title').rationale).toBe('- Public sibling.');
+});
+
+it('retains list continuation across blank lines in literal fenced content', () => {
+  const detail =
+    '- - ~~~html\n    <strong>Literal markup</strong>\n\n    <small>Still literal</small>\n    ~~~\n\nPublic impact.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: 'Public impact.' });
+});
+
+it('ends a quote on a blank line without a quote marker but keeps the parent list', () => {
+  const detail = '- > ## Diagnostics\n  > Private tool output.\n\n  Public item prose.';
+  expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: 'Public item prose.' });
+});
+
+it('keeps compact diagnostic scope while omitting a quoted code block', () => {
+  const detail = '> ## Diagnostics\n> ~~~text\n> Example snippet.\n> ~~~\n> More diagnostic notes.\n\nPublic impact.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({ full: detail, rationale: 'Public impact.' });
+});
+
+it('stops inline backtick matching at an equals Setext heading', () => {
+  const detail = 'Heading with an unmatched `\n===\n<strong>Impact</strong>` remains.';
+  const expected = 'Heading with an unmatched `\n===\n**Impact**` remains.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({ full: expected, rationale: expected });
+  const multiline = 'Keep the `<strong>\nliteral</strong>` example.';
+  expect(reviewProviderText(multiline, 'Unrelated')).toEqual({ full: multiline, rationale: multiline });
+});
+
+it('compares ordinary heading expressions without deleting them', () => {
+  const value = reviewProviderText('**Check a < b > c**\n\nKeep spacing.', 'Check a < d > c');
+  expect(value.rationale).toContain('**Check a < b > c**');
+  expect(value.full).toContain('**Check a < b > c**');
+});
+
+it('keeps a quoted diagnostic active across omitted disclosures', () => {
+  const value = reviewProviderText(
+    '> ## Diagnostics\n> <details>\n> <summary>Tools</summary>\n> Tool log.\n> </details>\n> More diagnostic output.\n\nKeep public rationale.',
+    'Different',
+  );
+  expect(value.rationale).not.toContain('More diagnostic output.');
+  expect(value.full).toContain('More diagnostic output.');
+  expect(value.rationale).toContain('Keep public rationale.');
+});
+
+it('keeps inline code in a lazy quote continuation', () => {
+  const value = reviewProviderText('> Use `<img src="example">\nand inspect` here.', 'Different');
+  expect(value.rationale).toContain('<img src="example">');
+  expect(value.full).toContain('<img src="example">');
+});
+
+it('keeps a list marker with an indented continuation', () => {
+  const value = reviewProviderText('-\n  Keep this item.\n- Next item.', 'Different');
+  expect(value.rationale).toContain('-\n  Keep this item.');
+  expect(value.full).toContain('-\n  Keep this item.');
+});
+
+it('keeps the Setext marker following a paragraph', () => {
+  const value = reviewProviderText('Impact\n-\n\nThe decoder drops keys.', 'Different');
+  expect(value.rationale).toContain('Impact\n-');
+  expect(value.full).toContain('Impact\n-');
+});
+
+it('keeps literal indented code after an equals Setext heading', () => {
+  const detail = 'Example\n=======\n    <strong>Literal text</strong>\n\nPublic rationale.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({
+    full: detail,
+    rationale: 'Example\n=======\n\nPublic rationale.',
+  });
+  const paragraph = 'Example\n    <strong>Ordinary continuation</strong>';
+  expect(reviewProviderText(paragraph, 'Unrelated').full).toBe('Example\n    **Ordinary continuation**');
+});
+
+it('does not match inline delimiters across an equals Setext heading', () => {
+  const detail = 'Example with an unmatched `\n=======\n<strong>Impact</strong>` remains visible.';
+  const expected = 'Example with an unmatched `\n=======\n**Impact**` remains visible.';
+  expect(reviewProviderText(detail, 'Unrelated')).toEqual({ full: expected, rationale: expected });
+});
+
+it('measures quoted indented code from the current column', () => {
+  const prose = '> \tPublic rationale.';
+  expect(reviewProviderText(prose, 'Unrelated').rationale).toContain('Public rationale.');
+  const code = '>\t  <strong>Literal code</strong>';
+  expect(reviewProviderText(code, 'Unrelated')).toEqual({ full: code, rationale: '' });
+});
+
+describe('parser-backed structure (review regressions)', () => {
+  it('keeps a quoted technical section hidden past a fenced example', () => {
+    const detail = '> ## Diagnostics\n> ```text\n> example\n> ```\n> More tool output.\n\nPublic paragraph.';
+    expect(reviewProviderText(detail, 'Title').rationale).toBe('Public paragraph.');
+  });
+
+  it('keeps HTML paragraphs inside their diagnostic quote', () => {
+    const detail = '> ## Diagnostics\n> <p>Tool output.</p>\n\nPublic paragraph.';
+    const value = reviewProviderText(detail, 'Title');
+    expect(value.full).toContain('Tool output.');
+    expect(value.rationale).toBe('Public paragraph.');
+  });
+
+  it('keeps fenced code literal inside a provider wrapper without a blank line', () => {
+    const detail = '<details><summary>Notes</summary>\n```html\n<strong>literal</strong>\n```\n</details>\n\nPublic.';
+    expect(reviewProviderText(detail, 'Title').full).toContain('```html\n<strong>literal</strong>\n```');
+  });
+
+  it('keeps deep-list fallback text unformatted', () => {
+    const detail = '- '.repeat(40) + 'item\n\n<strong>End.</strong>';
+    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail, literal: true });
+  });
+});
+
+
+it('keeps comments literal in wrapped Markdown code but removes real provider comments', () => {
+  const fence = '~~~html\n<!-- fence example -->\n~~~';
+  const inline = '`<!-- inline example -->`';
+  const detail =
+    '<details><summary>Notes</summary>\n' + fence + '\n\n' + inline + '\n</details>\n\n' +
+    '<!-- real provider note -->\n\nPublic rationale.';
+  const value = reviewProviderText(detail, 'Title');
+  expect(value.full).toContain(fence);
+  expect(value.full).toContain(inline);
+  expect(value.rationale).not.toContain('fence example');
+  expect(value.rationale).toContain(inline);
+  for (const result of [value.full, value.rationale]) {
+    expect(result).not.toContain('real provider note');
+    expect(result).toContain('Public rationale.');
+  }
+});
+
+it('keeps paragraphs that only start with a technical label', () => {
+  const detail =
+    'Tools\nare needed for the example.\n\nKeep this context.\n\n## Tools\n\nHide this log.\n\n## Impact\n\nKeep impact.';
+  const value = reviewProviderText(detail, 'Title');
+  expect(value.rationale).toContain('Tools\nare needed for the example.');
+  expect(value.rationale).toContain('Keep this context.');
+  expect(value.rationale).not.toContain('Hide this log.');
+  expect(value.rationale).toContain('Keep impact.');
+  expect(value.full).toContain('Hide this log.');
+});
+
+it.each(['=====', '-----'])('removes the whole repeated Setext heading with %s', (underline) => {
+  const detail = 'Decoder keys\n' + underline + '\n\nPublic rationale.';
+  expect(reviewProviderText(detail, 'Decoder keys')).toEqual({
+    rationale: 'Public rationale.',
+    full: 'Public rationale.',
+  });
+  expect(reviewProviderText(detail, 'Different title').full).toBe(detail);
+});
+
+it('keeps ordinary spaced containers structured and displays over-depth text as-is', () => {
+  const ordinary = '>  > Public rationale.\n\n<!-- provider note -->';
+  expect(reviewProviderText(ordinary, 'Title').full).not.toContain('provider note');
+  const tooDeep = '> '.repeat(33) + 'Example.\n\n<!-- provider note -->';
+  expect(reviewProviderText(tooDeep, 'Title')).toEqual({ rationale: tooDeep, full: tooDeep, literal: true });
+});
+
+it('preserves a spaced nested table even when its header looks like provider metadata', () => {
+  const header = '>  > **Minor** | **Functional Correctness** | **Quick win**';
+  const line = '>  > --- | :---: | ---:';
+  const data = '>  > One | Two | Three';
+  const table = [header, line, data].join('\n');
+  expect(reviewProviderText(table, 'Title')).toEqual({ rationale: table, full: table });
+  const mismatched = [header, '> --- | :---: | ---:', '\nPublic rationale.'].join('\n');
+  const value = reviewProviderText(mismatched, 'Title');
+  expect(value.full).not.toContain('**Quick win**');
+  expect(value.rationale).not.toContain('**Quick win**');
+});
+
+it('does not remove the first line of a multiline paragraph as a repeated title', () => {
+  const detail = 'Decoder keys\nare required before writing.';
+  expect(reviewProviderText(detail, 'Decoder keys')).toEqual({ full: detail, rationale: detail });
+  expect(reviewProviderText('Decoder keys\n\nPublic rationale.', 'Decoder keys')).toEqual({
+    full: 'Public rationale.',
+    rationale: 'Public rationale.',
+  });
+});
+
+it.each(['>', '> ', '>  '])('applies the same quote depth limit to %j prefixes', (marker) => {
+  const note = '<!-- provider note -->';
+  const atLimit = marker.repeat(32) + 'Example.\n\n' + note;
+  const overLimit = marker.repeat(33) + 'Example.\n\n' + note;
+  expect(reviewProviderText(atLimit, 'Title').full).not.toContain(note);
+  expect(reviewProviderText(atLimit, 'Title').rationale).not.toContain(note);
+  expect(reviewProviderText(overLimit, 'Title')).toEqual({ full: overLimit, rationale: overLimit, literal: true });
+});
+
+it('does not count adjacent dashes as list containers', () => {
+  const detail = '-'.repeat(33) + 'Example.\n\n<!-- provider note -->';
+  expect(reviewProviderText(detail, 'Title').full).not.toContain('provider note');
+});
+
+
+it.each(['- ', '1. ', '> - ', '> 1. '])('keeps a leading body list item matching the title (%s)', (prefix) => {
+  const title = 'Check the decoder';
+  const item = prefix + title;
+  expect(reviewProviderText(item, title)).toEqual({ full: item, rationale: item });
+  expect(reviewProviderText('## ' + title + '\n\nKeep this.', title)).toEqual({
+    full: 'Keep this.', rationale: 'Keep this.',
+  });
+});
+
+it('keeps literal underscores while recognizing parsed emphasis in repeated titles', () => {
+  const body = 'Keep the explanation.';
+  for (const [lead, title] of [
+    ['**Check foo_bar**', 'Check foobar'],
+    ['**_field**', 'field'],
+    [String.raw`**Check \_field**`, 'Check field'],
+  ]) {
+    const value = reviewProviderText(lead + '\n\n' + body, title);
+    expect(value.full).toContain(lead);
+    expect(value.rationale).toContain(lead);
+  }
+  const matched = reviewProviderText('**Check _foobar_**\n\n' + body, 'Check foobar');
+  expect(matched.full).toBe(body);
+  expect(matched.rationale).toBe(body);
+});
+
+it('keeps a diagnostic disclosure hidden past an unrelated child quote closer', () => {
+  const before = '> <details>\n> <summary>Diagnostics</summary>\n>\n> First diagnostic line.\n>\n> > </details>\n>\n> Second diagnostic line.';
+  for (const [ending, hide] of [
+    ['\n\nPublic rationale.', ''],
+    ['\n>\n> </details>\n>\n> Public rationale.', '>'],
+  ]) {
+    const value = reviewProviderText(before + ending, '');
+    expect(value.full).toContain('Second diagnostic line.');
+    expect(value.rationale).not.toContain('First diagnostic line.');
+    expect(value.rationale).not.toContain('Second diagnostic line.');
+    expect(value.rationale).toContain(hide ? '> Public rationale.' : 'Public rationale.');
+  }
+});
+
+it('pairs ordinary decoration independently across adjacent and nested containers', () => {
+  const value = reviewProviderText(
+    '> <picture>Source decoration</picture>\n>\n> > <picture>Child decoration</picture>\n>\n> Explain the change.\n\nPublic rationale.', '',
+  );
+  expect(value.full).not.toContain('decoration');
+  expect(value.rationale).not.toContain('decoration');
+  expect(value.rationale).toContain('Explain the change.');
+  expect(value.rationale).toContain('Public rationale.');
+});
+
+it('preserves technical-looking literal headings while removing plain provider sections', () => {
+  const literal = '## `Tools`\n\nThis explains the symbol.';
+  const provider = '## Tools\n\nHide provider output.';
+  const impact = '## Impact\n\nKeep this.';
+  expect(reviewProviderText([literal, provider, impact].join('\n\n'), 'Unrelated title').rationale)
+    .toBe([literal, impact].join('\n\n'));
+});
+
+it('does not let an escaped unfinished opener hide later parsed disclosure tags', () => {
+  const source = 'The literal \\<img src=" is an example.\n\n' +
+    '<details><summary>Diagnostics</summary>Tool output</details>\n\n' +
+    'Keep <strong title="literal > delimiter">public impact</strong>.';
+  const output = reviewProviderText(source, 'Title');
+  expect(output.rationale).toContain('\\<img src="');
+  expect(output.rationale).toContain('public impact');
+  expect(output.rationale).not.toContain('Tool output');
+  expect(output.full).toContain('Tool output');
+});
+
+it('keeps disjoint wrapper text and nested edit precedence under dense HTML', () => {
+  const words = Array.from({ length: 180 }, (_, i) => 'finding-' + i);
+  const source = words.map(word => '<strong>' + word + '</strong>').join(' ') +
+    '\n\n<details><summary>Diagnostics</summary><picture><img src="ignored"></picture>tool trailer</details>';
+  const output = reviewProviderText(source, 'Title');
+  expect(output.rationale).toBe(words.map(word => '**' + word + '**').join(' '));
+  expect(output.full).toContain('tool trailer');
+  expect(output.full).not.toContain('ignored');
+});
+
+it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
+  const lines = Array.from({ length: 100 }, (_, i) =>
+    '- Public ' + i + ' with \x60inline code\x60.\n\n' +
+    '  > ### Diagnostics\n' +
+    '  > Tool output ' + i + '.\n\n' +
+    '  \x60\x60\x60text\n' +
+    '  fenced ' + i + '\n' +
+    '  \x60\x60\x60'
+  );
+  const { full, rationale } = reviewProviderText('Rationale.\n----------\n\n' + lines.join('\n\n'), 'Rationale');
+  expect(rationale.match(/Public \d+ with/gu)).toHaveLength(100);
+  expect(rationale).not.toContain('Tool output');
+  expect(rationale).not.toContain('fenced ');
+  expect(full.match(/Tool output \d+\./gu)).toHaveLength(100);
+  expect(full.match(/fenced \d+/gu)).toHaveLength(100);
+  expect(full).toContain('\x60inline code\x60');
+});
+
+it.each([
+  ['pre<em>fix</em>ed.', 'emphasis', 'fix', 'prefixed.'],
+  ['Text <i>important</i>.', 'emphasis', 'important', 'Text important.'],
+  ['Text:<strong> important </strong>now.', 'strong', 'important', 'Text: important now.'],
+  ['Text:<b> useful </b>now.', 'strong', 'useful', 'Text: useful now.'],
+  ['Use <strong>a</strong><strong>b</strong>.', 'strong', 'ab', 'Use ab.'],
+  ['Use <strong>a</strong><b>b</b><strong>c</strong>.', 'strong', 'abc', 'Use abc.'],
+  ['Use <strong>a</strong><b></b><strong>b</strong>.', 'strong', 'ab', 'Use ab.'],
+  ['pre<em>fix</em><i>ation</i>.', 'emphasis', 'fixation', 'prefixation.'],
+  ['Use <em>quiet </em><i>focus</i>.', 'emphasis', 'quiet focus', 'Use quiet focus.'],
+])('keeps visible text and valid emphasis for %s', (detail, kind, label, visible) => {
+  for (const output of Object.values(reviewProviderText(detail, 'Title'))) {
+    if (typeof output !== 'string') continue;
+    const paragraph = fromMarkdown(output).children[0];
+    expect(paragraph?.type).toBe('paragraph');
+    if (paragraph?.type !== 'paragraph') throw new Error('Expected Markdown paragraph');
+    const rendered = paragraph.children.map((node) => {
+      if (node.type === 'text') return node.value;
+      expect(node.type).toBe(kind);
+      if (node.type !== 'emphasis' && node.type !== 'strong') throw new Error('Expected emphasis');
+      expect(node.children).toMatchObject([{ type: 'text', value: label }]);
+      return label;
+    });
+    expect(rendered.join('')).toBe(visible);
+  }
+});
+
+it('keeps emphasis pairs separate when original text separates them', () => {
+  const { full, rationale } = reviewProviderText('Use <strong>a</strong> <b>b</b>.', 'Title');
+  for (const output of [full, rationale]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [
+        { type: 'text', value: 'Use ' },
+        { type: 'strong', children: [{ type: 'text', value: 'a' }] },
+        { type: 'text', value: ' ' },
+        { type: 'strong', children: [{ type: 'text', value: 'b' }] },
+        { type: 'text', value: '.' },
+      ],
+    });
+  }
+});
+
+it.each([
+  ['Use <code>--</code><code>force</code>.', '--force'],
+  ['Use <code>--</code>' + '\x60force\x60.', '--force'],
+  ['Use \x60--\x60<code>force</code>.', '--force'],
+  ['Use \x60a\x60<code>&amp;</code>\x60b\x60.', 'a&b'],
+  ['Use <code> -- </code><code>force </code>.', ' -- force '],
+])('preserves contiguous visible and copyable code text for %s', (detail, code) => {
+  const { full, rationale } = reviewProviderText(detail, 'Title');
+  for (const output of [full, rationale]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [{ type: 'text', value: 'Use ' }, { type: 'inlineCode', value: code }, { type: 'text', value: '.' }],
+    });
+  }
+});
+
+it('keeps comparison characters and backticks inside an HTML code pair', () => {
+  const detail = 'Use <code>a < b and `x`</code>.';
+  const { rationale, full } = reviewProviderText(detail, '');
+  for (const output of [rationale, full]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [{ value: 'Use ' }, { type: 'inlineCode', value: 'a < b and `x`' }, { value: '.' }],
+    });
+  }
+});
+
+it('drops an empty HTML code pair without inserting literal backticks', () => {
+  expect(reviewProviderText('Use <code></code>.', '')).toMatchObject({ rationale: 'Use .', full: 'Use .' });
+});
+
+it('uses emphasis delimiters that do not reinterpret literal underscores', () => {
+  const { rationale, full } = reviewProviderText('Use <em>a_ b</em>.', '');
+  for (const output of [rationale, full]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [{ value: 'Use ' }, { type: 'emphasis', children: [{ value: 'a_ b' }] }, { value: '.' }],
+    });
+  }
+});
+
+it('keeps paragraph separation when blank lines skip metadata parsing', () => {
+  expect(reviewProviderText('First.\n \t\n\nSecond.', '')).toMatchObject({
+    rationale: 'First.\n\nSecond.',
+    full: 'First.\n\nSecond.',
+  });
+});

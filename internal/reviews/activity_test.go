@@ -316,14 +316,14 @@ func TestActivitySupportedOriginalOffsets(t *testing.T) {
 	f := newAPIFixture(t)
 	pull := nativePull(1)
 	instant := time.Date(2025, 1, 1, 12, 34, 0, 0, time.UTC)
-	for index, offset := range []int{14 * 3600, 23*3600 + 59*60, -23*3600 - 59*60, 24 * 3600, -24 * 3600} {
+	for index, offset := range []int{14 * 3600, 23*3600 + 59*60, -23*3600 - 59*60} {
 		at := instant.In(time.FixedZone("original", offset)).Format(time.RFC3339Nano)
 		pull.Runs = append(pull.Runs, activityTestRun(fmt.Sprintf("offset-%d", index), "cli", at))
 		pull.Attempts = append(pull.Attempts, activityTestAttempt(fmt.Sprintf("offset-attempt-%d", index), "held", "source_unavailable", at))
 	}
 	historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "original-offsets")
 	result := activityHTTP(t, f, "?since=2025-01-01T12:00:00Z&until=2025-01-01T13:00:00Z")
-	if result.Totals.CLI != 5 || result.Diagnostics.Held != 5 {
+	if result.Totals.CLI != 3 || result.Diagnostics.Held != 3 {
 		t.Fatal("supported original offsets were silently omitted", result.Totals)
 	}
 }

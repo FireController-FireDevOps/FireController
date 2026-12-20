@@ -765,6 +765,44 @@ func applyCaptureRecovery(f *apiFixture, b, a RunInput) (Receipt, error) {
 	})
 	return r, err
 }
+func seedRetainedNativeObservedAt(t *testing.T, f *apiFixture) (Receipt, string) {
+	t.Helper()
+	start := nativeAttempt("seed-retained-observation", "prepared")
+	prior := mustNativePublish(t, f, NativePublication{Pull: nativePull(1), Attempt: &start})
+	const retained = "2026-01-02T3:04:05,1Z"
+	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_snapshots SET observed_at=? WHERE project_id=? AND snapshot_id=?`, retained, f.project, prior.ID); err != nil {
+		t.Fatal(err)
+	}
+	return prior, retained
+}
+
+func TestOrdinaryNativePublicationPreservesInheritedObservationSpelling(t *testing.T) {
+	f := newAPIFixture(t)
+	prior, retained := seedRetainedNativeObservedAt(t, f)
+	run := nativeRun("canonical-native-after-retained-observation")
+	receipt := mustNativePublish(t, f, NativePublication{Pull: nativePull(1), Run: &run})
+	var observed string
+	err := f.store.DB().QueryRowContext(t.Context(), `SELECT observed_at FROM review_snapshots WHERE project_id=? AND snapshot_id=?`, f.project, receipt.ID).Scan(&observed)
+	if err != nil || receipt.Revision != prior.Revision+1 || observed != retained {
+		t.Fatalf("revision=%d, observed=%q, want revision=%d and %q, err=%v", receipt.Revision, observed, prior.Revision+1, retained, err)
+	}
+}
+
+func TestOrdinaryNativePublicationRejectsNewLegacyRecordTime(t *testing.T) {
+	f := newAPIFixture(t)
+	prior, _ := seedRetainedNativeObservedAt(t, f)
+	run := nativeRun("noncanonical-native-after-retained-observation")
+	run.FinishedAt = "2026-01-01T00:01:00,1Z"
+	if _, err := nativePublish(f, NativePublication{Pull: nativePull(1), Run: &run}); err == nil {
+		t.Fatal("native publication accepted a newly supplied legacy record time")
+	}
+	var revision int64
+	err := f.store.DB().QueryRowContext(t.Context(), `SELECT revision FROM review_workspace WHERE project_id=?`, f.project).Scan(&revision)
+	if err != nil || revision != prior.Revision {
+		t.Fatalf("invalid publication advanced revision: got %d, want %d, err=%v", revision, prior.Revision, err)
+	}
+}
+
 func TestNativeCLIProjectionRecoveryPreservesHistory(t *testing.T) {
 	f := newAPIFixture(t)
 	before := captureFallback()

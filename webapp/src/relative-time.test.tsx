@@ -1,7 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { relativeAge } from './relative-time';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { RelativeTime, relativeAge } from './relative-time';
 const now = Date.parse('2026-10-19T08:00:00Z');
 describe('relative review ages', () => {
+  it('uses a valid HTML instant for retained spellings and no time element for invalid dates', () => {
+    expect(renderToStaticMarkup(<RelativeTime value="2026-11-02T01:00:00+24:00" />))
+      .toContain('dateTime="2026-11-01T01:00:00Z"');
+    expect(renderToStaticMarkup(<RelativeTime value="not a timestamp" />)).toBe('<span>Date unknown</span>');
+  });
+  it('keeps a positive local year and valid offset when UTC is year zero', () => {
+    expect(renderToStaticMarkup(<RelativeTime value="0001-01-01T00:00:00+01:00" label="Decided" />))
+      .toContain('<time dateTime="0001-01-01T00:00:00+01:00" title="Decided: ');
+    expect(renderToStaticMarkup(<RelativeTime value="0001-01-01T0:00:00,123456+01:00" />))
+      .toContain('dateTime="0001-01-01T00:00:00.123+01:00"');
+    expect(renderToStaticMarkup(<RelativeTime value="0001-01-01T00:00:00+24:00" label="Decided" />))
+      .toMatch(/^<span title="Decided: [^"]+">[^<]+<\/span>$/u);
+  });
   it('distinguishes unknown, future, recent and older dates', () => {
     expect(relativeAge('', now)).toBe('Date unknown');
     expect(relativeAge('2026-10-19T08:01:00Z', now)).toBe('Future date');

@@ -125,6 +125,7 @@ Startup validates configuration without opening the credential or contacting the
 | `review_source_policy_assess` | Required pull_number; current local policy against the last completed source observation, with its age; no CI or merge-readiness claim. |
 | `review_policy_assess` | Required evidence_id; current local policy against that retained captured comparison; no source refresh, CI or merge-readiness claim. |
 | `review_evidence_read` | Required evidence_id; explicit full retained native capture and parsed findings, excluding raw diagnostics. |
+| `review_deferred_list` | Optional pull_number/limit/cursor; lists current deferred findings for this project, newest decision first. Selects one PR as source or routed receiver when pull_number is supplied. Provider-free read; no decision or fix is written. |
 | `review_adjudication_read` | Required evidence_id; current guarded decisions and fix references without repeating finding text. |
 | `review_finding_decide` | Required idempotency_key/evidence_id/expected_revision/finding/disposition/reason; completed adjudication result. |
 | `review_finding_fix` | Required idempotency_key/evidence_id/expected_revision/finding/expected_sha/fix_sha/proof_note; completed fix-reference result. |

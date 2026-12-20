@@ -83,7 +83,7 @@ func publishNative(ctx context.Context, tx *sql.Tx, scope core.Scope, p NativePu
 		pull.Attempts = []Attempt{a}
 	}
 	request := ObservationRequest{ExpectedRevision: &revision, RepositoryID: repositoryID, Source: nativeSource, ObservedAt: observed, Queue: []PullInput{pull}}
-	if err = validateObservationWithRetainedTime(&request, retainedTime); err != nil {
+	if err = validateObservationShapeWithInheritedTime(&request, retainedTime, false, previousObserved != ""); err != nil {
 		return Receipt{}, err
 	}
 	pull = request.Queue[0]

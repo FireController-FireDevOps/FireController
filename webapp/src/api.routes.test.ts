@@ -38,12 +38,12 @@ function assessment(): Wire {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('native routed finding browser reads', () => {
-  it('preserves source facts and separate pending, rejected and fixed receiver facts using one bound GET', async () => {
+  it.each([at, '2026-11-01T1:00:00Z', '2026-11-01T01:00:00,1Z'])('preserves source facts and separate pending, rejected and fixed receiver facts using one bound GET (%s)', async retainedAt => {
     const client = await connected();
     for (const disposition of ['unadjudicated', 'accepted', 'rejected', 'fixed']) {
       const value = routedDetail();
-      if (disposition !== 'unadjudicated') Object.assign(route(value), { disposition: disposition === 'fixed' ? 'accepted' : disposition, reason: 'Receiving decision <literal>', actor: 'principal_receiver', decided_at: at, revision: 2 });
-      if (disposition === 'fixed') Object.assign(route(value), { fix_sha: 'f'.repeat(40), proof_note: 'Focused receiving proof <script>literal</script>', fixed_at: at, revision: 3 });
+      if (disposition !== 'unadjudicated') Object.assign(route(value), { disposition: disposition === 'fixed' ? 'accepted' : disposition, reason: 'Receiving decision <literal>', actor: 'principal_receiver', decided_at: retainedAt, revision: 2 });
+      if (disposition === 'fixed') Object.assign(route(value), { fix_sha: 'f'.repeat(40), proof_note: 'Focused receiving proof <script>literal</script>', fixed_at: retainedAt, revision: 3 });
       const fetchMock = vi.fn().mockResolvedValueOnce(json(value));
       vi.stubGlobal('fetch', fetchMock);
       const got = await client.reviewRun(runID, snapshotID);
@@ -58,6 +58,19 @@ describe('native routed finding browser reads', () => {
       expect(new Headers(init.headers).get('x-fc-instance')).toBe('instance_one');
       expect(url).not.toContain('synthetic-private-token');
     }
+    client.close();
+  });
+
+  it('loads explicit unassigned routes without losing the rest of the review run', async () => {
+    const client = await connected();
+    const value = routedDetail();
+    route(value).target_pull_number = 0;
+    const assigned = routedDetail();
+    finding(assigned).source_finding_id = evidenceID + ':finding:1';
+    (value.findings as Wire[]).push(finding(assigned));
+    Object.assign(run(value), { found: 2, routed: 2 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(value)));
+    expect(await client.reviewRun(runID, snapshotID)).toEqual(value);
     client.close();
   });
 
@@ -98,6 +111,9 @@ describe('native routed finding browser reads', () => {
     ['different project', v => { v.project_id = 'project_two'; }],
     ['uppercase route id', v => { route(v).id = `review_route_${'A'.repeat(32)}`; }],
     ['invalid target', v => { route(v).target_pull_number = 2147483648; }],
+    ['negative target', v => { route(v).target_pull_number = -1; }],
+    ['fractional target', v => { route(v).target_pull_number = 0.5; }],
+    ['string zero target', v => { route(v).target_pull_number = '0'; }],
     ['null target', v => { route(v).target_pull_number = null; }],
     ['string target', v => { route(v).target_pull_number = '4'; }],
     ['zero route revision', v => { route(v).revision = 0; }],

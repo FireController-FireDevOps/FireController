@@ -118,7 +118,7 @@ func TestEvidenceClockRollbackRetainedLifecycle(t *testing.T) {
 }
 
 func TestEvidenceClockFreshIngestionStillRejectsFutureAndMalformed(t *testing.T) {
-	for _, kind := range []string{"future", "unordered", "utf8"} {
+	for _, kind := range []string{"future", "unordered", "utf8", "legacy_start", "legacy_finish"} {
 		t.Run(kind, func(t *testing.T) {
 			f, a, input := evidenceFixture(t, "cli", true)
 			switch kind {
@@ -126,6 +126,17 @@ func TestEvidenceClockFreshIngestionStillRejectsFutureAndMalformed(t *testing.T)
 				input.FinishedAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 			case "unordered":
 				input.StartedAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+			case "legacy_start", "legacy_finish":
+				input.StartedAt = "2026-01-01T01:00:00.1Z"
+				input.FinishedAt = "2026-01-01T01:00:01.1Z"
+				if kind == "legacy_start" {
+					input.StartedAt = "2026-01-01T1:00:00.1Z"
+				} else {
+					input.FinishedAt = "2026-01-01T01:00:01,1Z"
+				}
+				if err := ValidateRetainedReviewCapture(input); err != nil {
+					t.Fatal("new ingestion must not change the retained capture validator", err)
+				}
 			case "utf8":
 				input.Review.Findings[0].Detail = string([]byte{0xff})
 			}
