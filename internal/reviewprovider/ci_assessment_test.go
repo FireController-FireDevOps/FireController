@@ -530,3 +530,42 @@ func TestRequiredCIWorkflowLifecycleMovementIsNotMalformedProviderData(t *testin
 		t.Fatal("different attempt identity treated as lifecycle movement", err)
 	}
 }
+
+// A status posted by the required App's bot is App-bound evidence on its own;
+// any other creator still needs a current App-bound check.
+func TestAssessRequiredCICreditsStatusFromRequiredAppBot(t *testing.T) {
+	for _, tc := range []struct {
+		state, want string
+		app         int64
+	}{
+		{"success", "satisfied", 400}, {"failure", "failed", 400}, {"pending", "pending", 400},
+		{"success", "unproven", 0}, {"success", "unproven", 401},
+	} {
+		f := requiredCIFixture()
+		f.Inventory.Checks = []CICheckRun{}
+		addCIStatus(&f, 7, tc.state)
+		f.Inventory.Statuses[0].AppID = tc.app
+		v, err := f.assess()
+		if err != nil || v.Checks[0].State != tc.want || v.Checks[0].StatusID != 7 {
+			t.Fatalf("%s by app %d: %+v %v", tc.state, tc.app, v, err)
+		}
+	}
+}
+
+func TestStatusAppSlugOnlyFromBotLogins(t *testing.T) {
+	for _, tc := range []struct {
+		creator *githubCIStatusBy
+		want    string
+	}{
+		{&githubCIStatusBy{Login: "github-actions[bot]", Type: "Bot"}, "github-actions"},
+		{&githubCIStatusBy{Login: "fc-review-gate-x[bot]", Type: "Bot"}, "fc-review-gate-x"},
+		{&githubCIStatusBy{Login: "github-actions[bot]", Type: "User"}, ""},
+		{&githubCIStatusBy{Login: "octocat", Type: "Bot"}, ""},
+		{&githubCIStatusBy{Login: "Bad_Slug[bot]", Type: "Bot"}, ""},
+		{nil, ""},
+	} {
+		if got := statusAppSlug(tc.creator); got != tc.want {
+			t.Fatalf("%+v: %q", tc.creator, got)
+		}
+	}
+}

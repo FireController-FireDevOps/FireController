@@ -184,6 +184,7 @@ func TestObserveScopedStackCIRefusesOtherAuthoritiesBeforeReading(t *testing.T) 
 		func(o *CIObservation) {
 			o.Authority.Checks = append(o.Authority.Checks, RequiredCheck{Context: "other"})
 		},
+		func(o *CIObservation) { o.Authority.Checks[0].Context = "other" },
 		func(o *CIObservation) { o.Candidate.MergeBaseParentSHA = strings.Repeat("e", 40) },
 		func(o *CIObservation) { o.Assessment.Checks[0].Reason = "ci_check_origin_unproven" },
 		func(o *CIObservation) { o.Assessment.Checks[0].StatusID = 300 },

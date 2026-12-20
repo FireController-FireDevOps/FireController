@@ -20,12 +20,18 @@ const (
 
 // ScopedStackCI is a watch-only verdict for the exact FireController stack
 // comparison. Its check is attached to the head; its marker proves the merge.
+// Others are the default branch's remaining required checks as the ordinary
+// observation assessed them; the merge gate is left out because it only
+// judges PRs into the default branch.
 type ScopedStackCI struct {
 	Check             CICheckRun
 	RunID, RunAttempt int64
 	MergeSHA          string
 	ObservedAt        time.Time
+	Others            []RequiredCIAssessmentCheck
 }
+
+var scopedStackValidate = RequiredCheck{Context: "validate", AppID: scopedStackCIAppID}
 
 // ScopedStackCIEligible bounds the repository and target branch of the watch
 // alternative. The observer additionally verifies the full source identity.
@@ -41,7 +47,7 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 	if ctx == nil || !ScopedStackCIEligible(target.RepositoryID, target.BaseRef) || !strings.EqualFold(target.Repository, scopedStackCIRepository) ||
 		!validPullNumber(target.PullNumber) || !lowerCISHA(target.HeadSHA) || !lowerCISHA(target.BaseSHA) ||
 		authority.State != "complete" || authority.Reason != "" || authority.ObservedAt.IsZero() || authority.Branch != "main" ||
-		!strings.EqualFold(authority.Repository, target.Repository) || len(authority.Checks) != 1 || authority.Checks[0] != (RequiredCheck{Context: "validate", AppID: scopedStackCIAppID}) ||
+		!strings.EqualFold(authority.Repository, target.Repository) || !slices.Contains(authority.Checks, scopedStackValidate) ||
 		candidate == nil || candidate.Reason != "" || candidate.ObservedAt.IsZero() || candidate.MergeBaseMismatch != nil ||
 		!matchesCITarget(*candidate, target) || original.MergeState != "verified" || candidate.MergeState != "verified" ||
 		!lowerCISHA(candidate.MergeSHA) || candidate.MergeSHA == target.HeadSHA || candidate.MergeSHA == target.BaseSHA || candidate.MergeBaseParentSHA != target.BaseSHA ||
@@ -105,15 +111,34 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &ScopedStackCI{Check: check, RunID: run.ID, RunAttempt: run.RunAttempt, MergeSHA: candidate.MergeSHA, ObservedAt: time.Now().UTC()}, nil
+	var others []RequiredCIAssessmentCheck
+	for _, entry := range original.Assessment.Checks {
+		if entry.Context != scopedStackValidate.Context && !strings.EqualFold(entry.Context, MergeGateContext) {
+			others = append(others, entry)
+		}
+	}
+	return &ScopedStackCI{Check: check, RunID: run.ID, RunAttempt: run.RunAttempt, MergeSHA: candidate.MergeSHA, ObservedAt: time.Now().UTC(), Others: others}, nil
 }
 
+// The ordinary observation must cover exactly the authority's checks, with
+// validate itself missing: stack PRs run stack-validate in its place.
 func scopedStackDefaultCheckMissing(o CIObservation) bool {
-	if o.State != "unproven" || o.Reason != "ci_required_checks_unproven" || o.Assessment.State != "unproven" || len(o.Assessment.Checks) != 1 {
+	if o.State != "unproven" || o.Reason != "ci_required_checks_unproven" || o.Assessment.State != "unproven" || len(o.Assessment.Checks) != len(o.Authority.Checks) {
 		return false
 	}
-	entry := o.Assessment.Checks[0]
-	return entry.Context == "validate" && entry.AppID == scopedStackCIAppID && entry.State == "unproven" && entry.StatusID == 0 &&
+	for _, entry := range o.Assessment.Checks {
+		if !slices.Contains(o.Authority.Checks, RequiredCheck{Context: entry.Context, AppID: entry.AppID}) {
+			return false
+		}
+	}
+	i := slices.IndexFunc(o.Assessment.Checks, func(entry RequiredCIAssessmentCheck) bool {
+		return entry.Context == scopedStackValidate.Context && entry.AppID == scopedStackValidate.AppID
+	})
+	if i < 0 {
+		return false
+	}
+	entry := o.Assessment.Checks[i]
+	return entry.State == "unproven" && entry.StatusID == 0 &&
 		(entry.Reason == "ci_required_check_missing" || entry.Reason == "ci_current_check_missing")
 }
 

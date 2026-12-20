@@ -403,16 +403,18 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 			break
 		}
 	}
-	// A commit status cannot identify the required App. Even a successful
-	// status needs its own current App-bound check/workflow proof first.
-	if !retainedStatusOrigin && required.AppID > 0 && count == 0 && out.State == "satisfied" {
+	// A commit status identifies its App only through its creator, the App's
+	// bot account. Otherwise even a successful status needs its own current
+	// App-bound check/workflow proof first.
+	status, hasStatus := facts.statuses[required.Context]
+	appStatus := hasStatus && required.AppID > 0 && status.AppID == required.AppID
+	if !retainedStatusOrigin && required.AppID > 0 && count == 0 && out.State == "satisfied" && !appStatus {
 		out.State, out.Reason = "unproven", "ci_required_check_missing"
 	}
-	status, hasStatus := facts.statuses[required.Context]
 	if hasStatus {
 		out.StatusID = status.ID
 		statusState, reason := "unproven", "ci_status_origin_unproven"
-		if !retainedStatusOrigin || required.AppID == 0 {
+		if !retainedStatusOrigin || required.AppID == 0 || appStatus {
 			// A same-name status is a separate barrier, never App identity.
 			switch status.State {
 			case "success":

@@ -676,15 +676,45 @@ func applyScopedStackCI(project string, observation reviewprovider.CIObservation
 	}
 	switch proof.Check.Conclusion {
 	case "success":
-		item.State, item.Reason, item.Satisfied, detail.State = "passed", "", 1, "satisfied"
+		detail.State = "satisfied"
 	case "failure", "timed_out", "startup_failure":
-		item.State, item.Reason, item.Failed, detail.State = "failed", "ci_required_checks_failed", 1, "failed"
+		detail.State, detail.Reason = "failed", "ci_required_checks_failed"
 	default:
 		return false
 	}
+	// The default branch's other required checks keep their own verdicts.
+	others := reviewprovider.CIObservation{Assessment: reviewprovider.RequiredCIAssessment{Checks: proof.Others}, Results: observation.Results}
+	rest, err := sourceCIContextDetails(&others)
+	if err != nil {
+		return false
+	}
+	checks := append([]SourceCIContext{detail}, rest...)
+	item.Satisfied, item.Failed, item.Pending, item.Unproven = 0, 0, 0, 0
+	for _, check := range checks {
+		switch check.State {
+		case "satisfied":
+			item.Satisfied++
+		case "failed":
+			item.Failed++
+		case "pending":
+			item.Pending++
+		default:
+			item.Unproven++
+		}
+	}
+	switch {
+	case item.Failed > 0:
+		item.State, item.Reason = "failed", "ci_required_checks_failed"
+	case item.Unproven > 0:
+		item.State, item.Reason = "pending", "ci_required_checks_unproven"
+	case item.Pending > 0:
+		item.State, item.Reason = "pending", "ci_watch_check_pending"
+	default:
+		item.State, item.Reason = "passed", ""
+	}
 	item.GateRef, item.CICommitSHA, item.Selection = item.BaseRef, proof.MergeSHA, "test_merge"
 	item.ObservedAt = proof.ObservedAt.UTC().Format(time.RFC3339Nano)
-	item.Required, item.Checks = 1, []SourceCIContext{detail}
+	item.Required, item.Checks = int64(len(checks)), checks
 	key := ciWatchObservationKey(project, observation, *item)
 	digest := sha256.Sum256([]byte(fmt.Sprintf("stack-ci-v1 %s %d %d", key, proof.RunID, proof.RunAttempt)))
 	item.ObservationKey = hex.EncodeToString(digest[:])

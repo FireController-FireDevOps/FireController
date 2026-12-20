@@ -43,6 +43,25 @@ func TestCIWatchProjectsExactStackResultWithoutChangingRequiredAuthority(t *test
 		result.Satisfied != 0 || result.Checks[0].CheckRun.Conclusion != "failure" {
 		t.Fatalf("scoped failure was lost: %+v", result)
 	}
+	// Main's other required checks keep their own verdicts beside stack-validate.
+	contains := reviewprovider.CICommitStatus{ID: 31, AppID: 15368, Context: "Develop contains head", State: "success", CreatedAt: now, UpdatedAt: now}
+	observation.Results = &reviewprovider.CIResultInventory{HeadSHA: head, ObservedAt: now, Checks: []reviewprovider.CICheckRun{}, Statuses: []reviewprovider.CICommitStatus{contains}}
+	proof.Check.Conclusion = "success"
+	for _, tc := range []struct{ other, state, reason string }{
+		{"satisfied", "passed", ""},
+		{"pending", "pending", "ci_watch_check_pending"},
+		{"unproven", "pending", "ci_required_checks_unproven"},
+		{"failed", "failed", "ci_required_checks_failed"},
+	} {
+		proof.Others = []reviewprovider.RequiredCIAssessmentCheck{{Context: contains.Context, AppID: 15368, State: tc.other, StatusID: contains.ID}}
+		result = input
+		if !applyScopedStackCI("project", observation, &result, &proof) || result.State != tc.state || result.Reason != tc.reason ||
+			result.Required != 2 || len(result.Checks) != 2 || result.Checks[1].Context != contains.Context ||
+			result.Checks[1].CommitStatus == nil || result.Checks[1].CommitStatus.ID != contains.ID {
+			t.Fatalf("other required check %s was not carried: %+v", tc.other, result)
+		}
+	}
+	proof.Others = nil
 	for name, change := range map[string]func(*reviewprovider.ScopedStackCI){
 		"stale comparison": func(proof *reviewprovider.ScopedStackCI) { proof.MergeSHA = base },
 		"old head":         func(proof *reviewprovider.ScopedStackCI) { proof.Check.HeadSHA = base },

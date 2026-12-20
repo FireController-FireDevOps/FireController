@@ -27,7 +27,10 @@ type CICheckRun struct {
 }
 
 type CICommitStatus struct {
-	ID                   int64
+	ID int64
+	// AppID is the GitHub App whose bot posted the status, proven from the
+	// creator login and the App's public slug; 0 when unproven.
+	AppID                int64
 	Context, State       string
 	CreatedAt, UpdatedAt time.Time
 }
@@ -49,11 +52,17 @@ type githubCICheck struct {
 }
 
 type githubCIStatus struct {
-	ID        int64  `json:"id,required"`
-	Context   string `json:"context,required"`
-	State     string `json:"state,required"`
-	CreatedAt string `json:"created_at,required"`
-	UpdatedAt string `json:"updated_at,required"`
+	ID        int64             `json:"id,required"`
+	Context   string            `json:"context,required"`
+	State     string            `json:"state,required"`
+	CreatedAt string            `json:"created_at,required"`
+	UpdatedAt string            `json:"updated_at,required"`
+	Creator   *githubCIStatusBy `json:"creator"`
+}
+
+type githubCIStatusBy struct {
+	Login string `json:"login"`
+	Type  string `json:"type"`
 }
 
 // CIResults reads only the exact immutable commit selectors. The check filter
@@ -259,6 +268,7 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 
 func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBudget) ([]CICommitStatus, error) {
 	rows := make([]CICommitStatus, 0)
+	slugs := make([]string, 0)
 	seen := map[int64]bool{}
 	for page := int64(1); ; page++ {
 		budget.pages++
@@ -282,15 +292,86 @@ func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBud
 			}
 			seen[row.ID] = true
 			rows = append(rows, row)
+			slugs = append(slugs, statusAppSlug(value.Creator))
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, nil)
 		if err != nil || more && (next != page+1 || len(raw) == 0) {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if !more {
+			for i, slug := range slugs {
+				if slug == "" {
+					continue
+				}
+				id, err := g.statusAppID(ctx, slug, budget)
+				if err != nil {
+					return nil, err
+				}
+				rows[i].AppID = id
+			}
 			return rows, nil
 		}
 	}
+}
+
+// statusAppSlug returns the App slug of a status posted by an App's bot
+// account, or "" for any other creator.
+func statusAppSlug(creator *githubCIStatusBy) string {
+	if creator == nil || creator.Type != "Bot" {
+		return ""
+	}
+	slug, found := strings.CutSuffix(creator.Login, "[bot]")
+	if !found || !validAppSlug(slug) {
+		return ""
+	}
+	return slug
+}
+
+func validAppSlug(slug string) bool {
+	if len(slug) == 0 || len(slug) > 100 || slug[0] == '-' || slug[len(slug)-1] == '-' {
+		return false
+	}
+	for _, r := range slug {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// statusAppID resolves an App slug to its ID. Slugs and IDs are stable, so
+// answers (including "not visible", cached as 0) live for the process.
+func (g *GitHub) statusAppID(ctx context.Context, slug string, budget *actionsBudget) (int64, error) {
+	g.cacheMu.Lock()
+	id, known := g.statusApps[slug]
+	g.cacheMu.Unlock()
+	if known {
+		return id, nil
+	}
+	budget.pages++
+	if budget.pages > githubMaxPages {
+		return 0, invalidResponse(false, http.StatusOK)
+	}
+	var app struct {
+		ID   int64  `json:"id,required"`
+		Slug string `json:"slug,required"`
+	}
+	if _, err := g.actionsRead(ctx, "/apps/"+slug, nil, budget, &app); err != nil {
+		var pe *Error
+		if !errors.As(err, &pe) || pe.Status != http.StatusNotFound {
+			return 0, err
+		}
+		app.ID = 0
+	} else if app.ID <= 0 || app.Slug != slug {
+		return 0, invalidResponse(false, http.StatusOK)
+	}
+	g.cacheMu.Lock()
+	if g.statusApps == nil {
+		g.statusApps = map[string]int64{}
+	}
+	g.statusApps[slug] = app.ID
+	g.cacheMu.Unlock()
+	return app.ID, nil
 }
 
 func normalizeCICheck(raw githubCICheck, head string) (CICheckRun, bool) {
