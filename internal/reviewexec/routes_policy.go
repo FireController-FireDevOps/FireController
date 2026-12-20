@@ -10,11 +10,18 @@ import (
 // The indexed owner refuses dirty route authority. Valid open routes only
 // stop a review start when the project's policy opts into that hold.
 func checkIncomingRoutesForReview(ctx context.Context, tx *sql.Tx, project string, pull int64, policy Policy) error {
+	return checkIncomingRoutesForExecution(ctx, tx, project, pull, policy, false)
+}
+
+// Negative allowance retention cannot authorize another review. It still
+// requires readable, current route facts; only the verified admission hold
+// is irrelevant to storing an observation already made by this attempt.
+func checkIncomingRoutesForExecution(ctx context.Context, tx *sql.Tx, project string, pull int64, policy Policy, retainCooldown bool) error {
 	pending, err := pendingIncomingRoutes(ctx, tx, project, pull)
 	if err != nil {
 		return err
 	}
-	if policy.BlockReviewsOnIncomingFindings && pending > 0 {
+	if policy.BlockReviewsOnIncomingFindings && pending > 0 && !retainCooldown {
 		return &core.Error{Code: "review_held", Message: "Resolve incoming routed findings before requesting another review.", Status: 409, Details: map[string]string{"reason": "routed_findings_pending"}}
 	}
 	return nil
