@@ -92,6 +92,36 @@ def foreground_trace_hook(operation, *, private_work, observe, record_owner=None
         yield results
 
 
+def _recover_refused_detach(ops, refused, check_identity):
+    from scoped_sqlite_linux import ScopeRefused
+
+    # Use the same exact tracer and reserved cleanup budget. A changed identity
+    # leaves the owner to retain its unsettled result without another detach.
+    recovery_deadline = time.monotonic() + 0.25
+    try:
+        check_identity()
+        if time.monotonic() >= recovery_deadline:
+            raise ScopeRefused("disposable detach recovery budget expired")
+        ops.detach_after_refusal(recovery_deadline)
+    except (ScopeRefused, OSError) as detach_failure:
+        detail = str(detach_failure) if isinstance(detach_failure, ScopeRefused) else type(detach_failure).__name__
+        refused.add_note(f"disposable trace detach unconfirmed: {detail}")
+        if isinstance(refused, ScopeRefused):
+            refused.detach_refusal = f"; detach unconfirmed: {detail}"
+
+
+def _detach_completed_observation(ops, check_identity, counts):
+    from scoped_sqlite_linux import ScopeRefused
+
+    try:
+        ops.detach()
+    except ScopeRefused as refused:
+        _recover_refused_detach(ops, refused, check_identity)
+        # Resource cleanup never turns a refused observation into evidence.
+        refused.stop_counts = f"; final counters: {counts.summary()}"
+        raise
+
+
 def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease, runner, kind, before_arm):
     """Actual Linux observer for the explicitly selected disposable case only."""
     import hashlib
@@ -221,14 +251,7 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
             check_cancelled=require_uncancelled,
         )
     except BaseException as refused:
-        # The hook reserves one second for handoff; consume at most a quarter
-        # of a second recovering a stopped task before returning to its owner.
-        try:
-            ops.detach_after_refusal(time.monotonic() + 0.25)
-        except ScopeRefused as detach_failure:
-            refused.add_note(f"disposable trace detach unconfirmed: {detach_failure}")
-            if isinstance(refused, ScopeRefused):
-                refused.detach_refusal = f"; detach unconfirmed: {detach_failure}"
+        _recover_refused_detach(ops, refused, check_identity)
         if isinstance(refused, ScopeRefused):
             refused.stop_counts = f"; final counters: {counts.summary()}"
         elif isinstance(refused, Exception):
@@ -237,10 +260,5 @@ def trace_owned_foreground(pid, pidfd, work, deadline, cancelled, *, root, lease
             raise safe from refused
         raise
     else:
-        # Evidence cannot qualify unless detach succeeds from a verified stop.
-        try:
-            ops.detach()
-        except ScopeRefused as refused:
-            refused.stop_counts = f"; final counters: {counts.summary()}"
-            raise
+        _detach_completed_observation(ops, check_identity, counts)
         return event.error
