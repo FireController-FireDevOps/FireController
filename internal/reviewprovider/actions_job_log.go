@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -35,6 +36,9 @@ var (
 	jobLogTailLimit = 6 * time.Second  // the end of the log is read first
 )
 
+// ErrJobLogLineExceedsPageWindow means the bounded page contains no whole line.
+var ErrJobLogLineExceedsPageWindow = errors.New("job log line exceeds the page read window")
+
 // ActionsJobLogLine is one log line and the byte offset where it starts.
 type ActionsJobLogLine struct {
 	Offset int64
@@ -62,6 +66,16 @@ type ActionsJobLog struct {
 	ResumeOffset int64
 	ScannedBytes int64
 	scanFrom     int64 // start of the first whole line scanned
+	boundary     jobLogBoundaryContext
+}
+
+// jobLogBoundaryContext keeps only already-scanned whole lines needed to
+// complete one clipped excerpt on either side of an adjacent range boundary.
+type jobLogBoundaryContext struct {
+	leading      []ActionsJobLogLine
+	before       []ActionsJobLogLine
+	firstFailure int64
+	pendingAfter int
 }
 
 var jobLogMarkers = [][]byte{[]byte("##[error]"), []byte("FAILURE:"), []byte("* What went wrong:"), []byte(" FAILED"), []byte("Error: "), []byte("error: ")}
@@ -141,7 +155,13 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast bool) (Actio
 			} else {
 				entry := ActionsJobLogLine{start, jobLogText(line)}
 				failure := jobLogFailure(line)
+				if len(out.boundary.leading) < JobLogContextBefore {
+					out.boundary.leading = append(out.boundary.leading, entry)
+				}
 				if failure {
+					if out.Failures == 0 {
+						out.boundary.firstFailure = start
+					}
 					out.Failures++
 				}
 				switch {
@@ -180,7 +200,10 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast bool) (Actio
 		}
 	}
 	if current != nil {
+		out.boundary.pendingAfter = min(after, JobLogWindowLines-len(current))
 		out.keepExcerpt(current)
+	} else {
+		out.boundary.before = before
 	}
 	out.TotalBytes, out.ScannedBytes = position, position-out.scanFrom
 	if offset < 0 {
@@ -342,10 +365,22 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1}, nil
 	}
-	ranged := response.StatusCode == http.StatusPartialContent
-	out, end, err := scanJobLog(response.Body, start, offset, false, ranged && start+jobLogPageRead < total)
+	return scanJobLogPage(ctx, response.Body, start, total, offset, response.StatusCode == http.StatusPartialContent)
+}
+
+func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset int64, ranged bool) (ActionsJobLog, error) {
+	cutLast := ranged && total-start > jobLogPageRead
+	var window *io.LimitedReader
+	if cutLast && start == offset {
+		window = &io.LimitedReader{R: body, N: jobLogPageRead}
+		body = window
+	}
+	out, end, err := scanJobLog(body, start, offset, false, cutLast)
 	if err != nil && len(out.Page) == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
+	}
+	if err == nil && window != nil && window.N == 0 && end == offset && len(out.Page) == 0 {
+		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, ErrJobLogLineExceedsPageWindow
 	}
 	if out.NextOffset < 0 && end < total {
 		out.NextOffset = end // the fetched range or the deadline ended first
@@ -417,6 +452,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	out.ScannedBytes += head.ScannedBytes
 	// Keep the earliest windows from the start and the latest from the end.
 	first := head.Excerpts[:min(JobLogFirstExcerpts, len(head.Excerpts))]
+	stitchJobLogBoundary(first, &head, headEnd, &tail)
 	marks := append([]int64{}, head.MoreMarks...)
 	for _, window := range head.Excerpts[len(first):] {
 		marks = append(marks, firstFailure(window))
@@ -432,6 +468,48 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		out.MoreMarks = out.MoreMarks[:JobLogMaxMarks]
 	}
 	return out, nil
+}
+
+// stitchJobLogBoundary only pads a window clipped by adjacent whole-line scans.
+// It does not join distinct failure windows or change scan coverage and offsets.
+func stitchJobLogBoundary(first [][]ActionsJobLogLine, head *ActionsJobLog, headEnd int64, tail *ActionsJobLog) {
+	if headEnd != tail.scanFrom || head.Truncated || tail.Truncated {
+		return
+	}
+	if head.boundary.pendingAfter > 0 {
+		// A pending head window is the last head excerpt; don't extend it if
+		// it wasn't selected, or append lines belonging to a tail window.
+		if len(first) == 0 || len(first) != len(head.Excerpts) {
+			return
+		}
+		window := first[len(first)-1]
+		for i, line := range tail.boundary.leading {
+			if i == head.boundary.pendingAfter ||
+				len(tail.Excerpts) > 0 && line.Offset >= tail.Excerpts[0][0].Offset {
+				break
+			}
+			window = append(window, line)
+		}
+		first[len(first)-1] = window
+		return
+	}
+	if len(tail.Excerpts) == 0 || len(head.boundary.before) == 0 {
+		return
+	}
+	window := tail.Excerpts[0]
+	if window[0].Offset != tail.scanFrom {
+		return // tail's first window already has all its preceding context
+	}
+	for i, line := range tail.boundary.leading {
+		if line.Offset == tail.boundary.firstFailure {
+			count := min(JobLogContextBefore-i, len(head.boundary.before), JobLogWindowLines-len(window))
+			if count > 0 {
+				prefix := head.boundary.before[len(head.boundary.before)-count:]
+				tail.Excerpts[0] = append(append([]ActionsJobLogLine{}, prefix...), window...)
+			}
+			return
+		}
+	}
 }
 
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the

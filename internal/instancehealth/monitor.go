@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -87,6 +88,8 @@ type Monitor struct {
 	normalPushAfter      string // process-local progress past held normal notices
 	reviewIdleCursor     reviewIdleCursor
 	reviewIdleOpenOffset int
+	stuckCheckMu         sync.Mutex
+	stuckAfterCursor     stuckDiscoveryCursor
 }
 
 func New(store *core.Store, config Config) *Monitor {
@@ -149,12 +152,19 @@ func (m *Monitor) Check(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	m.stuckCheckMu.Lock()
+	nextStuckAfter := m.stuckAfterCursor
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		local, err := m.local(ctx, tx, now)
 		if err != nil {
 			return err
 		}
-		stuck, err := stuckOperations(ctx, tx, now, limits)
+		candidates, next, err := stuckDiscoveryPage(ctx, tx, now, limits, m.stuckAfterCursor)
+		if err != nil {
+			return err
+		}
+		nextStuckAfter = next
+		stuck, err := stuckOperations(ctx, tx, now, limits, candidates)
 		if err != nil {
 			return err
 		}
@@ -184,6 +194,10 @@ func (m *Monitor) Check(ctx context.Context) error {
 		}
 		return pruneResolved(ctx, tx, now)
 	})
+	if err == nil {
+		m.stuckAfterCursor = nextStuckAfter
+	}
+	m.stuckCheckMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -473,15 +487,71 @@ func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) 
 
 var errIncoherentCgroupMemory = errors.New("incoherent cgroup memory sample")
 
-// stuckOperations reads only the pending-state index and per-operation keys.
-func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds) (finding, error) {
+type stuckDiscoveryCursor [6]struct{ created, id string }
+
+const stuckDiscoverySeek = `SELECT id,created_at FROM review_operations INDEXED BY review_operations_pending
+ WHERE state=? AND (created_at,id)>(?,?) AND updated_at<?
+ AND (state NOT IN ('failed','held') OR (updated_at>=? AND updated_at<?)
+  OR (state='failed' AND channel='hosted' AND reason='` + reviewexec.HostedFinishedIncompleteReason + `'))
+ ORDER BY created_at,id LIMIT ?`
+
+// Split the bounded discovery allowance across indexed states.
+func stuckDiscoveryPage(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds, after stuckDiscoveryCursor) (string, stuckDiscoveryCursor, error) {
+	states := [...]string{"active", "preparing", "posting", "uncertain", "failed", "held"}
+	ids := make([]string, 0, stuckLimit)
+	next := after
+	for i, state := range states {
+		limit := stuckLimit / len(states)
+		if i < stuckLimit%len(states) {
+			limit++
+		}
+		cutoff := now.Add(-min(limits.stuck, limits.hostedStuck))
+		if state == "failed" || state == "held" {
+			cutoff = now
+		}
+		rows, err := tx.QueryContext(ctx, stuckDiscoverySeek, state, after[i].created, after[i].id, stamp(cutoff), stamp(now.Add(-faultStopMaxAge)), stamp(now.Add(-faultStopAfter)), limit)
+		if err != nil {
+			return "", after, err
+		}
+		var n int
+		for rows.Next() {
+			if err = rows.Scan(&next[i].id, &next[i].created); err != nil {
+				rows.Close()
+				return "", after, err
+			}
+			ids = append(ids, next[i].id)
+			n++
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return "", after, err
+		}
+		if n < limit {
+			next[i] = struct{ created, id string }{}
+		}
+	}
+	data, err := json.Marshal(ids)
+	return string(data), next, err
+}
+
+// Recheck all currently open subjects by exact ID independently of discovery position.
+const stuckOperationSource = `WITH candidates(id) AS MATERIALIZED (
+ SELECT value FROM json_each(?)
+ UNION
+ SELECT subject FROM instance_health_issues WHERE kind='stuck_review_operation' AND state='open'
+) SELECT `
+const stuckOperationFrom = ` FROM candidates c CROSS JOIN review_operations o ON o.id=c.id JOIN projects p ON p.id=o.project_id`
+
+// stuckOperations rechecks indexed candidate and open-operation IDs.
+func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds, candidates string) (finding, error) {
 	f := finding{kind: "stuck_review_operation", ok: true}
 	// Keep the indexed prefilter broad enough for either independently
-	// configured bound; enforce the exact lane/state bound before LIMIT.
+	// configured bound; enforce the exact lane/state bound on each candidate.
 	cutoff := now.Add(-min(limits.stuck, limits.hostedStuck))
 	hosted, general := stamp(now.Add(-limits.hostedStuck)), stamp(now.Add(-limits.stuck))
 	const laneCutoff = `CASE WHEN o.channel='hosted' AND o.state IN ('active','uncertain') THEN ? ELSE ? END`
-	rows, err := tx.QueryContext(ctx, `SELECT o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at FROM review_operations o INDEXED BY review_operations_pending JOIN projects p ON p.id=o.project_id
+	rows, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at`+stuckOperationFrom+`
  WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
  AND o.updated_at<(`+laneCutoff+`)
  AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=(`+laneCutoff+`))
@@ -493,7 +563,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
    AND json_extract(e.body_json,'$.attempt_id')=o.attempt_id AND json_extract(e.body_json,'$.head_sha')=o.head_sha
    AND json_extract(e.body_json,'$.trigger_id')=a.external_id
    AND json_extract(e.body_json,'$.check_run_id')>0 AND json_extract(e.body_json,'$.check_finished_at') IS NULL))
- ORDER BY o.state,o.created_at LIMIT ?`, stamp(cutoff), hosted, general, hosted, general, stamp(now), stuckLimit)
+ ORDER BY o.state,o.created_at,o.id`, candidates, stamp(cutoff), hosted, general, hosted, general, stamp(now))
 	if err != nil {
 		return f, err
 	}
@@ -515,9 +585,9 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		return f, err
 	}
 	rows.Close()
-	unread, err := tx.QueryContext(ctx, `SELECT o.id,p.name,o.pull_number,o.updated_at FROM review_operations o INDEXED BY review_operations_pending JOIN projects p ON p.id=o.project_id
+	unread, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
  WHERE o.state='failed' AND o.updated_at<? AND `+reviewexec.HostedUnreadUndecidedSQL("o")+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
- ORDER BY o.created_at LIMIT ?`, stamp(now.Add(-unreadAfter)), stuckLimit)
+ ORDER BY o.created_at,o.id`, candidates, stamp(now.Add(-unreadAfter)))
 	if err != nil {
 		return f, err
 	}
@@ -534,10 +604,10 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		return f, err
 	}
 	unread.Close()
-	faults, err := tx.QueryContext(ctx, `SELECT o.id,p.name,o.pull_number,o.channel,o.state,o.reason,o.updated_at FROM review_operations o JOIN projects p ON p.id=o.project_id
+	faults, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.reason,o.updated_at`+stuckOperationFrom+`
  WHERE `+reviewexec.FaultStopSQL("o")+` AND o.updated_at<? AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND NOT (o.state='failed' AND `+reviewexec.HostedUnreadUndecidedSQL("o")+`)
  AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel=o.channel AND n.id<>o.id AND (n.created_at>o.created_at OR n.created_at=o.created_at AND n.id>o.id))
- ORDER BY o.updated_at LIMIT ?`, stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopMaxAge)), stuckLimit)
+ ORDER BY o.updated_at,o.id`, candidates, stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopMaxAge)))
 	if err != nil {
 		return f, err
 	}

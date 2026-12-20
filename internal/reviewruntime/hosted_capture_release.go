@@ -55,17 +55,10 @@ func PruneHostedCaptures(ctx context.Context, store *core.Store, captures *Hoste
 	if err := captureDirectories(captures.root, false); err != nil {
 		return 0, err
 	}
-	for range hostedReleaseBatches {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		batch, err := reviewexec.ReleaseHostedCaptures(ctx, store, now, hostedReleaseBatch)
-		if err != nil {
-			return 0, err
-		}
-		if len(batch) < hostedReleaseBatch {
-			break
-		}
+	if err := releaseHostedCaptureBatches(ctx, hostedReleaseBatch, hostedReleaseBatches, func(ctx context.Context, after *reviewexec.ReleasedHostedCapture) ([]reviewexec.ReleasedHostedCapture, error) {
+		return reviewexec.ReleaseHostedCapturesAfter(ctx, store, now, hostedReleaseBatch, after)
+	}); err != nil {
+		return 0, err
 	}
 	released, err := reviewexec.ReleasedHostedCaptures(ctx, store.DB())
 	if err != nil {
@@ -90,4 +83,29 @@ func PruneHostedCaptures(ctx context.Context, store *core.Store, captures *Hoste
 		}
 	}
 	return removed, nil
+}
+
+func releaseHostedCaptureBatches(ctx context.Context, batchSize, maxBatches int, release func(context.Context, *reviewexec.ReleasedHostedCapture) ([]reviewexec.ReleasedHostedCapture, error)) error {
+	var after *reviewexec.ReleasedHostedCapture
+	for range maxBatches {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch, err := release(ctx, after)
+		if err != nil {
+			return err
+		}
+		if len(batch) < batchSize {
+			if after == nil {
+				break
+			}
+			// A transition could have made an earlier key eligible after
+			// we passed it. Check from the beginning before declaring done.
+			after = nil
+			continue
+		}
+		last := batch[len(batch)-1]
+		after = &last
+	}
+	return nil
 }

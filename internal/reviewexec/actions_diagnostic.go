@@ -336,6 +336,9 @@ func actionsDiagnosticEvent(value string) bool {
 }
 
 func actionsDiagnosticProviderFailure(err error) error {
+	if errors.Is(err, reviewprovider.ErrJobLogLineExceedsPageWindow) {
+		return core.Fail("actions_job_log_line_exceeds_page_window", "The log line exceeds the bounded page read; no next offset is available.", 422)
+	}
 	reason := "provider_unavailable"
 	var failure *reviewprovider.Error
 	if errors.As(err, &failure) {
