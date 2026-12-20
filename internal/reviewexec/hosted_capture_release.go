@@ -63,7 +63,12 @@ const hostedTerminalAttemptStates = `('completed','failed','held','cancelled','r
 // Every capture of a finished attempt whose last transition is older than
 // HostedCaptureRetention, except while a Hosted continuation from it has not
 // yet started its child. Running and uncertain attempts are never selected.
-var releasableHostedCaptures = `SELECT attempt_id,capture_sha256 FROM (
+func releasableHostedCaptures(after bool) string {
+	seek := ""
+	if after {
+		seek = "\nAND (o.attempt_id,o.capture_sha256)>(?,?)"
+	}
+	return `SELECT attempt_id,capture_sha256 FROM (
 SELECT o.attempt_id,o.capture_sha256 FROM review_hosted_observations o
 JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.state='completed'
 JOIN review_execution_evidence e ON e.attempt_id=o.attempt_id
@@ -71,15 +76,16 @@ WHERE o.position<(SELECT max(position) FROM review_hosted_observations l WHERE l
 AND json_extract(e.body_json,'$.capture.hosted') IS NOT NULL
 AND o.capture_sha256<>json_extract(e.body_json,'$.capture.capture_sha256')
 AND json_extract(e.body_json,'$.recorded_at')<?
-AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=o.attempt_id AND c.capture_sha256=o.capture_sha256)
+AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=o.attempt_id AND c.capture_sha256=o.capture_sha256)` + seek + `
 UNION
 SELECT o.attempt_id,o.capture_sha256 FROM review_hosted_observations o
 JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.state IN ` + hostedTerminalAttemptStates + `
 WHERE (SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id)<julianday(?)
 AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=o.attempt_id AND c.child_operation IS NULL)
-AND NOT EXISTS(SELECT 1 FROM review_operations u WHERE u.id=o.operation_id AND ` + hostedUnreadUndecidedFor("u") + ` AND NOT ` + hostedPullClosedFor("u") + `)
+AND NOT EXISTS(SELECT 1 FROM review_operations u WHERE u.id=o.operation_id AND ` + hostedUnreadUndecidedFor("u") + ` AND NOT ` + hostedPullClosedFor("u") + `)` + seek + `
 ) x WHERE NOT EXISTS(SELECT 1 FROM review_hosted_capture_releases r WHERE r.attempt_id=x.attempt_id AND r.capture_sha256=x.capture_sha256)
 ORDER BY attempt_id,capture_sha256 LIMIT ?`
+}
 
 // HostedCaptureReleaseValidSQL is true for a release row r that one of the two
 // rules above allows, judged only from stored rows so backup validation can
@@ -95,6 +101,13 @@ AND o.position<(SELECT max(position) FROM review_hosted_observations l WHERE l.a
 // and returns them. Callers remove the files only after this commits; a crash
 // in between leaves a released file that a later sweep removes.
 func ReleaseHostedCaptures(ctx context.Context, store *core.Store, now time.Time, limit int) ([]ReleasedHostedCapture, error) {
+	return ReleaseHostedCapturesAfter(ctx, store, now, limit, nil)
+}
+
+// ReleaseHostedCapturesAfter is the same durable batch operation, optionally
+// seeking after the last key committed in this sweep. The cursor is not
+// persisted and cannot replace the release ledger after interruption.
+func ReleaseHostedCapturesAfter(ctx context.Context, store *core.Store, now time.Time, limit int, after *ReleasedHostedCapture) ([]ReleasedHostedCapture, error) {
 	var released []ReleasedHostedCapture
 	if store == nil || limit <= 0 {
 		return nil, core.Fail("validation_failed", "Use a positive release batch.", 400)
@@ -104,7 +117,11 @@ func ReleaseHostedCaptures(ctx context.Context, store *core.Store, now time.Time
 	err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		released = released[:0]
 		aged := now.Add(-captureRetention(ctx, tx)).UTC().Format(time.RFC3339Nano)
-		rows, err := tx.QueryContext(ctx, releasableHostedCaptures, cutoff, aged, limit)
+		args := []any{cutoff, aged, limit}
+		if after != nil {
+			args = []any{cutoff, after.AttemptID, after.CaptureSHA256, aged, after.AttemptID, after.CaptureSHA256, limit}
+		}
+		rows, err := tx.QueryContext(ctx, releasableHostedCaptures(after != nil), args...)
 		if err != nil {
 			return err
 		}
