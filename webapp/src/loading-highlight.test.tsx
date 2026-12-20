@@ -179,18 +179,18 @@ describe('neutral stable loading', () => {
   it('reserves the public hero, navigation and prose without guessing project sections', () => {
     for (const embedded of [false, true]) {
       const html = renderToStaticMarkup(<PublicProjectSkeleton embedded={embedded} />);
-      expect(html).toContain('class="public-layout" role="status"');
+      expect(html).toContain(`<${embedded ? 'div' : 'main'} class="public-layout">`);
       expect(html).toContain('class="public-hero"');
       expect(html).toContain('class="public-hero-status"');
       expect(html).toContain('class="public-navigation"');
       expect(html.match(/role="status"/gu)).toHaveLength(1);
-      expect(html).toContain('<span class="visually-hidden">Loading published project</span>');
+      expect(html).toContain('<span class="visually-hidden" role="status">Loading published project</span>');
       expect(html.includes('<main')).toBe(!embedded);
       expect(html.includes('<header')).toBe(!embedded);
       expect(html).not.toMatch(/<h[1-6]|<button|<a\b|<img|<section|<article|spinner|review-lane|delivery-merge-head/gu);
       expect(
         html
-          .replace(/<span class="visually-hidden">[^<]*<\/span>/gu, '')
+          .replace(/<span class="visually-hidden" role="status">[^<]*<\/span>/gu, '')
           .replace(/<[^>]*>/gu, '')
           .trim(),
       ).toBe('');

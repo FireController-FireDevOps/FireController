@@ -997,7 +997,7 @@ try {
   const hostedSourceLane = sourceRow.getByRole('region',{name:'Hosted CodeRabbit',exact:true});
   const cliSourceLane = sourceRow.getByRole('region',{name:'CLI CodeRabbit',exact:true});
   // A GitHub source retry names the limit and when it lifts, not a bare Queued.
-  await expect(hostedSourceLane.getByLabel('hosted current review state',{exact:true})).toHaveText(/^GitHub limit, in (?:\d+h )?\d+m$/u);
+  await expect(hostedSourceLane.getByLabel('hosted current review state',{exact:true}).locator('.badge')).toHaveText(/^GitHub limit, in (?:\d+h )?\d+m$/u);
   await expect(hostedSourceLane).not.toContainText('GitHub rate limit');
   // With no current round state to show, the stop stays the label; its cause opens on hover, focus or tap.
   await expect(cliSourceLane.getByRole('button',{name:'cli execution: GitHub limit',exact:true})).toBeVisible();

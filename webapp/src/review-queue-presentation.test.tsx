@@ -673,20 +673,20 @@ describe('truthful stored review presentation', () => {
     expect(html).not.toContain('Review front ·');
     const row = html.match(/<li id="review-pr-2"[\s\S]*?<\/li>/u)![0];
     expect(row).toContain(
-      'aria-label="hosted current review state"><span data-lane-label-tone="active"><span class="badge review-channel-position">Up next</span></span></span>',
+      'aria-label="hosted current review state"><span data-lane-label-tone="active"><span class="visually-hidden" role="status">hosted execution: Up next</span><span class="badge review-channel-position">Up next</span></span></span>',
     );
     expect(row).toContain(
-      'aria-label="cli current review state"><span data-lane-label-tone="active"><span class="badge review-channel-position">Up next</span></span></span>',
+      'aria-label="cli current review state"><span data-lane-label-tone="active"><span class="visually-hidden" role="status">cli execution: Up next</span><span class="badge review-channel-position">Up next</span></span></span>',
     );
     const independent = markup(<ReviewQueueView />, queue([pull(1, 'merged'), pull(2), pull(3)]), undefined, {
       fronts: fronts(),
     });
     const selected = independent.match(/<li id="review-pr-2"[\s\S]*?<\/li>/u)![0];
     expect(selected).toContain(
-      'aria-label="hosted current review state"><span data-lane-label-tone="active"><span class="badge review-channel-position">Up next</span></span></span>',
+      'aria-label="hosted current review state"><span data-lane-label-tone="active"><span class="visually-hidden" role="status">hosted execution: Up next</span><span class="badge review-channel-position">Up next</span></span></span>',
     );
     expect(selected).not.toContain(
-      'aria-label="cli current review state"><span data-lane-label-tone="active"><span class="badge review-channel-position">Up next</span></span></span>',
+      'aria-label="cli current review state"><span data-lane-label-tone="active"><span class="visually-hidden" role="status">cli execution: Up next</span><span class="badge review-channel-position">Up next</span></span></span>',
     );
   });
   it('keeps an already-started review visible after head movement', () => {
@@ -724,10 +724,10 @@ describe('truthful stored review presentation', () => {
       /aria-label="hosted current review state"[\s\S]*?>Carried work<\/span>[\s\S]*?holds new reviews/u,
     );
     expect(html).toContain(
-      'aria-label="cli current review state"><span data-lane-label-tone="active"><span class="badge review-channel-position">Up next</span></span></span>',
+      'aria-label="cli current review state"><span data-lane-label-tone="active"><span class="visually-hidden" role="status">cli execution: Up next</span><span class="badge review-channel-position">Up next</span></span></span>',
     );
     expect(html).not.toContain(
-      'aria-label="hosted current review state"><span data-lane-label-tone="active"><span class="badge review-channel-position">Up next</span></span></span>',
+      'aria-label="hosted current review state"><span data-lane-label-tone="active"><span class="visually-hidden" role="status">hosted execution: Up next</span><span class="badge review-channel-position">Up next</span></span></span>',
     );
     const attempt = {
       channel: 'hosted',
