@@ -75,6 +75,8 @@ type observation struct {
 	// renotify tells the operators again about an open issue whose cause
 	// changed (a red branch failing on a different set of checks).
 	renotify bool
+	// An explicit report commits before its best-effort opening delivery.
+	deferOpeningNotice bool
 	// project and recipient make this an owned condition: only the
 	// recipient worker is told, and it never reaches the operators.
 	project, recipient, excludedWorker string
@@ -296,10 +298,12 @@ func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o ob
 			return err
 		}
 		issue = Issue{ID: id, Kind: o.kind, Subject: o.subject, Severity: o.severity, State: "open", FirstSeenAt: at, LastSeenAt: at, Occurrences: 1, Detail: o.detail, ProjectID: o.project, Recipient: o.recipient}
-		if sent, err := notifyIssue(ctx, tx, ops, issue, "open", now); err != nil {
-			return err
-		} else if sent {
-			issue.NotifiedAt = at
+		if !o.deferOpeningNotice {
+			if sent, err := notifyIssue(ctx, tx, ops, issue, "open", now); err != nil {
+				return err
+			} else if sent {
+				issue.NotifiedAt = at
+			}
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO instance_health_issues(`+issueColumns+`,clear_pushed_at) VALUES(?,?,?,?,?,?,?,?,?,'','',?,0,'','',?,?,'',?,'')`, issue.ID, issue.Kind, issue.Subject, issue.Severity, issue.State, issue.FirstSeenAt, issue.LastSeenAt, issue.Occurrences, issue.Detail, issue.NotifiedAt, issue.ProjectID, issue.Recipient, o.excludedWorker)
 		return err
@@ -323,6 +327,32 @@ func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o ob
 	issue.Severity, issue.Detail = severity, o.detail
 	_, err = notify(ctx, tx, ops, issue, "changed:"+at, noticeBody(issue, "issue changed"))
 	return err
+}
+
+// deliverReportedOpening runs after the authorized report has committed. It
+// may race the monitor or a resolution; only an open, pending report can send.
+func deliverReportedOpening(ctx context.Context, store *core.Store, id string) error {
+	return store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+ WHERE id=? AND state='open' AND notified_at='' AND recipient='' AND kind IN ('wake_failed','wake_stuck','controller_fault')`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ops, err := readOperators(ctx, tx)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		sent, err := notifyIssue(ctx, tx, ops, issue, "open", now)
+		if err != nil || !sent {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, stamp(now), issue.ID)
+		return err
+	})
 }
 
 func resolve(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, at, note string) error {

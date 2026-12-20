@@ -134,6 +134,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		var pendingOpening string
 		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.report", Target: worker + ":" + kind, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if err := core.CheckWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
@@ -150,11 +151,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 				} else if detail == "" {
 					detail = "Reported by the worker wake helper."
 				}
-				ops, err := readOperators(ctx, tx)
-				if err != nil {
-					return nil, err
-				}
-				if err = observe(ctx, tx, ops, now, observation{kind: kind, subject: subject, severity: "warning", escalate: reportEscalate, detail: detail}); err != nil {
+				if err := observe(ctx, tx, operators{}, now, observation{kind: kind, subject: subject, severity: "warning", escalate: reportEscalate, detail: detail, deferOpeningNotice: true}); err != nil {
 					return nil, err
 				}
 			} else {
@@ -177,8 +174,16 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			if err != nil {
 				return nil, err
 			}
+			if body.State == "open" && issue.NotifiedAt == "" {
+				pendingOpening = issue.ID
+			}
 			return ReportResult{Outcome: body.State, Issue: &issue}, nil
 		})
+		if err == nil && pendingOpening != "" {
+			// The report and its replay receipt are committed. If delivery fails,
+			// the pending issue stays visible and the monitor retries its notice.
+			_ = deliverReportedOpening(r.Context(), store, pendingOpening)
+		}
 		respond(w, json.RawMessage(raw), err)
 	}
 }
