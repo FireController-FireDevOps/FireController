@@ -219,3 +219,31 @@ func TestReviewActivityClientAcceptsHistoricalOffsetSeconds(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewActivityClientAcceptsZeroInstant(t *testing.T) {
+	const zero = "0001-01-01T00:00:00Z"
+	options := client.ReviewActivityOptions{Since: zero, Until: "0001-01-01T01:00:00Z"}
+	if err := client.ValidateReviewActivityOptions(options); err != nil {
+		t.Fatalf("valid explicit zero instant refused: %v", err)
+	}
+	if client.ValidateReviewActivityOptions(client.ReviewActivityOptions{Until: zero}) == nil {
+		t.Fatal("missing since accepted")
+	}
+	options = client.ReviewActivityOptions{Since: "0000-12-31T23:30:00Z", Until: "0001-01-01T00:30:00Z"}
+	v := client.ReviewActivity{ProjectID: "project-one", AsOf: "2026-01-01T00:00:00Z", Since: options.Since, Until: options.Until, Timezone: "UTC", Buckets: []client.ReviewActivityBucket{
+		{Since: options.Since, Until: zero, Label: "0000-12-31T23:00:00Z", Partial: true},
+		{Since: zero, Until: options.Until, Label: zero, Partial: true},
+	}, Coverage: client.ReviewActivityCoverage{Basis: "current_retained_results", Limits: []string{"Retained source only."}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		write(w, 200, v)
+	}))
+	defer server.Close()
+	got, err := newClient(t, server).ReviewActivity(t.Context(), options)
+	if err != nil || !reflect.DeepEqual(got, v) {
+		t.Fatalf("valid zero bucket boundary not retained: %#v, %v", got, err)
+	}
+}
