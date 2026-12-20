@@ -12,14 +12,27 @@ func reviewDeferredArguments(raw json.RawMessage) (arguments, error) {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
-	if len(raw) > 8192 || strictjson.Decode(raw, &args.reviewDeferred) != nil || client.ValidateReviewDeferredOptions(args.reviewDeferred) != nil {
+	var supplied map[string]json.RawMessage
+	if len(raw) > 8192 || strictjson.Validate(raw) != nil || json.Unmarshal(raw, &supplied) != nil || supplied == nil {
+		return args, invalidArguments()
+	}
+	for _, key := range []string{"pull_number", "limit"} {
+		if field, ok := supplied[key]; ok {
+			normalized, err := normalizeIntegerArgument(field)
+			if err != nil {
+				return args, err
+			}
+			supplied[key] = normalized
+		}
+	}
+	normalized, err := json.Marshal(supplied)
+	if err != nil || strictjson.Decode(normalized, &args.reviewDeferred) != nil ||
+		client.ValidateReviewDeferredOptions(args.reviewDeferred) != nil {
 		return args, invalidArguments()
 	}
 	// The client uses zero values to mean omitted. At the wire boundary an
 	// explicitly supplied zero, empty string, or null is invalid instead.
-	var supplied map[string]json.RawMessage
-	if json.Unmarshal(raw, &supplied) != nil ||
-		(supplied["pull_number"] != nil && args.reviewDeferred.PullNumber == 0) ||
+	if (supplied["pull_number"] != nil && args.reviewDeferred.PullNumber == 0) ||
 		(supplied["limit"] != nil && args.reviewDeferred.Limit == 0) ||
 		(supplied["cursor"] != nil && args.reviewDeferred.Cursor == "") {
 		return args, invalidArguments()

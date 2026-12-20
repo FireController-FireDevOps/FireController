@@ -1049,3 +1049,35 @@ it.each([
     });
   }
 });
+
+it('keeps comparison characters and backticks inside an HTML code pair', () => {
+  const detail = 'Use <code>a < b and `x`</code>.';
+  const { rationale, full } = reviewProviderText(detail, '');
+  for (const output of [rationale, full]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [{ value: 'Use ' }, { type: 'inlineCode', value: 'a < b and `x`' }, { value: '.' }],
+    });
+  }
+});
+
+it('drops an empty HTML code pair without inserting literal backticks', () => {
+  expect(reviewProviderText('Use <code></code>.', '')).toMatchObject({ rationale: 'Use .', full: 'Use .' });
+});
+
+it('uses emphasis delimiters that do not reinterpret literal underscores', () => {
+  const { rationale, full } = reviewProviderText('Use <em>a_ b</em>.', '');
+  for (const output of [rationale, full]) {
+    expect(fromMarkdown(output).children[0]).toMatchObject({
+      type: 'paragraph',
+      children: [{ value: 'Use ' }, { type: 'emphasis', children: [{ value: 'a_ b' }] }, { value: '.' }],
+    });
+  }
+});
+
+it('keeps paragraph separation when blank lines skip metadata parsing', () => {
+  expect(reviewProviderText('First.\n \t\n\nSecond.', '')).toMatchObject({
+    rationale: 'First.\n\nSecond.',
+    full: 'First.\n\nSecond.',
+  });
+});
