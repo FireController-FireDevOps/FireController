@@ -12,11 +12,10 @@ export function ReviewAttemptBadge({
   status: ReviewAttemptStatus;
   submittedAt?: string;
 }) {
-  const className = status.kind
-    ? `badge review-channel-position review-attempt-state review-attempt-${status.kind}`
-    : 'badge review-channel-position';
+  const kindClass = status.kind ? `review-attempt-state review-attempt-${status.kind}` : undefined;
+  const className = kindClass ? `badge review-channel-position ${kindClass}` : 'badge review-channel-position';
+  const cause = status.cause && !/[.!?]$/u.test(status.cause) ? `${status.cause}.` : status.cause;
   if (!status.activity) {
-    const cause = status.cause && !/[.!?]$/u.test(status.cause) ? `${status.cause}.` : status.cause;
     const requestTime = submittedAt ? `Request acknowledged ${relativeAge(submittedAt)}.` : undefined;
     const description = [cause, requestTime, status.description].filter(Boolean).join(' ') || undefined;
     // Tap opens the same detail a mouse hover shows.
@@ -25,7 +24,7 @@ export function ReviewAttemptBadge({
         <ReviewLaneDetailsBadge
           channel={channel}
           text={status.text}
-          className={status.kind ? `review-attempt-state review-attempt-${status.kind}` : undefined}
+          className={kindClass}
         >
           <span>{description}</span>
         </ReviewLaneDetailsBadge>
@@ -73,8 +72,9 @@ export function ReviewAttemptBadge({
             ? { label: 'Preparation began', value: activity.startedAt }
             : undefined;
   return (
-    <ReviewLaneDetailsBadge key={JSON.stringify([channel, status.text, activity])} channel={channel} text={shown}>
-      <span>{activity.explanation}</span>
+    <ReviewLaneDetailsBadge key={JSON.stringify([channel, status.text, activity])} channel={channel} text={shown} className={kindClass}>
+      {[...new Set([activity.explanation, cause, status.description].filter(Boolean))].map((detail) =>
+        <span key={detail}>{detail}</span>)}
       {timing && (
         <span>
           {timing.label}: <time dateTime={timing.value}>{relativeAge(timing.value)}</time>
