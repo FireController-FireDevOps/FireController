@@ -1,0 +1,10 @@
+.review-window-position {
+  color: var(--fc-surface_muted, #897578);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-window-topology {
+  margin: 0.25rem 0 0.5rem;
+  font-size: 0.78rem;
+}

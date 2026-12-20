@@ -41,6 +41,8 @@ All paths below are relative to `/api/v1/projects/{project_id}`. Existing instan
 | `GET /reviews/pulls/{number}/runs` | Newest-first run summaries with cursor pagination. |
 | `GET /reviews/runs/{run_id}` | One run with its recorded findings, decisions and fix evidence. |
 
+The browser retains the Active review queue and Finished PR history, with explicit links to Recent queue and merges and Merged PRs only. Recent uses the same stored topology projection and signed page cursor; it does not start reviews or change priority. Round panes use the retained timeline view, keeping the newest round on the right and fetching older pages only through the existing snapshot-bound continuation.
+
 Queue, run and attempt lists default to 20 items and accept `limit` up to 100 and an optional signed `cursor`. Pull and run detail accept an optional `snapshot`; run and attempt lists accept it too. The run list also accepts an optional `channel` of `hosted`, `cli`, `subagent` or `manual`; filtering precedes the page limit and continuation cursors bind the selected channel. Archive cursors retain the selected snapshot. Each configured response identifies its project, revision, snapshot, source, observed time and recorded time. An unconfigured queue has `configured:false`, revision zero, empty metadata and an empty item list. No empty result implies passing coverage.
 
 Canonical run detail also supports `page=true` with a default of 20 findings
