@@ -89,6 +89,20 @@ FROM normalized WHERE NOT ?3 OR (epoch,fraction)<(?4,?5) OR (epoch,fraction)=(?4
 ORDER BY epoch DESC,fraction DESC,run_id,position LIMIT ?8`
 }
 
+// validRetainedDeferredDecisionTime reads the bounded Go timestamp format
+// accepted by historical decision producers. New observations and imports still
+// use the canonical parser; this read does not rewrite the date or cursor.
+func validRetainedDeferredDecisionTime(value string) bool {
+	if value == "" {
+		return true
+	}
+	if !validText(value, 64, true) {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, value)
+	return err == nil
+}
+
 // ReadDeferredFindings pages the project's current deferred findings. It is a
 // provider-free read of retained decisions; it changes nothing.
 func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Scope, pull int64, limit int, cursor string) (DeferredFindings, error) {
@@ -150,10 +164,8 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 			}
 			// DecidedAt is the projected source or receiving decision. The extra
 			// row only proves continuation; validate it when its own page is read.
-			if len(out.Items) < limit {
-				if _, err := parseTimestamp(item.DecidedAt, false); err != nil {
-					return core.Fail("storage_unavailable", "The stored deferred decision timestamp is invalid.", http.StatusInternalServerError)
-				}
+			if len(out.Items) < limit && !validRetainedDeferredDecisionTime(item.DecidedAt) {
+				return core.Fail("storage_unavailable", "The stored deferred decision timestamp is invalid.", http.StatusInternalServerError)
 			}
 			out.Items = append(out.Items, item)
 		}

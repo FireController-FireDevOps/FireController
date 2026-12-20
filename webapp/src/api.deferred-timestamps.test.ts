@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { Api, validTimestamp } from './api';
 import { relativeAge } from './relative-time';
+import { retainedTimestampMillis } from './retained-timestamp';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -19,6 +20,7 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     '2026-11-01T1:00:00,123456789-01:00',
     '2026-11-01T1:00:00,' + '1'.repeat(44) + 'Z',
     '2026-11-02T01:00:00+24:00',
+    '2026-11-01T1:00:00,1+24:00',
     '2026-10-31T1:00:00,1-24:00',
     '2026-11-02T01:30:00+24:30',
     '2026-10-31T1:00:00,1-23:60',
@@ -91,4 +93,11 @@ it('renders retained spellings as relative ages, including a numeric offset', ()
   expect(relativeAge('2026-11-01T01:00:00,1Z', now)).toBe('1h 3m ago');
   expect(relativeAge('2026-11-01T1:00:00.123456789Z', now)).toBe('1h 3m ago');
   expect(relativeAge('2026-11-01T1:00:00,123456789-01:00', now)).toBe('3m ago');
+});
+
+it('maps the exact retained Go offset example to the same UTC instant', () => {
+  const value = '2026-11-01T1:00:00,1+24:00';
+  const utc = Date.parse('2026-10-31T01:00:00.100Z');
+  expect(retainedTimestampMillis(value)).toBe(utc);
+  expect(relativeAge(value, utc + 3 * 60_000)).toBe('3m ago');
 });

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeferredPaginationUsesChronologyAndRetainsWireTimestamps(t *testing.T) {
@@ -142,5 +143,61 @@ func TestDeferredFindingsQueryUsesDeferredIndex(t *testing.T) {
 	}
 	if rows.Err() != nil || !strings.Contains(plan.String(), "USING INDEX review_finding_versions_deferred") {
 		t.Fatal("deferred findings must read only deferred and routed versions", plan.String(), rows.Err())
+	}
+}
+
+func TestDeferredPaginationPreservesHistoricallyAcceptedGoTimestamp(t *testing.T) {
+	const retained = "2026-11-01T1:00:00,1+24:00"
+	const equivalent = "2026-10-31T01:00:00.1Z"
+	goDate, err := time.Parse(time.RFC3339Nano, retained)
+	if err != nil || goDate.UTC().Format(time.RFC3339Nano) != equivalent {
+		t.Fatalf("fixture must be a Go timestamp for the expected UTC instant: %v %v", goDate, err)
+	}
+	if _, err := parseTimestamp(retained, false); err == nil {
+		t.Fatal("fresh observation parser must still reject the historical spelling")
+	}
+
+	f := newAPIFixture(t)
+	pull := nativePull(7)
+	run := nativeRun("deferred-retained-go-offset")
+	run.Accepted, run.Found = 0, 2
+	first := run.Findings[0]
+	first.Disposition, first.DecidedAt = "deferred", equivalent
+	first.FixSHA, first.ProofNote, first.ResolvedAt = "", "", ""
+	second := first
+	second.SourceFindingID += "-older"
+	second.DecidedAt = "2026-10-31T01:00:00.099999999Z"
+	run.Findings = []Finding{first, second}
+	pull.Runs = []RunInput{run}
+	f.observe(t, reviewRequest(0, []PullInput{pull}), "deferred-retained-go-offset")
+
+	// Model the exact bytes a previously accepted producer retained. Fresh
+	// write validation is not used to reinterpret the already-existing row.
+	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_finding_versions SET decided_at=? WHERE project_id=? AND source_finding_id=?`, retained, f.project, first.SourceFindingID); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/projects/" + f.project + "/reviews/deferred?limit=1"
+	read := func(path string) DeferredFindings {
+		t.Helper()
+		w := f.call(http.MethodGet, path, f.readToken, "", nil)
+		var got DeferredFindings
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("retained read refused: %d %s", w.Code, w.Body)
+		}
+		return got
+	}
+	page := read(path)
+	if page.Total != 2 || len(page.Items) != 1 || page.Items[0].SourceFindingID != first.SourceFindingID ||
+		page.Items[0].DecidedAt != retained || !page.HasMore || page.Cursor == "" {
+		t.Fatalf("current read must return the unmodified historical instant first: %+v", page)
+	}
+	page = read(path + "&cursor=" + url.QueryEscape(page.Cursor))
+	if page.Total != 2 || len(page.Items) != 1 || page.Items[0].SourceFindingID != second.SourceFindingID ||
+		page.Items[0].DecidedAt != second.DecidedAt || page.HasMore || page.Cursor != "" {
+		t.Fatalf("next page must use the same exact UTC order without repeats: %+v", page)
+	}
+	var stillStored string
+	if err := f.store.DB().QueryRow(`SELECT decided_at FROM review_finding_versions WHERE project_id=? AND source_finding_id=?`, f.project, first.SourceFindingID).Scan(&stillStored); err != nil || stillStored != retained {
+		t.Fatalf("read changed the retained timestamp: %q %v", stillStored, err)
 	}
 }
