@@ -149,19 +149,21 @@ func (e *Engine) cliAccountFree(ctx context.Context, q EvidenceQuery, provider, 
 // cliObservedSQL is the indexed observation time, qualified for alias p.
 var cliObservedSQL = strings.ReplaceAll(core.ReviewCLIPreflightObservedSQL, "body_json", "p.body_json")
 
+// Canonical observations are UTC RFC3339Nano. Within one indexed millisecond,
+// right-padding the fractional digits makes their text order chronological.
+var cliObservedFractionSQL = "CASE WHEN substr(json_extract(p.body_json,'$.observation.observed_at'),20,1)='.' THEN substr(substr(json_extract(p.body_json,'$.observation.observed_at'),21,length(json_extract(p.body_json,'$.observation.observed_at'))-21)||'000000000',1,9) ELSE '000000000' END"
+
+var cliCapacityCandidateSQL = `SELECT a.project_id, a.id
+	FROM review_cli_preflight p INDEXED BY review_cli_preflight_observed
+	CROSS JOIN review_execution_attempts a ON a.id=p.attempt_id
+	WHERE a.provider=? AND a.account=? AND ` + cliObservedSQL + ` IS NOT NULL
+	ORDER BY ` + cliObservedSQL + ` DESC, ` + cliObservedFractionSQL + ` DESC, a.id LIMIT ?`
+
 // The newest candidate is not necessarily valid or still bound to the
 // account. Validate a bounded set with the authoritative allowance reader,
 // skipping damaged records rather than laundering them into account state.
 func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, account string) (int64, time.Time, error) {
-	// Walk the observation-time index newest first; the outer ordering keeps
-	// the exact tie-break among a margin of the newest records.
-	rows, err := q.QueryContext(ctx, `SELECT project_id,id FROM (
-		SELECT a.project_id, a.id, `+cliObservedSQL+` AS observed, json_extract(p.body_json,'$.observation.observed_at') AS text
-		FROM review_cli_preflight p INDEXED BY review_cli_preflight_observed
-		CROSS JOIN review_execution_attempts a ON a.id=p.attempt_id
-		WHERE a.provider=? AND a.account=? AND `+cliObservedSQL+` IS NOT NULL
-		ORDER BY `+cliObservedSQL+` DESC LIMIT ?
-	) ORDER BY observed DESC, text DESC, id LIMIT ?`, provider, account, 4*cliCapacityObservationCandidates, cliCapacityObservationCandidates)
+	rows, err := q.QueryContext(ctx, cliCapacityCandidateSQL, provider, account, cliCapacityObservationCandidates)
 	if err != nil {
 		return 0, time.Time{}, err
 	}

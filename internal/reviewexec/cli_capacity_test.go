@@ -1,9 +1,13 @@
 package reviewexec
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func parallelCLIFixture(t *testing.T, limit int) (*attemptFixture, []Attempt) {
@@ -275,4 +279,53 @@ func TestParallelCLIConsumptionSurvivesProcessExitAndSettlement(t *testing.T) {
 	}
 	countAt(snapshot, 1)
 	countAt(snapshot.Add(3*time.Second), 0)
+}
+
+func TestCLICapacityCandidatesOrderFullPrecisionBeforeLimit(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx := t.Context()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TABLE review_cli_preflight(attempt_id TEXT PRIMARY KEY, body_json TEXT)")
+	exec("CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY, project_id TEXT, provider TEXT, account TEXT)")
+	exec("CREATE INDEX review_cli_preflight_observed ON review_cli_preflight(" + core.ReviewCLIPreflightObservedSQL + ")")
+	add := func(id, observed string) {
+		t.Helper()
+		exec("INSERT INTO review_execution_attempts VALUES(?,'project','provider','account')", id)
+		exec("INSERT INTO review_cli_preflight VALUES(?,json_object('observation',json_object('observed_at',?)))", id, observed)
+	}
+	second := "2026-12-20T12:30:30"
+	add("newest", second+".500100001Z")
+	add("next", second+".5001Z")
+	for i := 0; i < 4*cliCapacityObservationCandidates+1; i++ {
+		add(fmt.Sprintf("older-%02d", i), second+".5Z")
+	}
+	rows, err := db.QueryContext(ctx, cliCapacityCandidateSQL, "provider", "account", cliCapacityObservationCandidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var project, id string
+		if err := rows.Scan(&project, &id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != cliCapacityObservationCandidates || ids[0] != "newest" || ids[1] != "next" {
+		t.Fatalf("exact timestamps must select the two newest candidates before limiting: %v", ids)
+	}
 }
