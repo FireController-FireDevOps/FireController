@@ -204,11 +204,11 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMessageKindLifecycle` and `TestMCPMessageKindRoundTrip`.
 
-### B28 Schema changes make a fresh managed backup due at startup
+### B28 Schema changes made a fresh managed backup due at startup (historical donor)
 
-- **Rule.** A schema version mismatch in the newest retained managed bundle advances the [local schedule](backups.md#managed-scheduling-and-retention) to startup. The [offsite batch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/offsite-backups.md#coordinated-destinations) reports `unchanged` when version mismatch prevents it from selecting a new source.
+- **Rule (historical donor).** A schema version mismatch in the newest retained managed bundle advances the local schedule to startup. The [offsite batch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/offsite-backups.md#coordinated-destinations) reports `unchanged` when version mismatch prevents it from selecting a new source. This checkout’s [managed schedule](backups.md#managed-scheduling-and-retention) preserves a future due time on restart when the current generation and configuration are unchanged; a schema change alone does not make the backup immediately due.
 - **Why.** A schema-changing deploy can leave the newest local bundle incompatible until the next scheduled snapshot.
-- **Pinned by.** `TestManagedRestartAdvancesDueTimeForRetainedSchemaChange` and `TestBatchSkipsStaleSchemaUntilFreshBackupArrives`.
+- **Pinned by (historical donor).** `TestManagedRestartAdvancesDueTimeForRetainedSchemaChange` and `TestBatchSkipsStaleSchemaUntilFreshBackupArrives`.
 
 ### Deploy requests a safe stop for running backups
 

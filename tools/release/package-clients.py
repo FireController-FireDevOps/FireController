@@ -156,6 +156,25 @@ def build_target(metadata):
     return target.get("GOOS"), target.get("GOARCH")
 
 
+def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
+    """Qualify a private copy of exactly the bytes retained for the archive."""
+    binaries = {}
+    with tempfile.TemporaryDirectory(prefix=".fc-client-build-") as temporary:
+        for name in ("fc", "fcd", "fcmcp"):
+            filename = name + suffix
+            body = (Path(binary_dir) / filename).read_bytes()
+            snapshot = Path(temporary) / filename
+            snapshot.write_bytes(body)
+            metadata = subprocess.check_output(["go", "version", "-m", str(snapshot)], text=True, **artifact_lease_options())
+            if "vcs.revision=" + revision + "\n" not in metadata or "vcs.modified=false\n" not in metadata:
+                raise ValueError("binary does not identify a clean build of the selected revision: " + name)
+            if build_target(metadata) != expected_target:
+                raise ValueError("binary does not identify the selected Go build target: " + name)
+            binaries[filename] = body
+            snapshot.unlink()
+    return binaries
+
+
 def package(binary_dir, platform, destination, revision):
     artifact_lease_options()  # Refuse invalid enrollment before packaging writes.
     root = Path(__file__).resolve().parents[2]
@@ -168,15 +187,7 @@ def package(binary_dir, platform, destination, revision):
         raise ValueError("package revision does not match this checkout")
     expected_target = tuple(platform.split("-"))
     suffix = ".exe" if expected_target[0] == "windows" else ""
-    binaries = {}
-    for name in ("fc", "fcd", "fcmcp"):
-        path = Path(binary_dir) / (name + suffix)
-        metadata = subprocess.check_output(["go", "version", "-m", str(path)], text=True, **artifact_lease_options())
-        if "vcs.revision=" + revision + "\n" not in metadata or "vcs.modified=false\n" not in metadata:
-            raise ValueError("binary does not identify a clean build of the selected revision: " + name)
-        if build_target(metadata) != expected_target:
-            raise ValueError("binary does not identify the selected Go build target: " + name)
-        binaries[name + suffix] = path.read_bytes()
+    binaries = qualified_native_binaries(binary_dir, suffix, revision, expected_target)
     public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env(), **artifact_lease_options())
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
@@ -552,6 +563,8 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
         raise ValueError("existing account plugin name does not satisfy Agent Plugins 1.0.0")
     if "skills" in base and base["skills"] != "./skills/":
         raise ValueError("account overlay cannot preserve a non-default skills path")
+    if "mcpServers" in base:
+        raise ValueError("account overlay cannot preserve legacy mcpServers in portable mcp.json")
     files = plugin_files(revision, published_source=published_source)
     count = json.loads(files["source.json"])["version"].rsplit(".", 1)[1]
     base_version = base.get("version") or "1.0.0"
