@@ -155,43 +155,6 @@ func TestSingleLoginRequestStartsOnConfiguredList(t *testing.T) {
 	}
 }
 
-func TestPublicCLIAccountDispatchIsScopedToExactRepository(t *testing.T) {
-	for _, tc := range []struct {
-		publicIDs []int64
-		dispatch  bool
-	}{{[]int64{801}, true}, {[]int64{800, 801}, true}, {[]int64{802, 803}, false}} {
-		f := roundFixture(t)
-		roundGrant(t, f, 2, "cli", 0, 2, 8, "cli-public-rounds")
-		caps := slices.Clone(attemptCapabilities)
-		primary, alternate := caps[0].Account, caps[1].Account
-		caps[0].CLIAccounts = []CLIAccount{
-			{Account: primary, Fingerprint: strings.Repeat("a", 64)},
-			{Account: alternate, Fingerprint: strings.Repeat("f", 64), PublicRepositoryIDs: tc.publicIDs},
-		}
-		var err error
-		f.e, err = New(f.store, caps)
-		if err != nil {
-			t.Fatal(err)
-		}
-		queued := f.enqueue(t, attemptProject, "public-cli", "cli", 2, 1)
-		driver := &cliPoolTestDriver{engine: f.e, exhaustAccount: primary}
-		drivers := map[string]Driver{caps[0].ID: driver}
-		for range 2 {
-			if err := f.e.processNext(t.Context(), drivers); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if tc.dispatch {
-			if !slices.Equal(driver.dispatched, []string{alternate}) {
-				t.Fatal("public scoped alternate did not dispatch", driver.prepared)
-			}
-		} else if len(driver.dispatched) != 0 || !slices.Equal(driver.prepared, []string{primary}) ||
-			cliWaitRead(t, f, queued.ID).State != "queued" {
-			t.Fatal("a different repository tried the public scoped login", driver.prepared, driver.dispatched)
-		}
-	}
-}
-
 func TestQueuedCLIRequestUsesLoginsConfiguredAtStart(t *testing.T) {
 	f := roundFixture(t)
 	roundGrant(t, f, 2, "cli", 0, 2, 8, "cli-list-change-rounds")
@@ -235,7 +198,7 @@ func TestCLIWorkerSlotsGrowWithLoginsUpToTheMemoryCap(t *testing.T) {
 	}
 	caps[0].CLIAccounts = append(caps[0].CLIAccounts,
 		CLIAccount{Account: other, Fingerprint: strings.Repeat("f", 64)},
-		CLIAccount{Account: "third-login", Fingerprint: strings.Repeat("c", 64), PublicRepositoryIDs: []int64{801}})
+		CLIAccount{Account: "third-login", Fingerprint: strings.Repeat("c", 64)})
 	if e, err = New(nil, caps, WithCLIParallelLimit(2)); err != nil || e.cliWorkerSlots() != 6 {
 		t.Fatal("three logins at two runs need six CLI workers; the slot setting gates starts", err)
 	}

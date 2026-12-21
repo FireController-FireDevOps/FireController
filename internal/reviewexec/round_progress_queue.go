@@ -183,11 +183,7 @@ func (e *Engine) readQueueSlotHolders(ctx context.Context, tx *sql.Tx, operation
 		}
 		if pooled {
 			accounts = accounts[:0]
-			eligible, err := cliAccountsForProject(ctx, tx, capability, true, operation.ProjectID)
-			if err != nil {
-				return nil
-			}
-			for _, login := range eligible {
+			for _, login := range capability.cliAccounts(true) {
 				accounts = append(accounts, login.Account)
 			}
 		}

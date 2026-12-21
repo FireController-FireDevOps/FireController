@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -222,7 +221,7 @@ func TestCLICredentialListResolvesEveryAccount(t *testing.T) {
 	}
 }
 
-func TestCLICredentialListRejectsAmbiguousOrUnauthorizedAccounts(t *testing.T) {
+func TestCLICredentialListRejectsAmbiguousAccounts(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		ids  []string
@@ -237,10 +236,6 @@ func TestCLICredentialListRejectsAmbiguousOrUnauthorizedAccounts(t *testing.T) {
 		}},
 		{name: "inline and list", ids: []string{"developer-a"}, edit: func(input, cap map[string]any) {
 			cap["authentication_environment"] = input["cli_authentication_profiles"].([]any)[0].(map[string]any)["authentication_environment"]
-		}},
-		{name: "different organization", ids: []string{"developer-b"}, edit: func(input, _ map[string]any) {
-			input["cli_authentication_profiles"].([]any)[1].(map[string]any)["organization"] = "other-team"
-			input["capabilities"].([]any)[2].(map[string]any)["organization"] = "other-team"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,7 +253,7 @@ func TestCLICredentialListRejectsAmbiguousOrUnauthorizedAccounts(t *testing.T) {
 	}
 }
 
-func TestPublicRepositoryCLIProfileKeepsPrimaryAndHostedBinding(t *testing.T) {
+func TestCLIProfileFromAnotherOrganizationJoinsThePool(t *testing.T) {
 	input := profileCatalogFixture(t)
 	caps := input["capabilities"].([]any)
 	primary := caps[0].(map[string]any)
@@ -279,28 +274,14 @@ func TestPublicRepositoryCLIProfileKeepsPrimaryAndHostedBinding(t *testing.T) {
 	secondary := input["cli_authentication_profiles"].([]any)[1].(map[string]any)
 	secondary["organization"] = "other-login-context"
 	primary["cli_profiles"] = []string{"developer-a", "developer-b"}
-	if _, err := loadProfileCatalog(t, input); err == nil {
-		t.Fatal("an unrelated login without a public scope was accepted")
-	}
-	for _, invalid := range []any{nil, 42, []int64{}, []int64{0}, []int64{-1}, []int64{42, 42}} {
-		secondary["public_repository_ids"] = invalid
-		if _, err := loadProfileCatalog(t, input); err == nil {
-			t.Fatalf("accepted invalid public repository: %v", invalid)
-		}
-	}
-	secondary["public_repository_ids"] = []int64{42, 43}
 	result, err := loadProfileCatalog(t, input)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("a login in its own CodeRabbit organization was refused", err)
 	}
 	before, after := base.Capabilities[0], result.Capabilities[0]
 	login := after.CLIAccounts[1]
 	if before.Fingerprint != after.Fingerprint || before.CLIAccounts[0].Fingerprint != after.CLIAccounts[0].Fingerprint ||
-		!slices.Equal(login.PublicRepositoryIDs, []int64{42, 43}) || login.Organization != "other-login-context" || login.Hosted != nil {
-		t.Fatal("public-only login changed either primary fingerprint or escaped its own binding")
-	}
-	primary["cli_profiles"] = []string{"developer-b", "developer-a"}
-	if _, err := loadProfileCatalog(t, input); err == nil {
-		t.Fatal("public-only login cannot be primary")
+		login.Organization != "other-login-context" || login.Hosted != nil || login.GitHubCredential() != "fixture-github-token" {
+		t.Fatal("a pooled login changed the primary fingerprint, lost its own organization or the project's GitHub credential")
 	}
 }

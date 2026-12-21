@@ -57,32 +57,8 @@ func (c Capability) cliAccounts(pooled bool) []Capability {
 	return result
 }
 
-// Project-specific selection never offers a restricted login for another
-// repository. The backup solver can inspect all accounts for its coarse scan;
-// only the exact project path can reserve a login.
-func cliAccountsForProject(ctx context.Context, q EvidenceQuery, capability Capability, pooled bool, project string) ([]Capability, error) {
-	if !pooled || project == "" || !slices.ContainsFunc(capability.CLIAccounts, func(login CLIAccount) bool { return len(login.PublicRepositoryIDs) != 0 }) {
-		return capability.cliAccounts(pooled), nil
-	}
-	var repository int64
-	if err := q.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repository); err != nil {
-		return nil, err
-	}
-	eligible := capability
-	eligible.CLIAccounts = make([]CLIAccount, 0, len(capability.CLIAccounts))
-	for _, login := range capability.CLIAccounts {
-		if len(login.PublicRepositoryIDs) == 0 || slices.Contains(login.PublicRepositoryIDs, repository) {
-			eligible.CLIAccounts = append(eligible.CLIAccounts, login)
-		}
-	}
-	return eligible.cliAccounts(true), nil
-}
-
 func (e *Engine) availableCLIAccount(ctx context.Context, q EvidenceQuery, capability Capability, pooled bool, now time.Time, project string) (string, time.Time, error) {
-	logins, err := cliAccountsForProject(ctx, q, capability, pooled, project)
-	if err != nil {
-		return "", time.Time{}, err
-	}
+	logins := capability.cliAccounts(pooled)
 	if full, err := cliInstanceFull(ctx, q); err != nil || full {
 		return "", time.Time{}, err
 	}

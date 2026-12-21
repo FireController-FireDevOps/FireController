@@ -32,7 +32,7 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 		groups[capability.ID] = hex.EncodeToString(digest[:])
 		binding := reviewexec.Capability{ID: capability.ID, Provider: "coderabbit", Account: capability.Account, Channels: capability.Channels, Fingerprint: capability.Fingerprint}
 		for _, account := range capability.CLIAccounts {
-			binding.CLIAccounts = append(binding.CLIAccounts, reviewexec.CLIAccount{Account: account.Account, Fingerprint: account.Fingerprint, PublicRepositoryIDs: account.PublicRepositoryIDs})
+			binding.CLIAccounts = append(binding.CLIAccounts, reviewexec.CLIAccount{Account: account.Account, Fingerprint: account.Fingerprint})
 		}
 		capabilities = append(capabilities, binding)
 	}
