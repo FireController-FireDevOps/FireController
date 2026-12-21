@@ -13,13 +13,13 @@ Inspect the intended repository's remotes and relevant project instructions. Ide
 
 A project owns one GitHub repository; one installation can serve several projects. Worker display names do not identify a project or grant access. Keep the server address, durable instance ID, project ID, worker ID and credential reference together in a private per-agent profile. There is no workspace-wide active profile.
 
-Use the installed `fc` and `fcd` binaries. If unavailable, build the matching application version from its checkout using the [development instructions](https://github.com/FireController-FireDevOps/FireController/blob/main/docs/development.md). Do not install a different server or agent integration implicitly.
+Use the installed `fc` and `fcd` binaries. If unavailable, build the matching application version from its checkout using its [matching development instructions](../../docs/development.md). Do not install a different server or agent integration implicitly.
 
 ## New installation or project
 
 Create only missing server resources. An existing project or worker skips its creation step; if this agent still needs a credential, complete the secret creation and credential registration below before private client setup. Proceed directly to private client setup only when the selected binding and a suitable private credential file already exist.
 
-A project manager does the whole setup with their own credential and `fc` (or the matching MCP tools); no administrator credential is needed. The [project lifecycle](https://github.com/FireController-FireDevOps/FireController/blob/main/docs/project-lifecycle.md) contract owns the details:
+A project manager does the whole setup with their own credential and `fc` (or the matching MCP tools); no administrator credential is needed. The [project lifecycle](../../docs/project-lifecycle.md) contract owns the details:
 
 1. `projects list` shows the projects you can read; `projects create --name NAME --repository OWNER/REPO --worker WORKER_NAME --key KEY` registers the repository, makes your credential its manager and creates the first worker. `repository_already_configured` means another project owns it: ask its manager for access instead of registering again.
 2. First generate the new owner-private credential file as described below, without replacing any existing secret. Then use `credentials grant --project PROJECT_ID --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY` to register the new worker's own credential. `--project` addresses the new project with the same manager credential.

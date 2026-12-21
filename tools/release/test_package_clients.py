@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -15,6 +16,17 @@ from urllib.parse import unquote, urlsplit
 spec = importlib.util.spec_from_file_location("package_clients", Path(__file__).with_name("package-clients.py"))
 clients = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(clients)
+
+
+def temporary_git_env():
+    env = clients.git_repository_env()
+    for key in tuple(env):
+        if key in ("GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR") or key.startswith(
+                ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+            env.pop(key)
+    # The temporary fixture needs no installed configuration, hooks or templates.
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return env
 
 
 class InstalledGuidanceTests(unittest.TestCase):
@@ -89,7 +101,7 @@ class InstalledGuidanceTests(unittest.TestCase):
 
     def test_real_release_archive_temp_install_link_closure_and_custom_metadata(self):
         root = Path(__file__).resolve().parents[2]
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clients.git_repository_env()).strip()
         check_output = subprocess.check_output
 
         def build_metadata(command, **kwargs):
@@ -231,45 +243,70 @@ class BundleTargetTests(unittest.TestCase):
                 self.assertFalse(destination.exists())
 
 
+class AccountArchivePublicationTests(unittest.TestCase):
+    def test_write_failure_leaves_no_output_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root, "base.json")
+            base.write_text('{"name":"fixture","version":"1.0.0"}')
+            output = Path(root, "update.tar.gz")
+            files = {"plugins/firecontroller/LICENSE": b"fixture license",
+                     "plugins/firecontroller/NOTICE": b"fixture attribution",
+                     "source.json": b'{"version":"0.1.1"}'}
+            with patch.object(clients, "plugin_files", return_value=files), contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(tarfile.TarFile, "addfile", side_effect=OSError("fixture write failure")):
+                    with self.assertRaisesRegex(OSError, "fixture write failure"):
+                        clients.account_plugin_archive("a" * 40, base, output)
+                self.assertEqual(list(Path(root).iterdir()), [base])
+                clients.account_plugin_archive("a" * 40, base, output)
+                completed = output.read_bytes()
+                with self.assertRaises(FileExistsError):
+                    clients.account_plugin_archive("a" * 40, base, output)
+                self.assertEqual(output.read_bytes(), completed)
+            with tarfile.open(output, "r:gz") as archive:
+                self.assertIn("plugin.json", archive.getnames())
+
+
 class OfflinePluginOutputTests(unittest.TestCase):
     def test_plugin_rejects_a_locally_shallow_checkout_before_archiving(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "source"
             shallow = root / "shallow"
-            subprocess.run(["git", "init", "-q", source], check=True)
+            env = temporary_git_env()
+            subprocess.run(["git", "init", "-q", "--template=", source], check=True, env=env)
             for message in ("first", "second"):
                 subprocess.run(
                     ["git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                      "-c", "commit.gpgsign=false",
                      "commit", "-qm", message, "--allow-empty"],
-                    check=True,
+                    check=True, env=env,
                 )
-            subprocess.run(["git", "clone", "-q", "--depth=1", source.as_uri(), shallow], check=True)
-            revision = subprocess.check_output(["git", "-C", shallow, "rev-parse", "HEAD"], text=True).strip()
+            subprocess.run(["git", "clone", "-q", "--depth=1", source.as_uri(), shallow], check=True, env=env)
+            revision = subprocess.check_output(["git", "-C", shallow, "rev-parse", "HEAD"], text=True, env=env).strip()
             with self.assertRaisesRegex(ValueError, "requires a complete, non-shallow Git checkout"):
                 clients.plugin_files(revision, root=shallow)
 
     def test_builds_both_marketplaces_at_exact_fixture_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
+        git_env = clients.git_repository_env()
         tracked = ("LICENSE", "NOTICE", "docs", "skills")
         # The comparison checkout can be shallow; this archive reads only
         # its committed tree. The new repository has complete fixture history.
-        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root)
+        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=git_env)
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             fixture = Path(tmp) / "source"
             fixture.mkdir()
             with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
                 archive.extractall(fixture, filter="data")
-            subprocess.run(["git", "init", "-q", "--template=", fixture], check=True)
-            subprocess.run(["git", "add", "-f", "--", *tracked], cwd=fixture, check=True)
+            subprocess.run(["git", "init", "-q", "--template=", fixture], check=True, env=git_env)
+            subprocess.run(["git", "add", "-f", "--", *tracked], cwd=fixture, check=True, env=git_env)
             subprocess.run(
                 ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                  "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + str(Path(tmp) / "no-hooks"),
                  "commit", "-qm", "tracked packaging fixture"],
-                cwd=fixture, check=True,
+                cwd=fixture, check=True, env=git_env,
             )
-            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=fixture, text=True).strip()
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=fixture, text=True, env=git_env).strip()
             output = Path(tmp) / "marketplace"
             clients.build_plugin(revision, output, root=fixture)
             self.assertEqual(json.loads((output / "source.json").read_text()),
@@ -280,7 +317,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 self.assertTrue((output / path).is_file(), path)
             packaged_readme = output / "README.md"
             self.assertIn("/blob/" + revision + "/docs/plugin.md", packaged_readme.read_text())
-            original_notice = subprocess.check_output(["git", "show", revision + ":NOTICE"], cwd=fixture)
+            original_notice = subprocess.check_output(["git", "show", revision + ":NOTICE"], cwd=fixture, env=git_env)
             self.assertEqual((output / "plugins/firecontroller/NOTICE").read_bytes(), original_notice)
             marker = output / "unrelated.txt"
             marker.write_text("keep this")
@@ -316,7 +353,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             base.write_text('{"name":"synthetic","version":"1.2.3"}')
             output = Path(tmp) / "overlay.tar.gz"
             output.write_bytes(b"existing owner file")
-            synthetic_plugin = {"source.json": b'{"version":"0.1.42"}'}
+            synthetic_plugin = {"plugins/firecontroller/LICENSE": b"fixture license",
+                           "plugins/firecontroller/NOTICE": b"fixture attribution",
+                           "source.json": b'{"version":"0.1.42"}'}
             with patch.object(clients, "plugin_files", return_value=synthetic_plugin):
                 with self.assertRaises(FileExistsError):
                     clients.account_plugin_archive("a" * 40, base, output)
@@ -339,7 +378,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             }
             base.write_text(json.dumps(existing))
             output = Path(tmp) / "overlay.tar.gz"
-            payload = {"source.json": b'{"version":"0.1.42"}',
+            payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                           "plugins/firecontroller/NOTICE": b"fixture attribution",
+                           "source.json": b'{"version":"0.1.42"}',
                        "plugins/firecontroller/skills/firecontroller-onboard/SKILL.md": b"synthetic skill"}
             with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
                 clients.account_plugin_archive("a" * 40, base, output)
@@ -353,8 +394,11 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 self.assertEqual(legacy["extensions"], existing["extensions"])
                 self.assertEqual(
                     set(archive.getnames()),
-                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md"},
+                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md",
+                     "licenses/firecontroller/LICENSE", "licenses/firecontroller/NOTICE"},
                 )
+                self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
+                self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
 
     def test_account_overlay_preserves_onboarding_and_app_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -368,7 +412,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             }
             base.write_text(json.dumps(existing))
             output = Path(tmp) / "overlay.tar.gz"
-            payload = {"source.json": b'{"version":"0.1.42"}',
+            payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                           "plugins/firecontroller/NOTICE": b"fixture attribution",
+                           "source.json": b'{"version":"0.1.42"}',
                        "plugins/firecontroller/skills/firecontroller-onboard/SKILL.md": b"synthetic skill"}
             with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
                 clients.account_plugin_archive("a" * 40, base, output)
@@ -380,13 +426,18 @@ class OfflinePluginOutputTests(unittest.TestCase):
                     self.assertEqual(legacy[key], existing[key])
                 self.assertEqual(
                     set(archive.getnames()),
-                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md"},
+                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md",
+                     "licenses/firecontroller/LICENSE", "licenses/firecontroller/NOTICE"},
                 )
+                self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
+                self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
 
     def test_account_overlay_preserves_labels_and_refuses_version_regression(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"
-            synthetic_plugin = {"source.json": b'{"version":"0.1.42"}'}
+            synthetic_plugin = {"plugins/firecontroller/LICENSE": b"fixture license",
+                           "plugins/firecontroller/NOTICE": b"fixture attribution",
+                           "source.json": b'{"version":"0.1.42"}'}
             with patch.object(clients, "plugin_files", return_value=synthetic_plugin), contextlib.redirect_stdout(io.StringIO()):
                 for index, base_version, expected in (
                         (0, None, "1.0.42"), (1, "1.2.3", "1.2.42"),
@@ -443,11 +494,18 @@ class InstallSkillBoundaryTests(unittest.TestCase):
     def test_equivalent_literal_yaml_names_can_be_upgraded(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
         existing.parent.mkdir(parents=True)
-        for name in ("firecontroller-use", '"firecontroller-use"', "'firecontroller-use' # local"):
-            with self.subTest(name=name):
-                existing.write_text(f"---\nname: {name}\n---\nOld content.\n")
-                self.install(apply=True)
-                self.assertIn("Current.", existing.read_text())
+        for key in ("name", '"name"', "'name'"):
+            for name in ("firecontroller-use", '"firecontroller-use"', "'firecontroller-use' # local"):
+                with self.subTest(key=key, name=name):
+                    existing.write_text(f"---\n{key}: {name}\n---\nOld content.\n")
+                    self.install(apply=True)
+                    self.assertIn("Current.", existing.read_text())
+
+    def test_repeated_literal_identity_keys_are_ambiguous(self):
+        for key in ('"name"', "'name'"):
+            with self.subTest(key=key):
+                text = f"---\nname: firecontroller-use\n{key}: firecontroller-use\n---\n"
+                self.assertFalse(clients.installed_manifest_matches(text, "firecontroller-use"))
 
     def test_wrong_or_ambiguous_identity_does_not_allow_replacement(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
@@ -571,6 +629,28 @@ class ArtifactLeaseTests(unittest.TestCase):
             self.assertEqual(options, {"pass_fds":(file.fileno(),)})
             child = subprocess.run([sys.executable, "-c", "import os; os.fstat(int(os.environ['FC_ARTIFACT_LEASE_FD']))"], **options)
             self.assertEqual(child.returncode,0)
+
+    def test_git_environment_does_not_retarget_checkout_or_fixture(self):
+        keys = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE",
+                "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_REPLACE_REF_BASE")
+        environment = dict.fromkeys(keys, "synthetic")
+        environment.update(FC_ARTIFACT_LEASE_FD="7", PATH="/inert/bin", GIT_CONFIG_COUNT="1",
+                           GIT_CONFIG_KEY_0="core.test", GIT_CONFIG_VALUE_0="inert")
+        with patch.dict(os.environ, environment, clear=True):
+            regular = clients.git_repository_env()
+            temporary = temporary_git_env()
+            self.assertEqual(dict(os.environ), environment)
+        for result in (regular, temporary):
+            self.assertTrue(result.keys().isdisjoint(keys))
+            self.assertEqual(result["FC_ARTIFACT_LEASE_FD"], "7")
+            self.assertEqual(result["PATH"], "/inert/bin")
+        self.assertEqual(regular["GIT_CONFIG_COUNT"], "1")
+        self.assertNotIn("GIT_CONFIG_COUNT", temporary)
+        self.assertNotIn("GIT_CONFIG_KEY_0", temporary)
+        self.assertNotIn("GIT_CONFIG_VALUE_0", temporary)
+        self.assertEqual(temporary["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(temporary["GIT_CONFIG_NOSYSTEM"], "1")
 
     def test_all_direct_subprocess_sites_preserve_lease(self):
         import ast
