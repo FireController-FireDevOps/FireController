@@ -37,11 +37,23 @@ export interface ReviewFronts {
   channels: ReviewFrontChannel[];
 }
 export interface ReviewQueueBadge {
-  kind: 'front' | 'closed' | 'queued' | 'incoming';
+  kind: 'front' | 'closed' | 'queued' | 'incoming' | 'unknown';
   text: string;
   description: string;
   channels?: ('hosted' | 'cli')[];
 }
+// A closed lane stops new rounds; an aggregate without a stage does not
+// establish that its already-pending work has finished.
+export function hasUnclassifiedClosedPending(lane?: ReviewRoundProgress): boolean {
+  return (
+    !!lane?.configured &&
+    lane.closed &&
+    lane.pending > 0 &&
+    lane.pending_execution === undefined &&
+    lane.pending_adjudication === undefined
+  );
+}
+
 export interface ReviewChannelPosition {
   text: string;
   description?: string;
@@ -194,8 +206,9 @@ export function reviewChannelPosition(
   if (noReviewToQueue(lane)) return undefined;
   const pendingBreakdownUnknown =
     lane && lane.pending > 0 && lane.pending_execution === undefined && !roundProgressHasMore(lane);
-  const withQueuePlace = (position: ReviewChannelPosition): ReviewChannelPosition =>
-    pendingBreakdownUnknown
+  const withQueuePlace = (position: ReviewChannelPosition): ReviewChannelPosition | undefined => {
+    if (hasUnclassifiedClosedPending(lane)) return undefined;
+    return pendingBreakdownUnknown
       ? {
           ...position,
           text: 'Queue position',
@@ -203,6 +216,7 @@ export function reviewChannelPosition(
             'Review order is known, but the pending review may still need to run or may already need a decision.',
         }
       : position;
+  };
   const accountPosition = () => {
     const position = cliAccountPosition(front, now);
     return position.text === 'Queued' ? withQueuePlace(position) : position;
@@ -407,6 +421,14 @@ export function reviewQueueBadges(
           kind: 'queued',
           text: 'Review queue',
           description: 'Review rounds are used up, but findings still need a decision or an accepted fix.',
+        },
+      ];
+    if (lanes.some(hasUnclassifiedClosedPending))
+      return [
+        {
+          kind: 'unknown',
+          text: 'Review status unknown',
+          description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
         },
       ];
     return [
