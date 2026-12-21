@@ -277,3 +277,44 @@ func TestManagedRetentionIntegrityBoundedWorkload(t *testing.T) {
 	}
 	t.Logf("synthetic keep=%d excess=%d keeper_payload_bytes=%d keeper_artifacts=%d full_keeper_inspection=%s integrity_pruning=%s", keep, excess, totalBytes, artifacts, fullElapsed, elapsed)
 }
+
+// The keeper pass skips restore validation only for the bundle this process
+// just created and validated, once, and only while its directory is the same.
+func TestManagedRetentionSkipsOnlyTheJustValidatedKeeper(t *testing.T) {
+	_, m := newManagedFixture(t, 2)
+	if reports := runManaged(t, m, 2); len(reports) != 0 {
+		t.Fatal(reports)
+	}
+	bundles := retainedIntegrityBundles(t, m)
+	created := func(b ownedBundle) createdBundle {
+		path := filepath.Join(b.destination, b.id)
+		manifest, err := inspectBundleIntegrity(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owned, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return createdBundle{manifest: manifest, hash: b.hash, owned: owned}
+	}
+	m.validated = created(bundles[0])
+	if !m.justValidated(bundles[0]) || m.justValidated(bundles[0]) {
+		t.Fatal("the skip must hold exactly once")
+	}
+	m.validated = created(bundles[1])
+	if m.justValidated(bundles[0]) {
+		t.Fatal("another bundle's validation was reused")
+	}
+	m.validated = created(bundles[0])
+	path := filepath.Join(bundles[0].destination, bundles[0].id)
+	if err := os.Rename(path, path+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if m.justValidated(bundles[0]) {
+		t.Fatal("a replaced directory reused the validation")
+	}
+}

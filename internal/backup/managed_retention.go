@@ -327,14 +327,33 @@ func (m *Manager) verifyKeepersObserved(ctx context.Context, keep int, verified 
 	if err != nil {
 		return unavailable()
 	}
-	if _, _, err := m.verifyOwnedBundleForRetention(ctx, b, true); err != nil {
-		return classifyKeeperFailure(ctx, filepath.Join(b.destination, b.id), b.id, err)
+	if !m.justValidated(b) {
+		if _, _, err := m.verifyOwnedBundleForRetention(ctx, b, true); err != nil {
+			return classifyKeeperFailure(ctx, filepath.Join(b.destination, b.id), b.id, err)
+		}
 	}
 	if verified != nil {
 		verified()
 	}
 	return nil
 }
+
+// justValidated reports whether the newest keeper is the very bundle this
+// process created and fully validated: same id, manifest and directory. The
+// keeper pass ran the same restore validation on it again right after
+// creation, about six minutes of one core per hourly backup at 3 GB, which
+// with creation starved the daemon's reads into 503s (21 Dec 2026).
+// It holds once: a later pass validates the keeper again.
+func (m *Manager) justValidated(b ownedBundle) bool {
+	v := m.validated
+	m.validated = createdBundle{}
+	if v.owned == nil || v.manifest.ID != b.id || v.hash != b.hash || v.manifest.SourceInstanceID != b.instance || b.destination != m.config.Destination || b.state != "retained" {
+		return false
+	}
+	current, err := os.Lstat(filepath.Join(b.destination, b.id))
+	return err == nil && current.IsDir() && os.SameFile(v.owned, current)
+}
+
 func (m *Manager) verifyOwnedBundle(ctx context.Context, b ownedBundle) (Manifest, os.FileInfo, error) {
 	return m.verifyOwnedBundleForRetention(ctx, b, false)
 }

@@ -112,6 +112,9 @@ type Manager struct {
 	create          func(context.Context, *core.Store, string, string) (createdBundle, error)
 	remove          func(context.Context, string, Manifest) error
 	publicationHeld bool
+	// validated is the bundle this process created and fully validated,
+	// so the retention pass right after need not validate it again.
+	validated createdBundle
 }
 
 func scheduleWait(ctx context.Context, d time.Duration) error {
@@ -511,6 +514,7 @@ func (m *Manager) attempt(parent context.Context) error {
 		return err
 	}
 	var result createdBundle
+	m.validated = createdBundle{}
 	err = m.admitSnapshotGrowth(ctx)
 	if err == nil {
 		result, err = m.create(ctx, m.store, m.dataDir, m.config.Destination)
@@ -523,6 +527,8 @@ func (m *Manager) attempt(parent context.Context) error {
 		done()
 		if err != nil {
 			m.publicationHeld = true
+		} else {
+			m.validated = result
 		}
 	}
 	if err != nil {
