@@ -37,11 +37,11 @@ A browser sign-in fixes its project list when it signs in, so it sees a newly ad
 
 `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` with `{expected_permissions, permissions}` replaces a grant's permissions in this project and keeps its token, worker binding and other projects' grants. `manage` implies `read` and `write`, so the three levels are read, read and write, and manage. `expected_permissions` is the set the caller last saw; if the grant changed since, the server refuses with `409 credential_permissions_changed` and the current set. [Local API](local-api.md) owns the wire details.
 
-The Access panel's **Change access** control on each row sends this request with the row's listed permissions as `expected_permissions`, and refreshes the list after a change or a `credential_permissions_changed` refusal. Your own row has no such control, so a manager cannot lower their own access from the browser and lose these panels; use `fc credentials update` from another manager for that.
+This checkout has no browser Access panel for credential changes. Use the documented HTTP route or `fc credentials update` from an authorized management profile.
 
 ## Labels
 
-`PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` with `{label}` names a login or connector that has access to the project (1–80 UTF-8 bytes, without surrounding whitespace or control characters; an empty label clears it). The label is stored per credential in `credential_labels`, so every project's credential list and Access panel shows the same name. It is display text only and grants nothing.
+`PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` with `{label}` names a login or connector that has access to the project (1–80 UTF-8 bytes, without surrounding whitespace or control characters; an empty label clears it). The label is stored per credential in `credential_labels`, so each project's credential list shows the same name. It is display text only and grants nothing.
 
 ## Repository transfer or rename
 
@@ -71,7 +71,7 @@ A new project has no review execution configuration. Ask the instance administra
 
 ## Onboarding a project end to end
 
-Have the administrator register the project, then create the first worker separately as above. If no target-project management profile exists, have the instance administrator register the first client credential through the [scoped setup API](../skills/firecontroller-onboard/SKILL.md#new-installation-or-project); project registration alone does not grant that credential. Once a management-capable profile is bound to the **target project**, use it for ordinary project-client grants:
+Have the administrator register the project, then create the first worker separately as above. If no target-project management profile exists, the instance administrator registers the digest of a separate private credential through the [scoped setup API](../skills/firecontroller-onboard/SKILL.md#new-installation-or-project), explicitly with `permissions: ["manage"]` and no connector worker binding. Project registration alone grants no credential, and a read/write credential cannot grant access. Bind the new credential to a private profile for the verified instance, target project and worker using the setup procedure, then verify the binding with `doctor`. Do not put the instance administrator credential into that profile. Once a management-capable profile is bound to the **target project**, use it for ordinary project-client grants:
 
 ```sh
 fc --profile TARGET_PROJECT_MANAGER credentials grant --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
