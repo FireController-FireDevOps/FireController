@@ -52,7 +52,18 @@ type IntegrationOutcome struct {
 	Conflicts []string
 	// ReportError says why ReportWorkflow could not be started.
 	ReportError string
+	// Contained: the push only recorded the head as a parent, because its
+	// content was already landed under IntegrationContainedTrailer.
+	Contained bool
 }
+
+// IntegrationContainedTrailer marks a commit on the integration branch that
+// already carries a PR head's content, landed by hand (for example as a
+// reconciled slice): a line "Contains-PR-Head: <full head SHA>" in its
+// message. When merging that head would conflict, integration records the
+// head as a parent with a merge that keeps the branch's files unchanged, so
+// the branch contains the head and the PR stops conflicting.
+const IntegrationContainedTrailer = "Contains-PR-Head"
 
 // Integrator attempts one integration with a capability's GitHub credential.
 type Integrator func(context.Context, IntegrationTarget) (IntegrationOutcome, error)
@@ -251,6 +262,10 @@ func (e *Engine) integrationPass(ctx context.Context, due []integrationCandidate
 		}
 		switch outcome.Outcome {
 		case "pushed":
+			if outcome.Contained {
+				unreadDiagnostic(diagnostics, "Integration recorded PR #%d (%s) head %s in %s as %s without file changes: its content was marked %s.", c.target.PullNumber, project, c.target.Head, c.target.Branch, outcome.NewTip, IntegrationContainedTrailer)
+				break
+			}
 			unreadDiagnostic(diagnostics, "Integration merged PR #%d (%s) head %s into %s as %s.", c.target.PullNumber, project, c.target.Head, c.target.Branch, outcome.NewTip)
 		case "conflict":
 			unreadDiagnostic(diagnostics, "Integration of PR #%d (%s) into %s conflicts in %s; left to its owner.", c.target.PullNumber, project, c.target.Branch, strings.Join(outcome.Conflicts, ", "))
@@ -310,7 +325,7 @@ func integrationBlocked(now time.Time, enabled func(string) bool) []BlockedPull 
 			if len(tip) > 12 {
 				tip = tip[:12]
 			}
-			text = fmt.Sprintf("Integration blocked by conflict: FireController tried to merge this PR's head into the integration branch at %s and it conflicts in %s. Merge the head into that branch yourself, resolve the conflict and push; nothing was pushed for you. Push nothing more to this PR until the branch has its head: each new head conflicts again.", tip, strings.Join(record.outcome.Conflicts, ", "))
+			text = fmt.Sprintf("Integration blocked by conflict: FireController tried to merge this PR's head into the integration branch at %s and it conflicts in %s. Nothing was pushed for you. Either merge the head into that branch yourself and resolve the conflict, or, if you land its content there another way (a reconciled commit), add the line \"%s: %s\" to that commit's message: the next pass then records the head with a merge that changes no file. Push nothing more to this PR until the branch has its head: each new head conflicts again.", tip, strings.Join(record.outcome.Conflicts, ", "), IntegrationContainedTrailer, head)
 		case record.outcome.Outcome == "failed" && now.Sub(record.failingSince) >= integrationFailingFor:
 			text = "Integration blocked: FireController could not merge this PR's head into the integration branch for an hour (see the controller log). Merge it in yourself and push."
 		default:

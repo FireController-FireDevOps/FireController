@@ -271,3 +271,58 @@ func TestRestackMergesAPullHeadIntoTheIntegrationBranch(t *testing.T) {
 		t.Fatal("the PR branch moved", stack)
 	}
 }
+
+// A PR head whose content was landed by hand on the integration branch
+// conflicts when merged. A commit naming that exact head under the
+// contained trailer lets integration record it with a merge that keeps the
+// branch's files; any other mark leaves the conflict to its owner.
+func TestIntegrationRecordsAMarkedHeadWithoutChangingFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	r := newRestackRepo(t)
+	r.commit("shared.txt", "base\n")
+	r.git(r.work, "checkout", "-q", "-b", "stack")
+	head := r.commit("shared.txt", "slice version\n")
+	r.git(r.work, "checkout", "-q", "main")
+	r.git(r.work, "checkout", "-q", "-b", "develop")
+	r.commit("shared.txt", "reconciled version\n")
+	if err := os.WriteFile(filepath.Join(r.work, "other.txt"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.work, "add", "other.txt")
+	r.git(r.work, "commit", "-q", "-m", "Reconcile slice\n\nContains-PR-Head: "+strings.Repeat("0", 40))
+	unmarked := r.git(r.work, "rev-parse", "HEAD")
+	r.git(r.work, "push", "-q", r.origin, "main", "develop", "stack")
+	m, err := New(filepath.Join(t.TempDir(), "workspaces"), "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := RestackRequest{Repository: "owner/repo", Branch: "develop", Head: unmarked, NewBase: head, Message: "Merge PR #7 head into develop", ContainedTrailer: "Contains-PR-Head"}
+	got, err := m.restackFrom(t.Context(), "token", r.origin, r.origin, request)
+	if err != nil || got.Outcome != "conflict" || got.Contained || r.git(r.origin, "rev-parse", "refs/heads/develop") != unmarked {
+		t.Fatalf("another head's mark must not contain this one: %+v %v", got, err)
+	}
+	request.ContainedTrailer = ""
+	r.git(r.work, "commit", "-q", "--allow-empty", "-m", "Land slice\n\nContains-PR-Head: "+head)
+	marked := r.git(r.work, "rev-parse", "HEAD")
+	r.git(r.work, "push", "-q", r.origin, "develop")
+	request.Head = marked
+	if got, err = m.restackFrom(t.Context(), "token", r.origin, r.origin, request); err != nil || got.Outcome != "conflict" {
+		t.Fatalf("without the trailer setting a mark is ignored: %+v %v", got, err)
+	}
+	request.ContainedTrailer = "Contains-PR-Head"
+	got, err = m.restackFrom(t.Context(), "token", r.origin, r.origin, request)
+	if err != nil || got.Outcome != "pushed" || !got.Contained || len(got.Conflicts) != 1 || got.Conflicts[0] != "shared.txt" {
+		t.Fatalf("marked head: %+v %v", got, err)
+	}
+	if parents := r.git(r.origin, "log", "-1", "--format=%P", got.NewHead); parents != marked+" "+head {
+		t.Fatalf("parents %s, want the tip then the head", parents)
+	}
+	if diff := r.git(r.origin, "diff", "--name-only", marked, got.NewHead); diff != "" {
+		t.Fatalf("the merge changed files: %s", diff)
+	}
+	if r.git(r.origin, "rev-parse", "refs/heads/develop") != got.NewHead {
+		t.Fatal("develop was not pushed")
+	}
+}

@@ -27,6 +27,12 @@ type RestackRequest struct {
 	BeforePush func(context.Context) bool
 	// Message is the merge commit message; empty names the new base.
 	Message string
+	// ContainedTrailer, set for integration, lets a conflicting merge record
+	// NewBase as contained: when a commit on Head's first-parent line (the
+	// newest 200) carries the line "<ContainedTrailer>: <NewBase>", someone
+	// has already landed NewBase's content there by hand, so the merge keeps
+	// Head's tree and only adds NewBase as a parent.
+	ContainedTrailer string
 }
 
 // RestackResult is what happened. Conflicts lists the files that did not
@@ -35,6 +41,10 @@ type RestackResult struct {
 	Outcome   string // pushed, conflict, busy, disabled
 	NewHead   string
 	Conflicts []string
+	// Contained is true when the push only recorded NewBase as a parent
+	// under ContainedTrailer; Conflicts then lists what the merge would
+	// have conflicted in.
+	Contained bool
 }
 
 var (
@@ -108,19 +118,32 @@ func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, 
 	if message == "" {
 		message = "Restack onto parent " + r.NewBase
 	}
+	contained := false
+	var conflicted []string
 	if _, err = git("", "merge", "--quiet", "--no-edit", "-m", message, r.NewBase); err != nil {
 		conflicts, _ := git("", "diff", "--name-only", "--diff-filter=U")
 		_, _ = git("", "merge", "--abort")
-		var files []string
 		for _, f := range strings.Split(conflicts, "\n") {
-			if f = strings.TrimSpace(f); f != "" && len(files) < 20 {
-				files = append(files, f)
+			if f = strings.TrimSpace(f); f != "" && len(conflicted) < 20 {
+				conflicted = append(conflicted, f)
 			}
 		}
-		if len(files) == 0 {
+		if len(conflicted) == 0 {
 			return RestackResult{}, errRestack
 		}
-		return RestackResult{Outcome: "conflict", Conflicts: files}, nil
+		marked, err := m.containedMarked(git, r)
+		if err != nil {
+			return RestackResult{}, errRestack
+		}
+		if !marked {
+			return RestackResult{Outcome: "conflict", Conflicts: conflicted}, nil
+		}
+		// "ours" keeps Head's tree exactly: nothing of NewBase is applied.
+		contained = true
+		message += "\n\nContent already landed under " + r.ContainedTrailer + ": " + r.NewBase + "; this merge changes no file.\nWould have conflicted in: " + strings.Join(conflicted, ", ")
+		if _, err = git("", "merge", "--quiet", "--no-edit", "-s", "ours", "-m", message, r.NewBase); err != nil {
+			return RestackResult{}, errRestack
+		}
 	}
 	head, err := git("", "rev-parse", "HEAD")
 	if err != nil || !restackSHA.MatchString(head) {
@@ -141,7 +164,29 @@ func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, 
 	if _, err = git(token, "push", "--quiet", "--no-verify", "--force-with-lease=refs/heads/"+r.Branch+":"+r.Head, "--", remote, head+":refs/heads/"+r.Branch); err != nil {
 		return RestackResult{}, errRestack
 	}
+	if contained {
+		return RestackResult{Outcome: "pushed", NewHead: head, Contained: true, Conflicts: conflicted}, nil
+	}
 	return RestackResult{Outcome: "pushed", NewHead: head}, nil
+}
+
+// containedMarked reports whether a commit on Head's newest 200 first-parent
+// commits carries the line "<ContainedTrailer>: <NewBase>" (full SHA).
+func (m *Manager) containedMarked(git func(string, ...string) (string, error), r RestackRequest) (bool, error) {
+	if r.ContainedTrailer == "" {
+		return false, nil
+	}
+	bodies, err := git("", "log", "--first-parent", "-n", "200", "--format=%B", r.Head)
+	if err != nil {
+		return false, err
+	}
+	want := r.ContainedTrailer + ": " + r.NewBase
+	for _, line := range strings.Split(bodies, "\n") {
+		if strings.TrimSpace(line) == want {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m *Manager) restackOutput(ctx context.Context, directory, token string, args ...string) (string, error) {

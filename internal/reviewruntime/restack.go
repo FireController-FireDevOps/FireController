@@ -186,9 +186,9 @@ func integrate(ctx context.Context, provider *reviewprovider.GitHub, manager *re
 		return reviewexec.IntegrationOutcome{Outcome: "ci_" + ci, Tip: tip}, nil
 	}
 	message := fmt.Sprintf("Merge PR #%d head %s into %s", pull.Number, pull.HeadSHA, t.Branch)
-	result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: t.Branch, Head: tip, NewBase: pull.HeadSHA, BeforePush: t.BeforePush, Message: message})
+	result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: t.Branch, Head: tip, NewBase: pull.HeadSHA, BeforePush: t.BeforePush, Message: message, ContainedTrailer: reviewexec.IntegrationContainedTrailer})
 	if err != nil {
 		return reviewexec.IntegrationOutcome{}, err
 	}
-	return reviewexec.IntegrationOutcome{Outcome: result.Outcome, Tip: tip, NewTip: result.NewHead, Conflicts: result.Conflicts}, nil
+	return reviewexec.IntegrationOutcome{Outcome: result.Outcome, Tip: tip, NewTip: result.NewHead, Conflicts: result.Conflicts, Contained: result.Contained}, nil
 }
