@@ -4,6 +4,8 @@
 
 Backup creation, inspection and inactive restore accept only a database whose schema is exactly the current baseline: every table, index, view and trigger with the same SQL, every domain at its baseline version, and base schema 7. A restored database may also hold the `restore_history` table its restore created. A matching base version alone is not proof of compatibility. If the current tool refuses a sealed older bundle, preserve the original and use an independently verified matching backup-capable build to inspect it offline. Copy it inactive into a new private directory only if matching-tool inspection succeeds. Keep that copy stopped and disconnected; this does not qualify it for activation or conversion. If matching tooling or verification is unavailable, stop rather than rewriting schema stamps.
 
+When qualifying a historical writer, record the exact writer and reader revisions and use the catalog the writer actually produced on a private test copy. Rebuilding a lookalike catalog with the current fixtures tests the fixture layout; it does not prove compatibility with that released writer, even when the version stamps agree.
+
 ## Implementation status
 
 Local operator bundle creation, read-only inspection, inactive restore, managed scheduling and retention are implemented. Local coordination activation establishes fresh access with a persistent provider hold. Proof and limits are recorded below. Recovery-generation backups retain prior activation provenance and support explicitly configured local scheduling under the provider hold. The [provider reconciliation and resumption contract](provider-resumption.md) owns its implementation status and proof limits. [Installed QA proof](records/hosting.md#recovery-generation-qa-upgrade) includes a manual pre-upgrade backup; an installed recurring backup policy and complete disaster recovery workflow remain unproved.
@@ -82,6 +84,12 @@ Each command accepts `--timeout DURATION`, defaults to five minutes and permits 
 Commands use explicit local filesystem authority, bounded execution and compact JSON; they never load a provider catalog or make network calls. A caller may retain a long local command in its host background. These are operator actions, not per-worker coordination calls or a reason to return pending receipts for quick local mutations.
 
 Use a short private destination path. The bundled SQLite VFS imposes a smaller database-path limit than the filesystem; the hidden staging directory, database filename and SQLite journal suffix all consume that space. Bundle creation and new managed configuration validate the complete staging pathname against the compiled default VFS before creating the destination, including any longer resolved directory alias. Stored backup history remains readable independently of that local path limit. An unsupported destination cannot produce a successful backup.
+
+### Automated restore proof limits
+
+The automated restore probe is narrower than ordinary inactive restore. Its representative-read check expects at least one retained job; a valid empty installation can therefore return `restored_jobs_missing` without proving that the bundle is invalid. Inspect the original bundle with the matching reader and verify the expected source contents separately. Do not add sample rows or change a backup to make the probe pass.
+
+The proof reports cleanup for its own scratch directory. A later successful attempt does not show that scratch from an earlier `scratch_cleanup_failed` attempt was removed. Keep that failure visible for the installation owner to reconcile using evidence of run ownership; a `run-` prefix alone is not proof of ownership.
 
 ## Managed scheduling and retention
 
@@ -173,7 +181,7 @@ new pre-creation maintenance policy.
 
 ## Redundant operator copies
 
-Deployment archives and temporary rehearsal inputs are not managed backup bundles. The [opt-in artifact retention workflow](https://github.com/FireController-FireDevOps/FireController/blob/d1bfbb9be4f08c4f538223c9bb0834106163fdc3/tools/deploy/artifact-retention.md) can qualify exact redundant local copies under a shared producer/consumer lease while preserving verified current and rollback releases. It does not collect canonical data, unique snapshots, captures, repositories, persistent service references or managed/offsite stores. Source availability does not enable cleanup: the installation owner must qualify actual enrollment, lease coverage and protected-release custody before enabling its separate timer. Keep that installation work distinct from backup performance or retention-policy changes.
+Deployment archives and temporary rehearsal inputs are not managed backup bundles. The [opt-in artifact retention workflow](https://github.com/FireController-FireDevOps/FireController/blob/0d1ea00eedc4eb70f6f507f91d2af7640b46ff2e/tools/deploy/artifact-retention.md) can qualify exact redundant local copies under a shared producer/consumer lease while preserving verified current and rollback releases. It does not collect canonical data, unique snapshots, captures, repositories, persistent service references or managed/offsite stores. Source availability does not enable cleanup: the installation owner must qualify actual enrollment, lease coverage and protected-release custody before enabling its separate timer. Keep that installation work distinct from backup performance or retention-policy changes.
 
 ## Coordinated storage phases
 
