@@ -95,7 +95,7 @@ func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
 	if err := lease.Close(); err != nil {
 		t.Fatal(err)
 	}
-	manager.create = createManaged
+	manager.create = manager.createRecorded
 	if err := manager.attempt(t.Context()); err != nil {
 		t.Fatal(err)
 	}

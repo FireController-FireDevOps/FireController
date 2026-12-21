@@ -181,10 +181,6 @@ func Local(record LocalRecord, instance string, now time.Time) Row {
 		}
 		r.LastAttemptAt = record.LastAttemptAt
 	}
-	if record.State == "held" {
-		r.State, r.Reason = "failed", "backup_held"
-		return r
-	}
 	if record.AttemptInstance == instance && (record.AttemptState == "failed" || record.AttemptState == "interrupted") {
 		r.State, r.Reason = "failed", "last_attempt_failed"
 		return r

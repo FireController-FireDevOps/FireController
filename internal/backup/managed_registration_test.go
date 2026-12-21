@@ -37,7 +37,7 @@ func TestManagedRegistrationSettlesAfterCreationCancellation(t *testing.T) {
 	}
 	backupCode(t, reports[0], "backup_retention_failed")
 	status, err := ReadStatus(t.Context(), f.dir)
-	if err != nil || status.LastSuccess == nil || *status.LastSuccess != published.Summary || status.LastAttempt == nil || status.LastAttempt.State != "complete" || status.UnregisteredBundle != nil || m.publicationHeld {
+	if err != nil || status.LastSuccess == nil || *status.LastSuccess != published.Summary || status.LastAttempt == nil || status.LastAttempt.State != "complete" || publicationCount(t, f.store) != 0 {
 		t.Fatal("published backup lost registration after cancellation", status, err)
 	}
 	var state, hash string
@@ -70,134 +70,217 @@ func managedRegistrationRejectInserts(t *testing.T, m *Manager) func() {
 	}
 }
 
-func TestManagedRegistrationRollbackPreservesPublicationAndHoldsDestination(t *testing.T) {
-	f, m := newManagedFixture(t, 1)
-	if reports := runManaged(t, m, 1); len(reports) != 0 {
-		t.Fatal(reports)
-	}
-	prior, err := ReadStatus(t.Context(), f.dir)
-	if err != nil {
+func publicationCount(t *testing.T, s *core.Store) int {
+	t.Helper()
+	var count int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM managed_backup_publications`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
+	return count
+}
+
+func bundleState(t *testing.T, s *core.Store, id string) string {
+	t.Helper()
+	var state string
+	if err := s.DB().QueryRow(`SELECT state FROM managed_backup_bundles WHERE id=?`, id).Scan(&state); err != nil && err != sql.ErrNoRows {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// failRegistration publishes one real bundle whose ownership write is refused.
+func failRegistration(t *testing.T, m *Manager) createdBundle {
+	t.Helper()
 	create := m.create
 	var published createdBundle
-	var files map[string]string
 	var removeTrigger func()
-	creates := 0
 	m.create = func(ctx context.Context, s *core.Store, source, destination string) (createdBundle, error) {
-		creates++
 		result, err := create(ctx, s, source, destination)
 		if err == nil {
-			published, files = result, restoreTree(t, result.Path)
+			published = result
 			removeTrigger = managedRegistrationRejectInserts(t, m)
 		}
 		return result, err
 	}
-	reports := runManaged(t, m, 3)
-	if removeTrigger != nil {
-		removeTrigger()
+	err := m.attempt(t.Context())
+	m.create = create
+	if removeTrigger == nil {
+		t.Fatal("fixture published nothing", err)
 	}
-	if creates != 1 || len(reports) != 1 {
-		t.Fatal("registration failure kept creating copies", creates, reports)
+	removeTrigger()
+	if err == nil {
+		t.Fatal("refused registration was not reported")
 	}
+	return published
+}
+
+func TestManagedUnregisteredBundleIsRegisteredByTheNextAttempt(t *testing.T) {
+	f, m := newManagedFixture(t, 3)
+	published := failRegistration(t, m)
 	status, err := ReadStatus(t.Context(), f.dir)
-	if err != nil || status.State != "held" || status.NextAttemptAt != "" || !reflect.DeepEqual(status.LastSuccess, prior.LastSuccess) || status.UnregisteredBundle == nil || *status.UnregisteredBundle != published.Summary || status.LastAttempt == nil || status.LastAttempt.State != "failed" || status.LastAttempt.Reason != "backup_registration_failed" {
-		t.Fatal("unregistered publication not reported separately from success", status, err)
+	if err != nil || status.State != "scheduled" || status.NextAttemptAt == "" || status.LastSuccess != nil || status.LastAttempt == nil || status.LastAttempt.Reason != "backup_registration_failed" {
+		t.Fatal("failed registration was hidden or stopped the schedule", status, err)
 	}
-	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM managed_backup_bundles WHERE id=?`, published.ID).Scan(&count); err != nil || count != 0 {
-		t.Fatal("fixture did not roll back ownership registration", count, err)
+	if bundleState(t, f.store, published.ID) != "" || publicationCount(t, f.store) != 1 {
+		t.Fatal("fixture did not leave an unfinished publication")
 	}
-	if !reflect.DeepEqual(files, restoreTree(t, published.Path)) {
-		t.Fatal("registration rollback deleted published bytes")
-	}
-	if _, err := Inspect(t.Context(), published.Path); err != nil {
-		t.Fatal("preserved publication is not usable", err)
-	}
-	oldTree := restoreTree(t, m.config.Destination)
-	for _, disabled := range []bool{false, true, false} {
-		cfg := m.config
-		if disabled {
-			cfg = ScheduleConfig{}
-		}
-		restarted, err := NewManager(f.store, f.dir, cfg)
-		if err != nil {
-			t.Fatal("restart refused retained registration evidence", err)
-		}
-		restarted.create = func(context.Context, *core.Store, string, string) (createdBundle, error) {
-			t.Fatal("held/disabled restart created another copy")
-			return createdBundle{}, nil
-		}
-		if reports := runManaged(t, restarted, 2); len(reports) != 0 {
-			t.Fatal(reports)
-		}
-		current, err := ReadStatus(t.Context(), f.dir)
-		wantState := "held"
-		if disabled {
-			wantState = "disabled"
-		}
-		if err != nil || current.State != wantState || current.UnregisteredBundle == nil || *current.UnregisteredBundle != published.Summary || !reflect.DeepEqual(current.LastSuccess, prior.LastSuccess) {
-			t.Fatal("restart discarded registration hold", current, err)
-		}
-	}
-	if !reflect.DeepEqual(oldTree, restoreTree(t, m.config.Destination)) {
-		t.Fatal("restart changed held destination bytes")
-	}
-	cfg := m.config
-	cfg.Destination = filepath.Join(t.TempDir(), "replacement-destination")
-	replacement, err := NewManager(f.store, f.dir, cfg)
+	files := restoreTree(t, published.Path)
+	restarted, err := NewManager(f.store, f.dir, m.config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reports := runManaged(t, replacement, 2); len(reports) != 0 {
-		t.Fatal("new destination inherited old publication hold", reports)
+	// The earlier bundle must be settled even when the next copy itself fails.
+	create := restarted.create
+	restarted.create = func(context.Context, *core.Store, string, string) (createdBundle, error) {
+		return createdBundle{}, unavailable()
 	}
-	current, err := ReadStatus(t.Context(), f.dir)
-	if err != nil || current.State != "scheduled" || current.LastSuccess == nil || filepath.Dir(current.LastSuccess.Path) != cfg.Destination || current.UnregisteredBundle == nil || *current.UnregisteredBundle != published.Summary {
-		t.Fatal("new destination discarded held evidence or failed", current, err)
+	if err := restarted.attempt(t.Context()); err == nil {
+		t.Fatal("fixture creation failure disappeared")
 	}
-	if !reflect.DeepEqual(oldTree, restoreTree(t, m.config.Destination)) {
-		t.Fatal("new destination touched old published files")
+	status, err = ReadStatus(t.Context(), f.dir)
+	if err != nil || status.LastSuccess == nil || *status.LastSuccess != published.Summary {
+		t.Fatal("completed bundle did not become a backup", status, err)
+	}
+	if bundleState(t, f.store, published.ID) != "retained" || publicationCount(t, f.store) != 0 || !reflect.DeepEqual(files, restoreTree(t, published.Path)) {
+		t.Fatal("settling changed the bundle or left its record")
+	}
+	restarted.create = create
+	if err := restarted.attempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(m.config.Destination); err != nil || len(entries) != 2 {
+		t.Fatal("later attempt lost or duplicated a bundle", entries, err)
 	}
 }
 
-func TestManagedRegistrationDoesNotAdoptOrDeleteReplacedDirectory(t *testing.T) {
+func TestManagedInterruptedStagingIsDiscardedByTheNextAttempt(t *testing.T) {
 	f, m := newManagedFixture(t, 1)
 	create := m.create
-	var published createdBundle
-	var original map[string]string
-	var parked string
+	stopped := new(int)
+	var stage string
+	// A panic after staging stands in for a killed daemon: no cleanup runs.
 	m.create = func(ctx context.Context, s *core.Store, source, destination string) (createdBundle, error) {
 		result, err := create(ctx, s, source, destination)
 		if err != nil {
-			return result, err
-		}
-		published, original = result, restoreTree(t, result.Path)
-		parked = result.Path + ".preserved"
-		if err := os.Rename(result.Path, parked); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Mkdir(result.Path, 0700); err != nil {
+		stage = bundleStagingPath(destination, result.ID)
+		if err := os.Rename(result.Path, stage); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(result.Path, "foreign-note"), []byte("preserve"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		return result, nil
+		panic(stopped)
 	}
-	if reports := runManaged(t, m, 2); len(reports) != 1 {
-		t.Fatal("replacement was not held", reports)
+	func() {
+		defer func() {
+			if recover() != stopped {
+				t.Fatal("fixture did not stop during staging")
+			}
+		}()
+		_ = m.attempt(t.Context())
+	}()
+	restarted, err := NewManager(f.store, f.dir, m.config)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if restarted.next.After(time.Now()) {
+		t.Fatal("interrupted backup was not due at once", restarted.next)
+	}
+	if err := restarted.attempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(m.config.Destination)
+	if err != nil || len(entries) != 1 || filepath.Join(m.config.Destination, entries[0].Name()) == stage || publicationCount(t, f.store) != 0 {
+		t.Fatal("abandoned staging survived", entries, err)
+	}
+}
+
+func TestManagedReplacedPublicationIsNeitherAdoptedNorDeleted(t *testing.T) {
+	f, m := newManagedFixture(t, 1)
+	published := failRegistration(t, m)
+	original := restoreTree(t, published.Path)
+	parked := published.Path + ".preserved"
+	if err := os.Rename(published.Path, parked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(published.Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(published.Path, "foreign-note"), []byte("preserve"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	backupCode(t, m.attempt(t.Context()), "backup_registration_failed")
 	status, err := ReadStatus(t.Context(), f.dir)
-	if err != nil || status.State != "held" || status.LastSuccess != nil || status.UnregisteredBundle == nil || *status.UnregisteredBundle != published.Summary {
-		t.Fatal("replacement acquired success credit", status, err)
+	if err != nil || status.LastSuccess != nil || bundleState(t, f.store, published.ID) != "" || publicationCount(t, f.store) != 0 {
+		t.Fatal("replacement was adopted or not settled", status, err)
 	}
-	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM managed_backup_bundles`).Scan(&count); err != nil || count != 0 {
-		t.Fatal("replacement was adopted", count, err)
+	// It is reported once; it does not stop later backups.
+	if err := m.attempt(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(original, restoreTree(t, parked)) || !reflect.DeepEqual(map[string]string{"foreign-note": "preserve"}, restoreTree(t, published.Path)) {
-		t.Fatal("registration failure changed original or foreign directory")
+		t.Fatal("settling changed the original or the foreign directory")
+	}
+}
+
+func TestManagedUnfinishedPublicationElsewhereDoesNotStopNewDestination(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		f, m := newManagedFixture(t, 1)
+		published := failRegistration(t, m)
+		if gone {
+			if err := os.WriteFile(filepath.Join(published.Path, "manifest.json"), []byte("tampered"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg := m.config
+		cfg.Destination = filepath.Join(t.TempDir(), "replacement-destination")
+		replacement, err := NewManager(f.store, f.dir, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := replacement.attempt(t.Context()); err != nil {
+			t.Fatal("old destination stopped a new one", err)
+		}
+		status, err := ReadStatus(t.Context(), f.dir)
+		if err != nil || status.LastSuccess == nil || filepath.Dir(status.LastSuccess.Path) != cfg.Destination {
+			t.Fatal(status, err)
+		}
+		want := "retained"
+		if gone {
+			want = ""
+		}
+		if got := bundleState(t, f.store, published.ID); got != want {
+			t.Fatal("old bundle settled wrongly", got, want)
+		}
+	}
+}
+
+func TestManagedRestoredCopyLeavesPredecessorPublicationAlone(t *testing.T) {
+	f, m := newManagedFixture(t, 1)
+	published := failRegistration(t, m)
+	files := restoreTree(t, published.Path)
+	manual, err := Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "recovery-bundle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "inactive-copy")
+	restored, err := Restore(t.Context(), manual.Path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tokenFile := generationToken(t)
+	if _, err := Activate(t.Context(), dir, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: tokenFile}); err != nil {
+		t.Fatal(err)
+	}
+	s := activationOpen(t, dir)
+	current, err := NewManager(s, dir, m.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := current.attempt(t.Context()); err != nil {
+		t.Fatal("restored copy could not create its own backup", err)
+	}
+	if bundleState(t, s, published.ID) != "" || !reflect.DeepEqual(files, restoreTree(t, published.Path)) {
+		t.Fatal("restored copy adopted or changed its predecessor's bundle")
 	}
 }
 
@@ -205,7 +288,7 @@ func TestManagedRegistrationRecoversOnlyExactCommittedOwnership(t *testing.T) {
 	for _, change := range []string{"exact", "hash", "destination", "source", "state", "success"} {
 		t.Run(change, func(t *testing.T) {
 			f, m := newManagedFixture(t, 1)
-			published, err := createManaged(t.Context(), f.store, f.dir, m.config.Destination)
+			published, err := createManaged(t.Context(), f.store, core.NewID("backup"), f.dir, m.config.Destination)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -247,146 +330,5 @@ func TestManagedRegistrationRecoversOnlyExactCommittedOwnership(t *testing.T) {
 				t.Fatal("duplicate/rejected registration rewrote retained evidence")
 			}
 		})
-	}
-}
-
-func TestManagedRegistrationMultipleDestinationHoldsSurviveRecovery(t *testing.T) {
-	f, first := newManagedFixture(t, 1)
-	failRegistration := func(m *Manager) createdBundle {
-		t.Helper()
-		create := m.create
-		var published createdBundle
-		var removeTrigger func()
-		creates := 0
-		m.create = func(ctx context.Context, s *core.Store, source, destination string) (createdBundle, error) {
-			creates++
-			result, err := create(ctx, s, source, destination)
-			if err == nil {
-				published = result
-				removeTrigger = managedRegistrationRejectInserts(t, m)
-			}
-			return result, err
-		}
-		reports := runManaged(t, m, 2)
-		if removeTrigger != nil {
-			removeTrigger()
-		}
-		m.create = create
-		if creates != 1 || len(reports) != 1 || !m.publicationHeld {
-			t.Fatal("registration fixture did not hold exactly one publication", creates, reports)
-		}
-		return published
-	}
-	one := failRegistration(first)
-	cfg := first.config
-	cfg.Destination = filepath.Join(t.TempDir(), "second-destination")
-	second, err := NewManager(f.store, f.dir, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	two := failRegistration(second)
-	const holdQuery = `SELECT bundle_id,destination,source_instance_id,manifest_sha256,summary_json FROM managed_backup_publication_holds ORDER BY bundle_id`
-	holds := restoreRows(t, f.store.DB(), holdQuery)
-	if len(holds) != 2 {
-		t.Fatal("second failure discarded first publication hold", holds)
-	}
-	oldFiles := map[string]map[string]string{one.Path: restoreTree(t, one.Path), two.Path: restoreTree(t, two.Path)}
-	for _, cfg := range []ScheduleConfig{first.config, second.config, first.config} {
-		restarted, err := NewManager(f.store, f.dir, cfg)
-		if err != nil || !restarted.publicationHeld {
-			t.Fatal("returning to a previously held destination lost its hold", err)
-		}
-		restarted.create = func(context.Context, *core.Store, string, string) (createdBundle, error) {
-			t.Fatal("previously held destination made another copy")
-			return createdBundle{}, nil
-		}
-		if reports := runManaged(t, restarted, 2); len(reports) != 0 {
-			t.Fatal(reports)
-		}
-		status, err := ReadStatus(t.Context(), f.dir)
-		if err != nil || status.State != "held" || status.UnregisteredBundle == nil || filepath.Dir(status.UnregisteredBundle.Path) != cfg.Destination || status.LastSuccess != nil {
-			t.Fatal("selected destination's hold is not visible", status, err)
-		}
-	}
-	manual, err := Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "recovery-bundle"))
-	if err != nil {
-		t.Fatal("backup refused retained publication holds", err)
-	}
-	if _, err := Inspect(t.Context(), manual.Path); err != nil {
-		t.Fatal("publication-hold bundle inspection", err)
-	}
-	dir := filepath.Join(t.TempDir(), "inactive-copy")
-	restored, err := Restore(t.Context(), manual.Path, dir)
-	if err != nil {
-		t.Fatal("restore lost publication-hold schema", err)
-	}
-	if !reflect.DeepEqual(holds, generationRead(t, dir, holdQuery)) {
-		t.Fatal("inactive restore rewrote predecessor publication holds")
-	}
-	s := activationOpen(t, dir)
-	_, err = NewManager(s, dir, first.config)
-	backupCode(t, err, "restore_inactive")
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	_, tokenFile := generationToken(t)
-	if _, err := Activate(t.Context(), dir, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: tokenFile}); err != nil {
-		t.Fatal(err)
-	}
-	s = activationOpen(t, dir)
-	current, err := NewManager(s, dir, first.config)
-	if err != nil || current.publicationHeld {
-		t.Fatal("predecessor's publication hold became current ownership", err)
-	}
-	if reports := runManaged(t, current, 1); len(reports) != 0 {
-		t.Fatal("fresh generation could not create its own backup", reports)
-	}
-	if !reflect.DeepEqual(holds, restoreRows(t, s.DB(), holdQuery)) {
-		t.Fatal("new generation changed predecessor hold evidence")
-	}
-	for path, files := range oldFiles {
-		if !reflect.DeepEqual(files, restoreTree(t, path)) {
-			t.Fatal("recovery adopted or deleted a predecessor's unregistered publication", path)
-		}
-	}
-	var own, predecessor int
-	if err := s.DB().QueryRow(`SELECT count(*) FROM managed_backup_bundles WHERE source_instance_id=?`, s.InstanceID()).Scan(&own); err != nil || own != 1 {
-		t.Fatal("new generation did not own its actual success", own, err)
-	}
-	if err := s.DB().QueryRow(`SELECT count(*) FROM managed_backup_bundles WHERE source_instance_id=?`, f.store.InstanceID()).Scan(&predecessor); err != nil || predecessor != 0 {
-		t.Fatal("recovery converted predecessor holds into retained ownership", predecessor, err)
-	}
-}
-
-func TestManagedRegistrationRuntimeHoldWaitsForCancellation(t *testing.T) {
-	f, m := newManagedFixture(t, 1)
-	removeTrigger := managedRegistrationRejectInserts(t, m)
-	defer removeTrigger()
-	m.wait = func(context.Context, time.Duration) error { return nil }
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	reported := make(chan error, 1)
-	go func() { done <- m.Run(ctx, func(err error) { reported <- err }) }()
-	select {
-	case <-reported:
-	case <-time.After(5 * time.Second):
-		t.Fatal("registration hold was not reported")
-	}
-	// Coordination remains usable while the enabled supervisor is idle.
-	f.request(t, "POST", "/api/v1/projects/"+f.project+"/messages", map[string]any{"recipient_worker_id": f.worker, "body": "Coordination during publication hold"})
-	select {
-	case err := <-done:
-		t.Fatal("held runtime worker exited before cancellation", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("held worker failed to join cancellation")
 	}
 }

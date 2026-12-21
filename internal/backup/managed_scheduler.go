@@ -3,7 +3,6 @@ package backup
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -101,17 +100,16 @@ func normalizeScheduleConfig(dataDir string, cfg ScheduleConfig, inspect bool) (
 }
 
 type Manager struct {
-	phaseLease      string
-	store           *core.Store
-	dataDir         string
-	config          ScheduleConfig
-	next            time.Time
-	running         atomic.Bool
-	now             func() time.Time
-	wait            func(context.Context, time.Duration) error
-	create          func(context.Context, *core.Store, string, string) (createdBundle, error)
-	remove          func(context.Context, string, Manifest) error
-	publicationHeld bool
+	phaseLease string
+	store      *core.Store
+	dataDir    string
+	config     ScheduleConfig
+	next       time.Time
+	running    atomic.Bool
+	now        func() time.Time
+	wait       func(context.Context, time.Duration) error
+	create     func(context.Context, *core.Store, string, string) (createdBundle, error)
+	remove     func(context.Context, string, Manifest) error
 	// validated is the bundle this process created and fully validated,
 	// so the retention pass right after need not validate it again.
 	validated createdBundle
@@ -201,7 +199,8 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig, options .
 	}
 	phaseLease := cfg.PhaseLease
 	cfg.PhaseLease = "" // Runtime custody is not restored authority or a backup-format change.
-	m := &Manager{phaseLease: phaseLease, store: store, dataDir: dataDir, config: cfg, now: time.Now, wait: scheduleWait, create: createManaged, remove: removeManagedBundle}
+	m := &Manager{phaseLease: phaseLease, store: store, dataDir: dataDir, config: cfg, now: time.Now, wait: scheduleWait, remove: removeManagedBundle}
+	m.create = m.createRecorded
 	staleSchema := cfg.Destination != "" && m.retainedSchemaMismatch(ctx)
 	now := time.Now().UTC()
 	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -234,9 +233,6 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig, options .
 				s.Retention = &RetentionStatus{AttemptedAt: managedStamp(now), State: "failed", Reason: "backup_retention_interrupted"}
 			}
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE managed_backup_bundles SET state='cleanup_failed' WHERE state='deleting' AND source_instance_id=?`, store.InstanceID()); err != nil {
-			return err
-		}
 		s.Destination, s.Keep = cfg.Destination, cfg.Keep
 		s.Interval, s.Timeout, s.NextAttemptAt = "", "", ""
 		s.State = "disabled"
@@ -259,24 +255,6 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig, options .
 				m.next = now
 			}
 			s.NextAttemptAt = managedStamp(m.next)
-			var held string
-			var id, hash string
-			heldErr := tx.QueryRowContext(ctx, `SELECT bundle_id,manifest_sha256,CASE WHEN length(CAST(summary_json AS BLOB))<4096 THEN summary_json ELSE NULL END FROM managed_backup_publication_holds WHERE destination=? AND source_instance_id=? ORDER BY bundle_id LIMIT 1`, cfg.Destination, store.InstanceID()).Scan(&id, &hash, &held)
-			if heldErr == nil {
-				var pending Summary
-				if json.Unmarshal([]byte(held), &pending) != nil || pending.ID != id || pending.SourceInstanceID != store.InstanceID() || filepath.Dir(pending.Path) != cfg.Destination || !digest.MatchString(hash) {
-					return invalid()
-				}
-				canonical, marshalErr := json.Marshal(pending)
-				if marshalErr != nil || string(canonical) != held {
-					return invalid()
-				}
-				s.UnregisteredBundle = &pending
-				m.publicationHeld = true
-				s.State, s.NextAttemptAt = "held", ""
-			} else if !errors.Is(heldErr, sql.ErrNoRows) {
-				return unavailable()
-			}
 		}
 		return storeManaged(ctx, tx, r)
 	})
@@ -340,10 +318,6 @@ func (m *Manager) Run(ctx context.Context, report func(error)) error {
 	if m.config.Destination == "" {
 		return nil
 	}
-	if m.publicationHeld {
-		<-ctx.Done()
-		return nil
-	}
 	for {
 		if err := m.wait(ctx, m.next.Sub(m.now())); err != nil {
 			if ctx.Err() != nil {
@@ -369,9 +343,6 @@ func (m *Manager) Run(ctx context.Context, report func(error)) error {
 		saved := m.update(settle, func(r *managedRecord, _ *sql.Tx) error {
 			r.Status.State = "scheduled"
 			r.Status.NextAttemptAt = managedStamp(m.next)
-			if m.publicationHeld {
-				r.Status.State, r.Status.NextAttemptAt = "held", ""
-			}
 			return nil
 		})
 		cancel()
@@ -384,10 +355,6 @@ func (m *Manager) Run(ctx context.Context, report func(error)) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if m.publicationHeld {
-			<-ctx.Done()
-			return nil
-		}
 	}
 }
 
@@ -397,9 +364,6 @@ func (m *Manager) Run(ctx context.Context, report func(error)) error {
 func (m *Manager) settleAttemptStatus(r *managedRecord) {
 	r.Status.State = "scheduled"
 	r.Status.NextAttemptAt = managedStamp(m.now().Add(m.config.Interval))
-	if m.publicationHeld {
-		r.Status.State, r.Status.NextAttemptAt = "held", ""
-	}
 }
 
 // Older running records can contain a terminal result committed before the
@@ -515,7 +479,11 @@ func (m *Manager) attempt(parent context.Context) error {
 	}
 	var result createdBundle
 	m.validated = createdBundle{}
-	err = m.admitSnapshotGrowth(ctx)
+	registration := false
+	err = m.settleCreation(ctx)
+	if err == nil {
+		err = m.admitSnapshotGrowth(ctx)
+	}
 	if err == nil {
 		result, err = m.create(ctx, m.store, m.dataDir, m.config.Destination)
 	}
@@ -525,16 +493,15 @@ func (m *Manager) attempt(parent context.Context) error {
 		settle, done := context.WithTimeout(context.Background(), managedSettlementTimeout)
 		err = m.registerCreatedCarrying(settle, result, start, carryKeeperWarning)
 		done()
-		if err != nil {
-			m.publicationHeld = true
-		} else {
+		registration = err != nil
+		if !registration {
 			m.validated = result
 		}
 	}
 	if err != nil {
 		reason := "backup_unavailable"
 		state := "failed"
-		if m.publicationHeld {
+		if registration {
 			reason = "backup_registration_failed"
 		} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
 			state, reason = backupphase.CancelledByDeploy, ""
@@ -549,21 +516,11 @@ func (m *Manager) attempt(parent context.Context) error {
 		}
 		settle, done := context.WithTimeout(context.Background(), 5*time.Second)
 		defer done()
-		saveErr := m.update(settle, func(r *managedRecord, tx *sql.Tx) error {
+		saveErr := m.update(settle, func(r *managedRecord, _ *sql.Tx) error {
 			r.Status.LastAttempt = &AttemptStatus{StartedAt: start, FinishedAt: managedFinish(start, m.now()), State: state, Reason: reason, SourceInstanceID: m.store.InstanceID()}
 			m.settleAttemptStatus(r)
 			if state == backupphase.CancelledByDeploy {
 				r.Status.NextAttemptAt = managedStamp(m.now().Add(deployRetryDelay))
-			}
-			if m.publicationHeld {
-				r.Status.UnregisteredBundle = &result.Summary
-				body, marshalErr := json.Marshal(result.Summary)
-				if marshalErr != nil {
-					return invalid()
-				}
-				if _, holdErr := tx.ExecContext(settle, `INSERT INTO managed_backup_publication_holds(bundle_id,destination,source_instance_id,manifest_sha256,summary_json) VALUES(?,?,?,?,?)`, result.ID, m.config.Destination, m.store.InstanceID(), result.hash, string(body)); holdErr != nil {
-					return holdErr
-				}
 			}
 			return nil
 		})
@@ -647,7 +604,7 @@ func (m *Manager) registerCreatedCarrying(ctx context.Context, b createdBundle, 
 		return invalid()
 	}
 	err = m.update(ctx, func(r *managedRecord, tx *sql.Tx) error {
-		if _, e := tx.ExecContext(ctx, `INSERT INTO managed_backup_bundles(id,destination,source_instance_id,manifest_sha256,created_at,state) VALUES(?,?,?,?,?,'retained')`, b.ID, m.config.Destination, b.SourceInstanceID, b.hash, managedStamp(m.now())); e != nil {
+		if e := m.insertCreated(ctx, tx, b); e != nil {
 			return e
 		}
 		r.Status.LastSuccess = &b.Summary

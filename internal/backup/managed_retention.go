@@ -30,6 +30,10 @@ type ownedBundle struct{ id, destination, instance, hash, state string }
 var errManagedVerificationInterrupted = unavailable()
 var errManagedRemovalNotStarted = unavailable()
 
+// errManagedRemovalInterrupted is a cancelled removal that may have unlinked
+// some files. The row stays deleting, and the next pass finishes the removal.
+var errManagedRemovalInterrupted = unavailable()
+
 // Only read-only deadline exhaustion or a boundary after settled deletions may
 // defer maintenance. Corruption, shutdown cancellation and partial unlink stay errors.
 var errManagedRetentionDeferred = errors.New("managed retention deferred")
@@ -189,7 +193,11 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 	if checkContext(ctx) != nil {
 		return unavailable()
 	}
-	// Failed/possibly partial cleanups are not an automatic deletion retry.
+	phase = "settle_interrupted"
+	if err := m.settleDeletions(ctx); err != nil {
+		return err
+	}
+	// A removal that failed, rather than being interrupted, is not retried.
 	held, err := m.deletionCustodyHeld(ctx)
 	if err != nil {
 		return err
@@ -281,6 +289,9 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 			if errors.Is(err, errManagedRemovalNotStarted) {
 				return m.retainUntouched(b)
 			}
+			if errors.Is(err, errManagedRemovalInterrupted) {
+				return err
+			}
 			return m.cleanupFailed(ctx, b.id)
 		}
 		phase = "sync"
@@ -290,20 +301,7 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 		// The filesystem deletion is complete. Cancellation cannot undo it;
 		// settle its ledger fact with an independent, bounded deadline.
 		phase = "settlement"
-		settle, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), managedSettlementTimeout)
-		err = m.store.BackgroundWrite(settle, func(ctx context.Context, tx *sql.Tx) error {
-			result, e := tx.ExecContext(ctx, `UPDATE managed_backup_bundles SET state='deleted' WHERE id=? AND state='deleting'`, b.id)
-			if e != nil {
-				return e
-			}
-			n, e := result.RowsAffected()
-			if e != nil || n != 1 {
-				return invalid()
-			}
-			return nil
-		})
-		cancelSettle()
-		if err != nil {
+		if err = m.settleDeleting(b, "deleted"); err != nil {
 			return err
 		}
 		deleted++
@@ -399,12 +397,21 @@ func (m *Manager) verifyOwnedBundleForRetention(ctx context.Context, b ownedBund
 }
 
 // Revert only this exact admitted candidate, when no unlink has
-// started. A failed settlement leaves deleting for startup's strict hold.
+// started. A failed settlement leaves deleting for the next pass to settle.
 func (m *Manager) retainUntouched(b ownedBundle) error {
+	if err := m.settleDeleting(b, "retained"); err != nil {
+		return err
+	}
+	return unavailable()
+}
+
+// settleDeleting records the outcome of one admitted deletion. Cancellation
+// cannot undo that outcome, so the write has its own bounded deadline.
+func (m *Manager) settleDeleting(b ownedBundle, state string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), managedSettlementTimeout)
 	defer cancel()
-	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE managed_backup_bundles SET state='retained' WHERE id=? AND destination=? AND source_instance_id=? AND manifest_sha256=? AND state='deleting'`, b.id, b.destination, b.instance, b.hash)
+	return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE managed_backup_bundles SET state=? WHERE id=? AND destination=? AND source_instance_id=? AND manifest_sha256=? AND state='deleting'`, state, b.id, b.destination, b.instance, b.hash)
 		if err != nil {
 			return err
 		}
@@ -413,10 +420,7 @@ func (m *Manager) retainUntouched(b ownedBundle) error {
 			return invalid()
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	return unavailable()
+	})
 }
 
 func (m *Manager) cleanupFailed(_ context.Context, id string) error {
@@ -432,28 +436,28 @@ func (m *Manager) cleanupFailed(_ context.Context, id string) error {
 }
 
 // Delete only the verified inventory, not a recursive tree that might now hold
-// unrelated additions. Every completed unlink leaves an inspectably incomplete
-// bundle if cancellation or a later unlink fails.
+// unrelated additions. manifest.json goes last, so an interrupted removal can
+// be finished from it; files an earlier removal already took are skipped.
 func removeManagedBundle(ctx context.Context, path string, manifest Manifest) error {
 	if checkContext(ctx) != nil {
 		// No os.Remove has been attempted. Never return this signal after
 		// the first unlink, even when a later error is cancellation.
 		return errManagedRemovalNotStarted
 	}
-	if err := os.Remove(filepath.Join(path, "manifest.sha256")); err != nil {
+	if err := os.Remove(filepath.Join(path, "manifest.sha256")); err != nil && !os.IsNotExist(err) {
 		return unavailable()
 	}
 	for _, artifact := range manifest.Artifacts {
 		if checkContext(ctx) != nil {
-			return unavailable()
+			return errManagedRemovalInterrupted
 		}
-		if err := os.Remove(filepath.Join(path, filepath.FromSlash(artifact.Path))); err != nil {
+		if err := os.Remove(filepath.Join(path, filepath.FromSlash(artifact.Path))); err != nil && !os.IsNotExist(err) {
 			return unavailable()
 		}
 	}
 	for _, dir := range []string{"review-captures", "hosted-review-captures", "cli-exhaustion-captures"} {
 		if checkContext(ctx) != nil {
-			return unavailable()
+			return errManagedRemovalInterrupted
 		}
 		if err := os.Remove(filepath.Join(path, dir)); err != nil && !os.IsNotExist(err) {
 			return unavailable()
@@ -461,14 +465,14 @@ func removeManagedBundle(ctx context.Context, path string, manifest Manifest) er
 	}
 	for _, file := range []string{"firecontroller.sqlite", "manifest.json"} {
 		if checkContext(ctx) != nil {
-			return unavailable()
+			return errManagedRemovalInterrupted
 		}
-		if err := os.Remove(filepath.Join(path, file)); err != nil {
+		if err := os.Remove(filepath.Join(path, file)); err != nil && !os.IsNotExist(err) {
 			return unavailable()
 		}
 	}
 	if checkContext(ctx) != nil {
-		return unavailable()
+		return errManagedRemovalInterrupted
 	}
 	if err := os.Remove(path); err != nil {
 		return unavailable()

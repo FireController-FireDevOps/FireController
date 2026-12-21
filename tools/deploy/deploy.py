@@ -96,7 +96,6 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="build and verify the image and package locally")
     p.add_argument("--drain-seconds", type=int, default=600)
     p.add_argument("--recover-crashloop", action="store_true", help="replace a verified offline, crash-looping Controller")
-    p.add_argument("--confirm-prior-outcome", action="store_true", help="an interrupted earlier rollout will not arrive; clear its pending helper hold while the prior image is live")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with every rollout")
     p.add_argument("--detach-coderabbit-mount", help="remove the named legacy executable-only /coderabbit bind with the managed image")
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
@@ -148,8 +147,8 @@ def main(argv=None):
         # The release is already live; finish only its unrecorded follow-ups.
         prepare_local_clients(pinned, tmp, a.settings_values)
         prepare_wake_helper(tmp, a.settings_values)
-        return postflight(a, pinned, tmp, ["git", "--no-replace-objects", "-C", str(REPO)],
-                          machine_lock_held=True)
+        return finish_release(a, pinned, tmp, ["git", "--no-replace-objects", "-C", str(REPO)],
+                              machine_lock_held=True)
     raise SystemExit("invalid pinned deploy phase")
 
 
@@ -186,7 +185,7 @@ def deploy_queue(a):
 
 
 def may_skip_rollout(a):
-    return not (a.dry_run or a.recover_crashloop or a.confirm_prior_outcome
+    return not (a.dry_run or a.recover_crashloop
                 or a.managed_coderabbit_cli
                 or a.retention_mode is not None or a.backup_max_bytes is not None
                 or a.remote_mcp_mode is not None or a.instance_health_mode is not None
@@ -296,7 +295,7 @@ def run_pinned(a, head, args, ensure_queued):
 
     A live release counts as deployed only with its host and machine postflight
     receipts; without them the live source's postflight runs on its own,
-    without a rollout or plugin publication."""
+    without a rollout."""
     live = None
     if may_skip_rollout(a):
         source = develop_after_wait(head)
@@ -472,37 +471,61 @@ def deploy(a, source, tmp):
         host_cmd.extend(["--merge-gate-mode", a.merge_gate_mode])
     if a.recover_crashloop:
         host_cmd.append("--recover-crashloop")
-    if a.confirm_prior_outcome:
-        host_cmd.append("--confirm-prior-outcome")
     transport = [*ssh[:-1], "-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", ssh[-1]]
     code = send_release(transport + [shlex.join(host_cmd)], files)
     log_phase("host_deploy", started)
     if code == 0:
-        code = postflight(a, source, tmp, git, remote)
-        publish_plugin(source, a.settings_values)
+        code = finish_release(a, source, tmp, git, remote)
     return code
 
 
 HOST_POSTFLIGHT = "operator-health-tools/postflight-source"
 
 
-def machine_postflight_receipt(a):
-    """This machine's record of the last source whose local follow-ups finished for this host."""
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", a.host)
+def machine_postflight_receipt(a, step=""):
+    """This machine's record of the last source for which one follow-up step finished for this host."""
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", a.host) + step
     return Path.home() / ".local/state/firecontroller" / "deploy-postflight" / (name + ".json")
 
 
-def postflight_complete(a, source):
-    """Whether this host and this machine both recorded a finished postflight for source.
+PLUGIN_STEP = ".plugin"
 
-    A ready image proves the rollout only; host unit installation and this
-    machine's client and wake-helper refresh each keep their own receipt."""
+
+def record_machine_step(a, source, step=""):
+    receipt = machine_postflight_receipt(a, step)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    temporary = receipt.with_name(receipt.name + ".tmp")
+    temporary.write_text(json.dumps({"host": a.host, "source": source}))
+    os.replace(temporary, receipt)
+
+
+def finish_release(a, source, tmp, git, remote=None, *, machine_lock_held=False):
+    """Run every follow-up of a live release; one failing never skips another."""
+    code, failure = 1, None
+    try:
+        code = postflight(a, source, tmp, git, remote, machine_lock_held=machine_lock_held)
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - raised again below
+        failure = error
+    if publish_plugin(source, a.settings_values):
+        record_machine_step(a, source, PLUGIN_STEP)
+    if failure is not None:
+        raise failure
+    return code
+
+
+def postflight_complete(a, source):
+    """Whether this host and this machine both recorded every finished follow-up for source.
+
+    A ready image proves the rollout only; host unit installation, this
+    machine's client and wake-helper refresh, and the plugin publication each
+    keep their own receipt."""
     try:
         host = out(a.ssh + [shlex.join(["cat", "--", a.data_root + "/" + HOST_POSTFLIGHT])], timeout=10).strip()
-        machine = json.loads(machine_postflight_receipt(a).read_text())
+        steps = ["", PLUGIN_STEP] if a.settings_values.get("plugin") else [""]
+        machine = [json.loads(machine_postflight_receipt(a, step).read_text()) for step in steps]
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    return host == source and machine == {"host": a.host, "source": source}
+    return host == source and all(receipt == {"host": a.host, "source": source} for receipt in machine)
 
 
 def run_postflight(a, live, args, ensure_queued):
@@ -530,7 +553,7 @@ def postflight(a, source, tmp, git, remote=None, *, machine_lock_held=False):
     """Install the host units and refresh this machine for the live source.
 
     Each part records its own receipt only once it finished, so a retry of the
-    same source repeats whatever is missing. Plugin publication is separate."""
+    same source repeats whatever is missing."""
     if remote is None:
         remote_prefix = a.remote_root + "/" + source + ".postflight."
         remote = out(a.ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
@@ -547,11 +570,7 @@ def postflight(a, source, tmp, git, remote=None, *, machine_lock_held=False):
         if not (clients and wake):
             print("this machine's postflight is incomplete; rerun deploy.py to retry it", flush=True)
             return 1
-        receipt = machine_postflight_receipt(a)
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        temporary = receipt.with_name(receipt.name + ".tmp")
-        temporary.write_text(json.dumps({"host": a.host, "source": source}))
-        os.replace(temporary, receipt)
+        record_machine_step(a, source)
         return 0
 
 
@@ -825,23 +844,26 @@ def publish_plugin(source, settings=None):
     Claude Code and Codex installs of that marketplace on this machine are
     updated straight away; other machines pick it up through their own
     marketplace updates. A failure is reported and does not undo the deploy.
+    Returns whether the branch now holds this source's plugin, so that a failed
+    or interrupted publication is retried.
     """
     plugin = (settings or {}).get("plugin")
     if not plugin:
-        return
+        return True
     branch, remote = plugin.get("branch", "plugin"), plugin.get("remote", "origin")
     try:
         commit = _publish_plugin(source, branch, remote)
         print("plugin published: %s %s" % (branch, commit[:12]) if commit else "plugin unchanged on " + branch, flush=True)
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         print("plugin NOT published: %s" % error, flush=True)
-        return
+        return False
     refresh_local_plugins()
     if plugin.get("codex_account_plugin"):
         try:
             publish_account_plugin(source, plugin["codex_account_plugin"])
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             print("account plugin publication: %s" % error, flush=True)
+    return True
 
 
 ACCOUNT_PLUGIN_STATE = Path.home() / ".local/state/firecontroller/account-plugin.json"

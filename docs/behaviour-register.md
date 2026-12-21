@@ -283,6 +283,13 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin:** Ben, 19 Dec 2026 ("route if still needs fixing; unassigned is normal/default").
 - **Pinned by:** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges` (outbound unassigned and assigned routes pass; the receiving PR is held).
 
+### B36 The next run settles interrupted recovery work
+
+- **Rule:** a deploy, managed backup, retention pass or restore test first [settles what an interrupted run left](hosting.md#interrupted-backup-restore-test-and-deploy-work), from its record and the state it observes. An interruption alone never leaves a permanent hold or needs a flag asserting the outcome. Files it cannot identify are kept.
+- **Why:** each interruption had its own partial fix. A failed registration stopped local backups for good, and a failed rollout paused offsite backups until someone reran the staged helper by hand.
+- **Origin:** Ben, 21 Dec 2026, job_ec945792.
+- **Pinned by:** `internal/backup/managed_registration_test.go`: `TestManagedUnregisteredBundleIsRegisteredByTheNextAttempt`, `TestManagedInterruptedStagingIsDiscardedByTheNextAttempt`; `internal/backup/managed_retention_cancel_test.go`: `TestManagedRetentionInterruptedRemovalIsFinishedNextPass`; `tools/deploy/test_pending_recovery_handoff.py`; `tools/restore-proof/test_restore_proof.py`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.

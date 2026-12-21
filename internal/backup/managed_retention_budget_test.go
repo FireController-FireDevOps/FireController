@@ -63,7 +63,7 @@ func TestManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing
 	// against the short deadline this test deliberately exhausts. The
 	// manager still registers and prunes the real on-disk bundles below.
 	fixtureCtx, stopFixture := context.WithTimeout(t.Context(), time.Minute)
-	completed, err := m.create(fixtureCtx, f.store, f.dir, cfg.Destination)
+	completed, err := createManaged(fixtureCtx, f.store, core.NewID("backup"), f.dir, cfg.Destination)
 	stopFixture()
 	if err != nil {
 		t.Fatal("could not create the completed fixture bundle", err)

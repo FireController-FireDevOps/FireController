@@ -39,7 +39,7 @@ h._ensure_helper_generation_lease = lambda *args: root / "helper.lease"
 h.image_references = lambda: {"localhost/firecontroller:" + sys.argv[3]: os.environ["FIXTURE_IMPORTED_DIGEST"]}
 h.kubectl_json = lambda *args: {"spec": {"template": {"metadata": {}, "spec": {"containers": [
     {"name": "controller", "image": "localhost/firecontroller@sha256:" + "0" * 64}]}}}}
-h._reconcile_pending_helpers_locked = lambda *args: True
+h._settle_pending_rollout_locked = lambda *args: None
 h.snapshot = lambda *args, **kwargs: root / "instance"
 h.rehearse_migration = lambda *args, **kwargs: {}
 h._install_helpers_locked = lambda *args, **kwargs: False

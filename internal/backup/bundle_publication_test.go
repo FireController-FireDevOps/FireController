@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // The uploader discovers only these exact final backup_ID names. The existing
@@ -167,7 +169,7 @@ func TestBundlePublicationPreservesExistingFinalCollision(t *testing.T) {
 
 func TestBundlePublicationManagedRegistrationKeepsDirectoryIdentity(t *testing.T) {
 	f, m := newManagedFixture(t, 1)
-	result, err := createManaged(t.Context(), f.store, f.dir, m.config.Destination)
+	result, err := createManaged(t.Context(), f.store, core.NewID("backup"), f.dir, m.config.Destination)
 	if err != nil {
 		t.Fatal(err)
 	}

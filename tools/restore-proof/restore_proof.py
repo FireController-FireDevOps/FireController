@@ -178,12 +178,11 @@ def check_database(path):
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise Failure("foreign_key_check_failed")
         # Representative reads across coordination, access and review domains.
-        jobs = db.execute("SELECT count(*) FROM jobs").fetchone()[0]
+        # An installation may have no jobs; the inspected bundle proves the content.
+        db.execute("SELECT count(*) FROM jobs").fetchone()
         db.execute("SELECT id,title,status FROM jobs ORDER BY updated_at DESC LIMIT 1").fetchall()
         db.execute("SELECT count(*) FROM grants").fetchone()
         db.execute("SELECT id,state,updated_at FROM review_operations ORDER BY updated_at DESC LIMIT 1").fetchall()
-        if jobs < 1:
-            raise Failure("restored_jobs_missing")
     except sqlite3.Error:
         raise Failure("representative_read_failed")
     finally:
@@ -226,6 +225,11 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, interrupted)
         write_mirror(a.mirror, a.mirror_uid, mirror)
         os.makedirs(a.work, mode=0o700, exist_ok=True)
+        # This run holds the exclusive backup lease, so an earlier run's copy was
+        # abandoned. It would otherwise stay on disk behind the next success.
+        for name in os.listdir(a.work):
+            if name.startswith("run-"):
+                clear_scratch(os.path.join(a.work, name))
         scratch = tempfile.mkdtemp(prefix="run-", dir=a.work)
         stat = os.statvfs(a.work)
         free = stat.f_bavail * stat.f_frsize

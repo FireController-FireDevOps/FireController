@@ -272,7 +272,7 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(deploy_host, "snapshot", return_value=snap))
                 stack.enter_context(mock.patch.object(deploy_host, "rehearse_migration", return_value={}))
                 stack.enter_context(mock.patch.object(deploy_host, "_install_helpers_locked"))
-                stack.enter_context(mock.patch.object(deploy_host, "_reconcile_pending_helpers_locked", return_value=False))
+                stack.enter_context(mock.patch.object(deploy_host, "_settle_pending_rollout_locked", return_value=None))
                 stack.enter_context(mock.patch.object(deploy_host, "_begin_helper_rollout_locked"))
                 stack.enter_context(mock.patch.object(deploy_host, "verify", return_value={}))
                 stack.enter_context(mock.patch.object(deploy_host, "verify_assets"))

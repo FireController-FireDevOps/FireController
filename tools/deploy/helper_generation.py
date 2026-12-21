@@ -272,8 +272,9 @@ def _generation(value, label):
 def make_record(current, previous=None, pending=None):
     current = _generation(current, "current")
     if pending is not None:
-        legacy = {"candidate", "image", "old_image"}
-        if not isinstance(pending, dict) or set(pending) not in (legacy, legacy | {"prior_controller"}):
+        required = {"candidate", "image", "old_image"}
+        if (not isinstance(pending, dict) or not required <= set(pending)
+                or set(pending) - required - {"prior_controller", "catalog"}):
             raise GenerationError("pending helper rollout has an unsupported shape")
         if not all(isinstance(pending[key], str) and IMAGE_REFERENCE.fullmatch(pending[key])
                    for key in ("image", "old_image")):
@@ -286,6 +287,14 @@ def make_record(current, previous=None, pending=None):
             if prior["source"] == pending["candidate"]["source"] and prior != pending["candidate"]:
                 raise GenerationError("one controller source cannot name two helper hashes")
             pending["prior_controller"] = prior
+        if "catalog" in pending:
+            catalog = pending["catalog"]
+            if (not isinstance(catalog, dict) or set(catalog) != {"path", "previous", "candidate"}
+                    or not isinstance(catalog["path"], str) or not Path(catalog["path"]).is_absolute()
+                    or not isinstance(catalog["candidate"], str) or not SHA256.fullmatch(catalog["candidate"])
+                    or catalog["previous"] is not None and not (
+                        isinstance(catalog["previous"], str) and SHA256.fullmatch(catalog["previous"]))):
+                raise GenerationError("pending review catalog switch has an unsupported shape")
     return {
         "version": 1,
         "current": current,

@@ -35,7 +35,7 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
             "flock_wait": Mock(side_effect=[contextlib.nullcontext(Mock(fileno=lambda fd=fd: fd))
                                            for fd in (10, 11, 12)]),
             "kubectl_json": Mock(return_value=before),
-            "_reconcile_pending_helpers_locked": Mock(return_value=True),
+            "_settle_pending_rollout_locked": Mock(return_value="candidate"),
             "snapshot": Mock(return_value=instance),
             "rehearse_migration": Mock(return_value={}),
             "_install_helpers_locked": Mock(return_value=False),
@@ -58,7 +58,7 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
 
     def test_healthy_exact_retry_still_rolls_out_requested_settings_under_custody(self):
         self.assertEqual(host.main(self.args), 0)
-        host._reconcile_pending_helpers_locked.assert_called_once()
+        host._settle_pending_rollout_locked.assert_called_once()
         host.rehearse_migration.assert_called_once()
         host._begin_helper_rollout_locked.assert_called_once()
         self.run_rollout.assert_called_once()
@@ -70,11 +70,3 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
         self.assertEqual(self.run_rollout.call_args.kwargs["pass_fds"], (10, 11, 12))
         host.verify.assert_called_once_with(self.source, self.image)
         host._select_verified_helper_generation_locked.assert_called_once()
-
-    def test_verified_recovery_retry_refuses_to_silently_drop_recovery_flag(self):
-        with self.assertRaisesRegex(host.DeployError, "retry without --recover-crashloop"):
-            host.main(self.args[:-1] + ["--recover-crashloop"])
-        host._reconcile_pending_helpers_locked.assert_called_once()
-        host.snapshot.assert_not_called()
-        host._begin_helper_rollout_locked.assert_not_called()
-        self.run_rollout.assert_not_called()

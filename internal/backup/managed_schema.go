@@ -21,7 +21,7 @@ func EnsureManagedSchema(ctx context.Context, store *core.Store) error {
 	if err := store.EnsureSchema(ctx, managedUnusableDomain); err != nil {
 		return err
 	}
-	return store.EnsureSchema(ctx, "managed_backup_publications")
+	return store.EnsureSchema(ctx, "managed_backup_publications", core.ManagedBackupPublicationsStep)
 }
 
 const managedUnusableDomain = "managed_backup_unusable"

@@ -987,7 +987,7 @@ var baselineSchema = []string{
 	`CREATE TABLE managed_backup_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),body_json TEXT NOT NULL)`,
 	`CREATE TABLE managed_backup_bundles(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,destination TEXT NOT NULL,source_instance_id TEXT NOT NULL,manifest_sha256 TEXT NOT NULL,created_at TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('retained','deleting','cleanup_failed','deleted')))`,
 	`CREATE TABLE managed_backup_unusable(bundle_id TEXT PRIMARY KEY,destination TEXT NOT NULL,source_instance_id TEXT NOT NULL,manifest_sha256 TEXT NOT NULL,reason TEXT NOT NULL CHECK(reason IN ('missing','corrupt')),recorded_at TEXT NOT NULL)`,
-	`CREATE TABLE managed_backup_publication_holds(bundle_id TEXT PRIMARY KEY,destination TEXT NOT NULL,source_instance_id TEXT NOT NULL,manifest_sha256 TEXT NOT NULL,summary_json TEXT NOT NULL)`,
+	managedBackupPublicationsTable,
 	`CREATE TABLE history_collections(id TEXT NOT NULL PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),repository_id INTEGER NOT NULL,actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,reader_fingerprint TEXT NOT NULL,selection_json TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),reason TEXT NOT NULL,position_json TEXT NOT NULL,pass_number INTEGER NOT NULL CHECK(pass_number>0),page_count INTEGER NOT NULL CHECK(page_count>=0),record_count INTEGER NOT NULL CHECK(record_count>=0),created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(project_id,id))`,
 	`CREATE TABLE history_collection_pages(id TEXT NOT NULL PRIMARY KEY,project_id TEXT NOT NULL,collection_id TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),pass_number INTEGER NOT NULL CHECK(pass_number>0),reader_fingerprint TEXT NOT NULL,pull_number INTEGER NOT NULL,resource TEXT NOT NULL,page_number INTEGER NOT NULL CHECK(page_number>0),record_count INTEGER NOT NULL CHECK(record_count>=0),body_sha256 TEXT NOT NULL,body_json TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(project_id,collection_id) REFERENCES history_collections(project_id,id),UNIQUE(project_id,collection_id,id),UNIQUE(collection_id,sequence),UNIQUE(collection_id,pass_number,page_number))`,
 	`CREATE TABLE history_collection_seen(project_id TEXT NOT NULL,collection_id TEXT NOT NULL,pass_number INTEGER NOT NULL CHECK(pass_number>0),record_id TEXT NOT NULL,page_id TEXT NOT NULL,PRIMARY KEY(collection_id,pass_number,record_id),FOREIGN KEY(project_id,collection_id,page_id) REFERENCES history_collection_pages(project_id,collection_id,id))`,
@@ -1133,7 +1133,6 @@ var baselineSchema = []string{
 	`CREATE INDEX review_active_queue_snapshot_versions ON review_active_queue_snapshots(project_id,version_id)`,
 	`CREATE INDEX review_active_queue_gc_versions ON review_active_queue_versions(project_id,gc_pending,id)`,
 	`CREATE INDEX managed_backup_retention ON managed_backup_bundles(destination,source_instance_id,state,sequence DESC)`,
-	`CREATE INDEX managed_backup_publication_destination ON managed_backup_publication_holds(destination,source_instance_id)`,
 	`CREATE INDEX history_collection_pending ON history_collections(state,updated_at,id)`,
 	`CREATE INDEX history_collection_project_pending ON history_collections(project_id,state)`,
 	`CREATE INDEX instance_boots_started ON instance_boots(started_at)`,
@@ -1294,7 +1293,7 @@ var baselineDomainVersions = map[string]int{
 	"instance_health":                   9,
 	"job_progress_retention":            1,
 	"jobs":                              16,
-	"managed_backup_publications":       1,
+	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
 	"oauth":                             1,
@@ -1453,4 +1452,14 @@ var InstanceHealthDeployWaitStep = []string{
 	`DROP TABLE instance_health_issues_v7`,
 	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
+}
+
+const managedBackupPublicationsTable = `CREATE TABLE managed_backup_publications(bundle_id TEXT PRIMARY KEY,destination TEXT NOT NULL,source_instance_id TEXT NOT NULL)`
+
+// ManagedBackupPublicationsStep upgrades managed_backup_publications v1 to v2:
+// the unfinished creation is recorded before it starts, which replaces the
+// permanent hold kept after a failed registration. Remove it after it is live.
+var ManagedBackupPublicationsStep = []string{
+	`DROP TABLE managed_backup_publication_holds`,
+	managedBackupPublicationsTable,
 }

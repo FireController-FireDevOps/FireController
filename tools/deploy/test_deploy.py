@@ -586,72 +586,25 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
             str(self.releases / NEW / "fcd"), "backup-push-batch", "--config", str(self.root / "private-batch.json"), "--verbose",
         ])
 
-    def test_pending_rollout_holds_new_launches_and_can_reconcile_after_process_loss(self):
+    def test_pending_rollout_holds_new_launches_until_the_next_deploy_settles_it(self):
         old, new = self._prepare_process_generations()
         old_image = "localhost/firecontroller@sha256:" + "b" * 64
         new_image = "localhost/firecontroller@sha256:" + "d" * 64
-        args = SimpleNamespace(source=NEW, fcd_sha256=new["sha256"], image=new_image, assets=None)
         h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
         self.assertEqual(self._record()["pending"]["candidate"], new)
         result = subprocess.run(self._launch_command(), capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("held", result.stderr)
-        with patch.object(h, "verify", side_effect=h.DeployError("not ready")):
-            with self.assertRaisesRegex(h.DeployError, "not ready"):
-                h._reconcile_pending_helpers_locked(self.selector, self.releases, NEW, new_image, args)
-        self.assertEqual(self._record()["pending"]["candidate"], new)
         with patch.object(h.subprocess, "run") as run:
             with self.assertRaisesRegex(h.DeployError, "pending"):
                 h.prune_after_deploy(set(), self.releases, [], selector=self.selector)
             run.assert_not_called()
-        with patch.object(h, "verify") as verify, patch.object(h, "verify_assets") as verify_assets, patch.object(h, "log"):
-            self.assertTrue(h._reconcile_pending_helpers_locked(self.selector, self.releases, NEW, new_image, args))
-            verify.assert_called_once_with(NEW, new_image)
-            verify_assets.assert_called_once_with(None, NEW)
-        self.assertIsNone(self._record()["pending"])
-        self.assertEqual(self._record()["current"], new)
-        self.assertEqual(self._record()["previous"], old)
-
-    def test_reconcile_verified_old_generation_before_retry(self):
-        old, new = self._prepare_process_generations()
-        old_image = "localhost/firecontroller@sha256:" + "b" * 64
-        new_image = "localhost/firecontroller@sha256:" + "d" * 64
-        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
-        with patch.object(h, "verify") as verify:
-            with self.assertRaisesRegex(h.DeployError, "replacement may still arrive"):
-                h._reconcile_pending_helpers_locked(self.selector, self.releases, OLD, old_image,
-                                                   SimpleNamespace(confirm_prior_outcome=False))
-            verify.assert_not_called()
-        self.assertEqual(self._record()["pending"]["candidate"], new)
-        with patch.object(h, "verify") as verify, patch.object(h, "log"):
-            self.assertFalse(h._reconcile_pending_helpers_locked(self.selector, self.releases, OLD, old_image,
-                                                                SimpleNamespace(confirm_prior_outcome=True)))
-            verify.assert_called_once_with(OLD, old_image)
-        self.assertIsNone(self._record()["pending"])
-        self.assertEqual(self._record()["current"], old)
-
-    def test_crashloop_recovery_preserves_a_stale_hold_until_replacement(self):
-        old, new = self._prepare_process_generations()
-        old_image = "localhost/firecontroller@sha256:" + "b" * 64
-        new_image = "localhost/firecontroller@sha256:" + "d" * 64
-        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
-        for observed in ((OLD, old_image), (NEW, new_image)):
-            with patch.object(h, "verify", side_effect=h.DeployError("crash-looping")) as verify:
-                with self.assertRaises(h.DeployError):
-                    h._reconcile_pending_helpers_locked(self.selector, self.releases, *observed,
-                                                       SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=False,
-                                                                       source=NEW, fcd_sha256=new["sha256"], image=new_image, assets=None))
-                self.assertIsNotNone(self._record()["pending"])
-                with patch.object(h, "log"):
-                    self.assertFalse(h._reconcile_pending_helpers_locked(
-                        self.selector, self.releases, *observed,
-                        SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=True)))
-            self.assertEqual(self._record()["pending"]["candidate"], new)
-            self.assertEqual(self._record()["current"], old)
-        with self.assertRaises(h.DeployError):
-            h._reconcile_pending_helpers_locked(self.selector, self.releases, "c" * 40, "localhost/firecontroller@sha256:" + "e" * 64,
-                                               SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=True,
-                                                               source=NEW, fcd_sha256=new["sha256"], image=new_image, assets=None))
+        live = {"spec": {"template": {"metadata": {"annotations": {"firecontroller.dev/source-commit": NEW}},
+                                      "spec": {"containers": [{"name": "controller", "image": new_image}]}}}}
+        with patch.object(h, "fence_deployment", return_value=live), patch.object(h, "verify"), \
+                patch.object(h, "resume_admission"), patch.object(h, "log"):
+            self.assertEqual(h._settle_pending_rollout_locked(self.selector, self.releases), "candidate")
+        self.assertEqual(self._record(), g.make_record(new, old))
 
     def test_rollback_waits_for_execed_helper_then_selects_previous(self):
         old, new = self._prepare_process_generations()
@@ -751,10 +704,41 @@ class Snapshots(unittest.TestCase):
                 path = h.snapshot(live, root, label)
             c.close()
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-b", "20261118T030000Z-c"])
+            # A copy cut off by a killed deploy is neither kept nor counted.
+            (root / ".20261118T040000Z-d.partial").mkdir()
+            with patch.object(h, "prune_snapshots", side_effect=AssertionError), \
+                    self.assertRaises(sqlite3.OperationalError):
+                h.snapshot(root / "missing.sqlite", root, "20261118T050000Z-e")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-b", "20261118T030000Z-c"])
             s = sqlite3.connect(path)
             self.assertEqual(s.execute("SELECT count(*) FROM t").fetchone()[0], 2)
             s.close()
             self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+
+
+class MigrationRehearsal(unittest.TestCase):
+    def test_uses_the_pod_deadline_and_clears_a_killed_rehearsal(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "fc-migrate-killed").mkdir()
+            (root / "operator-notes").mkdir()
+            source = root / "snapshot.sqlite"
+            source.write_bytes(b"synthetic")
+            done = subprocess.CompletedProcess([], 0, '{"state":"migrated","quick_check":"ok","source_validation":"ok"}', "")
+            for deadline, total in (("30s", "600s"), ("20m", "1200s")):
+                with patch.object(h.subprocess, "run", return_value=done) as run:
+                    h.rehearse_migration("/synthetic/fcd", source, work_root=root, domain_timeout=deadline)
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("--domain-timeout") + 1], deadline)
+                self.assertEqual(command[command.index("--timeout") + 1], total)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["operator-notes", "snapshot.sqlite"])
+
+    def test_go_durations(self):
+        for value, seconds in (("30s", 30), ("1h2m3.5s", 3723.5), ("1500ms", 1.5), ("+2m", 120)):
+            self.assertAlmostEqual(h.duration_seconds(value), seconds)
+        for value in ("", "30", "5 m", "m"):
+            with self.subTest(value=value), self.assertRaises(h.DeployError):
+                h.duration_seconds(value)
 
 
 class Locks(unittest.TestCase):
@@ -820,6 +804,9 @@ class HelperActivation(unittest.TestCase):
             snapshot = root / "snapshot"
             snapshot.write_bytes(b"snapshot")
             rollout = subprocess.CompletedProcess([], 1, "", "replacement outcome unknown")
+            fence = patch.object(h, "fence_deployment", side_effect=subprocess.CalledProcessError(1, "kubectl"))
+            fence.start()
+            self.addCleanup(fence.stop)
 
             with patch.object(h, "DEPLOY_LOCK", root / "deploy" / "deploy.lock"), \
                     patch.object(h, "PHASE_LOCK", phase), \
@@ -912,16 +899,32 @@ class ReviewCatalogCheck(unittest.TestCase):
                 catalog = Path(d) / "catalog.json"
                 staged = catalog.with_name("catalog.json.next")
                 previous = catalog.with_name("catalog.json.previous")
+                database = Path(d) / "database"
+                database.touch()
                 if present:
                     catalog.write_text('{"label":"old"}')
+                    catalog.chmod(0o640)
                 staged.write_text('{"label":"new"}')
-                h.switch_review_catalog(catalog, staged)
+                staged.chmod(0o400)
+                intent = h.catalog_switch_intent(catalog, staged)
+                with patch.object(h, "DATA_DB", database):
+                    h.switch_review_catalog(catalog, staged)
+                # The daemon reads it with the live file's access, not the staged one's.
+                self.assertEqual(catalog.stat().st_mode & 0o777, 0o640 if present else 0o600)
                 self.assertEqual(catalog.read_text(), '{"label":"new"}')
                 self.assertFalse(staged.exists())
                 if present:
                     self.assertEqual(previous.read_text(), '{"label":"old"}')
                 else:
                     self.assertFalse(previous.exists())
+                self.assertTrue(h.restore_review_catalog(intent))
+                self.assertEqual(staged.read_text(), '{"label":"new"}')
+                self.assertEqual(catalog.exists(), present)
+                if present:
+                    self.assertEqual(catalog.read_text(), '{"label":"old"}')
+                catalog.write_text('{"label":"operator edit"}')
+                self.assertFalse(h.restore_review_catalog(intent))
+                self.assertEqual(catalog.read_text(), '{"label":"operator edit"}')
 
     def deployment(self, args):
         return {"spec": {"template": {"spec": {
@@ -1322,7 +1325,7 @@ class Postflight(unittest.TestCase):
 
     def test_already_live_source_without_receipts_runs_only_postflight(self):
         source = "a" * 40
-        a = SimpleNamespace(dry_run=False, recover_crashloop=False, confirm_prior_outcome=False, managed_coderabbit_cli=False,
+        a = SimpleNamespace(dry_run=False, recover_crashloop=False, managed_coderabbit_cli=False,
                             retention_mode=None, backup_max_bytes=None, remote_mcp_mode=None, instance_health_mode=None,
                             merge_gate_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
         queued = Mock()
@@ -1367,6 +1370,16 @@ class Postflight(unittest.TestCase):
                 machine.assert_not_called()
             with patch.object(deploy, "out", return_value=source + "\n"):
                 self.assertTrue(deploy.postflight_complete(a, source))
+            a.settings_values["plugin"] = {"branch": "plugin"}
+            with patch.object(deploy, "out", return_value=source):
+                self.assertFalse(deploy.postflight_complete(a, source))
+                with patch.object(deploy, "postflight", side_effect=SystemExit("host failed")), \
+                        patch.object(deploy, "publish_plugin", side_effect=[False, True]) as publish:
+                    for finished in (False, True):
+                        with self.assertRaisesRegex(SystemExit, "host failed"):
+                            deploy.finish_release(a, source, Path(state), ["git"])
+                        self.assertEqual(deploy.postflight_complete(a, source), finished)
+                    publish.assert_called_with(source, a.settings_values)
             with patch.object(deploy, "out", return_value="c" * 40):
                 self.assertFalse(deploy.postflight_complete(a, source))
             with patch.object(deploy, "out", return_value=source):

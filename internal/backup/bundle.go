@@ -499,11 +499,11 @@ type createdBundle struct {
 	owned    os.FileInfo
 }
 
-func createManaged(ctx context.Context, store *core.Store, dataDir, destinationRoot string) (createdBundle, error) {
+func createManaged(ctx context.Context, store *core.Store, id, dataDir, destinationRoot string) (createdBundle, error) {
 	if checkContext(ctx) != nil || store == nil {
 		return createdBundle{}, unavailable()
 	}
-	return createBundleWithClock(ctx, store.DB(), store.InstanceID(), dataDir, destinationRoot, time.Now, time.Since)
+	return createBundleWithID(ctx, store.DB(), store.InstanceID(), id, dataDir, destinationRoot, time.Now, time.Since)
 }
 
 // CreateFromDirectory opens an existing installation read-only, without Store
@@ -534,7 +534,15 @@ func createWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, d
 	return created.Summary, err
 }
 
-func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, destinationRoot string, now func() time.Time, since func(time.Time) time.Duration) (out createdBundle, err error) {
+func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, destinationRoot string, now func() time.Time, since func(time.Time) time.Duration) (createdBundle, error) {
+	return createBundleWithID(ctx, sourceDB, identity, core.NewID("backup"), dataDir, destinationRoot, now, since)
+}
+
+func bundleStagingPath(destination, id string) string {
+	return filepath.Join(destination, "."+id+".pending")
+}
+
+func createBundleWithID(ctx context.Context, sourceDB *sql.DB, identity, id, dataDir, destinationRoot string, now func() time.Time, since func(time.Time) time.Duration) (out createdBundle, err error) {
 	diagnostics := beginCreateDiagnostics(ctx, "preflight")
 	defer func() { diagnostics.finish(err) }()
 	if checkContext(ctx) != nil || sourceDB == nil {
@@ -591,9 +599,8 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 		return out, err
 	}
 	diagnostics.next("staging")
-	id := core.NewID("backup")
 	final := filepath.Join(destination, id)
-	stage := filepath.Join(destination, "."+id+".pending")
+	stage := bundleStagingPath(destination, id)
 	if _, statErr := os.Lstat(final); statErr == nil {
 		return out, exists()
 	} else if !errors.Is(statErr, os.ErrNotExist) {

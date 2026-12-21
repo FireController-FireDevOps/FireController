@@ -137,7 +137,6 @@ func TestManagedHealthUsesOnlyCurrentInstanceAndConfiguredSchedule(t *testing.T)
 		{"restored-history", "unknown", "no_completed_backup", func(r *LocalRecord) { r.SuccessInstance = "instance_" + strings.Repeat("b", 32) }},
 		{"latest-failure", "failed", "last_attempt_failed", func(r *LocalRecord) { r.AttemptState = "failed" }},
 		{"retention-failure", "failed", "retention_failed", func(r *LocalRecord) { r.RetentionWarning = true }},
-		{"publication-held", "failed", "backup_held", func(r *LocalRecord) { r.State = "held" }},
 		{"running", "running", "", func(r *LocalRecord) { r.State = "running" }},
 		{"stuck-running", "unknown", "attempt_stale", func(r *LocalRecord) {
 			r.State = "running"

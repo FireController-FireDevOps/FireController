@@ -183,25 +183,79 @@ func TestManagedRetentionCancellationAfterAdmissionBeforeRemoval(t *testing.T) {
 		t.Fatal("next maintenance could not retry", err)
 	}
 }
-func TestManagedRetentionProductionRemovalCancellationAfterFirstUnlinkHolds(t *testing.T) {
-	m, b, _ := retentionCancellationFixture(t)
-	base, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	ctx := &retentionBoundaryContext{Context: base, cancel: cancel}
-	path := filepath.Join(b.destination, b.id)
-	ctx.boundary = func() bool { _, err := os.Lstat(filepath.Join(path, "manifest.sha256")); return os.IsNotExist(err) }
-	if err := m.retain(ctx); err == nil {
-		t.Fatal("partial cancellation not reported")
+func TestManagedRetentionInterruptedRemovalIsFinishedNextPass(t *testing.T) {
+	// Each boundary stops after one more of the files removal takes in order.
+	for _, gone := range []string{"manifest.sha256", "firecontroller.sqlite", "manifest.json"} {
+		for _, addition := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/addition=%t", gone, addition), func(t *testing.T) {
+				m, b, _ := retentionCancellationFixture(t)
+				base, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				ctx := &retentionBoundaryContext{Context: base, cancel: cancel}
+				path := filepath.Join(b.destination, b.id)
+				ctx.boundary = func() bool { _, err := os.Lstat(filepath.Join(path, gone)); return os.IsNotExist(err) }
+				if err := m.retain(ctx); err == nil {
+					t.Fatal("partial cancellation not reported")
+				}
+				if ctx.Err() == nil || retentionBundleState(t, m, b) != "deleting" {
+					t.Fatal("interrupted removal lost its record")
+				}
+				if addition {
+					if err := os.WriteFile(filepath.Join(path, "foreign-note"), []byte("preserve"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := restoreTree(t, path)
+				// Startup must leave the recorded deletion for the next pass.
+				restarted, err := NewManager(m.store, m.dataDir, m.config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = restarted.retain(t.Context())
+				if addition {
+					if err == nil || retentionBundleState(t, m, b) != "cleanup_failed" || !reflect.DeepEqual(before, restoreTree(t, path)) {
+						t.Fatal("unknown file was deleted or ignored", err)
+					}
+					return
+				}
+				if err != nil || retentionBundleState(t, m, b) != "deleted" {
+					t.Fatal("interrupted removal was not finished", err)
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatal("remnants survived", err)
+				}
+			})
+		}
 	}
-	if ctx.Err() == nil || retentionBundleState(t, m, b) != "cleanup_failed" {
-		t.Fatal("actual first unlink was treated as untouched")
-	}
-	if _, err := os.Stat(filepath.Join(path, "firecontroller.sqlite")); err != nil {
-		t.Fatal("partial remnants lost", err)
-	}
-	m.remove = func(context.Context, string, Manifest) error { t.Fatal("partial cleanup retried"); return nil }
-	if err := m.retain(t.Context()); err == nil {
-		t.Fatal("partial cleanup hold missing")
+}
+
+func TestManagedRetentionInterruptedRemovalSettlesObservedState(t *testing.T) {
+	for _, state := range []string{"untouched", "gone", "changed manifest", "destination gone"} {
+		t.Run(state, func(t *testing.T) {
+			m, b, _ := retentionCancellationFixture(t)
+			m.config.Keep = 2
+			path := filepath.Join(b.destination, b.id)
+			if _, err := m.store.DB().Exec(`UPDATE managed_backup_bundles SET state='deleting' WHERE id=?`, b.id); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"untouched": "retained", "gone": "deleted", "changed manifest": "cleanup_failed", "destination gone": "deleting"}[state]
+			var err error
+			switch state {
+			case "gone":
+				err = os.RemoveAll(path)
+			case "changed manifest":
+				err = errors.Join(os.Remove(filepath.Join(path, "manifest.sha256")), os.WriteFile(filepath.Join(path, "manifest.json"), []byte("{}"), 0600))
+			case "destination gone":
+				err = os.Rename(b.destination, b.destination+".unmounted")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = m.settleDeletions(t.Context())
+			if got := retentionBundleState(t, m, b); got != want || (err == nil) != (want == "retained" || want == "deleted") {
+				t.Fatal("settled wrongly", got, want, err)
+			}
+		})
 	}
 }
 

@@ -143,7 +143,6 @@ class RestoreProofLocalIO(unittest.TestCase):
             try:
                 db.executescript("""
                     CREATE TABLE jobs (id, title, status, updated_at);
-                    INSERT INTO jobs VALUES ('one', 'proof', 'active', 1);
                     CREATE TABLE grants (id);
                     CREATE TABLE review_operations (id, state, updated_at);
                 """)
@@ -214,6 +213,7 @@ class RestoreProofRetainedMetadata(unittest.TestCase):
                                    side_effect=lambda path, uid, value: mirrors.append(value.copy())),
                       patch.object(restore_proof, "clear_scratch"),
                       patch.object(restore_proof.os, "makedirs"),
+                      patch.object(restore_proof.os, "listdir", return_value=[]),
                       patch.object(restore_proof.os, "statvfs", return_value=os.statvfs_result(
                           (2, 2, 0, 0, 7, 0, 0, 0, 0, 0)
                       )),
@@ -347,6 +347,20 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         database.assert_called_once()
         self.assert_cleanup_failure(status, report)
         self.assertEqual(len(list(self.work.iterdir())), 1)
+
+    def test_next_run_clears_an_abandoned_scratch_copy_or_fails(self):
+        self.work.mkdir()
+        (self.work / "run-abandoned").mkdir()
+        (self.work / "operator-notes").mkdir()
+        with patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("invalid_helper_output")), \
+                patch.object(restore_proof.time, "sleep"):
+            status, report = self.run_proof()
+            self.assertEqual((status, report["reason"]), (1, "invalid_helper_output"))
+            self.assertEqual([path.name for path in self.work.iterdir()], ["operator-notes"])
+            (self.work / "run-abandoned").mkdir()
+            with patch.object(restore_proof.shutil, "rmtree", side_effect=PermissionError):
+                self.assert_cleanup_failure(*self.run_proof())
+            self.assertTrue((self.work / "run-abandoned").exists())
 
     def test_failed_fetch_cleanup_with_retained_destination_stops_before_retry(self):
         remove = shutil.rmtree

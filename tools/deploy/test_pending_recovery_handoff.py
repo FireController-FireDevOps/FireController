@@ -1,4 +1,5 @@
 """Offline tests for durable helper/controller identity across a guarded recovery."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,89 +37,119 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
             self.selector, self.releases, prior["source"], old_image,
             next_generation["source"], next_generation["sha256"], image, **options)
 
-    def reconcile(self, observed, observed_image, requested, requested_image,
-                  *, recover=False, confirm=False):
-        args = SimpleNamespace(recover_crashloop=recover, confirm_prior_outcome=confirm,
-                               source=requested["source"], fcd_sha256=requested["sha256"],
-                               image=requested_image, assets=object())
-        return host._reconcile_pending_helpers_locked(
-            self.selector, self.releases, observed["source"], observed_image, args)
+    def settle(self, observed, image, *, recover=False, ready=True):
+        live = {"spec": {"template": {
+            "metadata": {"annotations": {"firecontroller.dev/source-commit": observed["source"]}},
+            "spec": {"containers": [{"name": "controller", "image": image}]}}}}
+        problem = None if ready else host.DeployError("not ready")
+        with patch.object(host, "fence_deployment", return_value=live) as fence, \
+                patch.object(host, "verify", side_effect=problem) as verify, \
+                patch.object(host, "resume_admission") as resume, \
+                patch.object(host, "SETTLE_READY_SECONDS", 0), patch.object(host, "log"):
+            self.calls = fence, verify, resume
+            return host._settle_pending_rollout_locked(self.selector, self.releases, recover)
 
     def record(self):
         return generations.read_record(self.selector)
 
-    def preserve_then_replace(self):
+    def replace_crashloop(self):
         original = self.record()
-        with patch.object(host, "verify") as verify:
-            self.assertFalse(self.reconcile(self.b, self.ib, self.c, self.ic,
-                                            recover=True, confirm=True))
-            verify.assert_not_called()
+        self.assertEqual(self.settle(self.b, self.ib, recover=True), "crashloop")
+        self.calls[1].assert_not_called()
+        self.calls[2].assert_not_called()
         self.assertEqual(self.record(), original)
-        self.begin(self.b, self.ib, self.c, self.ic, confirmed_crashloop=True)
+        self.begin(self.b, self.ib, self.c, self.ic, recover_crashloop=True)
         self.assertEqual(self.record(), generations.make_record(self.a, pending={
             "candidate": self.c, "image": self.ic, "old_image": self.ib,
             "prior_controller": self.b,
         }))
 
-    def test_legacy_shape_and_normal_agreement_remain_fail_closed(self):
+    def test_nothing_pending_touches_nothing(self):
+        generations.write_record(self.selector, self.a)
+        self.assertIsNone(self.settle(self.a, self.ia))
+        self.calls[0].assert_not_called()
+
+    def test_live_controller_decides_the_outcome(self):
+        for observed, image, outcome, expected in (
+                (self.a, self.ia, "prior", generations.make_record(self.a)),
+                (self.b, self.ib, "candidate", generations.make_record(self.b, self.a))):
+            with self.subTest(outcome=outcome):
+                generations.write_record(self.selector, self.a)
+                self.begin(self.a, self.ia, self.b, self.ib)
+                self.assertEqual(self.settle(observed, image), outcome)
+                self.calls[1].assert_called_once_with(observed["source"], image)
+                self.calls[2].assert_called_once_with()
+                self.assertEqual(self.record(), expected)
+
+    def test_unready_or_unknown_controller_keeps_the_hold(self):
         original = self.record()
-        self.assertEqual(set(original["pending"]), {"candidate", "image", "old_image"})
+        for observed, image in ((self.a, self.ia), (self.b, self.ib)):
+            with self.assertRaisesRegex(host.DeployError, "--recover-crashloop"):
+                self.settle(observed, image, ready=False)
+            self.calls[2].assert_not_called()
+        for recover in (False, True):
+            with self.assertRaisesRegex(host.DeployError, "neither release"):
+                self.settle(self.c, self.ic, recover=recover)
+        self.assertEqual(self.record(), original)
+
+    def test_crashloop_replacement_settles_to_whichever_release_is_live(self):
+        for observed, image, outcome in ((self.b, self.ib, "prior"), (self.c, self.ic, "candidate")):
+            with self.subTest(outcome=outcome):
+                generations.write_record(self.selector, self.a)
+                self.begin(self.a, self.ia, self.b, self.ib)
+                self.replace_crashloop()
+                self.assertEqual(self.settle(observed, image), outcome)
+                self.assertEqual(self.record(), generations.make_record(observed, self.a))
+
+    def test_only_an_undelivered_release_gets_its_catalog_switch_undone(self):
+        for observed, image, text in ((self.a, self.ia, "old"), (self.b, self.ib, "new")):
+            with self.subTest(text=text):
+                catalog = self.selector.with_name("catalog.json")
+                staged = self.selector.with_name("catalog.json.next")
+                catalog.write_text("old")
+                staged.write_text("new")
+                generations.write_record(self.selector, self.a)
+                self.begin(self.a, self.ia, self.b, self.ib, catalog=host.catalog_switch_intent(catalog, staged))
+                host.switch_review_catalog(catalog, staged)
+                self.settle(observed, image)
+                self.assertEqual(catalog.read_text(), text)
+                self.assertEqual(staged.exists(), text == "old")
+
+    def test_failed_rollout_settles_before_it_reports(self):
+        with patch.object(host, "HELPER_SELECTOR", self.selector), patch.object(host, "HELPER_RELEASES", self.releases), \
+                patch.object(host, "log") as log:
+            for problem, state in ((host.DeployError("not ready"), "held"), (None, "settled")):
+                with patch.object(host, "_settle_pending_rollout_locked", side_effect=problem, return_value="prior"):
+                    self.assertEqual(host._fail_rollout_locked("rollout_failed", rollback_image=self.ia), 1)
+                self.assertEqual(log.call_args.kwargs["helper_state"], state)
+
+    def test_begin_refuses_a_controller_outside_the_record(self):
+        original = self.record()
         with self.assertRaisesRegex(host.DeployError, "must agree"):
             self.begin(self.b, self.ib, self.c, self.ic)
         with self.assertRaisesRegex(host.DeployError, "must agree"):
-            self.begin(self.b, self.ia, self.c, self.ic, confirmed_crashloop=True)
+            self.begin(self.b, self.ia, self.c, self.ic, recover_crashloop=True)
+        with patch.object(generations, "write_record", side_effect=OSError("synthetic write refusal")), \
+                self.assertRaisesRegex(host.DeployError, "persist helper rollout hold"):
+            self.begin(self.b, self.ib, self.c, self.ic, recover_crashloop=True)
         self.assertEqual(self.record(), original)
-        generations.write_record(self.selector, self.a)
-        with self.assertRaisesRegex(host.DeployError, "must agree"):
-            self.begin(self.b, self.ib, self.c, self.ic, confirmed_crashloop=True)
 
-    def test_failed_or_interrupted_replacement_retains_verified_helper(self):
-        original = self.record()
-        with patch.object(generations, "write_record", side_effect=OSError("synthetic write refusal")):
-            with self.assertRaisesRegex(host.DeployError, "persist helper rollout hold"):
-                self.begin(self.b, self.ib, self.c, self.ic, confirmed_crashloop=True)
-        self.assertEqual(self.record(), original)
-        self.preserve_then_replace()
-        recovered = self.record()
-        # An interrupted B->C recovery may leave B visible. It remains the
-        # recorded prior controller, never the selected helper.
-        with patch.object(host, "verify") as verify:
-            self.assertFalse(self.reconcile(self.b, self.ib, self.c, self.ic,
-                                            recover=True, confirm=True))
-            verify.assert_not_called()
-        self.assertEqual(self.record(), recovered)
-
-    def test_exact_healthy_prior_can_reconcile_only_after_image_assets_and_helper(self):
-        self.preserve_then_replace()
-        original = self.record()
-        with patch.object(host, "verify") as verify, patch.object(host, "verify_assets") as assets:
-            with self.assertRaisesRegex(host.DeployError, "confirm its outcome"):
-                self.reconcile(self.b, self.ib, self.b, self.ib)
-            with self.assertRaisesRegex(host.DeployError, "exact prior controller"):
-                self.reconcile(self.b, self.ib, self.c, self.ic, confirm=True)
-            verify.assert_not_called()
-            assets.assert_not_called()
-        with patch.object(host, "verify"), patch.object(host, "verify_assets",
-                   side_effect=host.DeployError("synthetic unverified assets")):
-            with self.assertRaisesRegex(host.DeployError, "unverified assets"):
-                self.reconcile(self.b, self.ib, self.b, self.ib, confirm=True)
-        self.assertEqual(self.record(), original)
-        with patch.object(host, "verify") as verify, patch.object(host, "verify_assets") as assets:
-            self.assertTrue(self.reconcile(self.b, self.ib, self.b, self.ib, confirm=True))
-            verify.assert_called_once_with(self.b["source"], self.ib)
-            self.assertEqual(assets.call_args.args[1], self.b["source"])
-        self.assertEqual(self.record(), generations.make_record(self.b, self.a))
-
-    def test_verified_candidate_selects_without_promoting_unverified_prior(self):
-        self.preserve_then_replace()
-        with patch.object(host, "verify") as verify, patch.object(host, "verify_assets") as assets:
-            self.assertTrue(self.reconcile(self.c, self.ic, self.c, self.ic))
-            verify.assert_called_once_with(self.c["source"], self.ic)
-            self.assertEqual(assets.call_args.args[1], self.c["source"])
-        self.assertEqual(self.record(), generations.make_record(self.c, self.a))
+    def test_fence_moves_the_resource_version_a_late_replacement_used(self):
+        answer = SimpleNamespace(stdout='{"metadata":{"resourceVersion":"8"}}')
+        with patch.object(host.subprocess, "run", return_value=answer) as run:
+            self.assertEqual(host.fence_deployment()["metadata"]["resourceVersion"], "8")
+            host.fence_deployment()
+        bodies = [json.loads(call.args[0][call.args[0].index("-p") + 1]) for call in run.call_args_list]
+        self.assertNotEqual(*bodies)
+        self.assertEqual(set(bodies[0]), {"metadata"})
 
     def test_extended_record_refuses_invalid_ambiguous_prior(self):
         common = {"candidate": self.c, "image": self.ic, "old_image": self.ib}
         for prior in (None, {"source": self.b["source"]}, self.a, {**self.c, "sha256": "0" * 64}):
             with self.subTest(prior=prior), self.assertRaises(generations.GenerationError):
                 generations.make_record(self.a, pending={**common, "prior_controller": prior})
+        valid = {"path": "/operator/catalog.json", "previous": None, "candidate": "0" * 64}
+        generations.make_record(self.a, pending={**common, "catalog": valid})
+        for change in ({"path": "catalog.json"}, {"previous": "0"}, {"candidate": None}, {"extra": 1}):
+            with self.subTest(change=change), self.assertRaises(generations.GenerationError):
+                generations.make_record(self.a, pending={**common, "catalog": {**valid, **change}})
