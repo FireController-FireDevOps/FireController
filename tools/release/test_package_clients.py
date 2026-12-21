@@ -283,6 +283,39 @@ class OfflinePluginOutputTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"existing owner file")
 
 
+    def test_account_overlay_retains_supported_nested_openai_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            nested = {
+                "onboardingSkill": "./skills/firecontroller-onboard/SKILL.md",
+                "review": {"test_cases": {"positive": [{"description": "synthetic"}]}},
+                "publication": {"release_notes": "synthetic update"},
+                "unrecognized": {"fixture": "legacy only"},
+            }
+            existing = {
+                "name": "synthetic", "version": "1.2.3", "apps": "./.app.json",
+                "interface": {"displayName": "Synthetic"},
+                "extensions": {"com.openai": nested},
+            }
+            base.write_text(json.dumps(existing))
+            output = Path(tmp) / "overlay.tar.gz"
+            payload = {"source.json": b'{"version":"0.1.42"}',
+                       "plugins/firecontroller/skills/firecontroller-onboard/SKILL.md": b"synthetic skill"}
+            with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
+                clients.account_plugin_archive("a" * 40, base, output)
+            with tarfile.open(output) as archive:
+                root = json.load(archive.extractfile("plugin.json"))
+                legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                self.assertEqual(root["extensions"]["com.openai"], {
+                    "apps": existing["apps"], "interface": existing["interface"],
+                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication")},
+                })
+                self.assertEqual(legacy["extensions"], existing["extensions"])
+                self.assertEqual(
+                    set(archive.getnames()),
+                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md"},
+                )
+
     def test_account_overlay_preserves_onboarding_and_app_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"
