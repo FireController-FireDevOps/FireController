@@ -83,6 +83,20 @@ class InstalledGuidanceTests(unittest.TestCase):
                 clients.package(binaries, "linux-amd64", temporary / "out", revision)
             package = temporary / "release"
             bundle = temporary / "out/firecontroller-linux-amd64.tar.gz"
+            original = bundle.read_bytes()
+            checksum_path = bundle.with_name(bundle.name + ".sha256")
+            old_checksum = checksum_path.read_bytes()
+            package_args = (binaries, "linux-amd64", bundle.parent, revision)
+            with patch.object(clients.subprocess, "check_output", side_effect=build_metadata):
+                with self.assertRaises(FileExistsError):
+                    clients.package(*package_args)
+                with patch.object(clients.tarfile.TarFile, "addfile", side_effect=OSError("synthetic writer failure")):
+                    with self.assertRaisesRegex(OSError, "synthetic writer failure"):
+                        clients.package(binaries, "linux-amd64", temporary / "failed", revision)
+            self.assertEqual(bundle.read_bytes(), original)
+            self.assertEqual(checksum_path.read_bytes(), old_checksum)
+            self.assertEqual(set(bundle.parent.iterdir()), {bundle, checksum_path})
+            self.assertEqual(list((temporary / "failed").iterdir()), [])
             checksum = hashlib.sha256(bundle.read_bytes()).hexdigest()
             with tarfile.open(bundle) as archive:
                 archive.extractall(package, filter="data")
