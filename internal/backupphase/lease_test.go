@@ -12,17 +12,53 @@ import (
 	"time"
 )
 
+func leaseTempBase(t *testing.T) string {
+	t.Helper()
+	base, err := filepath.Abs(os.TempDir())
+	if err == nil {
+		base, err = filepath.EvalSymlinks(base)
+	}
+	if err != nil {
+		t.Skipf("lease fixture needs a canonical temporary base: %v", err)
+	}
+	return base
+}
+
 func leaseRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	// testing.TempDir follows GOTMPDIR. Lease fixtures instead use the
+	// system temp base, and never change ownership or permissions above
+	// their own directory.
+	base := leaseTempBase(t)
+	dir, err := os.MkdirTemp(base, "fc-phase-lease-")
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("lease fixture needs a writable temporary base: %v", err)
 	}
-	// The lease needs a private directory; TempDir's mode follows the umask.
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safeParents(filepath.Join(dir, "phase.lock"), info) {
+		t.Skip("lease fixture needs a temporary base with trusted ancestors")
+	}
 	return dir
+}
+
+func TestLeaseFixtureUsesSystemTempBase(t *testing.T) {
+	base := leaseTempBase(t)
+	override := leaseRoot(t)
+	t.Setenv("GOTMPDIR", override)
+	if dir := leaseRoot(t); filepath.Dir(dir) != base || filepath.Dir(dir) == override {
+		t.Fatalf("lease fixture unexpectedly used GOTMPDIR: got %q, want parent %q", dir, base)
+	}
 }
 
 func leaseFile(t *testing.T) string {
