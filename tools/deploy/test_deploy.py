@@ -907,6 +907,27 @@ class ReviewCatalogCheck(unittest.TestCase):
         with self.assertRaises(h.DeployError):
             h.host_review_catalog(self.deployment(["--review-catalog", "/elsewhere/catalog.json"]))
 
+    def test_static_subpath_maps_a_file_mount_and_a_directory_mount(self):
+        cases = [
+            ("/operator/catalog.json", "current.json", "/operator/catalog.json", "/host/operator/current.json"),
+            ("/operator", "configs", "/operator/catalog.json", "/host/operator/configs/catalog.json"),
+        ]
+        for mount_path, subpath, catalog, expected in cases:
+            with self.subTest(mount_path=mount_path):
+                deployment = self.deployment(["--review-catalog", catalog])
+                mounts = deployment["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+                mounts[1].update(mountPath=mount_path, subPath=subpath)
+                self.assertEqual(h.host_review_catalog(deployment), Path(expected))
+
+    def test_catalog_refuses_to_guess_unsupported_mount_subpaths(self):
+        for mount_fields in ({"subPathExpr": "catalog"}, {"subPath": "/configs"}, {"subPath": 1}):
+            with self.subTest(mount_fields=mount_fields):
+                deployment = self.deployment(["--review-catalog", "/operator/catalog.json"])
+                mounts = deployment["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+                mounts[1].update(mount_fields)
+                with self.assertRaisesRegex(h.DeployError, "subPath"):
+                    h.host_review_catalog(deployment)
+
     def test_catalog_spellings_share_positive_candidate_preflight(self):
         inside = "/operator/catalog.json"
         expected = Path("/host/operator/catalog.json")
@@ -981,6 +1002,32 @@ class Prune(unittest.TestCase):
             self.assertEqual(out, {"images_removed": 1, "helper_releases_removed": 2})
             self.assertEqual(sorted(p.name for p in releases.iterdir()), sorted([names[0], names[3], names[4]]))
             self.assertIn(["k3s", "ctr", "-n", "k8s.io", "images", "rm", "localhost/firecontroller@sha256:2"], [c.args[0] for c in run.call_args_list])
+
+    def test_configured_releases_root_retains_wrapper_script_and_binary(self):
+        launcher, selector = Path("/fixture/helper_generation.py"), Path("/fixture/selector.json")
+        for releases in (Path("/fixture/releases"), Path("/fixture/helpers.v2+")):
+            with self.subTest(releases=releases):
+                script = releases / OLD / "publish-backup-health.py"
+                binary = releases / NEW / "fcd"
+                argv = ["/usr/bin/python3", str(script), "--fcd", str(binary),
+                        "--sha256", "d" * 64,
+                        "--extra=" + str(releases / ("c" * 40) / "config"),
+                        str(releases.with_name(releases.name + "-other") / ("e" * 40) / "fcd"),
+                        str(releases / ("F" * 40) / "config")]
+                text = "[Service]\nExecStart=\nExecStart=" + " ".join(argv) + "\n"
+                wrapped = g.render_dropin(text, "health", argv, launcher, selector, releases)
+                self.assertEqual(g.referenced_sources(wrapped, launcher, selector, releases),
+                                 {OLD, NEW, "c" * 40})
+
+    def test_restore_proof_unit_rejects_explicit_configured_release_reference(self):
+        launcher, selector = Path("/fixture/helper_generation.py"), Path("/fixture/selector.json")
+        releases = Path("/fixture/helpers.v2+")
+        head = f"[Service]\nExecStart=/usr/bin/python3 -I {launcher} restore-proof --selector {selector} --releases {releases} "
+        self.assertEqual(g.referenced_sources(head + "/fixture/proof.py\n", launcher, selector, releases), set())
+        for argument in (str(releases / OLD / "proof.py"),
+                         "--script=" + str(releases / OLD / "proof.py")):
+            with self.subTest(argument=argument), self.assertRaises(g.GenerationError):
+                g.referenced_sources(head + argument + "\n", launcher, selector, releases)
 
     def test_restore_proof_unit_names_no_release(self):
         from unittest import mock

@@ -354,7 +354,30 @@ def host_review_catalog(deployment):
         root = PurePosixPath(mount["mountPath"])
         host = volumes.get(mount.get("name"))
         if host and (inside == root or root in inside.parents):
-            return Path(host) / inside.relative_to(root)
+            relative = inside.relative_to(root)
+            if mount.get("subPathExpr"):
+                raise DeployError("the review catalog uses a dynamic subPathExpr; live service unchanged")
+            subpath = mount.get("subPath", "")
+            if subpath == "":
+                return Path(host) / relative
+            invalid = "the review catalog uses an invalid static subPath; live service unchanged"
+            if not isinstance(subpath, str) or "\x00" in subpath:
+                raise DeployError(invalid)
+            suffix = PurePosixPath(subpath)
+            if suffix.is_absolute() or ".." in suffix.parts or ".." in relative.parts:
+                raise DeployError(invalid)
+            host_root = Path(host)
+            selected = host_root / suffix
+            target = selected / relative
+            try:
+                resolved = selected.resolve()
+                contained = (resolved.is_relative_to(host_root.resolve())
+                             and target.resolve().is_relative_to(resolved))
+            except (OSError, RuntimeError) as error:
+                raise DeployError(invalid) from error
+            if not contained:
+                raise DeployError(invalid)
+            return target
     raise DeployError("the review catalog %s is not on a hostPath volume; live service unchanged" % inside)
 
 

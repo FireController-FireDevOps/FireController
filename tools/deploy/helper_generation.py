@@ -34,7 +34,7 @@ SOURCE = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 IMAGE_REFERENCE = re.compile(r"localhost/[a-z0-9._/-]+@sha256:[0-9a-f]{64}\Z")
 HEALTH_SCRIPT = re.compile(r"publish-backup-health\.py\Z")
-RELEASE_REFERENCE = re.compile(r"/releases/([0-9a-f]{40})/")
+LEGACY_RELEASE_REFERENCE = re.compile(r"/releases/([0-9a-f]{40})/")
 SYSTEMD_FORBIDDEN = set("'\"\\$%")
 LEASE_MODE = 0o640
 MANAGER_FENCE_CONTENT = b"firecontroller-helper-manager-fenced-v1\n"
@@ -717,6 +717,24 @@ def launch_restore_proof(selector, releases, script, proof_args):
             os.close(lease_fd)
 
 
+def _release_sources(argv, releases):
+    """Keep legacy release references and recognize the configured root."""
+    root = Path(releases)
+    for arg in argv:
+        # Preserve conservative legacy retention and restore-unit exclusion.
+        yield from LEGACY_RELEASE_REFERENCE.findall(arg)
+        # Values can be a standalone path or the value of a joined option.
+        value = arg if arg.startswith("/") else arg.partition("=")[2]
+        if not value.startswith("/"):
+            continue
+        try:
+            parts = Path(value).relative_to(root).parts
+        except ValueError:
+            continue
+        if parts and (len(parts) > 1 or value.endswith("/")) and SOURCE.fullmatch(parts[0]):
+            yield parts[0]
+
+
 def _is_restore_proof_unit(text, launcher, selector, releases):
     """Whether this is the restore-proof unit, which names no release itself."""
     if text.count(str(launcher)) != 1:
@@ -730,7 +748,7 @@ def _is_restore_proof_unit(text, launcher, selector, releases):
         return False
     head = ["/usr/bin/python3", "-I", str(launcher), "restore-proof",
             "--selector", str(selector), "--releases", str(releases)]
-    return argv[:len(head)] == head and not any(RELEASE_REFERENCE.findall(value) for value in argv)
+    return argv[:len(head)] == head and not any(_release_sources(argv, releases))
 
 
 def referenced_sources(text, launcher, selector, releases):
@@ -748,7 +766,7 @@ def referenced_sources(text, launcher, selector, releases):
         raise GenerationError("helper wrapper role is malformed")
     role = wrapper[4]
     template = _decode_wrapper(wrapper, role, launcher, selector, releases)
-    return {source for value in template for source in RELEASE_REFERENCE.findall(value)}
+    return set(_release_sources(template, releases))
 
 
 def rollback_previous(selector, releases, phase_lock, *, expected_current, expected_previous):
