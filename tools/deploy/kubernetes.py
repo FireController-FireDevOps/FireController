@@ -640,7 +640,7 @@ def main():
                    "rollout": "handover" if beside else "recreate", "daemon_lock": target_locks,
                    "old_daemon_shutdown": shutdowns}
         if handover and not beside:
-            receipt["recreate_reason"] = "running image without the daemon lock" if not running_lock else "target image without the daemon lock"
+            receipt["recreate_reason"] = "target image without the daemon lock" if not target_locks else "running image without the daemon lock"
         if args.recover_crashloop:
             receipt["recovered_crashloop"] = True
         print(json.dumps(receipt))
