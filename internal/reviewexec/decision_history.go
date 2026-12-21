@@ -350,10 +350,33 @@ func (b *decisionOmissionBuffer) count(project, channel string) int {
 	return count
 }
 
+// decisionSnapshotTimestamp bounds the value returned to Go, not the stored
+// spelling or the SQLite scan. Go's retained timestamp parser consumes all
+// fractional digits but keeps only nine. For longer spellings, prove the
+// discarded middle is all ASCII digits and retain the original zone suffix.
+// Only snapshot validation uses the projection; public reads still return
+// the original stored timestamps.
+func decisionSnapshotTimestamp(column string) string {
+	raw := `CAST(` + column + ` AS TEXT)`
+	prefixWidth := `(CASE WHEN substr(` + raw + `,13,1)=':' THEN 28 ELSE 29 END)`
+	zoneWidth := `(CASE WHEN substr(` + raw + `,-1)='Z' THEN 1 ELSE 6 END)`
+	// Each '?' consumes one character. Check the middle without building
+	// a copy of the full fractional-digit substring.
+	wildcards := `'?????????????????????????????'`
+	pattern := `(substr(` + wildcards + `,1,` + prefixWidth + `)||'*[^0-9]*'||substr(` + wildcards + `,1,` + zoneWidth + `))`
+	return `(CASE WHEN length(CAST(` + raw + ` AS BLOB))<=35 THEN ` + raw + `
+		WHEN length(` + raw + `)>` + prefixWidth + `+` + zoneWidth + `
+		  AND substr(` + raw + `,` + prefixWidth + `-9,1) IN ('.',',')
+		  AND instr(` + raw + `,char(0))=0 AND ` + raw + ` NOT GLOB ` + pattern + `
+		THEN substr(` + raw + `,1,` + prefixWidth + `)||substr(` + raw + `,-` + zoneWidth + `)
+		ELSE '' END)`
+}
+
 // ValidateDecisionHistorySnapshot checks optional, non-authoritative retained
 // telemetry without treating it as review evidence or restoring scheduler work.
 func ValidateDecisionHistorySnapshot(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT phase,fingerprint,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END,first_seen_at,last_seen_at,occurrences FROM review_selection_decision_history`)
+	rows, err := tx.QueryContext(ctx, `SELECT phase,fingerprint,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END,`+
+		decisionSnapshotTimestamp("first_seen_at")+`,`+decisionSnapshotTimestamp("last_seen_at")+`,occurrences FROM review_selection_decision_history`)
 	if err != nil {
 		return err
 	}

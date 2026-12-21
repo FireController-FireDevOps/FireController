@@ -1,7 +1,7 @@
 """Prepare and verify an immutable Linux/amd64 installation payload."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import io
 import json
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -170,11 +171,29 @@ def verify(package, expected_sha256, source, image):
         raise Invalid("generation package unreadable or invalid") from error
 
 
+@contextmanager
+def _record_filesystem_change():
+    # Defer the Linux CLI's ordinary interrupt until both the filesystem and
+    # its in-memory recovery record agree. Leave copy and sync interruptible.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 def _write_member(directory, name, stream, mode, written):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    descriptor = os.open(name, flags, 0o600, dir_fd=directory)
-    written.append(name)
-    with os.fdopen(descriptor, "wb") as target:
+    with ExitStack() as cleanup:
+        with _record_filesystem_change():
+            descriptor = os.open(name, flags, 0o600, dir_fd=directory)
+            written.append(name)
+            try:
+                target = os.fdopen(descriptor, "wb")
+            except BaseException:
+                os.close(descriptor)
+                raise
+            cleanup.enter_context(target)
         shutil.copyfileobj(stream, target, length=1 << 20)
         target.flush()
         os.fchmod(target.fileno(), mode)
@@ -196,20 +215,25 @@ def _fresh_output(output):
         parent_info = os.fstat(parent)
         if parent_info.st_uid != os.geteuid() or parent_info.st_mode & 0o077:
             raise Invalid("owner-private generation output parent required")
-        os.mkdir(output.name, 0o700, dir_fd=parent)
+        created = False
         directory = None
         written = []
         try:
-            directory = os.open(output.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            with _record_filesystem_change():
+                os.mkdir(output.name, 0o700, dir_fd=parent)
+                created = True
+                directory = os.open(output.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
             yield output, parent, directory, parent_info, written
         except BaseException:
-            if directory is not None:
-                for name in reversed(written):
-                    os.unlink(name, dir_fd=directory)
-                named = os.stat(output.name, dir_fd=parent, follow_symlinks=False)
-                if _directory_identity(named) != _directory_identity(os.fstat(directory)):
-                    raise
-            os.rmdir(output.name, dir_fd=parent)
+            with _record_filesystem_change():
+                if directory is not None:
+                    for name in reversed(written):
+                        os.unlink(name, dir_fd=directory)
+                    named = os.stat(output.name, dir_fd=parent, follow_symlinks=False)
+                    if _directory_identity(named) != _directory_identity(os.fstat(directory)):
+                        raise
+                if created:
+                    os.rmdir(output.name, dir_fd=parent)
             raise
         finally:
             if directory is not None:
@@ -228,10 +252,11 @@ def _publish_host_entry(output, parent, directory, parent_info, entry, written):
     finally:
         os.close(current)
     # The entry point becomes visible only once the entire verified payload is in place.
-    os.link(entry, HOST_ENTRY, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-    written.append(HOST_ENTRY)
-    os.unlink(entry, dir_fd=directory)
-    written.remove(entry)
+    with _record_filesystem_change():
+        os.link(entry, HOST_ENTRY, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        written.append(HOST_ENTRY)
+        os.unlink(entry, dir_fd=directory)
+        written.remove(entry)
     os.fsync(directory)
     os.fsync(parent)
 
@@ -338,8 +363,9 @@ def _assemble_payload(repository, source, image, executables, output):
                 digest = _sha256(stream)
                 stream.seek(0)
                 receipt = _verify_payload(stream, digest, source, image)
-            os.link(temporary, output, follow_symlinks=False)
-            linked_receipt = receipt
+            with _record_filesystem_change():
+                os.link(temporary, output, follow_symlinks=False)
+                linked_receipt = receipt
             parent = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(parent)

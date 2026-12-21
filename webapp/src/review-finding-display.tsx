@@ -11,17 +11,7 @@ function label(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function FindingMarkdown({
-  children,
-  literal,
-  passiveLinks,
-  className,
-}: {
-  children: string;
-  literal?: true;
-  passiveLinks?: true;
-  className?: string;
-}) {
+function FindingMarkdown({ children, literal, className }: { children: string; literal?: true; className?: string }) {
   if (literal || reviewMarkdownNeedsLiteral(children)) {
     return (
       <pre className={className} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
@@ -30,7 +20,7 @@ function FindingMarkdown({
     );
   }
   return (
-    <EditorialMarkdown compact passiveLinks={passiveLinks} className={className}>
+    <EditorialMarkdown compact passiveLinks className={className}>
       {children}
     </EditorialMarkdown>
   );
@@ -70,13 +60,13 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
         </span>
       </div>
       {rationale.text && (
-        <FindingMarkdown passiveLinks literal={text.literal} className="review-finding-compact-rationale">
+        <FindingMarkdown literal={text.literal} className="review-finding-compact-rationale">
           {rationale.text}
         </FindingMarkdown>
       )}
       <div className="review-finding-compact-decision">
         <strong>{decisionLabel}</strong>
-        <FindingMarkdown passiveLinks literal={decisionText.literal}>
+        <FindingMarkdown literal={decisionText.literal}>
           {decision.text ||
             (finding.decision_reason.trim() ? 'Decision details recorded below.' : 'No decision reason recorded.')}
         </FindingMarkdown>
@@ -84,7 +74,7 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
       {!!finding.detail && (
         <details className="review-finding-disclosure">
           <summary>Full finding detail{rationale.truncated ? ' · continued' : ''}</summary>
-          <FindingMarkdown passiveLinks literal={text.literal}>
+          <FindingMarkdown literal={text.literal}>
             {text.full ||
               'No issue prose remains after provider presentation cleanup. Original source is available below.'}
           </FindingMarkdown>
@@ -92,7 +82,7 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
       )}
       <details className="review-finding-disclosure review-finding-technical">
         <summary>{decisionLabel} and fix details</summary>
-        <FindingMarkdown passiveLinks>{finding.decision_reason || 'No decision reason recorded.'}</FindingMarkdown>
+        <FindingMarkdown>{finding.decision_reason || 'No decision reason recorded.'}</FindingMarkdown>
         <dl>
           <div>
             <dt>Decision actor</dt>

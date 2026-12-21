@@ -49,7 +49,7 @@ import { Link, useLocation, useNavigationType, useParams, useSearchParams } from
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, validPullNumber } from './api';
 import { terminalBrowserSession } from './browser-session';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace, type Session } from './workspace';
+import { errorText, Pager, ReadState, signalFor, usePaging, useWorkspace, type Session } from './workspace';
 import { usePresentation, useProjectHeading } from './presentation-context';
 import { ReviewArchive, type ReviewArchivePage } from './review-archive';
 import { PageSkeleton, ReviewRoundPlaceholders, ReviewRoundsSkeleton } from './loading';
@@ -1584,6 +1584,8 @@ function useReviewArchive<T extends ReviewRunSummary | ReviewAttemptItem>(
     };
   }, [archive, session.controller]);
   const current = !first || contentKey !== undefined || first.snapshot_id === snapshot;
+  const retryingFirst = !first && query.isFetched && query.isFetching;
+  const canRetryFirst = current && state.items.length === 0 && ((!!error && !terminal(error)) || retryingFirst);
   const displayedExpected = useRetainedRead(`${scope}:count`, current ? expected : undefined, expected > 0) ?? expected;
   return {
     ...state,
@@ -1593,6 +1595,11 @@ function useReviewArchive<T extends ReviewRunSummary | ReviewAttemptItem>(
     busy: state.busy || query.isFetching || !current,
     error: error ?? state.error,
     loading: expected > 0 && !first && query.isPending && state.items.length === 0,
+    retryFirst: canRetryFirst
+      ? () => {
+          if (!query.isFetching) void query.refetch({ cancelRefetch: false });
+        }
+      : undefined,
     more: () => {
       if (!query.isFetching && current) void archive.more();
     },
@@ -3295,6 +3302,7 @@ export function ReviewHistoryGroups({
   head,
   loading,
   failed,
+  initialFailure,
   channelTotals,
 }: {
   number: number;
@@ -3304,6 +3312,7 @@ export function ReviewHistoryGroups({
   partial: boolean;
   loading: boolean;
   failed: boolean;
+  initialFailure?: string;
   channelTotals: ReviewRunCounts;
 }) {
   const remaining = { ...channelTotals };
@@ -3311,11 +3320,23 @@ export function ReviewHistoryGroups({
     .map((run) => ({ run, ordinal: run.outcome === 'completed' ? remaining[run.channel]-- : undefined }))
     .reverse();
   const total = Object.values(channelTotals).reduce((a, b) => a + b, 0);
+  const unavailable = !loading && rows.length === 0 && (failed || total > 0);
+  const announcement = loading
+    ? 'Loading retained rounds'
+    : unavailable
+      ? ['Round history could not be loaded.', initialFailure].filter(Boolean).join(' ')
+      : '';
   return (
     <div className="review-timeline">
-      {loading ? (
-        <PageSkeleton rows={3} label="Loading retained rounds" />
-      ) : rows.length ? (
+      <p role="status" className={unavailable ? 'review-empty' : 'visually-hidden'}>
+        {announcement}
+      </p>
+      {loading && (
+        <div aria-hidden="true">
+          <PageSkeleton rows={3} label="Loading retained rounds" />
+        </div>
+      )}
+      {!loading && rows.length > 0 && (
         <ul className="review-history-run-list">
           {rows.map(({ run, ordinal }) => (
             <ReviewHistoryRow
@@ -3328,9 +3349,7 @@ export function ReviewHistoryGroups({
             />
           ))}
         </ul>
-      ) : failed || total > 0 ? (
-        <p className="review-empty">Round history could not be loaded.</p>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -3400,7 +3419,7 @@ export function ReviewRoundHistory({
   channelTotals: ReviewRunCounts;
   context?: ReactNode;
 }) {
-  const { key } = useWorkspace();
+  const { key, fail } = useWorkspace();
   const archive = useReviewArchive<ReviewRunSummary>(
     'runs',
     number,
@@ -3416,7 +3435,12 @@ export function ReviewRoundHistory({
       archive.snapshot === snapshot ? latestTotals : undefined,
     ) ?? latestTotals;
   const expected = archive.expected;
-  if (terminal(archive.error))
+  const terminalError = terminal(archive.error);
+  const initialError = !terminalError && archive.items.length === 0 ? archive.error : undefined;
+  useEffect(() => {
+    if (initialError) fail(initialError);
+  }, [initialError, fail]);
+  if (terminalError)
     return (
       <ReadState error={archive.error} loading={false} empty={false}>
         {null}
@@ -3431,7 +3455,7 @@ export function ReviewRoundHistory({
           {archive.snapshot === snapshot && context}
         </span>
       </div>
-      {!!archive.error && (
+      {!!archive.error && !initialError && (
         <ReadState error={archive.error} loading={false} empty={false}>
           {null}
         </ReadState>
@@ -3460,8 +3484,14 @@ export function ReviewRoundHistory({
         partial={archive.hasMore}
         loading={archive.loading}
         failed={!!archive.error}
+        initialFailure={initialError ? errorText(initialError) : undefined}
         channelTotals={channelTotals}
       />
+      {archive.retryFirst && (
+        <button type="button" disabled={archive.busy} onClick={archive.retryFirst}>
+          Retry round history
+        </button>
+      )}
     </section>
   );
 }

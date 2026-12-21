@@ -735,10 +735,12 @@ class MergeGateMode(unittest.TestCase):
 
 
 class Snapshots(unittest.TestCase):
-    def test_snapshot_copies_live_rows_and_keeps_two(self):
+    def test_snapshot_copies_live_rows_from_literal_path_and_keeps_two(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            live = d / "live.sqlite"
+            live_dir = d / "live state 100%25"
+            live_dir.mkdir()
+            live = live_dir / "live.sqlite"
             c = sqlite3.connect(live)
             c.execute("PRAGMA journal_mode=WAL")
             c.execute("CREATE TABLE t(x)")

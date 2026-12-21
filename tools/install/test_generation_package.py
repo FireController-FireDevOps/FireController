@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import struct
 import subprocess
@@ -171,6 +172,24 @@ class GenerationPackageTests(unittest.TestCase):
                 self.assertNotIsInstance(collision.exception, generation_package.PublicationUncertain)
                 self.assertEqual(output.stat().st_ino, original.st_ino)
 
+    def test_interrupt_after_output_link_reports_recovery_and_preserves_output(self):
+        original = os.link
+
+        def interrupt_after_link(source, target, **kwargs):
+            original(source, target, **kwargs)
+            if Path(target) == self.output:
+                signal.raise_signal(signal.SIGINT)
+
+        with patch.object(generation_package.os, "link", side_effect=interrupt_after_link):
+            with self.assertRaises(generation_package.PublicationUncertain) as raised:
+                self.assemble()
+        recovery = raised.exception.recovery
+        self.assertEqual(recovery["status"], "publication_uncertain")
+        self.assert_receipt(recovery, self.output)
+        self.assert_receipt(
+            generation_package.verify(self.output, recovery["package_sha256"], SOURCE, IMAGE), self.output)
+        self.assertEqual(list(self.root.glob("." + self.output.name + ".*")), [])
+
     def test_assemble_cli_reports_publication_uncertainty_without_success(self):
         uncertain = generation_package.PublicationUncertain(
             {"source": SOURCE, "image": IMAGE, "package_sha256": "d" * 64})
@@ -282,6 +301,36 @@ class GenerationPackageTests(unittest.TestCase):
         self.assertEqual(occupied.read_text(), 'previous generation')
         self.assertEqual(destination.stat().st_ino, inode)
         self.assertEqual({path.name for path in destination.iterdir()}, {'keep'})
+
+    def test_materialize_interrupt_rolls_back_recorded_filesystem_changes(self):
+        self.assemble()
+        package_hash = digest(self.output)
+        destination = self.root / "payload"
+        for operation, argument, name in (
+                ("mkdir", 0, destination.name),
+                ("open", 0, "fcd"),
+                ("link", 1, generation_package.HOST_ENTRY),
+                ("unlink", 0, "." + generation_package.HOST_ENTRY)):
+            with self.subTest(operation=operation):
+                original = getattr(os, operation)
+                interrupted = False
+
+                def interrupt_after_change(*args, **kwargs):
+                    nonlocal interrupted
+                    result = original(*args, **kwargs)
+                    if not interrupted and args[argument] == name:
+                        interrupted = True
+                        signal.raise_signal(signal.SIGINT)
+                    return result
+
+                with patch.object(generation_package.os, operation, side_effect=interrupt_after_change):
+                    with self.assertRaises(KeyboardInterrupt):
+                        generation_package.materialize(self.output, package_hash, SOURCE, IMAGE, destination)
+                self.assertTrue(interrupted)
+                self.assertFalse(destination.exists())
+        receipt = generation_package.materialize(self.output, package_hash, SOURCE, IMAGE, destination)
+        self.assertIs(receipt["payload_materialized"], True)
+        self.assertEqual({path.name for path in destination.iterdir()}, HOST_FILES | {"fcd", "rclone"})
 
     def test_materialize_requires_owner_private_output_parent(self):
         self.assemble()

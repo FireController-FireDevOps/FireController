@@ -262,7 +262,7 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
     target_dir = root / label
     target_dir.mkdir(mode=0o700)
     target = target_dir / "firecontroller.sqlite"
-    src = sqlite3.connect("file:" + str(source) + "?mode=ro", uri=True)
+    src = sqlite3.connect(Path(source).absolute().as_uri() + "?mode=ro", uri=True)
     dst = sqlite3.connect(str(target))
     try:
         src.backup(dst)

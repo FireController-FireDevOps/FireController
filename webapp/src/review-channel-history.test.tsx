@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Api } from './api';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
+import { Api, ApiError } from './api';
 import { ReviewAcceptedCounts, ReviewHistoryGroups, ReviewRoundHistory, ReviewRunsView } from './review-workspace';
 import { ReviewArchive } from './review-archive';
 import { WorkspaceContext, type Session } from './workspace';
@@ -196,6 +196,89 @@ describe('bounded channel review history', () => {
     expect(html).toContain('data-run-id="' + run('hosted', 1).id + '"');
     expect(html).toContain('CLI #40');
     expect(html).not.toContain('PRIVATE_FINDING_BODY');
+  });
+
+  it.each([
+    ['connection_failed', false, 'The service could not be reached in time.'],
+    ['unauthorized', true, 'Access ended. Connect again'],
+  ] as const)('announces initial timeline %s on the appropriate surface', async (code, terminal, detail) => {
+    const { client, render } = await fixture();
+    const history = (
+      <ReviewRoundHistory
+        number={2967}
+        snapshot={snapshot}
+        head={'b'.repeat(40)}
+        expected={47}
+        channelTotals={totals}
+      />
+    );
+    const pending = render(history);
+    expect(pending).toContain('<p role="status" class="visually-hidden">Loading retained rounds</p>');
+    expect(pending).toContain('<div aria-hidden="true"><div class="page-skeleton" role="status">');
+    const [query] = client.getQueryCache().getAll();
+    const error = new ApiError(code, 'Fixture timeline failure');
+    await expect(
+      client.fetchQuery({
+        queryKey: query.queryKey,
+        queryFn: async () => {
+          throw error;
+        },
+      }),
+    ).rejects.toBe(error);
+    // A fresh server render represents this same failed request, not a new attempt.
+    client.setDefaultOptions({ queries: { retry: false, retryOnMount: false } });
+    const html = render(history);
+    expect(html).toContain(detail);
+    expect(html).not.toContain('Loading retained rounds');
+    if (terminal) {
+      expect(html.match(/role="alert"/gu)).toHaveLength(1);
+      expect(html).not.toContain('review-timeline');
+      expect(html).not.toContain('Retry round history');
+    } else {
+      expect(html.match(/role="status"/gu)).toHaveLength(1);
+      expect(html).toContain('<p role="status" class="review-empty">Round history could not be loaded.');
+      expect(html).not.toContain('role="alert"');
+      expect(html).toContain('<button type="button">Retry round history</button>');
+    }
+  });
+
+  it('retries the first timeline page on the same pinned snapshot', async () => {
+    const { client, render } = await fixture();
+    client.setDefaultOptions({ queries: { retry: false, retryOnMount: false } });
+    const row = run('cli', 1);
+    const fetch = vi
+      .fn(async (_input: RequestInfo | URL) => json({ ...metadata, items: [row], has_more: false }))
+      .mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetch);
+    const history = (
+      <ReviewRoundHistory
+        number={2967}
+        snapshot={snapshot}
+        head={'b'.repeat(40)}
+        expected={1}
+        channelTotals={{ hosted: 0, cli: 1, subagent: 0, manual: 0 }}
+      />
+    );
+    expect(render(history)).not.toContain('Retry round history');
+    expect(fetch).not.toHaveBeenCalled();
+    const [query] = client.getQueryCache().getAll();
+    const options = { ...query.options, queryKey: query.queryKey };
+    await expect(client.fetchQuery(options)).rejects.toThrow();
+    expect(render(history)).toContain('<button type="button">Retry round history</button>');
+    const retried = await new QueryObserver(client, options).refetch({ cancelRefetch: false });
+    expect(retried.isSuccess).toBe(true);
+    expect((retried.data as ReviewRuns | undefined)?.items).toEqual([row]);
+    expect(render(history)).not.toContain('Retry round history');
+    expect(client.getQueryCache().getAll()).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [input] of fetch.mock.calls) {
+      const url = new URL(String(input));
+      expect(url.searchParams.get('snapshot')).toBe(snapshot);
+      expect(url.searchParams.get('view')).toBe('timeline');
+      expect(url.searchParams.get('limit')).toBe('25');
+      expect(url.searchParams.has('cursor')).toBe(false);
+      expect(url.searchParams.has('channel')).toBe(false);
+    }
   });
 
   it('loads one mixed chronological page and prepends only one earlier page on demand', async () => {
