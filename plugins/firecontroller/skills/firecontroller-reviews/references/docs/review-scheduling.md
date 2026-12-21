@@ -28,6 +28,8 @@ Automatic CLI uses the ordinary durable channel-front selection and execution pa
 
 The current server policy fixes one repository preference in code; it is not a per-project setting. For competing CLI work on the same installed provider account, the repository `benhook1013/FireMUD` takes priority over other projects. The repository identity is case-insensitive; a project display name does not grant priority. Selection considers that repository first, and the serialized attempt claim also yields to its eligible queued requests. Paused, invalid, draft-waiting or not-yet-due requests do not reserve the account. Other accounts remain independent and active reviews are never preempted. This preference does not relax dependencies or change retained quota deadlines. It has no fairness or maximum-deferral guarantee: other projects on that account may wait indefinitely while the preferred repository continues to have eligible work.
 
+A typed GitHub rate-limit refusal (HTTP 429 or rate-limited 403) is not `provider_transient`. A qualifying unused CLI source-resolution or Hosted source-resolution/source-refresh refusal uses the [retained source-wait policy](source-preparation-retry-design.md#retained-source-waits), with at most three retries and an actionable hold when exhausted. A rate-limit refusal that does not qualify stays on its ordinary hold path rather than falling back to the six-retry schedule below.
+
 An automatically selected request stopped before acquiring allowance or dispatching by a transient GitHub source read (`preparation_source_resolution_provider_transient`) or the controller shedding that read under load (`preparation_source_resolution_overloaded`), on either the Hosted or CLI lane, or the controller shedding the Hosted allowance-query read or journal write before any query comment exists (`hosted_allowance_overloaded`), or by a failed or timed-out CodeRabbit allowance lookup on the CLI lane, retries on one shared schedule: after 1, 2, 5, 10, 20 and 30 minutes (about 70 minutes, long enough to outlast an hourly GitHub quota). After the last step the lane stays held and instance health reports it as a stuck review; while retries remain it is not reported. A supervisor stop before dispatch recovers once after thirty seconds. Each retry retains the same operation, keeps the stopped attempt in history, and re-enters ordinary queue order when its comparison and authorization still qualify. A previously retained generic source-read failure requires a later successful refresh of the matching comparison. A newer request on that PR and channel supersedes this recovery. Every retry still verifies fresh source and allowance before dispatch, and respects ongoing account cooldowns.
 
 An automatically selected Hosted or CLI preparation cancelled by supervisor shutdown can also recover once after thirty seconds, preserving its operation and selection. This requires the complete two-transition pre-admission history with no anchor, intent, external identity, allowance/preflight/query/observation, retained evidence or reservation. Current source, queue, authorization, pause and round gates still apply. Explicit operator cancellations, incomplete provider runs and unknown effects do not qualify. The one-retry budget is shared across unused preparation retry reasons and survives restart.
@@ -46,14 +48,17 @@ Draft PRs are separately ineligible for dispatch. [Explicit CLI requests can wai
 
 The provider-free [lane diagnostic](review-lane-diagnostics.md) explains each configured PR against retained source and local target obligations, with explicit unknowns and parent source blockers. It does not establish fresh admission or trigger work.
 
-Read the current scheduling revision before changing settings. Keep the exact request and key after an uncertain mutation outcome; replaying the same key cannot enable or pause twice.
+Use the revision returned by each read for the matching write, and the revision returned by a successful pause for the subsequent resume. Project scheduling and PR scheduling have independent revisions. On a revision conflict, reread the matching state and confirm the write is still wanted before making a new request. After an uncertain outcome, replay the exact request and key instead of changing the revision or key.
 
 ```sh
 fc reviews scheduling
-fc settings set settings.review.automatic_hosted on --project --expect-revision 0 --key retained-enable-key
+# Set SCHEDULING_REVISION to the revision returned by the project read.
+fc settings set settings.review.automatic_hosted on --project --expect-revision "$SCHEDULING_REVISION" --key retained-enable-key
 fc reviews scheduling read --pr 123
-fc reviews scheduling pause --pr 123 --reason 'Preparing fixes' --expect-revision 0 --key retained-pause-key
-fc reviews scheduling resume --pr 123 --expect-revision 1 --key retained-resume-key
+# Set PR_REVISION to the revision returned by this PR read.
+fc reviews scheduling pause --pr 123 --reason 'Preparing fixes' --expect-revision "$PR_REVISION" --key retained-pause-key
+# Set PAUSED_PR_REVISION to the revision returned by the successful pause, not an increment of PR_REVISION.
+fc reviews scheduling resume --pr 123 --expect-revision "$PAUSED_PR_REVISION" --key retained-resume-key
 ```
 
 Normal `reviews execution` / `review_execution_read` output composes execution with this scheduling read, including its independent revision, automatic setting and authorizing worker. The authorizer is permission attribution, not lane ownership. Use [quiet review activity watch](review-operations.md#quiet-review-activity-watch) to discover automatic requests and subsequent native operation changes without manufacturing inbox messages.

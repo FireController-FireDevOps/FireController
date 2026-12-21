@@ -6,7 +6,7 @@ The role store with history, its API, typed client, `fc roles`, MCP tools, role 
 
 ## Contract
 
-A role is a named responsibility in one project that points at one worker. Messages and notices addressed to the role reach whoever holds it now, so moving a responsibility is one change. Two roles have built-in meaning:
+A role is a named responsibility in one project that points at one worker. Messages and notices addressed to the role reach whoever holds it now, so moving a responsibility is one change. These roles have built-in meaning:
 
 - `contact` receives messages sent to `project` and review notices for a PR nobody owns. It is normally the project's coordinator.
 - `review-queue-owner` receives every review notice in the project (see [PR inbox notifications](review-notifications.md#one-owner-per-notice)).

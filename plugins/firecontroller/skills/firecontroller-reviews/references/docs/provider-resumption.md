@@ -20,7 +20,11 @@ Queued/running source refreshes become held without source/CI/readiness results.
 
 Every unpaused project's latest execution configuration receives a new immutable paused revision and configuration event. An already paused configuration stays unchanged. An explicit fresh configuration change is required before new review dispatch. Old keys and profiles remain bound to their original instance; release does not reauthorize or replay them. New source reads still require an explicit current-instance request. The operation handles at most 10,000 selected records in each work family and 10,000 configured projects; exceeding a bound or finding inconsistent retained state rolls the entire transaction back.
 
-Present work domains must have the current schema. If an older supported bundle needs migration, first run the current daemon while the provider hold is still in place, stop it, then retry the operator command. The command itself never initializes or migrates a domain.
+The command never initializes or migrates a domain. It requires a coordination-active restored instance with the provider hold and current schemas for present work domains. Use held startup only for an already coordination-active copy with a documented, compatible startup migration, then stop it before running this command. Do not start an inactive copy to convert it.
+
+Before any held startup, check the [forward startup and catalog compatibility](hosting.md#catalog-compatibility-and-recovery) requirements for the exact installed layout. A supported installed startup step does not grant any additional [bundle reader compatibility](backups.md#recovery-reader-support-floor). If the current reader refuses an older Active Queue projection or other older layout, preserve the source and use verified matching-build offline inspection. Keep any inactive copy stopped and disconnected; this procedure does not convert or activate it.
+
+A sealed bundle using an older execution schema, instance health v6, or an unsupported physical definition is refused by the current backup reader. Keep the original unchanged and use the matching-build inspection procedure. If needed and supported by that matching build, restore an inactive private copy and keep it fenced and disconnected. Do not try to convert these archives with provider resumption or change their version stamps.
 
 ## Release record and startup
 

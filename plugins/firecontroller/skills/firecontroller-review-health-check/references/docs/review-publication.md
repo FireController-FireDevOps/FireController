@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The API, CLI, MCP controls, private publication journal, bounded provider worker and observation-only recovery are implemented. Full combined checks and six clean packaged controlled-provider groups pass. Finalizing native source adjudication atomically queues its GitHub summary. Delivery runs in the background without waiting for fixes; browser projection and observed readiness retain their separate meanings.
+The API, CLI, MCP controls, private publication journal, bounded provider worker and observation-only recovery are implemented. Full combined checks and six clean packaged controlled-provider groups pass. This checkout's [native source finalization](https://github.com/FireController-FireDevOps/FireController/blob/0266f4b47556705a72bd147ef4b8fa667dad5d40/internal/reviewexec/adjudication.go) atomically queues the GitHub summary for eligible evidence. Delivery runs in the background without waiting for fixes; browser projection and observed readiness retain their separate meanings.
 
 ## Source and authority
 
@@ -53,7 +53,7 @@ Publication and recovery requests wait briefly for a useful terminal result, usi
 
 The compact `CheckpointPublication` response contains `id`, `project_id`, `evidence_id`, `state`, `revision`, `reason`, `source_revision`, `anchor`, `counts`, `created_at`, `updated_at`, `comment_id`, `comment_url`, `published_at`, `provider_author_id` and `provider_author_kind`. Unknown public confirmation fields are explicit zero/empty values, not invented facts. Internal payloads, provider diagnostics and histories remain private; the public operation is bounded to 16 KiB.
 
-The CLI commands are `reviews publish EVIDENCE_ID --expect-revision N --key KEY`, `reviews publication PUBLICATION_ID` and `reviews publication-recover PUBLICATION_ID --expect-revision N --key KEY [--retry-unposted]`. Mutations accept the optional `--wait-seconds` preference. MCP exposes `review_checkpoint_publish`, `review_checkpoint_read` and `review_checkpoint_recover`, with equivalent named fields and optional `wait_seconds` in the same 0–900-second range as CLI/typed-client waits (default two). See the [host timeout guidance](agent-client.md#quiet-asynchronous-waiting). Private profiles bind the project and worker. Only explicit publication/recovery authorize external work; routine reads remain local and compact.
+The CLI commands are `reviews publish EVIDENCE_ID --expect-revision N --key KEY`, `reviews publication PUBLICATION_ID` and `reviews publication-recover PUBLICATION_ID --expect-revision N --key KEY [--retry-unposted]`. Mutations accept the optional `--wait-seconds` preference. MCP exposes `review_checkpoint_publish`, `review_checkpoint_read` and `review_checkpoint_recover`, with equivalent named fields and optional `wait_seconds` in the same 0–900-second range as CLI/typed-client waits (default two). See the [host timeout guidance](agent-client.md#quiet-asynchronous-waiting). Private profiles bind the project and worker. Authorized explicit publication or recovery can enqueue external work, as can eligible native finalization. Routine reads remain local and compact.
 
 ## Proof records
 
