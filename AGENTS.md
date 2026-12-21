@@ -45,4 +45,5 @@
 
 - Write target-state contracts at one owner and link to them from secondary documents. Keep implemented versus unimplemented status explicit.
 - State the selected design directly. Pull-request review and merge record design acceptance; do not add conversation authorization ledgers or repeated pending-approval labels to product documents. CodeRabbit provides defect review.
+- Docs and skills describe only what their tree ships: a stack slice carries a feature's docs with the feature, never ahead of it. `make docs-check` fails on an `fc` command or MCP tool the tree lacks.
 - Do not manually hard-wrap prose. Use repository-relative Markdown links and no emojis in headings.
