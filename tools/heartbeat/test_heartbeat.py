@@ -231,7 +231,7 @@ class HeartbeatTests(unittest.TestCase):
         ) as timer, patch.object(heartbeat, "ready_attempt", side_effect=[False, True]) as probe:
             self.assertTrue(heartbeat.ready(endpoint, timeout=10, retry_seconds=4, interval=15))
         timer.assert_called_once_with(2)
-        self.assertEqual(probe.call_args_list, [call(endpoint, 4), call(endpoint, 2)])
+        self.assertEqual([call(*c.args) for c in probe.call_args_list], [call(endpoint, 4), call(endpoint, 2)])
 
     def test_readiness_rejects_late_success_and_does_not_probe_after_oversleep(self):
         endpoint = "https://example.invalid/readyz"
@@ -244,7 +244,7 @@ class HeartbeatTests(unittest.TestCase):
                     heartbeat.time, "sleep"
                 ) as timer, patch.object(heartbeat, "ready_attempt", side_effect=responses) as probe:
                     self.assertFalse(heartbeat.ready(endpoint, 10, 4, 15))
-                self.assertEqual(probe.call_args_list, expected_calls)
+                self.assertEqual([call(*c.args) for c in probe.call_args_list], expected_calls)
                 timer.assert_called_once_with(2)
 
     def test_zero_retry_window_probes_immediately_once_with_original_timeout(self):
@@ -292,17 +292,17 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "linked.json"]),
                          ["destination 1: unreadable mirror", "destination 2: unreadable mirror"])
 
-    def test_readiness_retries_one_timeout_within_the_remaining_window(self):
-        for responses, window, expected_timeouts, expected in (
-            ([None, True], 25, [10, 10], True),
-            ([None, None], 45, [10, 10], False),
-            ([None], 7, [7], False),
+    def test_readiness_retries_timeouts_within_the_remaining_window(self):
+        for responses, window, interval, expected_timeouts, expected in (
+            ([None, True], 25, 2, [10, 10], True),
+            ([None, None, True], 45, 15, [10, 10, 5], True),
+            ([None], 7, 2, [7], False),
         ):
             with self.subTest(responses=responses, window=window):
                 elapsed = 0
                 outcomes = iter(responses)
 
-                def probe(url, timeout):
+                def probe(url, timeout, *, slots):
                     nonlocal elapsed
                     outcome = next(outcomes)
                     elapsed += timeout if outcome is None else 1
@@ -315,9 +315,31 @@ class HeartbeatTests(unittest.TestCase):
                 with patch.object(heartbeat.time, "monotonic", side_effect=lambda: elapsed), patch.object(
                     heartbeat.time, "sleep", side_effect=sleep
                 ), patch.object(heartbeat, "ready_attempt", side_effect=probe) as attempt:
-                    self.assertIs(heartbeat.ready("https://example.invalid/readyz", 10, window, 2), expected)
+                    self.assertIs(heartbeat.ready("https://example.invalid/readyz", 10, window, interval), expected)
                 self.assertEqual([c.args[1] for c in attempt.call_args_list], expected_timeouts)
+                self.assertEqual(len({id(c.kwargs['slots']) for c in attempt.call_args_list}), 1)
                 self.assertLessEqual(elapsed, window)
+
+    def test_elapsed_attempt_keeps_capacity_until_actual_worker_completion(self):
+        slots = heartbeat.threading.BoundedSemaphore(2)
+        pending = []
+        def fake_thread(*, target, daemon):
+            self.assertTrue(daemon)
+            return SimpleNamespace(start=lambda: pending.append(target))
+
+        with patch.object(heartbeat.threading, "Thread", side_effect=fake_thread), patch.object(
+            heartbeat.threading, "Event"
+        ) as done:
+            done.return_value.wait.return_value = False
+            probe = unittest.mock.Mock(return_value=True)
+            for _ in range(2):
+                self.assertIsNone(heartbeat.elapsed_attempt(probe, 1, slots))
+            self.assertFalse(slots.acquire(blocking=False))
+            pending.pop(0)()
+            self.assertTrue(slots.acquire(blocking=False))
+            slots.release()
+            pending.pop(0)()
+            self.assertEqual(probe.call_count, 2)
 
     def test_bounded_attempt_rejects_late_success_even_if_result_is_already_set(self):
         def synchronous_thread(*, target, daemon):
@@ -334,12 +356,12 @@ class HeartbeatTests(unittest.TestCase):
         server = Server()
         actual_attempt = heartbeat.ready_attempt
 
-        def stalled_readiness(url, timeout):
+        def stalled_readiness(url, timeout, *, slots=None):
             with patch.object(heartbeat.threading, "Thread") as worker, patch.object(
                 heartbeat.threading, "Event"
             ) as done, patch.object(heartbeat.time, "monotonic", return_value=0):
                 done.return_value.wait.return_value = False
-                result = actual_attempt(url, timeout)
+                result = actual_attempt(url, timeout, slots=slots)
             worker.assert_called_once()
             self.assertTrue(worker.call_args.kwargs["daemon"])
             done.return_value.wait.assert_called_once_with(timeout)
