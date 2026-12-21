@@ -88,6 +88,15 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
             pages, page_size, connection.execute('PRAGMA auto_vacuum').fetchone()[0],
         ):
             raise Refuse('snapshot page accounting is unqualified')
+        # Uniqueness must hold across objects, not just within each aggregate.
+        ownership = connection.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT pageno), MIN(pageno), MAX(pageno) FROM dbstat('main')"
+        ).fetchone()
+        if ownership is None or any(type(value) is not int for value in ownership):
+            raise Refuse('snapshot page accounting is unqualified')
+        seen, distinct, first, last = ownership
+        if seen != object_pages or distinct != seen or not 1 <= first <= last <= pages:
+            raise Refuse('snapshot page accounting is unqualified')
         if time.monotonic() - started >= timeout:
             raise Refuse('snapshot inspection deadline exceeded')
         if identity(path) != before:

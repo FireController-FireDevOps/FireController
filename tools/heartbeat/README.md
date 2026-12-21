@@ -15,9 +15,11 @@ backup ping URL, set `backup_instance_id` to the intended Controller's exact
 `instance_id`, and `backup_mirrors` to a nonempty list of the expected mirror
 basenames, such as `["s3.json"]`. Get these values from the configured Controller
 instance and publisher inventory, not from whichever files happen to exist.
-Use distinct lowercase or uppercase ASCII names containing letters, digits,
-dots, underscores or hyphens, ending in `.json`; `restore-proof.json` remains
-owned by instance health. Up to eight destinations are supported.
+Use distinct basenames of at most 128 characters including the final lowercase
+`.json`. The first character must be an ASCII letter or digit; the remaining
+name can contain ASCII letters, digits, dots, underscores or hyphens.
+`restore-proof.json` remains owned by instance health. Up to eight destinations
+are supported.
 
 A reachability-only installation does not need this directory or these
 backup settings. A configured backup heartbeat fails if its expectations
