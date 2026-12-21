@@ -566,6 +566,9 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     legacy = dict(base, version=version, skills="./skills/")
     members = {"plugin.json": root, ".codex-plugin/plugin.json": legacy}
     prefix = "plugins/" + PLUGIN + "/skills/"
+    legal_prefix = "licenses/" + PLUGIN + "/"
+    legal_files = {legal_prefix + name: files["plugins/" + PLUGIN + "/" + name]
+                   for name in ("LICENSE", "NOTICE")}
     output = Path(output)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".fc-plugin-") as stage:
         pending = Path(stage) / "archive"
@@ -576,11 +579,13 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
                 info = tarfile.TarInfo(name)
                 info.mode, info.size = 0o644, len(data)
                 out.addfile(info, io.BytesIO(data))
-            for name, body in sorted(files.items()):
-                if name.startswith(prefix):
-                    info = tarfile.TarInfo("skills/" + name[len(prefix):])
-                    info.mode, info.size = 0o644, len(body)
-                    out.addfile(info, io.BytesIO(body))
+            payload = {"skills/" + name[len(prefix):]: body
+                       for name, body in files.items() if name.startswith(prefix)}
+            payload.update(legal_files)
+            for name, body in sorted(payload.items()):
+                info = tarfile.TarInfo(name)
+                info.mode, info.size = 0o644, len(body)
+                out.addfile(info, io.BytesIO(body))
         os.link(pending, output)
     print(json.dumps({"archive": str(output), "name": base["name"], "version": version, "source_revision": revision}))
 

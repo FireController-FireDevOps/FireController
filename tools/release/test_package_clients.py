@@ -249,7 +249,9 @@ class AccountArchivePublicationTests(unittest.TestCase):
             base = Path(root, "base.json")
             base.write_text('{"name":"fixture","version":"1.0.0"}')
             output = Path(root, "update.tar.gz")
-            files = {"source.json": b'{"version":"0.1.1"}'}
+            files = {"plugins/firecontroller/LICENSE": b"fixture license",
+                     "plugins/firecontroller/NOTICE": b"fixture attribution",
+                     "source.json": b'{"version":"0.1.1"}'}
             with patch.object(clients, "plugin_files", return_value=files), contextlib.redirect_stdout(io.StringIO()):
                 with patch.object(tarfile.TarFile, "addfile", side_effect=OSError("fixture write failure")):
                     with self.assertRaisesRegex(OSError, "fixture write failure"):
@@ -324,7 +326,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             base.write_text('{"name":"synthetic","version":"1.2.3"}')
             output = Path(tmp) / "overlay.tar.gz"
             output.write_bytes(b"existing owner file")
-            synthetic_plugin = {"source.json": b'{"version":"0.1.42"}'}
+            synthetic_plugin = {"plugins/firecontroller/LICENSE": b"fixture license",
+                           "plugins/firecontroller/NOTICE": b"fixture attribution",
+                           "source.json": b'{"version":"0.1.42"}'}
             with patch.object(clients, "plugin_files", return_value=synthetic_plugin):
                 with self.assertRaises(FileExistsError):
                     clients.account_plugin_archive("a" * 40, base, output)
@@ -347,7 +351,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             }
             base.write_text(json.dumps(existing))
             output = Path(tmp) / "overlay.tar.gz"
-            payload = {"source.json": b'{"version":"0.1.42"}',
+            payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                           "plugins/firecontroller/NOTICE": b"fixture attribution",
+                           "source.json": b'{"version":"0.1.42"}',
                        "plugins/firecontroller/skills/firecontroller-onboard/SKILL.md": b"synthetic skill"}
             with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
                 clients.account_plugin_archive("a" * 40, base, output)
@@ -361,8 +367,11 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 self.assertEqual(legacy["extensions"], existing["extensions"])
                 self.assertEqual(
                     set(archive.getnames()),
-                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md"},
+                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md",
+                     "licenses/firecontroller/LICENSE", "licenses/firecontroller/NOTICE"},
                 )
+                self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
+                self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
 
     def test_account_overlay_preserves_onboarding_and_app_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -376,7 +385,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             }
             base.write_text(json.dumps(existing))
             output = Path(tmp) / "overlay.tar.gz"
-            payload = {"source.json": b'{"version":"0.1.42"}',
+            payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                           "plugins/firecontroller/NOTICE": b"fixture attribution",
+                           "source.json": b'{"version":"0.1.42"}',
                        "plugins/firecontroller/skills/firecontroller-onboard/SKILL.md": b"synthetic skill"}
             with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
                 clients.account_plugin_archive("a" * 40, base, output)
@@ -388,13 +399,18 @@ class OfflinePluginOutputTests(unittest.TestCase):
                     self.assertEqual(legacy[key], existing[key])
                 self.assertEqual(
                     set(archive.getnames()),
-                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md"},
+                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md",
+                     "licenses/firecontroller/LICENSE", "licenses/firecontroller/NOTICE"},
                 )
+                self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
+                self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
 
     def test_account_overlay_preserves_labels_and_refuses_version_regression(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"
-            synthetic_plugin = {"source.json": b'{"version":"0.1.42"}'}
+            synthetic_plugin = {"plugins/firecontroller/LICENSE": b"fixture license",
+                           "plugins/firecontroller/NOTICE": b"fixture attribution",
+                           "source.json": b'{"version":"0.1.42"}'}
             with patch.object(clients, "plugin_files", return_value=synthetic_plugin), contextlib.redirect_stdout(io.StringIO()):
                 for index, base_version, expected in (
                         (0, None, "1.0.42"), (1, "1.2.3", "1.2.42"),

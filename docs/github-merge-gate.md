@@ -2,7 +2,7 @@
 
 > Reference material from the donor branch. It is not an availability or qualification claim for this release. Use the connected instance's registered APIs and the current operator runbook for actionable commands.
 
-FireController can publish the GitHub commit status **FireController review gate** for an enrolled repository. Enable it with `fcd --merge-gate-config /absolute/private/path.json`. Publication runs alongside the native review workers and waits while restored provider access is fenced. It does not merge PRs, request reviews, retry Actions, edit branch protection, or require a GitHub merge queue.
+The historical donor can publish the GitHub commit status **FireController review gate** for an enrolled repository. This checkout does not register `--merge-gate-config` or ship `tools/deploy/deploy.py`; the enablement procedure below is historical, not a supported command here. It does not merge PRs, request reviews, retry Actions, edit branch protection, or require a GitHub merge queue.
 
 ## What the signal proves
 
@@ -43,7 +43,7 @@ Install a dedicated GitHub App on the selected repositories with **Commit status
 
 Use the actual GitHub repository ID and canonical name, FireController project ID, default branch, and exact required native CI contexts. Use their expected GitHub App IDs. An explicit zero permits an unrestricted source. Keep the list nonempty and omit FireController's own status. Review changes to this list alongside the CI workflow.
 
-On the reference Kubernetes host, stage both files owner-private for the controller user (UID 65532) in `operator-hosted-v1/` as `merge-gate.json` and `merge-gate.pem`. The JSON names the key at its pod path, `/operator/merge-gate.pem`. Turn the gate on with `python3 tools/deploy/deploy.py --merge-gate-mode enable`, which adds `--merge-gate-config /operator/merge-gate.json`. Later plain deploys keep it as it is and refuse when it is on and a staged file is missing. `--merge-gate-mode disable` removes the flag. Publishing the status changes nothing on GitHub until a branch rule requires it, so an enabled gate without a rule is report-only.
+Historical donor procedure, not executable in this checkout: On the reference Kubernetes host, stage both files owner-private for the controller user (UID 65532) in `operator-hosted-v1/` as `merge-gate.json` and `merge-gate.pem`. The JSON names the key at its pod path, `/operator/merge-gate.pem`. Turn the gate on with `python3 tools/deploy/deploy.py --merge-gate-mode enable`, which adds `--merge-gate-config /operator/merge-gate.json`. Later plain deploys keep it as it is and refuse when it is on and a staged file is missing. `--merge-gate-mode disable` removes the flag. Publishing the status changes nothing on GitHub until a branch rule requires it, so an enabled gate without a rule is report-only.
 
 ## Rollout and rollback
 

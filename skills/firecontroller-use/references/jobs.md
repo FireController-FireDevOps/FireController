@@ -8,7 +8,7 @@ Read when creating, substantially rewriting or cleaning up a job. Routine update
 - **Brief:** scope, constraints and completion criteria. Use useful Markdown headings and lists; ordinary prose needs no fixed template. Refer to existing authoritative workflow for reusable operating rules, retaining task-specific exceptions and human authority explicitly.
 - **Progress summary:** current position, not a cumulative log of commands, reviews or test runs.
 - **Next:** the immediate useful action, or the action after a named dependency/resumption. Refer to an existing checklist step instead of copying the plan.
-- **Blocker:** what actually prevents progress. Leave empty when nothing blocks it. Do not repeat the whole progress report here.
+- **Blocker:** `progress.blocker` explains what prevents progress. It does not create a typed wait, change job status, or notify anyone. Add a typed blocker for a real dependency that should stop active work, and clear it when resolved. Leave the progress text empty when nothing blocks the job.
 - **Evidence:** pointers to native findings, changes, tests or documents supporting the record. Keep exact technical recovery information with the work that needs it.
 - **Checklist, optional:** distinct unfinished steps worth checking off. It is not another copy of the brief.
 - **Attached note, optional:** a distinct unresolved reminder or source record. Resolve a reminder when handled; substantial separate work becomes another job. Do not move every technical paragraph into notes merely to make the card shorter.
@@ -23,7 +23,7 @@ For a paused job:
 
 - **Progress:** Work paused after local checks completed. Unpublished changes are saved.
 - **Next:** When resumed, publish the prepared changes and continue outstanding review fixes.
-- **Blocker:** Waiting for your instruction to resume.
+- **Blocker:** Waiting for your instruction to resume. This is progress text; when an answer is a prerequisite to otherwise active work, also record a typed person blocker and send the question explicitly.
 
 The full job can retain a short, clearly labelled resume section identifying saved changes and remaining validation. Review findings and their exact decisions/fix proof remain in native review records rather than a duplicated review inventory in the brief.
 
@@ -49,8 +49,8 @@ Create a separate job, added as a `job` blocker where it gates this one, when ne
 
 ## Edit only what changed
 
-`job_update` takes a partial `progress` object with optional `summary`, `next`, `blocker` and `evidence`. CLI `--progress` writes summary; omitted fields stay unchanged. Explicit empty values clear old next/blocker/evidence. Use current revisions and retain the exact request/key if its result is unknown.
+`job_update` takes a partial `progress` object with optional `summary`, `next`, `blocker` and `evidence`. CLI `--progress` writes summary and `--blocker` writes the blocker text; omitted fields stay unchanged. Explicit empty values clear old next/blocker/evidence. Use current revisions and retain the exact request/key if its result is unknown.
 
-For one completion or reopen, read the full ordered checklist with `jobs checklist JOB_ID` or `job_checklist_read`; it includes completed item IDs. CLI: `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY`. MCP: `job_checklist_replace` with the current `expected_job_revision` and checklist `expected_revision`, explicit `idempotency_key`, and the full ordered `items` array. Preserve each item’s ID and text, changing only the selected completion state. Checklist edits do not advance the job revision.
+For one completion or reopen, read the full ordered checklist with `jobs checklist JOB_ID` or `job_checklist_read`; it includes completed item IDs. CLI: `jobs checklist-item --done true|false --expect-checklist-revision N --key KEY -- JOB_ID ITEM_ID`. The `--` delimiter keeps a leading hyphen in an item ID literal. MCP: `job_checklist_replace` with the current `expected_job_revision` and checklist `expected_revision`, explicit `idempotency_key`, and the full ordered `items` array. Preserve each item’s ID and text, changing only the selected completion state. Checklist edits do not advance the job revision.
 
 Update at a material milestone, changed plan, blocker, handoff or completion. There is no required update after each command, test or merge, and no extra end-of-turn ritual. Progress is not a live ticker: several updates an hour mean it is being used as a log. Complete a job when its outcome is achieved and record useful evidence and any actual unproven boundary. A worker's optional primary focus and pause remain separate from job status.
