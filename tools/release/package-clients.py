@@ -27,6 +27,19 @@ SKILL_ROOTS = {
 
 
 
+def git_repository_env():
+    """Keep Git bound to the explicitly selected checkout, not a caller repository."""
+    env = os.environ.copy()
+    for key in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_IMPLICIT_WORK_TREE", "GIT_NAMESPACE", "GIT_PREFIX",
+        "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
+    ):
+        env.pop(key, None)
+    return env
+
+
 def artifact_lease_options():
     """Preserve an optional local managed-runner lease; never infer remote custody."""
     raw = os.environ.get("FC_ARTIFACT_LEASE_FD")
@@ -150,7 +163,7 @@ def package(binary_dir, platform, destination, revision):
         raise ValueError("revision must be a full Git commit")
     if not re.fullmatch(r"(linux|darwin|windows)-(amd64|arm64)", platform):
         raise ValueError("unsupported platform")
-    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, **artifact_lease_options()).strip()
+    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=git_repository_env(), **artifact_lease_options()).strip()
     if actual != revision:
         raise ValueError("package revision does not match this checkout")
     expected_target = tuple(platform.split("-"))
@@ -164,7 +177,7 @@ def package(binary_dir, platform, destination, revision):
         if build_target(metadata) != expected_target:
             raise ValueError("binary does not identify the selected Go build target: " + name)
         binaries[name + suffix] = path.read_bytes()
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, **artifact_lease_options())
+    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env(), **artifact_lease_options())
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / ("firecontroller-" + platform + ".tar.gz")
@@ -439,13 +452,13 @@ def plugin_files(revision, *, root=None, published_source=None):
         raise ValueError("revision must be a full Git commit")
     shallow = subprocess.check_output(
         ["git", "rev-parse", "--is-shallow-repository"],
-        cwd=root, text=True, **artifact_lease_options(),
+        cwd=root, text=True, env=git_repository_env(), **artifact_lease_options(),
     ).strip()
     if shallow != "false":
         raise ValueError("plugin version requires a complete, non-shallow Git checkout")
     # A comparison build uses today's content with the previous release's labels.
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, **artifact_lease_options())
-    count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, **artifact_lease_options()).strip()
+    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env(), **artifact_lease_options())
+    count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, env=git_repository_env(), **artifact_lease_options()).strip()
     files = {}
     with tarfile.open(fileobj=io.BytesIO(public)) as source:
         for info in source:
