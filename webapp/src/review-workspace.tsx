@@ -4,7 +4,7 @@ import { Link } from 'react-router';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { ReadState, signalFor, useWorkspace } from './workspace';
-import { useReviewArchive } from './review-archive-view';
+import { ReviewArchiveMore, useReviewArchive } from './review-archive-view';
 import type { ReviewArchivePage } from './review-archive';
 import { CompactReviewFinding } from './review-finding-display';
 import { retainedReviewDuration, matchesRetainedRunRow } from './review-history-identity';
@@ -414,7 +414,7 @@ export function ReviewRoundHistory({number, snapshot, head, channelTotals, expec
 }) {
   const {session,key} = useWorkspace();
   const read = useCallback((cursor: string, signal: AbortSignal) => session.api.reviewRuns(
-    number, { snapshot, view: 'timeline', limit: 25, ...(cursor ? {cursor} : {}) }, signalFor(session, signal),
+    number, { snapshot, view: 'timeline', limit: 8, ...(cursor ? {cursor} : {}) }, signalFor(session, signal),
   ), [session, number, snapshot]);
   const query = useQuery({
     queryKey: [...key,'reviews','snapshot',snapshot,'pull',number,'timeline'],
@@ -426,8 +426,8 @@ export function ReviewRoundHistory({number, snapshot, head, channelTotals, expec
   return <section className="panel review-history review-round-history" aria-label={`PR #${number} review rounds`}>
     <div className="section-heading"><h3>Review rounds</h3><span className="small-label">{expected} {expected === 1 ? 'run' : 'runs'}</span></div>
     <ReviewHistoryGroups number={number} runs={archive.items} snapshot={snapshot} head={head} partial={archive.hasMore}
-      loading={query.isPending && expected > 0} failed={!!error} channelTotals={channelTotals} />
-    {archive.hasMore && <button type="button" disabled={archive.busy} onClick={archive.more}>Load earlier rounds</button>}
+      loading={query.isPending && expected > 0} failed={!!query.error} channelTotals={channelTotals} />
+    <ReviewArchiveMore busy={archive.busy} error={archive.error} hasMore={archive.hasMore} more={archive.more} label="rounds" />
   </section>;
 }
 
