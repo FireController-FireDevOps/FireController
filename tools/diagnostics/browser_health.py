@@ -27,6 +27,12 @@ class Refuse(ValueError):
 
 
 class NoRedirect(HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        # Refuse before urllib can read or parse a Location for this request.
+        raise HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
     def redirect_request(self, *args, **kwargs):
         return None
 

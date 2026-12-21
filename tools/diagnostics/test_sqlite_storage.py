@@ -90,6 +90,34 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
                 inventory.inspect(self.path)
 
+    def test_complete_report_requires_unique_in_range_physical_pages(self):
+        for ownership, valid in (((3, 3, 1, 3), True), ((3, 2, 1, 3), False),
+                                 ((3, 3, 1, 4), False), ((2, 2, 1, 2), False),
+                                 ((3, 3, None, 3), False)):
+            with self.subTest(ownership=ownership):
+                connection = Mock()
+                counters = {"PRAGMA page_count": 3, "PRAGMA freelist_count": 0,
+                            "PRAGMA page_size": 4096, "PRAGMA auto_vacuum": 0}
+
+                def execute(sql, _params=()):
+                    if sql.startswith("SELECT COUNT(*), COUNT(DISTINCT pageno)"):
+                        return Mock(fetchone=lambda: ownership)
+                    if "FROM dbstat" in sql:
+                        return Mock(fetchall=lambda: [("retained", 3, 12288, 10, 20, "retained", "table", 0)])
+                    return Mock(fetchone=lambda: (counters.get(sql),))
+
+                connection.execute.side_effect = execute
+                with (
+                    patch.object(inventory, "identity", return_value=(1, 2, 12288, 3, 4)),
+                    patch.object(inventory.sqlite3, "connect", return_value=connection),
+                ):
+                    if valid:
+                        self.assertEqual(inventory.inspect(self.path)["state"], "complete")
+                    else:
+                        with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
+                            inventory.inspect(self.path)
+                connection.close.assert_called_once_with()
+
     def test_unknown_dbstat_page_type_refuses_complete_report(self):
         connection = Mock()
         connect = sqlite3.connect

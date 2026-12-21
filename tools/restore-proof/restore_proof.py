@@ -11,6 +11,7 @@ import argparse
 import datetime
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import signal
@@ -76,11 +77,16 @@ def write_mirror(path, uid, value):
             json.dump(value, f, separators=(",", ":"))
             f.write("\n")
             f.flush()
+            os.fchmod(f.fileno(), 0o600)
+            if uid is not None:
+                os.fchown(f.fileno(), uid, uid)
             os.fsync(f.fileno())
-        os.chmod(temp, 0o600)
-        if uid is not None:
-            os.chown(temp, uid, uid)
         os.replace(temp, path)
+        directory_fd = os.open(directory or ".", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
@@ -129,7 +135,8 @@ def tree_bytes(root):
 
 
 def check_database(path):
-    db = sqlite3.connect("file:" + path + "?mode=ro", uri=True)
+    uri = Path(path).absolute().as_uri()
+    db = sqlite3.connect(uri + "?mode=ro", uri=True)
     try:
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise Failure("integrity_check_failed")

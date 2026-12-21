@@ -150,6 +150,35 @@ class ProbeTest(unittest.TestCase):
         self.assertIsNone(handler.redirect_request(request, None, 302, "", {},
                                                    "https://another.example.test/"))
 
+    def test_redirect_response_reports_stage_failure_without_reading_target(self):
+        dispatcher = browser_health.build_opener(
+            browser_health.ProxyHandler({}), browser_health.NoRedirect())
+        for code in (301, 302, 303, 307, 308):
+            with self.subTest(status=code):
+                headers = Mock(spec=[])
+                body = io.BytesIO()
+                fixture = self.fixture()
+                fixture.open.side_effect = [
+                    json_response({"status": "ok"}),
+                    json_response({"status": "ready"}),
+                ]
+
+                def open_response(request, **kwargs):
+                    if urlsplit(request.full_url).path in ("/healthz", "/readyz"):
+                        return next(fixture.open.side_effect)
+                    self.assertEqual(request.get_header("Authorization"), f"Bearer {TOKEN}")
+                    return dispatcher.error("http", request, body, code, "", headers)
+
+                result = self.run_probe(Mock(open=Mock(side_effect=open_response)))
+                self.assertEqual(result["state"], "unhealthy")
+                self.assertEqual([item["stage"] for item in result["stages"]],
+                                 ["health", "readiness", "active_queue"])
+                self.assertEqual(result["stages"][-1]["status"], code)
+                self.assertEqual(result["stages"][-1]["reason"], "http_error")
+                self.assertEqual(headers.mock_calls, [])
+                self.assertTrue(body.closed)
+                self.assertNotIn(TOKEN, json.dumps(result))
+
     def test_binding_and_owner_only_regular_token(self):
         self.assertEqual(browser_health.validate_binding(ORIGIN + "/", INSTANCE, PROJECT), ORIGIN)
         for origin in ("http://controller.example.test", ORIGIN + "/path", ORIGIN + "?",

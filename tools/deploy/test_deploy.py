@@ -9,7 +9,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -609,12 +608,12 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
         self.assertIsNone(self._record()["pending"])
         self.assertEqual(self._record()["current"], old)
 
-    def test_crashloop_recovery_clears_a_stale_hold_only_when_confirmed(self):
+    def test_crashloop_recovery_preserves_a_stale_hold_until_replacement(self):
         old, new = self._prepare_process_generations()
         old_image = "localhost/firecontroller@sha256:" + "b" * 64
         new_image = "localhost/firecontroller@sha256:" + "d" * 64
+        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
         for observed in ((OLD, old_image), (NEW, new_image)):
-            h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
             with patch.object(h, "verify", side_effect=h.DeployError("crash-looping")) as verify:
                 with self.assertRaises(h.DeployError):
                     h._reconcile_pending_helpers_locked(self.selector, self.releases, *observed,
@@ -625,9 +624,8 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
                     self.assertFalse(h._reconcile_pending_helpers_locked(
                         self.selector, self.releases, *observed,
                         SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=True)))
-            self.assertIsNone(self._record()["pending"])
+            self.assertEqual(self._record()["pending"]["candidate"], new)
             self.assertEqual(self._record()["current"], old)
-        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
         with self.assertRaises(h.DeployError):
             h._reconcile_pending_helpers_locked(self.selector, self.releases, "c" * 40, "localhost/firecontroller@sha256:" + "e" * 64,
                                                SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=True,
@@ -637,47 +635,55 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
         old, new = self._prepare_process_generations()
         g.write_record(self.selector, new, old)
         started, release = self.root / "rollback-started", self.root / "rollback-release"
+        waiting = self.root / "rollback-waiting-for-lease"
         env = os.environ.copy()
         env["FC_HELPER_STARTED"] = str(started)
         env["FC_HELPER_RELEASE"] = str(release)
-        process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
-        self._wait_for_file(started, process)
-        done = threading.Event()
-        waiting_for_lease = threading.Event()
-        outcomes, errors = [], []
+        # Keep a lock regression from holding the test interpreter open.
+        rollback_probe = """
+import json, sys
+from pathlib import Path
+import helper_generation as generation
 
-        acquire = g.acquire_generation_exclusive
+selector, releases, phase_lock, waiting = map(Path, sys.argv[1:])
+acquire = generation.acquire_generation_exclusive
 
-        def observe_exclusive_attempt(selector, *args):
-            waiting_for_lease.set()
-            return acquire(selector, *args)
+def observe_exclusive_attempt(*args):
+    waiting.touch()
+    return acquire(*args)
 
-        def rollback():
-            try:
-                outcomes.append(g.rollback_previous(self.selector, self.releases, self.phase_lock))
-            except BaseException as error:
-                errors.append(error)
-            finally:
-                done.set()
+generation.acquire_generation_exclusive = observe_exclusive_attempt
+print(json.dumps(generation.rollback_previous(selector, releases, phase_lock)))
+"""
 
-        worker = threading.Thread(target=rollback)
-        with patch.object(g, "acquire_generation_exclusive", side_effect=observe_exclusive_attempt):
-            worker.start()
-            try:
-                self.assertTrue(waiting_for_lease.wait(5))
-                time.sleep(0.05)
-                self.assertFalse(done.is_set())
-                self.assertEqual(self._record()["current"], new)
-            finally:
-                release.write_text("finish")
-        _, stderr = process.communicate(timeout=5)
-        self.assertEqual(process.returncode, 0, stderr)
-        worker.join(timeout=5)
-        self.assertFalse(worker.is_alive())
-        self.assertEqual(errors, [])
-        self.assertEqual(outcomes, [old])
-        self.assertEqual(self._record()["current"], old)
+        def reap(child):
+            if child.poll() is None:
+                child.kill()
+            child.communicate(timeout=5)
+
+        with contextlib.ExitStack() as cleanup:
+            process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+            cleanup.callback(reap, process)
+            self._wait_for_file(started, process)
+            worker = subprocess.Popen(
+                [sys.executable, "-c", rollback_probe, str(self.selector), str(self.releases),
+                 str(self.phase_lock), str(waiting)],
+                cwd=Path(g.__file__).resolve().parent,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            cleanup.callback(reap, worker)
+            self._wait_for_file(waiting, worker)
+            time.sleep(0.05)
+            self.assertIsNone(worker.poll(), "rollback completed while helper held its lease")
+            self.assertEqual(self._record()["current"], new)
+            release.write_text("finish")
+            _, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, stderr)
+            stdout, stderr = worker.communicate(timeout=5)
+            self.assertEqual(worker.returncode, 0, stderr)
+            self.assertEqual(json.loads(stdout), old)
+            self.assertEqual(self._record()["current"], old)
 
 
 class InstanceHealthMode(unittest.TestCase):

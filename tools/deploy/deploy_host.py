@@ -653,16 +653,38 @@ def _select_verified_helper_generation_locked(selector, releases, source, fcd_sh
         raise DeployError("could not select the verified helper generation: " + str(error)) from error
 
 
-def _begin_helper_rollout_locked(selector, releases, previous_source, previous_image, source, sha, image):
+def _pending_controller_locked(record, source, image):
+    """Return the recorded generation for an exact observed controller pair."""
+    pending = record["pending"]
+    prior = pending.get("prior_controller", record["current"])
+    if (source, image) == (prior["source"], pending["old_image"]):
+        return prior
+    if (source, image) == (pending["candidate"]["source"], pending["image"]):
+        return pending["candidate"]
+    return None
+
+
+def _begin_helper_rollout_locked(selector, releases, previous_source, previous_image, source, sha, image, *,
+                                 confirmed_crashloop=False):
     record = _record_or_none(selector, releases)
-    if record is None or record["current"]["source"] != previous_source or record["pending"] is not None:
+    if record is None:
+        raise DeployError("active controller and helper generations must agree before rollout")
+    if record["pending"] is None:
+        prior = record["current"] if record["current"]["source"] == previous_source else None
+    else:
+        prior = _pending_controller_locked(record, previous_source, previous_image) if confirmed_crashloop else None
+    if prior is None:
         raise DeployError("active controller and helper generations must agree before rollout")
     candidate = {"source": source, "sha256": sha}
     try:
         helper_generation.verify_generation(candidate, releases)
-        helper_generation.write_record(selector, record["current"], record["previous"], pending={
-            "candidate": candidate, "image": image, "old_image": previous_image,
-        })
+        pending = {"candidate": candidate, "image": image, "old_image": previous_image}
+        if prior["source"] != record["current"]["source"]:
+            # The candidate that is currently crash-looping was never selected.
+            # Its identity comes only from the existing durable hold.
+            helper_generation.verify_generation(prior, releases)
+            pending["prior_controller"] = prior
+        helper_generation.write_record(selector, record["current"], record["previous"], pending=pending)
     except (OSError, helper_generation.GenerationError) as error:
         raise DeployError("could not persist helper rollout hold: " + str(error)) from error
 
@@ -673,19 +695,28 @@ def _reconcile_pending_helpers_locked(selector, releases, observed_source, obser
         return False
     pending = record["pending"]
     candidate = pending["candidate"]
-    if getattr(args, "recover_crashloop", False) and getattr(args, "confirm_prior_outcome", False) and (observed_source, observed_image) in (
-            (record["current"]["source"], pending["old_image"]), (candidate["source"], pending["image"])):
-        # The recorded controller is crash-looping, so neither image can be
-        # verified healthy and the hold would block recovery (4 Dec outage).
-        # The operator confirms the earlier rollout has ended; keep the current
-        # helper generation and let this guarded crash-loop recovery, which
-        # records its own pending hold, replace the controller.
-        helper_generation.write_record(selector, record["current"], record["previous"])
-        log("helper_rollout_cleared_for_crashloop_recovery", source=observed_source, image=observed_image)
+    prior = pending.get("prior_controller", record["current"])
+    if (getattr(args, "recover_crashloop", False) and args.confirm_prior_outcome
+            and _pending_controller_locked(record, observed_source, observed_image) is not None):
+        # Do not clear the old hold before the replacement has its own durable
+        # record. Host and controller-side crash-loop guards still run.
+        log("helper_rollout_held_for_crashloop_recovery", source=observed_source, image=observed_image)
         return False
-    if (observed_source, observed_image) == (record["current"]["source"], pending["old_image"]):
+    if (observed_source, observed_image) == (prior["source"], pending["old_image"]):
         if not args.confirm_prior_outcome:
             raise DeployError("the prior image is visible, but a pending replacement may still arrive; confirm its outcome before resuming")
+        if prior != record["current"]:
+            if (args.source, args.fcd_sha256, args.image) != (prior["source"], prior["sha256"], pending["old_image"]):
+                raise DeployError("retry the exact prior controller image and helper before deploying a different release")
+            verify(observed_source, observed_image)
+            verify_assets(args.assets, observed_source)
+            try:
+                helper_generation.verify_generation(prior, releases)
+                helper_generation.write_record(selector, prior, record["current"])
+            except (OSError, helper_generation.GenerationError) as error:
+                raise DeployError("could not select the verified prior controller helper: " + str(error)) from error
+            log("helper_rollout_reconciled", source=observed_source, image=observed_image)
+            return True
         verify(observed_source, observed_image)
         helper_generation.write_record(selector, record["current"], record["previous"])
         log("helper_rollout_reconciled", source=observed_source, image=observed_image)
@@ -1136,7 +1167,8 @@ def main(argv=None):
             rollout_cmd.append("--recover-crashloop")
         rollout_cmd.extend(["--namespace", NAMESPACE, "--deployment", DEPLOYMENT, "--kubectl", *KUBECTL_COMMAND])
         _begin_helper_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image,
-                                    a.source, a.fcd_sha256, a.image)
+                                     a.source, a.fcd_sha256, a.image,
+                                     confirmed_crashloop=a.recover_crashloop and a.confirm_prior_outcome)
         try:
             rollout_env = {**os.environ, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}
             rollout = subprocess.run(rollout_cmd, capture_output=True, text=True,

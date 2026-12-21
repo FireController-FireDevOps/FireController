@@ -493,8 +493,9 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     already carries the MCP connector) keeps its name, app and interface from
     base_manifest, its current `.codex-plugin/plugin.json`. The archive adds a
     portable root manifest, the same metadata synchronized into the legacy
-    manifest, and the release-matched skills. Upload overlays the current
-    release, so the app files stay as they are.
+    manifest, and the release-matched skills. Plugin Creator's update tool
+    overlays these files on the current release and retains omitted app files
+    and assets. This is not a complete ZIP for dashboard submission.
     """
     base = json.loads(Path(base_manifest).read_text())
     if not isinstance(base, dict) or not isinstance(base.get("name"), str):
@@ -510,7 +511,7 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     if int(count) < int(base_patch):
         raise ValueError("source commit count would lower the account plugin version")
     version = "%s.%s.%s" % (major, minor, count)
-    openai = {key: base[key] for key in ("apps", "hooks", "requires_local_executor", "publicationPolicy", "id") if key in base}
+    openai = {key: base[key] for key in ("apps", "hooks", "requires_local_executor", "publicationPolicy", "id", "onboardingSkill") if key in base}
     if "interface" in base:
         openai["interface"] = base["interface"]
     root = {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}
