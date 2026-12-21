@@ -153,7 +153,7 @@ func (d *CLIDriver) Prepare(ctx context.Context, operation reviewexec.Operation,
 		return preparation, reviewHold("public_repository_not_verified")
 	}
 	credential := d.capability.GitHubCredential()
-	if d.capability.PublicRepositoryID != 0 {
+	if len(d.capability.PublicRepositoryIDs) != 0 {
 		credential = ""
 	}
 	workspace, changedFiles, err := prepareReviewWorkspace(ctx, d.fetch, d.verify, d.manager, credential, current, plan, attempt.ID)
@@ -171,7 +171,7 @@ func (d *CLIDriver) Prepare(ctx context.Context, operation reviewexec.Operation,
 	if baseline != nil && !sameHostedRetryComparison(*baseline, anchor) {
 		return preparation, reviewHold("source_changed")
 	}
-	if d.capability.PublicRepositoryID != 0 {
+	if len(d.capability.PublicRepositoryIDs) != 0 {
 		repository, err := d.reader.Repository(ctx, current.RepositoryID)
 		if err != nil || repository != plan.Repository || !d.publicRepositoryAllowed(repository) {
 			return preparation, reviewHold("public_repository_not_verified")
@@ -266,7 +266,7 @@ func retryCLIPreparationSource(ctx context.Context, operationID, stage string, r
 }
 
 func (d *CLIDriver) publicRepositoryAllowed(repo reviewprovider.Repository) bool {
-	return d.capability.PublicRepositoryID == 0 || repo.ID == d.capability.PublicRepositoryID && repo.Public
+	return len(d.capability.PublicRepositoryIDs) == 0 || slices.Contains(d.capability.PublicRepositoryIDs, repo.ID) && repo.Public
 }
 
 func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation, attempt reviewexec.Attempt, _ func(context.Context, string) error) (reviewexec.Result, error) {

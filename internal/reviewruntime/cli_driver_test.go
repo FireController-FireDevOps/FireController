@@ -1009,10 +1009,10 @@ func TestPublicRepositoryCLIDriverRechecksVisibilityBeforeUsageAndReview(t *test
 	for _, mode := range []string{"wrong repo", "private before preparation", "private before usage", "private before dispatch", "public"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCLIDriverFixture(t)
-			f.driver.capability.PublicRepositoryID = 901
+			f.driver.capability.PublicRepositoryIDs = []int64{900, 901}
 			f.reader.repository.Public = true
 			if mode == "wrong repo" {
-				f.driver.capability.PublicRepositoryID = 902
+				f.driver.capability.PublicRepositoryIDs = []int64{902}
 			}
 			if mode == "private before preparation" {
 				f.reader.repository.Public = false

@@ -157,16 +157,16 @@ func TestSingleLoginRequestStartsOnConfiguredList(t *testing.T) {
 
 func TestPublicCLIAccountDispatchIsScopedToExactRepository(t *testing.T) {
 	for _, tc := range []struct {
-		publicID int64
-		dispatch bool
-	}{{801, true}, {802, false}} {
+		publicIDs []int64
+		dispatch  bool
+	}{{[]int64{801}, true}, {[]int64{800, 801}, true}, {[]int64{802, 803}, false}} {
 		f := roundFixture(t)
 		roundGrant(t, f, 2, "cli", 0, 2, 8, "cli-public-rounds")
 		caps := slices.Clone(attemptCapabilities)
 		primary, alternate := caps[0].Account, caps[1].Account
 		caps[0].CLIAccounts = []CLIAccount{
 			{Account: primary, Fingerprint: strings.Repeat("a", 64)},
-			{Account: alternate, Fingerprint: strings.Repeat("f", 64), PublicRepositoryID: tc.publicID},
+			{Account: alternate, Fingerprint: strings.Repeat("f", 64), PublicRepositoryIDs: tc.publicIDs},
 		}
 		var err error
 		f.e, err = New(f.store, caps)
@@ -235,7 +235,7 @@ func TestCLIWorkerSlotsGrowWithLoginsUpToTheMemoryCap(t *testing.T) {
 	}
 	caps[0].CLIAccounts = append(caps[0].CLIAccounts,
 		CLIAccount{Account: other, Fingerprint: strings.Repeat("f", 64)},
-		CLIAccount{Account: "third-login", Fingerprint: strings.Repeat("c", 64), PublicRepositoryID: 801})
+		CLIAccount{Account: "third-login", Fingerprint: strings.Repeat("c", 64), PublicRepositoryIDs: []int64{801}})
 	if e, err = New(nil, caps, WithCLIParallelLimit(2)); err != nil || e.cliWorkerSlots() != 6 {
 		t.Fatal("three logins at two runs need six CLI workers; the slot setting gates starts", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -281,13 +282,13 @@ func TestPublicRepositoryCLIProfileKeepsPrimaryAndHostedBinding(t *testing.T) {
 	if _, err := loadProfileCatalog(t, input); err == nil {
 		t.Fatal("an unrelated login without a public scope was accepted")
 	}
-	for _, invalid := range []any{nil, 0, -1} {
-		secondary["public_repository_id"] = invalid
+	for _, invalid := range []any{nil, 42, []int64{}, []int64{0}, []int64{-1}, []int64{42, 42}} {
+		secondary["public_repository_ids"] = invalid
 		if _, err := loadProfileCatalog(t, input); err == nil {
 			t.Fatalf("accepted invalid public repository: %v", invalid)
 		}
 	}
-	secondary["public_repository_id"] = 42
+	secondary["public_repository_ids"] = []int64{42, 43}
 	result, err := loadProfileCatalog(t, input)
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +296,7 @@ func TestPublicRepositoryCLIProfileKeepsPrimaryAndHostedBinding(t *testing.T) {
 	before, after := base.Capabilities[0], result.Capabilities[0]
 	login := after.CLIAccounts[1]
 	if before.Fingerprint != after.Fingerprint || before.CLIAccounts[0].Fingerprint != after.CLIAccounts[0].Fingerprint ||
-		login.PublicRepositoryID != 42 || login.Organization != "other-login-context" || login.Hosted != nil {
+		!slices.Equal(login.PublicRepositoryIDs, []int64{42, 43}) || login.Organization != "other-login-context" || login.Hosted != nil {
 		t.Fatal("public-only login changed either primary fingerprint or escaped its own binding")
 	}
 	primary["cli_profiles"] = []string{"developer-b", "developer-a"}

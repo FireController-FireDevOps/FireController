@@ -61,7 +61,7 @@ func (c Capability) cliAccounts(pooled bool) []Capability {
 // repository. The backup solver can inspect all accounts for its coarse scan;
 // only the exact project path can reserve a login.
 func cliAccountsForProject(ctx context.Context, q EvidenceQuery, capability Capability, pooled bool, project string) ([]Capability, error) {
-	if !pooled || project == "" || !slices.ContainsFunc(capability.CLIAccounts, func(login CLIAccount) bool { return login.PublicRepositoryID != 0 }) {
+	if !pooled || project == "" || !slices.ContainsFunc(capability.CLIAccounts, func(login CLIAccount) bool { return len(login.PublicRepositoryIDs) != 0 }) {
 		return capability.cliAccounts(pooled), nil
 	}
 	var repository int64
@@ -71,7 +71,7 @@ func cliAccountsForProject(ctx context.Context, q EvidenceQuery, capability Capa
 	eligible := capability
 	eligible.CLIAccounts = make([]CLIAccount, 0, len(capability.CLIAccounts))
 	for _, login := range capability.CLIAccounts {
-		if login.PublicRepositoryID == 0 || login.PublicRepositoryID == repository {
+		if len(login.PublicRepositoryIDs) == 0 || slices.Contains(login.PublicRepositoryIDs, repository) {
 			eligible.CLIAccounts = append(eligible.CLIAccounts, login)
 		}
 	}

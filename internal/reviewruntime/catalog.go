@@ -77,7 +77,7 @@ type OperatorCapability struct {
 	// is outside the fingerprint and changing it never holds queued work.
 	ManagerSelectable           bool                 `json:"-"`
 	NamedCIWatchReaderAccountID int64                `json:"-"`
-	PublicRepositoryID          int64                `json:"-"`
+	PublicRepositoryIDs         []int64              `json:"-"`
 	CLIAccounts                 []OperatorCapability `json:"-"`
 	githubCredential            string
 }
@@ -97,7 +97,7 @@ type catalogFile struct {
 // an inline capability. No login or provider command runs while loading them.
 type cliAuthenticationProfileFile struct {
 	ID                        string            `json:"id"`
-	PublicRepositoryID        *int64            `json:"public_repository_id,omitempty"`
+	PublicRepositoryIDs       []int64           `json:"public_repository_ids,omitempty"`
 	Account                   string            `json:"account"`
 	Organization              string            `json:"organization"`
 	AuthenticationEnvironment map[string]string `json:"authentication_environment"`
@@ -176,8 +176,8 @@ func LoadCatalog(path string) (Catalog, error) {
 		for _, profile := range cliProfiles {
 			login := capability
 			login.Account = profile.Account
-			if profile.PublicRepositoryID != nil {
-				login.PublicRepositoryID = *profile.PublicRepositoryID
+			if profile.PublicRepositoryIDs != nil {
+				login.PublicRepositoryIDs = slices.Clone(profile.PublicRepositoryIDs)
 				login.Organization = profile.Organization
 			}
 			login.AuthenticationEnvironment = maps.Clone(profile.AuthenticationEnvironment)
@@ -201,7 +201,7 @@ func LoadCatalog(path string) (Catalog, error) {
 func selectCLIProfiles(input *capabilityFile, profiles map[string]cliAuthenticationProfileFile) ([]cliAuthenticationProfileFile, error) {
 	if input.CLIAuthenticationProfile != "" {
 		profile, ok := profiles[input.CLIAuthenticationProfile]
-		if !ok || profile.PublicRepositoryID != nil || !slices.Contains(input.Channels, "cli") || input.Account != profile.Account || input.Organization != profile.Organization {
+		if !ok || profile.PublicRepositoryIDs != nil || !slices.Contains(input.Channels, "cli") || input.Account != profile.Account || input.Organization != profile.Organization {
 			return nil, configurationError()
 		}
 		input.AuthenticationEnvironment = profile.AuthenticationEnvironment
@@ -218,8 +218,8 @@ func selectCLIProfiles(input *capabilityFile, profiles map[string]cliAuthenticat
 	for _, id := range input.CLIProfiles {
 		profile, ok := profiles[id]
 		if !ok || seen[profile.Account] ||
-			profile.PublicRepositoryID == nil && profile.Organization != input.Organization ||
-			profile.PublicRepositoryID != nil && (len(selected) == 0 || profile.Account == input.Account) {
+			profile.PublicRepositoryIDs == nil && profile.Organization != input.Organization ||
+			profile.PublicRepositoryIDs != nil && (len(selected) == 0 || profile.Account == input.Account) {
 			return nil, configurationError()
 		}
 		seen[profile.Account] = true
@@ -242,7 +242,7 @@ func selectCLIProfiles(input *capabilityFile, profiles map[string]cliAuthenticat
 	// when that account is no longer selectable for CLI. A matching named
 	// profile may remain in the catalog without being in the CLI list.
 	for _, profile := range profiles {
-		if profile.PublicRepositoryID == nil && profile.Account == input.Account && profile.Organization == input.Organization {
+		if profile.PublicRepositoryIDs == nil && profile.Account == input.Account && profile.Organization == input.Organization {
 			if input.AuthenticationEnvironment != nil {
 				return nil, configurationError()
 			}
@@ -323,6 +323,22 @@ func validateCapabilityShapes(data []byte, capabilities []capabilityFile) error 
 	return nil
 }
 
+// A public-only login lists every public repository it may review: one to 32
+// distinct positive GitHub repository IDs.
+func validPublicRepositoryIDs(ids []int64) bool {
+	if len(ids) == 0 || len(ids) > 32 {
+		return false
+	}
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
 func loadCLIAuthenticationProfiles(data []byte, inputs []cliAuthenticationProfileFile) (map[string]cliAuthenticationProfileFile, error) {
 	var root map[string]json.RawMessage
 	if json.Unmarshal(data, &root) != nil || len(inputs) > 32 {
@@ -337,7 +353,7 @@ func loadCLIAuthenticationProfiles(data []byte, inputs []cliAuthenticationProfil
 	}
 	profiles := make(map[string]cliAuthenticationProfileFile, len(inputs))
 	for i, profile := range inputs {
-		if raw, ok := rawProfiles[i]["public_repository_id"]; ok && (isNull(raw) || profile.PublicRepositoryID == nil || *profile.PublicRepositoryID <= 0) {
+		if raw, ok := rawProfiles[i]["public_repository_ids"]; ok && (isNull(raw) || !validPublicRepositoryIDs(profile.PublicRepositoryIDs)) {
 			return nil, configurationError()
 		}
 		if !validIdentifier(profile.ID) || !validIdentifier(profile.Account) || !validOrganization(profile.Organization) || len(profile.AuthenticationEnvironment) > 7 || profile.AuthenticationEnvironment["HOME"] == "" && profile.AuthenticationEnvironment["USERPROFILE"] == "" {
@@ -464,8 +480,8 @@ func capabilityFingerprint(capability OperatorCapability) (string, error) {
 		CredentialSHA256           string            `json:"credential_sha256"`
 		Hosted                     *HostedSettings   `json:"hosted,omitempty"`
 		CLIAllowanceTimeoutSeconds int               `json:"cli_allowance_timeout_seconds,omitempty"`
-		PublicRepositoryID         int64             `json:"public_repository_id,omitempty"`
-	}{capability.ID, capability.Account, capability.Organization, capability.Channels, capability.GitExecutable, capability.CLIExecutable, capability.AuthenticationEnvironment, hex.EncodeToString(tokenHash[:]), capability.Hosted, capability.CLIAllowanceTimeoutSeconds, capability.PublicRepositoryID}
+		PublicRepositoryIDs        []int64           `json:"public_repository_ids,omitempty"`
+	}{capability.ID, capability.Account, capability.Organization, capability.Channels, capability.GitExecutable, capability.CLIExecutable, capability.AuthenticationEnvironment, hex.EncodeToString(tokenHash[:]), capability.Hosted, capability.CLIAllowanceTimeoutSeconds, capability.PublicRepositoryIDs}
 	data, err := json.Marshal(canonical)
 	if err != nil {
 		return "", err
