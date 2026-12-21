@@ -19,7 +19,7 @@ Use this worker's supplied bound launcher or MCP connection. A successful connec
 
 ## Find current work
 
-Respect human work and review pauses. In the CLI use `jobs primary` or `jobs assigned` to select work and `jobs read JOB_ID --include-blockers` to resume with typed waits. Explicit all-status selection includes completed history. Discover worker reminders with `notes list` or `note_list`.
+Respect human work and review pauses. In the CLI use `jobs primary` or `jobs assigned` to select work and `jobs read JOB_ID --include-blockers` to resume with typed waits. Omitting status from `jobs assigned` or `jobs_assigned` includes completed assignments. Check each result's `status` before selecting work; filter by `active`, `blocked`, `parked` or `completed` as needed. There is no explicit `all` status. Discover worker reminders with `notes list` or `note_list`.
 
 Start each chat with `doctor` to verify instance, project and worker. For a remote connector, pass the worker designated for this chat as `as_worker` on every write, even when only one worker is eligible. A read may omit `as_worker` only when the selected project has exactly one eligible worker. Keep standing instructions in an existing human-approved reference and job-specific directions in the current brief.
 
