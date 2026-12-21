@@ -124,6 +124,37 @@ class InstalledGuidanceTests(unittest.TestCase):
             self.assertEqual(archive.read_bytes(), body)
             self.assertEqual(checksum_path.read_text(encoding="ascii"), checksum)
 
+    def test_checksum_link_interruption_can_be_retried(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged.tar.gz"
+            archive = root / "release.tar.gz"
+            staged_checksum = root / "staged.sha256"
+            checksum_path = root / "release.sha256"
+            staged.write_bytes(b"synthetic release bytes")
+            staged_checksum.write_text("matching checksum", encoding="ascii")
+            link = clients.os.link
+
+            def link_then_interrupt(source, target):
+                link(source, target)
+                if target == checksum_path:
+                    raise KeyboardInterrupt
+
+            with patch.object(clients.os, "link", side_effect=link_then_interrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    clients.publish_release_pair(staged, archive, staged_checksum, checksum_path)
+            self.assertFalse(archive.exists())
+            self.assertFalse(checksum_path.exists())
+
+            checksum_path.write_text("another publisher", encoding="ascii")
+            with self.assertRaises(FileExistsError):
+                clients.publish_release_pair(staged, archive, staged_checksum, checksum_path)
+            self.assertEqual(checksum_path.read_text(encoding="ascii"), "another publisher")
+            checksum_path.unlink()
+            clients.publish_release_pair(staged, archive, staged_checksum, checksum_path)
+            self.assertEqual(archive.read_bytes(), staged.read_bytes())
+            self.assertEqual(checksum_path.read_bytes(), staged_checksum.read_bytes())
+
     def test_real_release_archive_temp_install_link_closure_and_custom_metadata(self):
         root = Path(__file__).resolve().parents[2]
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clients.git_repository_env()).strip()

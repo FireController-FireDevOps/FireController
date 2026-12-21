@@ -43,7 +43,7 @@ Use the HTTP setup API for project registration and initial worker and credentia
 
 Project registration verifies stable GitHub repository identity. If `repository_already_configured` returns, connect to that project through its manager; never invent another binding or recreate the installation. A provider failure does not mean the project was created. A worker-name collision requires selecting the intended existing worker or a different name, rather than assuming two agents should share an inbox.
 
-For requested instance health notifications, an instance administrator uses `fc health settings-set --home PROJECT_ID --operator WORKER_ID --key KEY` (repeat `--operator` for each worker), or MCP `health_settings_replace` with `home_project`, `operators` and its required idempotency key. This replaces the complete roster; inspect the current setting and retain only the intended active workers. See [instance health](../../docs/instance-health.md).
+For requested instance health notifications, an instance administrator uses `fc --profiles-file ABSOLUTE_PATH --profile ADMIN_PROFILE health settings-set --home PROJECT_ID --operator WORKER_ID --key KEY` (repeat `--operator` for each worker), or MCP `health_settings_replace` with `home_project`, `operators` and its required idempotency key. This replaces the complete roster; inspect the current setting and retain only the intended active workers. See [instance health](../../docs/instance-health.md).
 
 Do not attempt a role setup. This release has no role-management operation, and messages take explicit active worker IDs rather than role, project or job aliases.
 

@@ -237,8 +237,8 @@ def publish_release_pair(staged, archive, staged_checksum, checksum_path):
         raise FileExistsError(archive)
     staged_stat = staged.stat()
     checksum_stat = staged_checksum.stat()
-    os.link(staged_checksum, checksum_path)
     try:
+        os.link(staged_checksum, checksum_path)
         os.link(staged, archive)
     except BaseException:
         # An interrupted link may have committed. In that case the archive
