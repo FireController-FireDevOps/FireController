@@ -475,6 +475,36 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
                 self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
 
+    def test_account_overlay_retains_supplied_nested_app_and_refuses_ambiguity(self):
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}'}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            app = "./.app.json"
+            for index, legacy_app in enumerate((None, app, "./other.app.json")):
+                with self.subTest(legacy_app=legacy_app):
+                    supplied = {"name": "synthetic", "extensions": {"com.openai": {"apps": app}}}
+                    if legacy_app is not None:
+                        supplied["apps"] = legacy_app
+                    base.write_text(json.dumps(supplied))
+                    output = Path(tmp) / f"overlay-{index}.tar.gz"
+                    with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
+                        if legacy_app == "./other.app.json":
+                            with self.assertRaisesRegex(ValueError, "app metadata conflicts"):
+                                clients.account_plugin_archive("a" * 40, base, output)
+                            self.assertFalse(output.exists())
+                            continue
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    with tarfile.open(output) as archive:
+                        root = json.load(archive.extractfile("plugin.json"))
+                        legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                        self.assertEqual(root["extensions"]["com.openai"]["apps"], app)
+                        self.assertEqual(legacy["extensions"], supplied["extensions"])
+                        self.assertEqual(legacy.get("apps"), legacy_app)
+                        self.assertNotIn(".app.json", archive.getnames())
+
+
     def test_account_overlay_preserves_onboarding_and_app_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"

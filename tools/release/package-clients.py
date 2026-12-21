@@ -581,6 +581,10 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
         raise ValueError("base manifest extensions.com.openai must be an object")
     existing = extensions.get("com.openai", {})
     openai = {key: base[key] for key in ("apps", "hooks", "requires_local_executor", "publicationPolicy", "id", "onboardingSkill") if key in base}
+    if "apps" in existing:
+        if "apps" in openai and openai["apps"] != existing["apps"]:
+            raise ValueError("account plugin app metadata conflicts between manifest layouts")
+        openai["apps"] = existing["apps"]
     # The portable manifest replaces the compatibility settings. Preserve the
     # supported nested metadata without promoting arbitrary extension fields.
     for key in ("onboardingSkill", "review", "publication"):
