@@ -93,6 +93,33 @@ class InstalledGuidanceTests(unittest.TestCase):
                 with patch.object(clients.tarfile.TarFile, "addfile", side_effect=OSError("synthetic writer failure")):
                     with self.assertRaisesRegex(OSError, "synthetic writer failure"):
                         clients.package(binaries, "linux-amd64", temporary / "failed", revision)
+                occupied = temporary / "occupied"
+                occupied.mkdir()
+                blocked_bundle = occupied / bundle.name
+                blocked_checksum = occupied / checksum_path.name
+                blocked_checksum.mkdir()
+                with self.assertRaises(FileExistsError):
+                    clients.package(binaries, "linux-amd64", occupied, revision)
+                self.assertFalse(blocked_bundle.exists())
+                self.assertTrue(blocked_checksum.is_dir())
+                blocked_checksum.rmdir()
+                real_link = clients.os.link
+
+                def fail_archive_link(source, target):
+                    if target == blocked_bundle:
+                        raise OSError("synthetic second-link failure")
+                    real_link(source, target)
+
+                with patch.object(clients.os, "link", side_effect=fail_archive_link):
+                    with self.assertRaisesRegex(OSError, "synthetic second-link failure"):
+                        clients.package(binaries, "linux-amd64", occupied, revision)
+                self.assertEqual(list(occupied.iterdir()), [])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    clients.package(binaries, "linux-amd64", occupied, revision)
+                self.assertEqual(
+                    blocked_checksum.read_text(),
+                    hashlib.sha256(blocked_bundle.read_bytes()).hexdigest() + "  " + bundle.name + "\n",
+                )
             self.assertEqual(bundle.read_bytes(), original)
             self.assertEqual(checksum_path.read_bytes(), old_checksum)
             self.assertEqual(set(bundle.parent.iterdir()), {bundle, checksum_path})
@@ -241,6 +268,26 @@ class InstallSkillBoundaryTests(unittest.TestCase):
             clients.install_skills(self.bundle, options.pop("checksum", self.checksum),
                                    options.pop("revision", self.revision), "claude-code",
                                    self.root, **options)
+
+    def test_equivalent_literal_yaml_names_can_be_upgraded(self):
+        existing = self.installed / "firecontroller-use/SKILL.md"
+        existing.parent.mkdir(parents=True)
+        for name in ("firecontroller-use", '"firecontroller-use"', "'firecontroller-use' # local"):
+            with self.subTest(name=name):
+                existing.write_text(f"---\nname: {name}\n---\nOld content.\n")
+                self.install(apply=True)
+                self.assertIn("Current.", existing.read_text())
+
+    def test_wrong_or_ambiguous_identity_does_not_allow_replacement(self):
+        existing = self.installed / "firecontroller-use/SKILL.md"
+        existing.parent.mkdir(parents=True)
+        for name in ('"other-skill"', "firecontroller-use\nname: other-skill"):
+            with self.subTest(name=name):
+                original = f"---\nname: {name}\n---\nKeep this.\n"
+                existing.write_text(original)
+                with self.assertRaisesRegex(ValueError, "different skill"):
+                    self.install(apply=True)
+                self.assertEqual(existing.read_text(), original)
 
     def test_refuses_unverified_bundles_and_skill_path_conflicts_before_writing(self):
         for options, reason in (

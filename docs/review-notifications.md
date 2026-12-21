@@ -66,12 +66,12 @@ Backup inspection validates the attention projection's Controller-only ownership
 
 ## Optional preference controls
 
-No subscription step is needed for ordinary explicit work. For deliberate changes, read the preference revision first:
+No subscription step is needed for ordinary explicit work. For deliberate changes, use the revision returned by `following` for the first write. To reverse that change, use the revision returned by the successful `unfollow` write. Substitute the returned revision for each placeholder; do not assume either number.
 
 ```sh
 fc reviews following 42
-fc reviews unfollow 42 --expect-revision 1 --key mute-pr-42
-fc reviews follow 42 --expect-revision 2 --key follow-pr-42
+fc reviews unfollow 42 --expect-revision REVISION_FROM_READ --key mute-pr-42
+fc reviews follow 42 --expect-revision REVISION_FROM_UNFOLLOW --key follow-pr-42
 ```
 
 `GET /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` requires read authority and a bound `X-FC-Worker`. It returns `project_id`, `pull_number`, `worker_id`, `mode`, `revision` and `tracked`. Absent preferences use mode `none` and revision zero; stored modes are `auto`, `follow` and `muted`. `tracked` reports current enrolled scope, independently of the preference.

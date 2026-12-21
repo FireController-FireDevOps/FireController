@@ -538,6 +538,14 @@ it.each(['hosted', 'cli'] as const)(
       description: expect.stringContaining('#2 is ready and takes the next'),
     });
     expect(reviewChannelPosition(pull(4), 'stale', channel, v)).toBeUndefined();
+    v.channels[0] = { ...v.channels[0], state: 'held', reason: 'local_queue_position' };
+    const unchecked = reviewChannelPosition(pull(4), snapshot, channel, v);
+    expect(unchecked).toMatchObject({
+      text: 'Queued',
+      waitingOn: 2,
+      description: expect.stringContaining('has not finished checking its source'),
+    });
+    expect(unchecked?.description).not.toContain('is ready');
     v.channels[0].queued_priority = undefined;
     expect(reviewChannelPosition(pull(4), snapshot, channel, v)).toBeUndefined();
     v.channels = [{ ...front(channel, 2), state: 'held', reason: 'predecessor_unfinished' }];
@@ -579,6 +587,31 @@ it('names the CLI quota wait and a busy CLI account instead of Up next', () => {
     },
   ];
   expect(reviewChannelPosition(pull(4), snapshot, 'cli', v, undefined, now)?.text).toBe('Quota wait · in 35m');
+});
+
+it.each([
+  { state: 'unknown', reason: 'source_budget_exhausted' },
+  { state: 'held', reason: 'local_queue_position' },
+] as const)('shows the shared CLI account wait at an unchecked priority ($state)', (candidate) => {
+  const v = value();
+  const now = Date.parse('2026-12-06T10:00:00Z');
+  v.channels = [
+    {
+      ...front('cli', 2),
+      ...candidate,
+      queued_priority: priority(2),
+      account_wait: 'quota',
+      account_retry_at: '2026-12-06T10:35:00Z',
+    },
+  ];
+  expect(reviewChannelPosition(pull(2), snapshot, 'cli', v, undefined, now)?.text).toBe('Quota wait · in 35m');
+  v.channels[0] = { ...v.channels[0], account_wait: 'busy', busy_pull_number: 1 };
+  expect(reviewChannelPosition(pull(2), snapshot, 'cli', v)).toMatchObject({ text: 'Queued', waitingOn: 1 });
+  expect(
+    reviewChannelPosition(pull(2), snapshot, 'cli', v, { pull_number: 2, channels: [control('cli', true)] }),
+  ).toBeUndefined();
+  v.channels[0].file_limit_holds = [priority(2)];
+  expect(reviewChannelPosition(pull(2), snapshot, 'cli', v)?.text).toBe('Too many files');
 });
 
 it('preserves a shared CLI account wait when the selected PR changes source', () => {
