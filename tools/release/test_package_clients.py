@@ -226,17 +226,30 @@ class OfflinePluginOutputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "requires a complete, non-shallow Git checkout"):
                 clients.plugin_files(revision, root=shallow)
 
-    def test_builds_both_marketplaces_at_exact_head_without_replacing_output(self):
+    def test_builds_both_marketplaces_at_exact_fixture_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
-        # CI's depth-1 source checkout cannot number a plugin version; the
-        # release job builds on full history and the refusal has its own test.
-        if subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], cwd=root, text=True).strip() != "false":
-            self.skipTest("plugin builds need a complete, non-shallow checkout")
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        tracked = ("LICENSE", "docs", "skills")
+        # The comparison checkout can be shallow; this archive reads only
+        # its committed tree. The new repository has complete fixture history.
+        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root)
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            fixture = Path(tmp) / "source"
+            fixture.mkdir()
+            with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
+                archive.extractall(fixture, filter="data")
+            subprocess.run(["git", "init", "-q", "--template=", fixture], check=True)
+            subprocess.run(["git", "add", "-f", "--", *tracked], cwd=fixture, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + str(Path(tmp) / "no-hooks"),
+                 "commit", "-qm", "tracked packaging fixture"],
+                cwd=fixture, check=True,
+            )
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=fixture, text=True).strip()
             output = Path(tmp) / "marketplace"
-            clients.build_plugin(revision, output)
-            self.assertEqual(json.loads((output / "source.json").read_text())["source_revision"], revision)
+            clients.build_plugin(revision, output, root=fixture)
+            self.assertEqual(json.loads((output / "source.json").read_text()),
+                             {"source_revision": revision, "version": "0.1.1"})
             for path in (".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
                          "plugins/firecontroller/.codex-plugin/plugin.json",
                          "plugins/firecontroller/.claude-plugin/plugin.json"):
@@ -246,7 +259,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
             marker = output / "unrelated.txt"
             marker.write_text("keep this")
             with self.assertRaises(FileExistsError):
-                clients.build_plugin(revision, output)
+                clients.build_plugin(revision, output, root=fixture)
             self.assertEqual(marker.read_text(), "keep this")
 
     def test_account_overlay_refuses_to_truncate_existing_file(self):

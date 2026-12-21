@@ -474,9 +474,9 @@ def plugin_files(revision, *, root=None, published_source=None):
     return result
 
 
-def build_plugin(revision, output, *, published_source=None):
+def build_plugin(revision, output, *, published_source=None, root=None):
     """Create a plugin tree at a new path without replacing existing files."""
-    files = plugin_files(revision, published_source=published_source)
+    files = plugin_files(revision, published_source=published_source, root=root)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     for name, body in files.items():
