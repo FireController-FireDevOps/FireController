@@ -154,6 +154,13 @@ describe('current review position badges', () => {
       description: 'An earlier PR goes first in queue order.',
     });
   });
+  it.each(['manual', 'retained'] as const)('does not name a %s front as the next automatic review', (selection) => {
+    const v = value();
+    v.channels = [{ ...front('cli', 3), queued_priority: priority(2), selection }];
+    expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toBeUndefined();
+    v.channels[0].selection = 'automatic';
+    expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toMatchObject({ text: 'Queued', waitingOn: 3 });
+  });
   it('gives no queue place when pending work already takes the last round', () => {
     // #144 Hosted (12 Dec 2026): 4 of 5 used, the 5th awaiting adjudication,
     // showed "Queued" beside "No more after this".
@@ -471,4 +478,27 @@ it('names the CLI quota wait and a busy CLI account instead of Up next', () => {
     },
   ];
   expect(reviewChannelPosition(pull(4), snapshot, 'cli', v, undefined, now)?.text).toBe('Quota wait · in 35m');
+});
+
+it('preserves a shared CLI account wait when the selected PR changes source', () => {
+  const v = value();
+  const now = Date.parse('2026-12-06T10:00:00Z');
+  v.channels = [
+    {
+      ...front('cli', 3),
+      queued_priority: priority(2),
+      account_wait: 'quota',
+      account_retry_at: '2026-12-06T10:35:00Z',
+    },
+  ];
+  const visible = [pull(2), { ...pull(3), head_sha: 'c'.repeat(40) }, pull(4)];
+  const current = currentReviewFronts(snapshot, visible, v);
+  expect(current?.channels[0]).toMatchObject({ state: 'unknown', queued_priority: priority(2) });
+  expect(current?.channels[0].pull_number).toBeUndefined();
+  expect(reviewChannelPosition(pull(4), snapshot, 'cli', current, undefined, now)?.text).toBe('Quota wait · in 35m');
+  v.channels[0] = { ...v.channels[0], account_wait: 'busy', busy_pull_number: 2 };
+  expect(reviewChannelPosition(pull(4), snapshot, 'cli', currentReviewFronts(snapshot, visible, v))).toMatchObject({
+    text: 'Queued',
+    waitingOn: 2,
+  });
 });

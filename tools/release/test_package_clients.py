@@ -284,10 +284,6 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.assertEqual((usage / "SKILL.md").read_text(), "Local modification.\n")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ArtifactLeaseTests(unittest.TestCase):
     def test_absent_environment_preserves_legacy_options(self):
         import os
@@ -333,3 +329,7 @@ class ArtifactLeaseTests(unittest.TestCase):
                 clients.package("unused", "linux-amd64", "unused", "a" * 40)
             run.assert_not_called()
             output.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

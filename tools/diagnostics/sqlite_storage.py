@@ -21,6 +21,29 @@ def identity(path):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def expected_metadata_pages(pages, page_size, auto_vacuum):
+    # SQLite file format §1.4 and §1.8. At an exact collision, a
+    # pointer-map page moves one page past the lock-byte page.
+    lock_page = (1 << 30) // page_size + 1
+    lock_count = int(pages >= lock_page)
+    if type(auto_vacuum) is not int or auto_vacuum not in (0, 1, 2):
+        raise Refuse('snapshot metadata layout is unsupported')
+    if auto_vacuum == 0 or pages < 2:
+        return lock_count
+
+    last = pages - (pages == lock_page)
+    # The PRAGMA does not expose reserved bytes. Prove the same count
+    # for every usable size allowed by the file header, or refuse.
+    def pointer_maps(usable):
+        return 0 if last < 2 else 1 + (last - 2) // (usable // 5 + 1)
+
+    low = pointer_maps(page_size)
+    high = pointer_maps(max(480, page_size - 255))
+    if low != high:
+        raise Refuse('snapshot metadata layout is unsupported')
+    return lock_count + low
+
+
 def inspect(path, *, timeout=5.0, max_objects=1024):
     if not 0 < timeout <= 30 or type(max_objects) is not int or not 1 <= max_objects <= 1024:
         raise Refuse('invalid inspection budget')
@@ -55,7 +78,9 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
             raise Refuse('snapshot page accounting is unqualified')
         object_pages = sum(row[1] for row in rows)
         metadata_pages = pages - free - object_pages
-        if metadata_pages < 0:
+        if metadata_pages < 0 or metadata_pages != expected_metadata_pages(
+            pages, page_size, connection.execute('PRAGMA auto_vacuum').fetchone()[0],
+        ):
             raise Refuse('snapshot page accounting is unqualified')
         if time.monotonic() - started >= timeout:
             raise Refuse('snapshot inspection deadline exceeded')

@@ -9,7 +9,7 @@ import { ReviewArchive } from './review-archive';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewChannel, ReviewRunOptions, ReviewRunSummary, ReviewRuns } from './types';
 
-const retained = vi.hoisted(() => ({ archives: [] as unknown[] }));
+const retained = vi.hoisted(() => ({ archives: [] as unknown[], identities: [] as unknown[] }));
 vi.mock('./review-archive', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./review-archive')>();
   return {
@@ -21,6 +21,7 @@ vi.mock('./review-archive', async (importOriginal) => {
       ) {
         super(read, identity);
         retained.archives.push(this);
+        retained.identities.push(identity);
       }
     },
   };
@@ -117,10 +118,22 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.close());
   caches.splice(0).forEach((cache) => cache.clear());
   retained.archives = [];
+  retained.identities = [];
   vi.unstubAllGlobals();
 });
 
 describe('bounded channel review history', () => {
+  it('keeps the round identity callback stable across renders', async () => {
+    const { render } = await fixture();
+    const history = (
+      <ReviewRoundHistory number={2967} snapshot={snapshot} head={'b'.repeat(40)} expected={47} channelTotals={totals} />
+    );
+    render(history);
+    render(history);
+    expect(retained.identities).toHaveLength(2);
+    expect(retained.identities[0]).toBe(retained.identities[1]);
+  });
+
   it('loads one mixed chronological page and prepends only one earlier page on demand', async () => {
     const { client, render } = await fixture();
     const newest = [run('cli', 40), run('hosted', 2), ...Array.from({ length: 23 }, (_, i) => run('cli', 39 - i))];

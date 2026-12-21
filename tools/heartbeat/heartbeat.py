@@ -68,7 +68,7 @@ def backup_problems(health_dir, now):
             age = (now - parse_time(mirror["last_snapshot_at"])).total_seconds()
             if age > int(mirror["max_age_seconds"]):
                 problems.append("%s: newest upload %d min old" % (label, round(age / 60)))
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, OverflowError, KeyError, TypeError):
             problems.append(name + ": unreadable mirror")
     return problems
 

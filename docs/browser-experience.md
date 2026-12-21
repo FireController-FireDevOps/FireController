@@ -76,7 +76,7 @@ The Project page is suitable for a shareable showcase when an administrator sele
 
 ## Observable acceptance
 
-Opening a populated project shows several workers with their assigned jobs, an Unassigned lane and the review queue on one page without filter setup. The hero reflects the actual queue head and distinct review channels without provider work. Deep-linking and returning preserves useful page context. Empty, paused, blocked, partial and failed states stay honest; mobile has no overflow or distracting loading shifts.
+Opening a populated project shows several workers with their assigned jobs and an Unassigned lane on Delivery without filter setup. Review queue is a separate tab immediately after Delivery. Both tabs show the same hero, reflecting the actual queue head and distinct review channels without provider work. Deep-linking and returning preserves useful page context. Empty, paused, blocked, partial and failed states stay honest; mobile has no overflow or distracting loading shifts.
 
 A Project page containing a long narrative section, a short update, optional initiative progress, links and contextual return information reads like a composed website. It preserves Markdown meaning and editorial order, avoids empty template labels, and works without every entry supplying phases, dates or a progress state. Public/private tests prove that layout changes cannot expose operational data. Functional browser and actual packaged/installed checks complement source/component tests; human visual acceptance remains explicit.
 

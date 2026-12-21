@@ -66,6 +66,30 @@ class InventoryTests(unittest.TestCase):
                 inventory.inspect(self.path)
         connection.close.assert_called_once_with()
 
+    def test_metadata_layout_uses_independent_sqlite_page_counts(self):
+        self.assertEqual(inventory.expected_metadata_pages(700, 4096, 1), 1)
+        self.assertEqual(inventory.expected_metadata_pages(822, 4096, 1), 2)
+        with self.assertRaisesRegex(inventory.Refuse, 'metadata layout is unsupported'):
+            inventory.expected_metadata_pages(800, 4096, 1)
+        lock = (1 << 30) // 4096 + 1
+        self.assertEqual(inventory.expected_metadata_pages(lock - 1, 4096, 0), 0)
+        self.assertEqual(inventory.expected_metadata_pages(lock, 4096, 0), 1)
+
+    def test_unexplained_positive_residual_refuses_complete_report(self):
+        connection = Mock()
+        counters = {"PRAGMA page_count": 3, "PRAGMA freelist_count": 0,
+                    "PRAGMA page_size": 4096, "PRAGMA auto_vacuum": 0}
+        connection.execute.side_effect = lambda sql, _params=(): Mock(
+            fetchone=lambda: (counters.get(sql),),
+            fetchall=lambda: [("sqlite_schema", 2, 8192, 10, 20, "sqlite_schema", "table", 0)],
+        )
+        with (
+            patch.object(inventory, "identity", return_value=(1, 2, 12288, 3, 4)),
+            patch.object(inventory.sqlite3, "connect", return_value=connection),
+        ):
+            with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
+                inventory.inspect(self.path)
+
     def test_unknown_dbstat_page_type_refuses_complete_report(self):
         connection = Mock()
         connect = sqlite3.connect

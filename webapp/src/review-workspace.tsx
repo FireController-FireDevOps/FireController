@@ -205,7 +205,7 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
       </span>
     );
   }
-  const counts = run.accepted_severity;
+  const counts = run.current_accepted_severity?.complete ? run.current_accepted_severity : run.accepted_severity;
   if (!counts?.complete)
     return (
       <span
@@ -407,6 +407,8 @@ function ReviewCoverageLimits({ limits }: { limits: string[] }) {
   ) : null;
 }
 
+const reviewRoundIdentity = (row: ReviewRunSummary) => row.id;
+
 export function ReviewRoundHistory({number, snapshot, head, channelTotals, expected}: {
   number: number; snapshot: string; head: string; channelTotals: ReviewRunCounts; expected: number;
 }) {
@@ -418,7 +420,7 @@ export function ReviewRoundHistory({number, snapshot, head, channelTotals, expec
     queryKey: [...key,'reviews','snapshot',snapshot,'pull',number,'timeline'],
     queryFn: ({signal}) => read('',signal), enabled: expected > 0, staleTime: Infinity,
   });
-  const archive = useReviewArchive(read, row => row.id, query.data);
+  const archive = useReviewArchive(read, reviewRoundIdentity, query.data);
   const error = query.error ?? archive.error;
   if (terminal(error)) return <ReadState error={error} loading={false} empty={false}>{null}</ReadState>;
   return <section className="panel review-history review-round-history" aria-label={`PR #${number} review rounds`}>
