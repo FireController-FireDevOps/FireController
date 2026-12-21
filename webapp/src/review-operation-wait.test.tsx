@@ -171,6 +171,12 @@ describe('retained CLI full-capacity estimate', () => {
       'Provider full-capacity estimate:',
     );
   });
+  it('does not jump to a later countdown when an earlier provider estimate expires', () => {
+    const value = { ...wait, cli_allowance: { ...allowance, full_capacity_in_ms: 16 * 60000 } };
+    expect(operationWaitLabel(value, Date.parse('2026-10-30T12:15:00Z'), 'cli')).toBe('Quota wait · in 15m');
+    expect(operationWaitLabel(value, Date.parse('2026-10-30T12:16:00Z'), 'cli')).toBe('Quota wait · in 14m');
+    expect(operationWaitLabel(value, Date.parse('2026-10-30T12:30:00Z'), 'cli')).toBe('Quota wait');
+  });
   it('requires exact attributable bounded allowance fields and never accepts this on Hosted', () => {
     expect(validOperationWait({ ...wait, cli_allowance: allowance }, 'hosted')).toBe(false);
     expect(validOperationWait({ paused: false, cli_allowance: allowance }, 'cli')).toBe(false);

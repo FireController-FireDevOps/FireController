@@ -105,11 +105,15 @@ export function operationWaitLabel(wait: ReviewOperationWait, now = Date.now(), 
     return `Behind #${wait.queue_ahead_pull_number}`;
   if (!wait.retry_not_before) return 'Waiting';
   if (channel === 'cli') {
-    // Best guess at resuming: CodeRabbit's full-capacity estimate when it is
-    // still ahead, otherwise the next quota recheck. Both stay in the detail.
+    // The provider estimate cannot put this display ahead of the server's
+    // scheduled recheck. Neither timestamp promises that a review will start.
     const allowance = wait.cli_allowance;
     const estimate = allowance ? Date.parse(allowance.observed_at) + allowance.full_capacity_in_ms : NaN;
-    const resume = estimate > now ? estimate : Date.parse(wait.retry_not_before);
+    const retry = Date.parse(wait.retry_not_before);
+    const resume = Math.max(
+      Number.isFinite(estimate) ? estimate : -Infinity,
+      Number.isFinite(retry) ? retry : -Infinity,
+    );
     const minutes = Math.ceil((resume - now) / 60000);
     if (!(minutes > 0)) return 'Quota wait';
     return `Quota wait · in ${minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`}`;

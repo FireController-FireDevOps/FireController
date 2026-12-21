@@ -11,7 +11,17 @@ function label(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function FindingMarkdown({ children, literal, className }: { children: string; literal?: true; className?: string }) {
+function FindingMarkdown({
+  children,
+  literal,
+  className,
+  passiveLinks,
+}: {
+  children: string;
+  literal?: true;
+  className?: string;
+  passiveLinks?: true;
+}) {
   if (literal || reviewMarkdownNeedsLiteral(children)) {
     return (
       <pre className={className} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
@@ -20,7 +30,7 @@ function FindingMarkdown({ children, literal, className }: { children: string; l
     );
   }
   return (
-    <EditorialMarkdown compact className={className}>
+    <EditorialMarkdown compact passiveLinks={passiveLinks} className={className}>
       {children}
     </EditorialMarkdown>
   );
@@ -60,7 +70,7 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
         </span>
       </div>
       {rationale.text && (
-        <FindingMarkdown literal={text.literal} className="review-finding-compact-rationale">
+        <FindingMarkdown passiveLinks literal={text.literal} className="review-finding-compact-rationale">
           {rationale.text}
         </FindingMarkdown>
       )}
@@ -74,7 +84,7 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
       {!!finding.detail && (
         <details className="review-finding-disclosure">
           <summary>Full finding detail{rationale.truncated ? ' · continued' : ''}</summary>
-          <FindingMarkdown literal={text.literal}>
+          <FindingMarkdown passiveLinks literal={text.literal}>
             {text.full ||
               'No issue prose remains after provider presentation cleanup. Original source is available below.'}
           </FindingMarkdown>
