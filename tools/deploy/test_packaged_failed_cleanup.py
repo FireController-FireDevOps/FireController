@@ -15,6 +15,41 @@ import json
 import supervised_failure as driver
 from artifact_retention import Refuse
 
+def write_fixture_helper_package(package, source):
+    required = prepare.SCOPED_HELPERS | prepare.FAILED_HELPERS
+    names = required | {'prepare_rehearsal.py', 'prepare_successor.py'}
+    hashes = {}
+    for name in sorted(names):
+        body = (source / name).read_bytes()
+        (package / name).write_bytes(body)
+        hashes[name] = hashlib.sha256(body).hexdigest()
+    (package / 'manifest.json').write_text(
+        json.dumps({'sha256': hashes, 'kind': 'isolated-qualified-helper-package'})
+    )
+
+
+class PackagedHelperInventoryTests(unittest.TestCase):
+    def test_fixture_contains_complete_scoped_and_failed_cleanup_inventory(self):
+        scoped_required = {
+            'rehearsal_storage.py', 'rehearsal_storage_contract.py',
+            'rehearsal_launch_contract.py',
+        }
+        self.assertLessEqual(scoped_required, prepare.SCOPED_HELPERS)
+        required = prepare.SCOPED_HELPERS | prepare.FAILED_HELPERS
+        names = required | {'prepare_rehearsal.py', 'prepare_successor.py'}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source, package = base / 'source', base / 'package'
+            source.mkdir()
+            package.mkdir()
+            for name in names:
+                (source / name).write_bytes(name.encode('ascii'))
+            write_fixture_helper_package(package, source)
+            manifest = json.loads((package / 'manifest.json').read_text())
+            self.assertEqual(set(manifest['sha256']), names)
+            prepare.verify_failed_helpers(package, required, checked_manifest=manifest)
+
+
 @unittest.skipUnless(os.environ.get('FC_ROOTDIRECTORY_RUNNER'),'explicit static local sandbox runner required')
 class PackagedRootDirectoryProof(unittest.TestCase):
     def test_exact_existing_sandbox_disposes_only_equivalent_copies(self):
@@ -34,11 +69,7 @@ class PackagedRootDirectoryProof(unittest.TestCase):
             work=root/'first';unit=driver.unit_for(work)
             actual_run=subprocess.run
             package=parent/'helper-package';package.mkdir(mode=0o700)
-            hashes={}
-            for name in prepare.FAILED_HELPERS|{'prepare_rehearsal.py','prepare_successor.py'}:
-                body=(Path(prepare.__file__).parent/name).read_bytes()
-                (package/name).write_bytes(body);hashes[name]=hashlib.sha256(body).hexdigest()
-            (package/'manifest.json').write_text(json.dumps({'sha256':hashes,'kind':'isolated-qualified-helper-package'}))
+            write_fixture_helper_package(package, Path(prepare.__file__).parent)
             policy=dict(root=str(root),budget_lease=str(budget),source_lease=str(source_lease),source_lease_uid=0,source_owner_uid=0,lease=str(lease))
             config={name:str(args[name]) for name in prepare.INPUTS};config.update(mode='bounded',failed_equivalent_cleanup=True)
             entry=parent/'rehearse.py';entry.write_text(prepare.render(config,policy,package))

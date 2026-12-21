@@ -205,6 +205,8 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(deploy, operation, getattr(stages, operation)))
                 lock = stack.enter_context(mock.patch.object(deploy, "local_machine_lock"))
                 tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                receipt = tmp / "postflight-receipt.json"
+                stack.enter_context(mock.patch.object(deploy, "machine_postflight_receipt", return_value=receipt))
                 (tmp / "generation.tar").write_bytes(b"package-fixture")
                 settings = tmp / "local-settings.json"
                 stack.enter_context(mock.patch.dict(os.environ, {
@@ -226,6 +228,8 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 self.assertEqual([call[0] for call in stages.mock_calls], operations)
                 if not dry_run and result == 0:
                     lock.return_value.held.assert_called_once_with("deploy.py local postflight " + revision)
+                    self.assertEqual(json.loads(receipt.read_text()),
+                                     {"host": "root@fc.example.net", "source": revision})
                 else:
                     lock.assert_not_called()
                 commands = [call.args[0] for call in wrapper_run.call_args_list]
