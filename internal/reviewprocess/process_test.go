@@ -1,9 +1,11 @@
 package reviewprocess
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -284,6 +286,78 @@ printf '%%s\n' "$*" >> %q; printf '%%s' %q; exit %d`, log, log, test.second, log
 				t.Fatal("unexpected allowance calls", string(raw), err)
 			}
 		})
+	}
+}
+
+func TestProcessOutputCollectionRequiresBothEOFs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open int
+	}{
+		{"both streams finish", -1},
+		{"stdout remains open", 0},
+		{"stderr remains open", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf [2]bytes.Buffer
+			readers := make([]*os.File, 0, len(buf))
+			drained := make(chan error, len(buf))
+			eofSeen := make(chan struct{}, len(buf))
+			for i, payload := range []string{"ordinary output", "ordinary diagnostic"} {
+				reader, writer, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
+				if _, err := io.WriteString(writer, payload); err != nil {
+					t.Fatal(err)
+				}
+				readers = append(readers, reader)
+				if i != tc.open {
+					_ = writer.Close()
+				}
+				go func() {
+					_, err := io.Copy(&buf[i], reader)
+					drained <- err
+					if err == nil {
+						eofSeen <- struct{}{}
+					}
+				}()
+			}
+			// On the delayed cases, ensure the other stream has already
+			// reached EOF before observing the collector result.
+			if tc.open >= 0 {
+				select {
+				case <-eofSeen:
+				case <-time.After(time.Second):
+					t.Fatal("the independently closed stream did not reach EOF")
+				}
+			}
+			delay := time.Second
+			if tc.open >= 0 {
+				delay = 20 * time.Millisecond
+			}
+			if got := collectProcessOutput(t.Context(), delay, drained, readers...); got != (tc.open < 0) {
+				t.Fatalf("output complete = %v, want %v", got, tc.open < 0)
+			}
+			if tc.open < 0 && (buf[0].String() != "ordinary output" || buf[1].String() != "ordinary diagnostic") {
+				t.Fatal("successful collection lost stream data")
+			}
+		})
+	}
+}
+
+func TestProcessExitOneWithCompleteOutputKeepsExitStatus(t *testing.T) {
+	if !processGroupsSupported {
+		t.Skip("requires the owned-process shell path")
+	}
+	r := &Runner{executable: "/bin/sh", env: []string{}, now: time.Now}
+	got := r.run(t.Context(), t.TempDir(), []string{
+		"-c", "printf 'ordinary output'; printf 'ordinary diagnostic' >&2; exit 1",
+	}, 128, 128)
+	if got.err != nil || !got.capture.Started || !got.capture.Exited || got.capture.ExitCode != 1 ||
+		string(got.capture.Stdout) != "ordinary output" || string(got.capture.Stderr) != "ordinary diagnostic" {
+		t.Fatalf("complete exit-one output: capture=%+v err=%v", got.capture, got.err)
 	}
 }
 

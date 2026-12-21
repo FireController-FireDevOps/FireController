@@ -1,6 +1,7 @@
 package reviewexec
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -43,7 +44,7 @@ func TestWorkspaceRetentionProtectsLiveUncertainReservedAndRecentAttempts(t *tes
 }
 
 func TestWorkspaceRetentionRejectsParseableCorruptChronology(t *testing.T) {
-	for _, damage := range []string{"zero", "offset", "before-start", "first-zero", "missing-first", "first-after-terminal"} {
+	for _, damage := range []string{"zero", "offset", "before-start", "first-zero", "missing-first", "first-after-terminal", "first-revision-type", "terminal-revision-type"} {
 		t.Run(damage, func(t *testing.T) {
 			f, a, _ := evidenceFixture(t, "cli", true)
 			if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "completed", "completion", ""); err != nil {
@@ -69,12 +70,20 @@ func TestWorkspaceRetentionRejectsParseableCorruptChronology(t *testing.T) {
 				admissionSQL(t, f, `UPDATE review_execution_transitions SET created_at='0001-01-01T00:00:00Z' WHERE attempt_id=? AND revision=1`, a.ID)
 			case "missing-first":
 				admissionSQL(t, f, `DELETE FROM review_execution_transitions WHERE attempt_id=? AND revision=1`, a.ID)
+			case "first-revision-type":
+				admissionSQL(t, f, `UPDATE review_execution_transitions SET revision='bad' WHERE attempt_id=? AND revision=1`, a.ID)
+			case "terminal-revision-type":
+				admissionSQL(t, f, `UPDATE review_execution_transitions SET revision='bad' WHERE attempt_id=? AND revision=3`, a.ID)
+				admissionSQL(t, f, `UPDATE review_execution_attempts SET revision='bad' WHERE id=?`, a.ID)
 			case "first-after-terminal":
 				at, _ := time.Parse(time.RFC3339Nano, terminal)
 				admissionSQL(t, f, `UPDATE review_execution_transitions SET created_at=? WHERE attempt_id=? AND revision=1`, at.Add(time.Hour).Format(time.RFC3339Nano), a.ID)
 			}
 			allowed, err := f.e.WorkspaceDisposable(t.Context(), "test-capability", a.ID, time.Now().Add(time.Hour))
 			attemptCode(t, err, "review_persistence_failed")
+			if !errors.Is(err, ErrWorkspaceRecord) {
+				t.Fatal("expected record-local corruption", err)
+			}
 			if allowed {
 				t.Fatal("corrupt chronology authorized cleanup")
 			}

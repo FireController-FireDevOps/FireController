@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -362,11 +363,31 @@ func (r *Runner) run(ctx context.Context, directory string, args []string, stdou
 	}
 	out := &limitedBuffer{limit: stdoutLimit, cancel: cancel}
 	stderr := &limitedBuffer{limit: stderrLimit, cancel: cancel}
-	command.Stdout = out
-	command.Stderr = stderr
+	// Explicit pipes keep stream completion independent of the leader status.
+	// Cmd.Wait can return ExitError even when WaitDelay also expired.
+	outRead, outWrite, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		return runResult{capture: Capture{ExitCode: -1}, err: pipeErr}
+	}
+	defer outRead.Close()
+	defer outWrite.Close()
+	errRead, errWrite, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		return runResult{capture: Capture{ExitCode: -1}, err: pipeErr}
+	}
+	defer errRead.Close()
+	defer errWrite.Close()
+	command.Stdout, command.Stderr = outWrite, errWrite
 	if err := command.Start(); err != nil {
 		return runResult{capture: Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: -1}, err: err}
 	}
+	// The child now holds its own writer descriptors. Any later EOF must
+	// come from its streams, not from a writer retained in this process.
+	_ = outWrite.Close()
+	_ = errWrite.Close()
+	drained := make(chan error, 2)
+	go func() { _, err := io.Copy(out, outRead); drained <- err }()
+	go func() { _, err := io.Copy(stderr, errRead); drained <- err }()
 	removable = false
 	waited := false
 	defer func() {
@@ -387,6 +408,7 @@ func (r *Runner) run(ctx context.Context, directory string, args []string, stdou
 	}
 	err = command.Wait()
 	waited = true
+	outputComplete := collectProcessOutput(commandCtx, command.WaitDelay, drained, outRead, errRead)
 	cleanupErr := cleanup()
 	code := 0
 	if err != nil {
@@ -399,11 +421,36 @@ func (r *Runner) run(ctx context.Context, directory string, args []string, stdou
 	}
 	capture := Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: code, Started: started, Exited: command.ProcessState != nil && (cleanupErr == nil || errors.Is(cleanupErr, os.ErrProcessDone))}
 	removable = capture.Exited
-	if cleanupErr != nil && !errors.Is(cleanupErr, os.ErrProcessDone) || out.overflow || stderr.overflow || commandCtx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || err != nil && code < 0 {
+	if cleanupErr != nil && !errors.Is(cleanupErr, os.ErrProcessDone) || !outputComplete || out.overflow || stderr.overflow || commandCtx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || err != nil && code < 0 {
 		return runResult{capture: capture, err: errOutputOrProcess}
 	}
 	clean = capture.Exited
 	return runResult{capture: capture}
+}
+
+// Closing our read handles on timeout or cancellation unblocks the copies;
+// joining both workers before inspecting buffers avoids racing a late write.
+func collectProcessOutput(ctx context.Context, delay time.Duration, drained <-chan error, pipes ...*os.File) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	complete := true
+	for n := 0; n < len(pipes); n++ {
+		select {
+		case err := <-drained:
+			complete = complete && err == nil
+			continue
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		for _, pipe := range pipes {
+			_ = pipe.Close()
+		}
+		for i := n; i < len(pipes); i++ {
+			<-drained
+		}
+		return false
+	}
+	return complete
 }
 
 var errOutputOrProcess = errors.New("bounded child process failed")

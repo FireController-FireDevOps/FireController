@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -25,6 +27,10 @@ func (m *Manager) Prune(ctx context.Context, disposable func(context.Context, st
 
 // prune is called only by the current pruning owner.
 func (m *Manager) prune(ctx context.Context, disposable func(context.Context, string) (bool, error)) (int, error) {
+	return m.pruneWithRename(ctx, disposable, (*os.Root).Rename)
+}
+
+func (m *Manager) pruneWithRename(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error) (int, error) {
 	if m.layout() != nil {
 		return 0, errConfiguration
 	}
@@ -34,6 +40,8 @@ func (m *Manager) prune(ctx context.Context, disposable func(context.Context, st
 	}
 	defer root.Close()
 	removed := 0
+	var localRefusal error
+	refusals := 0
 	// Resume a partially removed tree before admitting more cleanup work.
 	for _, resuming := range []bool{true, false} {
 		dir, err := root.Open(".")
@@ -47,6 +55,9 @@ func (m *Manager) prune(ctx context.Context, disposable func(context.Context, st
 			}
 			entries, readErr := dir.ReadDir(64)
 			for _, entry := range entries {
+				if err := ctx.Err(); err != nil {
+					return removed, err
+				}
 				name := entry.Name()
 				if strings.HasPrefix(name, ".retired-") != resuming {
 					continue
@@ -71,8 +82,21 @@ func (m *Manager) prune(ctx context.Context, disposable func(context.Context, st
 					if _, err := root.Lstat(retired); !errors.Is(err, os.ErrNotExist) {
 						return removed, errConflict
 					}
-					if err := root.Rename(name, retired); err != nil {
-						return removed, err
+					if err := rename(root, name, retired); err != nil {
+						if ctx.Err() != nil {
+							return removed, ctx.Err()
+						}
+						if !unchangedRenameRefusal(root, name, retired, before, err) {
+							return removed, err
+						}
+						if localRefusal == nil {
+							localRefusal = err
+						}
+						refusals++
+						if refusals == 16 {
+							return removed, localRefusal
+						}
+						continue
 					}
 				}
 				after, err := root.Lstat(retired)
@@ -84,7 +108,7 @@ func (m *Manager) prune(ctx context.Context, disposable func(context.Context, st
 				}
 				removed++
 				if removed == 16 {
-					return removed, nil
+					return removed, localRefusal
 				}
 			}
 			if errors.Is(readErr, io.EOF) {
@@ -95,7 +119,22 @@ func (m *Manager) prune(ctx context.Context, disposable func(context.Context, st
 			}
 		}
 	}
-	return removed, nil
+	return removed, localRefusal
+}
+
+// unchangedRenameRefusal leaves a known busy checkout in place without treating
+// an ambiguous rename or a storage failure as safe to skip.
+func unchangedRenameRefusal(root *os.Root, source, target string, before os.FileInfo, err error) bool {
+	const windowsSharingViolation = syscall.Errno(32)
+	if !errors.Is(err, os.ErrPermission) && !(runtime.GOOS == "windows" && errors.Is(err, windowsSharingViolation)) {
+		return false
+	}
+	current, statErr := root.Lstat(source)
+	if statErr != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(before, current) {
+		return false
+	}
+	_, statErr = root.Lstat(target)
+	return errors.Is(statErr, os.ErrNotExist)
 }
 
 func removeRetiredTree(ctx context.Context, parent *os.Root, path string, retained os.FileInfo) error {

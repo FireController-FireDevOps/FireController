@@ -16,7 +16,15 @@ func startWorkspaceCleanup(ctx context.Context, manager *reviewworkspace.Manager
 
 func startWorkspaceCleanupWithMaintenance(ctx context.Context, manager *reviewworkspace.Manager, engine *reviewexec.Engine, capability string, maintenance func(context.Context) error) (<-chan error, error) {
 	return manager.StartPruningWithMaintenance(ctx, func(ctx context.Context, id string) (bool, error) {
-		return engine.WorkspaceDisposable(ctx, capability, id, time.Now())
+		allowed, err := engine.WorkspaceDisposable(ctx, capability, id, time.Now())
+		if errors.Is(err, reviewexec.ErrWorkspaceRecord) {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			log.Printf("review_workspace_cleanup_record_invalid: a terminal checkout is retained; continuing independent cleanup")
+			return false, nil
+		}
+		return allowed, err
 	}, func(err error) {
 		if errors.Is(err, context.DeadlineExceeded) {
 			log.Printf("review_workspace_cleanup_deferred: batch budget reached; cleanup will resume")

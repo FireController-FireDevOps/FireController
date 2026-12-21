@@ -225,25 +225,34 @@ func (e *Engine) automaticUnusedPreparationRetry(ctx context.Context, tx *sql.Tx
 }
 
 func legacyCLISourceRecovered(ctx context.Context, tx *sql.Tx, o Operation, f frontFrame, plan SourcePlan, heldAt time.Time) (bool, error) {
-	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM review_source_refreshes WHERE project_id=? AND repository_id=?
+	const lookback = 64
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM review_source_refreshes WHERE project_id=? AND repository_id=?
 		AND pull_number=? AND head_sha=? AND configuration_revision=? AND capability_fingerprint=?
-		AND state='completed' AND julianday(updated_at)>=julianday(?) ORDER BY julianday(updated_at) DESC,`+subMillisecondOrderSQL("updated_at")+` DESC,id LIMIT 1`,
-		o.ProjectID, f.repository, o.PullNumber, o.HeadSHA, f.configuration, o.CapabilityFingerprint, o.UpdatedAt).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+		AND state='completed' AND julianday(updated_at)>=julianday(?) ORDER BY julianday(updated_at) DESC,`+subMillisecondOrderSQL("updated_at")+` DESC,id LIMIT ?`,
+		o.ProjectID, f.repository, o.PullNumber, o.HeadSHA, f.configuration, o.CapabilityFingerprint, o.UpdatedAt, lookback)
 	if err != nil {
 		return false, err
 	}
-	refresh, err := readSourceRefreshMetadata(ctx, tx, o.ProjectID, id)
-	if err != nil {
-		return false, err
+	defer rows.Close()
+	// A more recent completed observation may describe a different base of
+	// this head. Only validated evidence for the current plan proves recovery.
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return false, err
+		}
+		refresh, err := readSourceRefreshMetadata(ctx, tx, o.ProjectID, id)
+		if err != nil {
+			return false, err
+		}
+		source := refresh.Observation
+		observed, err := time.Parse(time.RFC3339Nano, source.ObservedAt)
+		if err == nil && observed.After(heldAt) && source.BaseSHA == plan.Pull.BaseSHA &&
+			source.BaseRef == plan.Pull.BaseRef && source.ParentPullNumber == plan.ParentPullNumber && source.ParentSHA == plan.ParentSHA {
+			return true, nil
+		}
 	}
-	source := refresh.Observation
-	observed, err := time.Parse(time.RFC3339Nano, source.ObservedAt)
-	return err == nil && observed.After(heldAt) && source.BaseSHA == plan.Pull.BaseSHA &&
-		source.BaseRef == plan.Pull.BaseRef && source.ParentPullNumber == plan.ParentPullNumber && source.ParentSHA == plan.ParentSHA, nil
+	return false, rows.Err()
 }
 
 func (e *Engine) requeueUnusedPreparation(ctx context.Context, tx *sql.Tx, o Operation) error {

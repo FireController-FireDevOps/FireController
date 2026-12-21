@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func holdAutomaticCLISource(t *testing.T, f *attemptFixture, o Operation, reason string) Attempt {
@@ -122,6 +125,55 @@ func TestAutomaticCLITransientSourceRetryPreservesQueueAndHistory(t *testing.T) 
 				t.Fatal("legacy retry ran without recovered source proof", final)
 			}
 		})
+	}
+}
+
+func TestLegacyCLISourceRecoveryFindsCurrentBaseAmongCompletedRefreshes(t *testing.T) {
+	f := schedulingFixture(t)
+	heldAt := time.Now().UTC().Add(-time.Minute)
+	complete := func(key string, reader *refreshTestReader) string {
+		t.Helper()
+		refresh := refreshEnqueue(t, f, key, refreshRequest())
+		worked, err := f.e.refreshNext(t.Context(), map[string]TargetReader{"test-capability": reader})
+		if err != nil || !worked || refreshRead(t, f, refresh.ID).State != "completed" {
+			t.Fatalf("refresh %q: worked=%t err=%v", key, worked, err)
+		}
+		return refresh.ID
+	}
+	matching := complete("matching-base", &refreshTestReader{})
+	different := complete("different-base", &refreshTestReader{pull: func(_ context.Context, _ string, number int64) (reviewprovider.Pull, error) {
+		return reviewprovider.Pull{
+			Number: number, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40),
+			BaseSHA: strings.Repeat("c", 40), BaseRef: "main", ChangedFiles: 1,
+		}, nil
+	}})
+	admissionSQL(t, f, `UPDATE review_source_refreshes SET updated_at=? WHERE id=?`,
+		heldAt.Add(time.Second).Format(time.RFC3339Nano), matching)
+	admissionSQL(t, f, `UPDATE review_source_refreshes SET updated_at=? WHERE id=?`,
+		heldAt.Add(2*time.Second).Format(time.RFC3339Nano), different)
+
+	err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		refresh, err := readSourceRefreshMetadata(ctx, tx, attemptProject, matching)
+		if err != nil {
+			return err
+		}
+		source := refresh.Observation
+		o := Operation{ProjectID: attemptProject, PullNumber: source.PullNumber, HeadSHA: source.HeadSHA,
+			CapabilityFingerprint: refresh.fingerprint, UpdatedAt: heldAt.Format(time.RFC3339Nano)}
+		frame := frontFrame{repository: refresh.repositoryID, configuration: refresh.ConfigurationRevision}
+		plan := SourcePlan{Pull: reviewprovider.Pull{BaseSHA: source.BaseSHA, BaseRef: source.BaseRef},
+			ParentPullNumber: source.ParentPullNumber, ParentSHA: source.ParentSHA}
+		if ok, err := legacyCLISourceRecovered(ctx, tx, o, frame, plan, heldAt); err != nil || !ok {
+			t.Fatalf("current base with an earlier observation: ok=%t err=%v", ok, err)
+		}
+		plan.Pull.BaseSHA = strings.Repeat("d", 40)
+		if ok, err := legacyCLISourceRecovered(ctx, tx, o, frame, plan, heldAt); err != nil || ok {
+			t.Fatalf("unobserved base: ok=%t err=%v", ok, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
