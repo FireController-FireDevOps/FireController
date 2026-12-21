@@ -83,7 +83,7 @@ function ScoreGraph({ title, points }: { title: string; points: RoundScore[] }) 
     .map((point, index) => (point.smoothed === undefined ? undefined : `${x(index)},${y(point.smoothed)}`))
     .filter(Boolean)
     .join(' ');
-  const latest = scored.at(-1);
+  const latest = points.at(-1);
   const ticks = Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step);
   const labelEvery = Math.max(1, Math.ceil(points.length / 8));
   return (
@@ -91,7 +91,7 @@ function ScoreGraph({ title, points }: { title: string; points: RoundScore[] }) 
       <figcaption>
         <span className="review-score-title">{title}</span>
         <span className="review-score-latest">
-          {latest ? `Latest round ${latest.round}: ${latest.score}` : 'No scored rounds yet'}
+          {latest ? `Latest round ${latest.round}: ${latest.score ?? 'unknown'}` : 'No scored rounds yet'}
         </span>
       </figcaption>
       {points.length ? (
