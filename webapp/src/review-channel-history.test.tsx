@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Api } from './api';
-import { ReviewAcceptedCounts, ReviewRoundHistory } from './review-workspace';
+import { ReviewAcceptedCounts, ReviewHistoryGroups, ReviewRoundHistory } from './review-workspace';
 import { ReviewArchive } from './review-archive';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewChannel, ReviewRunOptions, ReviewRunSummary, ReviewRuns } from './types';
@@ -157,7 +157,29 @@ describe('bounded channel review history', () => {
     expect(retained.identities[0]).toBe(retained.identities[1]);
   });
 
-  it('loads one mixed chronological page and prepends only one earlier page on demand', async () => {
+  it('uses one persistent status region for loading and initial timeline failure', async () => {
+    const { render } = await fixture();
+    const props = {
+      number: 2967,
+      runs: [],
+      snapshot,
+      head: 'b'.repeat(40),
+      partial: false,
+      channelTotals: { hosted: 0, cli: 0, subagent: 0, manual: 0 },
+    };
+    const pending = render(<ReviewHistoryGroups {...props} loading failed={false} />);
+    const failure = render(<ReviewHistoryGroups {...props} loading={false} failed />);
+    const empty = render(<ReviewHistoryGroups {...props} loading={false} failed={false} />);
+    expect(pending).toContain('<p role="status">Loading retained rounds…</p>');
+    expect(failure).toContain('<p role="status" class="review-empty">Round history could not be loaded.</p>');
+    expect(empty).toContain('<p role="status" class="visually-hidden"></p>');
+    for (const html of [pending, failure, empty]) {
+      expect(html.match(/role="status"/gu)).toHaveLength(1);
+      expect(html).not.toContain('review-score-graphs');
+    }
+  });
+
+  it('scores the loaded timeline above its list without an extra history read', async () => {
     const { client, render } = await fixture();
     const newest = [run('cli', 40), run('hosted', 2), ...Array.from({ length: 6 }, (_, i) => run('cli', 39 - i))];
     const earlier = [run('hosted', 1), ...Array.from({ length: 7 }, (_, i) => run('cli', 33 - i))];
@@ -172,15 +194,16 @@ describe('bounded channel review history', () => {
       });
     });
     vi.stubGlobal('fetch', fetch);
-    render(
+    const history = (
       <ReviewRoundHistory
         number={2967}
         snapshot={snapshot}
         head={'b'.repeat(40)}
         expected={47}
         channelTotals={totals}
-      />,
+      />
     );
+    expect(render(history)).not.toContain('review-score-graphs');
     const queries = client.getQueryCache().getAll();
     expect(queries).toHaveLength(1);
     expect(queries[0].queryKey).toContain('timeline');
@@ -188,6 +211,13 @@ describe('bounded channel review history', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(page.items).toEqual(newest);
     expect(page.has_more).toBe(true);
+    const html = render(history);
+    const graph = html.indexOf('review-score-graphs');
+    expect(graph).toBeGreaterThan(-1);
+    expect(graph).toBeLessThan(html.indexOf('review-history-run-list'));
+    expect(html).toContain('Hosted CodeRabbit accepted-finding score by round: round 2 unknown');
+    expect(html).toContain('CLI CodeRabbit accepted-finding score by round:');
+    expect(fetch).toHaveBeenCalledTimes(1);
     const archive = retained.archives[0] as ReviewArchive<ReviewRunSummary>;
     archive.reset(page);
     await archive.more();
