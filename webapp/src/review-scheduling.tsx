@@ -9,6 +9,7 @@ import {
   type FormEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ActionNotice, useBrowserAction } from './browser-actions';
@@ -316,12 +317,7 @@ function ProjectSchedulingEditor({
       await queryClient.invalidateQueries({ queryKey: reviewSchedulingKey(key) });
     },
   );
-  useEffect(() => {
-    if (action.done) {
-      const details = form.current?.closest('details');
-      if (details) details.open = false;
-    }
-  }, [action.done]);
+  useCloseOnSuccess(form, action.done);
   const automatic = action.retained?.input.automatic ?? desired;
   const needsAuthorizer = automatic || Boolean(value.automatic_cli);
   const authorizer = action.retained?.input.worker ?? (selected || worker);
@@ -559,12 +555,7 @@ function PullSchedulingEditor({
       await changed();
     },
   );
-  useEffect(() => {
-    if (action.done) {
-      const details = form.current?.closest('details');
-      if (details) details.open = false;
-    }
-  }, [action.done]);
+  useCloseOnSuccess(form, action.done);
   const input = action.retained?.input;
   const paused = input?.paused ?? !observed?.paused;
   const submit = (event: FormEvent) => {
@@ -676,6 +667,15 @@ function uncountedRunsText(progress: ReviewRoundProgress, runs?: number) {
   return uncounted > 0 ? `${uncounted} ${uncounted === 1 ? 'run' : 'runs'} not counted` : undefined;
 }
 
+/** Closes the dialog holding `inside` once its change has succeeded; an error keeps it open. */
+function useCloseOnSuccess(inside: RefObject<HTMLElement | null>, succeeded: boolean) {
+  useEffect(() => {
+    if (!succeeded) return;
+    const details = inside.current?.closest('details');
+    if (details) details.open = false;
+  }, [inside, succeeded]);
+}
+
 /** Hosted or CLI round controls for one PR: set the remaining rounds, close the lane or change the clean-streak target. */
 export function ReviewRoundsControl({
   number,
@@ -721,6 +721,8 @@ export function ReviewRoundsControl({
     Number.isSafeInteger(max) && max >= 1 && max <= 1000 && Number.isSafeInteger(min) && min >= 0 && min <= max;
   const taperValid = Number.isSafeInteger(streak) && streak >= 1 && streak <= 1000;
   const blocked = action.busy || revision === undefined;
+  const editor = useRef<HTMLDivElement>(null);
+  useCloseOnSuccess(editor, action.done);
   return (
     <SchedulingDetails
       label={name}
@@ -731,7 +733,7 @@ export function ReviewRoundsControl({
         action.clearNotice();
       }}
     >
-      <div className="review-rounds-editor" key={editEpoch}>
+      <div className="review-rounds-editor" key={editEpoch} ref={editor}>
         <strong>
           {name} rounds for PR #{number}
         </strong>
@@ -854,6 +856,11 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
   const busy = actions.some((action) => action.busy);
   const closed = states.every((state, i) => state?.closed || actions[i].done);
   const unavailable = states.some((state) => state?.revision === undefined);
+  const form = useRef<HTMLFormElement>(null);
+  useCloseOnSuccess(
+    form,
+    closed && !busy && actions.some((action) => action.done) && !actions.some((action) => action.error),
+  );
   return (
     <SchedulingDetails
       label="Close"
@@ -862,6 +869,7 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
       onOpen={() => actions.forEach((action) => action.clearNotice())}
     >
       <form
+        ref={form}
         onSubmit={(event) => {
           event.preventDefault();
           if (busy || (!retries && (closed || unavailable))) return;
