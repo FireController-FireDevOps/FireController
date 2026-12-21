@@ -271,6 +271,19 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 clients.build_plugin(revision, output)
             self.assertEqual(marker.read_text(), "keep this")
 
+    def test_account_overlay_refuses_non_default_skills_before_packaging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            output = Path(tmp) / "overlay.tar.gz"
+            for skills in ("./workflows/", "/opt/synthetic/skills/", "../skills/", "./skills/../skills/", "skills/", None):
+                with self.subTest(skills=skills):
+                    base.write_text(json.dumps({"name": "synthetic", "skills": skills}))
+                    with patch.object(clients, "plugin_files") as package:
+                        with self.assertRaisesRegex(ValueError, "cannot preserve a non-default skills path"):
+                            clients.account_plugin_archive("a" * 40, base, output)
+                    package.assert_not_called()
+                    self.assertFalse(output.exists())
+
     def test_account_overlay_refuses_to_truncate_existing_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"

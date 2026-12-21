@@ -37,7 +37,7 @@ A revision conflict returns `409 operator_variable_revision_conflict` with `curr
 - MCP: `var_read` with an optional `key`. Without a key it returns the effective list; with one it returns the single-key detail. There is no MCP write.
 - `doctor` (CLI and MCP) includes `operator_variables`, a map of effective key to value, so a session start sees them without another call. The field is absent when the service cannot provide it.
 
-Names beginning with `settings.` are reserved for typed settings, including [automatic restacking (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#auto-restack) and [routine wake intervals (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#routine-wake-interval). Their values are available through the [typed settings API](settings.md).
+Names beginning with `settings.` are reserved for typed settings, including [automatic restacking (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#auto-restack) and [routine wake intervals (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#routine-wake-interval). This checkout does not expose the historical generic typed-settings API. See [Operator settings](settings.md) for the installed feature-specific controls and their limits.
 
 ## Backups
 
