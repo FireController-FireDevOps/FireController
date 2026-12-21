@@ -41,7 +41,7 @@ The Access panel's **Change access** control on each row sends this request with
 
 ## Labels
 
-`PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` with `{label}` names a login or connector that has access to the project (1-80 characters; an empty label clears it). The label is stored per credential in `credential_labels`, so every project's credential list and Access panel shows the same name. It is display text only and grants nothing.
+`PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` with `{label}` names a login or connector that has access to the project (1–80 UTF-8 bytes, without surrounding whitespace or control characters; an empty label clears it). The label is stored per credential in `credential_labels`, so every project's credential list and Access panel shows the same name. It is display text only and grants nothing.
 
 ## Repository transfer or rename
 

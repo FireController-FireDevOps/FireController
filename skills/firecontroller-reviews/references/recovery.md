@@ -4,7 +4,7 @@ Use the existing project-bound connection and the authority already granted for 
 
 ## Establish which state needs recovery
 
-Read `reviews operations --pr PR --channel CHANNEL --status pending` and current `reviews rounds read`, and `reviews execution`. Read the original operation and any selection handle: an empty operations list alone does not exclude a queued or selecting request. Verify the current open, non-draft GitHub head before authorizing a new exact-target request. Current source policy and readiness distinguish unfinished rounds from findings, routes, source, CI or publication obligations; they are not interchangeable gates.
+Read `reviews operations --pr PR --channel CHANNEL` and current `reviews rounds read`, and `reviews execution`. Read the original operation and any selection handle: an empty operations list alone does not exclude a queued or selecting request. Verify the current open, non-draft GitHub head before authorizing a new exact-target request. Current source policy and readiness distinguish unfinished rounds from findings, routes, source, CI or publication obligations; they are not interchangeable gates.
 
 - Queued or timer-backed work keeps its original identity. Wait on that operation. A future retry deadline is only the earliest eligibility check, not a promised start. Resume an explicitly paused queued operation only when authorized; do not replace a cooldown to avoid waiting.
 - Posting, active or uncertain work may already have spent allowance. Use supported original-operation observation/recovery, not a new request or direct provider comment. After an uncertain tool response, recover the same key and arguments first.
@@ -46,8 +46,6 @@ Do not make a fresh request while the original reply wait is active: the control
 
 ## Use only a matching, explicitly authorized override
 
-`--out-of-order` / `allow_out_of_order` bypasses predecessor progression for the exact requested target. It does not bypass earlier queued priority, the target's own findings, source validation, rounds, provider restrictions or allowance. `--override-file-limit` / `override_file_limit` bypasses only the optional project file ceiling. Read the actual file count and ceiling first; do not use it for a target already under the limit. Normal channel-front starts and automatic selection do not inherit either choice.
-
-These flags do not repair a parser, revive a terminal attempt or award missing review credit. Do not guess an override from the word “blocked.” Identify the exact refusal and use a flag only when it addresses that refusal and the user's scope permits it. Otherwise retain the blocker and seek the required decision instead of weakening unrelated checks.
+The matching packaged CLI and MCP review-request tool do not expose order or file-limit overrides. Do not send unadvertised flags or fields. Respect the existing queue order, file ceiling and required checks; identify the exact refusal and follow the supported recovery for it. These controls cannot repair a parser, revive a terminal attempt or award missing review credit.
 
 Project-writer attempt settlement is another distinct action: it records verified external termination or supported local abandonment and releases eligible capacity. It does not cancel the provider, retry the review or mark it complete. Publication recovery retries an original checkpoint publication, not the provider review. Follow their matching-release contracts before either action.
