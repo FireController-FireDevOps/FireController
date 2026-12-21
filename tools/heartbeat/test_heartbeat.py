@@ -191,6 +191,46 @@ class HeartbeatTests(unittest.TestCase):
                         clock.now.assert_not_called()
                 self.assertEqual([path for path, _ in server.pings], ["/r", expected_path])
 
+    def test_readiness_tries_once_more_when_interval_exceeds_remaining_window(self):
+        elapsed = 0
+        endpoint = "https://example.invalid/readyz"
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        with patch.object(heartbeat.time, "monotonic", side_effect=lambda: elapsed), patch.object(
+            heartbeat.time, "sleep", side_effect=sleep
+        ) as timer, patch.object(heartbeat, "ready_once", side_effect=[False, True]) as probe:
+            self.assertTrue(heartbeat.ready(endpoint, timeout=10, retry_seconds=4, interval=15))
+        timer.assert_called_once_with(2)
+        self.assertEqual(probe.call_args_list, [call(endpoint, 4), call(endpoint, 2)])
+
+    def test_readiness_rejects_late_success_and_does_not_probe_after_oversleep(self):
+        endpoint = "https://example.invalid/readyz"
+        for arrivals, responses, expected_calls in (
+            ([0, 0, 0, 2, 5], [False, True], [call(endpoint, 4), call(endpoint, 2)]),
+            ([0, 0, 0, 4], [False], [call(endpoint, 4)]),
+        ):
+            with self.subTest(arrivals=arrivals):
+                with patch.object(heartbeat.time, "monotonic", side_effect=arrivals), patch.object(
+                    heartbeat.time, "sleep"
+                ) as timer, patch.object(heartbeat, "ready_once", side_effect=responses) as probe:
+                    self.assertFalse(heartbeat.ready(endpoint, 10, 4, 15))
+                self.assertEqual(probe.call_args_list, expected_calls)
+                timer.assert_called_once_with(2)
+
+    def test_zero_retry_window_probes_immediately_once_with_original_timeout(self):
+        endpoint = "https://example.invalid/readyz"
+        for status in (False, True):
+            with self.subTest(status=status):
+                with patch.object(heartbeat.time, "sleep") as timer, patch.object(
+                    heartbeat, "ready_once", return_value=status
+                ) as probe:
+                    self.assertEqual(heartbeat.ready(endpoint, 10, 0, 15), status)
+                probe.assert_called_once_with(endpoint, 10)
+                timer.assert_not_called()
+
     def test_missing_config_does_nothing(self):
         self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "http://127.0.0.1:1/"], now=NOW), 0)
 

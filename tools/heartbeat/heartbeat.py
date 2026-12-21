@@ -82,14 +82,31 @@ def ready_once(url, timeout):
 
 
 def ready(url, timeout, retry_seconds, interval):
-    """Retry within retry_seconds so a deploy's few-second pod swap is not an outage."""
+    """Probe immediately, then bound retries and their socket timeouts by the window.
+
+    When the next interval would exhaust the window, leave up to one probe timeout
+    (at most half the remaining window) for a final attempt. Do not accept even a
+    successful probe if it returns after the deadline.
+    """
+    if retry_seconds <= 0:
+        return ready_once(url, timeout)
+
     deadline = time.monotonic() + retry_seconds
+    final_attempt = False
     while True:
-        if ready_once(url, timeout):
-            return True
-        if time.monotonic() + interval > deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return False
-        time.sleep(interval)
+        if ready_once(url, min(timeout, remaining)):
+            return time.monotonic() <= deadline
+        remaining = deadline - time.monotonic()
+        if final_attempt or remaining <= 0:
+            return False
+        if interval >= remaining:
+            final_attempt = True
+            time.sleep(remaining - min(timeout, remaining / 2))
+        else:
+            time.sleep(interval)
 
 
 def ping(url, ok, body, timeout):
