@@ -250,8 +250,8 @@ describe('retained run finding receiver', () => {
     expect(html).not.toContain('/pull/0');
     if (target === 0) expect(html).toContain('Unassigned finding');
     else {
-      expect(html).toContain('href="https://github.com/example/project/pull/37"');
-      expect(html).toContain('PR #37');
+      expect(html).toMatch(/<a href="https:\/\/github\.com\/example\/project\/pull\/37"[^>]*>Receiving PR #37<\/a>/u);
+      expect(html).not.toContain('Unassigned finding');
     }
   });
 });

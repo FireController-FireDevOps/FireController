@@ -22,7 +22,7 @@ describe('shared review presentation shells', () => {
     );
     expect(html).toContain('id="review-pr-7"');
     expect(html).toContain('review-queue-row review-row-merged');
-    expect(html).toContain('class="review-queue-position" aria-label="Published order 02 on this page">02');
+    expect(html).toContain('class="review-queue-position" role="img" aria-label="Published order 02 on this page">02');
     expect(html).toContain('class="review-queue-content"');
     expect(html).toContain('class="review-pull-heading"');
     expect(html).toContain('&lt;literal title&gt;');
@@ -75,6 +75,7 @@ describe('shared review presentation shells', () => {
     expect(html).toContain('<strong>3/0/2</strong>');
     expect(html).toContain('aria-label="Open hosted run original: Original description"');
     expect(html).toContain('href="/projects/selected/reviews/runs/run-one?snapshot=retained"');
+    expect(html).not.toContain('role="img"');
     expect(html).toContain('Date unknown');
   });
   it('supports unlinked supplied content without manufacturing navigation', () => {
@@ -89,7 +90,7 @@ describe('shared review presentation shells', () => {
         <span>Supplied age</span>
       </ReviewRoundPillDisplay>,
     );
-    expect(html).toContain('<span class="review-round-pill"');
+    expect(html).toMatch(/<span class="review-round-pill"[^>]*aria-label="Published CLI round"[^>]*role="img">/u);
     expect(html).toContain('<strong>1/1/0</strong>');
     expect(html).not.toContain('href=');
     expect(html).not.toContain('review-pill-zero');
