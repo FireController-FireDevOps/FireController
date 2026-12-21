@@ -64,6 +64,18 @@ export function leavesActionProject(projectId: string, pathname: string): boolea
   return matchPath('/projects/:projectId/*', pathname)?.params.projectId !== projectId;
 }
 
+// The predecessor sign-out belongs to this document, even after the target
+// becomes current or the private workspace unmounts during navigation.
+export async function withPredecessorSignOutGuard(finish: () => Promise<void>): Promise<void> {
+  const release = guardBrowserUpdate(() => true);
+  try {
+    await finish();
+  } finally {
+    release();
+    notifyBrowserUpdateSafety();
+  }
+}
+
 export { projectOptionLabels } from './project-workspace';
 
 export default function App() {
@@ -248,26 +260,47 @@ function PrivateApp() {
           const verified = api.browserSession;
           if (!verified) throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
           const binding: BrowserSessionBinding = {
-            version: 1, projectID: project.id, instanceID: old.instanceId, sessionID: selector,
-            expiresAt: verified.expires_at, selectedworkerID: '',
+            version: 1,
+            projectID: project.id,
+            instanceID: old.instanceId,
+            sessionID: selector,
+            expiresAt: verified.expires_at,
+            selectedworkerID: '',
           };
           if (!saveBrowserSession(binding)) {
             saveBrowserSession(old.binding);
             throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
           }
           const next: Session = {
-            api, project, instanceId: old.instanceId, nonce: nonce(), controller: new AbortController(),
-            projectController: controller, presentationSnapshot, worker: null, binding, actions: new BrowserActionMemory(),
+            api,
+            project,
+            instanceId: old.instanceId,
+            nonce: nonce(),
+            controller: new AbortController(),
+            projectController: controller,
+            presentationSnapshot,
+            worker: null,
+            binding,
+            actions: new BrowserActionMemory(),
           };
-          switching.current = null; current.current = next; adopted = true;
-          saved.current = binding; setResumable(binding);
-          old.controller.abort(); old.projectController.abort(); old.api.close();
-          void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
-          queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
-          setAppearance(presentationSnapshot.presentation); setMetadataStatus('connecting');
-          setSession(next); setSwitchBusy(false);
-          navigate(`/projects/${encodeURIComponent(project.id)}`, { replace: true });
-          await old.api.endBrowserSession(undefined, lease).catch(() => {});
+          await withPredecessorSignOutGuard(async () => {
+            switching.current = null;
+            current.current = next;
+            adopted = true;
+            saved.current = binding;
+            setResumable(binding);
+            old.controller.abort();
+            old.projectController.abort();
+            old.api.close();
+            void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
+            queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
+            setAppearance(presentationSnapshot.presentation);
+            setMetadataStatus('connecting');
+            setSession(next);
+            setSwitchBusy(false);
+            navigate(`/projects/${encodeURIComponent(project.id)}`, { replace: true });
+            await old.api.endBrowserSession(undefined, lease).catch(() => {});
+          });
         } finally {
           if (!adopted && dispatched) await api.endBrowserSession(undefined, lease).catch(() => {});
         }
