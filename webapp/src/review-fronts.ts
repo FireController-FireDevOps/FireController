@@ -202,15 +202,16 @@ export function reviewChannelPosition(
       (front.state === 'held' &&
         ['reviews_paused', 'local_queue_position', 'restore_recovery_held'].includes(front.reason ?? '')))
   ) {
+    if (front.state === 'held' && front.reason === 'reviews_paused')
+      return { text: 'Paused', description: 'First in line. New reviews wait until scheduling resumes.' };
+    if (front.state === 'held' && front.reason === 'restore_recovery_held')
+      return { text: 'Held', description: 'Restored review work still needs operator reconciliation.' };
+    if (channel === 'cli' && front.account_wait) return cliAccountPosition(front, now);
     if (front.state === 'unknown')
       return {
         text: 'Source unverified',
         description: 'First in line. Check the current head and base in Review history.',
       };
-    if (front.reason === 'reviews_paused')
-      return { text: 'Paused', description: 'First in line. New reviews wait until scheduling resumes.' };
-    if (front.reason === 'restore_recovery_held')
-      return { text: 'Held', description: 'Restored review work still needs operator reconciliation.' };
     return { text: 'Queue position', description: firstInLineUnchecked };
   }
   // The shared CLI account's quota wait or full slots stop every CLI start, so
@@ -222,14 +223,18 @@ export function reviewChannelPosition(
     const here = fronts.queue.indexOf(pull.number);
     // Stored order establishes only queue position, never source admission.
     if (!(ahead >= 0 && here > ahead)) return undefined;
-    // "Waiting #N" only when the earlier PR is ready and takes the next slot
-    // first. Selection skips held PRs (front_evaluator.go evaluateFront), so a
-    // held front means this PR is not ready either: its lane shows its own
-    // status instead.
+    // A local queue position can identify the earlier PR without proving
+    // eligibility. Other holds are not positional: selection can skip them.
     const lead = front.pull_number ? fronts.queue.indexOf(front.pull_number) : -1;
     if (front.pull_number && lead >= 0 && lead < here) {
-      const first = front.state === 'ready' || (front.state === 'held' && front.reason === 'local_queue_position');
-      if (!first || front.selection === 'manual' || front.selection === 'retained') return undefined;
+      if (front.selection === 'manual' || front.selection === 'retained') return undefined;
+      if (front.state === 'held' && front.reason === 'local_queue_position')
+        return {
+          text: 'Queued',
+          waitingOn: front.pull_number,
+          description: `#${front.pull_number} is earlier in queue order. FireController has not finished checking its source on GitHub, so the next review is not confirmed.`,
+        };
+      if (front.state !== 'ready') return undefined;
       const name = channel === 'cli' ? 'CLI' : 'Hosted';
       return {
         text: 'Queued',

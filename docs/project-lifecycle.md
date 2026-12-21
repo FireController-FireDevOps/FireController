@@ -85,13 +85,25 @@ A new project has no review execution configuration. Ask the instance administra
 
 ## Onboarding a project end to end
 
-With a manager's own `fc` profile:
+With a manager's own `fc` profile, create the project:
 
 ```sh
 fc projects create --name NAME --repository OWNER/REPO --worker WORKER_NAME --watch-branch main --watch-branch develop --key KEY
-fc credentials grant --project PROJECT_ID --credential-file /private/worker.token --permission read --permission write --key KEY
-fc credentials list                       # in a project you manage: find the connector's ID
-fc credentials add CREDENTIAL_ID --project PROJECT_ID --permission read --permission write --worker WORKER_ID --key KEY
 ```
 
-Then create the worker's private profile and launchers as in [onboarding](onboarding.md#private-agent-setup-commands), and have its agent claim wakes.
+Then choose one credential path:
+
+- **Create a new connector credential** for this project:
+
+  ```sh
+  fc credentials grant --project PROJECT_ID --credential-file /private/worker.token --permission read --permission write --key KEY
+  ```
+
+- **Reuse an existing connector credential** from another project you manage. Find its ID in that project, then add it to the new project only if it does not already have access there:
+
+  ```sh
+  fc credentials list --project SOURCE_PROJECT_ID
+  fc credentials add CREDENTIAL_ID --project PROJECT_ID --permission read --permission write --worker WORKER_ID --key KEY
+  ```
+
+Then create the worker's private profile and launchers as in [onboarding](onboarding.md#private-agent-setup-commands), and let only its designated long-running chat claim wakes if its launcher has not already done so.
