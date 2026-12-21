@@ -6,7 +6,8 @@ backup phase lock (managed backups and the offsite batch wait while a deploy
 holds it):
 
 1. Snapshot the live database (SQLite online backup) as the rollback point.
-2. Rehearse the new binary's migrations on a copy of that snapshot.
+2. Rehearse the new binary's migrations on a copy of that snapshot, and replay
+   the retained review captures with it (docs/review-replay.md).
 3. Stage the immutable helper generation and reconcile both stable role wrappers, keeping the verified old selection.
 4. Drain and replace the deployment image (kubernetes.py), then verify.
 """
@@ -361,13 +362,63 @@ def migration_pause_seconds(rehearsal):
         raise DeployError("migration rehearsal did not report its schema timing; live service unchanged") from None
 
 
-def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=(), domain_timeout=STARTUP_MIGRATION_TIMEOUT):
+# Results of the last deployed build: identifiers, states and hashes only.
+REPLAY_DIR = Path("/var/lib/firecontroller/predeploy-replay")
+REPLAY_BUDGET_SECONDS = 120
+# The replay shares the host with the live controller, which runs in its own
+# cgroup: nice does not protect it there (21 Dec 2026: a trial at normal weight
+# made it refuse 47 requests). A scope with the lowest weights and a hard cap of
+# half a core does.
+REPLAY_SCOPE = ["systemd-run", "--quiet", "--scope", "-p", "CPUWeight=1", "-p", "CPUQuota=50%", "-p", "IOWeight=1",
+                "-p", "MemoryMax=1G", "--"]
+
+
+def replay_reviews(fcd, copy, captures, root, accept=False, custody_fds=()):
+    """Read the retained provider captures with the new build and refuse it when
+    it reads one worse than the last deployed build did. Runs on the migrated
+    copy; the live capture directories are only read. Returns the log fields."""
+    root.mkdir(mode=0o700, exist_ok=True)
+    candidate = root / "candidate.json"
+    candidate.unlink(missing_ok=True)
+    try:
+        p = subprocess.run([*REPLAY_SCOPE, str(fcd), "replay-reviews", "--data-dir", str(copy), "--captures-dir", str(captures),
+                            "--baseline", str(root / "deployed.json"), "--results", str(candidate),
+                            "--budget", "%ds" % REPLAY_BUDGET_SECONDS], capture_output=True, text=True,
+                           timeout=REPLAY_BUDGET_SECONDS + 120, pass_fds=custody_fds)
+        if p.returncode != 0:
+            raise ValueError(p.stderr[-400:])
+        result = json.loads(p.stdout)
+        if result.get("state") not in ("baseline", "passed", "regressed"):
+            raise ValueError(p.stdout[:200])
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        candidate.unlink(missing_ok=True)
+        if not accept:
+            raise DeployError("the review replay did not finish; live service unchanged. Fix it, or rerun with --accept-review-replay: " + str(error)[-400:]) from None
+        return {"state": "failed", "accepted": True, "error": str(error)[-400:]}
+    if result["state"] == "regressed" and not accept:
+        candidate.unlink(missing_ok=True)
+        shown = "; ".join("%s %s: %s (%s)" % (r["channel"], r["attempt"], r["kind"], r["detail"]) for r in result["regressions"][:5])
+        raise DeployError("the new build reads %d retained review captures worse than the deployed build; live service unchanged. %s. "
+                          "Fix the reader, or rerun with --accept-review-replay when the change is intended (docs/review-replay.md)."
+                          % (result["regression_count"], shown))
+    return {**result, "accepted": result["state"] == "regressed"}
+
+
+def keep_replay_results(root):
+    """The rolled-out build's readings become what the next build is held to."""
+    candidate = root / "candidate.json"
+    if candidate.is_file():
+        candidate.replace(root / "deployed.json")
+
+
+def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=(), domain_timeout=STARTUP_MIGRATION_TIMEOUT, on_copy=None):
     """Test-start the new release on a private copy of the snapshot: migrate it
     within the pod's per-domain deadline, then run the startup backup-source
     validation the daemon runs. Any failure stops the deploy before rollout.
 
     The deploy lock follows the rehearsal process, so a working copy that is
-    already here belongs to a deploy that ended without cleaning up."""
+    already here belongs to a deploy that ended without cleaning up.
+    on_copy receives the migrated copy before it is removed."""
     work_root.mkdir(mode=0o700, exist_ok=True)
     for abandoned in work_root.glob(REHEARSAL_PREFIX + "*"):
         shutil.rmtree(abandoned)
@@ -383,6 +434,8 @@ def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=(), domai
         result = json.loads(p.stdout)
         if result.get("state") != "migrated" or result.get("quick_check") != "ok" or result.get("source_validation") != "ok":
             raise DeployError("migration rehearsal reported " + p.stdout[:200])
+        if on_copy is not None:
+            on_copy(Path(work))
         return result
 
 
@@ -922,7 +975,7 @@ HOST_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", 
 
 def apply_settings(values):
     """Point this run at another host layout. Unknown keys are refused."""
-    global DATA_DB, SNAPSHOTS, WORK, HELPER_RELEASES, PHASE_LOCK, HELPER_ROOT, HELPER_LAUNCHER, HELPER_SELECTOR
+    global DATA_DB, SNAPSHOTS, WORK, REPLAY_DIR, HELPER_RELEASES, PHASE_LOCK, HELPER_ROOT, HELPER_LAUNCHER, HELPER_SELECTOR
     global DEPLOY_LOCK, INSTANCE_FILE, CREDENTIAL, URL, KUBECTL_COMMAND, NAMESPACE, DEPLOYMENT, KUBECTL
     global KEEP_SNAPSHOTS, HEALTH_HOST_FILES, MERGE_GATE_HOST_FILES
     unknown = set(values) - set(HOST_SETTINGS)
@@ -935,6 +988,7 @@ def apply_settings(values):
         DATA_DB = root / "data" / "firecontroller.sqlite"
         CREDENTIAL = root / "data" / "bootstrap-admin.token"
         SNAPSHOTS, WORK = root / "predeploy", root / "predeploy-work"
+        REPLAY_DIR = root / "predeploy-replay"
         HELPER_RELEASES = root / "operator-offsite-v1" / "releases"
         PHASE_LOCK = root / "operator-offsite-v1" / "coordination" / "phase.lock"
         HELPER_ROOT = HELPER_RELEASES.parent
@@ -1223,6 +1277,7 @@ def main(argv=None):
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
+    p.add_argument("--accept-review-replay", action="store_true", help="roll out although the new build reads retained review captures differently or could not replay them")
     p.add_argument("--backup-max-bytes", type=int)
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
@@ -1298,8 +1353,13 @@ def main(argv=None):
         log("snapshot", path=str(snap), bytes=snap.stat().st_size, seconds=round(time.monotonic() - started, 2))
 
         started = time.monotonic()
-        rehearsal = rehearse_migration(a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors,
-                                       domain_timeout=controller_option(before, "schema-migration-timeout") or STARTUP_MIGRATION_TIMEOUT)
+        # Crash-loop recovery never waits on review reading.
+        rehearsal = rehearse_migration(
+            a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors,
+            domain_timeout=controller_option(before, "schema-migration-timeout") or STARTUP_MIGRATION_TIMEOUT,
+            on_copy=lambda copy: log("reviews_replayed", **replay_reviews(
+                a.fcd, copy, DATA_DB.parent, REPLAY_DIR, accept=a.accept_review_replay or a.recover_crashloop,
+                custody_fds=lock_descriptors)))
         log("migration_rehearsed", seconds=round(time.monotonic() - started, 2), **rehearsal)
         catalog = host_review_catalog(before)
         staged_catalog = check_review_catalog(a.fcd, catalog, custody_fds=lock_descriptors)
@@ -1368,6 +1428,10 @@ def main(argv=None):
             return _fail_rollout_locked("helper_selection_failed", error=str(error)[:300], **rollback)
         log("verified", source=a.source, image=a.image, assets=assets,
             helper_generation=selected["current"]["source"], **checked)
+        try:
+            keep_replay_results(REPLAY_DIR)
+        except OSError as e:
+            log("replay_results_not_kept", error=str(e)[:200])
         try:
             log("pruned", **prune_after_deploy({a.image.split("@", 1)[1], old_image.split("@", 1)[1]},
                                               releases=HELPER_RELEASES, selector=HELPER_SELECTOR,

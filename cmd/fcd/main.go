@@ -70,6 +70,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if len(args) > 0 && args[0] == "migrate" {
 		return runMigrateCommand(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "replay-reviews" {
+		return runReplayReviewsCommand(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "restore-resume-providers" {
 		return runProviderResumptionCommand(ctx, args[1:], stdout, stderr)
 	}

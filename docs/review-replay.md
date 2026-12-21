@@ -1,0 +1,54 @@
+# Review replay
+
+**In short:** CodeRabbit changes how it writes its comments every few days, and a reader that no longer understands them loses findings or stalls a lane. FireController therefore runs real recorded exchanges through every new build, twice: CI runs a small set of scrubbed recordings, and each deploy reads the live service's own retained captures with the new build before anything live changes.
+
+## Deploy check
+
+A deploy already migrates a private copy of the live database with the new binary ([deploy steps](releases.md)). On that copy it also runs `fcd replay-reviews`, which reads the captures the service retained over the last 14 days with the new build: every Hosted poll of a review, the last poll of each allowance question, and every CLI result. It contacts no provider, only reads the live capture files, and changes nothing in the live service.
+
+The outcome of each capture is compared with what the last deployed build read from the same capture. The deploy stops, with the live service unchanged, when the new build:
+
+- crashes on a capture, or no longer reads a review or allowance answer it read before;
+- loses a finding or its severity, or reports less coverage;
+- reads a different allowance answer, a shorter cooldown, or an answer where there was none;
+- calls a review complete before all its findings were posted;
+- no longer recognises CodeRabbit's in-progress notice; or
+- doesn't read the findings the live service has imported since the last deploy.
+
+Reading more than before is reported and never stops a deploy. Findings pair by CodeRabbit's own key, then by file and line, so a reworded title isn't a loss.
+
+When the change is intended, rerun with `--accept-review-replay`; that build's reading becomes the new comparison. The same flag passes a replay that couldn't finish. `--recover-crashloop` never waits on this check. The results live in `/var/lib/firecontroller/predeploy-replay/` and hold only IDs, states and hashes; `deployed.json` moves forward only after a rollout is verified. The first deploy with no `deployed.json` records it and compares nothing.
+
+The replay shares the host with the live controller, so it runs in its own `systemd-run` scope with the lowest CPU and disk weight, at most half a core and 1 GB, one capture at a time, and stops after two minutes. The oldest captures are skipped first, and the log says how many. `nice` is not enough here: the controller runs in another cgroup, which `nice` doesn't protect.
+
+## Recordings in CI
+
+[`internal/reviewruntime/testdata/replay/`](../internal/reviewruntime/testdata/replay/) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
+
+A recording holds no review text. The recorder keeps CodeRabbit's own template lines, its markup, line numbers, and the phrases the reader looks for, and replaces every other word, commit, ID and name with a made-up one. The same word always gets the same replacement within a recording. `words.txt` lists every real word the recordings keep; `TestRecordedReviewsHoldNoReviewedText` fails on any other.
+
+### Add a recording
+
+1. On a private copy of the database and captures, away from the live host, export the attempt:
+
+   ```bash
+   python3 -I tools/review-replay/export.py --database COPY.sqlite --data-dir COPY_DATA --out PRIVATE_DIR review_attempt_...
+   ```
+
+2. Record it:
+
+   ```bash
+   FC_REPLAY_EXPORT=PRIVATE_DIR/review_attempt_... FC_REPLAY_NAME=short-name FC_REPLAY_NOTE="What this exchange once broke" \
+     go test ./internal/reviewruntime -run TestRecordReviewReplay -v
+   ```
+
+   It refuses an exchange that doesn't replay as the live review ended, or that ends differently once scrubbed. When a later fix makes it end better than the live review did, set `FC_REPLAY_ENDS` to the ending it prints.
+
+3. Read the recording and the words it added to `words.txt`, then delete the private export.
+4. Undo the fix locally and check that the recording fails.
+
+## Limits
+
+- The deploy check sees only layouts CodeRabbit has already used. The first review in a new layout still arrives unread; add it as a recording with its fix.
+- It reads stored captures, so it doesn't cover fetching from GitHub, posting, or webhooks.
+- The recordings cover Hosted reviews. CLI results are covered by the deploy check only.

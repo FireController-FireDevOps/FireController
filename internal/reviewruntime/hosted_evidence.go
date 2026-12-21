@@ -35,18 +35,32 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	if err != nil || result.Reason != "capture_retained" {
 		return result, err
 	}
-	return deriveHostedEvidenceWithOptionalArchitecture(ctx, captures, engine, attempt, retained, result, true, func(input reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error) {
-		return engine.RecordReviewEvidence(ctx, attempt.ProjectID, attempt.ID, input)
+	return deriveHostedEvidenceInto(ctx, captures, engine, attempt, retained, result, hostedEvidenceSink{
+		optionalArchitecture: true,
+		evidence: func(input reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error) {
+			return engine.RecordReviewEvidence(ctx, attempt.ProjectID, attempt.ID, input)
+		},
+		activity: func(activity reviewexec.ActivityEvidence) {
+			_ = engine.RecordActivityEvidence(ctx, attempt.ProjectID, attempt.ID, activity)
+		},
 	})
+}
+
+// hostedEvidenceSink receives what one capture proves. The live importer writes
+// it to the journal; terminal repair and capture replay keep it in memory.
+type hostedEvidenceSink struct {
+	optionalArchitecture bool
+	evidence             func(reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error)
+	activity             func(reviewexec.ActivityEvidence) // nil drops display evidence
 }
 
 // deriveHostedEvidence shares the full decoder and original baseline checks.
 // The terminal-repair path supplies an in-memory sink, never a journal write.
 func deriveHostedEvidence(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, retained HostedCaptureRecord, result CapturedHosted, recordEvidence func(reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error)) (CapturedHosted, error) {
-	return deriveHostedEvidenceWithOptionalArchitecture(ctx, captures, engine, attempt, retained, result, false, recordEvidence)
+	return deriveHostedEvidenceInto(ctx, captures, engine, attempt, retained, result, hostedEvidenceSink{evidence: recordEvidence})
 }
 
-func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, retained HostedCaptureRecord, result CapturedHosted, optionalArchitecture bool, recordEvidence func(reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error)) (CapturedHosted, error) {
+func deriveHostedEvidenceInto(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, retained HostedCaptureRecord, result CapturedHosted, sink hostedEvidenceSink) (CapturedHosted, error) {
 	anchor := *attempt.Anchor
 	ref := result.Capture
 	inventory, err := reviewprovider.ExtractHostedFindings(retained.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
@@ -68,12 +82,12 @@ func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures 
 	// Display evidence is independent of final inventory and never changes
 	// scheduler state. Use this already retained poll and its original baseline;
 	// do not collect additional provider source for hover details.
-	if attempt.State == "active" && hostedProcessingCandidate(retained.Snapshot) {
+	if sink.activity != nil && attempt.State == "active" && hostedProcessingCandidate(retained.Snapshot) {
 		loadBaseline()
 		if baselineErr == nil && baselineReason == "" {
 			processing, parseErr := reviewprovider.ExtractHostedProcessing(retained.Snapshot, baseline.Snapshot, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
 			if parseErr == nil && processing != nil {
-				_ = engine.RecordActivityEvidence(ctx, attempt.ProjectID, attempt.ID, reviewexec.ActivityEvidence{
+				sink.activity(reviewexec.ActivityEvidence{
 					AttemptID: attempt.ID, HeadSHA: anchor.CandidateSHA, Kind: "hosted_processing_observed",
 					ObservedAt: processing.ObservedAt.Format(time.RFC3339Nano), CommentUpdatedAt: processing.CommentUpdatedAt.Format(time.RFC3339Nano),
 					SourceCommentID: processing.SourceCommentID, ProviderRunID: processing.ProviderRunID, TriggerID: processing.TriggerID,
@@ -180,7 +194,7 @@ func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures 
 	}
 	finishedAt := publication.FinishedAt
 	findings := inventory.Findings
-	if optionalArchitecture && attempt.State == "active" {
+	if sink.optionalArchitecture && attempt.State == "active" {
 		extra := reviewprovider.SameComparisonHostedArchitecture(inventory, anchor.CandidateSHA, base)
 		if len(extra.Findings) > 0 {
 			findings = append(append([]reviewprovider.HostedFinding{}, findings...), extra.Findings...)
@@ -227,7 +241,7 @@ func deriveHostedEvidenceWithOptionalArchitecture(ctx context.Context, captures 
 		result.Reason = "finding_inventory_limit"
 		return result, nil
 	}
-	result.Receipt, err = recordEvidence(input)
+	result.Receipt, err = sink.evidence(input)
 	if err != nil {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "validation_failed" {

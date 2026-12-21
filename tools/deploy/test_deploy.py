@@ -1050,6 +1050,66 @@ class ReviewCatalogCheck(unittest.TestCase):
             self.assertFalse(staged.exists())
 
 
+class ReviewReplay(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "replay"
+        self.calls = []
+
+    def replay(self, summary, accept=False, code=0):
+        def run(command, **_):
+            self.calls.append(command)
+            Path(command[command.index("--results") + 1]).write_text("this build")
+            return subprocess.CompletedProcess(command, code, summary if isinstance(summary, str) else json.dumps(summary), "reader failed")
+        with patch.object(h.subprocess, "run", side_effect=run):
+            return h.replay_reviews("fcd", "/copy", "/live/data", self.root, accept=accept)
+
+    regressed = {"state": "regressed", "regression_count": 1,
+                 "regressions": [{"channel": "hosted", "attempt": "review_attempt_1", "kind": "findings_lost", "detail": "2 of 6"}]}
+
+    def test_a_worse_reading_stops_the_deploy_and_keeps_the_old_results(self):
+        self.root.mkdir()
+        (self.root / "deployed.json").write_text("live build")
+        with self.assertRaisesRegex(h.DeployError, r"reads 1 retained .*review_attempt_1: findings_lost \(2 of 6\)"):
+            self.replay(self.regressed)
+        h.keep_replay_results(self.root)
+        self.assertEqual((self.root / "deployed.json").read_text(), "live build")
+
+    def test_an_accepted_or_clean_reading_becomes_the_next_baseline_only_after_rollout(self):
+        self.assertTrue(self.replay(self.regressed, accept=True)["accepted"])
+        self.assertFalse(self.replay({"state": "passed"})["accepted"])
+        self.assertFalse((self.root / "deployed.json").exists())
+        h.keep_replay_results(self.root)
+        self.assertEqual((self.root / "deployed.json").read_text(), "this build")
+
+    def test_an_unfinished_replay_stops_the_deploy_unless_accepted(self):
+        for summary, code in (("", 0), ({"state": "mystery"}, 0), ({"state": "passed"}, 3)):
+            with self.assertRaisesRegex(h.DeployError, "did not finish"):
+                self.replay(summary, code=code)
+            self.assertEqual(self.replay(summary, accept=True, code=code)["state"], "failed")
+            self.assertFalse((self.root / "candidate.json").exists())
+
+    def test_the_replay_cannot_compete_with_the_live_controller(self):
+        self.replay({"state": "passed"})
+        command = self.calls[0]
+        self.assertEqual(command[:3], ["systemd-run", "--quiet", "--scope"])
+        limits = command[3:command.index("--")]
+        self.assertLessEqual({"CPUWeight=1", "CPUQuota=50%", "IOWeight=1", "MemoryMax=1G"}, set(limits))
+        self.assertEqual(command[command.index("--") + 1:command.index("--") + 3], ["fcd", "replay-reviews"])
+        self.assertNotIn("--workers", command)
+
+    def test_the_rehearsal_hands_over_the_migrated_copy(self):
+        self.root.mkdir()
+        snapshot = self.root / "snapshot"
+        snapshot.write_bytes(b"database")
+        done = subprocess.CompletedProcess([], 0, json.dumps({"state": "migrated", "quick_check": "ok", "source_validation": "ok"}), "")
+        seen = []
+        with patch.object(h.subprocess, "run", return_value=done):
+            h.rehearse_migration("fcd", snapshot, work_root=self.root, on_copy=lambda copy: seen.append((copy / "firecontroller.sqlite").read_bytes()))
+        self.assertEqual(seen, [b"database"])
+
+
 class MigrationPause(unittest.TestCase):
     def test_only_schema_changes_count_and_exclude_revalidation(self):
         self.assertEqual(h.migration_pause_seconds({"schema_changed": "false", "schema_seconds": "9"}), 0.0)
@@ -1436,7 +1496,7 @@ class DeploySettings(unittest.TestCase):
             deploy.load_settings(path)
 
     def test_host_settings_move_every_path(self):
-        saved = {name: getattr(h, name) for name in ("DATA_DB", "SNAPSHOTS", "WORK", "HELPER_RELEASES", "PHASE_LOCK", "HELPER_ROOT",
+        saved = {name: getattr(h, name) for name in ("DATA_DB", "SNAPSHOTS", "WORK", "REPLAY_DIR", "HELPER_RELEASES", "PHASE_LOCK", "HELPER_ROOT",
                                                      "HELPER_LAUNCHER", "HELPER_SELECTOR", "DEPLOY_LOCK", "INSTANCE_FILE", "CREDENTIAL",
                                                      "URL", "KUBECTL_COMMAND", "NAMESPACE", "DEPLOYMENT", "KUBECTL", "KEEP_SNAPSHOTS",
                                                      "HEALTH_HOST_FILES")}
@@ -1445,6 +1505,7 @@ class DeploySettings(unittest.TestCase):
                           "url": "https://fc.example.net", "kubectl": ["kubectl", "--context", "x"], "namespace": "fc",
                           "deployment": "controller", "keep_snapshots": 4})
         self.assertEqual(h.DATA_DB, Path("/srv/fc/data/firecontroller.sqlite"))
+        self.assertEqual(h.REPLAY_DIR, Path("/srv/fc/predeploy-replay"))
         self.assertEqual(h.PHASE_LOCK, Path("/srv/fc/operator-offsite-v1/coordination/phase.lock"))
         self.assertEqual(h.HELPER_SELECTOR, Path("/srv/fc/operator-offsite-v1/helper-generation.json"))
         self.assertEqual(h.DEPLOY_LOCK, Path("/srv/deploy/deploy.lock"))

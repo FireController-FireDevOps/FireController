@@ -1,0 +1,52 @@
+{
+ "note": "CodeRabbit refused the allowance question because of its hourly chat limit.",
+ "query_at": "2026-12-12T10:35:08Z",
+ "query_id": 1000,
+ "comments": [
+  {
+   "ID": 1000,
+   "Body": "@coderabbitai rate limit\n\n<!-- firecontroller-allowance-query v1 operation={{operation}} attempt={{attempt}} head={{head}} -->",
+   "Author": {
+    "ID": 10,
+    "Login": "synthetic-poster",
+    "Kind": "User"
+   },
+   "CreatedAt": "2026-12-12T10:35:08Z",
+   "UpdatedAt": "2026-12-12T10:35:08Z"
+  },
+  {
+   "ID": 1001,
+   "Body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated reply by CodeRabbit -->\n### Rate Limit Exceeded\n\n`@synthetic-zdljmihf` zheneepd exceeded the limit zhmcafal zbggnbke zmolgkej of zbhjilik zpeinche zciecbfh zkanpboe. Zmdmapln zeclifam **47 minutes and 10 seconds** before zbcfojjg zabmiabd message.\n\nCodeRabbit didn't process this message and won't process it later. Send it again after **2026-12-12 11:22:23 UTC**.\n\nYou can send 25 chat messages an hour in repositories owned by `zbipcnfh`. The whole allowance comes back at once each hour, and a burst of messages within a few seconds pauses chat for about a minute. [Chat rate limits](https://docs.coderabbit.ai/guide/chat#chat-rate-limits)",
+   "Author": {
+    "ID": 20,
+    "Login": "synthetic-provider",
+    "Kind": "Bot"
+   },
+   "CreatedAt": "2026-12-12T10:35:12Z",
+   "UpdatedAt": "2026-12-12T10:35:12Z"
+  }
+ ],
+ "reviews": null,
+ "roots": null,
+ "frames": [
+  {
+   "at": "2026-12-12T10:35:09.054294028Z",
+   "comments": [
+    0
+   ]
+  },
+  {
+   "at": "2026-12-12T10:35:13.870939437Z",
+   "comments": [
+    0,
+    1
+   ]
+  }
+ ],
+ "expect": {
+  "course": [
+   "held hosted_chat_cooldown"
+  ],
+  "findings": []
+ }
+}

@@ -829,3 +829,21 @@ func confirmedHostedRestart(ctx context.Context, tx *sql.Tx, a Attempt, o Operat
 	}
 	return provider == a.Provider && account == a.Account && channel == o.Channel && repository == a.Anchor.RepositoryID && pull == a.Anchor.PullNumber, nil
 }
+
+// ReplayAttempt reads one retained attempt for offline capture replay. It
+// checks no capability and authorizes no action.
+func (e *Engine) ReplayAttempt(ctx context.Context, project, attemptID string) (Attempt, error) {
+	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(project) || !hostedObservationID(attemptID, "review_attempt_") {
+		return Attempt{}, invalid()
+	}
+	var result Attempt
+	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		result, err = readAttempt(ctx, tx, project, attemptID)
+		if err == nil && result.Anchor == nil {
+			return conflict()
+		}
+		return err
+	})
+	return result, err
+}
