@@ -38,7 +38,7 @@ Keep the resulting operation or busy handle and follow that same work. The serve
 
 ## Diagnose missing allowance replies before retrying
 
-A terminal `hosted_allowance_reply_pending` is a preparation hold, not an issued provider review. It proves that retained collection found no attributable reply during its bounded checks and no review trigger was posted; it does not prove that no reply existed on GitHub or that a reply was late. FireController keeps rechecking that same query for up to 10 minutes without posting, files one fresh request when CodeRabbit answers, re-asks once if it stays silent, and alerts if the 30-minute re-ask is also ignored.
+A terminal `hosted_allowance_reply_pending` is a preparation hold, not an issued provider review. It proves that bounded retained collection found no attributable reply and posted no review trigger; it does not prove no reply existed on GitHub. FireController rechecks the query for up to 10 minutes, files one fresh request on a valid reply, or re-asks once if it stays silent. If the 30-minute re-ask also expires, inspect retained `expired` / `no_reply`; this checkout files no replacement and sends no alert.
 
 If GitHub shows an attributable reply timestamped before capture but absent from that capture, check query-specific pagination and collection completeness. A source count ending exactly at a page boundary such as 100 is a useful diagnostic, especially when the next comment is the missing reply. Compare original query/reply identities, timestamps and retained collection counts rather than classifying the reply as late or repeating fresh requests. This discrepancy alone does not prove a cache cause or justify a cache workaround, parser change or provider reissue.
 
