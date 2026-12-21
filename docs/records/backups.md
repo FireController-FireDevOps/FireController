@@ -1,6 +1,6 @@
 # Managed Backups: proof records
 
-Executed proof, QA and validation records moved out of the [Managed Backups](../backups.md) contract. They describe what was checked at the time and are not part of the contract.
+This record includes selected historical checks. The [Managed Backups contract](../backups.md) still contains [functional proof](../backups.md#functional-proof) and later regressions, including [terminal scheduler result recovery](../backups.md#terminal-scheduler-result-recovery). Both sources describe what was checked at the time; neither establishes new proof for another checkout.
 
 ## Functional proof
 

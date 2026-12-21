@@ -129,8 +129,13 @@ class InstalledGuidanceTests(unittest.TestCase):
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clients.git_repository_env()).strip()
         check_output = subprocess.check_output
 
+        qualified = {}
+
         def build_metadata(command, **kwargs):
             if command[:3] == ["go", "version", "-m"]:
+                snapshot = Path(command[3])
+                self.assertNotEqual(snapshot.parent, binaries)
+                qualified[snapshot.name] = snapshot.read_bytes()
                 return "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n\tbuild\tvcs.revision=" + revision + "\n\tbuild\tvcs.modified=false\n"
             return check_output(command, **kwargs)
 
@@ -139,7 +144,7 @@ class InstalledGuidanceTests(unittest.TestCase):
             binaries = temporary / "bin"
             binaries.mkdir()
             for name in ("fc", "fcd", "fcmcp"):
-                (binaries / name).write_bytes(b"synthetic tested binary")
+                (binaries / name).write_bytes(f"synthetic tested binary: {name}".encode())
             # Only binary build metadata is synthetic. Git archive, packaging,
             # extraction and the installer merge are real.
             with patch.object(clients.subprocess, "check_output", side_effect=build_metadata), contextlib.redirect_stdout(io.StringIO()):
@@ -191,6 +196,11 @@ class InstalledGuidanceTests(unittest.TestCase):
             with tarfile.open(bundle) as archive:
                 archive.extractall(package, filter="data")
             self.assertEqual(json.loads((package / "source.json").read_text())["source_revision"], revision)
+            self.assertEqual(set(qualified), {"fc", "fcd", "fcmcp"})
+            source = json.loads((package / "source.json").read_text())
+            for name, body in qualified.items():
+                self.assertEqual((package / "bin" / name).read_bytes(), body)
+                self.assertEqual(source["binary_sha256"][name], hashlib.sha256(body).hexdigest())
             for client, layout in clients.SKILL_ROOTS.items():
                 with self.subTest(client=client):
                     self.verify_installed_guidance(package, bundle, checksum, revision, client, temporary, layout)
@@ -260,10 +270,13 @@ class BundleTargetTests(unittest.TestCase):
         ):
             with self.subTest(settings=settings), tempfile.TemporaryDirectory() as temp:
                 destination = Path(temp) / "out"
+                binaries = Path(temp) / "bin"
+                binaries.mkdir()
+                (binaries / "fc").write_bytes(b"synthetic binary")
                 metadata = f"\tbuild\tvcs.revision={revision}\n\tbuild\tvcs.modified=false\n" + settings
                 with patch.object(clients.subprocess, "check_output", side_effect=[revision, metadata]) as run:
                     with self.assertRaisesRegex(ValueError, "build target"):
-                        clients.package(Path(temp) / "bin", "linux-amd64", destination, revision)
+                        clients.package(binaries, "linux-amd64", destination, revision)
                 self.assertEqual(run.call_count, 2)
                 self.assertFalse(destination.exists())
 
@@ -361,6 +374,19 @@ class OfflinePluginOutputTests(unittest.TestCase):
                     base.write_text(json.dumps({"name": "synthetic", "skills": skills}))
                     with patch.object(clients, "plugin_files") as package:
                         with self.assertRaisesRegex(ValueError, "cannot preserve a non-default skills path"):
+                            clients.account_plugin_archive("a" * 40, base, output)
+                    package.assert_not_called()
+                    self.assertFalse(output.exists())
+
+    def test_account_overlay_refuses_legacy_mcp_servers_before_packaging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            output = Path(tmp) / "overlay.tar.gz"
+            for mcp_servers in ("./.mcp.json", {"example": {}}, {}, None):
+                with self.subTest(mcp_servers=mcp_servers):
+                    base.write_text(json.dumps({"name": "synthetic", "mcpServers": mcp_servers}))
+                    with patch.object(clients, "plugin_files") as package:
+                        with self.assertRaisesRegex(ValueError, "cannot preserve legacy mcpServers"):
                             clients.account_plugin_archive("a" * 40, base, output)
                     package.assert_not_called()
                     self.assertFalse(output.exists())
@@ -609,7 +635,12 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.install(apply=True, managed_current=current)
         self.assertEqual(usage.readlink(), current / "skills/firecontroller-use")
         self.assertEqual(usage.resolve(), generation / "skills/firecontroller-use")
-        self.assertEqual(review.lstat(), review_stat)
+        installed_review_stat = review.lstat()
+        self.assertEqual(
+            (installed_review_stat.st_dev, installed_review_stat.st_ino),
+            (review_stat.st_dev, review_stat.st_ino),
+        )
+        self.assertEqual(review.readlink(), current / "skills/firecontroller-reviews")
         self.assertEqual((old_usage / "SKILL.md").read_text(), "Prior release.\n")
         self.assertEqual((usage / "SKILL.md").read_bytes(), self.files["skills/firecontroller-use/SKILL.md"])
 
