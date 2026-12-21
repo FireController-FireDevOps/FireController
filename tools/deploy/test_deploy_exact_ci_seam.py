@@ -51,8 +51,8 @@ class DeployCiSeamTest(unittest.TestCase):
                      if isinstance(node, ast.FunctionDef) and node.name in names]
         code = compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec")
         source = "a" * 40
-        for recover, managed in ((False, False), (True, False), (False, True)):
-            with self.subTest(recover=recover, managed=managed):
+        for recover, redeploy in ((False, False), (True, False), (False, True)):
+            with self.subTest(recover=recover, redeploy=redeploy):
                 verify = Mock(side_effect=SystemExit("required CI pending or missing"))
                 read_live = Mock(return_value=source)
                 run, phase, ensure_queued = Mock(), Mock(), Mock()
@@ -72,11 +72,11 @@ class DeployCiSeamTest(unittest.TestCase):
                 exec(code, scope)
                 options = SimpleNamespace(
                     dry_run=False, recover_crashloop=recover,
-                    managed_coderabbit_cli=managed, retention_mode=None, backup_max_bytes=None,
+                    redeploy=redeploy, retention_mode=None, backup_max_bytes=None,
                     remote_mcp_mode=None, instance_health_mode=None, merge_gate_mode=None,
                     tmp_size_limit=None, detach_coderabbit_mount=None,
                 )
-                if recover or managed:
+                if recover or redeploy:
                     with self.assertRaisesRegex(SystemExit, "pending or missing"):
                         scope["run_pinned"](options, source, [], ensure_queued)
                     read_live.assert_not_called()
