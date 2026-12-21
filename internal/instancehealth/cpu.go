@@ -3,6 +3,7 @@ package instancehealth
 import (
 	"errors"
 	"fmt"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ const (
 	cpuWarnPercent = 80
 	cpuWarnTicks   = 2
 	cpuClearTicks  = 2
+	// Requests refused as overloaded in one check that count as a symptom.
+	overloadWarnResponses = 10
 )
 
 var errUnlimitedCgroupCPU = errors.New("cgroup cpu is unlimited")
@@ -28,15 +31,60 @@ type cpuSample struct {
 	usage uint64 // cumulative usage_usec
 }
 
-func (m *Monitor) cpu(now time.Time) finding {
+// overload reports sustained CPU saturation and requests that keep being
+// refused as overloaded, the symptom users see as half-loaded pages.
+func (m *Monitor) overload(now time.Time) finding {
 	cores, usage, err := cgroupCPUWithOpen(m.config.CgroupDir, m.openCgroupFile)
-	return m.cpuEstimate(now, cores, usage, err == nil)
+	f := m.cpuEstimate(now, cores, usage, err == nil)
+	refused := m.refusedEstimate(core.OverloadedResponses())
+	f.problems = append(f.problems, refused.problems...)
+	for subject := range refused.keep {
+		f.keep[subject] = true
+	}
+	// Each half resolves only its own subject, and only when it observed.
+	f.resolveOnly = map[string]bool{"cpu": f.ok, "requests": refused.ok}
+	f.ok = f.ok || refused.ok
+	return f
+}
+
+// refusedEstimate counts overloaded refusals since the previous check. The
+// first check only sets the baseline.
+func (m *Monitor) refusedEstimate(total uint64) finding {
+	f := finding{kind: "overload", keep: map[string]bool{}}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	last, seen := m.refusedLast, m.refusedSeen
+	m.refusedLast, m.refusedSeen = total, true
+	if !seen || total < last {
+		f.keep["requests"] = true
+		return f
+	}
+	f.ok = true
+	refused := total - last
+	if refused < overloadWarnResponses {
+		m.refusedHigh = 0
+		if m.refusedLow < cpuClearTicks {
+			m.refusedLow++
+		}
+		if m.refusedLow < cpuClearTicks {
+			f.keep["requests"] = true
+		}
+		return f
+	}
+	m.refusedLow = 0
+	m.refusedHigh++
+	if m.refusedHigh >= cpuWarnTicks {
+		f.problems = append(f.problems, observation{kind: "overload", subject: "requests", severity: "warning", detail: fmt.Sprintf("%d requests were refused as overloaded since the last check, for %d checks; pages may load partly.", refused, m.refusedHigh)})
+	} else {
+		f.keep["requests"] = true
+	}
+	return f
 }
 
 // cpuEstimate compares the usage since the previous check with the quota.
 // The first available sample only sets the baseline.
 func (m *Monitor) cpuEstimate(now time.Time, cores float64, usage uint64, available bool) finding {
-	f := finding{kind: "cpu_high", keep: map[string]bool{}}
+	f := finding{kind: "overload", keep: map[string]bool{}}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	last := m.cpuLast
@@ -48,7 +96,7 @@ func (m *Monitor) cpuEstimate(now time.Time, cores float64, usage uint64, availa
 	elapsed := now.Sub(last.at)
 	if last.at.IsZero() || elapsed <= 0 || usage < last.usage {
 		// No interval to judge yet: keep what is open, change no streak.
-		f.keep[""] = true
+		f.keep["cpu"] = true
 		return f
 	}
 	f.ok = true
@@ -59,16 +107,16 @@ func (m *Monitor) cpuEstimate(now time.Time, cores float64, usage uint64, availa
 			m.cpuLow++
 		}
 		if m.cpuLow < cpuClearTicks {
-			f.keep[""] = true
+			f.keep["cpu"] = true
 		}
 		return f
 	}
 	m.cpuLow = 0
 	m.cpuHigh++
 	if m.cpuHigh >= cpuWarnTicks {
-		f.problems = append(f.problems, observation{kind: "cpu_high", severity: "warning", detail: fmt.Sprintf("CPU use is %.0f%% of a %.1f-core cgroup limit for %d checks; writes may be starved.", percent, cores, m.cpuHigh)})
+		f.problems = append(f.problems, observation{kind: "overload", subject: "cpu", severity: "warning", detail: fmt.Sprintf("CPU use is %.0f%% of a %.1f-core cgroup limit for %d checks; writes may be starved.", percent, cores, m.cpuHigh)})
 	} else {
-		f.keep[""] = true
+		f.keep["cpu"] = true
 	}
 	return f
 }

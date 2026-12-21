@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -95,10 +96,20 @@ func writeJSONBytes(w http.ResponseWriter, status int, data []byte) {
 	_, _ = w.Write(append(data, '\n'))
 }
 
+// overloadedResponses counts requests refused as overloaded; instance
+// health alerts when they keep coming.
+var overloadedResponses atomic.Uint64
+
+// OverloadedResponses is the number of 503 overloaded responses since start.
+func OverloadedResponses() uint64 { return overloadedResponses.Load() }
+
 func WriteError(w http.ResponseWriter, err error) {
 	var failure *Error
 	if !errors.As(err, &failure) {
 		failure = &Error{Code: "internal_error", Message: "The operation could not be completed.", Status: 500}
+	}
+	if failure.Code == "overloaded" && failure.Status == http.StatusServiceUnavailable {
+		overloadedResponses.Add(1)
 	}
 	if w.Header().Get("X-Request-ID") == "" {
 		w.Header().Set("X-Request-ID", NewID("request"))

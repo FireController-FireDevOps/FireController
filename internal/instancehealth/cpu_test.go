@@ -47,7 +47,7 @@ func TestCPUWarningNeedsSustainedSaturation(t *testing.T) {
 		at = at.Add(Tick)
 		usage += uint64(used.Microseconds())
 		f := m.cpuEstimate(at, cores, usage, available)
-		if f.ok != ok || f.keep[""] != keep || (len(f.problems) == 1) != problem {
+		if f.ok != ok || f.keep["cpu"] != keep || (len(f.problems) == 1) != problem {
 			t.Fatalf("%s: unexpected cpu finding: %+v", name, f)
 		}
 	}
@@ -65,4 +65,36 @@ func TestCPUWarningNeedsSustainedSaturation(t *testing.T) {
 	step("second low clears", 2, idle, true, true, false, false)
 	usage = 0
 	step("counter reset is a new baseline", 2, 0, true, false, true, false)
+}
+
+func TestOverloadRefusalsNeedTwoBusyChecks(t *testing.T) {
+	var m Monitor
+	var total uint64
+	step := func(name string, refused uint64, ok, keep, problem bool) {
+		t.Helper()
+		total += refused
+		f := m.refusedEstimate(total)
+		if f.ok != ok || f.keep["requests"] != keep || (len(f.problems) == 1) != problem {
+			t.Fatalf("%s: unexpected refusal finding: %+v", name, f)
+		}
+	}
+	step("baseline only", 50, false, true, false)
+	step("first busy", 10, true, true, false)
+	step("second busy opens", 12, true, false, true)
+	step("first quiet keeps", 3, true, true, false)
+	step("second quiet clears", 0, true, false, false)
+}
+
+// A CPU reading that is unavailable must not resolve an open request issue,
+// and the reverse.
+func TestOverloadResolvesOnlyObservedSubjects(t *testing.T) {
+	m := Monitor{config: Config{CgroupDir: t.TempDir()}}
+	f := m.overload(time.Now())
+	if f.resolveOnly["cpu"] || f.kind != "overload" {
+		t.Fatalf("unavailable cpu may resolve: %+v", f)
+	}
+	f = m.overload(time.Now())
+	if f.resolveOnly["cpu"] || !f.resolveOnly["requests"] || !f.ok {
+		t.Fatalf("requests must resolve on their own: %+v", f)
+	}
 }
